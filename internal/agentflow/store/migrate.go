@@ -44,6 +44,7 @@ type migration struct {
 //	50 AF-19b coordinator_runbook and coordinator_actions_per_run settings
 //	58 AF-26 tasks.risk, tasks.risk_reason
 //	59 AF-26 auto_risk, risky_paths, risky_words settings
+//	60 AF-26 risky_review_panel setting
 //
 // Later stories append the next integer; they never edit an earlier entry.
 var migrations = []migration{
@@ -105,6 +106,7 @@ var migrations = []migration{
 	{56, migration56SQL},
 	{58, migration58SQL},
 	{59, migration59SQL},
+	{60, migration60SQL},
 }
 
 // migration51SQL (AF-22) adds the decision_inbox table: pending ruling additions
@@ -1203,6 +1205,12 @@ const migration59SQL = `
 INSERT OR IGNORE INTO settings (key, value) VALUES ('auto_risk', 'on');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('risky_paths', 'internal/agentflow/store/migrate.go, migrations/, internal/platform/auth/, internal/platform/config/, deploy/');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('risky_words', 'migration, promote, auth, key, credential');
+`
+
+// migration60SQL (AF-26) seeds the risky review panel: how many distinct
+// reviewer families must each pass a risky task before it merges.
+const migration60SQL = `
+INSERT OR IGNORE INTO settings (key, value) VALUES ('risky_review_panel', '2');
 `
 
 // migration55SQL (AF-24) adds peer pairing: a paired peer node and one-time
