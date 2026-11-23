@@ -137,13 +137,6 @@ logs, exports, events or API responses. Keys are stored in plain text in
 
 Every project starts **stopped** after every restart. Nothing runs until you press Start.
 
-Note: `DELETE /api/seat-tasks/{id}` answers 200 with `{"deleted": id}`. Most other `DELETE`
-routes in this API answer 204 (for example `/api/backends/{name}`, `/api/rests`,
-`/api/projects/{slug}/candidates/{role}`), but some do not: `/api/seats/external/{callsign}`
-answers 200 with `{"deleted": callsign}`, `/api/projects/{slug}` answers 200 with the
-`{"deleted", "branches", "commands"}` object, and `/api/service/restart` answers 200.
-Check each route rather than assuming 204.
-
 ---
 
 ## Backends and role candidates
@@ -335,13 +328,10 @@ Global settings are at `GET/PUT /api/settings`; a project overrides most of them
 | `max_infra_retries` | 5 | Infrastructure failures before `needs_attention`. 0 means unlimited. |
 | `plan_max_rounds` | 5 | Planner, architect, critic rounds. |
 | `review_panel` | 1 | Different reviewer models that must each pass a task before it merges, 1 to 3. The first dissent sends the task back. A panel is best effort: when no further reviewer model could serve, the reviews that passed stand. |
-| `risky_review_panel` | 2 | Distinct reviewer families that must each pass a risky task before it merges, 1 to 3. A risky task never passes on a single family: if only one family can serve it waits instead of merging. |
 | `worker_timeout` | 30m | Per worker stage. |
 | `review_timeout` | 15m | Per review stage. |
 | `plan_timeout` | 30m | Per planning stage. |
 | `verify_timeout` | 15m | Per verification (and each feedback command). |
-| `api_read_timeout_ms` | 5000 | Deadline for a read (GET) API handler; past it the request answers 503 `{"error":"timed out","route":...}` with `X-AF-Timeout: 1`. 0 turns it off. Event and stage-log streams are exempt. |
-| `api_slow_log_ms` | 2000 | A request slower than this is logged once as `slow request: METHOD PATH took Ns`. 0 turns it off. |
 
 Global only: `verify_slots` (default 2), `backend_cooldown` (default 2m), `opencode_path`
 and `browse_roots`. Durations are Go strings such as `30m0s`.
@@ -587,7 +577,7 @@ A promotion is a binary built from a branch that already passed its normal gates
 go test -run TestScale ./internal/agentflow/
 ```
 
-It seeds a temporary store with 20 projects, 40 efforts, 4000 tasks, 40000 stages and 200000 progress/event rows, then calls `GET /api/attention`, `/api/projects`, `/api/projects/{slug}/efforts`, `/api/seats`, `/api/backends` and `/api/events`. Any answer slower than 2 s fails the test and names the route. It is skipped under `-short`, so the normal suite stays fast. A failure means a handler is scanning the whole history again: add a bound (see `Engine.Attention`), do not raise the budget.
+It seeds a temporary store with 40 projects, 40 running efforts, 4000 tasks, 40000 stages and 200000 progress/event rows, then calls `GET /api/attention`, `/api/projects`, `/api/projects/{slug}/efforts`, `/api/seats`, `/api/backends` and `/api/events`. Any answer slower than 2 s fails the test and names the route. It is skipped under `-short`, so the normal suite stays fast. A failure means a handler is scanning the whole history again: add a bound (see `Engine.Attention`), do not raise the budget.
 
 ## What agentflow never does
 
@@ -651,10 +641,3 @@ A strip above a project's tabs says what the project is doing, whichever tab is 
 **A worker that says it is blocked is checked before you are asked.** (H12) A first claim of being blocked ("the file does not exist", "I need an API key") ends the attempt as an ordinary failure with the fingerprint `blocked`, and the next attempt goes to a different model, with the claim in its prompt and a note that it may be a mistake (a weak model can invent a path or misread the task). Only a second claim, on the very next attempt, halts the task as `needs_input` with the worker's reason. A reviewer's block is not changed.
 
 **Starting a clean test run.** The Overview tab's **Drop all projects** button (`POST /api/projects/_all_` with `{"confirm": true}`; without the confirmation it is a 400) removes every project, with its efforts, tasks, attempts, stages, strikes and statistics, so a full trial starts from empty Projects, Board and Stats screens. The button asks first and says what goes and what stays. Active efforts are abandoned and runs are stopped; no manual stopping is needed. It keeps the configuration (backends, models, tiers, tool flags, API keys, candidate lists, settings) and leaves your repositories and their `agentflow/*` branches alone (the response lists the leftover branches and the commands that delete them). Before removing anything it saves a copy of the whole database, failure history and strikes included, under `<data_dir>/archive/` and returns its path as `archive`. Deleting the database file instead would also delete the configuration.
-
-## make verify
-
-Run `make verify` (`BASE=` ref, `TEST=` name, `MAX_LINES=` n, `JSON=1`) as the last step
-before delivering: it proves the branch is a clean commit on its base and checks gofmt,
-vet, tests, size, scope, migrations, secrets and web in the current worktree without
-changing it, then prints `VERIFY: PASS` (exit 0) or `VERIFY: FAIL (n)` (exit 1).

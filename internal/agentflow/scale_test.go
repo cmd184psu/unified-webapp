@@ -26,13 +26,17 @@ const scaleBudget = 2 * time.Second
 
 // The production-size fixture, about ten times the largest real install: 20
 // projects, 40 efforts, 4000 tasks, 40000 stages and 200000 progress/event
-// rows. One project in five has its effort running and the rest are complete,
-// which Attention skips; that is the active set a real install has while ten
-// times the rows sit behind it. Each effort has the usual joins
-// (queue -> tasks -> ten attempts each with a finished stage).
+// rows. Every effort is running, because Attention only scans running and
+// paused efforts: all 40 x 100 tasks are the active set. That is what lets this
+// fixture fail on the old code, which read each task's notes with its own query
+// here (4000 of them); a fixture that left most efforts complete would keep
+// those reads out of the measurement and the regression would pass unseen.
+// Running efforts need a project each -- idx_efforts_one_active allows one
+// active effort per project -- so there are 40 projects of one effort. Each
+// effort has the usual joins (queue -> tasks -> ten attempts each with a stage).
 const (
-	scaleProjects        = 20
-	scaleEffortsPerProj  = 2
+	scaleProjects        = 40
+	scaleEffortsPerProj  = 1
 	scaleTasksPerEffort  = 100
 	scaleAttemptsPerTask = 10
 	scaleProgressPerTask = 40
@@ -65,63 +69,92 @@ func TestScale_ReadRoutesStayUnderTwoSeconds(t *testing.T) {
 		{"backends", "/api/backends"},
 	}
 	client := &http.Client{}
+	// Every route is called twice and the second (warm) time is judged: the first
+	// call after seeding also pays for SQLite's page cache and the kernel's file
+	// cache, which on a busy machine can put a healthy route over the budget.
+	// Both numbers are logged so a rising warm time is visible in CI.
+	timeout := 4 * scaleBudget
 	for _, rt := range routes {
 		rt := rt
 		t.Run(rt.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), scaleBudget)
-			defer cancel()
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+rt.path, nil)
-			if err != nil {
-				t.Fatal(err)
+			var cold, warm time.Duration
+			var size int
+			for attempt := 0; attempt < 2; attempt++ {
+				ctx, cancel := context.WithTimeout(context.Background(), timeout)
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+rt.path, nil)
+				if err != nil {
+					cancel()
+					t.Fatal(err)
+				}
+				started := time.Now()
+				resp, err := client.Do(req)
+				if err != nil {
+					cancel()
+					t.Fatalf("GET %s did not answer: %v", rt.path, err)
+				}
+				body, readErr := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				took := time.Since(started)
+				cancel()
+				if readErr != nil {
+					t.Fatalf("GET %s: read the body: %v", rt.path, readErr)
+				}
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("GET %s = %d, want 200: %.200s", rt.path, resp.StatusCode, body)
+				}
+				size = len(body)
+				if attempt == 0 {
+					cold = took
+				} else {
+					warm = took
+				}
 			}
-			start := time.Now()
-			resp, err := client.Do(req)
-			if err != nil {
-				t.Fatalf("GET %s did not answer within %s: %v", rt.path, scaleBudget, err)
+			t.Logf("GET %s %s cold, %s warm (%d bytes)", rt.path, cold.Round(time.Millisecond), warm.Round(time.Millisecond), size)
+			if warm > scaleBudget {
+				t.Fatalf("GET %s took %s warm (%s cold) at production size, over the %s limit: a handler is scanning history without a bound", rt.path, warm.Round(time.Millisecond), cold.Round(time.Millisecond), scaleBudget)
 			}
-			defer resp.Body.Close()
-			body, readErr := io.ReadAll(resp.Body)
-			took := time.Since(start)
-			if readErr != nil {
-				t.Fatalf("GET %s: read the body: %v", rt.path, readErr)
-			}
-			if resp.StatusCode != http.StatusOK {
-				t.Fatalf("GET %s = %d, want 200: %.200s", rt.path, resp.StatusCode, body)
-			}
-			if took > scaleBudget {
-				t.Fatalf("GET %s took %s at production size, over the %s limit: a handler is scanning history without a bound", rt.path, took.Round(time.Millisecond), scaleBudget)
-			}
-			t.Logf("GET %s %s (%d bytes)", rt.path, took.Round(time.Millisecond), len(body))
 		})
 	}
 
 	// The event stream never ends, so the gate is its first message: the
 	// snapshot a page receives when it subscribes.
 	t.Run("events", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), scaleBudget)
-		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/events", nil)
-		if err != nil {
-			t.Fatal(err)
+		var cold, warm time.Duration
+		for attempt := 0; attempt < 2; attempt++ {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*scaleBudget)
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/events", nil)
+			if err != nil {
+				cancel()
+				t.Fatal(err)
+			}
+			started := time.Now()
+			resp, err := client.Do(req)
+			if err != nil {
+				cancel()
+				t.Fatalf("GET /api/events opened no stream: %v", err)
+			}
+			if resp.StatusCode != http.StatusOK {
+				resp.Body.Close()
+				cancel()
+				t.Fatalf("GET /api/events = %d, want 200", resp.StatusCode)
+			}
+			line, err := bufio.NewReader(resp.Body).ReadString('\n')
+			took := time.Since(started)
+			resp.Body.Close()
+			cancel()
+			if err != nil || strings.TrimSpace(line) == "" {
+				t.Fatalf("GET /api/events sent no snapshot: %q (%v)", line, err)
+			}
+			if attempt == 0 {
+				cold = took
+			} else {
+				warm = took
+			}
 		}
-		start := time.Now()
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatalf("GET /api/events opened no stream within %s: %v", scaleBudget, err)
+		t.Logf("GET /api/events first message %s cold, %s warm", cold.Round(time.Millisecond), warm.Round(time.Millisecond))
+		if warm > scaleBudget {
+			t.Fatalf("GET /api/events sent its first message after %s warm (%s cold), over the %s limit", warm.Round(time.Millisecond), cold.Round(time.Millisecond), scaleBudget)
 		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("GET /api/events = %d, want 200", resp.StatusCode)
-		}
-		line, err := bufio.NewReader(resp.Body).ReadString('\n')
-		took := time.Since(start)
-		if err != nil || strings.TrimSpace(line) == "" {
-			t.Fatalf("GET /api/events sent no snapshot within %s: %q (%v)", scaleBudget, line, err)
-		}
-		if took > scaleBudget {
-			t.Fatalf("GET /api/events sent its first message after %s, over the %s limit", took.Round(time.Millisecond), scaleBudget)
-		}
-		t.Logf("GET /api/events first message %s", took.Round(time.Millisecond))
 	})
 }
 
@@ -130,7 +163,11 @@ func scaleSlug(i int) string { return fmt.Sprintf("scale-%02d", i) }
 // seedScaleStore writes the fixture straight into the store with prepared
 // inserts in one transaction: the API constructors are too slow for 200000
 // rows and would start runs. Running efforts are left with run_state stopped,
-// so the engine reconciles them but dispatches nothing.
+// so the engine reconciles them but dispatches nothing. The inserts name the
+// columns the fixture needs and rely on the migration defaults for the rest
+// (tasks.risk, attempts.outcome, stages.queue_hash, ...): a migration that adds
+// a NOT NULL column without a default must either default it or update this
+// seeder, or the fixture fails with a confusing constraint error.
 func seedScaleStore(t *testing.T, dataDir string) {
 	t.Helper()
 	st, err := store.Open(filepath.Join(dataDir, "agentflow.db"))
@@ -209,11 +246,10 @@ func seedScaleStore(t *testing.T, dataDir string) {
 				return err
 			}
 			for ef := 0; ef < scaleEffortsPerProj; ef++ {
-				status := "complete"
-				if ef == 0 && p%5 == 0 {
-					status = "running"
-				}
-				res, err := effort.ExecContext(ctx, slug, fmt.Sprintf("%s effort %d", slug, ef), status, now, now)
+				// Running, never complete: Attention skips complete efforts, so a
+				// "one in five" spread would hide the scan this test exists to
+				// bound (P1-1 of the review).
+				res, err := effort.ExecContext(ctx, slug, fmt.Sprintf("%s effort %d", slug, ef), "running", now, now)
 				if err != nil {
 					return err
 				}
