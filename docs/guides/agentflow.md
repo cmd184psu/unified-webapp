@@ -569,6 +569,16 @@ when the FRD text mentions things like auth, migration or PII.
 
 ---
 
+## Before a promotion
+
+A promotion is a binary built from a branch that already passed its normal gates. On the machine that will serve it, also run the production-size read gate:
+
+```
+go test -run TestScale ./internal/agentflow/
+```
+
+It seeds a temporary store with 20 projects, 40 efforts, 4000 tasks, 40000 stages and 200000 progress/event rows, then calls `GET /api/attention`, `/api/projects`, `/api/projects/{slug}/efforts`, `/api/seats`, `/api/backends` and `/api/events`. Any answer slower than 2 s fails the test and names the route. It is skipped under `-short`, so the normal suite stays fast. A failure means a handler is scanning the whole history again: add a bound (see `Engine.Attention`), do not raise the budget.
+
 ## What agentflow never does
 
 - **Push.** There is no push code path. You get commands as text.

@@ -43,6 +43,13 @@ type AttentionItem struct {
 // Attention lists everything that needs the owner, newest first. It is derived
 // from the audit log and task state, not stored, so it is right after a restart
 // and clears itself when the owner acts.
+//
+// Rule for this path: every loop over history is bounded. An effort's events
+// are read newest-first with an explicit cap (100000), a task's progress notes
+// at most attentionNotesPerTask, and the notes' pairwise check is quadratic
+// per task but linear across tasks, never quadratic in the whole history. TestScale_ReadRoutesStayUnderTwoSeconds
+// enforces the 2 s budget at production size; keep new scans bounded rather
+// than raising that budget.
 func (e *Engine) Attention(ctx context.Context) ([]AttentionItem, error) {
 	s := e.deps.Store
 	projects, err := s.ListProjects(ctx)
@@ -142,7 +149,8 @@ func capConflictingGuidance(out []AttentionItem) []AttentionItem {
 
 // attentionNotesPerTask bounds the conflicting-notes scan: the newest this
 // many progress entries of each task take part in the pairwise comparison,
-// within the task only (never across tasks).
+// within the task only (never across tasks). They are read for the whole
+// effort in one query, never one query per task.
 const attentionNotesPerTask = 10
 
 // attentionMaxConflicts caps the conflicting_guidance items returned: at most
@@ -272,10 +280,14 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 		// enforced in Attention via capConflictingGuidance.
 		{
 			tasks, tverr := e.deps.Store.ListTasks(ctx, ef.ID)
-			if tverr == nil {
+			// One bounded read for the whole effort: the newest
+			// attentionNotesPerTask entries of each task. One query per task cost
+			// seconds at production size and is what broke the 2s budget.
+			recent, rverr := e.deps.Store.RecentProgressByTask(ctx, ef.ID, attentionNotesPerTask)
+			if tverr == nil && rverr == nil {
 				for _, t := range tasks {
-					entries, err := e.deps.Store.ListProgress(ctx, t.ID, attentionNotesPerTask)
-					if err != nil || len(entries) < 2 {
+					entries := recent[t.Key]
+					if len(entries) < 2 {
 						continue
 					}
 					// Every fetched entry (oldest first), so two notes on one

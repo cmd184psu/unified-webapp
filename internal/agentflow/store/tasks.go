@@ -169,6 +169,32 @@ func (s *Store) ListProgress(ctx context.Context, taskID int64, limit int) ([]st
 	return out, rows.Err()
 }
 
+// RecentProgressByTask returns the newest perTask progress entries of every
+// task in the effort, oldest first, keyed by task key. The attention path uses
+// it so its bounded notes scan is one query for the whole effort instead of one
+// per task, and reads at most perTask rows per task.
+func (s *Store) RecentProgressByTask(ctx context.Context, effort int64, perTask int) (map[string][]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT task_key, entry FROM (
+			SELECT t.task_key, p.entry, ROW_NUMBER() OVER (PARTITION BY p.task ORDER BY p.id DESC) AS rn
+			FROM progress_log p JOIN tasks t ON t.id = p.task JOIN queues q ON q.id = t.queue
+			WHERE q.effort = ?
+		) WHERE rn <= ? ORDER BY task_key, rn DESC`, effort, perTask)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]string{}
+	for rows.Next() {
+		var key, entry string
+		if err := rows.Scan(&key, &entry); err != nil {
+			return nil, err
+		}
+		out[key] = append(out[key], entry)
+	}
+	return out, rows.Err()
+}
+
 // SaveBaseline records the verify baseline captured for an effort.
 func (s *Store) SaveBaseline(ctx context.Context, effort int64, commit, reportJSON string) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO baselines (effort, commit_sha, report_json, at) VALUES (?, ?, ?, ?)`, effort, commit, reportJSON, nowMS())
