@@ -109,6 +109,7 @@ var migrations = []migration{
 	{59, migration59SQL},
 	{60, migration60SQL},
 	{61, migration61SQL},
+	{62, migration62SQL},
 }
 
 // migration51SQL (AF-22) adds the decision_inbox table: pending ruling additions
@@ -1260,9 +1261,16 @@ ALTER TABLE seat_tasks ADD COLUMN done_at INTEGER NOT NULL DEFAULT 0;
 INSERT OR IGNORE INTO settings (key, value) VALUES ('seat_feed_native', 'false');
 `
 
+// migration62SQL (AF-27b) adds the API read deadline and slow-request log
+// thresholds: a GET handler that runs past the first answers 503, and every
+// request past the second is logged once.
+const migration62SQL = `
+INSERT OR IGNORE INTO settings (key, value) VALUES ('api_read_timeout_ms', '5000');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('api_slow_log_ms', '2000');
+`
+
 // migration60SQL (AF-25 rework) adds delegation tracking and load-gate
-// settings. Muse assigned the PEER-2 rework ladder slot 61; 57-60 belong to
-// AF-27b and the AF-26 chain.
+// settings.
 const migration60SQL = `
 CREATE TABLE delegations (
   id TEXT PRIMARY KEY,

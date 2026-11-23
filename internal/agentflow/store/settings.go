@@ -147,6 +147,12 @@ type Settings struct {
 	// files_touched paths into the area tags the rulings table uses. Empty means no
 	// path->area matches (process rulings still apply).
 	RulingsFileAreaMap string
+	// APIReadTimeoutMS is the deadline for a read (GET) API handler; one that
+	// runs past it answers 503 (AF-27b). 0 turns the deadline off.
+	APIReadTimeoutMS int
+	// APISlowLogMS is how long a request may take before it is logged once as a
+	// slow request (AF-27b); 0 turns the log off.
+	APISlowLogMS int
 }
 
 // Resolver modes.
@@ -257,6 +263,20 @@ func parseSettings(m map[string]string) (Settings, error) {
 	if s.RiskyReviewPanel, err = validateInt("risky_review_panel", m["risky_review_panel"], 1, 3); err != nil {
 		if strings.TrimSpace(m["risky_review_panel"]) == "" {
 			s.RiskyReviewPanel = 2
+		} else {
+			return s, err
+		}
+	}
+	if s.APIReadTimeoutMS, err = validateInt("api_read_timeout_ms", m["api_read_timeout_ms"], 0, 60000); err != nil {
+		if strings.TrimSpace(m["api_read_timeout_ms"]) == "" {
+			s.APIReadTimeoutMS = 5000
+		} else {
+			return s, err
+		}
+	}
+	if s.APISlowLogMS, err = validateInt("api_slow_log_ms", m["api_slow_log_ms"], 0, 60000); err != nil {
+		if strings.TrimSpace(m["api_slow_log_ms"]) == "" {
+			s.APISlowLogMS = 2000
 		} else {
 			return s, err
 		}

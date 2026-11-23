@@ -146,8 +146,10 @@ func Patterns() []string {
 }
 
 // Register adds the routes to mux. Every path under /api/ that no route claims
-// answers a JSON 404 instead of falling through to the static handler.
-func (a *API) Register(mux muxer) {
+// answers a JSON 404 instead of falling through to the static handler. Each
+// route is wrapped with the read deadline and slow-request log (AF-27b).
+func (a *API) Register(m muxer) {
+	mux := deadlineMux{next: m, a: a}
 	mux.HandleFunc("GET /api/health", a.health)
 	a.registerProjects(mux)
 	a.registerBackends(mux)

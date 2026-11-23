@@ -332,6 +332,8 @@ Global settings are at `GET/PUT /api/settings`; a project overrides most of them
 | `review_timeout` | 15m | Per review stage. |
 | `plan_timeout` | 30m | Per planning stage. |
 | `verify_timeout` | 15m | Per verification (and each feedback command). |
+| `api_read_timeout_ms` | 5000 | Deadline for a read (GET) API handler; past it the request answers 503 `{"error":"timed out","route":...}` with `X-AF-Timeout: 1`. 0 turns it off. Event and stage-log streams are exempt. |
+| `api_slow_log_ms` | 2000 | A request slower than this is logged once as `slow request: METHOD PATH took Ns`. 0 turns it off. |
 
 Global only: `verify_slots` (default 2), `backend_cooldown` (default 2m), `opencode_path`
 and `browse_roots`. Durations are Go strings such as `30m0s`.

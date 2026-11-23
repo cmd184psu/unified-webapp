@@ -58,6 +58,8 @@ func settingsView(s store.Settings) map[string]any {
 		"acceptance_rounds":    s.AcceptanceRounds,
 		"review_panel":         s.ReviewPanel,
 		"risky_review_panel":   s.RiskyReviewPanel,
+		"api_read_timeout_ms":  s.APIReadTimeoutMS,
+		"api_slow_log_ms":      s.APISlowLogMS,
 		"worker_timeout":       s.WorkerTimeout.String(),
 		"review_timeout":       s.ReviewTimeout.String(),
 		"plan_timeout":         s.PlanTimeout.String(),
