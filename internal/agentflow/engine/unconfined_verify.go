@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/sandbox"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 	"cmd184psu/unified-webapp/internal/agentflow/verify"
 	"cmd184psu/unified-webapp/internal/platform/config"
@@ -170,7 +171,7 @@ func (e *Engine) verifyOnHost(ctx context.Context, c *chain, stage model.Stage, 
 	if err := record(ctx, "unconfined_verification.started"); err != nil {
 		return check, fmt.Errorf("record host verification: %w", err)
 	}
-	err = verify.RunUnconfined(ctx, profile, e.deps.DataDir)
+	err = sandbox.RunUnconfined(ctx, profile, e.deps.DataDir)
 	detail.Result = "passed"
 	check.Pass = err == nil
 	if err != nil {
