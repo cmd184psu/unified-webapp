@@ -32,6 +32,60 @@ func TestSameFinding(t *testing.T) {
 	}
 }
 
+func TestAttentionClearsResolverNoticeWhenTaskResumes(t *testing.T) {
+	ctx := context.Background()
+	c := newChainRun(t, nil, chainDefs()[:1])
+	task := c.tasks[0]
+	prior, err := c.st.StartAttempt(ctx, task.ID, model.AttemptNormal, t.TempDir(), "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.st.FinishAttempt(ctx, prior.ID, model.OutcomeBlocked, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.eng.noteEffort(ctx, "test", eventTaskResolved, c.effort, resolvedEvent{
+		Task: task.Key, AfterAttempt: prior.ID, Decision: "escalate", Reason: "needs input",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	effort, err := c.st.GetEffort(ctx, c.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	effort.Status = model.EffortRunning
+	limits := model.Limits{}
+	notices := func() int {
+		t.Helper()
+		items, err := c.eng.effortAttention(ctx, c.slug, effort, limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		for _, item := range items {
+			if item.Task == task.Key && item.Kind == "task_resolved" {
+				count++
+			}
+		}
+		return count
+	}
+	if got := notices(); got != 1 {
+		t.Fatalf("halted task has %d resolver notices, want 1", got)
+	}
+	if err := c.st.ResetTask(ctx, "test", task.ID, false, limits); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.st.StartAttempt(ctx, task.ID, model.AttemptNormal, t.TempDir(), "m1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := notices(); got != 0 {
+		t.Fatalf("running task has %d resolver notices, want 0", got)
+	}
+	events, err := c.eng.effortEvents(ctx, c.effort, eventTaskResolved)
+	if err != nil || len(readResolved(events, task.Key)) != 1 {
+		t.Fatalf("resolver history must remain available: %v", err)
+	}
+}
+
 // AF-13 3b (fs3-engine/10, T010): the reviewer raises the same finding twice in other words, so
 // the loop stops after two attempts (not all of them), the resolver decides the finding is out of
 // scope, the task's prompt says so, and the next attempt passes.

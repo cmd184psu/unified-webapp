@@ -224,22 +224,21 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 		}
 		for _, t := range tasks {
 			st := status[t.Key]
-			// AF-13 3b: every resolver decision on an unfinished task is listed, so the owner
-			// sees what was decided for them ("resolved by <model>: <decision>").
-			if rs := readResolved(resolved, t.Key); len(rs) > 0 && !st.Done() {
-				r := rs[len(rs)-1]
-				by := "the resolver"
-				if r.Model != "" {
-					by = r.Model + " on " + r.Backend
-				}
-				what := "resolved by"
-				if r.Advised && !r.Applied {
-					what = "has advice waiting to be applied from" // resolver_mode advise
-				}
-				add("task_resolved", t.Key, fmt.Sprintf("%s %q %s %s: %s: %s", t.Key, t.Title, what, by, r.Decision, r.Reason), time.Time{})
-			}
 			switch {
 			case st.Halted():
+				// Resolver history stays in task details when a retry clears the halt.
+				if rs := readResolved(resolved, t.Key); len(rs) > 0 {
+					r := rs[len(rs)-1]
+					by := "the resolver"
+					if r.Model != "" {
+						by = r.Model + " on " + r.Backend
+					}
+					what := "resolved by"
+					if r.Advised && !r.Applied {
+						what = "has advice waiting to be applied from" // resolver_mode advise
+					}
+					add("task_resolved", t.Key, fmt.Sprintf("%s %q %s %s: %s: %s", t.Key, t.Title, what, by, r.Decision, r.Reason), time.Time{})
+				}
 				if nf, err := e.PendingNeededFiles(ctx, t); err == nil && len(nf) > 0 {
 					add("task_needs_files", t.Key, fmt.Sprintf("%s %q %s", t.Key, t.Title, needsFilesReason(nf)), time.Time{})
 					out[len(out)-1].NeedsFiles = nf
