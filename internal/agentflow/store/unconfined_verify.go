@@ -6,6 +6,27 @@ import (
 	"fmt"
 )
 
+// RecordInterruptedHostVerifications closes unmatched host-command audits for
+// stages that finished or disappeared before the current process started.
+// Call it before starting any new jobs.
+func (s *Store) RecordInterruptedHostVerifications(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO events (ts, actor, action, subject_type, subject_id, detail_json)
+		SELECT ?, 'system', 'unconfined_verification.finished', started.subject_type,
+			started.subject_id, json_set(started.detail_json, '$.result', 'interrupted')
+		FROM events AS started
+		LEFT JOIN stages ON stages.id = CAST(started.subject_id AS INTEGER)
+		WHERE started.subject_type = 'unconfined_verification'
+			AND started.action = 'unconfined_verification.started'
+			AND (stages.state = 'done' OR stages.id IS NULL)
+			AND NOT EXISTS (
+				SELECT 1 FROM events AS newer
+				WHERE newer.subject_type = started.subject_type
+					AND newer.subject_id = started.subject_id AND newer.id > started.id
+			)`, nowMS())
+	return err
+}
+
 const unconfinedVerificationPrefix = "unconfined_verification:"
 
 // UnconfinedVerificationModel identifies the exact registry pairs approved

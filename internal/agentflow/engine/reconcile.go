@@ -190,6 +190,11 @@ func (e *Engine) reconcile(ctx context.Context, fromPrevious bool) (ReconcileRep
 			}
 		}
 	}
+	if fromPrevious {
+		if err := e.deps.Store.RecordInterruptedHostVerifications(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("recover host verification audit: %w", err))
+		}
+	}
 	e.sweepSeats(ctx)
 	ab, err := e.abandonInterrupted(ctx, fromPrevious)
 	rep.Abandoned = ab
