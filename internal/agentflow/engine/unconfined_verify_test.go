@@ -39,7 +39,7 @@ func TestUnconfinedVerificationRecordsAuthorizedRun(t *testing.T) {
 	profile := config.AgentflowVerificationProfile{
 		Name: "fixture", Project: "game", Effort: 1, Task: "T001",
 		Executable: executable, Directory: t.TempDir(), SHA256: fmt.Sprintf("%x", sha256.Sum256(binary)),
-		Args: []string{"-test.run", "^$"}, TimeoutSec: 10,
+		Args: []string{"-test.run", "^$"}, TimeoutSec: 10, CodeProvenance: "Go test fixture",
 	}
 	e := &Engine{deps: Deps{Store: s, DataDir: data, UnconfinedVerificationProfiles: []config.AgentflowVerificationProfile{profile}}}
 	c := &chain{

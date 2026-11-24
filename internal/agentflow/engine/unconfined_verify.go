@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -30,12 +31,21 @@ func (e *Engine) workerRequirements(project string, effort int64, task model.Tas
 }
 
 func hostVerificationCandidate(v *view, candidate store.Candidate) bool {
-	if !store.UnconfinedVerificationModel(candidate.Backend, candidate.Model) {
-		return false
-	}
 	for _, backend := range v.snap.Backends {
 		if backend.Name == candidate.Backend {
-			return backend.UnconfinedVerification && !backend.Retired
+			return backendGrantsUnconfined(backend, candidate.Model)
+		}
+	}
+	return false
+}
+
+func backendGrantsUnconfined(backend store.Backend, model string) bool {
+	if backend.Retired || !backend.UnconfinedVerification || !store.UnconfinedVerificationModel(backend.Name, model) {
+		return false
+	}
+	for _, registered := range backend.Models {
+		if registered.Model == model {
+			return true
 		}
 	}
 	return false
@@ -52,7 +62,9 @@ func validateUnconfinedProfiles(profiles []config.AgentflowVerificationProfile) 
 		digest, err := hex.DecodeString(p.SHA256)
 		if p.Name == "" || p.Project == "" || p.Effort < 1 || p.Task == "" ||
 			!filepath.IsAbs(p.Executable) || !filepath.IsAbs(p.Directory) ||
-			err != nil || len(digest) != 32 || p.TimeoutSec < 1 || p.TimeoutSec > 300 {
+			(p.JSONOutput != "" && !filepath.IsAbs(p.JSONOutput)) ||
+			err != nil || len(digest) != 32 || hex.EncodeToString(digest) != p.SHA256 ||
+			p.TimeoutSec < 1 || p.TimeoutSec > 300 || strings.TrimSpace(p.CodeProvenance) == "" {
 			return fmt.Errorf("engine: invalid unconfined verification profile %d", i+1)
 		}
 		key := target{p.Project, p.Effort, p.Task}
@@ -90,15 +102,7 @@ func (e *Engine) unconfinedWorker(ctx context.Context, c *chain, queueHash strin
 		if err != nil {
 			return model.Stage{}, false, err
 		}
-		if b.Retired || !b.UnconfinedVerification {
-			return model.Stage{}, false, nil
-		}
-		for _, m := range b.Models {
-			if m.Model == w.Model {
-				return w, true, nil
-			}
-		}
-		return model.Stage{}, false, nil
+		return w, backendGrantsUnconfined(b, w.Model), nil
 	}
 	return model.Stage{}, false, nil
 }
@@ -106,7 +110,7 @@ func (e *Engine) unconfinedWorker(ctx context.Context, c *chain, queueHash strin
 func (e *Engine) unconfinedAttention(ctx context.Context) []AttentionItem {
 	events, err := e.deps.Store.ListLatestEvents(ctx, "unconfined_verification", "", 20)
 	if err != nil {
-		return nil
+		return []AttentionItem{{Kind: "unconfined_verification", Message: "Host verification audit lookup failed"}}
 	}
 	var out []AttentionItem
 	seen := make(map[string]bool)
@@ -130,13 +134,15 @@ func (e *Engine) unconfinedAttention(ctx context.Context) []AttentionItem {
 }
 
 type unconfinedAudit struct {
-	Project string `json:"project"`
-	Effort  int64  `json:"effort"`
-	Task    string `json:"task"`
-	Profile string `json:"profile"`
-	Backend string `json:"backend"`
-	Model   string `json:"model"`
-	Result  string `json:"result"`
+	Project        string `json:"project"`
+	Effort         int64  `json:"effort"`
+	Task           string `json:"task"`
+	Profile        string `json:"profile"`
+	Backend        string `json:"backend"`
+	Model          string `json:"model"`
+	Result         string `json:"result"`
+	Reason         string `json:"reason"`
+	CodeProvenance string `json:"code_provenance"`
 }
 
 func (e *Engine) verifyOnHost(ctx context.Context, c *chain, stage model.Stage, profile config.AgentflowVerificationProfile) (verify.Check, error) {
@@ -153,6 +159,7 @@ func (e *Engine) verifyOnHost(ctx context.Context, c *chain, stage model.Stage, 
 	detail := unconfinedAudit{
 		Project: c.proj.Slug, Effort: c.eff.ID, Task: c.task.Key, Profile: profile.Name,
 		Backend: worker.Backend, Model: worker.Model, Result: "started",
+		Reason: "task has an owner-registered host verification profile", CodeProvenance: profile.CodeProvenance,
 	}
 	record := func(ctx context.Context, action string) error {
 		return e.deps.Store.WithTx(ctx, func(tx *sql.Tx) error {

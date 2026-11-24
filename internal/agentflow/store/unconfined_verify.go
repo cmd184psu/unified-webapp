@@ -64,3 +64,19 @@ func (s *Store) SetUnconfinedVerification(ctx context.Context, actor, name strin
 		return err
 	})
 }
+
+func revokeUnconfinedVerification(ctx context.Context, tx *sql.Tx, actor, name, reason string) error {
+	res, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, unconfinedVerificationPrefix+name)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 0 {
+		return err
+	}
+	_, err = AppendEvent(tx, actor, "backend.unconfined_verification", "backend", name, map[string]any{
+		"enabled": false,
+		"reason":  reason,
+	})
+	return err
+}

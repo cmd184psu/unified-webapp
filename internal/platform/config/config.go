@@ -585,15 +585,17 @@ type AgentflowConfig struct {
 // AgentflowVerificationProfile grants an exact host command to one task.
 // Only the server configuration can define a profile.
 type AgentflowVerificationProfile struct {
-	Name       string   `json:"name"`
-	Project    string   `json:"project"`
-	Effort     int64    `json:"effort"`
-	Task       string   `json:"task"`
-	Executable string   `json:"executable"`
-	SHA256     string   `json:"sha256"`
-	Args       []string `json:"args"`
-	Directory  string   `json:"directory"`
-	TimeoutSec int      `json:"timeout_seconds"`
+	Name           string   `json:"name"`
+	Project        string   `json:"project"`
+	Effort         int64    `json:"effort"`
+	Task           string   `json:"task"`
+	Executable     string   `json:"executable"`
+	SHA256         string   `json:"sha256"`
+	Args           []string `json:"args"`
+	Directory      string   `json:"directory"`
+	TimeoutSec     int      `json:"timeout_seconds"`
+	CodeProvenance string   `json:"code_provenance"`
+	JSONOutput     string   `json:"json_output,omitempty"`
 }
 
 // DefaultConfig returns a Config populated with safe defaults.

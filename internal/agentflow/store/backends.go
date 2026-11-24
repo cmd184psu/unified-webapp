@@ -220,6 +220,14 @@ func (s *Store) UpdateBackend(ctx context.Context, actor string, b Backend) erro
 		return err
 	}
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		var host, apiType, cliPath string
+		err := tx.QueryRowContext(ctx, `SELECT host, api_type, cli_path FROM backends WHERE name = ?`, b.Name).Scan(&host, &apiType, &cliPath)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("backend %q: %w", b.Name, ErrNotFound)
+		}
+		if err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx, `
 			UPDATE backends SET host = ?, api_type = ?, cli_path = ?, hosted = ?, paid = ?, metered = ?, daily_token_cap = ?, monthly_token_cap = ?, slots = ?, memory_budget_mb = ?, window_cap_tokens = ?, duty_percent = ?, updated = ?
 			WHERE name = ?`,
@@ -248,6 +256,15 @@ func (s *Store) UpdateBackend(ctx context.Context, actor string, b Backend) erro
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		eligible := false
+		for _, m := range b.Models {
+			eligible = eligible || UnconfinedVerificationModel(b.Name, m.Model)
+		}
+		if b.Host != host || b.APIType != apiType || b.CLIPath != cliPath || !eligible {
+			if err := revokeUnconfinedVerification(ctx, tx, actor, b.Name, "backend identity changed"); err != nil {
+				return err
+			}
+		}
 		_, err = AppendEvent(tx, actor, "backend.update", "backend", b.Name, backendDetail(b))
 		return err
 	})
@@ -263,6 +280,9 @@ func (s *Store) RetireBackend(ctx context.Context, actor, name string) error {
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			return fmt.Errorf("backend %q: %w", name, ErrNotFound)
+		}
+		if err := revokeUnconfinedVerification(ctx, tx, actor, name, "backend retired"); err != nil {
+			return err
 		}
 		_, err = AppendEvent(tx, actor, "backend.retire", "backend", name, map[string]any{"retired": true})
 		return err

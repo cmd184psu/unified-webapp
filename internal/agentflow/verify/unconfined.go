@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -31,6 +32,20 @@ func RunUnconfined(ctx context.Context, p config.AgentflowVerificationProfile, d
 	if err != nil {
 		return err
 	}
+	var destination string
+	if p.JSONOutput != "" {
+		if !filepath.IsAbs(p.JSONOutput) || filepath.Clean(p.JSONOutput) != p.JSONOutput {
+			return errors.New("invalid host verification output path")
+		}
+		parent, err := approvedHostPath(filepath.Dir(p.JSONOutput), dataDir)
+		if err != nil {
+			return err
+		}
+		destination = filepath.Join(parent, filepath.Base(p.JSONOutput))
+		if info, err := os.Lstat(destination); (err == nil && !info.Mode().IsRegular()) || (err != nil && !errors.Is(err, os.ErrNotExist)) {
+			return errors.New("host verification output must be a regular file")
+		}
+	}
 	home, err := os.MkdirTemp("", "af-verification-")
 	if err != nil {
 		return errors.New("cannot create verification temporary directory")
@@ -46,6 +61,9 @@ func RunUnconfined(ctx context.Context, p config.AgentflowVerificationProfile, d
 	cmd := exec.CommandContext(runCtx, command, p.Args...)
 	cmd.Dir = dir
 	cmd.Env = []string{"HOME=" + home, "TMPDIR=" + home, "PATH=/usr/bin:/bin", "LANG=C"}
+	if destination != "" {
+		cmd.Env = append(cmd.Env, "AF_VERIFICATION_OUTPUT="+filepath.Join(home, "result.json"))
+	}
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = time.Second
@@ -65,6 +83,41 @@ func RunUnconfined(ctx context.Context, p config.AgentflowVerificationProfile, d
 			return fmt.Errorf("host verification exited with status %d", exit.ExitCode())
 		}
 		return errors.New("host verification could not start")
+	}
+	if destination != "" {
+		if err := runCtx.Err(); err != nil {
+			return err
+		}
+		return publishVerificationJSON(filepath.Join(home, "result.json"), destination)
+	}
+	return nil
+}
+
+func publishVerificationJSON(src, dest string) error {
+	const limit = 16 * 1024 * 1024
+	if info, err := os.Lstat(src); err != nil || !info.Mode().IsRegular() {
+		return errors.New("host verification did not produce a regular JSON file")
+	}
+	chosen, err := os.Open(src)
+	if err != nil {
+		return errors.New("cannot open host verification output")
+	}
+	defer chosen.Close()
+	body, err := io.ReadAll(io.LimitReader(chosen, limit+1))
+	if err != nil || len(body) > limit || !json.Valid(body) {
+		return errors.New("host verification output is invalid JSON or exceeds the size limit")
+	}
+	temp, err := os.CreateTemp(filepath.Dir(dest), ".af-verified-*")
+	if err != nil {
+		return errors.New("cannot stage the verified output beside its destination")
+	}
+	name := temp.Name()
+	defer os.Remove(name)
+	_, writeErr := temp.Write(body)
+	syncErr := temp.Sync()
+	closeErr := temp.Close()
+	if writeErr != nil || syncErr != nil || closeErr != nil || os.Rename(name, dest) != nil {
+		return errors.New("cannot publish the verified output")
 	}
 	return nil
 }

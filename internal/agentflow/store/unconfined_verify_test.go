@@ -1,6 +1,9 @@
 package store
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 func TestUnconfinedVerificationModel(t *testing.T) {
 	for _, tc := range []struct {
@@ -21,4 +24,33 @@ func TestUnconfinedVerificationModel(t *testing.T) {
 			t.Errorf("%s / %s: got %v, want %v", tc.backend, tc.model, got, tc.want)
 		}
 	}
+}
+
+func TestUnconfinedVerificationGrantRevokedOnBackendChanges(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openTemp(t)
+	b := Backend{Name: "grok", APIType: "grok", Slots: 1, Models: []BackendModel{{Model: "grok-4.7"}}}
+	require := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertOff := func() {
+		t.Helper()
+		loaded, err := s.GetBackend(ctx, b.Name)
+		require(err)
+		if loaded.UnconfinedVerification {
+			t.Fatal("earlier grant was restored without the owner")
+		}
+	}
+	require(s.CreateBackend(ctx, "owner", b))
+	require(s.SetUnconfinedVerification(ctx, "owner", b.Name, true))
+	require(s.RetireBackend(ctx, "operator", b.Name))
+	require(s.EnableBackend(ctx, "operator", b.Name))
+	assertOff()
+	require(s.SetUnconfinedVerification(ctx, "owner", b.Name, true))
+	b.APIType = "muse"
+	require(s.UpdateBackend(ctx, "operator", b))
+	assertOff()
 }
