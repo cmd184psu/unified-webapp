@@ -7,7 +7,7 @@ import { api, type CoordReport, type ExternalSeat } from './api.js';
 import { h, replace } from './dom.js';
 import { SeatTaskBacklog } from './seatbacklog.js';
 
-export type SeatsPageDeps = Pick<typeof api, 'coordStatus' | 'coordRun' | 'externalSeats' | 'seatQueue' | 'nudgeSeat' | 'seatTasks' | 'createSeatTask' | 'setSeatTaskState'>;
+export type SeatsPageDeps = Pick<typeof api, 'coordStatus' | 'coordRun' | 'externalSeats' | 'seatQueue' | 'nudgeSeat' | 'seatTasks' | 'createSeatTask' | 'setSeatTaskState' | 'deleteSeatTask'>;
 
 function seatState(s: ExternalSeat): string {
   if (!s.running) return 'no session';
