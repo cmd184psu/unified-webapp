@@ -238,6 +238,14 @@ func (e *Engine) advanceAttempt(ctx context.Context, c *chain) (bool, error) {
 	if last.Outcome == OutcomeInfraUnparseable && (last.Role == "worker" || last.Role == "cleanup") {
 		return true, e.fail(ctx, c, Failure{Kind: FailUnparseable, Stage: last})
 	}
+	// A risky task's reviewer that ended without a verdict does not get its
+	// stage retried as if nothing happened: the panel has not agreed, so the
+	// work goes back to the worker (AF-26). A rate limit, an unreachable host or
+	// a cancelled run is not the reviewer's word on the work and keeps the
+	// ordinary infrastructure retry.
+	if IsInfra(last.Outcome) && last.Role == "reviewer" && c.task.Risk == model.RiskRisky && reviewerUnanswered(last.Outcome) {
+		return true, e.fail(ctx, c, Failure{Kind: FailReview, Stage: last})
+	}
 	if IsInfra(last.Outcome) {
 		handled, err := e.handleInfra(ctx, c, last)
 		return handled, err

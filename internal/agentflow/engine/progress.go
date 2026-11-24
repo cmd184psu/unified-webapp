@@ -106,6 +106,8 @@ func (e *Engine) WorkerContext(ctx context.Context, project string, attemptID in
 		return "", err
 	}
 	fmt.Fprintf(&b, "\n## Repair attempt\n\nThe previous attempt (%d) ended %s. Your worktree still holds its changes: fix what is wrong, do not start over.\n", prev.N, prev.Outcome)
+	panel := reviewPanelSeats(stages)
+	panelWritten := false
 	for i := len(stages) - 1; i >= 0; i-- {
 		st := stages[i]
 		switch {
@@ -117,6 +119,12 @@ func (e *Engine) WorkerContext(ctx context.Context, project string, attemptID in
 			var m mergeReport
 			if json.Unmarshal(st.Parsed, &m) == nil && m.Kind == "conflict" {
 				b.WriteString("\nThe integration branch has been merged into your worktree and the files listed above contain conflict markers. Resolve them, keeping the intent of both sides.\n")
+			}
+		case st.Role == "reviewer" && !isMergeReview(st) && !isAcceptance(st) && !isResolver(st) && len(panel) > 1:
+			// A panel's findings go out once, merged and family-labelled (AF-26).
+			if !panelWritten {
+				writePanelFindings(&b, panel)
+				panelWritten = true
 			}
 		case st.Role == "reviewer" && st.Outcome == OutcomeRepair:
 			if r, err := schema.Parse[schema.ReviewOut](st.Parsed); err == nil {

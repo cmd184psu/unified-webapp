@@ -42,6 +42,25 @@ func (e *Engine) afterReview(ctx context.Context, c *chain, last model.Stage) (b
 	if more, err := e.askAnotherReviewer(ctx, c, last); more || err != nil {
 		return more, err
 	}
+	// A risky task merges only on a unanimous panel (AF-26): every seat passed,
+	// and enough different families did. Anything else is another rework, never
+	// a majority vote.
+	if c.task.Risk == model.RiskRisky {
+		set, err := e.deps.Store.EffectiveSettings(ctx, c.proj.Slug)
+		if err != nil {
+			return false, err
+		}
+		width := set.RiskyReviewPanel
+		if width <= 0 {
+			width = 2
+		}
+		if ok, why := panelUnanimous(c.stages, width); !ok {
+			if err := e.deps.Store.AppendProgress(ctx, c.task.ID, c.att.ID, "risky task: the review panel is not unanimous ("+why+"); reworking"); err != nil {
+				return false, err
+			}
+			return false, e.fail(ctx, c, Failure{Kind: FailReview, Stage: last})
+		}
+	}
 	if !c.proj.CleanupEnabled || c.hasStage("cleanup") {
 		return e.commitAndMerge(ctx, c, last)
 	}

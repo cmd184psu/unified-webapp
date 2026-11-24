@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -359,6 +360,145 @@ func reviewFindings(rep verify.VerifyReport, results []verify.CommandResult) str
 		out = []string{"1. Verify failed without a named check."}
 	}
 	return strings.Join(out, "\n")
+}
+
+// reviewPanelSeats returns one reviewer stage per reviewer seat: the seat's
+// latest stage. The merge reviewer, the acceptance check and the resolver
+// review judge something other than the task's work and are left out. Seats
+// are keyed by model, so a reviewer that timed out and was replaced counts as
+// its replacement.
+func reviewPanelSeats(stages []model.Stage) []model.Stage {
+	last := map[string]int{}
+	var order []string
+	for i, st := range stages {
+		if st.Role != "reviewer" || isMergeReview(st) || isAcceptance(st) || isResolver(st) {
+			continue
+		}
+		key := st.Model
+		if key == "" {
+			key = st.Backend
+		}
+		if _, ok := last[key]; !ok {
+			order = append(order, key)
+		}
+		last[key] = i
+	}
+	out := make([]model.Stage, 0, len(order))
+	for _, key := range order {
+		out = append(out, stages[last[key]])
+	}
+	return out
+}
+
+// panelSeatName labels a panel member by its reviewer family, with the model
+// beside it so two members of one family stay distinct.
+func panelSeatName(st model.Stage) string {
+	family := model.ModelFamily(st.Model)
+	if st.Model == "" || family == st.Model {
+		return family
+	}
+	return family + "/" + st.Model
+}
+
+// reviewerUnanswered reports whether a reviewer stage ended without a verdict of
+// its own: a stalled model or a reply that carried no readable verdict.
+func reviewerUnanswered(outcome string) bool {
+	return outcome == OutcomeInfraTimeout || outcome == OutcomeInfraUnparseable
+}
+
+// panelUnanimous is the verdict rule of a risky task's review panel: the task
+// passes only when EVERY seat passed. One CHANGES-REQUESTED from any member is
+// enough to send the work back, and a seat that ended without a verdict (a
+// timeout, an unreadable reply) never counts as a pass; there is no majority
+// vote. width is the project's risky_review_panel: the number of distinct
+// reviewer families that must have passed. It returns the reason when the
+// panel is not unanimous.
+func panelUnanimous(stages []model.Stage, width int) (bool, string) {
+	seats := reviewPanelSeats(stages)
+	if len(seats) == 0 {
+		return false, "no reviewer has judged the work"
+	}
+	sort.SliceStable(seats, func(i, j int) bool { return panelSeatName(seats[i]) < panelSeatName(seats[j]) })
+	families := map[string]bool{}
+	var dissent []string
+	for _, st := range seats {
+		if st.Outcome != OutcomePass {
+			dissent = append(dissent, fmt.Sprintf("%s ended %s", panelSeatName(st), st.Outcome))
+			continue
+		}
+		families[model.ModelFamily(st.Model)] = true
+	}
+	if len(dissent) > 0 {
+		return false, strings.Join(dissent, "; ")
+	}
+	if width > 1 && len(families) < width {
+		word := "families"
+		if len(families) == 1 {
+			word = "family"
+		}
+		return false, fmt.Sprintf("only %d reviewer %s passed; a risky task needs %d different ones", len(families), word, width)
+	}
+	return true, ""
+}
+
+// panelVerdictLabel is what a panel member said, in one word for the merged
+// list: a seat that was not asked to change anything passed, and a seat that
+// ended without a verdict is named by its stage outcome.
+func panelVerdictLabel(st model.Stage) string {
+	switch st.Outcome {
+	case OutcomePass:
+		return "PASS"
+	case OutcomeRepair:
+		return "CHANGES-REQUESTED"
+	case OutcomeBlocked:
+		return "BLOCKED"
+	}
+	return strings.ToUpper(st.Outcome)
+}
+
+// writePanelFindings merges every panel member's verdict and findings into ONE
+// list, so a rework gets a single instruction instead of one per reviewer. The
+// members are ordered by family and then model, and every line names the
+// reviewer's family, so two runs produce the same prompt (AF-26).
+func writePanelFindings(b *strings.Builder, stages []model.Stage) {
+	seats := reviewPanelSeats(stages)
+	sort.SliceStable(seats, func(i, j int) bool { return panelSeatName(seats[i]) < panelSeatName(seats[j]) })
+	b.WriteString("\n### Review panel: every verdict and finding\n\n")
+	b.WriteString("A risky task merges only when every panel member passes, so every finding below has to be fixed.\n\n")
+	for _, st := range seats {
+		label := fmt.Sprintf("[%s] %s", panelSeatName(st), panelVerdictLabel(st))
+		if st.Outcome == OutcomePass || st.Outcome == OutcomeRepair {
+			if r, err := schema.Parse[schema.ReviewOut](st.Parsed); err == nil {
+				if s := strings.TrimSpace(r.Summary); s != "" {
+					fmt.Fprintf(b, "- %s: %s\n", label, s)
+				} else {
+					fmt.Fprintf(b, "- %s\n", label)
+				}
+				for _, is := range r.Issues {
+					where := is.File
+					if is.File != "" && is.Line > 0 {
+						where = fmt.Sprintf("%s:%d", is.File, is.Line)
+					}
+					if where != "" {
+						fmt.Fprintf(b, "  - %s (%s)\n", is.Description, where)
+					} else {
+						fmt.Fprintf(b, "  - %s\n", is.Description)
+					}
+				}
+				continue
+			}
+		}
+		fmt.Fprintf(b, "- %s: no verdict from this reviewer (%s)\n", label, st.Outcome)
+	}
+	var prompts []string
+	for _, st := range seats {
+		if r, err := schema.Parse[schema.ReviewOut](st.Parsed); err == nil && strings.TrimSpace(r.RepairPrompt) != "" {
+			prompts = append(prompts, fmt.Sprintf("#### %s\n\n%s\n", panelSeatName(st), strings.TrimSpace(r.RepairPrompt)))
+		}
+	}
+	if len(prompts) > 0 {
+		b.WriteString("\n### Reviewer repair instructions\n\n" + strings.Join(prompts, "\n"))
+	}
 }
 
 func mustJSON(v any) []byte {
