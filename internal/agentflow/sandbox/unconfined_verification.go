@@ -25,6 +25,14 @@ type UnconfinedResult struct {
 	output      []byte
 }
 
+// ValidateVerificationPublication keeps the final destination out of the producer's arguments.
+func ValidateVerificationPublication(p config.AgentflowVerificationProfile) error {
+	if p.JSONOutput != "" && len(p.Args) != 0 {
+		return errors.New("host verification output producers cannot take arguments")
+	}
+	return nil
+}
+
 // Publish replaces the configured destination after the caller's checks pass.
 func (r UnconfinedResult) Publish(ctx context.Context) error {
 	if len(r.output) == 0 {
@@ -48,6 +56,9 @@ func (r UnconfinedResult) Publish(ctx context.Context) error {
 // Neither the task nor its project feedback commands supply arguments or environment.
 func RunUnconfined(ctx context.Context, p config.AgentflowVerificationProfile, dataDir string, worktree *os.Root) (UnconfinedResult, error) {
 	var result UnconfinedResult
+	if err := ValidateVerificationPublication(p); err != nil {
+		return result, err
+	}
 	if p.TimeoutSec < 1 || p.TimeoutSec > 300 {
 		return result, errors.New("invalid host verification timeout")
 	}
@@ -158,6 +169,12 @@ func readVerificationJSON(src string) ([]byte, error) {
 }
 
 func publishVerificationJSON(ctx context.Context, body []byte, dest string) error {
+	mode := os.FileMode(0o600)
+	if info, err := os.Lstat(dest); err == nil && info.Mode().IsRegular() {
+		mode = info.Mode().Perm()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return errors.New("host verification output must be a regular file")
+	}
 	temp, err := os.CreateTemp(filepath.Dir(dest), ".af-verified-*")
 	if err != nil {
 		return errors.New("cannot stage the verified output beside its destination")
@@ -165,9 +182,10 @@ func publishVerificationJSON(ctx context.Context, body []byte, dest string) erro
 	name := temp.Name()
 	defer os.Remove(name)
 	_, writeErr := temp.Write(body)
+	modeErr := temp.Chmod(mode)
 	syncErr := temp.Sync()
 	closeErr := temp.Close()
-	if writeErr != nil || syncErr != nil || closeErr != nil {
+	if writeErr != nil || modeErr != nil || syncErr != nil || closeErr != nil {
 		return errors.New("cannot stage the verified output")
 	}
 	if err := ctx.Err(); err != nil {

@@ -103,6 +103,8 @@ func TestUnconfinedVerificationRecordsAuthorizedRun(t *testing.T) {
 
 func TestUnconfinedOutputIsPublishedOnlyAfterVerifyPasses(t *testing.T) {
 	ctx := context.Background()
+	h := newStageHarness(t)
+	f := h.attemptStage("alpha", "verify")
 	outside := t.TempDir()
 	data := t.TempDir()
 	worktree := filepath.Join(data, "worktree")
@@ -141,15 +143,30 @@ func TestUnconfinedOutputIsPublishedOnlyAfterVerifyPasses(t *testing.T) {
 	}
 	assert(oldJSON)
 	checks := []verify.Check{{Name: "unconfined_verification", Pass: true}, {Name: "feedback", Pass: false}}
-	res, err := reportResult(ctx, verify.VerifyReport{Checks: checks}, output)
+	res, err := h.eng.reportResult(ctx, f.payload, verify.VerifyReport{Checks: checks}, true, output)
 	if err != nil || res.Outcome != OutcomeRepair {
 		t.Fatalf("failed feedback = %+v, %v; want repair", res, err)
 	}
 	assert(oldJSON)
 	checks[1].Pass = true
-	res, err = reportResult(ctx, verify.VerifyReport{Checks: checks, Pass: true}, output)
+	green := verify.VerifyReport{Checks: checks, Pass: true}
+	res, err = h.eng.reportResult(ctx, f.payload, green, true, output)
 	if err != nil || res.Outcome != OutcomePass {
 		t.Fatalf("passed feedback = %+v, %v; want pass", res, err)
 	}
 	assert(newJSON)
+	writeFile(t, dest, oldJSON)
+	edited := model.TaskDef{Key: "T1", Phase: "P1", Title: "first", Prompt: "verify the next fixture", Acceptance: []string{"it works"}}
+	q, err := h.st.EditTask(ctx, "t", f.payload.Effort, edited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.st.ApproveQueue(ctx, "t", f.payload.Effort, q.Hash); err != nil {
+		t.Fatal(err)
+	}
+	res, err = h.eng.reportResult(ctx, f.payload, green, true, output)
+	if err != nil || res.Outcome != OutcomeDiscarded {
+		t.Fatalf("stale verification = %+v, %v; want discarded", res, err)
+	}
+	assert(oldJSON)
 }

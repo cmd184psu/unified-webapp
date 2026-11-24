@@ -2,10 +2,33 @@ package sandbox
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"cmd184psu/unified-webapp/internal/platform/config"
 )
+
+func TestUnconfinedVerificationRejectsDirectOutputDestination(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "fixture.json")
+	executable := filepath.Join(dir, "producer")
+	const producer = "#!/bin/sh\nprintf '%s' '{}' > \"$AF_VERIFICATION_OUTPUT\"\n"
+	if err := os.WriteFile(executable, []byte(producer), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256([]byte(producer))
+	profile := config.AgentflowVerificationProfile{
+		Executable: executable, Directory: dir, SHA256: hex.EncodeToString(digest[:]),
+		Args: []string{dest}, TimeoutSec: 10, JSONOutput: dest,
+	}
+	if _, err := RunUnconfined(context.Background(), profile, t.TempDir(), nil); err == nil || !strings.Contains(err.Error(), "cannot take arguments") {
+		t.Fatalf("output producer accepted a destination argument: %v", err)
+	}
+}
 
 func TestUnconfinedVerificationPublishJSON(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "candidate.json")
@@ -13,6 +36,9 @@ func TestUnconfinedVerificationPublishJSON(t *testing.T) {
 	const original = `{"version":1}`
 	const updated = `{"version":2}`
 	if err := os.WriteFile(dest, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dest, 0o640); err != nil {
 		t.Fatal(err)
 	}
 	assert := func(want string) {
@@ -47,6 +73,13 @@ func TestUnconfinedVerificationPublishJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	assert(updated)
+	info, err := os.Stat(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o640 {
+		t.Fatalf("published mode = %o; want 640", mode)
+	}
 }
 
 func TestUnconfinedVerificationRejectsUnapprovedInputPaths(t *testing.T) {

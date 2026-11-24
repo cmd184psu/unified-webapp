@@ -95,16 +95,7 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 			return StageResult{}, err
 		}
 	}
-	if rep.Pass && requested {
-		stale, err := e.stale(ctx, p)
-		if err != nil {
-			return StageResult{}, err
-		}
-		if stale {
-			return StageResult{Outcome: OutcomeDiscarded, Raw: "verify queue changed before output publication"}, nil
-		}
-	}
-	return reportResult(ctx, rep, hostOutput)
+	return e.reportResult(ctx, p, rep, requested, hostOutput)
 }
 
 // withTimeout applies verify_timeout; zero means none.
@@ -117,7 +108,7 @@ func withTimeout(ctx context.Context, d time.Duration) (context.Context, context
 
 // reportResult turns a report into the stage result: pass when green, repair
 // with the failing checks listed otherwise. The report is the parsed output.
-func reportResult(ctx context.Context, rep verify.VerifyReport, hostOutput sandbox.UnconfinedResult) (StageResult, error) {
+func (e *Engine) reportResult(ctx context.Context, p StagePayload, rep verify.VerifyReport, requested bool, hostOutput sandbox.UnconfinedResult) (StageResult, error) {
 	b, err := json.Marshal(rep)
 	if err != nil {
 		return StageResult{}, err
@@ -127,6 +118,15 @@ func reportResult(ctx context.Context, rep verify.VerifyReport, hostOutput sandb
 		res.Outcome = OutcomeRepair
 		res.Raw = "verify failed: " + failingChecks(rep)
 		return res, nil
+	}
+	if rep.Pass && requested {
+		stale, err := e.stale(ctx, p)
+		if err != nil {
+			return StageResult{}, err
+		}
+		if stale {
+			return StageResult{Outcome: OutcomeDiscarded, Raw: "verify queue changed before output publication"}, nil
+		}
 	}
 	if err := hostOutput.Publish(ctx); err != nil {
 		return StageResult{}, fmt.Errorf("publish host verification output: %w", err)

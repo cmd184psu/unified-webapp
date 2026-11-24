@@ -72,6 +72,9 @@ func validateUnconfinedProfiles(profiles []config.AgentflowVerificationProfile) 
 		if err := sandbox.ValidateVerificationInputs(p.TaskInputs); err != nil {
 			return fmt.Errorf("engine: invalid input list for unconfined verification profile %d: %w", i+1, err)
 		}
+		if err := sandbox.ValidateVerificationPublication(p); err != nil {
+			return fmt.Errorf("engine: invalid output configuration for unconfined verification profile %d: %w", i+1, err)
+		}
 		key := target{p.Project, p.Effort, p.Task}
 		if seen[key] {
 			return fmt.Errorf("engine: duplicate unconfined verification task profile %d", i+1)
