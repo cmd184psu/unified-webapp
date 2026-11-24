@@ -631,3 +631,10 @@ A strip above a project's tabs says what the project is doing, whichever tab is 
 **A worker that says it is blocked is checked before you are asked.** (H12) A first claim of being blocked ("the file does not exist", "I need an API key") ends the attempt as an ordinary failure with the fingerprint `blocked`, and the next attempt goes to a different model, with the claim in its prompt and a note that it may be a mistake (a weak model can invent a path or misread the task). Only a second claim, on the very next attempt, halts the task as `needs_input` with the worker's reason. A reviewer's block is not changed.
 
 **Starting a clean test run.** The Overview tab's **Drop all projects** button (`POST /api/projects/_all_` with `{"confirm": true}`; without the confirmation it is a 400) removes every project, with its efforts, tasks, attempts, stages, strikes and statistics, so a full trial starts from empty Projects, Board and Stats screens. The button asks first and says what goes and what stays. Active efforts are abandoned and runs are stopped; no manual stopping is needed. It keeps the configuration (backends, models, tiers, tool flags, API keys, candidate lists, settings) and leaves your repositories and their `agentflow/*` branches alone (the response lists the leftover branches and the commands that delete them). Before removing anything it saves a copy of the whole database, failure history and strikes included, under `<data_dir>/archive/` and returns its path as `archive`. Deleting the database file instead would also delete the configuration.
+
+## make verify
+
+Run `make verify` (`BASE=` ref, `TEST=` name, `MAX_LINES=` n, `JSON=1`) as the last step
+before delivering: it proves the branch is a clean commit on its base and checks gofmt,
+vet, tests, size, scope, migrations, secrets and web in the current worktree without
+changing it, then prints `VERIFY: PASS` (exit 0) or `VERIFY: FAIL (n)` (exit 1).
