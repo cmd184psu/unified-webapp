@@ -271,24 +271,22 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 		// per task), so the work is linear in the task count, never quadratic
 		// across tasks or over the whole history. The global item budget is
 		// enforced in Attention via capConflictingGuidance.
-		{
-			tasks, tverr := e.deps.Store.ListTasks(ctx, ef.ID)
-			if tverr == nil {
-				for _, t := range tasks {
-					entries, err := e.deps.Store.ListProgress(ctx, t.ID, attentionNotesPerTask)
-					if err != nil || len(entries) < 2 {
-						continue
-					}
-					// Every fetched entry (oldest first), so two notes on one
-					// task can clash with each other.
-					for i := 0; i < len(entries); i++ {
-						for j := i + 1; j < len(entries); j++ {
-							ra := rulings.Issues{Issues: []rulings.SchemaIssue{{Description: entries[i]}}}
-							rb := rulings.Issues{Issues: []rulings.SchemaIssue{{Description: entries[j]}}}
-							if rulings.ContradictIssues(ra, rb) {
-								add("conflicting_guidance", t.Key, fmt.Sprintf("conflicting guidance between notes for %s and %s", t.Key, t.Key), time.Now())
-							}
-						}
+		for _, t := range tasks {
+			if status[t.Key].Done() {
+				continue
+			}
+			entries, err := e.deps.Store.ListProgress(ctx, t.ID, attentionNotesPerTask)
+			if err != nil || len(entries) < 2 {
+				continue
+			}
+		notePairs:
+			for i, entry := range entries {
+				ra := rulings.Issues{Issues: []rulings.SchemaIssue{{Description: entry}}}
+				for _, other := range entries[i+1:] {
+					rb := rulings.Issues{Issues: []rulings.SchemaIssue{{Description: other}}}
+					if rulings.ContradictIssues(ra, rb) {
+						add("conflicting_guidance", t.Key, fmt.Sprintf("conflicting guidance between notes for %s", t.Key), time.Now())
+						break notePairs
 					}
 				}
 			}
