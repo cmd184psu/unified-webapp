@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -518,4 +521,167 @@ func validateFixtureSourceSchema(ctx context.Context, db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+// fixtureProjection contains only synthetic text, constrained classifications, and
+// integer relationship keys. Service configuration and operational state are omitted.
+type fixtureProjection struct {
+	table, columns, query string
+}
+
+var fixtureProjections = []fixtureProjection{
+	{"projects", "slug,repo_path,model_scope,created,updated", `SELECT 'project-' || (SELECT count(*) FROM projects p2 WHERE p2.slug <= p.slug), '/fixture', 'local', 0, 0 FROM projects p`},
+	{"efforts", "id,project,title,status,created,updated", `SELECT CAST(e.id AS INTEGER), 'project-' || (SELECT count(*) FROM projects p WHERE p.slug <= e.project), 'Synthetic effort', CASE WHEN e.status IN ('complete','abandoned') THEN e.status ELSE 'complete' END, 0, 0 FROM efforts e`},
+	{"documents", "effort,kind,revision,json,created_by,created", `SELECT CAST(effort AS INTEGER), CASE kind WHEN 'frd' THEN 'frd' WHEN 'plan' THEN 'plan' ELSE 'review' END, CAST(revision AS INTEGER), '{}', 'fixture', 0 FROM documents`},
+	{"approvals", "effort,kind,revision,approved_by,at", `SELECT CAST(effort AS INTEGER), CASE kind WHEN 'frd' THEN 'frd' ELSE 'plan' END, CAST(revision AS INTEGER), 'fixture', 0 FROM approvals`},
+	{"queues", "id,effort,revision,hash,status", `SELECT CAST(id AS INTEGER), CAST(effort AS INTEGER), CAST(revision AS INTEGER), 'fixture', CASE status WHEN 'approved' THEN 'approved' ELSE 'draft' END FROM queues`},
+	{"tasks", "id,queue,task_key,title,prompt,acceptance_json,files_touched_json", `SELECT CAST(id AS INTEGER), CAST(queue AS INTEGER), 'task-' || CAST(id AS INTEGER), 'Synthetic task', '', '[]', '[]' FROM tasks`},
+	{"task_deps", "task,depends_on", `SELECT CAST(task AS INTEGER), CAST(depends_on AS INTEGER) FROM task_deps`},
+	{"attempts", "id,task,n,kind,outcome,started", `SELECT CAST(id AS INTEGER), CAST(task AS INTEGER), CAST(n AS INTEGER), CASE kind WHEN 'repair' THEN 'repair' ELSE 'normal' END, CASE outcome WHEN '' THEN '' ELSE 'passed' END, 0 FROM attempts`},
+	{"stages", "id,attempt,effort,role,state", `SELECT CAST(id AS INTEGER), CAST(attempt AS INTEGER), CAST(effort AS INTEGER), CASE role WHEN 'worker' THEN 'worker' WHEN 'reviewer' THEN 'reviewer' WHEN 'planner' THEN 'planner' WHEN 'architect' THEN 'architect' WHEN 'critic' THEN 'critic' WHEN 'compiler' THEN 'compiler' WHEN 'verify' THEN 'verify' WHEN 'merge' THEN 'merge' WHEN 'cleanup' THEN 'cleanup' WHEN 'merger' THEN 'merger' ELSE 'coordinator' END, CASE state WHEN 'queued' THEN 'queued' WHEN 'running' THEN 'running' ELSE 'done' END FROM stages`},
+	{"baselines", "id,effort,commit_sha,report_json,at", `SELECT CAST(id AS INTEGER), CAST(effort AS INTEGER), 'fixture', '{}', 0 FROM baselines`},
+	{"decision_inbox", "id,effort,task,ruling_id,proposed_by,proposed_text,status,created", `SELECT CAST(id AS INTEGER), CAST(effort AS INTEGER), CAST(task AS INTEGER), 'fixture', 'fixture', '', CASE status WHEN 'confirmed' THEN 'confirmed' WHEN 'rejected' THEN 'rejected' ELSE 'pending' END, 0 FROM decision_inbox`},
+	{"frd_parts", "effort,n,title,json", `SELECT CAST(effort AS INTEGER), CAST(n AS INTEGER), 'Synthetic part', '{}' FROM frd_parts`},
+	{"infra_retries", "id,task,stage,reason,at", `SELECT CAST(id AS INTEGER), CAST(task AS INTEGER), CAST(stage AS INTEGER), '', 0 FROM infra_retries`},
+	{"overrides", "task,actor,reason,at", `SELECT CAST(task AS INTEGER), 'fixture', '', 0 FROM overrides`},
+	{"progress_log", "id,task,attempt,entry,at", `SELECT CAST(id AS INTEGER), CAST(task AS INTEGER), CAST(attempt AS INTEGER), '', 0 FROM progress_log`},
+	{"task_resets", "id,task,after_attempt_id,after_infra_id,actor,at", `SELECT CAST(id AS INTEGER), CAST(task AS INTEGER), CAST(after_attempt_id AS INTEGER), CAST(after_infra_id AS INTEGER), 'fixture', 0 FROM task_resets`},
+	{"reviews", "id,project,branch,created", `SELECT CAST(id AS INTEGER), 'project-' || CAST(id AS INTEGER), 'fixture', 0 FROM reviews`},
+	{"seat_tasks", "id,title,created,updated", `SELECT CAST(id AS INTEGER), 'Synthetic task', 0, 0 FROM seat_tasks`},
+	{"backends", "name,host,api_type,slots,created,updated", `SELECT 'backend-' || row_number() OVER (ORDER BY name), '', 'ollama', 1, 0, 0 FROM backends`},
+	{"peers", "name,base_url,paired_at", `SELECT 'peer-' || row_number() OVER (ORDER BY name), '', 0 FROM peers`},
+}
+
+// ExportPromotionFixture writes a scrubbed fixture atomically to a distinct path.
+// Only the projections above contribute rows; service and configuration tables stay empty.
+func ExportPromotionFixture(ctx context.Context, source, destination string) error {
+	if source == "" || destination == "" {
+		return fmt.Errorf("source and destination are required")
+	}
+	srcPath, err := filepath.Abs(source)
+	if err != nil {
+		return err
+	}
+	dstPath, err := filepath.Abs(destination)
+	if err != nil {
+		return err
+	}
+	srcInfo, err := os.Stat(srcPath)
+	if err != nil {
+		return fmt.Errorf("source: %w", err)
+	}
+	if dstInfo, statErr := os.Stat(dstPath); statErr == nil {
+		if os.SameFile(srcInfo, dstInfo) {
+			return fmt.Errorf("source and destination must be distinct")
+		}
+	} else if !os.IsNotExist(statErr) {
+		return statErr
+	}
+	if srcPath == dstPath {
+		return fmt.Errorf("source and destination must be distinct")
+	}
+	uri := (&url.URL{Scheme: "file", Path: srcPath, RawQuery: "mode=ro"}).String()
+	src, err := sql.Open("sqlite", uri)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	src.SetMaxOpenConns(1)
+	if err = validateFixtureSourceSchema(ctx, src); err != nil {
+		return err
+	}
+	tx, err := src.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	tmp, err := os.CreateTemp(filepath.Dir(dstPath), ".promotion-fixture-*.sqlite")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if err = tmp.Close(); err != nil {
+		os.Remove(tmpPath)
+		return err
+	}
+	defer os.Remove(tmpPath)
+	dst, err := sql.Open("sqlite", tmpPath)
+	if err != nil {
+		return err
+	}
+	dst.SetMaxOpenConns(1)
+	err = buildPromotionFixture(ctx, tx, dst)
+	closeErr := dst.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, dstPath)
+}
+
+func buildPromotionFixture(ctx context.Context, src *sql.Tx, dst *sql.DB) error {
+	if _, err := dst.ExecContext(ctx, fixtureSchemaDDL); err != nil {
+		return fmt.Errorf("create fixture: %w", err)
+	}
+	for _, p := range fixtureProjections {
+		rows, err := src.QueryContext(ctx, p.query)
+		if err != nil {
+			return fmt.Errorf("project %s: %w", p.table, err)
+		}
+		columns, err := rows.Columns()
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		placeholders := strings.TrimRight(strings.Repeat("?,", len(columns)), ",")
+		stmt, err := dst.PrepareContext(ctx, "INSERT INTO "+p.table+" ("+p.columns+") VALUES ("+placeholders+")")
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		count := 0
+		for rows.Next() {
+			values := make([]any, len(columns))
+			pointers := make([]any, len(columns))
+			for i := range values {
+				pointers[i] = &values[i]
+			}
+			if err = rows.Scan(pointers...); err == nil {
+				_, err = stmt.ExecContext(ctx, values...)
+			}
+			if err != nil {
+				break
+			}
+			count++
+		}
+		if err == nil {
+			err = rows.Err()
+		}
+		rows.Close()
+		stmt.Close()
+		if err != nil {
+			return fmt.Errorf("export %s: %w", p.table, err)
+		}
+		var actual int
+		if err = dst.QueryRowContext(ctx, "SELECT count(*) FROM "+p.table).Scan(&actual); err != nil {
+			return err
+		}
+		if actual != count {
+			return fmt.Errorf("fixture %s count: got %d, want %d", p.table, actual, count)
+		}
+	}
+	rows, err := dst.QueryContext(ctx, "PRAGMA foreign_key_check")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if rows.Next() {
+		return fmt.Errorf("fixture foreign key violation")
+	}
+	return rows.Err()
 }

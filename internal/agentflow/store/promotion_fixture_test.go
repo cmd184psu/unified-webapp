@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"database/sql"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -75,5 +77,129 @@ func TestFixtureAllowlistCoversSmokeIdentifiers(t *testing.T) {
 				t.Errorf("%s.%s missing from fixture allowlist", table, field)
 			}
 		}
+	}
+}
+
+func TestExportPromotionFixtureLinkedRows(t *testing.T) {
+	dir := t.TempDir()
+	source, destination := filepath.Join(dir, "source.db"), filepath.Join(dir, "fixture.db")
+	db, err := sql.Open("sqlite", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(fixtureSchemaDDL); err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+ INSERT INTO projects(slug,repo_path,model_scope,created,updated) VALUES ('private-project','/secret','any',1,1);
+ INSERT INTO efforts(id,project,title,status,created,updated) VALUES (7,'private-project','private title','running',1,1);
+ INSERT INTO documents(effort,kind,revision,json,created_by,created) VALUES (7,'plan',1,'{}','private',1);
+ INSERT INTO approvals(effort,kind,revision,approved_by,at) VALUES (7,'plan',1,'private',1);
+ INSERT INTO queues(id,effort,revision,hash,status) VALUES (8,7,1,'private','approved');
+ INSERT INTO tasks(id,queue,task_key,title,prompt,acceptance_json,files_touched_json) VALUES (9,8,'private','private','private','[]','[]'),(10,8,'other','private','private','[]','[]');
+ INSERT INTO task_deps(task,depends_on) VALUES (10,9);
+ INSERT INTO attempts(id,task,n,kind,started) VALUES (11,9,1,'normal',1);
+ INSERT INTO stages(id,attempt,role,state) VALUES (12,11,'worker','done');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = ExportPromotionFixture(context.Background(), source, destination); err != nil {
+		t.Fatal(err)
+	}
+	fixture, err := sql.Open("sqlite", destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fixture.Close()
+	var count int
+	if err = fixture.QueryRow(`SELECT count(*) FROM projects p JOIN efforts e ON e.project=p.slug JOIN queues q ON q.effort=e.id JOIN tasks t ON t.queue=q.id JOIN attempts a ON a.task=t.id JOIN stages s ON s.attempt=a.id JOIN documents d ON d.effort=e.id JOIN approvals ap ON ap.effort=d.effort AND ap.kind=d.kind AND ap.revision=d.revision`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("linked rows = %d, error %v", count, err)
+	}
+	for table, want := range map[string]int{"projects": 1, "efforts": 1, "queues": 1, "tasks": 2, "task_deps": 1, "attempts": 1, "stages": 1, "documents": 1, "approvals": 1} {
+		if err = fixture.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != want {
+			t.Fatalf("%s count = %d, error %v", table, count, err)
+		}
+	}
+	rows, err := fixture.Query("PRAGMA foreign_key_check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if rows.Next() {
+		t.Fatal("foreign key violation")
+	}
+	if err = rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExportPromotionFixtureSensitiveCanaries(t *testing.T) {
+	dir := t.TempDir()
+	source, destination := filepath.Join(dir, "source.db"), filepath.Join(dir, "fixture.db")
+	db, err := sql.Open("sqlite", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(fixtureSchemaDDL); err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+ INSERT INTO projects(slug,repo_path,model_scope,created,updated,worker_env_json) VALUES ('canary-project','canary-path','any',1,1,'canary-env');
+ INSERT INTO backends(name,host,api_type,slots,created,updated,api_key) VALUES ('canary-backend','canary-host','ollama',1,1,1,'canary-credential');
+ INSERT INTO peers(name,base_url,paired_at) VALUES ('canary-peer','canary-url',1);
+ INSERT INTO settings(key,value) VALUES ('canary-setting','canary-value');
+ INSERT INTO botchat_state(key,value) VALUES ('canary-service','canary-content');
+ INSERT INTO peer_inbound(peer_name,key_hash) VALUES ('canary-peer','canary-key');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = ExportPromotionFixture(context.Background(), source, destination); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "canary-") {
+		t.Fatal("source canary present in fixture bytes")
+	}
+	fixture, err := sql.Open("sqlite", destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fixture.Close()
+	for table, want := range map[string]int{"projects": 1, "backends": 1, "peers": 1, "settings": 0, "botchat_state": 0, "peer_inbound": 0} {
+		var count int
+		if err = fixture.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != want {
+			t.Fatalf("%s count = %d, error %v", table, count, err)
+		}
+	}
+	// A rejected source must not replace an existing fixture.
+	db, err = sql.Open("sqlite", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("ALTER TABLE projects ADD COLUMN secret TEXT"); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if err = ExportPromotionFixture(context.Background(), source, destination); err == nil {
+		t.Fatal("expected schema rejection")
+	}
+	after, err := os.ReadFile(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != string(after) {
+		t.Fatal("existing fixture changed after failed export")
+	}
+	if err = ExportPromotionFixture(context.Background(), source, source); err == nil {
+		t.Fatal("accepted identical paths")
 	}
 }
