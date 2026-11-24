@@ -233,7 +233,7 @@ func (e *Engine) feedback(ctx context.Context, c *chain, rep *verify.VerifyRepor
 	if err != nil {
 		return nil, err
 	}
-	cmds, err := verify.Commands(c.proj.FeedbackCmds, wt)
+	cmds, err := e.feedbackCommands(c.proj, c.eff.ID, wt)
 	if err != nil {
 		return nil, err
 	}
@@ -314,7 +314,7 @@ func (e *Engine) ensureBaseline(ctx context.Context, proj store.Project, effort 
 	if err != nil {
 		return err
 	}
-	cmds, err := verify.Commands(proj.FeedbackCmds, intWT)
+	cmds, err := e.feedbackCommands(proj, effort, intWT)
 	if err != nil {
 		return err
 	}
@@ -329,7 +329,7 @@ func (e *Engine) ensureBaseline(ctx context.Context, proj store.Project, effort 
 		if err != nil {
 			return err
 		}
-		if cmds, err = verify.Commands(proj.FeedbackCmds, wt); err != nil {
+		if cmds, err = e.feedbackCommands(proj, effort, wt); err != nil {
 			return err
 		}
 		spec, err := e.feedbackSpec(proj, wt, admin, home, proj.Toolchains)

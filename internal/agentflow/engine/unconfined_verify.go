@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -91,6 +92,30 @@ func (e *Engine) unconfinedProfile(project string, effort int64, task string) (c
 		}
 	}
 	return config.AgentflowVerificationProfile{}, false
+}
+
+func (e *Engine) feedbackCommands(project store.Project, effort int64, worktree string) ([]verify.Argv, error) {
+	commands, err := verify.Commands(project.FeedbackCmds, worktree)
+	if err != nil {
+		return nil, err
+	}
+	hasHostProfile := slices.ContainsFunc(e.deps.UnconfinedVerificationProfiles, func(profile config.AgentflowVerificationProfile) bool {
+		return profile.Project == project.Slug && profile.Effort == effort
+	})
+	if hasHostProfile && slices.ContainsFunc(commands, isHostToolFeedback) {
+		return nil, store.Invalid("feedback_cmds", "C# and Godot checks for this effort belong in its named host verification profile")
+	}
+	return commands, nil
+}
+
+func isHostToolFeedback(command verify.Argv) bool {
+	name := strings.ToLower(filepath.Base(command[0]))
+	switch name {
+	case "dotnet", "dotnet.exe", "msbuild", "msbuild.exe", "godot", "godot4", "godot-mono", "godot_mono":
+		return true
+	default:
+		return strings.HasPrefix(name, "godot_v")
+	}
 }
 
 func (e *Engine) unconfinedWorker(ctx context.Context, c *chain, queueHash string) (model.Stage, bool, error) {

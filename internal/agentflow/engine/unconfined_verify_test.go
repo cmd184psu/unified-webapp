@@ -101,6 +101,23 @@ func TestUnconfinedVerificationRecordsAuthorizedRun(t *testing.T) {
 	expect(false)
 }
 
+func TestUnconfinedVerificationRejectsSandboxedHostFeedback(t *testing.T) {
+	e := &Engine{deps: Deps{UnconfinedVerificationProfiles: []config.AgentflowVerificationProfile{{Project: "game", Effort: 2, Task: "T1"}}}}
+	for _, command := range []string{"dotnet test", "/usr/bin/msbuild Game.csproj", "/opt/Godot_v4.4.1-stable_mono_linux.x86_64 --headless"} {
+		project := store.Project{Slug: "game", FeedbackCmds: []string{command}}
+		if _, err := e.feedbackCommands(project, 2, ""); err == nil {
+			t.Errorf("host command was accepted as sandbox feedback: %s", command)
+		}
+		if got, err := e.feedbackCommands(project, 1, ""); err != nil || len(got) != 1 || got[0].String() != command {
+			t.Errorf("feedback on an effort without a host profile = %v, %v", got, err)
+		}
+	}
+	project := store.Project{Slug: "game", FeedbackCmds: []string{"go test ./..."}}
+	if got, err := e.feedbackCommands(project, 2, ""); err != nil || len(got) != 1 || got[0].String() != "go test ./..." {
+		t.Errorf("ordinary sandbox feedback = %v, %v", got, err)
+	}
+}
+
 func TestUnconfinedOutputIsPublishedOnlyAfterVerifyPasses(t *testing.T) {
 	ctx := context.Background()
 	h := newStageHarness(t)
