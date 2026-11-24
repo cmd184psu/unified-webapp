@@ -575,10 +575,25 @@ const (
 // Everything else (backends, models, limits, projects) lives in the module's
 // own database under DataDir.
 type AgentflowConfig struct {
-	StaticDir                   string `json:"static_dir"`
-	DataDir                     string `json:"data_dir"`
-	SSEMaxSubscribers           int    `json:"-"`
-	UnconfinedVerificationOwner string `json:"unconfined_verification_owner,omitempty"`
+	StaticDir                      string                         `json:"static_dir"`
+	DataDir                        string                         `json:"data_dir"`
+	SSEMaxSubscribers              int                            `json:"-"`
+	UnconfinedVerificationOwner    string                         `json:"unconfined_verification_owner,omitempty"`
+	UnconfinedVerificationProfiles []AgentflowVerificationProfile `json:"unconfined_verification_profiles,omitempty"`
+}
+
+// AgentflowVerificationProfile grants an exact host command to one task.
+// Only the server configuration can define a profile.
+type AgentflowVerificationProfile struct {
+	Name       string   `json:"name"`
+	Project    string   `json:"project"`
+	Effort     int64    `json:"effort"`
+	Task       string   `json:"task"`
+	Executable string   `json:"executable"`
+	SHA256     string   `json:"sha256"`
+	Args       []string `json:"args"`
+	Directory  string   `json:"directory"`
+	TimeoutSec int      `json:"timeout_seconds"`
 }
 
 // DefaultConfig returns a Config populated with safe defaults.

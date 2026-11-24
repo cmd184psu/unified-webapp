@@ -257,6 +257,23 @@ func (e *Engine) advanceAttempt(ctx context.Context, c *chain) (bool, error) {
 	}
 	switch last.Role {
 	case "worker":
+		if _, requested := e.unconfinedProfile(c.proj.Slug, c.eff.ID, c.task.Key); requested {
+			_, eligible, err := e.unconfinedWorker(ctx, c, last.QueueHash)
+			if err != nil {
+				return false, err
+			}
+			if !eligible {
+				if c.task.WaitingReason == unconfinedVerificationWait {
+					return false, nil
+				}
+				return false, e.deps.Store.SetWaitingReason(ctx, c.task.ID, unconfinedVerificationWait)
+			}
+			if c.task.WaitingReason == unconfinedVerificationWait {
+				if err := e.deps.Store.SetWaitingReason(ctx, c.task.ID, ""); err != nil {
+					return false, err
+				}
+			}
+		}
 		return true, e.submitVerify(ctx, c, last)
 	case "cleanup":
 		return e.afterCleanup(ctx, c, last)

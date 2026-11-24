@@ -361,7 +361,7 @@ func (e *Engine) dispatchOne(ctx context.Context, v *view, p store.Project) (boo
 			continue
 		}
 		e.needFor(v, p, t)
-		pk, reason := pickWorker(v, p, sticky, avoid, maxTier, dotnetTask(t))
+		pk, reason := pickWorker(v, p, sticky, avoid, maxTier, e.workerRequirements(p.Slug, ef.ID, t))
 		v.need = 0
 		if reason != "" {
 			errs = append(errs, e.setWaiting(ctx, t, reason))
@@ -436,12 +436,15 @@ func (e *Engine) setWaiting(ctx context.Context, t model.Task, reason string) er
 // way repeatedly (H7): they are passed over for another model, unless no other
 // model could ever serve, in which case the repeat is allowed so the task
 // reaches stuck instead of waiting for ever.
-func pickWorker(v *view, p store.Project, sticky string, avoid map[string]int, maxTier int, unconfined bool) (Pick, string) {
+func pickWorker(v *view, p store.Project, sticky string, avoid map[string]int, maxTier int, required workerRequirements) (Pick, string) {
 	var reasons []string
 	cands := v.candidates("worker", p.Slug)
-	skipSandboxed := func(c store.Candidate) string {
-		if unconfined && sandboxedBackend(v, c) {
+	skipExecution := func(c store.Candidate) string {
+		if required.dotnet && sandboxedBackend(v, c) {
 			return fmt.Sprintf("backend %s runs in the sandbox and this task needs an unconfined worker (dotnet)", c.Backend)
+		}
+		if required.hostVerification && !hostVerificationCandidate(v, c) {
+			return fmt.Sprintf("%s / %s is not approved for unconfined verification", c.Backend, c.Model)
 		}
 		return ""
 	}
@@ -453,7 +456,7 @@ func pickWorker(v *view, p store.Project, sticky string, avoid map[string]int, m
 			reasons = append(reasons, why)
 			continue
 		}
-		if why := skipSandboxed(c); why != "" {
+		if why := skipExecution(c); why != "" {
 			reasons = append(reasons, why)
 			continue
 		}
@@ -473,15 +476,15 @@ func pickWorker(v *view, p store.Project, sticky string, avoid map[string]int, m
 	if len(avoid) > 0 || maxTier > 0 {
 		ever := false
 		for _, c := range cands {
-			if avoid[c.Model] == 0 && tierOK(c) && skipReason(v, p, c, false) == "" && skipSandboxed(c) == "" {
+			if avoid[c.Model] == 0 && tierOK(c) && skipReason(v, p, c, false) == "" && skipExecution(c) == "" {
 				ever = true
 			}
 		}
 		if !ever { // nothing better could ever serve: relax the escalation first, then the avoidance
 			if maxTier > 0 {
-				return pickWorker(v, p, sticky, avoid, 0, unconfined)
+				return pickWorker(v, p, sticky, avoid, 0, required)
 			}
-			return pickWorker(v, p, sticky, nil, 0, unconfined)
+			return pickWorker(v, p, sticky, nil, 0, required)
 		}
 	}
 	return Pick{}, noEligible("worker", reasons)

@@ -79,6 +79,14 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 	}
 	toolchains := model.MergeToolchains(c.proj.Toolchains, model.TaskToolchains(c.task.TaskDef))
 	dotnet := model.HasToolchain(c.task.TaskDef, model.ToolchainDotnet)
+	if profile, requested := e.unconfinedProfile(c.proj.Slug, c.eff.ID, c.task.Key); rep.Pass && requested {
+		check, err := e.verifyOnHost(ctx, c, st, profile)
+		if err != nil {
+			return StageResult{}, err
+		}
+		rep.Checks = append(rep.Checks, check)
+		rep.Pass = check.Pass
+	}
 	if rep.Pass {
 		if _, err := e.feedback(ctx, c, &rep, c.att.Worktree, admin, filepath.Join(e.StageDir(st.ID), "home"), st.ID, set, c.touchedFiles(), toolchains, dotnet); err != nil {
 			return StageResult{}, err
