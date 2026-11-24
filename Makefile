@@ -77,8 +77,17 @@ check: web-verify test-web gates test
 # Last step before a delivery: ten ordered checks (base, gofmt, vet, tests,
 # size, scope, migrations, secrets, named test, web) in the current worktree,
 # without modifying it. See scripts/gates/delivery.mjs for the details.
+ifneq ($(filter verify,$(MAKECMDGOALS)),)
+MAKEFLAGS += --no-print-directory
+override BASE := $(value BASE)
+override TEST := $(value TEST)
+override MAX_LINES := $(value MAX_LINES)
+override JSON := $(value JSON)
+override TASK_FILES := $(value TASK_FILES)
+export BASE TEST MAX_LINES JSON TASK_FILES
+endif
 verify:
-	BASE="$(BASE)" TEST="$(TEST)" MAX_LINES="$(MAX_LINES)" JSON="$(JSON)" TASK_FILES="$(TASK_FILES)" node scripts/gates/delivery.mjs
+	@node "$(dir $(lastword $(MAKEFILE_LIST)))scripts/gates/delivery.mjs"
 
 # Installs the systemd unit, reloads systemd, and (re)starts the service.
 # Needs root: run as `sudo make install` or as a user with sudo rights.
