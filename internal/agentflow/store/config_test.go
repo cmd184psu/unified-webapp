@@ -55,6 +55,35 @@ func TestMigrationVersionsStrictlyIncreasingFromOne(t *testing.T) {
 	}
 }
 
+// TestMigrationsLadderIsSortedGaplessUnique guards the whole ladder: versions
+// must be sorted ascending, strictly consecutive from 1 with no gaps, and
+// free of duplicates. Slice-local checks (version == index+1) pass on every
+// colliding branch in isolation, so this ladder-wide assertion is what fails
+// when two branches claim the same number.
+func TestMigrationsLadderIsSortedGaplessUnique(t *testing.T) {
+	if len(migrations) == 0 {
+		t.Fatal("migrations ladder is empty")
+	}
+	seen := map[int]int{}
+	prev := 0
+	for i, m := range migrations {
+		if m.version <= prev {
+			t.Fatalf("migrations[%d].version = %d is not above previous version %d: ladder is not sorted ascending", i, m.version, prev)
+		}
+		if i > 0 && m.version != prev+1 {
+			t.Fatalf("gap in migrations ladder: version %d follows %d", m.version, prev)
+		}
+		if first, dup := seen[m.version]; dup {
+			t.Fatalf("duplicate version %d at migrations[%d] and migrations[%d]", m.version, first, i)
+		}
+		seen[m.version] = i
+		prev = m.version
+	}
+	if migrations[0].version != 1 {
+		t.Fatalf("migrations ladder starts at version %d, want 1", migrations[0].version)
+	}
+}
+
 func TestFreshDBHasNoBackendsOrProjects(t *testing.T) {
 	s, _ := openTemp(t)
 	for _, tbl := range []string{"backends", "backend_models", "role_candidates", "projects", "project_limits"} {
