@@ -22,11 +22,13 @@ func ValidateVerificationInputs(paths []string) error {
 	}
 	seen := make(map[string]bool, len(paths))
 	for _, name := range paths {
+		// Use a common spelling for metadata and duplicates across filesystems.
+		folded := strings.ToLower(name)
 		if name == "." || !fs.ValidPath(name) || strings.ContainsAny(name, "\\\x00") ||
-			slices.Contains(strings.Split(name, "/"), ".git") || seen[name] {
+			slices.Contains(strings.Split(folded, "/"), ".git") || seen[folded] {
 			return errors.New("invalid or duplicate host verification input path")
 		}
-		seen[name] = true
+		seen[folded] = true
 	}
 	return nil
 }
