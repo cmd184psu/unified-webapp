@@ -17,43 +17,63 @@ import (
 	"cmd184psu/unified-webapp/internal/platform/config"
 )
 
+// UnconfinedResult holds validated output until the verify stage can publish it.
+type UnconfinedResult struct {
+	InputSHA256 string
+	outputPath  string
+	dataDir     string
+	output      []byte
+}
+
+// Publish replaces the configured destination after the caller's checks pass.
+func (r UnconfinedResult) Publish(ctx context.Context) error {
+	if len(r.output) == 0 {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	dest, err := verificationDestination(r.outputPath, r.dataDir)
+	if err != nil {
+		return err
+	}
+	if dest != r.outputPath {
+		return errors.New("host verification output destination changed")
+	}
+	return publishVerificationJSON(ctx, r.output, dest)
+}
+
 // RunUnconfined executes one command from the trusted server configuration.
 // A caller must authorize and audit the run before calling this function.
 // Neither the task nor its project feedback commands supply arguments or environment.
-func RunUnconfined(ctx context.Context, p config.AgentflowVerificationProfile, dataDir string) error {
+func RunUnconfined(ctx context.Context, p config.AgentflowVerificationProfile, dataDir string, worktree *os.Root) (UnconfinedResult, error) {
+	var result UnconfinedResult
 	if p.TimeoutSec < 1 || p.TimeoutSec > 300 {
-		return errors.New("invalid host verification timeout")
+		return result, errors.New("invalid host verification timeout")
 	}
 	executable, err := approvedHostPath(p.Executable, dataDir)
 	if err != nil {
-		return err
+		return result, err
 	}
 	dir, err := approvedHostPath(p.Directory, dataDir)
 	if err != nil {
-		return err
+		return result, err
 	}
-	var destination string
 	if p.JSONOutput != "" {
-		if !filepath.IsAbs(p.JSONOutput) || filepath.Clean(p.JSONOutput) != p.JSONOutput {
-			return errors.New("invalid host verification output path")
-		}
-		parent, err := approvedHostPath(filepath.Dir(p.JSONOutput), dataDir)
+		result.outputPath, err = verificationDestination(p.JSONOutput, dataDir)
 		if err != nil {
-			return err
+			return result, err
 		}
-		destination = filepath.Join(parent, filepath.Base(p.JSONOutput))
-		if info, err := os.Lstat(destination); (err == nil && !info.Mode().IsRegular()) || (err != nil && !errors.Is(err, os.ErrNotExist)) {
-			return errors.New("host verification output must be a regular file")
-		}
+		result.dataDir = dataDir
 	}
 	home, err := os.MkdirTemp("", "af-verification-")
 	if err != nil {
-		return errors.New("cannot create verification temporary directory")
+		return result, errors.New("cannot create verification temporary directory")
 	}
 	defer os.RemoveAll(home)
 	command := filepath.Join(home, "verify")
 	if err := copyVerifiedExecutable(executable, command, p.SHA256); err != nil {
-		return err
+		return result, err
 	}
 
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(p.TimeoutSec)*time.Second)
@@ -61,7 +81,15 @@ func RunUnconfined(ctx context.Context, p config.AgentflowVerificationProfile, d
 	cmd := exec.CommandContext(runCtx, command, p.Args...)
 	cmd.Dir = dir
 	cmd.Env = []string{"HOME=" + home, "TMPDIR=" + home, "PATH=/usr/bin:/bin", "LANG=C"}
-	if destination != "" {
+	if len(p.TaskInputs) > 0 {
+		inputs := filepath.Join(home, "inputs")
+		result.InputSHA256, err = snapshotVerificationInputs(runCtx, worktree, inputs, p.TaskInputs)
+		if err != nil {
+			return result, err
+		}
+		cmd.Env = append(cmd.Env, "AF_VERIFICATION_INPUT_DIR="+inputs)
+	}
+	if p.JSONOutput != "" {
 		cmd.Env = append(cmd.Env, "AF_VERIFICATION_OUTPUT="+filepath.Join(home, "result.json"))
 	}
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
@@ -76,37 +104,60 @@ func RunUnconfined(ctx context.Context, p config.AgentflowVerificationProfile, d
 	}
 	if err := cmd.Run(); err != nil {
 		if runCtx.Err() != nil {
-			return runCtx.Err()
+			return result, runCtx.Err()
 		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			return fmt.Errorf("host verification exited with status %d", exit.ExitCode())
+			return result, fmt.Errorf("host verification exited with status %d", exit.ExitCode())
 		}
-		return errors.New("host verification could not start")
+		return result, errors.New("host verification could not start")
 	}
-	if destination != "" {
-		if err := runCtx.Err(); err != nil {
-			return err
-		}
-		return publishVerificationJSON(filepath.Join(home, "result.json"), destination)
+	if err := runCtx.Err(); err != nil {
+		return result, err
 	}
-	return nil
+	if p.JSONOutput != "" {
+		result.output, err = readVerificationJSON(filepath.Join(home, "result.json"))
+	}
+	return result, err
 }
 
-func publishVerificationJSON(src, dest string) error {
-	const limit = 16 * 1024 * 1024
-	if info, err := os.Lstat(src); err != nil || !info.Mode().IsRegular() {
-		return errors.New("host verification did not produce a regular JSON file")
+func verificationDestination(outputPath, dataDir string) (string, error) {
+	if !filepath.IsAbs(outputPath) || filepath.Clean(outputPath) != outputPath {
+		return "", errors.New("invalid host verification output path")
 	}
-	chosen, err := os.Open(src)
+	parent, err := approvedHostPath(filepath.Dir(outputPath), dataDir)
 	if err != nil {
-		return errors.New("cannot open host verification output")
+		return "", err
+	}
+	dest := filepath.Join(parent, filepath.Base(outputPath))
+	if info, err := os.Lstat(dest); (err == nil && !info.Mode().IsRegular()) || (err != nil && !errors.Is(err, os.ErrNotExist)) {
+		return "", errors.New("host verification output must be a regular file")
+	}
+	return dest, nil
+}
+
+func readVerificationJSON(src string) ([]byte, error) {
+	const limit = 16 * 1024 * 1024
+	info, err := os.Lstat(src)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, errors.New("host verification did not produce a regular JSON file")
+	}
+	chosen, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, errors.New("cannot open host verification output")
 	}
 	defer chosen.Close()
+	if opened, err := chosen.Stat(); err != nil || !os.SameFile(info, opened) {
+		return nil, errors.New("host verification output changed before validation")
+	}
 	body, err := io.ReadAll(io.LimitReader(chosen, limit+1))
 	if err != nil || len(body) > limit || !json.Valid(body) {
-		return errors.New("host verification output is invalid JSON or exceeds the size limit")
+		return nil, errors.New("host verification output is invalid JSON or exceeds the size limit")
 	}
+	return body, nil
+}
+
+func publishVerificationJSON(ctx context.Context, body []byte, dest string) error {
 	temp, err := os.CreateTemp(filepath.Dir(dest), ".af-verified-*")
 	if err != nil {
 		return errors.New("cannot stage the verified output beside its destination")
@@ -116,7 +167,13 @@ func publishVerificationJSON(src, dest string) error {
 	_, writeErr := temp.Write(body)
 	syncErr := temp.Sync()
 	closeErr := temp.Close()
-	if writeErr != nil || syncErr != nil || closeErr != nil || os.Rename(name, dest) != nil {
+	if writeErr != nil || syncErr != nil || closeErr != nil {
+		return errors.New("cannot stage the verified output")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if os.Rename(name, dest) != nil {
 		return errors.New("cannot publish the verified output")
 	}
 	return nil

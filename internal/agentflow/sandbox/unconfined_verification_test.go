@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -24,15 +25,55 @@ func TestUnconfinedVerificationPublishJSON(t *testing.T) {
 	if err := os.WriteFile(src, []byte("truncated"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := publishVerificationJSON(src, dest); err == nil {
+	if _, err := readVerificationJSON(src); err == nil {
 		t.Fatal("invalid JSON published")
 	}
 	assert(original)
 	if err := os.WriteFile(src, []byte(updated), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := publishVerificationJSON(src, dest); err != nil {
+	output, err := readVerificationJSON(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assert(original)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := publishVerificationJSON(ctx, output, dest); err == nil {
+		t.Fatal("canceled publication succeeded")
+	}
+	assert(original)
+	if err := publishVerificationJSON(context.Background(), output, dest); err != nil {
 		t.Fatal(err)
 	}
 	assert(updated)
+}
+
+func TestUnconfinedVerificationRejectsUnapprovedInputPaths(t *testing.T) {
+	worktree := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "fixture.json")
+	if err := os.WriteFile(outside, []byte(`{"outside":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(worktree, "file-link.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Dir(outside), filepath.Join(worktree, "dir-link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(outside, filepath.Join(worktree, "hard-link.json")); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for _, name := range []string{"../fixture.json", outside, ".git/config", "file-link.json", "dir-link/fixture.json", "hard-link.json", "missing.json"} {
+		t.Run(name, func(t *testing.T) {
+			if hash, err := snapshotVerificationInputs(context.Background(), root, t.TempDir(), []string{name}); err == nil || hash != "" {
+				t.Fatalf("unapproved input accepted: hash %q, error %v", hash, err)
+			}
+		})
+	}
 }

@@ -79,20 +79,32 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 	}
 	toolchains := model.MergeToolchains(c.proj.Toolchains, model.TaskToolchains(c.task.TaskDef))
 	dotnet := model.HasToolchain(c.task.TaskDef, model.ToolchainDotnet)
-	if profile, requested := e.unconfinedProfile(c.proj.Slug, c.eff.ID, c.task.Key); rep.Pass && requested {
-		check, err := e.verifyOnHost(ctx, c, st, profile)
+	var hostOutput sandbox.UnconfinedResult
+	profile, requested := e.unconfinedProfile(c.proj.Slug, c.eff.ID, c.task.Key)
+	if rep.Pass && requested {
+		check, output, err := e.verifyOnHost(ctx, c, st, profile)
 		if err != nil {
 			return StageResult{}, err
 		}
 		rep.Checks = append(rep.Checks, check)
 		rep.Pass = check.Pass
+		hostOutput = output
 	}
 	if rep.Pass {
 		if _, err := e.feedback(ctx, c, &rep, c.att.Worktree, admin, filepath.Join(e.StageDir(st.ID), "home"), st.ID, set, c.touchedFiles(), toolchains, dotnet); err != nil {
 			return StageResult{}, err
 		}
 	}
-	return reportResult(rep)
+	if rep.Pass && requested {
+		stale, err := e.stale(ctx, p)
+		if err != nil {
+			return StageResult{}, err
+		}
+		if stale {
+			return StageResult{Outcome: OutcomeDiscarded, Raw: "verify queue changed before output publication"}, nil
+		}
+	}
+	return reportResult(ctx, rep, hostOutput)
 }
 
 // withTimeout applies verify_timeout; zero means none.
@@ -105,7 +117,7 @@ func withTimeout(ctx context.Context, d time.Duration) (context.Context, context
 
 // reportResult turns a report into the stage result: pass when green, repair
 // with the failing checks listed otherwise. The report is the parsed output.
-func reportResult(rep verify.VerifyReport) (StageResult, error) {
+func reportResult(ctx context.Context, rep verify.VerifyReport, hostOutput sandbox.UnconfinedResult) (StageResult, error) {
 	b, err := json.Marshal(rep)
 	if err != nil {
 		return StageResult{}, err
@@ -114,6 +126,10 @@ func reportResult(rep verify.VerifyReport) (StageResult, error) {
 	if !reportOK(rep) {
 		res.Outcome = OutcomeRepair
 		res.Raw = "verify failed: " + failingChecks(rep)
+		return res, nil
+	}
+	if err := hostOutput.Publish(ctx); err != nil {
+		return StageResult{}, fmt.Errorf("publish host verification output: %w", err)
 	}
 	return res, nil
 }

@@ -596,6 +596,7 @@ type AgentflowVerificationProfile struct {
 	TimeoutSec     int      `json:"timeout_seconds"`
 	CodeProvenance string   `json:"code_provenance"`
 	JSONOutput     string   `json:"json_output,omitempty"`
+	TaskInputs     []string `json:"task_inputs,omitempty"`
 }
 
 // DefaultConfig returns a Config populated with safe defaults.

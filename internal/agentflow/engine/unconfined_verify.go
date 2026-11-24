@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -68,6 +69,9 @@ func validateUnconfinedProfiles(profiles []config.AgentflowVerificationProfile) 
 			p.TimeoutSec < 1 || p.TimeoutSec > 300 || strings.TrimSpace(p.CodeProvenance) == "" {
 			return fmt.Errorf("engine: invalid unconfined verification profile %d", i+1)
 		}
+		if err := sandbox.ValidateVerificationInputs(p.TaskInputs); err != nil {
+			return fmt.Errorf("engine: invalid input list for unconfined verification profile %d: %w", i+1, err)
+		}
 		key := target{p.Project, p.Effort, p.Task}
 		if seen[key] {
 			return fmt.Errorf("engine: duplicate unconfined verification task profile %d", i+1)
@@ -87,6 +91,9 @@ func (e *Engine) unconfinedProfile(project string, effort int64, task string) (c
 }
 
 func (e *Engine) unconfinedWorker(ctx context.Context, c *chain, queueHash string) (model.Stage, bool, error) {
+	if queueHash == "" {
+		return model.Stage{}, false, nil
+	}
 	for i := len(c.stages) - 1; i >= 0; i-- {
 		w := c.stages[i]
 		if w.Role != "worker" {
@@ -137,6 +144,8 @@ func (e *Engine) unconfinedAttention(ctx context.Context) []AttentionItem {
 type unconfinedAudit struct {
 	Project        string `json:"project"`
 	Effort         int64  `json:"effort"`
+	Attempt        int64  `json:"attempt"`
+	QueueHash      string `json:"queue_hash"`
 	Task           string `json:"task"`
 	Profile        string `json:"profile"`
 	Backend        string `json:"backend"`
@@ -144,21 +153,56 @@ type unconfinedAudit struct {
 	Result         string `json:"result"`
 	Reason         string `json:"reason"`
 	CodeProvenance string `json:"code_provenance"`
+	InputSHA256    string `json:"input_sha256,omitempty"`
 }
 
-func (e *Engine) verifyOnHost(ctx context.Context, c *chain, stage model.Stage, profile config.AgentflowVerificationProfile) (verify.Check, error) {
+func (e *Engine) hostVerificationWorktree(c *chain) (*os.Root, error) {
+	if c.att.Worktree != e.taskWorktreePath(c.proj.Slug, c.eff.ID, c.task) {
+		return nil, errors.New("host verification requires the current attempt's assigned worktree")
+	}
+	root, err := os.OpenRoot(e.worktreeRoot())
+	if err != nil {
+		return nil, errors.New("cannot open the task worktree root")
+	}
+	defer root.Close()
+	rel := filepath.Join(c.proj.Slug, effortName(c.eff.ID), taskName(c.task))
+	for parent := filepath.Dir(rel); parent != "."; parent = filepath.Dir(parent) {
+		if info, err := root.Lstat(parent); err != nil || !info.IsDir() {
+			return nil, errors.New("host verification requires an available, unlinked worktree parent")
+		}
+	}
+	info, err := root.Lstat(rel)
+	if err != nil || !info.IsDir() {
+		return nil, errors.New("host verification requires an available, unlinked task worktree")
+	}
+	worktree, err := root.OpenRoot(rel)
+	if err != nil {
+		return nil, errors.New("cannot open the verification task worktree")
+	}
+	if opened, err := worktree.Stat("."); err != nil || !os.SameFile(info, opened) {
+		worktree.Close()
+		return nil, errors.New("verification task worktree changed while opening it")
+	}
+	return worktree, nil
+}
+
+func (e *Engine) verifyOnHost(ctx context.Context, c *chain, stage model.Stage, profile config.AgentflowVerificationProfile) (verify.Check, sandbox.UnconfinedResult, error) {
 	check := verify.Check{Name: "unconfined_verification"}
+	var result sandbox.UnconfinedResult
+	if stage.Role != "verify" || stage.Attempt != c.att.ID {
+		return check, result, errors.New("host verification requires the current attempt's verify stage")
+	}
 	worker, ok, err := e.unconfinedWorker(ctx, c, stage.QueueHash)
 	if err != nil {
-		return check, err
+		return check, result, err
 	}
 	if !ok {
 		check.Details = []string{"host verification requires an authorized worker model and enabled backend"}
-		return check, nil
+		return check, result, nil
 	}
 
 	detail := unconfinedAudit{
-		Project: c.proj.Slug, Effort: c.eff.ID, Task: c.task.Key, Profile: profile.Name,
+		Project: c.proj.Slug, Effort: c.eff.ID, Attempt: c.att.ID, QueueHash: stage.QueueHash, Task: c.task.Key, Profile: profile.Name,
 		Backend: worker.Backend, Model: worker.Model, Result: "started",
 		Reason: "task has an owner-registered host verification profile", CodeProvenance: profile.CodeProvenance,
 	}
@@ -169,16 +213,31 @@ func (e *Engine) verifyOnHost(ctx context.Context, c *chain, stage model.Stage, 
 		})
 	}
 	if err := record(ctx, "unconfined_verification.started"); err != nil {
-		return check, fmt.Errorf("record host verification: %w", err)
+		return check, result, fmt.Errorf("record host verification: %w", err)
 	}
-	err = sandbox.RunUnconfined(ctx, profile, e.deps.DataDir)
+	var worktree *os.Root
+	if len(profile.TaskInputs) > 0 {
+		worktree, err = e.hostVerificationWorktree(c)
+		if err == nil {
+			defer worktree.Close()
+		}
+	}
+	if err == nil {
+		result, err = sandbox.RunUnconfined(ctx, profile, e.deps.DataDir, worktree)
+	}
+	detail.InputSHA256 = result.InputSHA256
 	detail.Result = "passed"
 	check.Pass = err == nil
 	if err != nil {
 		detail.Result = "failed"
+		if errors.Is(err, context.Canceled) {
+			detail.Result = "canceled"
+		} else if errors.Is(err, context.DeadlineExceeded) {
+			detail.Result = "timed_out"
+		}
 		check.Details = []string{err.Error()}
 	}
 	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	return check, record(auditCtx, "unconfined_verification.finished")
+	return check, result, record(auditCtx, "unconfined_verification.finished")
 }
