@@ -89,30 +89,23 @@ func RunUnconfined(ctx context.Context, p config.AgentflowVerificationProfile, d
 
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(p.TimeoutSec)*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, command, p.Args...)
-	cmd.Dir = dir
-	cmd.Env = []string{"HOME=" + home, "TMPDIR=" + home, "PATH=/usr/bin:/bin", "LANG=C"}
+	env := []string{"HOME=" + home, "TMPDIR=" + home, "PATH=/usr/bin:/bin", "LANG=C"}
 	if len(p.TaskInputs) > 0 {
 		inputs := filepath.Join(home, "inputs")
 		result.InputSHA256, err = snapshotVerificationInputs(runCtx, worktree, inputs, p.TaskInputs)
 		if err != nil {
 			return result, err
 		}
-		cmd.Env = append(cmd.Env, "AF_VERIFICATION_INPUT_DIR="+inputs)
+		env = append(env, "AF_VERIFICATION_INPUT_DIR="+inputs)
 	}
 	if p.JSONOutput != "" {
-		cmd.Env = append(cmd.Env, "AF_VERIFICATION_OUTPUT="+filepath.Join(home, "result.json"))
+		env = append(env, "AF_VERIFICATION_OUTPUT="+filepath.Join(home, "result.json"))
 	}
-	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.WaitDelay = time.Second
-	cmd.Cancel = func() error {
-		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		if errors.Is(err, syscall.ESRCH) {
-			return os.ErrProcessDone
-		}
-		return err
+	cmd, release, err := commandVerifiedHost(runCtx, command, dir, env, p.Args, p.TimeoutSec)
+	if err != nil {
+		return result, errors.New("host verification could not start")
 	}
+	defer release()
 	if err := cmd.Run(); err != nil {
 		if runCtx.Err() != nil {
 			return result, runCtx.Err()
