@@ -146,47 +146,8 @@ func dispatchVerificationParent() int {
 }
 
 func TestUnconfinedVerificationStopsAfterParentExit(t *testing.T) {
-	t.Run("ParentExit", func(t *testing.T) {
-		marker := t.TempDir()
-		profile := verificationFixture(t, marker)
-		cmd := exec.Command(os.Args[0])
-		cmd.Env = append(os.Environ(),
-			"AF_VERIFICATION_DISPATCH=1",
-			"AF_VERIFICATION_DISPATCH_TIMEOUT=30",
-			"AF_VERIFICATION_DISPATCH_EXE="+profile.Executable,
-			"AF_VERIFICATION_DISPATCH_DIR="+profile.Directory,
-			"AF_VERIFICATION_DISPATCH_SHA="+profile.SHA256,
-			"AF_VERIFICATION_DISPATCH_MARKER="+marker,
-			"AF_VERIFICATION_DISPATCH_DATA="+t.TempDir(),
-			"TMPDIR="+t.TempDir(),
-		)
-		cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			stopRecorded(marker)
-			if cmd.Process != nil {
-				_ = cmd.Process.Kill()
-				_, _ = cmd.Process.Wait()
-			}
-		})
-		leader := waitPID(t, filepath.Join(marker, "leader.pid"))
-		child := waitPID(t, filepath.Join(marker, "child.pid"))
-		if leaderPgid, err := syscall.Getpgid(leader); err != nil || leaderPgid != leader {
-			t.Fatalf("leader %d process group = %d, %v", leader, leaderPgid, err)
-		}
-		if childPgid, err := syscall.Getpgid(child); err != nil || childPgid != leader {
-			t.Fatalf("descendant %d process group = %d, %v; want %d", child, childPgid, err, leader)
-		}
-		if err := syscall.Kill(cmd.Process.Pid, syscall.SIGKILL); err != nil {
-			t.Fatal(err)
-		}
-		_, _ = cmd.Process.Wait()
-		if !waitDead(leader, child, 2*time.Second) {
-			t.Fatalf("helper still running after the dispatcher was killed: leader %d alive=%v child %d alive=%v", leader, processAlive(leader), child, processAlive(child))
-		}
-	})
+	t.Run("ParentExit", func(t *testing.T) { assertVerificationStopsAfterDispatcherKill(t, false) })
+	t.Run("ParentGroupExit", func(t *testing.T) { assertVerificationStopsAfterDispatcherKill(t, true) })
 	t.Run("Deadline", func(t *testing.T) {
 		assertVerificationStops(t, 1, func(cancel context.CancelFunc) {
 			time.Sleep(2 * time.Second)
@@ -196,6 +157,90 @@ func TestUnconfinedVerificationStopsAfterParentExit(t *testing.T) {
 	t.Run("Cancel", func(t *testing.T) {
 		assertVerificationStops(t, 30, func(cancel context.CancelFunc) { cancel() }, context.Canceled)
 	})
+	t.Run("EarlyParentLoss", func(t *testing.T) {
+		marker := t.TempDir()
+		profile := verificationFixture(t, marker)
+		t.Cleanup(func() { stopRecorded(marker) })
+		readEnd, writeEnd, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeEnd.Close(); err != nil {
+			t.Fatal(err)
+		}
+		code := runVerificationSupervisor([]string{"30", profile.Executable, marker}, []string{"PATH=/usr/bin:/bin"}, readEnd, os.Getppid())
+		_ = readEnd.Close()
+		if code != 126 {
+			t.Fatalf("closed parent pipe exit = %d; want 126", code)
+		}
+		if _, err := os.Stat(filepath.Join(marker, "leader.pid")); !os.IsNotExist(err) {
+			t.Fatal("helper started after the parent pipe was already closed")
+		}
+		readEnd, writeEnd, err = os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer readEnd.Close()
+		defer writeEnd.Close()
+		code = runVerificationSupervisor([]string{"30", profile.Executable, marker}, []string{"PATH=/usr/bin:/bin"}, readEnd, os.Getppid()+1)
+		if code != 126 {
+			t.Fatalf("parent pid mismatch exit = %d; want 126", code)
+		}
+		if _, err := os.Stat(filepath.Join(marker, "leader.pid")); !os.IsNotExist(err) {
+			t.Fatal("helper started when the recorded parent pid did not match")
+		}
+	})
+}
+
+func assertVerificationStopsAfterDispatcherKill(t *testing.T, group bool) {
+	t.Helper()
+	marker := t.TempDir()
+	profile := verificationFixture(t, marker)
+	cmd := exec.Command(os.Args[0])
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Env = append(os.Environ(),
+		"AF_VERIFICATION_DISPATCH=1",
+		"AF_VERIFICATION_DISPATCH_TIMEOUT=30",
+		"AF_VERIFICATION_DISPATCH_EXE="+profile.Executable,
+		"AF_VERIFICATION_DISPATCH_DIR="+profile.Directory,
+		"AF_VERIFICATION_DISPATCH_SHA="+profile.SHA256,
+		"AF_VERIFICATION_DISPATCH_MARKER="+marker,
+		"AF_VERIFICATION_DISPATCH_DATA="+t.TempDir(),
+		"TMPDIR="+t.TempDir(),
+	)
+	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		stopRecorded(marker)
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+		}
+	})
+	leader := waitPID(t, filepath.Join(marker, "leader.pid"))
+	child := waitPID(t, filepath.Join(marker, "child.pid"))
+	if leaderPgid, err := syscall.Getpgid(leader); err != nil || leaderPgid != leader {
+		t.Fatalf("leader %d process group = %d, %v", leader, leaderPgid, err)
+	}
+	if childPgid, err := syscall.Getpgid(child); err != nil || childPgid != leader {
+		t.Fatalf("descendant %d process group = %d, %v; want %d", child, childPgid, err, leader)
+	}
+	target := cmd.Process.Pid
+	if group {
+		if pgid, err := syscall.Getpgid(target); err != nil || pgid != target || pgid == syscall.Getpgrp() {
+			t.Fatalf("dispatcher process group = %d, %v; want its private group %d", pgid, err, target)
+		}
+		target = -target
+	}
+	if err := syscall.Kill(target, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = cmd.Process.Wait()
+	if !waitDead(leader, child, 2*time.Second) {
+		t.Fatalf("helper still running after the dispatcher was killed: leader %d alive=%v child %d alive=%v", leader, processAlive(leader), child, processAlive(child))
+	}
 }
 
 func assertVerificationStops(t *testing.T, timeoutSec int, stop func(context.CancelFunc), want error) {

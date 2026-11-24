@@ -90,10 +90,11 @@ func RunUnconfined(ctx context.Context, p config.AgentflowVerificationProfile, d
 	if p.JSONOutput != "" {
 		env = append(env, "AF_VERIFICATION_OUTPUT="+filepath.Join(home, "result.json"))
 	}
-	cmd, err := commandVerifiedHost(runCtx, command, dir, env, p.Args, p.TimeoutSec)
+	cmd, release, err := commandVerifiedHost(runCtx, command, dir, env, p.Args, p.TimeoutSec)
 	if err != nil {
 		return result, errors.New("host verification could not start")
 	}
+	defer release()
 	if err := cmd.Run(); err != nil {
 		if runCtx.Err() != nil {
 			return result, runCtx.Err()
