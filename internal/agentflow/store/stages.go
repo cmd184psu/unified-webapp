@@ -136,6 +136,11 @@ func queryStages(ctx context.Context, q querier, where string, args ...any) ([]m
 	return out, rows.Err()
 }
 
+// ListStages returns every stage in id order.
+func (s *Store) ListStages(ctx context.Context) ([]model.Stage, error) {
+	return s.queryStages(ctx, `1 = 1`)
+}
+
 // ListAttemptStages returns an attempt's stages in order.
 func (s *Store) ListAttemptStages(ctx context.Context, attempt int64) ([]model.Stage, error) {
 	return s.queryStages(ctx, `attempt = ?`, attempt)
