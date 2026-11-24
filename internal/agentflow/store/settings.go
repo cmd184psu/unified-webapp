@@ -543,6 +543,9 @@ func (s *Store) UpdateSettings(ctx context.Context, actor string, patch map[stri
 			return err
 		}
 		for k, v := range patch {
+			if strings.HasPrefix(k, unconfinedVerificationPrefix) {
+				return Invalid(k, "use the owner-authorized backend operation")
+			}
 			if _, known := m[k]; !known {
 				return Invalid(k, "unknown setting")
 			}

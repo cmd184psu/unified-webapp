@@ -16,6 +16,7 @@ func (a *API) registerBackends(mux muxer) {
 	mux.HandleFunc("POST /api/backends", a.createBackend)
 	mux.HandleFunc("POST /api/backends/probe", a.probeBackend)
 	mux.HandleFunc("PATCH /api/backends/{name}", a.patchBackend)
+	mux.HandleFunc("PUT /api/backends/{name}/unconfined-verification", a.setUnconfinedVerification)
 	mux.HandleFunc("POST /api/backends/{name}/extend-windows", a.extendWindows)
 	mux.HandleFunc("POST /api/backends/{name}/retire", a.retireBackend)
 	mux.HandleFunc("POST /api/backends/{name}/enable", a.enableBackend)
@@ -80,8 +81,9 @@ type BackendView struct {
 	// WindowCapTokens caps an extended window; 0 = no cap.
 	WindowCapTokens int `json:"window_cap_tokens"`
 	// DutyPercent is the share of time the backend may be kept busy; 100 = no cap.
-	DutyPercent int  `json:"duty_percent"`
-	Retired     bool `json:"retired"`
+	DutyPercent            int  `json:"duty_percent"`
+	Retired                bool `json:"retired"`
+	UnconfinedVerification bool `json:"unconfined_verification"`
 	// HasKey says an API key is stored; the key is write-only.
 	HasKey    bool               `json:"has_key"`
 	Models    []BackendModelView `json:"models"`
@@ -102,7 +104,8 @@ func dutyShown(d int) int {
 func (a *API) backendView(b store.Backend) BackendView {
 	v := BackendView{Name: b.Name, Host: b.Host, APIType: b.APIType, CLIPath: b.CLIPath, Hosted: b.Hosted, Paid: b.Paid,
 		Metered: b.Metered, DailyTokenCap: b.DailyTokenCap, MonthlyTokenCap: b.MonthlyTokenCap,
-		Slots: b.Slots, MemoryBudgetMB: b.MemoryBudgetMB, WindowCapTokens: b.WindowCapTokens, DutyPercent: dutyShown(b.DutyPercent), Retired: b.Retired, HasKey: b.HasKey, Models: []BackendModelView{}}
+		Slots: b.Slots, MemoryBudgetMB: b.MemoryBudgetMB, WindowCapTokens: b.WindowCapTokens, DutyPercent: dutyShown(b.DutyPercent), Retired: b.Retired,
+		UnconfinedVerification: b.UnconfinedVerification, HasKey: b.HasKey, Models: []BackendModelView{}}
 	for _, m := range b.Models {
 		v.Models = append(v.Models, BackendModelView{Model: m.Model, Paid: m.Paid, MaxConcurrent: m.MaxConcurrent, ContextTokens: m.ContextTokens, WindowTokens: m.WindowTokens, WindowSource: m.WindowSource, Tier: m.Tier, Tools: m.Tools, TooBig: m.TooBig})
 	}

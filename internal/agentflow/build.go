@@ -182,19 +182,20 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 
 	mux := http.NewServeMux()
 	a := api.New(api.Deps{
-		Coord:                coordSvc,
-		Store:                st,
-		Engine:               eng,
-		Git:                  git,
-		Version:              rn.Version,
-		BuiltinModels:        builtinModels(rn),
-		BuiltinModelsFor:     builtinModelsFor(rn),
-		BuiltinModelsForPath: builtinModelsForPath(rn),
-		Terminate:            terminateHook,
-		SSEMaxSubscribers:    cfg.SSEMaxSubscribers,
-		DataDir:              dataDir,
-		PeerKeySink:          peerKeySink(hooks),
-		PeerKeyDelete:        peerKeyDelete(hooks),
+		Coord:                       coordSvc,
+		Store:                       st,
+		Engine:                      eng,
+		Git:                         git,
+		Version:                     rn.Version,
+		BuiltinModels:               builtinModels(rn),
+		BuiltinModelsFor:            builtinModelsFor(rn),
+		BuiltinModelsForPath:        builtinModelsForPath(rn),
+		Terminate:                   terminateHook,
+		SSEMaxSubscribers:           cfg.SSEMaxSubscribers,
+		UnconfinedVerificationOwner: cfg.UnconfinedVerificationOwner,
+		DataDir:                     dataDir,
+		PeerKeySink:                 peerKeySink(hooks),
+		PeerKeyDelete:               peerKeyDelete(hooks),
 	})
 	a.Register(mux)
 	events.Store(a)

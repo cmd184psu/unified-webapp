@@ -1,0 +1,66 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+)
+
+const unconfinedVerificationPrefix = "unconfined_verification:"
+
+// UnconfinedVerificationModel identifies the exact registry pairs approved
+// for host verification. Being on the list alone grants no permission.
+func UnconfinedVerificationModel(backend, model string) bool {
+	switch backend {
+	case "claude":
+		return model == "claude-sonnet-5-5"
+	case "codex":
+		return model == "gpt-6.1-terra"
+	case "muse":
+		return model == "muse-spark-1.3-contributor"
+	case "opencode-go":
+		return model == "opencode-go/muse-spark-1.3-contributor"
+	case "grok":
+		return model == "grok-4.7"
+	default:
+		return false
+	}
+}
+
+// SetUnconfinedVerification records a backend grant and its approving actor
+// in the same transaction. Callers must authenticate that actor as the owner.
+func (s *Store) SetUnconfinedVerification(ctx context.Context, actor, name string, enabled bool) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		backends, err := loadBackends(ctx, tx, name)
+		if err != nil {
+			return err
+		}
+		if len(backends) != 1 || backends[0].Name != name {
+			return fmt.Errorf("backend %q: %w", name, ErrNotFound)
+		}
+		b := backends[0]
+		if enabled {
+			eligible := false
+			for _, m := range b.Models {
+				eligible = eligible || UnconfinedVerificationModel(name, m.Model)
+			}
+			if b.Retired || !eligible {
+				return Invalid("enabled", "requires an active backend with an allowlisted model")
+			}
+		}
+		if b.UnconfinedVerification == enabled {
+			return nil
+		}
+		setting := unconfinedVerificationPrefix + name
+		if enabled {
+			_, err = tx.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, 'on')`, setting)
+		} else {
+			_, err = tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, setting)
+		}
+		if err != nil {
+			return err
+		}
+		_, err = AppendEvent(tx, actor, "backend.unconfined_verification", "backend", name, map[string]bool{"enabled": enabled})
+		return err
+	})
+}

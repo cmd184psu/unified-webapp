@@ -67,8 +67,9 @@ type Backend struct {
 	// DutyPercent caps how much of the time the host is kept busy: after a stage
 	// ends the backend is given no new one for as long as the stage ran times
 	// (100-d)/d, up to dutyRestMax. 0 means no cap (100 is stored as 0).
-	DutyPercent int
-	Retired     bool
+	DutyPercent            int
+	Retired                bool
+	UnconfinedVerification bool
 	// HasKey says an API key is stored; the key itself is never loaded with
 	// the backend (see BackendKey).
 	HasKey  bool
@@ -333,6 +334,9 @@ func (s *Store) DeleteBackend(ctx context.Context, actor, name string) error {
 				return err
 			}
 		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, unconfinedVerificationPrefix+name); err != nil {
+			return err
+		}
 		_, err = AppendEvent(tx, actor, "backend.delete", "backend", name, map[string]any{"deleted": true})
 		return err
 	})
@@ -356,8 +360,9 @@ func (s *Store) EnableBackend(ctx context.Context, actor, name string) error {
 }
 
 func loadBackends(ctx context.Context, q querier, name string) ([]Backend, error) {
-	query := `SELECT name, host, api_type, cli_path, hosted, paid, metered, daily_token_cap, monthly_token_cap, slots, memory_budget_mb, window_cap_tokens, duty_percent, retired, api_key <> '', created, updated FROM backends`
-	var args []any
+	query := `SELECT name, host, api_type, cli_path, hosted, paid, metered, daily_token_cap, monthly_token_cap, slots, memory_budget_mb, window_cap_tokens, duty_percent, retired, api_key <> '', created, updated,
+		EXISTS(SELECT 1 FROM settings WHERE key = ? || backends.name AND value = 'on') FROM backends`
+	args := []any{unconfinedVerificationPrefix}
 	if name != "" {
 		query += ` WHERE name = ?`
 		args = append(args, name)
@@ -371,7 +376,7 @@ func loadBackends(ctx context.Context, q querier, name string) ([]Backend, error
 		var b Backend
 		var hosted, paid, metered, retired, hasKey int
 		var created, updated int64
-		if err := rows.Scan(&b.Name, &b.Host, &b.APIType, &b.CLIPath, &hosted, &paid, &metered, &b.DailyTokenCap, &b.MonthlyTokenCap, &b.Slots, &b.MemoryBudgetMB, &b.WindowCapTokens, &b.DutyPercent, &retired, &hasKey, &created, &updated); err != nil {
+		if err := rows.Scan(&b.Name, &b.Host, &b.APIType, &b.CLIPath, &hosted, &paid, &metered, &b.DailyTokenCap, &b.MonthlyTokenCap, &b.Slots, &b.MemoryBudgetMB, &b.WindowCapTokens, &b.DutyPercent, &retired, &hasKey, &created, &updated, &b.UnconfinedVerification); err != nil {
 			rows.Close()
 			return nil, err
 		}

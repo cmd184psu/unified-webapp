@@ -575,9 +575,10 @@ const (
 // Everything else (backends, models, limits, projects) lives in the module's
 // own database under DataDir.
 type AgentflowConfig struct {
-	StaticDir         string `json:"static_dir"`
-	DataDir           string `json:"data_dir"`
-	SSEMaxSubscribers int    `json:"-"`
+	StaticDir                   string `json:"static_dir"`
+	DataDir                     string `json:"data_dir"`
+	SSEMaxSubscribers           int    `json:"-"`
+	UnconfinedVerificationOwner string `json:"unconfined_verification_owner,omitempty"`
 }
 
 // DefaultConfig returns a Config populated with safe defaults.
