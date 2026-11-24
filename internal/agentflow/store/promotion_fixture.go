@@ -447,7 +447,9 @@ var fixtureAllowedIndexes = map[string]struct{ table, definition string }{
 // validateFixtureSourceSchema rejects schema drift before any source data is read.
 // SQLite's internal autoindexes and sqlite_sequence are implementation objects;
 // all application tables and explicit indexes must be in the fixed contract.
-func validateFixtureSourceSchema(ctx context.Context, db *sql.DB) error {
+func validateFixtureSourceSchema(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}) error {
 	rows, err := db.QueryContext(ctx, `SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE substr(name, 1, 7) <> 'sqlite_'`)
 	if err != nil {
 		return fmt.Errorf("inspect source schema: %w", err)
@@ -587,14 +589,14 @@ func ExportPromotionFixture(ctx context.Context, source, destination string) err
 	}
 	defer src.Close()
 	src.SetMaxOpenConns(1)
-	if err = validateFixtureSourceSchema(ctx, src); err != nil {
-		return err
-	}
 	tx, err := src.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err = validateFixtureSourceSchema(ctx, tx); err != nil {
+		return err
+	}
 	tmp, err := os.CreateTemp(filepath.Dir(dstPath), ".promotion-fixture-*.sqlite")
 	if err != nil {
 		return err
@@ -605,6 +607,9 @@ func ExportPromotionFixture(ctx context.Context, source, destination string) err
 		return err
 	}
 	defer os.Remove(tmpPath)
+	defer os.Remove(tmpPath + "-journal")
+	defer os.Remove(tmpPath + "-wal")
+	defer os.Remove(tmpPath + "-shm")
 	dst, err := sql.Open("sqlite", tmpPath)
 	if err != nil {
 		return err
@@ -619,6 +624,9 @@ func ExportPromotionFixture(ctx context.Context, source, destination string) err
 		return closeErr
 	}
 	if err = tx.Commit(); err != nil {
+		return err
+	}
+	if err = src.Close(); err != nil {
 		return err
 	}
 	return os.Rename(tmpPath, dstPath)

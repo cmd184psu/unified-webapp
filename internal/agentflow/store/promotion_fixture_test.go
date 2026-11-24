@@ -80,7 +80,7 @@ func TestFixtureAllowlistCoversSmokeIdentifiers(t *testing.T) {
 	}
 }
 
-func TestExportPromotionFixtureLinkedRows(t *testing.T) {
+func TestPromotionFixtureScrub(t *testing.T) {
 	dir := t.TempDir()
 	source, destination := filepath.Join(dir, "source.db"), filepath.Join(dir, "fixture.db")
 	db, err := sql.Open("sqlite", source)
@@ -91,7 +91,8 @@ func TestExportPromotionFixtureLinkedRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = db.Exec(`
- INSERT INTO projects(slug,repo_path,model_scope,created,updated) VALUES ('private-project','/secret','any',1,1);
+ INSERT INTO projects(slug,repo_path,model_scope,created,updated,worker_env_json) VALUES ('private-project','canary-secret-path','any',1,1,'canary-secret-env');
+ INSERT INTO settings(key,value) VALUES ('canary-secret-key','canary-secret-value');
  INSERT INTO efforts(id,project,title,status,created,updated) VALUES (7,'private-project','private title','running',1,1);
  INSERT INTO documents(effort,kind,revision,json,created_by,created) VALUES (7,'plan',1,'{}','private',1);
  INSERT INTO approvals(effort,kind,revision,approved_by,at) VALUES (7,'plan',1,'private',1);
@@ -109,6 +110,13 @@ func TestExportPromotionFixtureLinkedRows(t *testing.T) {
 	if err = ExportPromotionFixture(context.Background(), source, destination); err != nil {
 		t.Fatal(err)
 	}
+	data, err := os.ReadFile(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "canary-secret") {
+		t.Fatal("source canary present in fixture bytes")
+	}
 	fixture, err := sql.Open("sqlite", destination)
 	if err != nil {
 		t.Fatal(err)
@@ -118,7 +126,7 @@ func TestExportPromotionFixtureLinkedRows(t *testing.T) {
 	if err = fixture.QueryRow(`SELECT count(*) FROM projects p JOIN efforts e ON e.project=p.slug JOIN queues q ON q.effort=e.id JOIN tasks t ON t.queue=q.id JOIN attempts a ON a.task=t.id JOIN stages s ON s.attempt=a.id JOIN documents d ON d.effort=e.id JOIN approvals ap ON ap.effort=d.effort AND ap.kind=d.kind AND ap.revision=d.revision`).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("linked rows = %d, error %v", count, err)
 	}
-	for table, want := range map[string]int{"projects": 1, "efforts": 1, "queues": 1, "tasks": 2, "task_deps": 1, "attempts": 1, "stages": 1, "documents": 1, "approvals": 1} {
+	for table, want := range map[string]int{"projects": 1, "efforts": 1, "queues": 1, "tasks": 2, "task_deps": 1, "attempts": 1, "stages": 1, "documents": 1, "approvals": 1, "settings": 0} {
 		if err = fixture.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != want {
 			t.Fatalf("%s count = %d, error %v", table, count, err)
 		}
@@ -133,6 +141,25 @@ func TestExportPromotionFixtureLinkedRows(t *testing.T) {
 	}
 	if err = rows.Err(); err != nil {
 		t.Fatal(err)
+	}
+	rows.Close()
+	fixture.Close()
+	db, err = sql.Open("sqlite", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("ALTER TABLE projects ADD COLUMN secret TEXT"); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = ExportPromotionFixture(context.Background(), source, destination); err == nil {
+		t.Fatal("expected schema rejection")
+	}
+	after, err := os.ReadFile(destination)
+	if err != nil || string(after) != string(data) {
+		t.Fatalf("prior output changed after rejected export: %v", err)
 	}
 }
 
@@ -201,5 +228,73 @@ func TestExportPromotionFixtureSensitiveCanaries(t *testing.T) {
 	}
 	if err = ExportPromotionFixture(context.Background(), source, source); err == nil {
 		t.Fatal("accepted identical paths")
+	}
+}
+
+func TestExportPromotionFixturePaths(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source.db")
+	if err := os.WriteFile(source, []byte("source"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hard := filepath.Join(dir, "hard.db")
+	if err := os.Link(source, hard); err != nil {
+		t.Fatal(err)
+	}
+	sym := filepath.Join(dir, "sym.db")
+	if err := os.Symlink(source, sym); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, src, dst string }{
+		{"missing source", "", filepath.Join(dir, "out.db")},
+		{"missing destination", source, ""},
+		{"nonexistent source", filepath.Join(dir, "missing.db"), filepath.Join(dir, "out.db")},
+		{"identical", source, source},
+		{"hard link", source, hard},
+		{"symbolic link", source, sym},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := ExportPromotionFixture(context.Background(), tc.src, tc.dst); err == nil {
+				t.Fatal("expected path rejection")
+			}
+		})
+	}
+	data, err := os.ReadFile(source)
+	if err != nil || string(data) != "source" {
+		t.Fatalf("source changed: %v", err)
+	}
+}
+
+func TestExportPromotionFixtureFailurePreservesOutput(t *testing.T) {
+	dir := t.TempDir()
+	source, destination := filepath.Join(dir, "source.db"), filepath.Join(dir, "fixture.db")
+	db, err := sql.Open("sqlite", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(fixtureSchemaDDL); err != nil {
+		t.Fatal(err)
+	}
+	// SQLite foreign keys are disabled on this source connection, allowing a
+	// dangling relationship that the completed fixture must reject.
+	if _, err = db.Exec(`INSERT INTO task_deps(task,depends_on) VALUES (1,2)`); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(destination, []byte("prior output"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = ExportPromotionFixture(context.Background(), source, destination); err == nil {
+		t.Fatal("expected export failure")
+	}
+	data, err := os.ReadFile(destination)
+	if err != nil || string(data) != "prior output" {
+		t.Fatalf("prior output changed: %v", err)
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, ".promotion-fixture-*"))
+	if err != nil || len(matches) != 0 {
+		t.Fatalf("temporary files remain: %v, %v", matches, err)
 	}
 }
