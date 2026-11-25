@@ -144,8 +144,8 @@ func TestConflictTuneShowsOneItemPerUnfinishedTask(t *testing.T) {
 	}
 	items := conflictTuneAttention(t, e)
 	for _, it := range items {
-		if it.Kind == "conflicting_guidance" && it.Task != "T-open" {
-			t.Fatalf("unexpected conflict for %s", it.Task)
+		if it.Kind == "conflicting_guidance" && (it.Task != "T-open" || it.Since != 0) {
+			t.Fatalf("unexpected conflict scope or synthesized timestamp: %+v", it)
 		}
 	}
 	if n := countKind(items, "conflicting_guidance"); n != 1 {
@@ -159,7 +159,11 @@ func TestConflictTuneNoteVsRuling(t *testing.T) {
 	e := newEnv(t, envOpt{})
 	ctx := context.Background()
 	tasks, efID := conflictTuneSetup(t, e, "ct-ruling", []string{"T1"})
-	_ = tasks
+	for _, progress := range conflictTunePair {
+		if err := e.st.AppendProgress(ctx, tasks[0].ID, 0, progress); err != nil {
+			t.Fatal(err)
+		}
+	}
 	note := "reviewer repair dropped: it contradicted an injected ruling (R-3); not a repair"
 	if err := e.st.WithTx(ctx, func(tx *sql.Tx) error {
 		_, err := store.AppendEvent(tx, "system", "guidance.conflict", "effort",
@@ -171,6 +175,17 @@ func TestConflictTuneNoteVsRuling(t *testing.T) {
 	items := conflictTuneAttention(t, e)
 	if n := countKind(items, "conflicting_guidance"); n != 1 {
 		t.Fatalf("note-vs-ruling raised %d conflicting_guidance items, want 1: %v", n, items)
+	}
+	for _, it := range items {
+		if it.Kind == "conflicting_guidance" && it.Message != note {
+			t.Fatalf("explicit ruling conflict lost to a progress-note conflict: %s", it.Message)
+		}
+	}
+	if err := e.st.OverrideTask(ctx, "owner", tasks[0].ID, "fixed and verified"); err != nil {
+		t.Fatal(err)
+	}
+	if n := countKind(conflictTuneAttention(t, e), "conflicting_guidance"); n != 0 {
+		t.Fatalf("resolved note-vs-ruling conflict returned %d items", n)
 	}
 }
 
@@ -203,6 +218,9 @@ func TestConflictTuneManyTasksCapped(t *testing.T) {
 	}
 	if len(summaries) != 1 {
 		t.Fatalf("want exactly 1 conflicting-guidance summary item, got %d: %v", len(summaries), items)
+	}
+	if summaries[0].Since != 0 {
+		t.Fatalf("overflow summary has a synthesized timestamp: %d", summaries[0].Since)
 	}
 	if !strings.Contains(summaries[0].Message, "50 more conflicting-guidance items hidden") {
 		t.Fatalf("summary message = %q, want it to name the 50 hidden items", summaries[0].Message)

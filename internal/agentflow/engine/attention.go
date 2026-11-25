@@ -137,7 +137,6 @@ func capConflictingGuidance(out []AttentionItem) []AttentionItem {
 	return append(kept, AttentionItem{
 		Kind:    attentionConflictSummaryKind,
 		Message: fmt.Sprintf("%d more conflicting-guidance items hidden", total-attentionMaxConflicts),
-		Since:   time.Now().UnixMilli(),
 	})
 }
 
@@ -176,8 +175,13 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 	}
 	later := func(a, b string) bool { return last[a].ID > last[b].ID } // a happened after b (b may never have)
 	var out []AttentionItem
+	var status map[string]model.Status
 	add := func(kind, task, msg string, at time.Time) {
-		out = append(out, AttentionItem{Project: project, Effort: ef.ID, Task: task, Kind: kind, Message: msg, Since: at.UnixMilli()})
+		var since int64
+		if !at.IsZero() {
+			since = at.UnixMilli()
+		}
+		out = append(out, AttentionItem{Project: project, Effort: ef.ID, Task: task, Kind: kind, Message: msg, Since: since})
 	}
 	if ss, err := e.stallSettingsFor(ctx, project); err == nil {
 		if at, reasons, err := e.IdleStall(ctx, project, ef, ss); err == nil && !at.IsZero() {
@@ -210,7 +214,7 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 			add("compile_halted", "", "Compiling the task queue halted: "+reasonOf(last[eventCompileHalted]), last[eventCompileHalted].TS)
 		}
 	case model.EffortRunning, model.EffortPaused:
-		status, err := e.deps.Store.TaskStatuses(ctx, ef.ID, lim)
+		status, err = e.deps.Store.TaskStatuses(ctx, ef.ID, lim)
 		if err != nil {
 			return nil, err
 		}
@@ -284,7 +288,7 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 				for _, other := range entries[i+1:] {
 					rb := rulings.Issues{Issues: []rulings.SchemaIssue{{Description: other}}}
 					if rulings.ContradictIssues(ra, rb) {
-						add("conflicting_guidance", t.Key, fmt.Sprintf("conflicting guidance between notes for %s", t.Key), time.Now())
+						add("conflicting_guidance", t.Key, fmt.Sprintf("conflicting guidance between notes for %s", t.Key), time.Time{})
 						break notePairs
 					}
 				}
@@ -300,6 +304,23 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 				Note string `json:"note"`
 			}
 			_ = json.Unmarshal([]byte(ev.DetailJSON), &d)
+			if d.Task != "" {
+				if status == nil {
+					status, err = e.deps.Store.TaskStatuses(ctx, ef.ID, lim)
+					if err != nil {
+						return nil, err
+					}
+				}
+				if st, current := status[d.Task]; !current || st.Done() {
+					return out, nil
+				}
+				for i, item := range out {
+					if item.Kind == "conflicting_guidance" && item.Task == d.Task {
+						out = append(out[:i], out[i+1:]...)
+						break
+					}
+				}
+			}
 			add("conflicting_guidance", d.Task, d.Note, ev.TS)
 		}
 	}
