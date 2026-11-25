@@ -267,7 +267,9 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 		return fail(runner.ErrCredentialRejected, "backend credential rejected", nil)
 	case waitErr != nil:
 		detail := tail.String()
-		if credentialDiagnostic.MatchString(detail) || containsCredential(detail, keys) {
+		// Truncation can discard the diagnostic prefix and leave only a
+		// partial credential from the provider's configuration.
+		if tail.truncated || credentialDiagnostic.MatchString(detail) || containsCredential(detail, keys) {
 			detail = "provider diagnostic redacted"
 		}
 		return fail(runner.ErrCrash, exitMsg(waitErr, detail), waitErr)

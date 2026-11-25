@@ -458,6 +458,9 @@ func TestCredentialStderrRequiresAnUnambiguousProviderDiagnostic(t *testing.T) {
 	}{
 		{"provider-401", "", "ProviderAuthError: 401 Unauthorized", runner.ErrCredentialRejected},
 		{"provider-invalid-key", "", "Incorrect API key provided: TEST_TOKEN", runner.ErrCredentialRejected},
+		{"masked-with-advice", "", "Invalid api key provided: TEST_TOKEN****. Please check your settings.", runner.ErrCrash},
+		{"file-key-with-link", "", "Invalid api key: TEST_TOKEN (see https://example.invalid/help)", runner.ErrCrash},
+		{"truncated-auth-prefix-lost", "", "Invalid api key provided: " + strings.Repeat(" ", stderrTail) + "TEST_TOKEN****. Please check your settings.", runner.ErrCrash},
 		{"quoted-command", "", "command failed: grep 'incorrect api key' TEST_TOKEN", runner.ErrCrash},
 		{"bare-401", "", "401 Unauthorized", runner.ErrCrash},
 		{"prompt", "", "prompt: summarize '401 unauthorized' TEST_TOKEN", runner.ErrCrash},
