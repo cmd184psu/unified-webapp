@@ -67,3 +67,72 @@ func TestProjectToolchainSettingsValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestRequiredFeedbackEnvProjectSettings(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "agentflow.db")
+	s, err := Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	p := Project{
+		Slug: "inputs", RepoPath: mkRepo(t), ModelScope: "local",
+		FeedbackEnv:         map[string]string{"FIXTURE": "one", "SECOND": "two"},
+		RequiredFeedbackEnv: []string{"FIXTURE"},
+		Limits:              map[string]string{"max_attempts": "6"},
+	}
+	if err := s.CreateProject(t.Context(), "test", p); err != nil {
+		t.Fatal(err)
+	}
+	legacy := Project{Slug: "legacy", RepoPath: p.RepoPath, ModelScope: "local"}
+	if err := s.CreateProject(t.Context(), "test", legacy); err != nil {
+		t.Fatal(err)
+	}
+	p.RequiredFeedbackEnv = []string{"SECOND"}
+	if err := s.UpdateProject(t.Context(), "test", p); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	s = reopened
+	projects, err := s.ListProjects(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projects) != 2 || projects[0].Slug != p.Slug || len(projects[0].RequiredFeedbackEnv) != 1 ||
+		projects[0].RequiredFeedbackEnv[0] != "SECOND" || len(projects[1].RequiredFeedbackEnv) != 0 {
+		t.Fatalf("unexpected declarations after reopen: %+v", projects)
+	}
+	settings, err := s.EffectiveSettings(t.Context(), p.Slug)
+	if err != nil || settings.MaxAttempts != 6 {
+		t.Fatalf("project limits did not round trip: max_attempts = %d, err = %v", settings.MaxAttempts, err)
+	}
+	key := requiredFeedbackEnvPrefix + p.Slug
+	wantField(t, s.UpdateSettings(t.Context(), "test", map[string]string{key: "[]"}), key)
+	value, err := s.Setting(t.Context(), key)
+	if err != nil || value != `["SECOND"]` {
+		t.Fatalf("global settings patch changed the project setting: %q, %v", value, err)
+	}
+	if err := s.DeleteProject(t.Context(), "test", p.Slug); err != nil {
+		t.Fatal(err)
+	}
+	value, err = s.Setting(t.Context(), key)
+	if err != nil || value != "" {
+		t.Fatalf("project settings remained after deletion: %q, %v", value, err)
+	}
+	p.RequiredFeedbackEnv = nil
+	if err := s.CreateProject(t.Context(), "test", p); err != nil {
+		t.Fatal(err)
+	}
+	recreated, err := s.GetProject(t.Context(), p.Slug)
+	if err != nil || len(recreated.RequiredFeedbackEnv) != 0 {
+		t.Fatalf("recreated project inherited a declaration: %v, %v", recreated.RequiredFeedbackEnv, err)
+	}
+}

@@ -23,11 +23,12 @@ func TestRequiredVerifierInputsGateWorker(t *testing.T) {
 		required bool
 		cached   bool
 		wantHalt bool
-		retry    bool
+		recovery string
 		remove   bool
 	}{
-		{name: "missing before baseline", path: "absent.txt", required: true, wantHalt: true, retry: true},
+		{name: "missing before baseline", path: "absent.txt", required: true, wantHalt: true, recovery: "project update"},
 		{name: "missing with cached baseline", path: "absent.txt", required: true, cached: true, wantHalt: true},
+		{name: "missing fixture restored in place", required: true, cached: true, wantHalt: true, recovery: "restore fixture"},
 		{name: "sandbox-hidden", required: true, wantHalt: true},
 		{name: "usable copy", path: "README", required: true},
 		{name: "lost after worker", required: true, wantHalt: true, remove: true},
@@ -48,7 +49,9 @@ func TestRequiredVerifierInputsGateWorker(t *testing.T) {
 				t.Fatal(err)
 			}
 			path := tc.path
-			if path == "" {
+			if tc.recovery == "restore fixture" {
+				path = filepath.Join(t.TempDir(), "synthetic-fixture")
+			} else if path == "" {
 				hidden := t.TempDir()
 				path = filepath.Join(hidden, "synthetic-fixture")
 				writeFile(t, path, "synthetic input\n")
@@ -157,10 +160,22 @@ func TestRequiredVerifierInputsGateWorker(t *testing.T) {
 					t.Fatalf("bad environment recorded a baseline: %v", err)
 				}
 			}
-			if tc.retry {
-				p.FeedbackEnv["FIXTURE"] = "README"
-				if err := c.st.UpdateProject(ctx, "test", p); err != nil {
+			if tc.recovery != "" {
+				if tc.recovery == "project update" {
+					p.FeedbackEnv["FIXTURE"] = "README"
+					if err := c.st.UpdateProject(ctx, "test", p); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					writeFile(t, path, "restored synthetic input\n")
+				}
+				// A settings change or an external file appearing does not
+				// reset a halted task, even when the dispatcher wakes.
+				if err := c.eng.DispatchOnce(ctx); err != nil {
 					t.Fatal(err)
+				}
+				if attempts := c.attempts(0); len(attempts) != 1 || attempts[0].Outcome != model.OutcomeAbandoned {
+					t.Fatalf("halt changed without a retry: %+v", attempts)
 				}
 				if err := c.eng.Retry(ctx, "test", c.tasks[0].ID, false); err != nil {
 					t.Fatal(err)
@@ -169,6 +184,22 @@ func TestRequiredVerifierInputsGateWorker(t *testing.T) {
 					attempts := c.attempts(0)
 					return len(attempts) == 2 && attempts[1].Outcome == model.OutcomePassed
 				})
+				if n := len(c.fake.CallsFor("worker")); n != 1 {
+					t.Fatalf("worker ran %d time(s) after recovery, want 1", n)
+				}
+				recovered, err := c.st.GetTask(ctx, c.tasks[0].ID)
+				if err != nil || recovered.WaitingReason != "" {
+					t.Fatalf("waiting reason after retry = %q, err = %v", recovered.WaitingReason, err)
+				}
+				attention, err = c.eng.Attention(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, item := range attention {
+					if item.Project == c.slug && item.Effort == c.effort && item.Task == c.tasks[0].Key {
+						t.Fatalf("task still in Attention after passing: %+v", item)
+					}
+				}
 			}
 		})
 	}

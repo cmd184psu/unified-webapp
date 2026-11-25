@@ -280,9 +280,14 @@ Declare verifier inputs with a project patch such as
 `{"feedback_env":{"FIXTURE":"fixtures/data"},"required_feedback_env":["FIXTURE"]}`.
 The inputs must be available at the baseline and before a worker starts. The probe runs inside the
 same host or container sandbox as the feedback commands, with the project's existing mounts.
-If a required input is unavailable, the task moves to **Needs attention**. Correct the project
-input and retry the task. The diagnostic names the variable. Existing projects opt in by adding
-a declaration.
+If a required input is unavailable, the task moves to **Needs attention** and the diagnostic names
+the variable. Restore the file or correct the project setting, then open the halted task and
+select **Retry** with **Clean worktree on retry** unchecked. The equivalent API action is
+`POST /api/projects/{slug}/efforts/{id}/tasks/{key}/retry` with body `{"clean":false}`.
+This resets the halt and runs preflight again. Project edits and external file changes leave the
+halt in place until this action because dispatch excludes halted tasks. The resolver handles task
+verdicts, while an unavailable verifier input is an environment failure. Existing projects opt in
+by adding a declaration.
 
 ### Resting models
 

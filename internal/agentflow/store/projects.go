@@ -307,7 +307,30 @@ func checkOverrides(ctx context.Context, tx *sql.Tx, p Project) error {
 	return nil
 }
 
+// Dedicated settings keys store project declarations without a schema change.
+// They are written in the same transaction as the feedback environment.
+const requiredFeedbackEnvPrefix = "project_required_feedback_env:"
+
+func writeRequiredFeedbackEnv(ctx context.Context, tx *sql.Tx, p Project) error {
+	key := requiredFeedbackEnvPrefix + p.Slug
+	if len(p.RequiredFeedbackEnv) == 0 {
+		_, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, key)
+		return err
+	}
+	value, err := json.Marshal(p.RequiredFeedbackEnv)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO settings (key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, string(value))
+	return err
+}
+
 func writeProjectBody(ctx context.Context, tx *sql.Tx, p Project) error {
+	if err := writeRequiredFeedbackEnv(ctx, tx, p); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM project_limits WHERE project = ?`, p.Slug); err != nil {
 		return err
 	}
@@ -422,10 +445,6 @@ func (s *Store) CreateProject(ctx context.Context, actor string, p Project) erro
 	if err != nil {
 		return Invalid("feedback_env", "not JSON-encodable")
 	}
-	required, err := feedbackJSON(p.RequiredFeedbackEnv)
-	if err != nil {
-		return Invalid("required_feedback_env", "not JSON-encodable")
-	}
 	wenv, err := envJSON(p.WorkerEnv)
 	if err != nil {
 		return Invalid("worker_env", "not JSON-encodable")
@@ -447,8 +466,8 @@ func (s *Store) CreateProject(ctx context.Context, actor string, p Project) erro
 		}
 		now := time.Now().UnixMilli()
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO projects (slug, repo_path, model_scope, feedback_cmds_json, definition_of_done_json, cleanup_enabled, toolchains_json, feedback_env_json, required_feedback_env_json, worker_env_json, verify_in_copy, sandbox, docker_image, docker_network, docker_mounts_json, docker_selinux, base_branch, max_running_efforts, created, updated)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, p.Slug, repo, p.ModelScope, fb, dod, b2i(p.CleanupEnabled), tl, env, required, wenv, b2i(p.VerifyInCopy), sandboxMode(p), p.DockerImage, dockerNetwork(p), dm, b2i(p.DockerSELinux), p.BaseBranch, maxRunning(p.MaxRunningEfforts), now, now); err != nil {
+			INSERT INTO projects (slug, repo_path, model_scope, feedback_cmds_json, definition_of_done_json, cleanup_enabled, toolchains_json, feedback_env_json, worker_env_json, verify_in_copy, sandbox, docker_image, docker_network, docker_mounts_json, docker_selinux, base_branch, max_running_efforts, created, updated)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, p.Slug, repo, p.ModelScope, fb, dod, b2i(p.CleanupEnabled), tl, env, wenv, b2i(p.VerifyInCopy), sandboxMode(p), p.DockerImage, dockerNetwork(p), dm, b2i(p.DockerSELinux), p.BaseBranch, maxRunning(p.MaxRunningEfforts), now, now); err != nil {
 			return err
 		}
 		if err := writeProjectBody(ctx, tx, p); err != nil {
@@ -482,10 +501,6 @@ func (s *Store) UpdateProject(ctx context.Context, actor string, p Project) erro
 	if err != nil {
 		return Invalid("feedback_env", "not JSON-encodable")
 	}
-	required, err := feedbackJSON(p.RequiredFeedbackEnv)
-	if err != nil {
-		return Invalid("required_feedback_env", "not JSON-encodable")
-	}
 	wenv, err := envJSON(p.WorkerEnv)
 	if err != nil {
 		return Invalid("worker_env", "not JSON-encodable")
@@ -502,8 +517,8 @@ func (s *Store) UpdateProject(ctx context.Context, actor string, p Project) erro
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `
-			UPDATE projects SET repo_path = ?, model_scope = ?, feedback_cmds_json = ?, definition_of_done_json = ?, cleanup_enabled = ?, toolchains_json = ?, feedback_env_json = ?, required_feedback_env_json = ?, worker_env_json = ?, verify_in_copy = ?, sandbox = ?, docker_image = ?, docker_network = ?, docker_mounts_json = ?, docker_selinux = ?, base_branch = ?, max_running_efforts = ?, updated = ?
-			WHERE slug = ?`, repo, p.ModelScope, fb, dod, b2i(p.CleanupEnabled), tl, env, required, wenv, b2i(p.VerifyInCopy), sandboxMode(p), p.DockerImage, dockerNetwork(p), dm, b2i(p.DockerSELinux), p.BaseBranch, maxRunning(p.MaxRunningEfforts), time.Now().UnixMilli(), p.Slug); err != nil {
+			UPDATE projects SET repo_path = ?, model_scope = ?, feedback_cmds_json = ?, definition_of_done_json = ?, cleanup_enabled = ?, toolchains_json = ?, feedback_env_json = ?, worker_env_json = ?, verify_in_copy = ?, sandbox = ?, docker_image = ?, docker_network = ?, docker_mounts_json = ?, docker_selinux = ?, base_branch = ?, max_running_efforts = ?, updated = ?
+			WHERE slug = ?`, repo, p.ModelScope, fb, dod, b2i(p.CleanupEnabled), tl, env, wenv, b2i(p.VerifyInCopy), sandboxMode(p), p.DockerImage, dockerNetwork(p), dm, b2i(p.DockerSELinux), p.BaseBranch, maxRunning(p.MaxRunningEfforts), time.Now().UnixMilli(), p.Slug); err != nil {
 			return err
 		}
 		if err := writeProjectBody(ctx, tx, p); err != nil {
@@ -515,13 +530,17 @@ func (s *Store) UpdateProject(ctx context.Context, actor string, p Project) erro
 }
 
 func loadProjects(ctx context.Context, q querier, slug string) ([]Project, error) {
-	query := `SELECT slug, repo_path, model_scope, feedback_cmds_json, definition_of_done_json, cleanup_enabled, toolchains_json, feedback_env_json, required_feedback_env_json, worker_env_json, verify_in_copy, sandbox, docker_image, docker_network, docker_mounts_json, docker_selinux, base_branch, max_running_efforts, created, updated FROM projects`
-	var args []any
+	query := `SELECT p.slug, p.repo_path, p.model_scope, p.feedback_cmds_json, p.definition_of_done_json,
+		p.cleanup_enabled, p.toolchains_json, p.feedback_env_json, COALESCE(cfg.value, '[]'),
+		p.worker_env_json, p.verify_in_copy, p.sandbox, p.docker_image, p.docker_network,
+		p.docker_mounts_json, p.docker_selinux, p.base_branch, p.max_running_efforts, p.created, p.updated
+		FROM projects p LEFT JOIN settings cfg ON cfg.key = ? || p.slug`
+	args := []any{requiredFeedbackEnvPrefix}
 	if slug != "" {
-		query += ` WHERE slug = ?`
+		query += ` WHERE p.slug = ?`
 		args = append(args, slug)
 	}
-	rows, err := q.QueryContext(ctx, query+` ORDER BY slug`, args...)
+	rows, err := q.QueryContext(ctx, query+` ORDER BY p.slug`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -659,6 +678,9 @@ func (s *Store) DeleteProject(ctx context.Context, actor, slug string) error {
 			return err
 		} else if id != 0 {
 			return fmt.Errorf("project %q has active effort %d: finish or abandon the active effort first: %w", slug, id, ErrConflict)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, requiredFeedbackEnvPrefix+slug); err != nil {
+			return err
 		}
 		for _, q := range []string{
 			`DELETE FROM efforts WHERE project = ?`,
