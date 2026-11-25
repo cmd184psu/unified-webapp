@@ -25,7 +25,7 @@ var errStalled = errors.New("stalled")
 func (e *Engine) runWatched(ctx context.Context, req runner.Request, stallMinutes int, lastSeen *atomic.Int64) (runner.Result, error) {
 	after := time.Duration(stallMinutes) * stallUnit
 	if after <= 0 {
-		return e.deps.Runner.Run(ctx, req)
+		return e.runBackend(ctx, req)
 	}
 	cctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -48,7 +48,7 @@ func (e *Engine) runWatched(ctx context.Context, req runner.Request, stallMinute
 			}
 		}
 	}()
-	res, err := e.deps.Runner.Run(cctx, req)
+	res, err := e.runBackend(cctx, req)
 	if err != nil && errors.Is(context.Cause(cctx), errStalled) && ctx.Err() == nil {
 		return res, &runner.Error{Class: runner.ErrTimeout, Msg: fmt.Sprintf("stalled: no output for %d minutes", stallMinutes), Cause: err}
 	}

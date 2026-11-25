@@ -165,9 +165,12 @@ func (e *Engine) checkOne(ctx context.Context, b store.Backend, mdl string) stor
 	}
 	cctx, cancel := context.WithTimeout(ctx, modelCheckTimeout)
 	defer cancel()
-	res, err := d.Runner.Run(cctx, req)
+	res, err := e.runBackend(cctx, req)
 	if err != nil {
 		var re *runner.Error
+		if errors.As(err, &re) && re.Class == runner.ErrCredentialRejected {
+			return finish(false, "credential_rejected", "backend credential rejected")
+		}
 		class := "failing"
 		switch {
 		case errors.As(err, &re) && re.Class == runner.ErrRateLimit:
@@ -194,7 +197,8 @@ func (e *Engine) failedChecks(ctx context.Context, now time.Time) (map[string]st
 	}
 	out := map[string]store.ModelCheck{}
 	for _, c := range all {
-		if !c.OK && now.Sub(time.UnixMilli(c.Checked)) < modelCheckStale {
+		// Backend health owns credential cooldowns for every model.
+		if !c.OK && c.Class != "credential_rejected" && now.Sub(time.UnixMilli(c.Checked)) < modelCheckStale {
 			out[modelKey(c.Backend, c.Model)] = c
 		}
 	}

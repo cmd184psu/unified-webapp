@@ -965,3 +965,67 @@ func TestOrdinaryReviewerCrashStillRetriesSameModel(t *testing.T) {
 		t.Fatalf("model rests after generic crash = %+v, err = %v", rests, err)
 	}
 }
+
+func TestCredentialRejectionAcrossRoles(t *testing.T) {
+	for _, role := range []string{"worker", "reviewer"} {
+		t.Run(role, func(t *testing.T) {
+			ctx := context.Background()
+			c := newChainRun(t, nil, chainDefs()[:1])
+			start := time.Now()
+			var elapsed atomic.Int64
+			c.eng.deps.Clock = func() time.Time { return start.Add(time.Duration(elapsed.Load())) }
+			c.addBackend("rejected", 2, false, false, "first", "sibling")
+			c.addBackend("alternate", 2, false, false, "reserve")
+			for _, r := range []string{role, "planner", "coordinator"} {
+				c.candidates("global", "", r, "rejected/first", "rejected/sibling", "alternate/reserve")
+			}
+			c.fake.Script(role, runner.Step{ErrClass: runner.ErrCredentialRejected, Err: errors.New("synthetic-secret"), Reply: "partial synthetic-secret"})
+			c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork})
+			c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+			c.run()
+			waitFor(t, "credential retry passed", func() bool { return c.taskStatus() == model.StatusPassed })
+			calls := c.fake.CallsFor(role)
+			if len(calls) != 2 || calls[0].Request.Backend.Name != "rejected" || calls[1].Request.Backend.Name != "alternate" {
+				t.Fatal("did not switch backends")
+			}
+			atts := c.attempts(0)
+			if len(atts) != 1 {
+				t.Fatal("opened another attempt")
+			}
+			stages, err := c.st.ListAttemptStages(ctx, atts[0].ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var found bool
+			for _, s := range stages {
+				if s.Backend == "rejected" {
+					found = true
+					if s.Outcome != "infra:credential_rejected" || strings.Contains(s.RawOutput, "synthetic-secret") {
+						t.Error("unsafe or incorrect durable stage")
+					}
+				}
+			}
+			if !found {
+				t.Fatal("missing rejected stage")
+			}
+			if role == "reviewer" && len(c.fake.CallsFor("worker")) != 1 {
+				t.Fatal("reran completed worker")
+			}
+			p, err := c.st.GetProject(ctx, c.slug)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{"alternate", "rejected"} {
+				pk, why, err := c.eng.pickCoordinator(ctx, p)
+				if err != nil || why != "" || pk.Backend != want {
+					t.Fatalf("coordinator pick=%v reason=%s err=%v want=%s", pk, why, err, want)
+				}
+				pk, _, why, err = c.eng.pickEffortStage(ctx, p, "planner", nil, "")
+				if err != nil || why != "" || pk.Backend != want {
+					t.Fatalf("planner pick=%v reason=%s err=%v want=%s", pk, why, err, want)
+				}
+				elapsed.Store(int64(time.Hour))
+			}
+		})
+	}
+}

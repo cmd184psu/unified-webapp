@@ -13,9 +13,28 @@ import (
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 	"cmd184psu/unified-webapp/internal/taskmaster/golane"
 )
+
+// Credential rejection applies to all models on the backend. An HTTP
+// reachability probe cannot establish that the credential works again.
+const credentialCooldown = 15 * time.Minute
+
+// runBackend handles explicit provider rejection at the shared runner boundary,
+// before a stage, standalone review or health check can persist diagnostics.
+func (e *Engine) runBackend(ctx context.Context, req runner.Request) (runner.Result, error) {
+	res, err := e.deps.Runner.Run(ctx, req)
+	var re *runner.Error
+	if !errors.As(err, &re) || re.Class != runner.ErrCredentialRejected {
+		return res, err
+	}
+	if ctx.Err() == nil {
+		e.health.mark(req.Backend.Name, e.deps.Clock().Add(credentialCooldown))
+	}
+	return runner.Result{Usage: res.Usage, ErrClass: runner.ErrCredentialRejected}, &runner.Error{Class: runner.ErrCredentialRejected}
+}
 
 // OutcomeInfraRerouted closes a queued stage whose backend was retired (BK4).
 // It counts nothing; the stage is submitted again on another backend.
@@ -55,7 +74,9 @@ func (h *healthState) mark(backend string, until time.Time) {
 	if h.until == nil {
 		h.until = map[string]time.Time{}
 	}
-	h.until[backend] = until
+	if until.After(h.until[backend]) {
+		h.until[backend] = until
+	}
 }
 
 func (h *healthState) clear(backend string) {
@@ -154,7 +175,10 @@ func (e *Engine) probeSuspended(ctx context.Context) {
 	for name := range e.health.suspendedSince() {
 		b, err := e.deps.Store.GetBackend(ctx, name)
 		if err != nil || b.Retired || e.reachable(ctx, b.Host) {
-			e.health.clear(name)
+			// A reachable host can still reject its credentials.
+			e.health.mu.Lock()
+			delete(e.health.suspended, name)
+			e.health.mu.Unlock()
 			back = true
 		}
 	}
