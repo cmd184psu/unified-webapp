@@ -45,3 +45,5 @@ Your final message must be exactly one JSON object and nothing else: no markdown
 }
 
 Every field except `premortem` and `test_plan` is required, and `options` needs at least two entries.
+
+When an acceptance criterion needs red/base and green/head evidence, assign collecting it to the runner. Plan the test source as part of implementation. For a named Go regression, include `[regression:go]` with its requirement in the phase’s `tasks_description` so the compiler carries the runner-owned evidence into the task’s acceptance.

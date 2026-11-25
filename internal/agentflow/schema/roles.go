@@ -28,7 +28,8 @@ type WorkerOut struct {
 	// NeedsFiles names files outside the task's files_touched that the worker could not finish
 	// without (AF-13). The worker leaves them alone; the owner may allow them, and the task is
 	// retried in the same worktree with them added to its list.
-	NeedsFiles []NeededFile `json:"needs_files,omitempty"`
+	NeedsFiles []NeededFile           `json:"needs_files,omitempty"`
+	Regression *model.RegressionProof `json:"regression,omitempty"`
 }
 
 // NeededFile is one file a worker asks to be allowed to change, and why.
@@ -197,6 +198,11 @@ func (w *WorkerOut) Validate() error {
 	if err := nonEmpty("summary", w.Summary); err != nil {
 		return err
 	}
+	if w.Regression != nil {
+		if err := w.Regression.Validate(); err != nil {
+			return bad("regression", "%v", err)
+		}
+	}
 	for i, f := range w.NeedsFiles {
 		p := strings.TrimSpace(f.Path)
 		if p == "" || strings.HasPrefix(p, "/") || p == ".." || strings.HasPrefix(p, "../") || strings.Contains(p, "/../") {
@@ -332,6 +338,9 @@ func (c *CompileOut) Validate() error {
 		}
 		if err := validateToolchains(f+"toolchains", t.Toolchains); err != nil {
 			return err
+		}
+		if err := model.CheckCompiledVerification(t.Prompt, t.Acceptance, t.FilesTouched); err != nil {
+			return bad(f+"acceptance", "%v", err)
 		}
 		if verifyOnlyTitle.MatchString(t.Title) {
 			return bad(f+"title", "task %s %q only verifies tests or the build: verification is automatic for every task, so drop it or fold it into a task that changes files", t.ID, t.Title)

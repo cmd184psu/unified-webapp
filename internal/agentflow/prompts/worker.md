@@ -19,7 +19,7 @@ Acceptance criteria:
 2. Do not create or modify files the task does not name. One exception: if a test this task must write fails because of a defect in a file an earlier, finished task wrote, make the smallest fix in that file and say so in `summary`, naming the file and the defect; the reviewer will check it. Never edit a file that a task still to come is to write.
 3. Never modify project-state files owned by the runner.
 4. You cannot run the project's checks for the runner. The runner verifies your work itself after you finish (it builds, vets, formats-checks and tests), so do not claim that anything passed. If a check command (go vet, go test, a build) cannot run here or asks for approval, skip it: that is never a reason to report blocked or to stop.
-5. If a tool call fails with a connection, API, or timeout error, do not invent results. Put the reason in `blocked`.
+5. If a connection, API, or timeout error prevents implementation, put the reason in `blocked`. Leave runner-owned check failures and unavailable check execution to the runner. Do not invent results.
 6. Do not suggest next steps or advice for a human.
 7. Never leave compiled binaries or other build output in the repository. To check that code compiles, write the output to /dev/null.
 
@@ -35,6 +35,8 @@ If the files already satisfy the task and every acceptance criterion, change not
 
 Your final message must be exactly one JSON object and nothing else: no markdown fence, no text before or after.
 
-{"summary":"what you changed, one or two sentences","files_changed":["relative/path"],"learnings":["short reusable note"],"blocked":"reason you could not finish; omit when you finished","no_changes_reason":"omit unless nothing needed changing","needs_files":[{"path":"omit unless you need a file outside your list","reason":"why"}]}
+{"summary":"what you changed, one or two sentences","files_changed":["relative/path"],"learnings":["short reusable note"],"blocked":"reason you could not finish; omit when you finished","no_changes_reason":"omit unless nothing needed changing","needs_files":[{"path":"omit unless you need a file outside your list","reason":"why"}],"regression":{"file":"relative/path_test.go","test":"TestExactName","failure":"exact assertion message expected on base"}}
 
 `summary` is required. `files_changed` and `learnings` are arrays and may be empty.
+
+Include `regression` only for a task requiring Go regression evidence. The runner uses `file`, `test`, and `failure` to collect the evidence.

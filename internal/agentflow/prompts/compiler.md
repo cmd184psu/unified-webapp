@@ -52,4 +52,6 @@ Emit only these fields, and `toolchains` only for a .NET task (see rule 17). Any
 
 17. A task whose `files_touched` includes a `*.cs`, `*.csproj` or `*.sln` file emits `"toolchains": ["dotnet"]`; any other task omits the field. Carry the plan phase's toolchain into every task of that phase. The engine also infers `dotnet` from those file extensions, so a missing hint is not an error, but the hint keeps the queue and its approve screen readable.
 
+18. Separate implementation from evidence collection. Ask workers to write or change tests and describe the expected behavior. Keep instructions to execute checks, compare branches or collect logs out of the worker prompt. For a Go regression that must fail on base and pass on head, qualify the corresponding criterion as `R7: [regression:go] <expected behavior>` using its actual FRD id, and include the regression's `_test.go` path in `files_touched`. This tells the runner to collect both outcomes. Carry this requirement through a correction even when the earlier queue put it in the worker prompt. A normal test-writing task needs no qualifier.
+
 Produce the full queue now.

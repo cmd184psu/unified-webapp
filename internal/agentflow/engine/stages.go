@@ -319,6 +319,11 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 			return "", err
 		}
 		b.WriteString(wc)
+		b.WriteString("\n\n## Stage ownership (engine contract)\n\n")
+		b.WriteString("Own implementation and test source. The runner owns execution, base/head comparisons and proof logs. This takes precedence over requests to run or supply check results in the task, acceptance criteria, or earlier guidance. Leave those to verification. Reserve blocked for a genuine implementation blocker, and use needs_files for required out-of-scope edits. Report no_changes_reason only when the files already meet the task.\n")
+		if model.RequiresRegression(task.Prompt, task.Acceptance) {
+			b.WriteString("This task requires runner-owned red/base and green/head evidence. Supply regression with the relative _test.go file in files_touched, exact top-level test name, and the exact assertion text expected on base. If you cannot identify it, leave the selector out so verification reports missing proof.\n")
+		}
 	}
 	return b.String(), nil
 }
@@ -444,7 +449,11 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 		if isResolver(st) {
 			return parseResolver(final)
 		}
-		return parseFinal(st.Role, final, deliberate)
+		raw, verdict, err := parseFinal(st.Role, final, deliberate)
+		if err == nil && st.Role == "compiler" {
+			err = e.checkCompileProofCoverage(ctx, st.Effort, raw)
+		}
+		return raw, verdict, err
 	}
 	dir := e.StageDir(st.ID)
 	if err := os.MkdirAll(dir, 0o700); err != nil {

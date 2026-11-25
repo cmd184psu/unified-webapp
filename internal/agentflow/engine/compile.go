@@ -52,6 +52,74 @@ func compiledTasks(out schema.CompileOut) ([]model.TaskDef, error) {
 	return defs, nil
 }
 
+// checkCompileProofCoverage prevents a correction from discarding an
+// explicit before/after requirement when it rewrites the task text.
+func (e *Engine) checkCompileProofCoverage(ctx context.Context, effort int64, raw json.RawMessage) error {
+	var out schema.CompileOut
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return err
+	}
+	s := e.deps.Store
+	approved, err := s.ApprovedRevision(ctx, effort, model.DocPlan)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	d, err := s.GetDoc(ctx, effort, model.DocPlan, approved.Revision)
+	if err != nil {
+		return err
+	}
+	var plan planDoc
+	if err := json.Unmarshal(d.JSON, &plan); err != nil {
+		return err
+	}
+	phasesWithProof := map[string]bool{}
+	var qualifyingCriteria []string
+	for _, task := range out.Tasks {
+		for _, criterion := range task.Acceptance {
+			if strings.Contains(criterion, model.GoRegressionMarker) {
+				phasesWithProof[task.Phase] = true
+				qualifyingCriteria = append(qualifyingCriteria, criterion)
+			}
+		}
+	}
+	for _, phase := range plan.Phases {
+		if model.RequiresRegression(phase.TasksDescription, nil) && !phasesWithProof[phase.ID] {
+			return fmt.Errorf("phase %s requires runner-owned red/base and green/head evidence: retain %s on its Go regression task", phase.ID, model.GoRegressionMarker)
+		}
+	}
+	if model.RequiresRegression(strings.Join(plan.TestPlan, "\n"), nil) && len(qualifyingCriteria) == 0 {
+		return fmt.Errorf("the approved test plan requires runner-owned red/base and green/head evidence: retain %s in acceptance", model.GoRegressionMarker)
+	}
+	f, ok, err := e.effortFRD(ctx, effort)
+	if err != nil || !ok {
+		return err
+	}
+	for _, req := range f.Requirements {
+		if model.RequiresRegression(req.Description, nil) && !proofCites(qualifyingCriteria, req.ID) {
+			return fmt.Errorf("%s requires runner-owned red/base and green/head evidence: cite it in acceptance with %s", req.ID, model.GoRegressionMarker)
+		}
+	}
+	for _, ac := range f.AcceptanceCriteria {
+		if model.RequiresRegression(ac.Criterion, nil) && !proofCites(qualifyingCriteria, ac.ID) {
+			return fmt.Errorf("%s requires runner-owned red/base and green/head evidence: cite it in acceptance with %s", ac.ID, model.GoRegressionMarker)
+		}
+	}
+	return nil
+}
+
+func proofCites(criteria []string, id string) bool {
+	for _, criterion := range criteria {
+		label, _, ok := strings.Cut(criterion, ":")
+		if ok && strings.TrimSpace(label) == id {
+			return true
+		}
+	}
+	return false
+}
+
 // unorderedSharedFiles rejects two tasks that list the same file with no
 // dependency path between them. Tasks that may run side by side must not touch
 // the same file: whichever finished last would overwrite the other, and a
