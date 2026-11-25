@@ -24,9 +24,12 @@ var listTitle = "Grocery List";
 var recipes = [];
 var activeTab = "grocery";
 var pendingOps = [];
-var localSeq = 0;
+var idMap = {};
+var baseItems = [];
+var baseRecipes = [];
+var QUEUE_KEY = "grocery.mutations.v1";
 function newLocalId() {
-  return "local-" + ++localSeq + "-" + Date.now();
+  return "local-" + crypto.randomUUID();
 }
 var collapsedRecipes = {};
 var TAB_KEY = "grocery.activeTab";
@@ -203,6 +206,7 @@ async function api(method, path, body) {
   const opts = { method, headers: { "Content-Type": "application/json" } };
   if (body !== void 0) opts.body = JSON.stringify(body);
   const res = await fetch(path, opts);
+  if (!res.ok) throw new Error(`Grocery request failed (${res.status})`);
   if (res.status === 204) return null;
   return res.json();
 }
@@ -225,42 +229,236 @@ async function loadConfig() {
   rebuildGroupSelect();
   renderProgressBar();
 }
-function mergeServerItems(serverItems) {
-  const pendingLocal = items.filter((i) => i.id.startsWith("local-") && !i._deleted);
-  items = [...serverItems, ...pendingLocal];
+function resolveId(id, map = idMap) {
+  return map[id] || id;
 }
-function mergeServerRecipes(serverRecipes) {
-  const pendingLocal = recipes.filter((r) => r.id.startsWith("local-") && !r._deleted);
-  recipes = [...serverRecipes, ...pendingLocal];
+function copy(value) {
+  return JSON.parse(JSON.stringify(value));
 }
+function saveQueue(ops = pendingOps, map = idMap, its = baseItems, recs = baseRecipes) {
+  localStorage.setItem(QUEUE_KEY, JSON.stringify({ ops, map, items: its, recipes: recs }));
+}
+function restoreQueue() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(QUEUE_KEY) || "null");
+    if (saved) {
+      pendingOps = saved.ops || [];
+      idMap = saved.map || {};
+      baseItems = saved.items || [];
+      baseRecipes = saved.recipes || [];
+    }
+  } catch (error) {
+    reportMutationFailure(error);
+  }
+  applyPending();
+}
+function applyRecord(state, op, map) {
+  const id = resolveId(op.id, map);
+  const its = state.items, recs = state.recipes;
+  const item = its.find((x) => x.id === id), recipe = recs.find((x) => x.id === id);
+  switch (op.type) {
+    case "addItem":
+    case "addIngredient":
+      if (!item) its.push({ ...op.row, id, ...op.row.recipe_id ? { recipe_id: resolveId(op.row.recipe_id, map) } : {} });
+      break;
+    case "createRecipe":
+      if (!recipe) recs.push({ ...op.row, id });
+      break;
+    case "patchItem":
+      if (item) Object.assign(item, op.fields);
+      break;
+    case "patchRecipe":
+      if (recipe) Object.assign(recipe, op.fields);
+      if ("enabled" in op.fields) state.items = applyRecipeToggle(its, id, op.fields.enabled);
+      break;
+    case "deleteItem":
+    case "removeIngredient":
+      state.items = its.filter((x) => x.id !== id);
+      break;
+    case "deleteRecipe":
+      state.recipes = recs.filter((x) => x.id !== id);
+      state.items = its.filter((x) => x.recipe_id !== id);
+      break;
+    case "moveItem":
+      if (item) item.group = op.group;
+    case "reorderItems":
+      (op.ids || []).forEach((x, n) => {
+        const i = its.find((y) => y.id === resolveId(x, map));
+        if (i) i.order = n;
+      });
+      break;
+    case "reorderRecipes":
+      op.ids.forEach((x, n) => {
+        const r = recs.find((y) => y.id === resolveId(x, map));
+        if (r) r.order = n;
+      });
+      break;
+    case "reset":
+      its.forEach((i) => {
+        i.completed = false;
+        i.state = "check";
+      });
+      recs.forEach((r) => {
+        r.enabled = false;
+      });
+      break;
+  }
+}
+function applyPending() {
+  const state = { items: copy(baseItems), recipes: copy(baseRecipes) };
+  pendingOps.forEach((op) => applyRecord(state, op, idMap));
+  items = state.items;
+  recipes = state.recipes;
+}
+function reconcileCreates(rows, types) {
+  const map = { ...idMap };
+  for (const op of pendingOps) {
+    if (!types.includes(op.type)) continue;
+    const row = rows.find((x) => x.create_key === op.id);
+    if (row) map[op.id] = row.id;
+  }
+  if (JSON.stringify(map) !== JSON.stringify(idMap)) {
+    try {
+      saveQueue(pendingOps, map);
+      idMap = map;
+    } catch (error) {
+      reportMutationFailure(error);
+      return false;
+    }
+  }
+  return true;
+}
+function mergeServerItems(data) {
+  if (!reconcileCreates(data, ["addItem", "addIngredient"])) return;
+  baseItems = copy(data);
+  applyPending();
+}
+function mergeServerRecipes(data) {
+  if (!reconcileCreates(data, ["createRecipe"])) return;
+  baseRecipes = copy(data);
+  applyPending();
+}
+var confirmedVersion = 0;
 async function fetchItemsData() {
-  const data = await api("GET", "/api/items").catch(() => []);
-  mergeServerItems(data || []);
+  const version = confirmedVersion;
+  try {
+    const data = await api("GET", "/api/items");
+    if (version === confirmedVersion) mergeServerItems(data || []);
+  } catch (error) {
+    reportMutationFailure(error);
+  }
 }
 async function fetchItems() {
   await fetchItemsData();
   render();
 }
 async function fetchRecipesData() {
-  const data = await api("GET", "/api/recipes").catch(() => []);
-  mergeServerRecipes(data || []);
+  const version = confirmedVersion;
+  try {
+    const data = await api("GET", "/api/recipes");
+    if (version === confirmedVersion) mergeServerRecipes(data || []);
+  } catch (error) {
+    reportMutationFailure(error);
+  }
 }
 async function refreshAll() {
   await Promise.all([fetchItemsData(), fetchRecipesData(), loadConfigData()]);
+  try {
+    saveQueue();
+  } catch (error) {
+    reportMutationFailure(error);
+  }
   rebuildGroupSelect();
   render();
 }
-var replayingOps = false;
-async function replayPendingOps() {
-  replayingOps = true;
-  try {
-    while (pendingOps.length) {
-      const op = pendingOps.shift();
-      await op().catch(() => null);
-    }
-  } finally {
-    replayingOps = false;
+var replayPromise = null;
+function reportMutationFailure(error) {
+  banner.textContent = `Changes could not sync: ${error.message || error}`;
+  banner.classList.remove("hidden");
+}
+async function deliverMutation(op) {
+  const id = encodeURIComponent(resolveId(op.id));
+  const parent = encodeURIComponent(resolveId(op.recipeId));
+  const ids = () => op.ids.map((x) => resolveId(x));
+  switch (op.type) {
+    case "addItem":
+      return api("POST", "/api/items", { name: op.row.name, group: op.row.group, create_key: op.id });
+    case "createRecipe":
+      return api("POST", "/api/recipes", { name: op.row.name, create_key: op.id });
+    case "addIngredient":
+      return api("POST", `/api/recipes/${parent}/ingredients`, { name: op.row.name, create_key: op.id });
+    case "patchItem":
+      return api("PATCH", `/api/items/${id}`, op.fields);
+    case "patchRecipe":
+      return api("PATCH", `/api/recipes/${id}`, op.fields);
+    case "deleteItem":
+      return api("DELETE", `/api/items/${id}`);
+    case "deleteRecipe":
+      return api("DELETE", `/api/recipes/${id}`);
+    case "removeIngredient":
+      return api("DELETE", `/api/recipes/${parent}/ingredients/${id}`);
+    case "moveItem":
+      return api("POST", "/api/move", { id: resolveId(op.id), group: op.group, order_ids: ids() });
+    case "reorderItems":
+      return api("POST", "/api/reorder", { group: op.group, ids: ids() });
+    case "reorderRecipes":
+      return api("POST", "/api/recipes/reorder", { ids: ids() });
+    case "reset":
+      return api("POST", "/api/reset");
+    default:
+      throw new Error("Unknown queued mutation");
   }
+}
+async function replayPendingOps() {
+  if (replayPromise) return replayPromise;
+  replayPromise = (async () => {
+    while (pendingOps.length && syncEnabled) {
+      try {
+        saveQueue();
+        const op = pendingOps[0];
+        const result = await deliverMutation(op);
+        const map = { ...idMap };
+        if (["addItem", "addIngredient", "createRecipe"].includes(op.type)) {
+          if (!result?.id) throw new Error("Create response did not include an ID");
+          map[op.id] = result.id;
+        }
+        const state = { items: copy(baseItems), recipes: copy(baseRecipes) };
+        applyRecord(state, op, map);
+        if (result?.id) {
+          const rows = op.type === "createRecipe" ? state.recipes : state.items;
+          const row = rows.find((x) => x.id === result.id);
+          if (row) Object.assign(row, result);
+        }
+        const remaining = pendingOps.slice(1);
+        saveQueue(remaining, map, state.items, state.recipes);
+        pendingOps = remaining;
+        idMap = map;
+        baseItems = state.items;
+        baseRecipes = state.recipes;
+        confirmedVersion++;
+        applyPending();
+        render();
+      } catch (error) {
+        reportMutationFailure(error);
+        break;
+      }
+    }
+  })();
+  try {
+    await replayPromise;
+  } finally {
+    replayPromise = null;
+  }
+}
+async function enqueueMutation(op) {
+  pendingOps.push(copy(op));
+  try {
+    saveQueue();
+  } catch (error) {
+    reportMutationFailure(error);
+    return;
+  }
+  if (syncEnabled) await replayPendingOps();
 }
 function rebuildGroupSelect() {
   const prev = groupSel.value;
@@ -287,50 +485,32 @@ async function addItem(name, group) {
   };
   items.push(it);
   render();
-  const sync = () => syncAddItem(it);
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
-}
-async function syncAddItem(it) {
-  if (it._deleted) return;
-  const saved = await api("POST", "/api/items", { name: it.name, group: it.group }).catch(() => null);
-  if (saved) {
-    Object.assign(it, replayingOps ? { id: saved.id, created_at: saved.created_at } : saved);
-    render();
-  }
+  const sync = { type: "addItem", id: it.id, row: it };
+  await enqueueMutation(sync);
 }
 async function toggleComplete(id) {
   const item = items.find((i) => i.id === id);
   if (!item) return;
   item.completed = !item.completed;
   render();
-  const sync = () => syncPatchItem(item, { completed: item.completed });
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
+  const sync = { type: "patchItem", id, fields: { completed: item.completed } };
+  await enqueueMutation(sync);
 }
 async function cycleState(id) {
   const item = items.find((i) => i.id === id);
   if (!item) return;
   item.state = nextState(item.state);
   render();
-  const sync = () => syncPatchItem(item, { state: item.state });
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
-}
-async function syncPatchItem(item, fields) {
-  if (item.id.startsWith("local-")) return;
-  await api("PATCH", `/api/items/${item.id}`, fields).catch(() => null);
+  const sync = { type: "patchItem", id, fields: { state: item.state } };
+  await enqueueMutation(sync);
 }
 async function deleteItem(id) {
   const item = items.find((i) => i.id === id);
   if (!item) return;
   items = items.filter((i) => i.id !== id);
   render();
-  item._deleted = true;
-  if (item.id.startsWith("local-")) return;
-  const sync = () => api("DELETE", `/api/items/${item.id}`).catch(() => null);
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
+  const sync = { type: "deleteItem", id };
+  await enqueueMutation(sync);
 }
 async function moveItem(id, toGroup, orderIds) {
   const item = items.find((i) => i.id === id);
@@ -341,13 +521,8 @@ async function moveItem(id, toGroup, orderIds) {
     if (it) it.order = idx;
   });
   render();
-  const sync = () => api("POST", "/api/move", {
-    id: item.id,
-    group: item.group,
-    order_ids: itemsForGroup(item.group).map((i) => i.id).filter((x) => !x.startsWith("local-"))
-  }).catch(() => null);
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
+  const sync = { type: "moveItem", id, group: toGroup, ids: orderIds };
+  await enqueueMutation(sync);
 }
 async function reorderWithinGroup(group, orderIds) {
   orderIds.forEach((oid, idx) => {
@@ -355,17 +530,8 @@ async function reorderWithinGroup(group, orderIds) {
     if (it) it.order = idx;
   });
   render();
-  const sync = () => api("POST", "/api/reorder", {
-    group,
-    ids: itemsForGroup(group).map((i) => i.id).filter((x) => !x.startsWith("local-"))
-  }).catch(() => null);
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
-}
-function adoptRecipePatch(patched) {
-  const r = recipes.find((x) => x.id === patched.recipe.id);
-  if (r) Object.assign(r, patched.recipe);
-  if (Array.isArray(patched.items)) mergeServerItems(patched.items);
+  const sync = { type: "reorderItems", group, ids: orderIds };
+  await enqueueMutation(sync);
 }
 async function createRecipe(name) {
   name = String(name).trim();
@@ -379,26 +545,9 @@ async function createRecipe(name) {
   };
   recipes.push(r);
   render();
-  const sync = () => syncCreateRecipe(r);
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
+  const sync = { type: "createRecipe", id: r.id, row: r };
+  await enqueueMutation(sync);
   return true;
-}
-async function syncCreateRecipe(r) {
-  if (r._deleted) return;
-  for (let attempt = 1; attempt <= 5; attempt++) {
-    const name = attempt === 1 ? r.name : `${r.name} (${attempt})`;
-    const saved = await api("POST", "/api/recipes", { name }).catch(() => null);
-    if (saved === null) return;
-    if (!saved.id) continue;
-    const tempId = r.id;
-    Object.assign(r, saved, { enabled: r.enabled });
-    items.forEach((i) => {
-      if (i.recipe_id === tempId) i.recipe_id = r.id;
-    });
-    render();
-    return;
-  }
 }
 async function renameRecipe(id, name) {
   const r = recipeById(recipes, id);
@@ -407,21 +556,8 @@ async function renameRecipe(id, name) {
   if (recipeNameTaken(recipes, name, id)) return;
   r.name = name;
   render();
-  const sync = () => syncPatchRecipe(r, () => ({ name: r.name }));
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
-}
-async function syncPatchRecipe(r, fields) {
-  if (r._deleted || r.id.startsWith("local-")) return;
-  const patched = await api(
-    "PATCH",
-    "/api/recipes/" + encodeURIComponent(r.id),
-    fields()
-  ).catch(() => null);
-  if (patched && patched.recipe && !replayingOps) {
-    adoptRecipePatch(patched);
-    render();
-  }
+  const sync = { type: "patchRecipe", id, fields: { name } };
+  await enqueueMutation(sync);
 }
 async function toggleRecipe(id, enabled) {
   const r = recipeById(recipes, id);
@@ -429,9 +565,8 @@ async function toggleRecipe(id, enabled) {
   r.enabled = enabled;
   items = applyRecipeToggle(items, id, enabled);
   render();
-  const sync = () => syncPatchRecipe(r, () => ({ enabled: r.enabled }));
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
+  const sync = { type: "patchRecipe", id, fields: { enabled } };
+  await enqueueMutation(sync);
 }
 async function deleteRecipe(id) {
   const r = recipeById(recipes, id);
@@ -444,17 +579,8 @@ async function deleteRecipe(id) {
   delete recipeDrafts[id];
   delete collapsedRecipes[id];
   render();
-  r._deleted = true;
-  if (r.id.startsWith("local-")) return;
-  const sync = async () => {
-    const res = await api("DELETE", "/api/recipes/" + encodeURIComponent(r.id)).catch(() => null);
-    if (res && Array.isArray(res.items)) {
-      mergeServerItems(res.items);
-      render();
-    }
-  };
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
+  const sync = { type: "deleteRecipe", id };
+  await enqueueMutation(sync);
 }
 async function addIngredient(recipeId, name) {
   const r = recipeById(recipes, recipeId);
@@ -477,42 +603,16 @@ async function addIngredient(recipeId, name) {
   if (live) live.value = "";
   focusRecipeId = recipeId;
   render();
-  const sync = () => syncAddIngredient(it);
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
-}
-async function syncAddIngredient(it) {
-  if (it._deleted) return;
-  const saved = await api(
-    "POST",
-    "/api/recipes/" + encodeURIComponent(it.recipe_id) + "/ingredients",
-    { name: it.name }
-  ).catch(() => null);
-  if (saved && saved.id) {
-    Object.assign(it, replayingOps ? { id: saved.id, created_at: saved.created_at, recipe_id: saved.recipe_id } : saved);
-    focusRecipeId = it.recipe_id;
-    render();
-  }
+  const sync = { type: "addIngredient", id: it.id, recipeId, row: it };
+  await enqueueMutation(sync);
 }
 async function removeIngredient(recipeId, itemId) {
   const it = items.find((i) => i.id === itemId);
   if (!it) return;
   items = items.filter((i) => i.id !== itemId);
   render();
-  it._deleted = true;
-  if (it.id.startsWith("local-")) return;
-  const sync = async () => {
-    const ok = await api(
-      "DELETE",
-      "/api/recipes/" + encodeURIComponent(it.recipe_id) + "/ingredients/" + encodeURIComponent(it.id)
-    ).then(() => true).catch(() => false);
-    if (!ok) {
-      await fetchItemsData();
-      render();
-    }
-  };
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
+  const sync = { type: "removeIngredient", id: itemId, recipeId };
+  await enqueueMutation(sync);
 }
 async function moveRecipe(id, delta) {
   const ordered = recipesForRender(recipes);
@@ -526,16 +626,8 @@ async function moveRecipe(id, delta) {
   });
   recipes = ordered;
   render();
-  const sync = async () => {
-    const ids = recipesForRender(recipes).map((r) => r.id).filter((x) => !x.startsWith("local-"));
-    const saved = await api("POST", "/api/recipes/reorder", { ids }).catch(() => null);
-    if (Array.isArray(saved)) {
-      mergeServerRecipes(saved);
-      render();
-    }
-  };
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
+  const sync = { type: "reorderRecipes", ids: ordered.map((r) => r.id) };
+  await enqueueMutation(sync);
 }
 function setActiveTab(tab) {
   activeTab = tab === "recipes" ? "recipes" : "grocery";
@@ -625,15 +717,8 @@ async function doReset() {
     r.enabled = false;
   });
   render();
-  const sync = async () => {
-    const data = await api("POST", "/api/reset").catch(() => null);
-    if (data) {
-      mergeServerItems(data);
-      render();
-    }
-  };
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
+  const sync = { type: "reset" };
+  await enqueueMutation(sync);
 }
 resetBtn.addEventListener("click", openResetModal);
 resetCancel.addEventListener("click", closeResetModal);
@@ -1471,7 +1556,8 @@ function connectSSE() {
     refreshAll();
   });
   evtSource.addEventListener("open", () => {
-    banner.classList.add("hidden");
+    if (!pendingOps.length) banner.classList.add("hidden");
+    else replayPendingOps().then(() => refreshAll());
   });
   evtSource.onerror = () => {
     banner.textContent = "\u26A0 Connection lost \u2014 reconnecting\u2026";
@@ -1485,6 +1571,7 @@ function disconnectSSE() {
   }
 }
 (async () => {
+  restoreQueue();
   activeTab = localStorage.getItem(TAB_KEY) === "recipes" ? "recipes" : "grocery";
   await loadConfig();
   await fetchRecipesData();
