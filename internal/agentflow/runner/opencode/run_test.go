@@ -478,3 +478,34 @@ func TestCredentialStderrRequiresAnUnambiguousProviderDiagnostic(t *testing.T) {
 		})
 	}
 }
+
+func TestTypedProviderStatusSanitizesOpaqueDetails(t *testing.T) {
+	const marker = "opaque-fixture-detail"
+	for _, event := range []string{
+		`{"type":"error","error":{"status":401,"message":"opaque-fixture-detail"}}`,
+		`{"type":"error","error":{"data":{"statusCode":401,"message":"opaque-fixture-detail"}}}`,
+		`{"type":"error","error":{"status":401,"message":{"detail":"opaque-fixture-detail"}}}`,
+		`{"type":"error","error":{"status":401,"data":"opaque-fixture-detail"}}`,
+	} {
+		h := newHarness(t, "", 1, "echo '"+event+"'")
+		req := h.request([]byte("fixture"))
+		check := func(ev runner.Event) {
+			t.Helper()
+			if ev.Type != "error" || ev.Text != "backend credential rejected" || strings.Contains(string(ev.Raw), marker) {
+				t.Fatal("provider error event was not sanitized")
+			}
+		}
+		var calls int
+		req.OnEvent = func(ev runner.Event) { calls++; check(ev) }
+		res, err := h.adapter().Run(runCtx(t), req)
+		wantClass(t, err, runner.ErrCredentialRejected)
+		log, readErr := os.ReadFile(filepath.Join(h.stage, "events.jsonl"))
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if calls != 1 || len(res.Events) != 1 || res.ErrClass != runner.ErrCredentialRejected || strings.Contains(err.Error()+res.Final+string(log), marker) {
+			t.Fatal("unexpected result, callback count or persisted diagnostic")
+		}
+		check(res.Events[0])
+	}
+}

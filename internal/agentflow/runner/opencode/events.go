@@ -27,15 +27,12 @@ type rawEvent struct {
 		} `json:"tokens"`
 	} `json:"part"`
 	Error struct {
-		Name string `json:"name"`
-		Data struct {
-			Message    string `json:"message"`
-			StatusCode int    `json:"statusCode"`
-		} `json:"data"`
+		Name string          `json:"name"`
+		Data json.RawMessage `json:"data"`
 		// opencode 2.x shape: {"type":"provider.rate-limit","message":...,"status":429}
-		Type    string `json:"type"`
-		Message string `json:"message"`
-		Status  int    `json:"status"`
+		Type    string          `json:"type"`
+		Message json.RawMessage `json:"message"`
+		Status  int             `json:"status"`
 	} `json:"error"`
 }
 
@@ -108,9 +105,16 @@ func (o *outcome) add(line []byte, keys ...string) runner.Event {
 		o.usage.OutputTokens += re.Part.Tokens.Output
 		o.usage.TotalTokens += re.Part.Tokens.Total
 	case "error":
-		ev.Text = re.Error.Data.Message
+		// Providers may supply opaque data or a non-string message. Decode
+		// diagnostics independently so they cannot hide a typed HTTP status.
+		var data struct {
+			Message    json.RawMessage `json:"message"`
+			StatusCode int             `json:"statusCode"`
+		}
+		_ = json.Unmarshal(re.Error.Data, &data)
+		_ = json.Unmarshal(data.Message, &ev.Text)
 		if ev.Text == "" {
-			ev.Text = re.Error.Message
+			_ = json.Unmarshal(re.Error.Message, &ev.Text)
 		}
 		if ev.Text == "" {
 			ev.Text = re.Error.Name
@@ -120,7 +124,7 @@ func (o *outcome) add(line []byte, keys ...string) runner.Event {
 		}
 		o.hasError = true
 		if o.errClass != runner.ErrCredentialRejected {
-			o.errClass = re.failureClass(ev.Text)
+			o.errClass = re.failureClass(data.StatusCode, ev.Text)
 		}
 		if o.errClass == runner.ErrCredentialRejected {
 			ev.Text = "backend credential rejected"
@@ -148,8 +152,7 @@ func containsCredential(text string, keys []string) bool {
 var credentialDiagnostic = regexp.MustCompile(`(?i)\b(?:invalid[ _-]api[ _-]key|incorrect api key|invalid x-api-key|authentication failed|invalid authentication|invalid credentials|401 unauthorized|(?:authentication )?credentials (?:were )?rejected|api key (?:is )?(?:invalid|not valid|rejected|expired))\b`)
 
 // failureClass uses provider status and error text before redaction.
-func (re rawEvent) failureClass(message string) runner.ErrClass {
-	status := re.Error.Data.StatusCode
+func (re rawEvent) failureClass(status int, message string) runner.ErrClass {
 	if status == 0 {
 		status = re.Error.Status
 	}
