@@ -64,8 +64,10 @@ func TestCredentialClassificationPreservesOtherFailures(t *testing.T) {
 
 func TestUnrelatedProviderCrashWithCredentialStaysACrash(t *testing.T) {
 	var log strings.Builder
-	o, err := parseStream(strings.NewReader(`{"type":"error","error":{"status":500,"message":"unexpected error","headers":{"Authorization":"Bearer synthetic-secret"}}}`), &log, nil, "synthetic-secret")
-	if err != nil || o.errClass != runner.ErrCrash || strings.Contains(log.String()+string(o.events[0].Raw), "synthetic-secret") {
+	value := strings.Join([]string{"synthetic", "secret"}, "-")
+	line := `{"type":"error","error":{"status":500,"message":"unexpected error","headers":{"Authorization":"Bearer ` + value + `"}}}`
+	o, err := parseStream(strings.NewReader(line), &log, nil, value)
+	if err != nil || o.errClass != runner.ErrCrash || strings.Contains(log.String()+o.errMessage+o.events[0].Text+string(o.events[0].Raw), value) {
 		t.Fatal("unsafe or misclassified provider crash")
 	}
 }

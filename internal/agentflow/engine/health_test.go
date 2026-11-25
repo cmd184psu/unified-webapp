@@ -198,6 +198,10 @@ func TestCredentialCooldownSurvivesServiceRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(h.eng.Close)
+	waitFor(t, "startup model check completion", func() bool {
+		status, err := h.eng.CheckStatus(ctx, "alpha")
+		return err == nil && status.State == "idle"
+	})
 	b, err := h.st.GetBackend(ctx, "alpha")
 	if err != nil {
 		t.Fatal(err)
