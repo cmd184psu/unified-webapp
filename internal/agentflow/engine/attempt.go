@@ -149,6 +149,7 @@ func (e *Engine) Advance(ctx context.Context) error {
 	if e.deps.Git == nil {
 		return nil
 	}
+	recheckErr := e.recheckVerifierInputs(ctx)
 	e.advMu.Lock()
 	defer e.advMu.Unlock()
 	s := e.deps.Store
@@ -156,7 +157,7 @@ func (e *Engine) Advance(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var errs []error
+	errs := []error{recheckErr}
 	changed := false
 	for _, p := range projects {
 		ef, err := s.ActiveEffort(ctx, p.Slug)

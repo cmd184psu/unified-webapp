@@ -149,8 +149,9 @@ type Engine struct {
 	// advMu serialises chain advancement (attempt.go); prepMu serialises
 	// first-use setup of an effort's integration branch, worktree and
 	// baseline.
-	advMu  sync.Mutex
-	prepMu sync.Mutex
+	verifyInputMu sync.Mutex // serialises rechecks outside the attempt advancement lock
+	advMu         sync.Mutex
+	prepMu        sync.Mutex
 
 	// retryTimers (guarded by mu) hold the pending Advance of each infra
 	// retry waiting out its backoff, by stage id.

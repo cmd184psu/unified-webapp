@@ -247,27 +247,31 @@ func (e *Engine) preflightWorker(ctx context.Context, p store.Project, att model
 	if err != nil {
 		return err
 	}
+	stage.Task = att.Task
+	return e.probeFeedbackView(ctx, p, att.Worktree, stage, model.MergeToolchains(p.Toolchains, model.TaskToolchains(task.TaskDef)), model.HasToolchain(task.TaskDef, model.ToolchainDotnet))
+}
+
+// probeFeedbackView uses the verifier's worktree, toolchain mounts and sandbox.
+func (e *Engine) probeFeedbackView(ctx context.Context, p store.Project, root string, stage StagePayload, toolchains []string, dotnet bool) error {
 	set, err := e.deps.Store.EffectiveSettings(ctx, p.Slug)
 	if err != nil {
 		return err
 	}
-	admin, err := e.deps.Git.AdminGitDir(ctx, p.RepoPath, att.Worktree)
+	admin, err := e.deps.Git.AdminGitDir(ctx, p.RepoPath, root)
 	if err != nil {
 		return err
 	}
 	home := filepath.Join(e.StageDir(stage.Stage), "feedback-preflight")
 	defer os.RemoveAll(home)
-	dotnet := model.HasToolchain(task.TaskDef, model.ToolchainDotnet)
-	wt, writable, err := verifyWorktree(p, att.Worktree, home, dotnet)
+	wt, writable, err := verifyWorktree(p, root, home, dotnet)
 	if err != nil {
 		return err
 	}
-	toolchains := model.MergeToolchains(p.Toolchains, model.TaskToolchains(task.TaskDef))
 	spec, err := e.feedbackSpec(p, wt, admin, home, toolchains)
 	if err != nil {
 		return err
 	}
-	name := sandbox.ContainerName(p.Slug, stage.Effort, task.ID, fmt.Sprintf("%d-preflight", stage.Stage))
+	name := sandbox.ContainerName(p.Slug, stage.Effort, stage.Task, fmt.Sprintf("%d-preflight", stage.Stage))
 	if err := e.dockerSpec(ctx, p, name, &spec); err != nil {
 		return err
 	}

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -75,7 +76,9 @@ func TestRequiredVerifierInputsGateWorker(t *testing.T) {
 			}
 			// Isolate lifecycle assertions from the host launcher. The native
 			// verifier test covers this policy with the real sandbox command.
+			var probes atomic.Int32
 			c.eng.feedbackInputCheck = func(_ context.Context, cfg verify.FeedbackConfig, names []string) error {
+				probes.Add(1)
 				if !cfg.WritableWorktree || filepath.Base(cfg.Spec.Worktree) != "verify-copy" {
 					t.Error("preflight did not use the verifier's writable copy")
 				}
@@ -158,17 +161,61 @@ func TestRequiredVerifierInputsGateWorker(t *testing.T) {
 				}
 			}
 			if tc.retry {
+				if err := c.st.RecordInfraRetry(ctx, c.tasks[0].ID, 0, "earlier infrastructure failure"); err != nil {
+					t.Fatal(err)
+				}
+				update := func() {
+					t.Helper()
+					if err := c.st.UpdateProject(ctx, "test", p); err != nil {
+						t.Fatal(err)
+					}
+				}
+				advance := func() {
+					t.Helper()
+					if err := c.eng.Advance(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+				p.FeedbackEnv["FIXTURE"] = "still-missing"
+				update()
+				advance()
+				afterMissing := probes.Load()
+				p.FeedbackEnv["UNDECLARED"] = "unrelated-change"
+				update()
+				advance()
+				advance()
+				if probes.Load() != afterMissing || len(c.attempts(0)) != 1 || len(c.fake.CallsFor("worker")) != 0 {
+					t.Fatal("unchanged unavailable fixture triggered another probe or attempt")
+				}
+				if err := c.eng.Runs().Pause(ctx, "test", c.slug); err != nil {
+					t.Fatal(err)
+				}
 				p.FeedbackEnv["FIXTURE"] = "README"
-				if err := c.st.UpdateProject(ctx, "test", p); err != nil {
+				update()
+				advance()
+				if probes.Load() != afterMissing || c.eng.Runs().State(c.slug) != model.RunPaused {
+					t.Fatal("paused project resumed or probed")
+				}
+				if err := c.eng.Runs().Stop(ctx, "test", c.slug); err != nil {
 					t.Fatal(err)
 				}
-				if err := c.eng.Retry(ctx, "test", c.tasks[0].ID, false); err != nil {
+				advance()
+				if probes.Load() != afterMissing || c.eng.Runs().State(c.slug) != model.RunStopped {
+					t.Fatal("stopped project resumed or probed")
+				}
+				if err := c.eng.Runs().Start(ctx, "test", c.slug); err != nil {
 					t.Fatal(err)
 				}
+				advance()
 				waitFor(t, "task passed after input was fixed", func() bool {
 					attempts := c.attempts(0)
 					return len(attempts) == 2 && attempts[1].Outcome == model.OutcomePassed
 				})
+				inputs, err := c.st.TaskInputs(ctx, c.effort)
+				if err != nil || len(inputs) != 1 || len(inputs[0].Resets) != 0 || len(inputs[0].InfraIDs) != 1 {
+					t.Fatalf("recovery changed prior failure accounting: %+v %v", inputs, err)
+				}
+
 			}
 		})
 	}
