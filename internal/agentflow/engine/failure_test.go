@@ -987,3 +987,26 @@ func TestUnavailableWorkerFailsOverWithinBackend(t *testing.T) {
 		t.Fatalf("expected failover within one attempt, got %+v", attempts)
 	}
 }
+
+func TestUnavailableCoordinatorModelIsAlsoSkippedByPlanner(t *testing.T) {
+	ctx := context.Background()
+	c := newCoordinatorBlocked(t)
+	c.addBackend(unavailableReviewerBackend, 2, false, false, unavailableReviewerModel, alternateReviewerModel)
+	for _, role := range []string{"coordinator", "planner"} {
+		c.candidates("global", "", role, unavailableReviewerBackend+"/"+unavailableReviewerModel,
+			unavailableReviewerBackend+"/"+alternateReviewerModel)
+	}
+	c.fake.Script("coordinator", unavailableReviewerCrash(unavailableReviewerModel))
+	if err := c.eng.CoordinatorTick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "unavailable coordinator", func() bool { return len(doneCoordinator(c)) == 1 })
+	project, err := c.st.GetProject(ctx, c.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	picked, _, reason, err := c.eng.pickEffortStage(ctx, project, "planner", nil, "")
+	if err != nil || reason != "" || picked.Model != alternateReviewerModel {
+		t.Fatalf("planner picked %+v after coordinator crash, reason %q, error %v", picked, reason, err)
+	}
+}
