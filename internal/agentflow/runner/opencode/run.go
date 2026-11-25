@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,6 +47,10 @@ type Adapter struct {
 }
 
 var _ runner.Runner = (*Adapter)(nil)
+
+// Unstructured stderr may contain prompts or command output. Only a complete
+// standalone startup diagnostic identifies the provider without an error event.
+var startupCredentialError = regexp.MustCompile(`(?i)^(?:ProviderAuthError: (?:HTTP )?401 unauthorized|(?:Error: )?(?:(?:HTTP )?401 unauthorized: )?(?:incorrect api key provided|invalid (?:api key|x-api-key|credentials)|api key (?:is )?(?:invalid|rejected|expired))(?:[.:] ?[a-z0-9_.*+/=-]+)?[.]?)$`)
 
 const stderrTail = 4 << 10
 
@@ -258,11 +263,11 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 		return fail(runner.ErrCrash, "read events: "+parseErr.Error(), parseErr)
 	case out.hasError:
 		return fail(out.errClass, out.errMessage, waitErr)
-	case waitErr != nil && credentialDiagnostic.MatchString(tail.String()):
+	case waitErr != nil && len(out.events) == 0 && !tail.truncated && startupCredentialError.MatchString(strings.TrimSpace(tail.String())):
 		return fail(runner.ErrCredentialRejected, "backend credential rejected", nil)
 	case waitErr != nil:
 		detail := tail.String()
-		if containsCredential(detail, keys) {
+		if credentialDiagnostic.MatchString(detail) || containsCredential(detail, keys) {
 			detail = "provider diagnostic redacted"
 		}
 		return fail(runner.ErrCrash, exitMsg(waitErr, detail), waitErr)
@@ -293,13 +298,15 @@ func exitMsg(err error, stderr string) string {
 
 // tailBuffer keeps the last max bytes written to it.
 type tailBuffer struct {
-	max int
-	buf bytes.Buffer
+	truncated bool
+	max       int
+	buf       bytes.Buffer
 }
 
 func (t *tailBuffer) Write(p []byte) (int, error) {
 	t.buf.Write(p)
 	if over := t.buf.Len() - t.max; over > 0 {
+		t.truncated = true
 		t.buf.Next(over)
 	}
 	return len(p), nil

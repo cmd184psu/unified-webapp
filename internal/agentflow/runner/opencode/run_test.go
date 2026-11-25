@@ -450,3 +450,28 @@ func TestCredentialRejectedOnStderr(t *testing.T) {
 		t.Fatal("unsafe stderr credential failure")
 	}
 }
+
+func TestCredentialStderrRequiresAnUnambiguousProviderDiagnostic(t *testing.T) {
+	for _, tc := range []struct {
+		name, fixture, diagnostic string
+		class                     runner.ErrClass
+	}{
+		{"provider-401", "", "ProviderAuthError: 401 Unauthorized", runner.ErrCredentialRejected},
+		{"provider-invalid-key", "", "Incorrect API key provided: TEST_TOKEN", runner.ErrCredentialRejected},
+		{"quoted-command", "", "command failed: grep 'incorrect api key' TEST_TOKEN", runner.ErrCrash},
+		{"bare-401", "", "401 Unauthorized", runner.ErrCrash},
+		{"prompt", "", "prompt: summarize '401 unauthorized' TEST_TOKEN", runner.ErrCrash},
+		{"multi-line", "", "command output TEST_TOKEN\nIncorrect API key provided: TEST_TOKEN", runner.ErrCrash},
+		{"truncated-prefix", "", "command output " + strings.Repeat(" ", stderrTail) + "Incorrect API key provided: TEST_TOKEN", runner.ErrCrash},
+		{"after-output", "ok", "Incorrect API key provided: TEST_TOKEN", runner.ErrCrash},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, tc.fixture, 1, "cat >&2 <<'DIAGNOSTIC'\n"+tc.diagnostic+"\nDIAGNOSTIC")
+			_, err := h.adapter().Run(runCtx(t), h.request([]byte("p")))
+			wantClass(t, err, tc.class)
+			if strings.Contains(err.Error(), "TEST_TOKEN") {
+				t.Fatal("ambiguous diagnostic was not redacted")
+			}
+		})
+	}
+}
