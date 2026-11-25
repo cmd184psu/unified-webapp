@@ -444,7 +444,11 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 		if isResolver(st) {
 			return parseResolver(final)
 		}
-		return parseFinal(st.Role, final, deliberate)
+		raw, verdict, err := parseFinal(st.Role, final, deliberate)
+		if err == nil && st.Role == "compiler" {
+			err = e.checkCompileProofCoverage(ctx, st.Effort, raw)
+		}
+		return raw, verdict, err
 	}
 	dir := e.StageDir(st.ID)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
