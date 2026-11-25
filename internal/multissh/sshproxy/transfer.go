@@ -2,10 +2,14 @@ package sshproxy
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"path"
 	"sort"
 	"strings"
 	"time"
@@ -51,20 +55,49 @@ func (t SFTPTransferrer) Transfer(ctx context.Context, p ConnectParams, localPat
 	}
 	defer localFile.Close()
 
-	remoteFile, err := sftpClient.Create(remotePath)
-	if err != nil {
-		return fmt.Errorf("sshproxy: create remote file: %w", err)
+	return uploadSFTP(ctx, sftpClient, localFile, remotePath, progress)
+}
+
+// uploadSFTP publishes only after the complete temporary file has been closed.
+func uploadSFTP(ctx context.Context, client *sftp.Client, localFile io.Reader, remotePath string, progress func(int64)) (retErr error) {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return fmt.Errorf("sshproxy: generate temporary name: %w", err)
 	}
-	defer remoteFile.Close()
+	tempPath := path.Join(path.Dir(remotePath), "."+path.Base(remotePath)+".tmp-"+hex.EncodeToString(nonce[:]))
+	remoteFile, err := client.OpenFile(tempPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+	if err != nil {
+		return fmt.Errorf("sshproxy: create remote temporary file: %w", err)
+	}
+	defer func() {
+		if retErr != nil {
+			if err := client.Remove(tempPath); err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("sshproxy: remove remote temporary file: %w", err))
+			}
+		}
+	}()
 
 	if progress == nil {
 		progress = func(int64) {}
 	}
-
 	ctxReader := &contextReader{ctx: ctx, r: localFile}
 	pw := &progressWriter{ctx: ctx, w: remoteFile, progress: progress}
-	if _, err := io.Copy(pw, ctxReader); err != nil {
-		return fmt.Errorf("sshproxy: transfer copy: %w", err)
+	_, copyErr := io.Copy(pw, ctxReader)
+	closeErr := remoteFile.Close()
+	if copyErr != nil {
+		return fmt.Errorf("sshproxy: transfer copy: %w", copyErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("sshproxy: close remote temporary file: %w", closeErr)
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("sshproxy: transfer canceled: %w", err)
+	}
+	if _, ok := client.HasExtension("posix-rename@openssh.com"); !ok {
+		return fmt.Errorf("sshproxy: server does not support atomic replacement")
+	}
+	if err := client.PosixRename(tempPath, remotePath); err != nil {
+		return fmt.Errorf("sshproxy: publish remote file: %w", err)
 	}
 	return nil
 }
