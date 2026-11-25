@@ -150,19 +150,7 @@ func (e *Engine) checkOne(ctx context.Context, b store.Backend, mdl string) stor
 		}
 	}
 	req := runner.Request{Role: "critic", Backend: be, Model: mdl, Workdir: work, StageDir: dir, PromptPath: promptPath, Message: promptMessage}
-	if d.KeyEnv != nil {
-		name := d.KeyEnv(b.Name)
-		key, err := d.Store.BackendKey(ctx, b.Name)
-		if err != nil {
-			return finish(false, "failing", err.Error())
-		}
-		if key == "" {
-			key = os.Getenv(name)
-		}
-		if key != "" {
-			req.Env = append(req.Env, name+"="+key)
-		}
-	}
+
 	cctx, cancel := context.WithTimeout(ctx, modelCheckTimeout)
 	defer cancel()
 	res, err := e.runBackend(cctx, req)

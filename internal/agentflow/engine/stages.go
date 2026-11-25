@@ -495,22 +495,6 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 			rc.Progress(-1, st.Role+": "+ev.Type)
 		},
 	}
-	// Each call gets the full role timeout, derived here so the parent context
-	// can be checked separately: parent cancel is infra:cancel, the role
-	// deadline is a timeout (attempt failure for workers).
-	if d.KeyEnv != nil {
-		name := d.KeyEnv(b.Name)
-		key, err := d.Store.BackendKey(ctx, b.Name)
-		if err != nil {
-			return fail(err)
-		}
-		if key == "" {
-			key = os.Getenv(name)
-		}
-		if key != "" {
-			req.Env = append(req.Env, name+"="+key)
-		}
-	}
 	// A worker may need files the project names in worker_env, such as an
 	// oracle save (AF-14). A regular file is copied into the stage directory,
 	// which the sandbox already allows, and the variable points at the copy;
@@ -539,6 +523,7 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 	if seat {
 		req.Budget = timeout
 	}
+	// Keep the role deadline separate from cancellation of the parent job.
 	call := func(r runner.Request) (runner.Result, string, error) {
 		cctx := ctx
 		if timeout > 0 && !seat {

@@ -454,19 +454,7 @@ func (e *Engine) evalCall(ctx context.Context, b store.Backend, mdl string, file
 		}
 	}
 	req := runner.Request{Role: "reviewer", Backend: be, Model: mdl, Workdir: work, StageDir: dir, PromptPath: promptPath, Message: promptMessage}
-	if d.KeyEnv != nil {
-		name := d.KeyEnv(b.Name)
-		key, err := d.Store.BackendKey(ctx, b.Name)
-		if err != nil {
-			return "", err
-		}
-		if key == "" {
-			key = os.Getenv(name)
-		}
-		if key != "" {
-			req.Env = append(req.Env, name+"="+key)
-		}
-	}
+
 	set, err := d.Store.GetSettings(ctx)
 	if err != nil {
 		return "", err

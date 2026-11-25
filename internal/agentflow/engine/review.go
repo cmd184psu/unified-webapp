@@ -149,19 +149,7 @@ func (e *Engine) runReviewModel(ctx context.Context, p store.Project, task strin
 		PromptPath: promptPath, Message: promptMessage, Plugins: p.Plugins,
 		Job: runner.Job{Project: p.Slug, Task: task},
 	}
-	if e.deps.KeyEnv != nil {
-		name := e.deps.KeyEnv(backend.Name)
-		key, err := e.deps.Store.BackendKey(ctx, backend.Name)
-		if err != nil {
-			return runner.Result{}, err
-		}
-		if key == "" {
-			key = os.Getenv(name)
-		}
-		if key != "" {
-			req.Env = append(req.Env, name+"="+key)
-		}
-	}
+
 	callCtx := ctx
 	if timeout > 0 {
 		var cancel context.CancelFunc

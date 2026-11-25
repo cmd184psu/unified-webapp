@@ -70,6 +70,9 @@ type Backend struct {
 	DutyPercent            int
 	Retired                bool
 	UnconfinedVerification bool
+	// CredentialRejectedUntil is the durable provider deadline in Unix milliseconds.
+	CredentialRejectedUntil int64 `json:"-"`
+	CredentialRevision      int64 `json:"-"`
 	// HasKey says an API key is stored; the key itself is never loaded with
 	// the backend (see BackendKey).
 	HasKey  bool
@@ -260,7 +263,13 @@ func (s *Store) UpdateBackend(ctx context.Context, actor string, b Backend) erro
 		for _, m := range b.Models {
 			eligible = eligible || UnconfinedVerificationModel(b.Name, m.Model)
 		}
-		if b.Host != host || b.APIType != apiType || b.CLIPath != cliPath || !eligible {
+		identityChanged := b.Host != host || b.APIType != apiType || b.CLIPath != cliPath
+		if identityChanged {
+			if err := resetCredentialHealth(tx, actor, b.Name); err != nil {
+				return err
+			}
+		}
+		if identityChanged || !eligible {
 			if err := revokeUnconfinedVerification(ctx, tx, actor, b.Name, "backend identity changed"); err != nil {
 				return err
 			}
@@ -357,6 +366,9 @@ func (s *Store) DeleteBackend(ctx context.Context, actor, name string) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, unconfinedVerificationPrefix+name); err != nil {
 			return err
 		}
+		if err := resetCredentialHealth(tx, actor, name); err != nil {
+			return err
+		}
 		_, err = AppendEvent(tx, actor, "backend.delete", "backend", name, map[string]any{"deleted": true})
 		return err
 	})
@@ -381,7 +393,7 @@ func (s *Store) EnableBackend(ctx context.Context, actor, name string) error {
 
 func loadBackends(ctx context.Context, q querier, name string) ([]Backend, error) {
 	query := `SELECT name, host, api_type, cli_path, hosted, paid, metered, daily_token_cap, monthly_token_cap, slots, memory_budget_mb, window_cap_tokens, duty_percent, retired, api_key <> '', created, updated,
-		EXISTS(SELECT 1 FROM settings WHERE key = ? || backends.name AND value = 'on') FROM backends`
+		EXISTS(SELECT 1 FROM settings WHERE key = ? || backends.name AND value = 'on'), ` + credentialDeadlineSQL + `, COALESCE(credential.id,0) FROM backends` + credentialEvidenceJoin
 	args := []any{unconfinedVerificationPrefix}
 	if name != "" {
 		query += ` WHERE name = ?`
@@ -396,7 +408,7 @@ func loadBackends(ctx context.Context, q querier, name string) ([]Backend, error
 		var b Backend
 		var hosted, paid, metered, retired, hasKey int
 		var created, updated int64
-		if err := rows.Scan(&b.Name, &b.Host, &b.APIType, &b.CLIPath, &hosted, &paid, &metered, &b.DailyTokenCap, &b.MonthlyTokenCap, &b.Slots, &b.MemoryBudgetMB, &b.WindowCapTokens, &b.DutyPercent, &retired, &hasKey, &created, &updated, &b.UnconfinedVerification); err != nil {
+		if err := rows.Scan(&b.Name, &b.Host, &b.APIType, &b.CLIPath, &hosted, &paid, &metered, &b.DailyTokenCap, &b.MonthlyTokenCap, &b.Slots, &b.MemoryBudgetMB, &b.WindowCapTokens, &b.DutyPercent, &retired, &hasKey, &created, &updated, &b.UnconfinedVerification, &b.CredentialRejectedUntil, &b.CredentialRevision); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -469,6 +481,18 @@ func (s *Store) SetBackendKey(ctx context.Context, actor, name, key string) erro
 		return err
 	}
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		var changed bool
+		if err := tx.QueryRowContext(ctx, "SELECT api_key <> ? FROM backends WHERE name=?", key, name).Scan(&changed); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+		if changed {
+			if err := resetCredentialHealth(tx, actor, name); err != nil {
+				return err
+			}
+		}
 		res, err := tx.ExecContext(ctx, `UPDATE backends SET api_key = ?, updated = ? WHERE name = ?`,
 			key, time.Now().UnixMilli(), name)
 		if err != nil {

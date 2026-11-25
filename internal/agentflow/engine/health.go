@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -25,7 +26,23 @@ const credentialCooldown = 15 * time.Minute
 // runBackend handles explicit provider rejection at the shared runner boundary,
 // before a stage, standalone review or health check can persist diagnostics.
 func (e *Engine) runBackend(ctx context.Context, req runner.Request) (runner.Result, error) {
-	res, err := e.deps.Runner.Run(ctx, req)
+	d := e.deps
+	// Bind the key read to the endpoint the request was prepared for.
+	b := store.Backend{Name: req.Backend.Name, Host: req.Backend.Host, APIType: req.Backend.APIType, CLIPath: req.Backend.CLIPath}
+	key, _, _, err := d.Store.BackendCredential(ctx, b, d.KeyEnv != nil)
+	if err != nil {
+		return runner.Result{}, fmt.Errorf("read backend credential health: %w", err)
+	}
+	if d.KeyEnv != nil {
+		name := d.KeyEnv(req.Backend.Name)
+		if key == "" {
+			key = os.Getenv(name)
+		}
+		if key != "" {
+			req.Env = append(req.Env, name+"="+key)
+		}
+	}
+	res, err := d.Runner.Run(ctx, req)
 	var re *runner.Error
 	if !errors.As(err, &re) || re.Class != runner.ErrCredentialRejected {
 		return res, err
