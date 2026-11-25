@@ -64,8 +64,8 @@ func (e *Engine) runStage(ctx context.Context, rc golane.RunContext, p StagePayl
 	}
 	// Publish model rest before the stage is ready for a retry in Advance.
 	if res.Outcome == OutcomeInfraCrash {
-		if err := e.restUnavailableReviewer(context.WithoutCancel(ctx), p.Stage, res.cause); err != nil {
-			fmt.Fprintf(rc.Log(), "rest unavailable reviewer: %v\n", err)
+		if err := e.restUnavailableModel(context.WithoutCancel(ctx), p.Stage, res.cause); err != nil {
+			fmt.Fprintf(rc.Log(), "rest unavailable model: %v\n", err)
 		}
 	}
 	// The job context may be done (cancel, brake); the outcome must still land.

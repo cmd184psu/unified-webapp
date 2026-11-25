@@ -22,9 +22,9 @@ const (
 	stallRestMax      = 20 * time.Minute
 )
 
-// restUnavailableReviewer cools down the exact dispatched model when the
+// restUnavailableModel cools down the exact dispatched model when the
 // provider explicitly reports it unavailable. The stage still counts as a crash.
-func (e *Engine) restUnavailableReviewer(ctx context.Context, stage int64, cause error) error {
+func (e *Engine) restUnavailableModel(ctx context.Context, stage int64, cause error) error {
 	var re *runner.Error
 	if !errors.As(cause, &re) || re.Class != runner.ErrCrash {
 		return nil
@@ -37,7 +37,7 @@ func (e *Engine) restUnavailableReviewer(ctx context.Context, stage int64, cause
 	if err != nil {
 		return err
 	}
-	if st.Role != "reviewer" || st.Backend == "" || st.Model == "" {
+	if st.Backend == "" || st.Model == "" {
 		return nil
 	}
 	_, err = e.deps.Store.RestModel(ctx, st.Backend, st.Model, "model unavailable", stallRestBase, stallRestMax, e.deps.Clock())

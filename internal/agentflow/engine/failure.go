@@ -270,8 +270,8 @@ func (e *Engine) handleInfra(ctx context.Context, c *chain, last model.Stage) (b
 	if err := e.resubmit(ctx, c, last); err != nil {
 		return false, err
 	}
-	if last.Role == "reviewer" && last.Outcome == OutcomeInfraCrash {
-		// With every reviewer resting, resubmit only records the waiting
+	if (last.Role == "reviewer" || last.Role == "worker") && last.Outcome == OutcomeInfraCrash {
+		// With every candidate resting, resubmit only records the waiting
 		// reason. Charge this crash when a retry is actually queued.
 		stages, err := s.ListAttemptStages(ctx, c.att.ID)
 		if err != nil || len(stages) == 0 || stages[len(stages)-1].ID == last.ID {
