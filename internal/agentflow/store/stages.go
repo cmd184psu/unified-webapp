@@ -27,6 +27,8 @@ type StageSpec struct {
 	// example loopback for a .NET verify or unconfined_runner for a worker
 	// outside the sandbox (AF-6b). Recorded so every relaxation is auditable.
 	Relaxations []string
+	// CrashRetryOf charges the failed model stage in the transaction admitting its retry.
+	CrashRetryOf int64
 }
 
 const stageCols = `id, COALESCE(attempt, 0), COALESCE(effort, 0), role, backend, model, lane_job_id, queue_hash, state, outcome, raw_output, parsed_json, prompt_path, started, finished, tokens, relaxations_json`
@@ -62,6 +64,26 @@ func (s *Store) CreateStage(ctx context.Context, sp StageSpec) (model.Stage, err
 	}
 	var out model.Stage
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		if sp.CrashRetryOf != 0 {
+			// Derive the strike's task and reason from the actual latest stage.
+			// A replay for an old stage cannot admit a duplicate successor.
+			charge, err := tx.ExecContext(ctx, `INSERT INTO infra_retries(task, stage, reason, at)
+				SELECT a.task, s.id, s.outcome, ? FROM stages s JOIN attempts a ON a.id=s.attempt
+				WHERE s.id=? AND s.attempt=? AND s.role=? AND s.role IN ('worker','reviewer')
+				  AND s.outcome='infra:crash' AND a.outcome=''
+				  AND NOT EXISTS (SELECT 1 FROM stages newer WHERE newer.attempt=a.id AND newer.id>s.id)`,
+				nowMS(), sp.CrashRetryOf, sp.Attempt, sp.Role)
+			if err != nil {
+				return err
+			}
+			n, err := charge.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n != 1 {
+				return fmt.Errorf("stage %d cannot be retried: %w", sp.CrashRetryOf, ErrConflict)
+			}
+		}
 		res, err := tx.ExecContext(ctx, `INSERT INTO stages (attempt, effort, role, backend, model, queue_hash, prompt_path, relaxations_json, state)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued')`, att, eff, sp.Role, sp.Backend, sp.Model, sp.QueueHash, sp.PromptRef, jsonList(sp.Relaxations))
 		if err != nil {
