@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -117,5 +119,31 @@ func TestVerificationContractCompilerAcceptsNonGoLegacyEvidence(t *testing.T) {
 				t.Fatalf("want the unqualified criterion in the first queue draft, got %+v, %v", q, err)
 			}
 		})
+	}
+}
+
+func TestVerificationContractPreviouslyApprovedWebTaskSkipsGoProof(t *testing.T) {
+	const file = "commerce.test.ts"
+	c := newChainRun(t, nil, []model.TaskDef{{
+		Key: "T001", Phase: "P1", Title: "Cover the web commerce UI",
+		Prompt:     "Write commerce.test.ts. The regression fails on base and passes on head.",
+		Acceptance: []string{"R7: red/base and green/head evidence"}, FilesTouched: []string{file},
+	}})
+	c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: func(req runner.Request) error {
+		return os.WriteFile(filepath.Join(req.Workdir, file), []byte("export const expectedBeakers = 1;\n"), 0o644)
+	}})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	c.run()
+	waitFor(t, "web task to pass", func() bool { return c.taskStatus() == model.StatusPassed })
+	calls := c.fake.CallsFor("worker")
+	if len(calls) != 1 || !strings.Contains(calls[0].Prompt, "## Stage ownership (engine contract)") ||
+		strings.Contains(calls[0].Prompt, "This task requires runner-owned Go regression evidence") {
+		t.Fatalf("web task should get stage ownership without a Go selector, worker calls = %d", len(calls))
+	}
+	attempt := c.attempts(0)[0]
+	stages, err := c.st.ListAttemptStages(context.Background(), attempt.ID)
+	if err != nil || len(stages) < 3 || stages[1].Role != "verify" || stages[1].Outcome != OutcomePass ||
+		strings.Contains(string(stages[1].Parsed), "go_regression") {
+		t.Fatalf("web task should enter review without Go proof, stages = %+v, err = %v", stages, err)
 	}
 }

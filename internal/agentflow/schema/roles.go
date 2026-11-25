@@ -28,7 +28,8 @@ type WorkerOut struct {
 	// NeedsFiles names files outside the task's files_touched that the worker could not finish
 	// without (AF-13). The worker leaves them alone; the owner may allow them, and the task is
 	// retried in the same worktree with them added to its list.
-	NeedsFiles []NeededFile `json:"needs_files,omitempty"`
+	NeedsFiles []NeededFile           `json:"needs_files,omitempty"`
+	Regression *model.RegressionProof `json:"regression,omitempty"`
 }
 
 // NeededFile is one file a worker asks to be allowed to change, and why.
@@ -196,6 +197,11 @@ func validateIssues(field string, issues []Issue) error {
 func (w *WorkerOut) Validate() error {
 	if err := nonEmpty("summary", w.Summary); err != nil {
 		return err
+	}
+	if w.Regression != nil {
+		if err := w.Regression.Validate(); err != nil {
+			return bad("regression", "%v", err)
+		}
 	}
 	for i, f := range w.NeedsFiles {
 		p := strings.TrimSpace(f.Path)
