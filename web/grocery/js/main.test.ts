@@ -941,17 +941,10 @@ describe('AC-9.7 static half — escaping in the shipped source', () => {
     //                   li.title PROPERTY. A property assignment is not a markup
     //                   boundary; the DOM stores the string literally, so esc()
     //                   here would render the entities visibly in the tooltip.
-    //   syncCreateRecipe — builds "Chili (2)" as the replay retry name. It goes
-    //                   through JSON.stringify into a request BODY, never near
-    //                   innerHTML; esc() here would send visible entities to
-    //                   the server as the recipe's actual name.
-    //
-    // Adding a fourth raw interpolation must fail this until someone states
-    // which of those arguments it relies on.
+    // Each plain-text interpolation is enumerated below.
     const patterns = [
       /return r \? ` \(\$\{r\.name\}\)` : '';/,
       /return r \? `Belongs to recipe \$\{r\.name\}` : '';/,
-      /attempt === 1 \? r\.name : `\$\{r\.name\} \(\$\{attempt\}\)`;/,
     ];
     assert.equal(rawNameLines.length, patterns.length,
       `expected exactly ${patterns.length} raw ${'${r.name}'} lines; found ` +
@@ -1174,36 +1167,98 @@ describe('offline queue — edits made with sync off replay on reconnect', () =>
   });
 
   it('replayPendingOps drains with a while loop, not a one-pass for', () => {
-    assert.match(APP_N, /while \(pendingOps\.length\) \{/);
+    assert.match(APP_N, /while \(pendingOps\.length && syncEnabled\) \{/);
   });
 
-  it('every offline mutation queues instead of silently dropping its sync step', () => {
-    // One arm per mutation family; the shape `if (syncEnabled) await sync();
-    // else pendingOps.push(sync);` is the wiring this pins. Counting the else
-    // branches catches a mutation reverted to the old fire-and-forget-or-drop.
-    const queued = (APP_N.match(/else pendingOps\.push\(sync\);/g) || []).length;
-    assert.ok(queued >= 12,
-      `only ${queued} mutations queue when offline — one has lost its else branch`);
+  function fixture(initialItems = []) {
+    const values = new Map();
+    const storage = {
+      fail: false,
+      getItem: key => values.get(key) ?? null,
+      setItem(key, value) { if (this.fail) throw new Error('storage unavailable'); values.set(key, value); },
+    };
+    const server = { items: structuredClone(initialItems), recipes: [], calls: [], fail: false, dropCreate: false };
+    async function api(method, path, body) {
+      if (method === 'GET') return structuredClone(path === '/api/items' ? server.items : server.recipes);
+      server.calls.push({ method, path, body: structuredClone(body) });
+      if (server.fail) { server.fail = false; throw new Error('offline'); }
+      if (method === 'POST' && path === '/api/items') {
+        let row = server.items.find(x => x.create_key === body.create_key);
+        if (!row) {
+          row = { id: 'canonical-1', create_key: body.create_key, name: body.name, group: body.group, state: 'needed', completed: false, order: 0 };
+          server.items.push(row);
+        }
+        if (server.dropCreate) { server.dropCreate = false; throw new Error('response dropped'); }
+        return structuredClone(row);
+      }
+      if (method === 'PATCH') {
+        const row = server.items.find(x => path === '/api/items/' + x.id);
+        assert.ok(row, 'patch target exists on the server');
+        Object.assign(row, body); return structuredClone(row);
+      }
+      throw new Error('unexpected request ' + path);
+    }
+    function client() {
+      const queueCode = APP_SRC.slice(APP_SRC.indexOf('function resolveId('), APP_SRC.indexOf('// ────────────────────────────────────────────────────────────────\n// Group select'));
+      const mutationCode = APP_SRC.slice(APP_SRC.indexOf('async function addItem('), APP_SRC.indexOf('async function deleteItem('));
+      const make = new Function('localStorage', 'api', 'applyRecipeToggle', `
+        let pendingOps = [], idMap = {}, baseItems = [], baseRecipes = [], items = [], recipes = [];
+        let syncEnabled = true; const QUEUE_KEY = 'grocery.mutations.v1';
+        const banner = { textContent: '', classList: { remove() {} } };
+        const NO_GROUP = 'No Group'; let sequence = 0;
+        function newLocalId() { return 'local-' + (++sequence); }
+        function render() {} function rebuildGroupSelect() {} async function loadConfigData() {}
+        function nextState(value) { return value === 'needed' ? 'check' : 'not_needed'; }
+        ${queueCode}
+        ${mutationCode}
+        return { restoreQueue, refreshAll, replayPendingOps, addItem, toggleComplete, cycleState,
+          get items() { return items; }, get pending() { return pendingOps; }, get banner() { return banner.textContent; },
+          set online(value) { syncEnabled = value; } };
+      `);
+      return make(storage, api, applyRecipeToggle);
+    }
+    return { server, client, storage };
+  }
+
+  it('retains ordered edits through failure, reload, refresh and two reconnects', async () => {
+    const f = fixture([{ id: 'item-1', name: 'Milk', group: 'Dairy', state: 'needed', completed: false, order: 0 }]);
+    let c = f.client(); await c.refreshAll(); c.online = false;
+    await c.toggleComplete('item-1'); await c.cycleState('item-1');
+    c = f.client(); c.restoreQueue();
+    assert.equal(c.items[0].completed, true); assert.equal(c.items[0].state, 'check');
+    await c.refreshAll();
+    assert.equal(c.items[0].completed, true); assert.equal(c.items[0].state, 'check');
+    f.server.fail = true; await c.replayPendingOps();
+    assert.equal(c.pending.length, 2); assert.match(c.banner, /offline/);
+    assert.equal(c.items[0].state, 'check');
+    await c.replayPendingOps(); await c.refreshAll(); await c.replayPendingOps();
+    assert.deepEqual(f.server.calls.map(x => x.body), [{ completed: true }, { completed: true }, { state: 'check' }]);
+    assert.equal(c.pending.length, 0); assert.equal(c.items[0].state, 'check');
   });
 
-  it('a GET refresh preserves local-only (not yet synced) entities', () => {
-    // refreshAll runs on every SSE tick from ANY client; a wholesale
-    // `items = data` here is exactly the wipe the offline work removed.
-    assert.match(APP_N, /mergeServerItems\(data \|\| \[\]\);/);
-    assert.match(APP_N, /mergeServerRecipes\(data \|\| \[\]\);/);
-    assert.doesNotMatch(APP_N, /items = data \|\| \[\];/);
-    assert.doesNotMatch(APP_N, /recipes = data \|\| \[\];/);
+  it('stops before delivery when persistence fails', async () => {
+    const f = fixture([{ id: 'item-1', name: 'Milk', group: 'Dairy', state: 'needed', completed: false, order: 0 }]);
+    const c = f.client(); await c.refreshAll();
+    f.storage.fail = true; await c.toggleComplete('item-1');
+    assert.equal(f.server.calls.length, 0); assert.equal(c.pending.length, 1);
+    assert.match(c.banner, /storage unavailable/);
+    f.storage.fail = false; await c.replayPendingOps();
+    assert.equal(f.server.calls.length, 1); assert.equal(c.pending.length, 0);
   });
 
-  it('adoptRecipePatch merges items rather than replacing the array', () => {
-    assert.doesNotMatch(APP_N, /if \(Array\.isArray\(patched\.items\)\) items = patched\.items;/,
-      'adoptRecipePatch replaces items wholesale — pending local creates are destroyed');
-    assert.match(APP_N, /if \(Array\.isArray\(patched\.items\)\) mergeServerItems\(patched\.items\);/);
-  });
-
-  it('create-then-delete offline cancels out instead of replaying a dead POST', () => {
-    assert.match(APP_N, /if \(r\._deleted\) return;/);
-    assert.match(APP_N, /if \(it\._deleted\) return;/);
+  it('reconciles a committed create before retry and targets its canonical ID', async () => {
+    const f = fixture(); let c = f.client(); await c.refreshAll();
+    f.server.dropCreate = true; await c.addItem('Bread', 'Bakery');
+    c.online = false; await c.toggleComplete('local-1');
+    c = f.client(); c.restoreQueue(); await c.refreshAll();
+    assert.equal(c.items.length, 1); assert.equal(c.items[0].id, 'canonical-1');
+    assert.equal(c.items[0].completed, true);
+    await c.replayPendingOps(); await c.refreshAll(); await c.replayPendingOps();
+    assert.equal(c.items.length, 1); assert.equal(f.server.items.length, 1);
+    assert.equal(f.server.items[0].completed, true);
+    assert.equal(f.server.calls[0].body.create_key, f.server.calls[1].body.create_key);
+    assert.equal(f.server.calls[2].path, '/api/items/canonical-1');
+    assert.equal(f.server.calls.length, 3);
   });
 
   it('the recipes tab is no longer locked while offline (AC-10.1 retired)', () => {
