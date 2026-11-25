@@ -40,6 +40,7 @@ only thing missing is the taskmaster board/API for cross-module visibility.
 | `GET` | `/jobs.json` | The job list the page polls, in lane (FIFO) order. See [`/jobs.json` wire format](#jobsjson-wire-format) below for the exact 15 keys. |
 | `POST` | `/jobs/cancel?id=` | Cancel a queued or running download. `200 {"status":"canceled"}` if it was still queued (the pending job is canceled outright), `200 {"status":"canceling"}` if it was running (SIGKILL is sent; the row finishes `canceled` once the process actually exits), `404` `job not found`, `409` `that download already finished` if it's already terminal, `405` (non-POST). |
 | `POST` | `/jobs/rerun?id=` | Re-queue a finished download with the **same payload** (a fresh execution of the same job). `204` on success, `404` `job not found`, `409` `that download is queued or running`, `409` `that download already succeeded` (a succeeded one-shot job refuses re-run — see [Rerun refuses success](#rerun-refuses-a-succeeded-download) below), `405` (non-POST). |
+| `POST` | `/jobs/history-retry?id=` | Retry saving history for a completed media file without running the download again. `204` on success, `404` if the job is missing, `409` if it has no history failure, `500` if saving still fails, `405` (non-POST). |
 | `POST` | `/jobs/delete?id=` | Remove a queued or finished job (its downloaded file is left on disk). `204` on success, `409` `that job is running and can't be removed`, `404` `job not found`, `405` (non-POST). |
 | `GET` | `/ytdlp-update` | Server-sent-events stream of `<python_bin> -m pip install -U yt-dlp`; ends with `__done__` or an `ERROR:` line. |
 | `GET`/`POST` | `/settings.json` | Read / save UI settings (see below). Other methods get `405`. |
@@ -47,8 +48,8 @@ only thing missing is the taskmaster board/API for cross-module visibility.
 
 ### `/jobs.json` wire format
 
-Each element of the `GET /jobs.json` array has **exactly** these 15
-snake_case keys (this replaced an earlier 11-key PascalCase shape with a
+Each element of the `GET /jobs.json` array has these 15 base
+snake_case keys and may also have `history_retry` (this replaced an earlier 11-key PascalCase shape with a
 `completed` status — if you have an old client or a saved fixture using
 `ID`/`Status: "completed"` etc., it is stale):
 
@@ -83,7 +84,10 @@ snake_case keys (this replaced an earlier 11-key PascalCase shape with a
 - `show_name`/`episode_title`/`output_file` come from the job's **result**
   once it succeeds (overriding the submitted payload's values, in case
   metadata lookup filled in something better); before that they reflect the
-  submitted payload (`output_file` is `""` until `success`).
+  submitted payload (`output_file` is `""` until `success`, except for a
+  history persistence failure described below).
+- `history_retry` is `true` when a failed job completed its media file but
+  could not save history; it is omitted otherwise.
 - `started_at`/`finished_at` are RFC 3339 timestamps or `null`.
 
 ## Config keys
@@ -256,6 +260,23 @@ in-flight download interrupted this way is recorded **`failed`** (not
 taskmaster DB, not in-memory state, and the worker picks them back up on
 the next boot. `history.json` (the duplicate-URL log) also survives, as
 before.
+
+### History persistence failure
+
+If the media job completes but saving `history.json` fails, the job is marked
+`failed`. Its `error` describes the history failure and includes the completed
+media filename; `/jobs.json` also exposes that filename in `output_file` and
+sets `history_retry` to `true`. The file remains in `download_dir` and is
+available through `/downloads/`.
+
+After correcting the history storage problem, send `POST
+/jobs/history-retry?id=<job-id>` to save the completed result without repeating
+the media job. A `204` means history was saved; the original job remains failed
+and retains its reported error. A failed retry returns `500` and can be tried
+again. History is written as a candidate snapshot to a temporary file, checked
+and closed, then renamed before the in-memory history is updated, so a failed
+save does not publish the new entry in memory. This completion handling applies
+to both real and simulated jobs.
 
 ### Rerun refuses a succeeded download
 
