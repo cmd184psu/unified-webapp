@@ -92,6 +92,49 @@ func TestAF15_AutoStartHonoursMinimumPriorityAndBudget(t *testing.T) {
 	}
 }
 
+func TestAF15_AutoStartSkipsFullyHaltedEffortInRunningMinimum(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs())
+	ctx := context.Background()
+	running := model.EffortRunning
+	if _, err := c.st.UpdateEffort(ctx, "test", c.effort, store.EffortPatch{Status: &running}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.st.CreateProject(ctx, "test", store.Project{Slug: "backlog", RepoPath: c.repo, ModelScope: "any"}); err != nil {
+		t.Fatal(err)
+	}
+	ready := c.readyEffort(t, "backlog", 1, 1000)
+	c.setLimits(map[string]string{"max_attempts": "2", "min_running_efforts": "1"})
+	finish := func(task int64, outcome string) {
+		t.Helper()
+		attempt, err := c.st.StartAttempt(ctx, task, model.AttemptNormal, "", "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.st.FinishAttempt(ctx, attempt.ID, outcome, "", "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkBacklog := func(want string) {
+		t.Helper()
+		if err := c.eng.AutoStartBacklog(ctx); err != nil {
+			t.Fatal(err)
+		}
+		effort, err := c.st.GetEffort(ctx, ready)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if effort.Status != want {
+			t.Fatalf("backlog effort status = %s, want %s", effort.Status, want)
+		}
+	}
+	for range 2 {
+		finish(c.tasks[0].ID, model.OutcomeFailed)
+	}
+	checkBacklog(model.EffortReady) // The independent task can still run.
+	finish(c.tasks[2].ID, model.OutcomePassed)
+	checkBacklog(model.EffortRunning) // Only the exhausted task and its dependent remain.
+}
+
 func TestAF15_ParkAndUnpark(t *testing.T) {
 	h := newHarness(t)
 	h.start()

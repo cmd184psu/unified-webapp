@@ -106,21 +106,12 @@ func (s *Store) ActiveEffort(ctx context.Context, project string) (model.Effort,
 // priority first and then oldest first, so the backlog and auto-start see the
 // same order (AF-15).
 func (s *Store) ListReadyEfforts(ctx context.Context) ([]model.Effort, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+effortCols+` FROM efforts WHERE status = 'ready'
-		ORDER BY priority DESC, created ASC, id ASC`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []model.Effort
-	for rows.Next() {
-		e, err := scanEffort(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
+	return s.listEfforts(ctx, `WHERE status = ? ORDER BY priority DESC, created ASC, id ASC`, model.EffortReady)
+}
+
+// ListRunningEfforts returns efforts marked running across projects.
+func (s *Store) ListRunningEfforts(ctx context.Context) ([]model.Effort, error) {
+	return s.listEfforts(ctx, `WHERE status = ?`, model.EffortRunning)
 }
 
 // CountEffortsByStatus counts efforts in one status; project is empty for all.
@@ -138,7 +129,11 @@ func (s *Store) CountEffortsByStatus(ctx context.Context, project, status string
 
 // ListEfforts returns a project's efforts, newest first.
 func (s *Store) ListEfforts(ctx context.Context, project string) ([]model.Effort, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+effortCols+` FROM efforts WHERE project = ? ORDER BY id DESC`, project)
+	return s.listEfforts(ctx, `WHERE project = ? ORDER BY id DESC`, project)
+}
+
+func (s *Store) listEfforts(ctx context.Context, where string, args ...any) ([]model.Effort, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+effortCols+` FROM efforts `+where, args...)
 	if err != nil {
 		return nil, err
 	}

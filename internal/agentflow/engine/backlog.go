@@ -139,20 +139,17 @@ func (e *Engine) Unpark(ctx context.Context, actor string, effort int64) (model.
 // AutoStartBacklog is the engine tick's AF-15 step: while fewer efforts run
 // than min_running_efforts, start the highest-priority ready effort whose
 // project has room, whose budget is set and not exhausted, and whose git
-// condition holds. It starts at most enough efforts to reach the minimum.
+// condition holds. Fully halted efforts are excluded from the global minimum.
 func (e *Engine) AutoStartBacklog(ctx context.Context) error {
 	set, err := e.deps.Store.GetSettings(ctx)
 	if err != nil || set.MinRunningEfforts <= 0 {
 		return err
 	}
-	running, err := e.deps.Store.CountEffortsByStatus(ctx, "", model.EffortRunning)
-	if err != nil {
+	ready, err := e.deps.Store.ListReadyEfforts(ctx)
+	if err != nil || len(ready) == 0 {
 		return err
 	}
-	if running >= set.MinRunningEfforts {
-		return nil
-	}
-	ready, err := e.deps.Store.ListReadyEfforts(ctx)
+	running, err := e.countRunningForBacklog(ctx, set.MinRunningEfforts)
 	if err != nil {
 		return err
 	}
@@ -224,4 +221,49 @@ func (e *Engine) AutoStartBacklog(ctx context.Context) error {
 		e.changed()
 	}
 	return errors.Join(errs...)
+}
+
+func (e *Engine) countRunningForBacklog(ctx context.Context, minimum int) (int, error) {
+	s := e.deps.Store
+	efforts, err := s.ListRunningEfforts(ctx)
+	if err != nil {
+		return 0, err
+	}
+	running := 0
+	for _, ef := range efforts {
+		statuses, err := e.TaskStatuses(ctx, ef.Project, ef.ID)
+		if err != nil {
+			return 0, err
+		}
+		if allRemainingTasksHalted(statuses) {
+			busy, err := s.EffortInFlight(ctx, ef.ID)
+			if err != nil {
+				return 0, err
+			}
+			if !busy {
+				continue
+			}
+		}
+		running++
+		if running >= minimum {
+			break
+		}
+	}
+	return running, nil
+}
+
+// A halted task with no runnable peers leaves only completed tasks and
+// blocked dependents. An all-done queue still needs its acceptance stage.
+func allRemainingTasksHalted(statuses map[string]model.Status) bool {
+	halted := false
+	for _, status := range statuses {
+		switch {
+		case status.Halted():
+			halted = true
+		case status.Done(), status == model.StatusBlocked:
+		default:
+			return false
+		}
+	}
+	return halted
 }
