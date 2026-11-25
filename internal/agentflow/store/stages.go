@@ -27,8 +27,9 @@ type StageSpec struct {
 	// example loopback for a .NET verify or unconfined_runner for a worker
 	// outside the sandbox (AF-6b). Recorded so every relaxation is auditable.
 	Relaxations []string
-	// CrashRetryOf charges the failed model stage in the transaction admitting its retry.
-	CrashRetryOf int64
+	// ModelRetryOf names the latest failed model stage whose assignment is replaced.
+	ModelRetryOf     int64
+	ChargeInfraRetry bool
 }
 
 const stageCols = `id, COALESCE(attempt, 0), COALESCE(effort, 0), role, backend, model, lane_job_id, queue_hash, state, outcome, raw_output, parsed_json, prompt_path, started, finished, tokens, relaxations_json`
@@ -64,24 +65,31 @@ func (s *Store) CreateStage(ctx context.Context, sp StageSpec) (model.Stage, err
 	}
 	var out model.Stage
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
-		if sp.CrashRetryOf != 0 {
-			// Derive the strike's task and reason from the actual latest stage.
-			// A replay for an old stage cannot admit a duplicate successor.
-			charge, err := tx.ExecContext(ctx, `INSERT INTO infra_retries(task, stage, reason, at)
-				SELECT a.task, s.id, s.outcome, ? FROM stages s JOIN attempts a ON a.id=s.attempt
-				WHERE s.id=? AND s.attempt=? AND s.role=? AND s.role IN ('worker','reviewer')
-				  AND s.outcome='infra:crash' AND a.outcome=''
+		if sp.ModelRetryOf != 0 {
+			var task int64
+			var outcome string
+			err := tx.QueryRowContext(ctx, `SELECT a.task, s.outcome FROM stages s JOIN attempts a ON a.id=s.attempt
+				WHERE s.id=? AND s.attempt=? AND s.role=? AND s.outcome LIKE 'infra:%' AND a.outcome=''
 				  AND NOT EXISTS (SELECT 1 FROM stages newer WHERE newer.attempt=a.id AND newer.id>s.id)`,
-				nowMS(), sp.CrashRetryOf, sp.Attempt, sp.Role)
+				sp.ModelRetryOf, sp.Attempt, sp.Role).Scan(&task, &outcome)
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("stage %d cannot be retried: %w", sp.ModelRetryOf, ErrConflict)
+			}
 			if err != nil {
 				return err
 			}
-			n, err := charge.RowsAffected()
-			if err != nil {
-				return err
+			if sp.ChargeInfraRetry {
+				if _, err := tx.ExecContext(ctx, "INSERT INTO infra_retries(task, stage, reason, at) VALUES (?,?,?,?)", task, sp.ModelRetryOf, outcome, nowMS()); err != nil {
+					return err
+				}
 			}
-			if n != 1 {
-				return fmt.Errorf("stage %d cannot be retried: %w", sp.CrashRetryOf, ErrConflict)
+			if sp.Role == "worker" {
+				if _, err := tx.ExecContext(ctx, "UPDATE attempts SET worker_model=? WHERE id=?", sp.Model, sp.Attempt); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE tasks SET waiting_reason='' WHERE id=? AND waiting_reason<>''", task); err != nil {
+				return err
 			}
 		}
 		res, err := tx.ExecContext(ctx, `INSERT INTO stages (attempt, effort, role, backend, model, queue_hash, prompt_path, relaxations_json, state)

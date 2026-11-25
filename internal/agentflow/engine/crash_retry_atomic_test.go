@@ -76,3 +76,42 @@ func TestCrashRetryAdmissionRollsBackWhenStrikeFails(t *testing.T) {
 		})
 	}
 }
+
+func TestCrashRetryAssignmentCommitsWithSuccessor(t *testing.T) {
+	ctx := context.Background()
+	c := newChainRun(t, nil, chainDefs()[:1])
+	att, err := c.st.StartAttempt(ctx, c.tasks[0].ID, model.AttemptNormal, "", "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	last, err := c.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "worker", Backend: "gpu", Model: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.st.FinishStage(ctx, last.ID, OutcomeInfraCrash, "exit 2", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.st.SetWaitingReason(ctx, c.tasks[0].ID, "pool unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	sp := store.StageSpec{Attempt: att.ID, Role: "worker", Backend: "gpu", Model: "m2", ModelRetryOf: last.ID, ChargeInfraRetry: true}
+	if _, err := c.st.DB().ExecContext(ctx, "CREATE TRIGGER fail_assignment BEFORE UPDATE OF worker_model ON attempts BEGIN SELECT RAISE(ABORT, 'assignment interrupted'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.st.CreateStage(ctx, sp); err == nil || !strings.Contains(err.Error(), "assignment interrupted") {
+		t.Fatalf("retry admitted despite assignment failure: %v", err)
+	}
+	stages, err := c.st.ListAttemptStages(ctx, att.ID)
+	if err != nil || len(stages) != 1 || c.task0().WaitingReason == "" {
+		t.Fatalf("partial assignment state: %+v, %v", stages, err)
+	}
+	if _, err := c.st.DB().ExecContext(ctx, "DROP TRIGGER fail_assignment"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.st.CreateStage(ctx, sp); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.attempts(0)[0].WorkerModel; got != "m2" || c.task0().WaitingReason != "" {
+		t.Fatalf("admitted with worker=%s reason=%q", got, c.task0().WaitingReason)
+	}
+}
