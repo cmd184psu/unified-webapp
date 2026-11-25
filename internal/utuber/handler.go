@@ -166,14 +166,7 @@ func (p processor) run(ctx context.Context, rc golane.RunContext, job downloadPa
 		outputFile = out
 	}
 
-	_ = p.hist.Record(history.Entry{
-		URL:        job.URL,
-		OutputFile: outputFile,
-		ShowName:   show,
-		Mode:       job.Mode,
-	})
-
-	return downloadResult{OutputFile: outputFile, ShowName: show, EpisodeTitle: title}, nil
+	return completeDownload(p.hist, job, downloadResult{OutputFile: outputFile, ShowName: show, EpisodeTitle: title})
 }
 
 // simulateSteps/simulateStepDelay give a ~30s run: long enough to watch
@@ -220,14 +213,7 @@ func (p processor) runSimulated(ctx context.Context, rc golane.RunContext, job d
 		return nil, err
 	}
 
-	_ = p.hist.Record(history.Entry{
-		URL:        job.URL,
-		OutputFile: out,
-		ShowName:   show,
-		Mode:       job.Mode,
-	})
-
-	return downloadResult{OutputFile: out, ShowName: show, EpisodeTitle: title}, nil
+	return completeDownload(p.hist, job, downloadResult{OutputFile: out, ShowName: show, EpisodeTitle: title})
 }
 
 // ytdlpError returns the execution error the worker records (D5 Fix 1): when

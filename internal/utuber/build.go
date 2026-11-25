@@ -2,6 +2,7 @@ package utuber
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -13,6 +14,18 @@ import (
 	"cmd184psu/unified-webapp/internal/utuber/history"
 	"cmd184psu/unified-webapp/internal/utuber/media"
 )
+
+// completeDownload records a completed media file and keeps its name in the
+// error if history cannot be persisted.
+func completeDownload(hist *history.Log, job downloadPayload, result downloadResult) (downloadResult, error) {
+	err := hist.Record(history.Entry{
+		URL: job.URL, OutputFile: result.OutputFile, ShowName: result.ShowName, Mode: job.Mode,
+	})
+	if err != nil {
+		return result, fmt.Errorf("save history for completed media %q: %w", result.OutputFile, err)
+	}
+	return result, nil
+}
 
 // Build returns a ready-to-use http.Handler for the utuber module. host is the
 // shared taskmaster engine: utuber registers a func-task lane on it and owns no
