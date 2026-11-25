@@ -89,7 +89,7 @@ func TestStageHomePruneEligibility(t *testing.T) {
 	}
 }
 
-func openCandidateStore(t *testing.T) *Store {
+func openCandidateStore(t testing.TB) *Store {
 	t.Helper()
 	s, err := Open(filepath.Join(t.TempDir(), "agentflow.db"))
 	if err != nil {
