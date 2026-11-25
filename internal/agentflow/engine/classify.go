@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"strings"
 
+	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/schema"
+	"cmd184psu/unified-webapp/internal/agentflow/verify"
 )
 
 // Stage outcome classes. Anything starting with "infra:" is an infrastructure
-// failure: it never consumes an attempt and is retried (AT7). Discarded stages
+// failure: it never consumes an attempt (AT7). Discarded stages
 // are not counted either (QA2). Timeout is the one non-infra failure the
 // engine itself classifies: a worker that ran out of time failed its attempt.
 const (
@@ -54,6 +56,9 @@ func classifyRun(parent context.Context, role string, err error) string {
 	}
 	if parent.Err() != nil {
 		return OutcomeInfraCancel
+	}
+	if errors.Is(err, verify.ErrFeedbackEnvironment) {
+		return model.StageVerifyEnvironment
 	}
 	var re *runner.Error
 	class := runner.ErrNone

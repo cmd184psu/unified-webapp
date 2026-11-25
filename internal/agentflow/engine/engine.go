@@ -16,6 +16,7 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/sandbox"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
+	"cmd184psu/unified-webapp/internal/agentflow/verify"
 	"cmd184psu/unified-webapp/internal/platform/config"
 	"cmd184psu/unified-webapp/internal/taskmaster/golane"
 )
@@ -121,7 +122,8 @@ type FrozenBackend struct {
 
 // Engine owns agentflow's lanes on the shared taskmaster engine.
 type Engine struct {
-	deps Deps
+	deps               Deps
+	feedbackInputCheck func(context.Context, verify.FeedbackConfig, []string) error
 
 	// backendKinds and engineKinds are built once; a shared kind's Run comes
 	// from its first registration, so they must be lane-agnostic (the backend
@@ -181,7 +183,7 @@ func New(d Deps) (*Engine, error) {
 	if d.Clock == nil {
 		d.Clock = time.Now
 	}
-	e := &Engine{deps: d, handles: map[string]golane.Lane{}, holding: true, retryTimers: map[int64]*time.Timer{}, planWaiting: map[int64]string{}}
+	e := &Engine{deps: d, feedbackInputCheck: verify.CheckFeedbackInputs, handles: map[string]golane.Lane{}, holding: true, retryTimers: map[int64]*time.Timer{}, planWaiting: map[int64]string{}}
 	e.runs = newRunControl(e)
 	e.tickHooks = append(e.tickHooks, func(ctx context.Context) { _ = e.AutoStartBacklog(ctx) })
 	e.tickHooks = append(e.tickHooks, func(ctx context.Context) { _ = e.AutoBudget(ctx) })

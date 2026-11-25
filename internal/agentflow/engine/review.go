@@ -171,7 +171,7 @@ func (e *Engine) reviewVerify(ctx context.Context, p store.Project, wt string, i
 		return verify.VerifyReport{}, nil, err
 	}
 	cmds = verify.ForToolchains(cmds, p.Toolchains)
-	if len(cmds) == 0 {
+	if len(cmds) == 0 && len(p.RequiredFeedbackEnv) == 0 {
 		return verify.VerifyReport{Pass: true}, nil, nil
 	}
 	runWT, writable, err := verifyWorktree(p, wt, home, false)
@@ -188,7 +188,11 @@ func (e *Engine) reviewVerify(ctx context.Context, p store.Project, wt string, i
 	if spec.Docker != nil {
 		defer e.deps.Containers.Release()
 	}
-	results, err := verify.RunFeedback(ctx, verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable}, cmds)
+	cfg := verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable}
+	if err := e.checkFeedbackInputs(ctx, cfg, p); err != nil {
+		return verify.VerifyReport{}, nil, err
+	}
+	results, err := verify.RunFeedback(ctx, cfg, cmds)
 	if err != nil {
 		return verify.VerifyReport{}, nil, err
 	}

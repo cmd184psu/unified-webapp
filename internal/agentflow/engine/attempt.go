@@ -17,6 +17,7 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/schema"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
+	"cmd184psu/unified-webapp/internal/agentflow/verify"
 	"cmd184psu/unified-webapp/internal/taskmaster/golane"
 )
 
@@ -234,6 +235,12 @@ func (e *Engine) advanceAttempt(ctx context.Context, c *chain) (bool, error) {
 			return e.afterCleanupVerify(ctx, c, last)
 		}
 		return e.afterCleanup(ctx, c, last)
+	}
+	if last.Outcome == model.StageVerifyEnvironment {
+		if err := e.deps.Store.SetWaitingReason(ctx, c.task.ID, last.RawOutput); err != nil {
+			return false, err
+		}
+		return true, e.finishAttempt(ctx, c, model.OutcomeAbandoned)
 	}
 	if last.Outcome == OutcomeInfraUnparseable && (last.Role == "worker" || last.Role == "cleanup") {
 		return true, e.fail(ctx, c, Failure{Kind: FailUnparseable, Stage: last})
@@ -455,7 +462,11 @@ func (e *Engine) completeNoChanges(ctx context.Context, c *chain, reason string)
 // change the model made through git is reverted and recorded (GIT5 layer 2).
 func (e *Engine) policedStage(ctx context.Context, rc golane.RunContext, st model.Stage, p StagePayload) StageResult {
 	fail := func(err error) StageResult {
-		return StageResult{Outcome: OutcomeInfraCrash, Raw: err.Error(), cause: err}
+		outcome := OutcomeInfraCrash
+		if errors.Is(err, verify.ErrFeedbackEnvironment) {
+			outcome = classifyRun(ctx, st.Role, err)
+		}
+		return StageResult{Outcome: outcome, Raw: err.Error(), cause: err}
 	}
 	g, s := e.deps.Git, e.deps.Store
 	proj, err := s.GetProject(ctx, p.Project)
@@ -468,7 +479,13 @@ func (e *Engine) policedStage(ctx context.Context, rc golane.RunContext, st mode
 	}
 	if st.Role == "worker" {
 		if err := e.prepareAttempt(ctx, proj, att, p); err != nil {
+			if errors.Is(err, verify.ErrFeedbackEnvironment) {
+				return fail(err)
+			}
 			return fail(fmt.Errorf("prepare worktree: %w", err))
+		}
+		if err := e.preflightWorker(ctx, proj, att, p); err != nil {
+			return fail(err)
 		}
 	}
 	if isMerger(st) {
