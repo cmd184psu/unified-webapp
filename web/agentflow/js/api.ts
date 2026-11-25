@@ -352,6 +352,7 @@ export interface Backend {
   has_key?: boolean;
   models: BackendModel[];
   down_until?: number;
+  down_reason?: string;
   /** Set (unix ms) while the backend is suspended because it stopped answering; it returns when it answers (H8). */
   suspended_since?: number;
 }

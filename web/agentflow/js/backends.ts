@@ -463,7 +463,7 @@ export class BackendsView {
           b.hosted && !cliTypes.has(b.api_type) && isPrivateHost(b.host) ? h('span', { class: 'badge badge-warn', text: '\u26A0 hosted?', attrs: { title: 'Flagged hosted, but the host is a private or local address: it may be mis-flagged. Edit the backend and untick Hosted if it runs on your own machine or network.', 'data-role': 'hosted-warning' } }) : null,
           b.retired ? badge('disabled', 'warn') : null,
           b.unconfined_verification ? badge('unconfined verification', 'warn') : null,
-          b.suspended_since ? badge('suspended: not answering', 'warn') : b.down_until ? badge('unreachable', 'warn') : null),
+          b.suspended_since ? badge('suspended: not answering', 'warn') : b.down_until ? badge(b.down_reason === 'credential_rejected' ? 'credential rejected' : 'unreachable', 'warn') : null),
         h('div', { class: 'profile-actions' },
           b.api_type === 'ollama' && !b.retired && (b.memory_budget_mb ?? 0) > 0
             ? button('Extend windows', () => void this.extend(b.name), { field: 'extend-windows', icon: 'approve', word: true })
