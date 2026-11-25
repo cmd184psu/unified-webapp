@@ -70,8 +70,12 @@ func TestSeatTaskAPIGaps(t *testing.T) {
 	post(`{"title":"old work","state":"done","eligible_seats":["deepseek4"],"priority":2}`, 201)
 	post(`{"title":"   "}`, 400)
 	post(`{"title":""}`, 400)
+	code, out := seatCall(t, srv, "POST", "/api/seat-tasks", `{"title":""}`)
+	if code != 400 || !strings.Contains(string(out), `"field":"title"`) {
+		t.Fatalf("empty post title field = %d %s", code, out)
+	}
 
-	code, out := seatCall(t, srv, "GET", "/api/seat-tasks?state=ready", "")
+	code, out = seatCall(t, srv, "GET", "/api/seat-tasks?state=ready", "")
 	if code != 200 {
 		t.Fatalf("list ready = %d %s", code, out)
 	}
@@ -114,6 +118,10 @@ func TestSeatTaskAPIGaps(t *testing.T) {
 	if patched.Objective != "wider" || patched.Priority != 4 || patched.Acceptance != "gates green" || patched.Title != "beam work" {
 		t.Fatalf("patched = %+v", patched)
 	}
+	code, out = seatCall(t, srv, "PATCH", "/api/seat-tasks/"+itoa(readyBeam.ID), `{"state":"nope"}`)
+	if code != 400 || !strings.Contains(string(out), `"field":"state"`) {
+		t.Fatalf("bad patch state = %d %s", code, out)
+	}
 	code, out = seatCall(t, srv, "PATCH", "/api/seat-tasks/"+itoa(readyBeam.ID), `{"title":""}`)
 	if code != 400 {
 		t.Fatalf("empty patch title = %d %s", code, out)
@@ -124,7 +132,7 @@ func TestSeatTaskAPIGaps(t *testing.T) {
 	}
 
 	code, out = seatCall(t, srv, "DELETE", "/api/seat-tasks/"+itoa(readyBeam.ID), "")
-	if code != 200 {
+	if code != 200 || !strings.Contains(string(out), `"deleted":`+itoa(readyBeam.ID)) {
 		t.Fatalf("delete = %d %s", code, out)
 	}
 	code, out = seatCall(t, srv, "GET", "/api/seat-tasks/"+itoa(readyBeam.ID), "")

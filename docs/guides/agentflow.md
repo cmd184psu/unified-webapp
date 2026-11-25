@@ -137,8 +137,12 @@ logs, exports, events or API responses. Keys are stored in plain text in
 
 Every project starts **stopped** after every restart. Nothing runs until you press Start.
 
-Note: `DELETE /api/seat-tasks/{id}` answers 200 with `{"deleted": id}`; the other `DELETE`
-routes in this API answer 204.
+Note: `DELETE /api/seat-tasks/{id}` answers 200 with `{"deleted": id}`. Most other `DELETE`
+routes in this API answer 204 (for example `/api/backends/{name}`, `/api/rests`,
+`/api/projects/{slug}/candidates/{role}`), but some do not: `/api/seats/external/{callsign}`
+answers 200 with `{"deleted": callsign}`, `/api/projects/{slug}` answers 200 with the
+`{"deleted", "branches", "commands"}` object, and `/api/service/restart` answers 200.
+Check each route rather than assuming 204.
 
 ---
 
