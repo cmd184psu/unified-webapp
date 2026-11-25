@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 )
@@ -22,9 +23,32 @@ type ModelRest struct {
 // RestModel puts a model to rest for base doubled once per earlier failure in a row, up
 // to max. A streak that ended long ago (two maxes) starts over.
 func (s *Store) RestModel(ctx context.Context, backend, model, reason string, base, max time.Duration, now time.Time) (ModelRest, error) {
+	var rest ModelRest
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		rest, err = restModelTx(ctx, tx, backend, model, reason, base, max, now)
+		return err
+	})
+	return rest, err
+}
+
+// FinishUnavailableStage publishes an explicit provider cooldown at the same
+// instant as the failed stage, using the durable stage's backend and model.
+func (s *Store) FinishUnavailableStage(ctx context.Context, id int64, outcome, raw string, parsed json.RawMessage, base, max time.Duration, now time.Time) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		backend, model, err := finishStage(ctx, tx, id, outcome, raw, parsed)
+		if err != nil {
+			return err
+		}
+		_, err = restModelTx(ctx, tx, backend, model, "model unavailable", base, max, now)
+		return err
+	})
+}
+
+func restModelTx(ctx context.Context, tx *sql.Tx, backend, model, reason string, base, max time.Duration, now time.Time) (ModelRest, error) {
 	r := ModelRest{Backend: backend, Model: model, Reason: reason, Streak: 1, Since: now.UnixMilli()}
 	var prev ModelRest
-	err := s.db.QueryRowContext(ctx, `SELECT until, streak, since FROM model_rest WHERE backend = ? AND model = ?`, backend, model).
+	err := tx.QueryRowContext(ctx, `SELECT until, streak, since FROM model_rest WHERE backend = ? AND model = ?`, backend, model).
 		Scan(&prev.Until, &prev.Streak, &prev.Since)
 	switch {
 	case err == nil && prev.Until > now.Add(-2*max).UnixMilli():
@@ -40,7 +64,7 @@ func (s *Store) RestModel(ctx context.Context, backend, model, reason string, ba
 		d = max
 	}
 	r.Until = now.Add(d).UnixMilli()
-	_, err = s.db.ExecContext(ctx, `INSERT INTO model_rest (backend, model, until, reason, streak, since) VALUES (?, ?, ?, ?, ?, ?)
+	_, err = tx.ExecContext(ctx, `INSERT INTO model_rest (backend, model, until, reason, streak, since) VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT (backend, model) DO UPDATE SET until = excluded.until, reason = excluded.reason, streak = excluded.streak, since = excluded.since`,
 		r.Backend, r.Model, r.Until, r.Reason, r.Streak, r.Since)
 	return r, err

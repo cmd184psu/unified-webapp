@@ -111,21 +111,27 @@ func (s *Store) StartStage(ctx context.Context, id int64, laneJobID string) erro
 // FinishStage closes a stage with its outcome, raw output and parsed JSON in
 // one statement. A stage that is already done is ErrConflict.
 func (s *Store) FinishStage(ctx context.Context, id int64, outcome, raw string, parsed json.RawMessage) error {
+	_, _, err := finishStage(ctx, s.db, id, outcome, raw, parsed)
+	return err
+}
+
+func finishStage(ctx context.Context, q querier, id int64, outcome, raw string, parsed json.RawMessage) (backend, model string, err error) {
 	if outcome == "" {
-		return Invalid("outcome", "required")
+		return "", "", Invalid("outcome", "required")
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE stages SET state = 'done', outcome = ?, raw_output = ?, parsed_json = ?, finished = ? WHERE id = ? AND state <> 'done'`,
-		outcome, raw, string(parsed), nowMS(), id)
-	if err != nil {
-		return err
+	err = q.QueryRowContext(ctx, `UPDATE stages SET state = 'done', outcome = ?, raw_output = ?, parsed_json = ?, finished = ?
+		WHERE id = ? AND state <> 'done' RETURNING backend, model`, outcome, raw, string(parsed), nowMS(), id).Scan(&backend, &model)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return backend, model, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		if _, gerr := s.GetStage(ctx, id); gerr != nil {
-			return gerr
-		}
-		return fmt.Errorf("stage %d is already done: %w", id, ErrConflict)
+	var exists bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM stages WHERE id = ?)`, id).Scan(&exists); err != nil {
+		return "", "", err
 	}
-	return nil
+	if !exists {
+		return "", "", fmt.Errorf("stage %d: %w", id, ErrNotFound)
+	}
+	return "", "", fmt.Errorf("stage %d is already done: %w", id, ErrConflict)
 }
 
 // GetStage returns one stage or ErrNotFound.

@@ -62,15 +62,20 @@ func (e *Engine) runStage(ctx context.Context, rc golane.RunContext, p StagePayl
 			fmt.Fprintf(rc.Log(), "record token usage: %v\n", err)
 		}
 	}
-	// Publish model rest before the stage is ready for a retry in Advance.
-	if res.Outcome == OutcomeInfraCrash {
-		if err := e.restUnavailableModel(context.WithoutCancel(ctx), p.Stage, res.cause); err != nil {
-			fmt.Fprintf(rc.Log(), "rest unavailable model: %v\n", err)
-		}
+	// Stage completion makes a retry eligible. Commit an explicit provider cooldown
+	// in the same transaction, even if the runner's context has ended.
+	finishCtx := context.WithoutCancel(ctx)
+	var finishErr error
+	if res.Outcome == OutcomeInfraCrash && res.modelUnavailable {
+		finishErr = e.deps.Store.FinishUnavailableStage(finishCtx, p.Stage, res.Outcome, res.Raw, res.Parsed, stallRestBase, stallRestMax, e.deps.Clock())
+	} else {
+		finishErr = e.deps.Store.FinishStage(finishCtx, p.Stage, res.Outcome, res.Raw, res.Parsed)
 	}
-	// The job context may be done (cancel, brake); the outcome must still land.
-	if err := e.deps.Store.FinishStage(context.WithoutCancel(ctx), p.Stage, res.Outcome, res.Raw, res.Parsed); err != nil && !errors.Is(err, store.ErrConflict) {
-		return nil, fmt.Errorf("stage %d: write outcome %s: %w", p.Stage, res.Outcome, err)
+	if errors.Is(finishErr, store.ErrConflict) {
+		return map[string]int64{"stage": p.Stage}, nil
+	}
+	if finishErr != nil {
+		return nil, fmt.Errorf("stage %d: write outcome %s: %w", p.Stage, res.Outcome, finishErr)
 	}
 	if res.Outcome == OutcomeInfraUnreachable {
 		if err := e.markUnreachable(context.WithoutCancel(ctx), p.Stage); err != nil {
@@ -567,7 +572,7 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 			raw = err.Error()
 		}
 		fmt.Fprintf(rc.Log(), "%s: %v\n", outcome, err)
-		return StageResult{Outcome: outcome, Raw: raw, cause: err}
+		return StageResult{Outcome: outcome, Raw: raw, cause: err, modelUnavailable: providerModelUnavailable(req, err)}
 	}
 
 	res, outcome, err := call(req)
