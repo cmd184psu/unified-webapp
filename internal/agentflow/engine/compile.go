@@ -52,6 +52,21 @@ func compiledTasks(out schema.CompileOut) ([]model.TaskDef, error) {
 	return defs, nil
 }
 
+// A legacy phrase can imply Go evidence only in a scope consisting of
+// eligible Go tasks. Mixed-language prose needs an explicit qualifier.
+type compileProofScope struct {
+	eligible, ineligible, marked bool
+}
+
+func (s compileProofScope) with(eligible, marked bool) compileProofScope {
+	return compileProofScope{s.eligible || eligible, s.ineligible || !eligible, s.marked || marked}
+}
+
+func (s compileProofScope) missing(text string) bool {
+	return !s.marked && (strings.Contains(text, model.GoRegressionMarker) ||
+		(s.eligible && !s.ineligible && model.RequestsBeforeAfter(text)))
+}
+
 // checkCompileProofCoverage prevents a correction from discarding an
 // explicit before/after requirement when it rewrites the task text.
 func (e *Engine) checkCompileProofCoverage(ctx context.Context, effort int64, raw json.RawMessage) error {
@@ -75,22 +90,29 @@ func (e *Engine) checkCompileProofCoverage(ctx context.Context, effort int64, ra
 	if err := json.Unmarshal(d.JSON, &plan); err != nil {
 		return err
 	}
-	phasesWithProof := map[string]bool{}
-	var qualifyingCriteria []string
+	var testPlan compileProofScope
+	phases := map[string]compileProofScope{}
+	criteria := map[string]compileProofScope{}
 	for _, task := range out.Tasks {
+		eligible := model.HasGoRegressionFile(task.FilesTouched)
+		marked := false
 		for _, criterion := range task.Acceptance {
-			if strings.Contains(criterion, model.GoRegressionMarker) {
-				phasesWithProof[task.Phase] = true
-				qualifyingCriteria = append(qualifyingCriteria, criterion)
+			qualified := strings.Contains(criterion, model.GoRegressionMarker)
+			marked = marked || qualified
+			if label, _, ok := strings.Cut(criterion, ":"); ok {
+				id := strings.TrimSpace(label)
+				criteria[id] = criteria[id].with(eligible, qualified)
 			}
 		}
+		phases[task.Phase] = phases[task.Phase].with(eligible, marked)
+		testPlan = testPlan.with(eligible, marked)
 	}
 	for _, phase := range plan.Phases {
-		if model.RequiresRegression(phase.TasksDescription, nil) && !phasesWithProof[phase.ID] {
+		if phases[phase.ID].missing(phase.TasksDescription) {
 			return fmt.Errorf("phase %s requires runner-owned red/base and green/head evidence: retain %s on its Go regression task", phase.ID, model.GoRegressionMarker)
 		}
 	}
-	if model.RequiresRegression(strings.Join(plan.TestPlan, "\n"), nil) && len(qualifyingCriteria) == 0 {
+	if testPlan.missing(strings.Join(plan.TestPlan, "\n")) {
 		return fmt.Errorf("the approved test plan requires runner-owned red/base and green/head evidence: retain %s in acceptance", model.GoRegressionMarker)
 	}
 	f, ok, err := e.effortFRD(ctx, effort)
@@ -98,26 +120,16 @@ func (e *Engine) checkCompileProofCoverage(ctx context.Context, effort int64, ra
 		return err
 	}
 	for _, req := range f.Requirements {
-		if model.RequiresRegression(req.Description, nil) && !proofCites(qualifyingCriteria, req.ID) {
+		if criteria[req.ID].missing(req.Description) {
 			return fmt.Errorf("%s requires runner-owned red/base and green/head evidence: cite it in acceptance with %s", req.ID, model.GoRegressionMarker)
 		}
 	}
 	for _, ac := range f.AcceptanceCriteria {
-		if model.RequiresRegression(ac.Criterion, nil) && !proofCites(qualifyingCriteria, ac.ID) {
+		if criteria[ac.ID].missing(ac.Criterion) {
 			return fmt.Errorf("%s requires runner-owned red/base and green/head evidence: cite it in acceptance with %s", ac.ID, model.GoRegressionMarker)
 		}
 	}
 	return nil
-}
-
-func proofCites(criteria []string, id string) bool {
-	for _, criterion := range criteria {
-		label, _, ok := strings.Cut(criterion, ":")
-		if ok && strings.TrimSpace(label) == id {
-			return true
-		}
-	}
-	return false
 }
 
 // unorderedSharedFiles rejects two tasks that list the same file with no

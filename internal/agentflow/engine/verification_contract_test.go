@@ -2,15 +2,20 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
+	"cmd184psu/unified-webapp/internal/agentflow/schema"
 	"cmd184psu/unified-webapp/internal/agentflow/verify"
 )
 
@@ -75,19 +80,107 @@ func TestVerificationContractCompilerPreservesApprovedProof(t *testing.T) {
 	}
 }
 
+func TestVerificationContractCompilerAcceptsNonGoLegacyEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, file string
+		mixed      bool
+	}{
+		{"C sharp", "CommerceTests.cs", false},
+		{"Python", "test_commerce.py", false},
+		{"web", "commerce.test.ts", false},
+		{"mixed phase", "commerce.test.ts", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newPlanFix(t, false)
+			f.standardPool()
+			f.approvedPlan()
+			const paired = "The named non-Go regression fails on base and passes on head."
+			plan := strings.Replace(planReply, `"tasks_description":"t"`, `"tasks_description":"`+paired+`"`, 1)
+			plan = strings.TrimSuffix(plan, "}") + `,"test_plan":["` + paired + `"]}`
+			doc, err := f.st.SaveDoc(ctx, "t", f.effort, model.DocPlan, []byte(plan))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.st.ApproveDoc(ctx, "alice", f.effort, model.DocPlan, doc.Revision); err != nil {
+				t.Fatal(err)
+			}
+			frd := `{"id":"FRD-T","title":"Commerce","objective":"Guard regressions","requirements":[{"id":"R1","description":"` + paired +
+				`"},{"id":"R2","description":"Go helper has coverage"}],"acceptance_criteria":[{"id":"AC1","criterion":"` + paired + `"}]}`
+			if _, err := f.st.SaveDoc(ctx, "t", f.effort, model.DocFRD, []byte(frd)); err != nil {
+				t.Fatal(err)
+			}
+			tasks := []schema.CompileTask{{
+				ID: "T001", Phase: "P1", Title: "Write the regression", Prompt: "Write the test in " + tc.file + ". " + paired,
+				Acceptance: []string{"R1: " + paired, "AC1: " + paired}, FilesTouched: []string{tc.file},
+			}}
+			if tc.mixed {
+				tasks = append(tasks, schema.CompileTask{
+					ID: "T002", Phase: "P1", Title: "Cover the Go helper", Prompt: "Add a test in helper_test.go.",
+					Acceptance: []string{"R2: helper is covered"}, FilesTouched: []string{"helper_test.go"},
+				})
+			}
+			reply, err := json.Marshal(schema.CompileOut{Tasks: tasks})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.fake.Script("compiler", runner.Step{Reply: string(reply)})
+			f.startEngine()
+			if err := f.eng.Compile(ctx, "alice", f.effort); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "compiler to finish", func() bool {
+				return f.status() == model.EffortQueueDraft || len(f.fake.CallsFor("compiler")) > 1
+			})
+			q, err := f.st.GetQueue(ctx, f.effort)
+			if err != nil || len(f.fake.CallsFor("compiler")) != 1 || len(q.Tasks) != len(tasks) || q.Tasks[0].Acceptance[0] != tasks[0].Acceptance[0] {
+				t.Fatalf("want the unqualified criterion in the first queue draft, got %+v, %v", q, err)
+			}
+		})
+	}
+}
+
+func TestVerificationContractPreviouslyApprovedWebTaskSkipsGoProof(t *testing.T) {
+	const file = "commerce.test.ts"
+	c := newChainRun(t, nil, []model.TaskDef{{
+		Key: "T001", Phase: "P1", Title: "Cover the web commerce UI",
+		Prompt:     "Write commerce.test.ts. The regression fails on base and passes on head.",
+		Acceptance: []string{"R7: red/base and green/head evidence"}, FilesTouched: []string{file},
+	}})
+	c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: func(req runner.Request) error {
+		return os.WriteFile(filepath.Join(req.Workdir, file), []byte("export const expectedBeakers = 1;\n"), 0o644)
+	}})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	c.run()
+	waitFor(t, "web task to pass", func() bool { return c.taskStatus() == model.StatusPassed })
+	calls := c.fake.CallsFor("worker")
+	if len(calls) != 1 || !strings.Contains(calls[0].Prompt, "## Stage ownership (engine contract)") ||
+		strings.Contains(calls[0].Prompt, "This task requires runner-owned Go regression evidence") {
+		t.Fatalf("web task should get stage ownership without a Go selector, worker calls = %d", len(calls))
+	}
+	attempt := c.attempts(0)[0]
+	stages, err := c.st.ListAttemptStages(context.Background(), attempt.ID)
+	if err != nil || len(stages) < 3 || stages[1].Role != "verify" || stages[1].Outcome != OutcomePass ||
+		strings.Contains(string(stages[1].Parsed), goRegressionCheck) {
+		t.Fatalf("web task should enter review without Go proof, stages = %+v, err = %v", stages, err)
+	}
+}
+
 func TestVerificationContractLegacyHandoffProvesBaseAndHead(t *testing.T) {
 	for _, tc := range []struct {
 		name, reply, expected, evidence string
 		noChange                        bool
+		executions                      int32
 	}{
-		{"red and green", financeProofReply, OutcomePass, "disorder beakers: got 2, want 1", false},
+		{"red and green", financeProofReply, OutcomePass, "disorder beakers: got 2, want 1", false, 2},
 		{"missing selector", `{"summary":"wrote regression","files_changed":["commerce.go","commerce_test.go"],"learnings":[]}`,
-			OutcomeRepair, "no regression selector", false},
+			OutcomeRepair, "no regression selector", false, 0},
 		{"wrong base failure", strings.Replace(financeProofReply, "disorder beakers: got 2, want 1", "unrelated assertion", 1),
-			OutcomeRepair, "expected assertion", false},
-		{"already correct", strings.Replace(financeProofReply, `"files_changed":["commerce.go","commerce_test.go"]`,
-			`"files_changed":[],"no_changes_reason":"the implementation and named test are already present"`, 1),
-			OutcomePass, "passed on the unchanged tree", true},
+			OutcomeRepair, "expected assertion", false, 2},
+		{"missing base assertion", strings.Replace(financeProofReply, `,"failure":"disorder beakers: got 2, want 1"`, "", 1),
+			OutcomeRepair, "changed files require the expected base assertion", false, 0},
+		{"already correct", `{"summary":"already correct","files_changed":[],"no_changes_reason":"the implementation and named test are already present","regression":{"file":"commerce_test.go","test":"TestDisorderBeakers"}}`,
+			OutcomePass, "passed on the unchanged tree (red/base inapplicable)", true, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -95,10 +188,20 @@ func TestVerificationContractLegacyHandoffProvesBaseAndHead(t *testing.T) {
 				Key: "T001", Phase: "P1", Title: "Fix beakers", Prompt: financeProofPrompt,
 				Acceptance: []string{"R7: entering disorder reduces beakers"}, FilesTouched: []string{"commerce.go", "commerce_test.go"},
 			}})
-			// Run the exact fixed argv on this synthetic, local fixture. A
-			// managed test host can deny nested Seatbelt or bwrap even
-			// though an ordinary Go test is available.
+			native := os.Getenv("AGENTFLOW_TEST_NATIVE_REGRESSION") == "1"
+			var runs atomic.Int32
 			c.eng.regressionFeedback = func(ctx context.Context, cfg verify.FeedbackConfig, args []verify.Argv) ([]verify.CommandResult, error) {
+				want := verify.Argv{"go", "test", "-json", "-count=1", "-run", "^TestDisorderBeakers$", "./."}
+				if len(args) != 1 || !slices.Equal(args[0], want) {
+					t.Errorf("regression argv = %v, want %v", args, want)
+					return nil, errors.New("unexpected regression argv")
+				}
+				runs.Add(1)
+				if native {
+					return verify.RunFeedback(ctx, cfg, args)
+				}
+				// Run the same uncached Go test on the temporary fixture
+				// when the test host denies nested sandbox execution.
 				cmd := exec.CommandContext(ctx, args[0][0], args[0][1:]...)
 				cmd.Dir = cfg.Spec.Worktree
 				cmd.Env = append(os.Environ(), "GOPROXY=off", "GOWORK=off", "GOFLAGS=")
@@ -154,10 +257,22 @@ func TestVerificationContractLegacyHandoffProvesBaseAndHead(t *testing.T) {
 			if err := c.eng.Runs().RunOne(ctx, "t", c.slug); err != nil {
 				t.Fatal(err)
 			}
-			waitFor(t, "attempt to close", func() bool {
+			closed := func() bool {
 				attempts := c.attempts(0)
 				return len(attempts) == 1 && attempts[0].Outcome != ""
-			})
+			}
+			if native {
+				// Each native stage starts with its own Go build cache.
+				deadline := time.Now().Add(4 * time.Minute)
+				for !closed() && time.Now().Before(deadline) {
+					time.Sleep(50 * time.Millisecond)
+				}
+				if !closed() {
+					t.Fatal("timed out waiting for native attempt to close")
+				}
+			} else {
+				waitFor(t, "attempt to close", closed)
+			}
 			atts := c.attempts(0)
 			stages, err := c.st.ListAttemptStages(ctx, atts[0].ID)
 			if err != nil {
@@ -167,6 +282,13 @@ func TestVerificationContractLegacyHandoffProvesBaseAndHead(t *testing.T) {
 				stages[1].Outcome != tc.expected || !strings.Contains(string(stages[1].Parsed), tc.evidence) {
 				t.Fatalf("stages = %+v, want worker pass and verify %s with %q", stages, tc.expected, tc.evidence)
 			}
+			if got := runs.Load(); got != tc.executions {
+				t.Fatalf("ran %d proof commands, want %d", got, tc.executions)
+			}
+			if tc.noChange && strings.Contains(string(stages[1].Parsed), "failed on ") {
+				t.Fatalf("unchanged report claimed a base failure: %s", stages[1].Parsed)
+			}
+			t.Logf("verifier result: %s", stages[1].Parsed)
 			reviews := c.fake.CallsFor("reviewer")
 			if tc.expected == OutcomePass {
 				if len(reviews) != 1 || !strings.Contains(reviews[0].Prompt, tc.evidence) || atts[0].Outcome != model.OutcomePassed {

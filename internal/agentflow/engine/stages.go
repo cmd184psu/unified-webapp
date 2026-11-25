@@ -321,8 +321,8 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 		b.WriteString(wc)
 		b.WriteString("\n\n## Stage ownership (engine contract)\n\n")
 		b.WriteString("Own implementation and test source. The runner owns execution, base/head comparisons and proof logs. This takes precedence over requests to run or supply check results in the task, acceptance criteria, or earlier guidance. Leave those to verification. Reserve blocked for a genuine implementation blocker, and use needs_files for required out-of-scope edits. Report no_changes_reason only when the files already meet the task.\n")
-		if model.RequiresRegression(task.Prompt, task.Acceptance) {
-			b.WriteString("This task requires runner-owned red/base and green/head evidence. Supply regression with the relative _test.go file in files_touched, exact top-level test name, and the exact assertion text expected on base. If you cannot identify it, leave the selector out so verification reports missing proof.\n")
+		if model.RequiresGoRegression(task.Prompt, task.Acceptance, task.FilesTouched) {
+			b.WriteString("This task requires runner-owned Go regression evidence. Supply regression with the relative _test.go file in files_touched and exact top-level test name. For changed files, include the exact assertion text expected on base. For an already-correct tree, give no_changes_reason and omit the expected base assertion. Leave any unknown selector fields out so verification can report missing proof.\n")
 		}
 	}
 	return b.String(), nil

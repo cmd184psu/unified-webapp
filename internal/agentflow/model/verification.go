@@ -3,7 +3,9 @@ package model
 import (
 	"fmt"
 	"io/fs"
+	"path"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -20,13 +22,14 @@ var (
 	goTestName  = regexp.MustCompile(`^Test(?:[A-Z0-9_][A-Za-z0-9_]*)?$`)
 )
 
-func HasGoRegression(acceptance []string) bool {
-	for _, criterion := range acceptance {
-		if strings.Contains(criterion, GoRegressionMarker) {
-			return true
-		}
-	}
-	return false
+func isGoRegressionFile(file string) bool {
+	name := path.Base(file)
+	return strings.HasSuffix(name, "_test.go") && name[0] != '_' && name[0] != '.' &&
+		fs.ValidPath(file) && !strings.ContainsAny(file, "\\:")
+}
+
+func HasGoRegressionFile(files []string) bool {
+	return slices.ContainsFunc(files, isGoRegressionFile)
 }
 
 // RequestsBeforeAfter recognises old paired evidence requests. It is a
@@ -35,9 +38,9 @@ func RequestsBeforeAfter(text string) bool {
 	return baseFailure.MatchString(text) && headPass.MatchString(text)
 }
 
-func RequiresRegression(prompt string, acceptance []string) bool {
+func RequiresGoRegression(prompt string, acceptance, files []string) bool {
 	text := prompt + "\n" + strings.Join(acceptance, "\n")
-	return strings.Contains(text, GoRegressionMarker) || RequestsBeforeAfter(text)
+	return strings.Contains(text, GoRegressionMarker) || (HasGoRegressionFile(files) && RequestsBeforeAfter(text))
 }
 
 func CheckCompiledVerification(prompt string, acceptance, files []string) error {
@@ -48,42 +51,39 @@ func CheckCompiledVerification(prompt string, acceptance, files []string) error 
 	}
 	for _, instruction := range append([]string{prompt}, acceptance...) {
 		if workerCheck.MatchString(strings.TrimSpace(reIDLabel.ReplaceAllString(instruction, ""))) {
-			return fmt.Errorf("execution belongs to runner-owned verification: tell the worker what behavior and tests to write, and use %s in acceptance if red/base and green/head evidence is required", GoRegressionMarker)
+			return fmt.Errorf("execution belongs to runner-owned verification: tell the worker what behavior and tests to write and put the expected outcomes in acceptance")
 		}
 	}
 	if strings.Contains(prompt, GoRegressionMarker) {
 		return fmt.Errorf("%s belongs in runner-owned acceptance, not in the worker prompt", GoRegressionMarker)
 	}
-	if !HasGoRegression(acceptance) {
-		if RequiresRegression(prompt, acceptance) {
-			return fmt.Errorf("retain runner-owned red/base and green/head evidence with %s in acceptance and name the Go test file in files_touched", GoRegressionMarker)
+	if strings.Contains(strings.Join(acceptance, "\n"), GoRegressionMarker) {
+		if !HasGoRegressionFile(files) {
+			return fmt.Errorf("%s requires a repository-relative _test.go file in files_touched", GoRegressionMarker)
 		}
-		return nil
+	} else if RequiresGoRegression(prompt, acceptance, files) {
+		return fmt.Errorf("retain runner-owned red/base and green/head evidence with %s in acceptance", GoRegressionMarker)
 	}
-	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") && fs.ValidPath(file) && !strings.ContainsAny(file, "\\:") {
-			return nil
-		}
-	}
-	return fmt.Errorf("%s requires a repository-relative _test.go file in files_touched", GoRegressionMarker)
+	return nil
 }
 
 // RegressionProof selects a Go test and the exact assertion text expected on
-// the task's pinned base. The runner chooses the argv, sandbox and revisions.
+// the task's pinned base when there is a patch. The runner chooses the argv,
+// sandbox and revisions.
 type RegressionProof struct {
 	File    string `json:"file"`
 	Test    string `json:"test"`
-	Failure string `json:"failure"`
+	Failure string `json:"failure,omitempty"`
 }
 
 func (p RegressionProof) Validate() error {
-	if !fs.ValidPath(p.File) || !strings.HasSuffix(p.File, "_test.go") || strings.ContainsAny(p.File, "\\:") {
+	if !isGoRegressionFile(p.File) {
 		return fmt.Errorf("file must be a repository-relative _test.go path")
 	}
 	if !goTestName.MatchString(p.Test) || len(p.Test) > 128 {
 		return fmt.Errorf("test must be an exact top-level Go test name")
 	}
-	if strings.TrimSpace(p.Failure) == "" || len(p.Failure) > 500 || strings.ContainsAny(p.Failure, "\r\n") {
+	if p.Failure != "" && (strings.TrimSpace(p.Failure) == "" || len(p.Failure) > 500 || strings.ContainsAny(p.Failure, "\r\n")) {
 		return fmt.Errorf("failure must be a single nonempty assertion message of at most 500 bytes")
 	}
 	return nil
