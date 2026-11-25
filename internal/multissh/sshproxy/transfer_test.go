@@ -3,6 +3,8 @@ package sshproxy
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"io"
 	"net"
@@ -10,6 +12,10 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/pkg/sftp"
 	"testing"
@@ -164,4 +170,203 @@ func (f *publicationFile) Close() error {
 		return errors.New("injected close failure")
 	}
 	return err
+}
+
+// transportFixture is a fresh SSH/SFTP server for each cancellation scenario.
+type transportFixture struct {
+	publicationFixture
+	mode    string
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (f *transportFixture) Filelist(*sftp.Request) (sftp.ListerAt, error) {
+	f.once.Do(func() { close(f.started) })
+	<-f.release
+	return nil, errors.New("listing released")
+}
+
+func (f *transportFixture) Filewrite(r *sftp.Request) (io.WriterAt, error) {
+	w, err := f.publicationFixture.Filewrite(r)
+	if err != nil {
+		return nil, err
+	}
+	return &transportWriter{WriterAt: w, fixture: f}, nil
+}
+
+type transportWriter struct {
+	io.WriterAt
+	fixture *transportFixture
+}
+
+func (w *transportWriter) WriteAt(p []byte, off int64) (int, error) {
+	if w.fixture.mode == "write" {
+		w.fixture.once.Do(func() { close(w.fixture.started) })
+		<-w.fixture.release
+	} else if w.fixture.mode == "slow" {
+		time.Sleep(400 * time.Millisecond)
+	}
+	return w.WriterAt.WriteAt(p, off)
+}
+func (w *transportWriter) Close() error { return w.WriterAt.(io.Closer).Close() }
+
+func startTransportFixture(t *testing.T, mode string) (ConnectParams, *transportFixture, <-chan struct{}) {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := &ssh.ServerConfig{NoClientAuth: true}
+	config.AddHostKey(signer)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &transportFixture{publicationFixture: publicationFixture{dir: t.TempDir()}, mode: mode, started: make(chan struct{}), release: make(chan struct{})}
+	closed := make(chan struct{})
+	var first sync.Once
+	t.Cleanup(func() { close(f.release); _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				if mode == "handshake" {
+					f.once.Do(func() { close(f.started) })
+					_, _ = io.Copy(io.Discard, conn)
+					_ = conn.Close()
+					first.Do(func() { close(closed) })
+					return
+				}
+				serverConn, channels, requests, err := ssh.NewServerConn(conn, config)
+				if err != nil {
+					_ = conn.Close()
+					return
+				}
+				go ssh.DiscardRequests(requests)
+				go func() { _ = serverConn.Wait(); first.Do(func() { close(closed) }) }()
+				for channel := range channels {
+					if channel.ChannelType() != "session" {
+						_ = channel.Reject(ssh.UnknownChannelType, "session only")
+						continue
+					}
+					ch, reqs, err := channel.Accept()
+					if err != nil {
+						continue
+					}
+					go func() {
+						for req := range reqs {
+							if mode == "setup" {
+								f.once.Do(func() { close(f.started) })
+								<-f.release
+								return
+							}
+							if req.Type != "subsystem" || string(req.Payload) != "\x00\x00\x00\x04sftp" {
+								_ = req.Reply(false, nil)
+								continue
+							}
+							_ = req.Reply(true, nil)
+							server := sftp.NewRequestServer(ch, sftp.Handlers{FilePut: f, FileCmd: f, FileList: f})
+							_ = server.Serve()
+							_ = server.Close()
+						}
+					}()
+				}
+			}()
+		}
+	}()
+	addr := listener.Addr().(*net.TCPAddr)
+	return ConnectParams{Host: "127.0.0.1", Port: addr.Port, User: "test", Password: NewSecret("test")}, f, closed
+}
+
+func TestTransportCancellation(t *testing.T) {
+	for _, mode := range []string{"handshake", "setup", "listing", "write"} {
+		t.Run(mode, func(t *testing.T) {
+			p, fixture, closed := startTransportFixture(t, mode)
+			local := filepath.Join(t.TempDir(), "source")
+			if err := os.WriteFile(local, []byte("contents"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			result := make(chan error, 1)
+			go func() {
+				transfer := SFTPTransferrer{Timeout: time.Second}
+				if mode == "listing" {
+					_, _, err := transfer.ListDir(ctx, p, "/")
+					result <- err
+					return
+				}
+				result <- transfer.Transfer(ctx, p, local, "/destination", nil)
+			}()
+			select {
+			case <-fixture.started:
+			case <-time.After(3 * time.Second):
+				t.Fatal("operation did not start")
+			}
+			cancel()
+			select {
+			case err := <-result:
+				if err == nil {
+					t.Fatal("expected cancellation error")
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("operation did not return")
+			}
+			select {
+			case <-closed:
+			case <-time.After(3 * time.Second):
+				t.Fatal("connection remained open")
+			}
+			if mode == "write" {
+				entries, err := os.ReadDir(fixture.dir)
+				if err != nil || len(entries) != 0 {
+					t.Fatalf("temporary files remain: %v, %v", entries, err)
+				}
+			}
+		})
+	}
+}
+
+func TestTransferOutlivesHandshakeDeadline(t *testing.T) {
+	p, fixture, _ := startTransportFixture(t, "slow")
+	local := filepath.Join(t.TempDir(), "source")
+	if err := os.WriteFile(local, []byte("contents"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if err := (SFTPTransferrer{Timeout: 200 * time.Millisecond}).Transfer(context.Background(), p, local, "/destination", nil); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) <= 200*time.Millisecond {
+		t.Fatal("transfer did not outlast handshake deadline")
+	}
+	data, err := os.ReadFile(filepath.Join(fixture.dir, "destination"))
+	if err != nil || string(data) != "contents" {
+		t.Fatalf("destination = %q, %v", data, err)
+	}
+}
+
+func TestHandshakeDeadline(t *testing.T) {
+	p, _, closed := startTransportFixture(t, "handshake")
+	start := time.Now()
+	_, _, err := (SFTPTransferrer{Timeout: 200 * time.Millisecond}).ListDir(context.Background(), p, "/")
+	if err == nil {
+		t.Fatal("expected handshake timeout")
+	}
+	if time.Since(start) > 3*time.Second {
+		t.Fatal("handshake deadline did not bound return")
+	}
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("connection remained open")
+	}
 }

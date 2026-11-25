@@ -42,10 +42,11 @@ type SFTPTransferrer struct {
 }
 
 func (t SFTPTransferrer) Transfer(ctx context.Context, p ConnectParams, localPath, remotePath string, progress func(bytes int64)) error {
-	client, sftpClient, err := t.dial(ctx, p)
+	client, sftpClient, stop, err := t.dial(ctx, p)
 	if err != nil {
 		return err
 	}
+	defer stop()
 	defer client.Close()
 	defer sftpClient.Close()
 
@@ -55,11 +56,33 @@ func (t SFTPTransferrer) Transfer(ctx context.Context, p ConnectParams, localPat
 	}
 	defer localFile.Close()
 
-	return uploadSFTP(ctx, sftpClient, localFile, remotePath, progress)
+	return uploadSFTPWithCleanup(ctx, sftpClient, localFile, remotePath, progress, func(tempPath string) error {
+		if ctx.Err() == nil {
+			return sftpClient.Remove(tempPath)
+		}
+		timeout := t.Timeout
+		if timeout <= 0 {
+			timeout = dialTimeoutDefault
+		}
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		cleanupClient, cleanupSFTP, cleanupStop, err := t.dial(cleanupCtx, p)
+		if err != nil {
+			return err
+		}
+		defer cleanupStop()
+		defer cleanupClient.Close()
+		defer cleanupSFTP.Close()
+		return cleanupSFTP.Remove(tempPath)
+	})
 }
 
 // uploadSFTP publishes only after the complete temporary file has been closed.
 func uploadSFTP(ctx context.Context, client *sftp.Client, localFile io.Reader, remotePath string, progress func(int64)) (retErr error) {
+	return uploadSFTPWithCleanup(ctx, client, localFile, remotePath, progress, client.Remove)
+}
+
+func uploadSFTPWithCleanup(ctx context.Context, client *sftp.Client, localFile io.Reader, remotePath string, progress func(int64), remove func(string) error) (retErr error) {
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return fmt.Errorf("sshproxy: generate temporary name: %w", err)
@@ -71,7 +94,7 @@ func uploadSFTP(ctx context.Context, client *sftp.Client, localFile io.Reader, r
 	}
 	defer func() {
 		if retErr != nil {
-			if err := client.Remove(tempPath); err != nil {
+			if err := remove(tempPath); err != nil {
 				retErr = errors.Join(retErr, fmt.Errorf("sshproxy: remove remote temporary file: %w", err))
 			}
 		}
@@ -103,10 +126,11 @@ func uploadSFTP(ctx context.Context, client *sftp.Client, localFile io.Reader, r
 }
 
 func (t SFTPTransferrer) ListDir(ctx context.Context, p ConnectParams, dir string) (string, []RemoteEntry, error) {
-	client, sftpClient, err := t.dial(ctx, p)
+	client, sftpClient, stop, err := t.dial(ctx, p)
 	if err != nil {
 		return "", nil, err
 	}
+	defer stop()
 	defer client.Close()
 	defer sftpClient.Close()
 
@@ -136,12 +160,12 @@ func (t SFTPTransferrer) ListDir(ctx context.Context, p ConnectParams, dir strin
 	return dir, out, nil
 }
 
-func (t SFTPTransferrer) dial(ctx context.Context, p ConnectParams) (*ssh.Client, *sftp.Client, error) {
+func (t SFTPTransferrer) dial(ctx context.Context, p ConnectParams) (*ssh.Client, *sftp.Client, func() bool, error) {
 	if p.User == "" {
-		return nil, nil, fmt.Errorf("sshproxy: missing user")
+		return nil, nil, nil, fmt.Errorf("sshproxy: missing user")
 	}
 	if p.Host == "" {
-		return nil, nil, fmt.Errorf("sshproxy: missing host")
+		return nil, nil, nil, fmt.Errorf("sshproxy: missing host")
 	}
 	port := p.Port
 	if port == 0 {
@@ -150,7 +174,7 @@ func (t SFTPTransferrer) dial(ctx context.Context, p ConnectParams) (*ssh.Client
 
 	auth, err := p.AuthMethods()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	timeout := t.Timeout
@@ -173,22 +197,35 @@ func (t SFTPTransferrer) dial(ctx context.Context, p ConnectParams) (*ssh.Client
 	dialer := &net.Dialer{Timeout: timeout}
 	netConn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return nil, nil, fmt.Errorf("sshproxy: dial %s: %w", addr, err)
+		return nil, nil, nil, fmt.Errorf("sshproxy: dial %s: %w", addr, err)
 	}
 
+	stop := context.AfterFunc(ctx, func() { _ = netConn.Close() })
+	if err := netConn.SetDeadline(time.Now().Add(timeout)); err != nil {
+		stop()
+		_ = netConn.Close()
+		return nil, nil, nil, fmt.Errorf("sshproxy: set handshake deadline: %w", err)
+	}
 	sshConn, chans, reqs, err := ssh.NewClientConn(netConn, addr, cfg)
 	if err != nil {
+		stop()
 		_ = netConn.Close()
-		return nil, nil, fmt.Errorf("sshproxy: handshake %s: %w", addr, err)
+		return nil, nil, nil, fmt.Errorf("sshproxy: handshake %s: %w", addr, err)
+	}
+	if err := netConn.SetDeadline(time.Time{}); err != nil {
+		stop()
+		_ = sshConn.Close()
+		return nil, nil, nil, fmt.Errorf("sshproxy: clear handshake deadline: %w", err)
 	}
 	client := ssh.NewClient(sshConn, chans, reqs)
 
 	sftpClient, err := sftp.NewClient(client)
 	if err != nil {
+		stop()
 		_ = client.Close()
-		return nil, nil, fmt.Errorf("sshproxy: sftp client: %w", err)
+		return nil, nil, nil, fmt.Errorf("sshproxy: sftp client: %w", err)
 	}
-	return client, sftpClient, nil
+	return client, sftpClient, stop, nil
 }
 
 type contextReader struct {
