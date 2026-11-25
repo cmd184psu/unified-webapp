@@ -44,6 +44,10 @@ type checkState struct {
 // runner and config a stage uses, so a model that was withdrawn, a key that no
 // longer works and an exhausted quota all show before a stage depends on them.
 func (e *Engine) CheckModels(ctx context.Context, actor, backend string) error {
+	return e.checkModels(ctx, actor, backend, true)
+}
+
+func (e *Engine) checkModels(ctx context.Context, actor, backend string, probeRejected bool) error {
 	b, err := e.deps.Store.GetBackend(ctx, backend)
 	if err != nil {
 		return err
@@ -73,7 +77,7 @@ func (e *Engine) CheckModels(ctx context.Context, actor, backend string) error {
 			e.checks.mu.Lock()
 			e.checks.running[backend] = m.Model
 			e.checks.mu.Unlock()
-			c := e.checkOne(bg, b, m.Model)
+			c := e.checkOne(bg, b, m.Model, probeRejected)
 			if err := e.deps.Store.SaveModelCheck(bg, c); err != nil {
 				return
 			}
@@ -115,7 +119,7 @@ func (e *Engine) CheckStatus(ctx context.Context, backend string) (CheckView, er
 }
 
 // checkOne sends the one-word prompt to a model and classifies what comes back.
-func (e *Engine) checkOne(ctx context.Context, b store.Backend, mdl string) store.ModelCheck {
+func (e *Engine) checkOne(ctx context.Context, b store.Backend, mdl string, probeRejected bool) store.ModelCheck {
 	d := e.deps
 	c := store.ModelCheck{Backend: b.Name, Model: mdl}
 	start := d.Clock()
@@ -153,7 +157,7 @@ func (e *Engine) checkOne(ctx context.Context, b store.Backend, mdl string) stor
 
 	cctx, cancel := context.WithTimeout(ctx, modelCheckTimeout)
 	defer cancel()
-	res, err := e.callBackend(cctx, req, true)
+	res, err := e.callBackend(cctx, req, probeRejected)
 	if err != nil {
 		var re *runner.Error
 		if errors.As(err, &re) && re.Class == runner.ErrCredentialRejected {
@@ -212,12 +216,12 @@ func (e *Engine) recheckFailingBackends(ctx context.Context) {
 		}
 	}
 	for _, b := range bs {
-		if b.Retired {
+		if b.Retired || e.health.credentialDeadline(b.Name, b.CredentialRevision, b.CredentialRejectedUntil) > e.deps.Clock().UnixMilli() {
 			continue
 		}
 		if !failing[b.Name] {
 			continue
 		}
-		_ = e.CheckModels(ctx, "system", b.Name)
+		_ = e.checkModels(ctx, "system", b.Name, false)
 	}
 }

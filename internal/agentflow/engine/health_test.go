@@ -10,6 +10,7 @@ import (
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 func (c *chainRun) attemptStages(task int) []model.Stage {
@@ -163,6 +164,63 @@ func TestC8_RetireCancelRunningAndLastBackendWarning(t *testing.T) {
 	if n := c.infraStrikes(0); n != 0 {
 		t.Fatalf("infra strikes = %d", n)
 	}
+}
+
+func TestCredentialCooldownSurvivesServiceRestart(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	now := time.Now().Truncate(time.Millisecond)
+	var offset atomic.Int64
+	h.tweak = func(d *Deps) {
+		d.Clock = func() time.Time { return now.Add(time.Duration(offset.Load())) }
+		d.Reachable = func(context.Context, string) bool { return true }
+	}
+	h.start()
+	h.addBackend("alpha", 1, false, false, "m1")
+	h.addBackend("beta", 1, false, false, "m2")
+	h.candidates("global", "", "coordinator", "alpha/m1", "beta/m2")
+	h.fake.Script("coordinator", runner.Step{ErrClass: runner.ErrCredentialRejected})
+	_, err := h.eng.runBackend(ctx, runner.Request{Backend: runner.Backend{Name: "alpha", Host: "http://127.0.0.1:11434", APIType: "ollama"}, Role: "coordinator"})
+	if classifyRun(ctx, "coordinator", err) != OutcomeInfraCredential {
+		t.Fatalf("rejection: %v", err)
+	}
+	h.eng.health.suspend("beta", now)
+	h.eng.probeSuspended(ctx)
+	if _, suspended := h.eng.SuspendedBackends()["beta"]; suspended {
+		t.Fatal("reachable beta remained suspended")
+	}
+	if err := h.st.SaveModelCheck(ctx, store.ModelCheck{Backend: "alpha", Model: "m1", Class: "credential_rejected", Checked: now.UnixMilli()}); err != nil {
+		t.Fatal(err)
+	}
+	offset.Store(int64(time.Minute))
+	h.restart()
+	if err := h.eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.eng.Close)
+	b, err := h.st.GetBackend(ctx, "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	until, reason := h.eng.BackendCooldown(b)
+	if !until.Equal(now.Add(15*time.Minute)) || reason != "credential_rejected" {
+		t.Fatalf("restored deadline %s (%s)", until, reason)
+	}
+	_, err = h.eng.runBackend(ctx, runner.Request{Backend: runner.Backend{Name: "alpha", Host: "http://127.0.0.1:11434", APIType: "ollama"}, Role: "worker"})
+	if classifyRun(ctx, "worker", err) != OutcomeInfraCredential || len(h.fake.CallsFor("worker")) != 0 || len(h.fake.CallsFor("critic")) != 0 {
+		t.Fatal("restarted work or automatic check reached the rejected provider")
+	}
+	project := store.Project{Slug: "p", ModelScope: "any"}
+	check := func(want string) {
+		t.Helper()
+		pk, why, err := h.eng.pickCoordinator(ctx, project)
+		if err != nil || why != "" || pk.Backend != want {
+			t.Fatalf("picked %s, want %s: %s %v", pk.Backend, want, why, err)
+		}
+	}
+	check("beta")
+	offset.Store(int64(15 * time.Minute))
+	check("alpha")
 }
 
 func TestCredentialCorrectionAndLateRejection(t *testing.T) {
