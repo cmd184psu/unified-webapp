@@ -93,6 +93,7 @@ func buildWith(cfg config.UtuberConfig, host golane.Host, exec media.Executor) (
 	mux.HandleFunc("/jobs.json", handleJobs(lane))
 	mux.HandleFunc("/jobs/cancel", handleJobCancel(lane))
 	mux.HandleFunc("/jobs/rerun", handleJobRerun(lane))
+	mux.HandleFunc("/jobs/history-retry", handleHistoryRetry(lane, hist))
 	mux.HandleFunc("/jobs/delete", handleJobDelete(lane))
 	mux.HandleFunc("/jobs/output", handleJobOutput(lane))
 	mux.HandleFunc("/ytdlp-update", handleYtdlpUpdate(exec, settings))
