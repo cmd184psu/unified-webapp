@@ -333,6 +333,9 @@ func (c *CompileOut) Validate() error {
 		if err := validateToolchains(f+"toolchains", t.Toolchains); err != nil {
 			return err
 		}
+		if err := model.CheckCompiledVerification(t.Prompt, t.Acceptance, t.FilesTouched); err != nil {
+			return bad(f+"acceptance", "%v", err)
+		}
 		if verifyOnlyTitle.MatchString(t.Title) {
 			return bad(f+"title", "task %s %q only verifies tests or the build: verification is automatic for every task, so drop it or fold it into a task that changes files", t.ID, t.Title)
 		}
