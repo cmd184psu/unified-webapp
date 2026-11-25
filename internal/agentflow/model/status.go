@@ -53,6 +53,8 @@ type TaskInput struct {
 	Overridden bool
 	Resets     []Reset
 	InfraIDs   []int64 // IDs of this task's infra_retries rows
+
+	RestoredVerifierStage int64 // exact environment failure cleared by a successful sandbox probe
 }
 
 // DeriveTaskStatus is pure. depStatuses are the statuses of in.Deps. A halted
@@ -100,7 +102,7 @@ func DeriveTaskStatus(in TaskInput, depStatuses []Status, lim Limits) Status {
 	}
 	if newest.Outcome == OutcomeAbandoned {
 		for _, stage := range in.Stages {
-			if stage.Attempt == newest.ID && stage.Outcome == StageVerifyEnvironment {
+			if stage.Attempt == newest.ID && stage.Outcome == StageVerifyEnvironment && (stage.ID == 0 || stage.ID != in.RestoredVerifierStage) {
 				return StatusNeedsAttention
 			}
 		}
