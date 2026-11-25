@@ -159,8 +159,9 @@ type Engine struct {
 	health healthState
 
 	// checks tracks the running model checks (checks.go).
-	checks checkState
-	evals  evalState
+	checks    checkState
+	evals     evalState
+	checkJobs backendCheckJobs
 
 	// planMu serialises the planning and compile driver (plan.go,
 	// compile.go) with the calls that start or approve them. planWaiting

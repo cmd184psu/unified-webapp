@@ -231,12 +231,12 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 	log.Printf("agentflow: data %s, static %s", dataDir, cfg.StaticDir)
 	return &handler{Handler: mux, stop: func() error {
 		stopCaps()
+		eng.Close()
 		<-relayDone
 		<-notifyDone
 		if dispatcher != nil {
 			dispatcher.Close()
 		}
-		eng.Close()
 		return st.Close()
 	}}, nil
 }

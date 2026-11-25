@@ -106,6 +106,16 @@ type evalState struct {
 
 // CheckReviewers starts the seeded-defect run for a backend in the background.
 func (e *Engine) CheckReviewers(ctx context.Context, actor, backend string, opt EvalOptions) error {
+	bg, finish, err := e.checkJobs.begin(ctx)
+	if err != nil {
+		return err
+	}
+	started := false
+	defer func() {
+		if !started {
+			finish()
+		}
+	}()
 	b, err := e.deps.Store.GetBackend(ctx, backend)
 	if err != nil {
 		return err
@@ -146,8 +156,9 @@ func (e *Engine) CheckReviewers(ctx context.Context, actor, backend string, opt 
 	prog := &evalProgress{total: total}
 	e.evals.running[backend] = prog
 	e.evals.mu.Unlock()
+	started = true
 	go func() {
-		bg := context.WithoutCancel(ctx)
+		defer finish()
 		defer func() {
 			e.evals.mu.Lock()
 			delete(e.evals.running, backend)
@@ -159,10 +170,16 @@ func (e *Engine) CheckReviewers(ctx context.Context, actor, backend string, opt 
 				for _, c := range cases {
 					for _, variant := range []string{"defect", "fixed"} {
 						for run := 1; run <= repeats; run++ {
+							if bg.Err() != nil {
+								return
+							}
 							e.evals.mu.Lock()
 							prog.current = fmt.Sprintf("%s: %s, %s, %s", m, layer, c.ID, variant)
 							e.evals.mu.Unlock()
 							r := e.evalOne(bg, b, m, layer, c, variant)
+							if bg.Err() != nil {
+								return
+							}
 							r.Run = run
 							rows = append(rows, r)
 							e.evals.mu.Lock()
@@ -422,9 +439,15 @@ func evalTouched(c evalCase, files []evalFile) []evalFile {
 // evalCall runs the reviewer role on a model over a scratch repository holding
 // files and returns its final message.
 func (e *Engine) evalCall(ctx context.Context, b store.Backend, mdl string, files []evalFile, prompt string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	d := e.deps
 	dir := filepath.Join(d.DataDir, "evals", b.Name, strings.NewReplacer("/", "_", ":", "_").Replace(mdl))
 	_ = os.RemoveAll(dir)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	work := filepath.Join(dir, "work")
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		return "", err
@@ -444,6 +467,9 @@ func (e *Engine) evalCall(ctx context.Context, b store.Backend, mdl string, file
 		return "", err
 	}
 	be := runner.Backend{Name: b.Name, Host: b.Host, APIType: b.APIType, CLIPath: b.CLIPath}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if d.FreezeConfig != nil {
 		fb := FrozenBackend{Backend: be}
 		for _, m := range b.Models {
