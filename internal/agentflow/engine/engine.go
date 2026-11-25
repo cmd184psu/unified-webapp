@@ -16,6 +16,7 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/sandbox"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
+	"cmd184psu/unified-webapp/internal/agentflow/verify"
 	"cmd184psu/unified-webapp/internal/platform/config"
 	"cmd184psu/unified-webapp/internal/taskmaster/golane"
 )
@@ -122,6 +123,10 @@ type FrozenBackend struct {
 // Engine owns agentflow's lanes on the shared taskmaster engine.
 type Engine struct {
 	deps Deps
+
+	// Tests can exercise the proof with self-contained fixtures on hosts
+	// which cannot launch a nested sandbox. Production uses RunFeedback.
+	regressionFeedback func(context.Context, verify.FeedbackConfig, []verify.Argv) ([]verify.CommandResult, error)
 
 	// backendKinds and engineKinds are built once; a shared kind's Run comes
 	// from its first registration, so they must be lane-agnostic (the backend

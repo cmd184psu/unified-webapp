@@ -77,6 +77,7 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 	if err != nil {
 		return StageResult{}, err
 	}
+	unchanged := rep.Pass && len(rep.Checks) == 1 && rep.Checks[0].Name == verify.CheckNoChanges
 	toolchains := model.MergeToolchains(c.proj.Toolchains, model.TaskToolchains(c.task.TaskDef))
 	dotnet := model.HasToolchain(c.task.TaskDef, model.ToolchainDotnet)
 	var hostOutput sandbox.UnconfinedResult
@@ -94,6 +95,11 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 		if _, err := e.feedback(ctx, c, &rep, c.att.Worktree, admin, filepath.Join(e.StageDir(st.ID), "home"), st.ID, set, c.touchedFiles(), toolchains, dotnet); err != nil {
 			return StageResult{}, err
 		}
+	}
+	if rep.Pass && model.RequiresGoRegression(c.task.Prompt, c.task.Acceptance, c.task.FilesTouched) {
+		check := e.regressionCheck(ctx, c, st.ID, strings.TrimSpace(string(base)), unchanged, set, toolchains)
+		rep.Checks = append(rep.Checks, check)
+		rep.Finalize()
 	}
 	return e.reportResult(ctx, p, rep, requested, hostOutput)
 }

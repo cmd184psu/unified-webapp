@@ -143,7 +143,38 @@ func TestVerificationContractPreviouslyApprovedWebTaskSkipsGoProof(t *testing.T)
 	attempt := c.attempts(0)[0]
 	stages, err := c.st.ListAttemptStages(context.Background(), attempt.ID)
 	if err != nil || len(stages) < 3 || stages[1].Role != "verify" || stages[1].Outcome != OutcomePass ||
-		strings.Contains(string(stages[1].Parsed), "go_regression") {
+		strings.Contains(string(stages[1].Parsed), goRegressionCheck) {
 		t.Fatalf("web task should enter review without Go proof, stages = %+v, err = %v", stages, err)
+	}
+}
+
+func TestVerificationContractMissingSelectorStopsReview(t *testing.T) {
+	c := newChainRun(t, nil, []model.TaskDef{{
+		Key: "T001", Phase: "P1", Title: "Cover commerce", Prompt: "Write commerce_test.go.",
+		Acceptance: []string{"[regression:go] commerce has coverage"}, FilesTouched: []string{"commerce_test.go"},
+	}})
+	c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: func(req runner.Request) error {
+		return os.WriteFile(filepath.Join(req.Workdir, "commerce_test.go"), []byte("package commerce\n"), 0o644)
+	}})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	c.run()
+	var result model.Stage
+	waitFor(t, "verifier to complete", func() bool {
+		attempts := c.attempts(0)
+		if len(attempts) == 0 {
+			return false
+		}
+		stages, err := c.st.ListAttemptStages(context.Background(), attempts[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(stages) < 2 || stages[1].State != model.StageDone {
+			return false
+		}
+		result = stages[1]
+		return true
+	})
+	if result.Role != "verify" || result.Outcome != OutcomeRepair || !strings.Contains(string(result.Parsed), "no regression selector") {
+		t.Fatalf("expected verifier repair for a missing selector, got %s %s: %s", result.Role, result.Outcome, result.Parsed)
 	}
 }
