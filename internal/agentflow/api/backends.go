@@ -85,9 +85,10 @@ type BackendView struct {
 	Retired                bool `json:"retired"`
 	UnconfinedVerification bool `json:"unconfined_verification"`
 	// HasKey says an API key is stored; the key is write-only.
-	HasKey    bool               `json:"has_key"`
-	Models    []BackendModelView `json:"models"`
-	DownUntil int64              `json:"down_until,omitempty"`
+	HasKey     bool               `json:"has_key"`
+	Models     []BackendModelView `json:"models"`
+	DownUntil  int64              `json:"down_until,omitempty"`
+	DownReason string             `json:"down_reason,omitempty"`
 	// SuspendedSince (unix ms) is set while the backend is out of use because it stopped
 	// answering (H8); it comes back by itself when it answers again.
 	SuspendedSince int64 `json:"suspended_since,omitempty"`
@@ -111,7 +112,9 @@ func (a *API) backendView(b store.Backend) BackendView {
 	}
 	if since, ok := a.deps.Engine.SuspendedBackends()[b.Name]; ok {
 		v.SuspendedSince = since.UnixMilli()
-	} else if until, down := a.deps.Engine.DownBackends()[b.Name]; down {
+	}
+	if until, reason := a.deps.Engine.BackendCooldown(b); !until.IsZero() {
+		v.DownReason = reason
 		v.DownUntil = until.UnixMilli()
 	}
 	return v

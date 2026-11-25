@@ -153,7 +153,7 @@ func (e *Engine) checkOne(ctx context.Context, b store.Backend, mdl string) stor
 
 	cctx, cancel := context.WithTimeout(ctx, modelCheckTimeout)
 	defer cancel()
-	res, err := e.runBackend(cctx, req)
+	res, err := e.callBackend(cctx, req, true)
 	if err != nil {
 		var re *runner.Error
 		if errors.As(err, &re) && re.Class == runner.ErrCredentialRejected {
