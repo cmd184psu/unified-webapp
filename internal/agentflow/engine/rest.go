@@ -2,9 +2,12 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
@@ -18,6 +21,28 @@ const (
 	stallRestBase     = 3 * time.Minute
 	stallRestMax      = 20 * time.Minute
 )
+
+// restUnavailableReviewer cools down the exact dispatched model when the
+// provider explicitly reports it unavailable. The stage still counts as a crash.
+func (e *Engine) restUnavailableReviewer(ctx context.Context, stage int64, cause error) error {
+	var re *runner.Error
+	if !errors.As(cause, &re) || re.Class != runner.ErrCrash {
+		return nil
+	}
+	name, ok := strings.CutPrefix(strings.TrimSpace(re.Msg), "Model unavailable:")
+	if !ok || strings.TrimSpace(name) == "" {
+		return nil
+	}
+	st, err := e.deps.Store.GetStage(ctx, stage)
+	if err != nil {
+		return err
+	}
+	if st.Role != "reviewer" || st.Backend == "" || st.Model == "" {
+		return nil
+	}
+	_, err = e.deps.Store.RestModel(ctx, st.Backend, st.Model, "model unavailable", stallRestBase, stallRestMax, e.deps.Clock())
+	return err
+}
 
 // noteRest rests or clears the model of a stage that just ended, by its outcome.
 func (e *Engine) noteRest(ctx context.Context, stage int64, outcome string) error {

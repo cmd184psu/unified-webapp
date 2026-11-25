@@ -62,6 +62,12 @@ func (e *Engine) runStage(ctx context.Context, rc golane.RunContext, p StagePayl
 			fmt.Fprintf(rc.Log(), "record token usage: %v\n", err)
 		}
 	}
+	// Publish model rest before the stage is ready for a retry in Advance.
+	if res.Outcome == OutcomeInfraCrash {
+		if err := e.restUnavailableReviewer(context.WithoutCancel(ctx), p.Stage, res.cause); err != nil {
+			fmt.Fprintf(rc.Log(), "rest unavailable reviewer: %v\n", err)
+		}
+	}
 	// The job context may be done (cancel, brake); the outcome must still land.
 	if err := e.deps.Store.FinishStage(context.WithoutCancel(ctx), p.Stage, res.Outcome, res.Raw, res.Parsed); err != nil && !errors.Is(err, store.ErrConflict) {
 		return nil, fmt.Errorf("stage %d: write outcome %s: %w", p.Stage, res.Outcome, err)
