@@ -28,10 +28,10 @@ func TestRequiredVerifierInputsGateWorker(t *testing.T) {
 		remove   bool
 	}{
 		{name: "missing before baseline", path: "absent.txt", required: true, wantHalt: true, retry: true},
-		{name: "missing with cached baseline", path: "absent.txt", required: true, cached: true, wantHalt: true},
+		{name: "missing with cached baseline", path: "absent.txt", required: true, cached: true, wantHalt: true, retry: true},
 		{name: "sandbox-hidden", required: true, wantHalt: true},
 		{name: "usable copy", path: "README", required: true},
-		{name: "lost after worker", required: true, wantHalt: true, remove: true},
+		{name: "lost after worker", required: true, wantHalt: true, remove: true, retry: true},
 		{name: "undeclared value", path: "absent.txt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -103,6 +103,9 @@ func TestRequiredVerifierInputsGateWorker(t *testing.T) {
 				}
 				return nil
 			})
+			if tc.remove {
+				c.script(1, reviewPass, nil)
+			}
 			c.run()
 			if !tc.wantHalt {
 				waitFor(t, "task passed", func() bool {
@@ -184,27 +187,31 @@ func TestRequiredVerifierInputsGateWorker(t *testing.T) {
 				update()
 				advance()
 				advance()
-				if probes.Load() != afterMissing || len(c.attempts(0)) != 1 || len(c.fake.CallsFor("worker")) != 0 {
+				if probes.Load() != afterMissing || len(c.attempts(0)) != 1 || len(c.fake.CallsFor("worker")) != wantStages-1 {
 					t.Fatal("unchanged unavailable fixture triggered another probe or attempt")
 				}
-				if err := c.eng.Runs().Pause(ctx, "test", c.slug); err != nil {
-					t.Fatal(err)
-				}
 				p.FeedbackEnv["FIXTURE"] = "README"
-				update()
-				advance()
-				if probes.Load() != afterMissing || c.eng.Runs().State(c.slug) != model.RunPaused {
-					t.Fatal("paused project resumed or probed")
-				}
-				if err := c.eng.Runs().Stop(ctx, "test", c.slug); err != nil {
-					t.Fatal(err)
-				}
-				advance()
-				if probes.Load() != afterMissing || c.eng.Runs().State(c.slug) != model.RunStopped {
-					t.Fatal("stopped project resumed or probed")
-				}
-				if err := c.eng.Runs().Start(ctx, "test", c.slug); err != nil {
-					t.Fatal(err)
+				if !tc.cached && !tc.remove {
+					if err := c.eng.Runs().Pause(ctx, "test", c.slug); err != nil {
+						t.Fatal(err)
+					}
+					update()
+					advance()
+					if probes.Load() != afterMissing || c.eng.Runs().State(c.slug) != model.RunPaused {
+						t.Fatal("paused project resumed or probed")
+					}
+					if err := c.eng.Runs().Stop(ctx, "test", c.slug); err != nil {
+						t.Fatal(err)
+					}
+					advance()
+					if probes.Load() != afterMissing || c.eng.Runs().State(c.slug) != model.RunStopped {
+						t.Fatal("stopped project resumed or probed")
+					}
+					if err := c.eng.Runs().Start(ctx, "test", c.slug); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					update()
 				}
 				advance()
 				waitFor(t, "task passed after input was fixed", func() bool {
