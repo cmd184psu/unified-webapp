@@ -290,3 +290,36 @@ func TestConcurrentDifferentSubjects_NoRace(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestSettingsVisibleDuringReplacement(t *testing.T) {
+	s := newTempStore(t)
+	settings := todo.Settings{CooldownMinutes: 42}
+	if err := s.WriteSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		for i := 0; i < 100; i++ {
+			if err := s.WriteSettings(settings); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	for {
+		got, err := s.ReadSettings()
+		if err != nil || got != settings {
+			<-done
+			t.Fatalf("read during save returned %+v, %v", got, err)
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			return
+		default:
+		}
+	}
+}

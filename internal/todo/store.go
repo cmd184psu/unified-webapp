@@ -146,22 +146,20 @@ func (s *Store) ReadSettings() (Settings, error) {
 
 // WriteSettings saves general settings to {dataDir}/settings.json.
 func (s *Store) WriteSettings(st Settings) error {
-	path := filepath.Join(s.dataDir, "settings.json")
-	data, err := json.MarshalIndent(st, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, data, 0600)
+	return writeJSON(filepath.Join(s.dataDir, "settings.json"), st)
 }
 
 // WriteColumns saves column visibility to {dataDir}/columns.json.
 func (s *Store) WriteColumns(cv ColumnVisibility) error {
-	path := filepath.Join(s.dataDir, "columns.json")
-	data, err := json.MarshalIndent(cv, "", "  ")
+	return writeJSON(filepath.Join(s.dataDir, "columns.json"), cv)
+}
+
+func writeJSON(path string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0600)
+	return replaceFile(path, data)
 }
 
 // emptyList is the initial content written to newly created list files.
@@ -193,7 +191,7 @@ func (s *Store) ReadFile(subject, item string) ([]byte, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0750); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(path, emptyList, 0600); err != nil {
+	if err := replaceFile(path, emptyList); err != nil {
 		return nil, err
 	}
 	return emptyList, nil
@@ -208,11 +206,23 @@ func (s *Store) WriteFile(subject, item string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0750); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
+	return replaceFile(path, data)
+}
+
+func replaceFile(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".todo-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // MoveFile moves {dataDir}/{subject}/{item} to {dataDir}/{newSubject}/{item}.
