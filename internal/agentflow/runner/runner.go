@@ -14,11 +14,12 @@ import (
 type ErrClass string
 
 const (
-	ErrNone        ErrClass = ""
-	ErrRateLimit   ErrClass = "rate_limit"
-	ErrUnreachable ErrClass = "unreachable"
-	ErrCrash       ErrClass = "crash"
-	ErrTimeout     ErrClass = "timeout"
+	ErrCredentialRejected ErrClass = "credential_rejected"
+	ErrNone               ErrClass = ""
+	ErrRateLimit          ErrClass = "rate_limit"
+	ErrUnreachable        ErrClass = "unreachable"
+	ErrCrash              ErrClass = "crash"
+	ErrTimeout            ErrClass = "timeout"
 	// ErrContext: the model ran out of context window mid-task (finish reason
 	// "length"). The host's setting is at fault, not the model.
 	ErrContext ErrClass = "context_full"
@@ -31,7 +32,7 @@ const (
 // Valid reports whether c is one of the defined classes.
 func (c ErrClass) Valid() bool {
 	switch c {
-	case ErrNone, ErrRateLimit, ErrUnreachable, ErrCrash, ErrTimeout, ErrContext, ErrDetached:
+	case ErrCredentialRejected, ErrNone, ErrRateLimit, ErrUnreachable, ErrCrash, ErrTimeout, ErrContext, ErrDetached:
 		return true
 	}
 	return false
@@ -151,6 +152,9 @@ type Error struct {
 func (e *Error) Unwrap() error { return e.Cause }
 
 func (e *Error) Error() string {
+	if e.Class == ErrCredentialRejected {
+		return "backend credential rejected"
+	}
 	if e.Msg == "" {
 		return fmt.Sprintf("runner: %s", e.Class)
 	}

@@ -230,7 +230,14 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	if err := cmd.Start(); err != nil {
 		return res, &runner.Error{Class: runner.ErrCrash, Msg: "start: " + err.Error(), Cause: err}
 	}
-	out, parseErr := parseStream(stdout, events, req.OnEvent)
+	var keys []string
+	for _, kv := range env {
+		name, value, ok := strings.Cut(kv, "=")
+		if ok && strings.HasPrefix(name, "AGENTFLOW_KEY_") && value != "" {
+			keys = append(keys, value)
+		}
+	}
+	out, parseErr := parseStream(stdout, events, req.OnEvent, keys...)
 	if parseErr != nil {
 		// Reading failed: stop the child so Wait cannot block on a full pipe.
 		_, _ = io.Copy(io.Discard, stdout)
@@ -250,9 +257,15 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	case parseErr != nil:
 		return fail(runner.ErrCrash, "read events: "+parseErr.Error(), parseErr)
 	case out.hasError:
-		return fail(out.errorClass(), out.errMessage, waitErr)
+		return fail(out.errClass, out.errMessage, waitErr)
+	case waitErr != nil && credentialDiagnostic.MatchString(tail.String()):
+		return fail(runner.ErrCredentialRejected, "backend credential rejected", nil)
 	case waitErr != nil:
-		return fail(runner.ErrCrash, exitMsg(waitErr, tail.String()), waitErr)
+		detail := tail.String()
+		if containsCredential(detail, keys) {
+			detail = "provider diagnostic redacted"
+		}
+		return fail(runner.ErrCrash, exitMsg(waitErr, detail), waitErr)
 	case out.lastReason == "length":
 		// The last step stopped because the context window was full: the model
 		// was cut off mid-task, so whatever it said last is not an answer.

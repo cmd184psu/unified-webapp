@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"regexp"
 	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
@@ -49,25 +50,25 @@ type outcome struct {
 	lastTotal  int64 // tokens in the context at the last step
 	hasError   bool
 	errMessage string
-	errStatus  int
+	errClass   runner.ErrClass
 }
 
 // parseStream reads JSONL events from r until EOF. raw, when non-nil, gets
-// every line verbatim; onEvent, when non-nil, gets each parsed event as it
+// each line with credential rejection diagnostics removed; onEvent, when non-nil, gets each parsed event as it
 // arrives. A line that is not JSON is kept as an event of type "raw" so the log
 // stays complete.
-func parseStream(r io.Reader, raw io.Writer, onEvent func(runner.Event)) (*outcome, error) {
+func parseStream(r io.Reader, raw io.Writer, onEvent func(runner.Event), keys ...string) (*outcome, error) {
 	o := &outcome{}
 	br := bufio.NewReaderSize(r, 64<<10)
 	for {
 		line, err := br.ReadBytes('\n')
 		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
+			ev := o.add(trimmed, keys...)
 			if raw != nil {
-				if _, werr := raw.Write(append(append([]byte(nil), trimmed...), '\n')); werr != nil {
+				if _, werr := raw.Write(append(append([]byte(nil), ev.Raw...), '\n')); werr != nil {
 					return o, werr
 				}
 			}
-			ev := o.add(trimmed)
 			if onEvent != nil {
 				onEvent(ev)
 			}
@@ -81,10 +82,13 @@ func parseStream(r io.Reader, raw io.Writer, onEvent func(runner.Event)) (*outco
 	}
 }
 
-func (o *outcome) add(line []byte) runner.Event {
+func (o *outcome) add(line []byte, keys ...string) runner.Event {
 	ev := runner.Event{Type: "raw", Raw: line}
 	var re rawEvent
 	if json.Unmarshal(line, &re) != nil || re.Type == "" {
+		if containsCredential(string(line), keys) {
+			ev.Raw = []byte("provider diagnostic redacted")
+		}
 		o.events = append(o.events, ev)
 		return ev
 	}
@@ -115,27 +119,46 @@ func (o *outcome) add(line []byte) runner.Event {
 			ev.Text = re.Error.Type
 		}
 		o.hasError = true
+		if o.errClass != runner.ErrCredentialRejected {
+			o.errClass = re.failureClass(ev.Text)
+		}
+		if o.errClass == runner.ErrCredentialRejected {
+			ev.Text = "backend credential rejected"
+			ev.Raw = []byte(`{"type":"error","error":{"message":"backend credential rejected"}}`)
+		} else if containsCredential(string(line), keys) || containsCredential(ev.Text, keys) {
+			ev.Text = "provider diagnostic redacted"
+			ev.Raw = []byte(`{"type":"error","error":{"message":"provider diagnostic redacted"}}`)
+		}
 		o.errMessage = ev.Text
-		o.errStatus = re.Error.Data.StatusCode
-		if o.errStatus == 0 {
-			o.errStatus = re.Error.Status
-		}
-		if o.errStatus == 0 && re.Error.Type == "provider.rate-limit" {
-			o.errStatus = 429
-		}
 	}
 	o.events = append(o.events, ev)
 	return ev
 }
 
-// errorClass maps an error event to a runner class (S5): 429 is rate_limit, a
-// "Cannot connect" without a status is unreachable, every other failure
-// (including HTTP 500) is a crash.
-func (o *outcome) errorClass() runner.ErrClass {
+func containsCredential(text string, keys []string) bool {
+	for _, key := range keys {
+		if key != "" && strings.Contains(text, key) {
+			return true
+		}
+	}
+	return false
+}
+
+// Match provider diagnostics, never assistant text or tool output.
+var credentialDiagnostic = regexp.MustCompile(`(?i)\b(?:invalid[ _-]api[ _-]key|incorrect api key|invalid x-api-key|authentication failed|invalid authentication|invalid credentials|401 unauthorized|(?:authentication )?credentials (?:were )?rejected|api key (?:is )?(?:invalid|not valid|rejected|expired))\b`)
+
+// failureClass uses provider status and error text before redaction.
+func (re rawEvent) failureClass(message string) runner.ErrClass {
+	status := re.Error.Data.StatusCode
+	if status == 0 {
+		status = re.Error.Status
+	}
 	switch {
-	case o.errStatus == 429:
+	case status == 401 || re.Error.Name == "ProviderAuthError" || re.Error.Type == "provider.auth" || re.Error.Type == "authentication_error" || credentialDiagnostic.MatchString(message):
+		return runner.ErrCredentialRejected
+	case status == 429 || (status == 0 && re.Error.Type == "provider.rate-limit"):
 		return runner.ErrRateLimit
-	case o.errStatus == 0 && strings.Contains(o.errMessage, "Cannot connect"):
+	case status == 0 && strings.Contains(message, "Cannot connect"):
 		return runner.ErrUnreachable
 	}
 	return runner.ErrCrash

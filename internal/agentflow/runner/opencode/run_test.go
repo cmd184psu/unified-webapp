@@ -441,3 +441,12 @@ func TestArgvForOpencode2(t *testing.T) {
 		t.Error("Argv must stay the 1.x form")
 	}
 }
+
+func TestCredentialRejectedOnStderr(t *testing.T) {
+	h := newHarness(t, "", 1, "echo 'Incorrect API key provided: synthetic-secret' >&2")
+	res, err := h.adapter().Run(runCtx(t), h.request([]byte("p")))
+	wantClass(t, err, runner.ErrCredentialRejected)
+	if res.ErrClass != runner.ErrCredentialRejected || strings.Contains(err.Error(), "synthetic-secret") {
+		t.Fatal("unsafe stderr credential failure")
+	}
+}

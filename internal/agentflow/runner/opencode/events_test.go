@@ -13,8 +13,8 @@ func TestOpencode2RateLimitEvent(t *testing.T) {
 	var o outcome
 	line := `{"type":"error","error":{"type":"provider.rate-limit","message":"Your organization has used its daily output token allowance","status":429}}`
 	o.add([]byte(line))
-	if !o.hasError || o.errorClass() != runner.ErrRateLimit || !strings.Contains(o.errMessage, "daily output token allowance") {
-		t.Fatalf("hasError=%v class=%v msg=%q", o.hasError, o.errorClass(), o.errMessage)
+	if !o.hasError || o.errClass != runner.ErrRateLimit || !strings.Contains(o.errMessage, "daily output token allowance") {
+		t.Fatalf("hasError=%v class=%v msg=%q", o.hasError, o.errClass, o.errMessage)
 	}
 }
 
@@ -22,7 +22,50 @@ func TestOpencode2RateLimitEvent(t *testing.T) {
 func TestOpencode1ErrorEvent(t *testing.T) {
 	var o outcome
 	o.add([]byte(`{"type":"error","error":{"name":"APIError","data":{"message":"slow down","statusCode":429}}}`))
-	if o.errorClass() != runner.ErrRateLimit || o.errMessage != "slow down" {
-		t.Fatalf("class=%v msg=%q", o.errorClass(), o.errMessage)
+	if o.errClass != runner.ErrRateLimit || o.errMessage != "slow down" {
+		t.Fatalf("class=%v msg=%q", o.errClass, o.errMessage)
+	}
+}
+
+func TestCredentialRejectionSanitizedBeforeEventDelivery(t *testing.T) {
+	for _, line := range []string{
+		`{"type":"error","error":{"type":"provider.auth","status":401,"message":"invalid api key: synthetic-secret"}}`,
+		`{"type":"error","error":{"name":"ProviderAuthError","data":{"message":"synthetic-secret"}}}`,
+		`{"type":"error","error":{"data":{"message":"Incorrect API key provided: synthetic-secret"}}}`,
+	} {
+		var log strings.Builder
+		o, err := parseStream(strings.NewReader(line), &log, func(ev runner.Event) {
+			if strings.Contains(ev.Text+string(ev.Raw), "synthetic-secret") {
+				t.Error("callback exposed rejected credential")
+			}
+		})
+		if err != nil || o.errClass != "credential_rejected" || strings.Contains(log.String()+o.errMessage, "synthetic-secret") {
+			t.Errorf("unsafe or misclassified error: class=%s", o.errClass)
+		}
+	}
+}
+
+func TestCredentialClassificationPreservesOtherFailures(t *testing.T) {
+	for _, tc := range []struct {
+		line  string
+		class runner.ErrClass
+	}{
+		{`{"type":"error","error":{"status":403,"message":"model unavailable: private model"}}`, runner.ErrCrash},
+		{`{"type":"error","error":{"status":500,"message":"internal server error"}}`, runner.ErrCrash},
+		{`{"type":"error","error":{"status":429,"message":"quota exceeded"}}`, runner.ErrRateLimit},
+	} {
+		var o outcome
+		o.add([]byte(tc.line))
+		if got := o.errClass; got != tc.class {
+			t.Errorf("%s classified as %s", tc.line, got)
+		}
+	}
+}
+
+func TestUnrelatedProviderCrashWithCredentialStaysACrash(t *testing.T) {
+	var log strings.Builder
+	o, err := parseStream(strings.NewReader(`{"type":"error","error":{"status":500,"message":"unexpected error","headers":{"Authorization":"Bearer synthetic-secret"}}}`), &log, nil, "synthetic-secret")
+	if err != nil || o.errClass != runner.ErrCrash || strings.Contains(log.String()+string(o.events[0].Raw), "synthetic-secret") {
+		t.Fatal("unsafe or misclassified provider crash")
 	}
 }
