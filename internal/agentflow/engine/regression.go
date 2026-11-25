@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/sandbox"
@@ -44,7 +45,8 @@ func (e *Engine) regressionCheck(ctx context.Context, c *chain, stage int64, bas
 }
 
 func (e *Engine) runRegression(ctx context.Context, c *chain, stage int64, base string, unchanged bool, set store.Settings, toolchains []string, proof model.RegressionProof) ([]string, error) {
-	if _, err := regressionSource(c.att.Worktree, proof); err != nil {
+	test, err := regressionSource(c.att.Worktree, proof)
+	if err != nil {
 		return nil, fmt.Errorf("regression source: %w", err)
 	}
 	run := func(wt, side string, red bool) error {
@@ -88,7 +90,23 @@ func (e *Engine) runRegression(ctx context.Context, c *chain, stage int64, base 
 	if unchanged {
 		return []string{proof.Test + " passed on the unchanged tree (red/base inapplicable)"}, nil
 	}
-	return nil, errors.New("red/base replay is unavailable")
+	worktree, err := e.deps.Git.AddReviewWorktree(ctx, c.proj.RepoPath, c.proj.Slug, "regression-"+strconv.FormatInt(stage, 10), base)
+	if err != nil {
+		return nil, fmt.Errorf("red/base worktree: %w", err)
+	}
+	redErr := writeRegressionSource(worktree.Path, proof.File, test)
+	if redErr == nil {
+		redErr = run(worktree.Path, "base", true)
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if err := e.deps.Git.RemoveWorktree(cleanupCtx, c.proj.RepoPath, worktree.Path); err != nil {
+		redErr = errors.Join(redErr, fmt.Errorf("remove regression worktree: %w", err))
+	}
+	if redErr != nil {
+		return nil, fmt.Errorf("red/base proof unavailable: %w", redErr)
+	}
+	return []string{proof.Test + " passed on head", proof.Test + " failed on " + worktree.Commit + ": " + proof.Failure}, nil
 }
 
 func regressionSource(worktree string, proof model.RegressionProof) ([]byte, error) {
