@@ -165,7 +165,7 @@ export interface LimitsView {
   effective: Record<string, string>;
 }
 
-/** AttentionItem is one thing that stopped on its own and needs the owner (GET /api/attention). */
+/** AttentionItem is an owner action or advisory returned by GET /api/attention. */
 export interface AttentionItem {
   project: string;
   effort: number;
@@ -173,7 +173,8 @@ export interface AttentionItem {
   task?: string;
   /** the backend a metered_cap item is about */
   backend?: string;
-  kind: 'stalled' | 'draft_failed' | 'plan_halted' | 'compile_halted' | 'task_halted' | 'task_needs_files' | 'task_resolved' | 'task_unassignable' | 'seat_question' | 'seat_silent' | 'service_hold' | 'metered_cap';
+  kind: 'stalled' | 'draft_failed' | 'plan_halted' | 'compile_halted' | 'task_halted' | 'task_needs_files' | 'task_resolved' | 'task_unassignable' | 'seat_question' | 'seat_silent' | 'service_hold' | 'metered_cap'
+    | 'conflicting_guidance' | 'conflicting_guidance_summary' | 'started_from_backlog';
   message: string;
   /** Unix ms, 0 when not known */
   since: number;
