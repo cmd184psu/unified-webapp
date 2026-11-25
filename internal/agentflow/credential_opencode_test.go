@@ -13,6 +13,8 @@ import (
 )
 
 func TestOpenCodeCredentialFailoverByProviderEvidence(t *testing.T) {
+	t.Setenv(opencode.KeyEnv("gpu"), "fixture-primary")
+	t.Setenv(opencode.KeyEnv("reserve"), "fixture-reserve")
 	for _, tc := range []struct {
 		name, diagnostic, wantStatus, wantReason string
 		wantReserveCalls                         int
