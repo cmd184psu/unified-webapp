@@ -48,6 +48,9 @@ func checkAPIKey(keys []config.NamedHash, module string, r *http.Request) (name 
 // KeyAllowsModule reports whether an API key scoped to modules works on module.
 // An empty scope (a legacy key) and "*" both mean every module.
 func KeyAllowsModule(modules []string, module string) bool {
+	if module == config.AgentflowHostGrantScope {
+		return len(modules) == 1 && modules[0] == module
+	}
 	if len(modules) == 0 {
 		return true
 	}
@@ -57,6 +60,15 @@ func KeyAllowsModule(modules []string, module string) bool {
 		}
 	}
 	return false
+}
+
+func agentflowHostGrantRequest(r *http.Request) bool {
+	if r.Method != http.MethodPut {
+		return false
+	}
+	path, prefixed := strings.CutPrefix(r.URL.Path, "/api/backends/")
+	backend, suffixed := strings.CutSuffix(path, "/unconfined-verification")
+	return prefixed && suffixed && backend != "" && backend != "." && backend != ".." && !strings.Contains(backend, "/")
 }
 
 // extractAPIKey reads the presented key value from r: the Authorization

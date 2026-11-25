@@ -206,6 +206,9 @@ type NamedHash struct {
 // AllModules is the Modules value meaning "every protected module".
 const AllModules = "*"
 
+// AgentflowHostGrantScope limits an API key to Agentflow's owner-grant endpoint.
+const AgentflowHostGrantScope = "agentflow:host-grant"
+
 // LDAPConfig configures LDAP authentication. Full behavior is ported in
 // T3.7; fields are defined now for validation.
 type LDAPConfig struct {

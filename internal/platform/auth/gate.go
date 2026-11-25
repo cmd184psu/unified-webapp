@@ -23,6 +23,8 @@ import (
 	"strings"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/platform/config"
+
 	"cmd184psu/unified-webapp/internal/platform/response"
 )
 
@@ -187,6 +189,16 @@ func (s *Service) Gate(module string, next http.Handler) http.Handler {
 		if module == "agentflow" && r.Method == http.MethodPost && r.URL.Path == "/api/peer/pair" {
 			next.ServeHTTP(w, r)
 			return
+		}
+
+		// The owner-grant key only supplies an identity to this exact route.
+		// The handler still checks that identity against its configured owner.
+		if module == "agentflow" && agentflowHostGrantRequest(r) {
+			if name, ok := checkAPIKey(p.APIKeys, config.AgentflowHostGrantScope, r); ok {
+				r = r.WithContext(WithPrincipal(r.Context(), Principal{Method: MethodAgentflowHostGrant, Subject: name}))
+				next.ServeHTTP(w, r)
+				return
+			}
 		}
 
 		// Step 3: protected := module has a matrix entry, or is "admin".

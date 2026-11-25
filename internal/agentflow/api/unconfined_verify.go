@@ -9,7 +9,8 @@ import (
 func (a *API) setUnconfinedVerification(w http.ResponseWriter, r *http.Request) {
 	principal, ok := auth.PrincipalFromContext(r.Context())
 	owner := a.deps.UnconfinedVerificationOwner
-	if !ok || owner == "" || principal.Subject != owner || (principal.Method != "ldap" && principal.Method != "passkey") {
+	ownerMethod := principal.Method == "ldap" || principal.Method == "passkey" || principal.Method == auth.MethodAgentflowHostGrant
+	if !ok || owner == "" || principal.Subject != owner || !ownerMethod {
 		writeJSON(w, http.StatusForbidden, errorBody{Error: "unconfined verification requires the owner identity"})
 		return
 	}

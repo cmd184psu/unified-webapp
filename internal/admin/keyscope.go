@@ -3,6 +3,7 @@ package admin
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -14,6 +15,12 @@ import (
 // module. A key is never unscoped, so an empty request is an error. admin never
 // accepts an API key, and every name must be a real module.
 func NormalizeKeyScope(requested, known []string) ([]string, error) {
+	if slices.ContainsFunc(requested, func(scope string) bool { return strings.TrimSpace(scope) == config.AgentflowHostGrantScope }) {
+		if len(requested) != 1 {
+			return nil, errors.New("the Agentflow host grant scope must be used alone")
+		}
+		return []string{config.AgentflowHostGrantScope}, nil
+	}
 	isKnown := make(map[string]bool, len(known))
 	for _, m := range known {
 		isKnown[m] = true
