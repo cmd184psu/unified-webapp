@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/modelref"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
-	"cmd184psu/unified-webapp/internal/agentflow/runner/opencode"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
@@ -37,7 +37,7 @@ func providerModelUnavailable(req runner.Request, cause error) bool {
 	name = strings.TrimSpace(name)
 	expected := req.Model
 	if !store.HostlessAPIType(req.Backend.APIType) || req.Backend.APIType == "opencode" {
-		expected = opencode.RefFor(req.Backend, req.Model)
+		expected = modelref.OpenCode(req.Backend.APIType, req.Backend.Name, req.Model)
 	}
 	return name == expected
 }
