@@ -91,10 +91,6 @@ func (e *Engine) RunReview(ctx context.Context, id int64) (model.Review, error) 
 		return e.deps.Store.UpdateReview(ctx, id, store.ReviewPatch{Verdict: &verdict, Findings: &findings, State: &state, Finished: &done})
 	}
 
-	backend, reviewer, err := e.pickReviewer(ctx, p.Slug, rev.AuthorModel, rev.AuthorFamily)
-	if err != nil {
-		return fail(err)
-	}
 	dir := filepath.Join(e.deps.DataDir, "reviews", strconv.FormatInt(id, 10))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fail(err)
@@ -104,6 +100,40 @@ func (e *Engine) RunReview(ctx context.Context, id int64) (model.Review, error) 
 	if err := os.WriteFile(promptPath, []byte(prompt), 0o600); err != nil {
 		return fail(err)
 	}
+	rejected := map[string]bool{}
+	for {
+		backend, reviewer, err := e.pickReviewer(ctx, p, rev.AuthorModel, rev.AuthorFamily, rejected)
+		if err != nil {
+			return fail(err)
+		}
+		callDir := dir
+		if len(rejected) > 0 {
+			callDir = filepath.Join(dir, fmt.Sprintf("retry-%d", len(rejected)))
+			if err := os.MkdirAll(callDir, 0700); err != nil {
+				return fail(err)
+			}
+		}
+		res, err := e.runReviewModel(ctx, p, rev.TaskID, backend, reviewer, wt.Path, callDir, promptPath, set.ReviewTimeout)
+		if classifyRun(ctx, "reviewer", err) == OutcomeInfraCredential {
+			rejected[backend.Name] = true
+			continue
+		}
+		if err != nil {
+			return fail(fmt.Errorf("reviewer %s/%s: %w", backend.Name, reviewer, err))
+		}
+		verdict, findings, err := parseReviewReply(res.Final)
+		if err != nil {
+			return fail(err)
+		}
+		chosen, done, state := backend.Name, time.Now().UnixMilli(), "done"
+		return e.deps.Store.UpdateReview(ctx, id, store.ReviewPatch{
+			Verdict: &verdict, Findings: &findings, ReviewerBackend: &chosen,
+			ReviewerModel: &reviewer, State: &state, Finished: &done,
+		})
+	}
+}
+
+func (e *Engine) runReviewModel(ctx context.Context, p store.Project, task string, backend store.Backend, reviewer, worktree, dir, promptPath string, timeout time.Duration) (runner.Result, error) {
 	be := runner.Backend{Name: backend.Name, Host: backend.Host, APIType: backend.APIType, CLIPath: backend.CLIPath, Slots: backend.Slots}
 	if e.deps.FreezeConfig != nil {
 		fb := FrozenBackend{Backend: be, Plugins: p.Plugins}
@@ -111,19 +141,19 @@ func (e *Engine) RunReview(ctx context.Context, id int64) (model.Review, error) 
 			fb.Models = append(fb.Models, m.Model)
 		}
 		if _, err := e.deps.FreezeConfig(fb, dir); err != nil {
-			return fail(fmt.Errorf("review runner config: %w", err))
+			return runner.Result{}, fmt.Errorf("review runner config: %w", err)
 		}
 	}
 	req := runner.Request{
-		Role: "reviewer", Backend: be, Model: reviewer, Workdir: wt.Path, StageDir: dir,
+		Role: "reviewer", Backend: be, Model: reviewer, Workdir: worktree, StageDir: dir,
 		PromptPath: promptPath, Message: promptMessage, Plugins: p.Plugins,
-		Job: runner.Job{Project: p.Slug, Task: rev.TaskID},
+		Job: runner.Job{Project: p.Slug, Task: task},
 	}
 	if e.deps.KeyEnv != nil {
 		name := e.deps.KeyEnv(backend.Name)
 		key, err := e.deps.Store.BackendKey(ctx, backend.Name)
 		if err != nil {
-			return fail(err)
+			return runner.Result{}, err
 		}
 		if key == "" {
 			key = os.Getenv(name)
@@ -133,24 +163,12 @@ func (e *Engine) RunReview(ctx context.Context, id int64) (model.Review, error) 
 		}
 	}
 	callCtx := ctx
-	if set.ReviewTimeout > 0 {
+	if timeout > 0 {
 		var cancel context.CancelFunc
-		callCtx, cancel = context.WithTimeout(ctx, set.ReviewTimeout)
+		callCtx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	res, err := e.deps.Runner.Run(callCtx, req)
-	if err != nil {
-		return fail(fmt.Errorf("reviewer %s/%s: %w", backend.Name, reviewer, err))
-	}
-	verdict, findings, err := parseReviewReply(res.Final)
-	if err != nil {
-		return fail(err)
-	}
-	chosen, done, state := backend.Name, time.Now().UnixMilli(), "done"
-	return e.deps.Store.UpdateReview(ctx, id, store.ReviewPatch{
-		Verdict: &verdict, Findings: &findings, ReviewerBackend: &chosen,
-		ReviewerModel: &reviewer, State: &state, Finished: &done,
-	})
+	return e.runBackend(callCtx, req)
 }
 
 // reviewVerify runs the project's feedback commands on wt exactly as verify
@@ -200,15 +218,21 @@ func (e *Engine) reviewVerify(ctx context.Context, p store.Project, wt string, i
 // pickReviewer chooses one reviewer candidate whose model family differs from
 // the author's. A review request may name the author's model instead of its
 // family; the family is derived from the model then.
-func (e *Engine) pickReviewer(ctx context.Context, project, authorModel, authorFamily string) (store.Backend, string, error) {
+func (e *Engine) pickReviewer(ctx context.Context, p store.Project, authorModel, authorFamily string, rejected map[string]bool) (store.Backend, string, error) {
 	if authorFamily == "" {
 		authorFamily = model.ModelFamily(authorModel)
 	}
-	snap, err := e.deps.Store.Snapshot(ctx)
+	v, err := e.newView(ctx)
 	if err != nil {
 		return store.Backend{}, "", err
 	}
-	c, err := chooseReviewer(snap.CandidatesFor("reviewer", project), authorModel, authorFamily)
+	var available []store.Candidate
+	for _, c := range v.candidates("reviewer", p.Slug) {
+		if !rejected[c.Backend] && !v.down[c.Backend] && restTime(v, c).IsZero() && skipReason(v, p, c, false) == "" {
+			available = append(available, c)
+		}
+	}
+	c, err := chooseReviewer(available, authorModel, authorFamily)
 	if err != nil {
 		return store.Backend{}, "", err
 	}
