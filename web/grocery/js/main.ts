@@ -349,11 +349,19 @@ async function api(method, path, body) {
 // loadConfigData is the fetch and the field assignments only. loadConfig keeps
 // its exact current behavior so no existing call site changes.
 async function loadConfigData() {
-  const cfg = await api('GET', '/api/config').catch(() => null);
-  groups              = cfg?.groups                || [];
-  showProgress        = cfg?.progress              || false;
-  syncIntervalSeconds = cfg?.sync_interval_seconds ?? 1;
-  if (cfg?.title) {
+  let cfg;
+  try {
+    cfg = await api('GET', '/api/config');
+    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg) ||
+        !Array.isArray(cfg.groups) || !cfg.groups.every(g => typeof g === 'string') ||
+        typeof cfg.progress !== 'boolean' ||
+        typeof cfg.sync_interval_seconds !== 'number' || !Number.isFinite(cfg.sync_interval_seconds) ||
+        typeof cfg.title !== 'string') throw new Error('Invalid grocery config response');
+  } catch (error) { reportMutationFailure(error); return; }
+  groups              = cfg.groups;
+  showProgress        = cfg.progress;
+  syncIntervalSeconds = cfg.sync_interval_seconds;
+  if (cfg.title) {
     listTitle = cfg.title;
     document.title = listTitle;
     const btn = document.getElementById('edit-title-btn');
@@ -436,7 +444,17 @@ function mergeServerRecipes(data) {
 let confirmedVersion = 0;
 async function fetchItemsData() {
   const version = confirmedVersion;
-  try { const data = await api('GET', '/api/items'); if (version === confirmedVersion) mergeServerItems(data || []); }
+  try {
+    const data = await api('GET', '/api/items');
+    if (!Array.isArray(data) || !data.every(item => item && typeof item === 'object' && !Array.isArray(item) &&
+      typeof item.id === 'string' && typeof item.name === 'string' && typeof item.group === 'string' &&
+      ['needed', 'check', 'not_needed'].includes(item.state) && typeof item.completed === 'boolean' &&
+      typeof item.order === 'number' && Number.isFinite(item.order) &&
+      (item.created_at === undefined || typeof item.created_at === 'string') &&
+      (item.create_key === undefined || typeof item.create_key === 'string') &&
+      (item.recipe_id === undefined || typeof item.recipe_id === 'string'))) throw new Error('Invalid grocery list response');
+    if (version === confirmedVersion) mergeServerItems(data);
+  }
   catch (error) { reportMutationFailure(error); }
 }
 async function fetchItems() { await fetchItemsData(); render(); }
