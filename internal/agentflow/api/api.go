@@ -62,7 +62,9 @@ type ReviewRunner interface {
 
 // API serves the agentflow routes.
 type API struct {
-	deps Deps
+	// Serialize owning-node registry edits, including read/modify/write partial updates.
+	seatRegistryMu sync.Mutex
+	deps           Deps
 	// bus carries the event stream (RC5, UI3).
 	bus *broker.Broker
 

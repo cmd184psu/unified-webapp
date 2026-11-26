@@ -57,6 +57,7 @@ func loop(ctx context.Context, every time.Duration, f func()) {
 // registry entry the owner edits (kind, where, nudge policy), and the paste card the Seats
 // page shows.
 type ExternalSeat struct {
+	Provider string `json:"declared_provider"`
 	SeatState
 	Kind    SeatKind    `json:"kind"`
 	Where   string      `json:"where"`
@@ -94,7 +95,7 @@ func (s *Service) Seats() ([]ExternalSeat, error) {
 		qp := s.seatQueuePath(c)
 		text, rerr := os.ReadFile(qp)
 		e := ExternalSeat{
-			SeatState: ws, Kind: c.Kind, Where: c.Where, Feed: true,
+			SeatState: ws, Provider: c.Provider, Kind: c.Kind, Where: c.Where, Feed: true,
 			Nudge: c.Policy.Enabled && !c.Policy.Paused, Policy: c.Policy,
 			Current: st.Fed[c.Callsign], Queue: qp,
 			Suggested: c.Suggest(string(text), rerr == nil, MessageOptions{QueueFile: qp, StartHere: s.Cfg.StartHere}),

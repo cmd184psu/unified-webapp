@@ -202,6 +202,7 @@ export interface SeatNotice {
 
 /** SeatTerminalInfo is the metadata behind one terminal sub-tab. */
 export interface SeatTerminalInfo {
+  declared_provider?: string;
   node: string;
   callsign: string;
   kind: string;
@@ -771,6 +772,7 @@ export interface SeatNudgeLogEntry {
 
 /** ExternalSeat is a seat the owner runs by hand, as the coordinator module sees it (AF-13, AF-16). */
 export interface ExternalSeat {
+  declared_provider?: string;
   callsign: string;
   session: string;
   running: boolean;
@@ -793,6 +795,7 @@ export interface ExternalSeat {
 
 /** RemoteSeat is an owning node's sanitized seat view (GET /api/peers/{name}/seats). */
 export interface RemoteSeat {
+  declared_provider?: string;
   node: string;
   callsign: string;
   kind: string;
@@ -840,6 +843,7 @@ export interface RemoteSeatStage {
 
 /** SeatInput is what the Seats page sends to register or edit a seat. */
 export interface SeatInput {
+  provider?: string;
   callsign: string;
   kind?: string;
   where?: string;
@@ -1043,10 +1047,12 @@ export const api = {
   seatQueue: (callsign: string): Promise<{ callsign: string; text: string }> => get(`/api/seats/${encodeURIComponent(callsign)}/queue`),
   nudgeSeat: (callsign: string): Promise<{ nudged: string }> => send('POST', `/api/seats/${encodeURIComponent(callsign)}/nudge`, {}),
   // Peer seats (R6): every call runs on the owning node through its paired key.
-  peerSeats: (name: string, o?: FetchOptions): Promise<{ node: string; seats: RemoteSeat[] }> =>
+  peerSeats: (name: string, o?: FetchOptions): Promise<{ node: string; seats: RemoteSeat[]; provider_editable?: boolean }> =>
     get(`/api/peers/${encodeURIComponent(name)}/seats`, o),
   peerSeatSave: (name: string, seat: SeatInput): Promise<RemoteSeat> =>
     send('PUT', `/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(seat.callsign)}`, seat),
+  peerSeatPatch: (name: string, callsign: string, patch: Partial<SeatInput>): Promise<RemoteSeat> =>
+    send('PATCH', `/api/peers/${enc(name)}/seats/${enc(callsign)}`, patch),
   peerSeatPause: (name: string, callsign: string, paused: boolean): Promise<RemoteSeat> =>
     send('POST', `/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/pause`, { paused }),
   peerSeatQueue: (name: string, callsign: string): Promise<{ callsign: string; text: string }> =>

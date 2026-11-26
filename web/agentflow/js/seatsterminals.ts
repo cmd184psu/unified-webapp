@@ -161,7 +161,7 @@ export class SeatTerminalWorkspace {
     this.activeKey = tab.key;
     const where = tab.session ? ` · tmux ${tab.session}` : "";
     const queue = tab.queueFile ? ` · queue ${tab.queueFile}` : "";
-    setText(this.meta, `${tab.node} · ${tab.provider || tab.kind}${where} · seat ${tab.callsign}${queue}`);
+    setText(this.meta, `${tab.node} · ${tab.provider ? `Provider ${tab.provider}` : 'Provider not configured'} · ${tab.kind}${where} · seat ${tab.callsign}${queue}`);
     this.renderTabs();
     if (!tab.terminal) {
       this.disposeView();

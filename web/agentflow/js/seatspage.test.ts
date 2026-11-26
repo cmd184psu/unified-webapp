@@ -90,11 +90,13 @@ test('the form registers a seat with its policy', async () => {
   field('callsign').value = 'muse';
   field('kind').value = 'opencode';
   field('where').value = 'tmux muse';
+  field('provider').value = 'local service';
   findAll(host, (e) => e.getAttribute('data-role') === 'seat-add')[0].click();
   await new Promise((r) => setTimeout(r, 0));
   eq(saved.length, 1, 'one seat saved');
   eq(saved[0].callsign, 'muse');
   eq(saved[0].kind, 'opencode');
+  eq(saved[0].provider, 'local service');
   eq(saved[0].policy?.enabled, false);
 });
 
@@ -220,7 +222,7 @@ test('remote seats load, nudge with a stable id, pause and register on the peer'
   };
   const p = new SeatsPage(asEl(host), deps([], {
     peers: async () => ({ peers: [{ name: 'builder', base_url: 'http://b', host_header: '', enabled: true, protocol: 1 }] }),
-    peerSeats: async () => ({ node: 'builder', seats: [remote] }),
+    peerSeats: async () => ({ node: 'builder', seats: [remote], provider_editable: true }),
     peerSeatStages: async () => ({ node: 'builder', stages: [] }),
     peerSeatNudge: async (_name: string, _cs: string, id: string) => {
       ids.push(id);
@@ -231,7 +233,7 @@ test('remote seats load, nudge with a stable id, pause and register on the peer'
       return remote;
     },
     peerSeatSave: async (name: string, s: SeatInput) => {
-      calls.push(`save:${name}/${s.callsign}/${s.where}`);
+      calls.push(`save:${name}/${s.callsign}/${s.where}/${s.provider}`);
       return remote;
     },
     peerSeatQueue: async () => ({ callsign: 'builder-seat', text: '# remote queue' }),
@@ -255,9 +257,29 @@ test('remote seats load, nudge with a stable id, pause and register on the peer'
   const field = (name: string) => findAll(host, (e) => e.getAttribute('data-field') === name)[0];
   field('remote-callsign').value = 'muse';
   field('remote-where').value = 'tmux muse';
+  field('remote-provider').value = 'peer service';
   button('remote-add').click();
   await new Promise((r) => setTimeout(r, 0));
-  ok(calls.includes('save:builder/muse/tmux muse'), calls.join(','));
+  ok(calls.includes('save:builder/muse/tmux muse/peer service'), calls.join(','));
+});
+
+test('legacy peer kind-as-provider is unknown and provider editing is unavailable', async () => {
+  const host = new FakeEl('DIV');
+  const p = new SeatsPage(asEl(host), deps([], {
+    peers: async () => ({ peers: [{ name: 'builder', base_url: 'http://builder', host_header: '', enabled: true, protocol: 1 }] }),
+    peerSeats: async () => ({ node: 'builder', seats: [{
+      node: 'builder', callsign: 'gui', kind: 'gui', running: false, ready: false, feed: false, nudge: false,
+      policy: seat().policy, status: 'registered',
+    }] }),
+    peerSeatTerminalInfo: async () => ({ node:'builder', callsign:'gui', kind:'gui', provider:'gui', terminal:false }),
+  }));
+  await p.load();
+  findAll(host, e => e.getAttribute('data-seat') === 'peer:builder:gui')[0].click();
+  await new Promise(r => setTimeout(r, 0));
+  const meta = findAll(host, e => e.getAttribute('data-role') === 'seat-terminal-meta')[0].textContent;
+  ok(meta.includes('Provider not configured') && meta.includes('gui'), meta);
+  ok(findAll(host, e => e.getAttribute('data-field') === 'remote-provider')[0].disabled, 'old peer provider input disabled');
+  eq(findAll(host, e => e.getAttribute('data-role') === 'remote-provider-edit').length, 0);
 });
 
 void run('agentflow-seatspage');

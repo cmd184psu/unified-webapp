@@ -365,3 +365,77 @@ func TestPeerSafeTextRemovesTerminalAccess(t *testing.T) {
 		t.Fatalf("sanitized text = %q", got)
 	}
 }
+
+func TestDeclaredSeatProviderRegistrationAndClear(t *testing.T) {
+	f := newPeerSeatFixture(t)
+	cfg := &coord.Config{QueueDir: t.TempDir(), StateFile: filepath.Join(t.TempDir(), "state.json")}
+	f.ea.api.deps.Coord = &coord.Service{Dir: t.TempDir(), Cfg: cfg, Watch: &coord.Watcher{Cfg: cfg}}
+	req := func(method, path string, body map[string]string, want int) []byte {
+		t.Helper()
+		code, data := peerSeatRequest(t, f.srvA, method, path, "", body)
+		if code != want {
+			t.Fatalf("%s %s: %d %s", method, path, code, data)
+		}
+		return data
+	}
+	local := "/api/seats/external"
+	peer := "/api/peers/builder/seats/shared"
+	req("POST", local, map[string]string{"callsign": "shared", "where": "shared", "kind": "freebuff", "provider": "freebuff"}, 200)
+	req("PUT", peer, map[string]string{"where": "shared", "kind": "freebuff", "provider": "peer service"}, 200)
+	req("PATCH", local+"/shared", map[string]string{"where": "same-local"}, 200)
+	req("PATCH", peer, map[string]string{"where": "same-peer"}, 200)
+	for _, tc := range []struct{ path, want, session string }{{"/api/seats/shared/terminal/info", "freebuff", "same-local"}, {peer + "/terminal/info", "peer service", "same-peer"}} {
+		info := decode[seatTerminalInfo](t, req("GET", tc.path, nil, 200))
+		if info.DeclaredProvider != tc.want || info.Kind != "freebuff" || info.Session != tc.session {
+			t.Fatalf("wrong terminal identity: %+v", info)
+		}
+	}
+	for _, path := range []string{local + "/shared", peer} {
+		req("PATCH", path, map[string]string{"provider": "invalid\nline"}, 400)
+		req("PATCH", path, map[string]string{"provider": strings.Repeat("x", 81)}, 400)
+		req("PATCH", path, map[string]string{"provider": ""}, 200)
+	}
+	for _, svc := range []*coord.Service{f.ea.api.deps.Coord, f.eb.api.deps.Coord} {
+		r, err := coord.LoadRegistry(filepath.Join(svc.Dir, coord.RegistryFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, s := range r.Seats {
+			if s.Callsign == "shared" {
+				found = true
+				if s.Provider != "" || s.Kind != coord.KindFreebuff {
+					t.Fatalf("wrong cold persisted seat: %+v", s)
+				}
+			}
+		}
+		if !found {
+			t.Fatal("lost shared seat")
+		}
+	}
+}
+
+func TestLegacyPeerCannotSilentlyDiscardProvider(t *testing.T) {
+	f := newPeerSeatFixture(t)
+	var writes atomic.Int32
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" {
+			writes.Add(1)
+		}
+		writeJSON(w, 200, map[string]any{"node": "builder", "seats": []any{}})
+	}))
+	defer old.Close()
+	ctx := t.Context()
+	p, err := f.ea.api.deps.Store.GetPeer(ctx, "builder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.BaseURL = old.URL
+	if err = f.ea.api.deps.Store.UpsertPeer(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	code, _ := peerSeatRequest(t, f.srvA, "PATCH", "/api/peers/builder/seats/shared", "", map[string]string{"provider": "new"})
+	if code != 409 || writes.Load() != 0 {
+		t.Fatalf("legacy status %d, writes %d", code, writes.Load())
+	}
+}

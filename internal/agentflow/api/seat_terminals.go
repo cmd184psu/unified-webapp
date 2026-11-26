@@ -33,13 +33,14 @@ import (
 // returned only to an authenticated owner/peer request, never as part of the
 // terminal byte stream.
 type seatTerminalInfo struct {
-	Node      string `json:"node"`
-	Callsign  string `json:"callsign"`
-	Kind      string `json:"kind"`
-	Provider  string `json:"provider"`
-	Session   string `json:"session,omitempty"`
-	QueueFile string `json:"queue_file,omitempty"`
-	Terminal  bool   `json:"terminal"`
+	Node             string `json:"node"`
+	Callsign         string `json:"callsign"`
+	Kind             string `json:"kind"`
+	Provider         string `json:"provider"`
+	DeclaredProvider string `json:"declared_provider,omitempty"`
+	Session          string `json:"session,omitempty"`
+	QueueFile        string `json:"queue_file,omitempty"`
+	Terminal         bool   `json:"terminal"`
 }
 
 // terminalProcess is one live attach client. Closing it detaches the viewer; it
@@ -89,13 +90,14 @@ func (a *API) seatTerminalInfoFor(callsign string) (seatTerminalInfo, error) {
 		}
 	}
 	return seatTerminalInfo{
-		Node:      a.nodeName(),
-		Callsign:  reg.Callsign,
-		Kind:      string(reg.Kind),
-		Provider:  string(reg.Kind),
-		Session:   reg.Where,
-		QueueFile: queue,
-		Terminal:  reg.Kind != coord.KindGUI && mux.Valid(strings.TrimSpace(reg.Where)),
+		Node:             a.nodeName(),
+		Callsign:         reg.Callsign,
+		Kind:             string(reg.Kind),
+		Provider:         reg.Provider,
+		DeclaredProvider: reg.Provider,
+		Session:          reg.Where,
+		QueueFile:        queue,
+		Terminal:         reg.Kind != coord.KindGUI && mux.Valid(strings.TrimSpace(reg.Where)),
 	}, nil
 }
 

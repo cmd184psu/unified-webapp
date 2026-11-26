@@ -52,6 +52,7 @@ func (a *API) registerPeerSeats(muxer muxer) {
 }
 
 type peerSeatView struct {
+	Provider   string            `json:"declared_provider,omitempty"`
 	Node       string            `json:"node"`
 	Callsign   string            `json:"callsign"`
 	Kind       string            `json:"kind"`
@@ -133,12 +134,12 @@ func (a *API) peerSeatList(w http.ResponseWriter, r *http.Request) {
 	for _, e := range list {
 		out = append(out, safePeerSeat(a.nodeName(), e))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"node": a.nodeName(), "seats": out})
+	writeJSON(w, http.StatusOK, peerSeatListResponse{Node: a.nodeName(), Seats: out, ProviderEditable: true})
 }
 
 func safePeerSeat(node string, e coord.ExternalSeat) peerSeatView {
 	v := peerSeatView{
-		Node: node, Callsign: e.Callsign, Kind: string(e.Kind), Running: e.Running,
+		Node: node, Provider: e.Provider, Callsign: e.Callsign, Kind: string(e.Kind), Running: e.Running,
 		Since: e.Since, Halt: peerSafeText(e.Halt), Dead: e.Dead, Ready: e.Ready,
 		LastNote: e.LastNote, LastAction: e.LastAction, Feed: e.Feed, Nudge: e.Nudge,
 		Current: e.Current, Policy: peerSafePolicy(e.Policy), Status: peerSeatStatus(e),
@@ -194,6 +195,8 @@ func (a *API) peerSeatSave(w http.ResponseWriter, r *http.Request) {
 	// edit made from the Mac from clearing the owner's stored nudge policy, and
 	// makes a retried partial request harmless. An explicit policy object still
 	// replaces the policy.
+	a.seatRegistryMu.Lock()
+	defer a.seatRegistryMu.Unlock()
 	existing, found, err := s.Seat(cs)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorBody{Error: "the seat registry could not be read"})
@@ -204,6 +207,9 @@ func (a *API) peerSeatSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if found {
+		if body.Provider == nil {
+			body.Provider = &existing.Provider
+		}
 		if body.Kind == "" {
 			body.Kind = string(existing.Kind)
 		}
@@ -219,6 +225,9 @@ func (a *API) peerSeatSave(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	entry := coord.RegistrySeat{Callsign: cs, Kind: coord.SeatKind(body.Kind), Where: body.Where, QueueFile: body.QueueFile}
+	if body.Provider != nil {
+		entry.Provider = *body.Provider
+	}
 	if body.Policy != nil {
 		entry.Policy = *body.Policy
 	}
@@ -244,7 +253,7 @@ func (a *API) peerSeatFor(s *coord.Service, cs string, fallback coord.RegistrySe
 			}
 		}
 	}
-	return peerSeatView{Node: a.nodeName(), Callsign: cs, Kind: string(fallback.Kind), Policy: peerSafePolicy(fallback.Policy), Status: "registered"}
+	return peerSeatView{Node: a.nodeName(), Provider: fallback.Provider, Callsign: cs, Kind: string(fallback.Kind), Policy: peerSafePolicy(fallback.Policy), Status: "registered"}
 }
 
 func (a *API) peerSeatDelete(w http.ResponseWriter, r *http.Request) {
@@ -256,6 +265,8 @@ func (a *API) peerSeatDelete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	a.seatRegistryMu.Lock()
+	defer a.seatRegistryMu.Unlock()
 	cs := r.PathValue("callsign")
 	if err := s.DeleteSeat(cs); err != nil {
 		if errors.Is(err, coord.ErrUnknownSeat) {
@@ -278,6 +289,8 @@ func (a *API) peerSeatPause(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	a.seatRegistryMu.Lock()
+	defer a.seatRegistryMu.Unlock()
 	var body struct {
 		Paused bool `json:"paused"`
 	}
@@ -534,8 +547,9 @@ func newPeerSeatRequestID() string {
 // --- Mac-side proxy -------------------------------------------------------------------------
 
 type peerSeatListResponse struct {
-	Node  string         `json:"node"`
-	Seats []peerSeatView `json:"seats"`
+	ProviderEditable bool           `json:"provider_editable,omitempty"`
+	Node             string         `json:"node"`
+	Seats            []peerSeatView `json:"seats"`
 }
 
 type peerSeatStageListResponse struct {
@@ -596,6 +610,24 @@ func (a *API) peerSeatProxySave(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, errorBody{Error: "the seat body is too large or unreadable"})
 		return
+	}
+	var declaration struct {
+		Provider *string `json:"provider"`
+	}
+	if err := json.Unmarshal(raw, &declaration); err != nil {
+		badRequest(w, "seat", "invalid seat input")
+		return
+	}
+	if declaration.Provider != nil {
+		var inventory peerSeatListResponse
+		if err := client.Do(r.Context(), http.MethodGet, peerURL(p, "/api/peer/seats"), key, p.HostHeader, nil, &inventory); err != nil {
+			writePeerSeatProxyErr(w, err)
+			return
+		}
+		if !inventory.ProviderEditable {
+			writeJSON(w, http.StatusConflict, errorBody{Error: "this peer cannot edit seat providers"})
+			return
+		}
 	}
 	var out peerSeatView
 	method := r.Method

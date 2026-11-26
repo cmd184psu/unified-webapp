@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // RegistryFile holds the owner's seat registry beside coordinator.py's state.json. A missing
@@ -69,6 +71,7 @@ type NudgePolicy struct {
 
 // RegistrySeat is one hand-driven seat the owner registered.
 type RegistrySeat struct {
+	Provider string   `json:"provider,omitempty"`
 	Callsign string   `json:"callsign"`
 	Kind     SeatKind `json:"kind"`
 	// Where is the tmux session name, or a label for a GUI seat.
@@ -152,6 +155,9 @@ func (s RegistrySeat) Validate() error {
 	}
 	if strings.ContainsAny(s.Callsign, " /\\\t\n") {
 		return fmt.Errorf("coord: callsign %q has whitespace or a slash", s.Callsign)
+	}
+	if utf8.RuneCountInString(s.Provider) > 80 || strings.IndexFunc(s.Provider, func(r rune) bool { return unicode.IsControl(r) || r == 0x2028 || r == 0x2029 }) >= 0 {
+		return errors.New("coord: provider must be a single line of up to 80 characters")
 	}
 	if !ValidKind(s.Kind) {
 		return fmt.Errorf("coord: seat %s: unknown kind %q", s.Callsign, s.Kind)

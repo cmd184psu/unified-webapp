@@ -23,6 +23,8 @@ export type SeatsPageDeps = Pick<
   peerSeatTerminalInfo?: typeof api.peerSeatTerminalInfo;
   peers?: typeof api.peers;
   peerSeats?: typeof api.peerSeats;
+  peerSeatPatch?: typeof api.peerSeatPatch;
+  updateSeat?: typeof api.updateSeat;
   peerSeatSave?: typeof api.peerSeatSave;
   peerSeatPause?: typeof api.peerSeatPause;
   peerSeatQueue?: typeof api.peerSeatQueue;
@@ -123,6 +125,8 @@ export class SeatsPage {
   private terminalPeers: RemoteSeat[] = [];
   peers: Peer[] = [];
   remoteNode = '';
+  private providerPeer = '';
+  private remoteForm?: { node: string; element: HTMLElement; provider: HTMLInputElement };
   remoteSeats: RemoteSeat[] = [];
   remoteStages: RemoteSeatStage[] = [];
   remoteStale = false;
@@ -260,6 +264,7 @@ export class SeatsPage {
     const nudge = action('nudge', 'Nudge', () => void this.nudge(cs));
     const el = h('section', { class: 'seat-card', attrs: { 'data-seat': cs } }, heading, state, policy, status, messageHost,
       h('div', { class: 'row-actions' }, copyHost, pause, action('queue', 'Queue', () => void this.showQueue(cs)), nudgeHost,
+        this.deps.updateSeat ? action('provider', 'Edit provider', () => void this.editProvider('', current)) : null,
         action('remove', 'Remove', () => void this.remove(cs))), log);
 
     return { el, update: (s) => {
@@ -298,24 +303,26 @@ export class SeatsPage {
       ...['freebuff', 'kilo', 'opencode', 'gui', 'other'].map((k) => h('option', { attrs: { value: k }, text: k }))) as HTMLSelectElement;
     const where = h('input', { attrs: { placeholder: 'tmux session or GUI label', 'data-field': 'where' } }) as HTMLInputElement;
     const queue = h('input', { attrs: { placeholder: 'queue file (optional)', 'data-field': 'queue_file' } }) as HTMLInputElement;
+    const provider = h('input', { attrs: { placeholder: 'Provider (optional)', 'aria-label': 'Provider', maxlength: '80', 'data-field': 'provider' } }) as HTMLInputElement;
     const enabled = h('input', { attrs: { type: 'checkbox', 'data-field': 'enabled' } }) as HTMLInputElement;
     return h('section', { class: 'seat-add' },
       h('h3', { text: 'Register a seat' }),
-      callsign, kind, where, queue,
+      callsign, kind, where, queue, provider,
       h('label', { class: 'field-hint' }, enabled, ' nudges on'),
       h('button', {
         text: 'Add seat',
         attrs: { type: 'button', 'data-role': 'seat-add' },
-        on: { click: () => void this.add(callsign, kind, where, queue, enabled) },
+        on: { click: () => void this.add(callsign, kind, where, queue, provider, enabled) },
       }),
     );
   }
 
-  private async add(callsign: HTMLInputElement, kind: HTMLSelectElement, where: HTMLInputElement, queue: HTMLInputElement, enabled: HTMLInputElement): Promise<void> {
+  private async add(callsign: HTMLInputElement, kind: HTMLSelectElement, where: HTMLInputElement, queue: HTMLInputElement, provider: HTMLInputElement, enabled: HTMLInputElement): Promise<void> {
     const seat: SeatInput = {
       callsign: callsign.value.trim(),
       kind: kind.value,
       where: where.value.trim(),
+      provider: provider.disabled ? undefined : (provider.value.trim() || undefined),
       queue_file: queue.value.trim() || undefined,
       policy: {
         enabled: enabled.checked,
@@ -329,8 +336,8 @@ export class SeatsPage {
       await this.deps.saveSeat(seat);
       this.msg = `registered ${seat.callsign}`;
       if (callsign.value.trim() === seat.callsign && kind.value === seat.kind && where.value.trim() === seat.where &&
-          queue.value.trim() === (seat.queue_file ?? '') && enabled.checked === seat.policy?.enabled) {
-        callsign.value = where.value = queue.value = '';
+          provider.value.trim() === (seat.provider ?? '') && queue.value.trim() === (seat.queue_file ?? '') && enabled.checked === seat.policy?.enabled) {
+        callsign.value = where.value = queue.value = provider.value = '';
         kind.value = 'freebuff';
         enabled.checked = false;
       }
@@ -428,6 +435,7 @@ export class SeatsPage {
         this.deps.peerSeatStages ? this.deps.peerSeatStages(node, { quiet: true }) : Promise.resolve({ node, stages: [] }),
       ]);
       if (this.disposed || this.remoteNode !== node) return;
+      this.providerPeer = list.provider_editable ? node : '';
       this.remoteSeats = list.seats ?? [];
       const otherNodes = this.peers.filter((peer) => peer.enabled && peer.name !== node);
       const others = await Promise.all(otherNodes.map(async (peer) => {
@@ -475,6 +483,9 @@ export class SeatsPage {
           on: { click: () => void this.remotePause(s) } }),
         h('button', { text: 'Queue', attrs: { type: 'button', 'data-role': 'remote-queue', 'data-seat': s.callsign },
           on: { click: () => void this.showRemoteQueue(s.callsign) } }),
+        this.providerPeer === s.node && !this.remoteStale && this.deps.peerSeatPatch
+          ? h('button', { text: 'Edit provider', attrs: { type: 'button', 'data-role': 'remote-provider-edit', 'data-seat': s.callsign },
+              on: { click: () => void this.editProvider(s.node, s) } }) : null,
         h('button', { text: 'Remove', attrs: { type: 'button', 'data-role': 'remote-remove', 'data-seat': s.callsign },
           on: { click: () => void this.remoteRemove(s.callsign) } })));
     const stageRow = (st: RemoteSeatStage): HTMLElement => {
@@ -488,30 +499,38 @@ export class SeatsPage {
         h('button', { text: 'Cancel', attrs: { type: 'button', 'data-role': 'remote-stage-cancel', 'data-stage': String(st.stage) },
           on: { click: () => void this.remoteStageCancel(st.stage) } }));
     };
-    const add = this.remoteAddForm();
+    if (this.remoteForm?.node !== this.remoteNode) {
+      this.remoteForm = this.remoteAddForm();
+    }
+    const add = this.remoteForm.element;
+    this.remoteForm.provider.disabled = !this.providerPeer || this.providerPeer !== this.remoteNode || this.remoteStale;
     replace(this.remoteBody, ...this.remoteSeats.map(card), ...this.remoteStages.map(stageRow),
       this.remoteSeats.length || this.remoteStages.length ? null : h('p', { class: 'field-hint', text: 'No remote seats yet.' }), add);
   }
 
-  private remoteAddForm(): HTMLElement {
+  private remoteAddForm() {
     const callsign = h('input', { attrs: { placeholder: 'callsign', 'data-field': 'remote-callsign' } }) as HTMLInputElement;
     const kind = h('select', { attrs: { 'data-field': 'remote-kind' } },
       ...['freebuff', 'kilo', 'opencode', 'gui', 'other'].map((k) => h('option', { attrs: { value: k }, text: k }))) as HTMLSelectElement;
     const where = h('input', { attrs: { placeholder: 'tmux session or GUI label', 'data-field': 'remote-where' } }) as HTMLInputElement;
     const queue = h('input', { attrs: { placeholder: 'queue file (optional)', 'data-field': 'remote-queue-file' } }) as HTMLInputElement;
+    const provider = h('input', { attrs: { placeholder: 'Provider (optional)', 'aria-label': 'Peer seat provider', maxlength: '80', 'data-field': 'remote-provider' } }) as HTMLInputElement;
+    provider.disabled = !this.providerPeer || this.providerPeer !== this.remoteNode || this.remoteStale;
     const enabled = h('input', { attrs: { type: 'checkbox', 'data-field': 'remote-enabled' } }) as HTMLInputElement;
-    return h('section', { class: 'seat-add' },
-      h('h3', { text: `Register or update on ${this.remoteNode || 'a peer'}` }), callsign, kind, where, queue,
+    const element = h('section', { class: 'seat-add' },
+      h('h3', { text: `Register or update on ${this.remoteNode || 'a peer'}` }), callsign, kind, where, queue, provider,
       h('label', { class: 'field-hint' }, enabled, ' nudges on'),
       h('button', { text: 'Save on peer', attrs: { type: 'button', 'data-role': 'remote-add' },
-        on: { click: () => void this.remoteAdd(callsign, kind, where, queue, enabled) } }));
+        on: { click: () => void this.remoteAdd(callsign, kind, where, queue, provider, enabled) } }));
+    return { node: this.remoteNode, element, provider };
   }
 
   private async remoteAdd(callsign: HTMLInputElement, kind: HTMLSelectElement, where: HTMLInputElement,
-    queue: HTMLInputElement, enabled: HTMLInputElement): Promise<void> {
+    queue: HTMLInputElement, provider: HTMLInputElement, enabled: HTMLInputElement): Promise<void> {
     if (!this.deps.peerSeatSave || !this.remoteNode) return;
     const seat: SeatInput = {
       callsign: callsign.value.trim(), kind: kind.value, where: where.value.trim(),
+      provider: provider.disabled ? undefined : (provider.value.trim() || undefined),
       queue_file: queue.value.trim() || undefined,
       policy: { enabled: enabled.checked, trigger: 'both', idle_minutes: 60, min_gap_minutes: 60, max_per_hour: 1 },
     };
@@ -522,6 +541,19 @@ export class SeatsPage {
       this.msg = err instanceof Error ? err.message : String(err);
     }
     await this.loadRemote();
+  }
+
+  private async editProvider(node: string, seat: ExternalSeat | RemoteSeat): Promise<void> {
+    const value = window.prompt(`Provider for ${seat.callsign} on ${node || 'this node'} (leave empty to clear)`, seat.declared_provider ?? '');
+    if (value === null) return;
+    try {
+      const patch = { provider: value.trim() };
+      if (node) await this.deps.peerSeatPatch!(node, seat.callsign, patch);
+      else await this.deps.updateSeat!(seat.callsign, patch);
+      await this.load(false, true);
+    } catch (err) {
+      this.showMessage(err instanceof Error ? err.message : String(err));
+    }
   }
 
   private async remotePause(s: RemoteSeat): Promise<void> {
@@ -605,7 +637,7 @@ export class SeatsPage {
       node: 'local',
       callsign: seat.callsign,
       kind: seat.kind,
-      provider: seat.kind,
+      provider: seat.declared_provider ?? '',
       session: seat.where,
       queueFile: seat.queue_file,
       terminal: seat.kind !== 'gui' && !!seat.where,
@@ -615,7 +647,7 @@ export class SeatsPage {
       node: seat.node,
       callsign: seat.callsign,
       kind: seat.kind,
-      provider: seat.kind,
+      provider: seat.declared_provider ?? '',
       
       queueFile: seat.queue_name,
       terminal: seat.kind !== 'gui',
@@ -627,11 +659,11 @@ export class SeatsPage {
     if (tab.node === 'local') {
       if (!this.deps.seatTerminalInfo) return {};
       const info = await this.deps.seatTerminalInfo(tab.callsign, { quiet: true });
-      return { node: info.node || tab.node, provider: info.provider || tab.provider, session: info.session, queueFile: info.queue_file, terminal: info.terminal };
+      return { node: info.node || tab.node, provider: info.declared_provider ?? '', session: info.session, queueFile: info.queue_file, terminal: info.terminal };
     }
     if (!this.deps.peerSeatTerminalInfo) return {};
     const info = await this.deps.peerSeatTerminalInfo(tab.node, tab.callsign, { quiet: true });
-    return { node: info.node || tab.node, provider: info.provider || tab.provider, session: info.session, queueFile: info.queue_file, terminal: info.terminal };
+    return { node: info.node || tab.node, provider: info.declared_provider ?? '', session: info.session, queueFile: info.queue_file, terminal: info.terminal };
   }
 
   private async requestTerminalUpdate(tab: SeatTerminalTab): Promise<string> {
