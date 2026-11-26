@@ -61,6 +61,13 @@ var api = {
   review: (id, o) => get(`/api/reviews/${id}`, o),
   coordRun: (dry) => send("POST", "/api/coord/run", { dry }),
   externalSeats: (o) => get("/api/seats/external", o),
+  /** saveSeat registers a seat (POST) with its nudge policy; the server keeps the file. */
+  saveSeat: (seat) => send("POST", "/api/seats/external", seat),
+  /** updateSeat edits a seat; fields left out keep their stored value. */
+  updateSeat: (callsign, patch) => send("PATCH", `/api/seats/external/${encodeURIComponent(callsign)}`, patch),
+  deleteSeat: (callsign) => send("DELETE", `/api/seats/external/${encodeURIComponent(callsign)}`),
+  /** pauseSeat stops or resumes nudges without losing the seat's enabled choice. */
+  pauseSeat: (callsign, paused) => send("POST", `/api/seats/external/${encodeURIComponent(callsign)}/pause`, { paused }),
   seatQueue: (callsign) => get(`/api/seats/${encodeURIComponent(callsign)}/queue`),
   nudgeSeat: (callsign) => send("POST", `/api/seats/${encodeURIComponent(callsign)}/nudge`, {}),
   seats: (o) => get("/api/seats", o),
@@ -73,6 +80,7 @@ var api = {
   serviceHold: (o) => get("/api/service/hold", o),
   holdService: (reason) => send("POST", "/api/service/hold", { reason }),
   liftHold: () => send("DELETE", "/api/service/hold"),
+  pruneStageHomes: () => send("POST", "/api/stages/prune", {}),
   fsDirs: (path2 = "") => get(`/api/fs/dirs${path2 ? `?path=${encodeURIComponent(path2)}` : ""}`, { quiet: true }),
   // Projects
   projects: () => get("/api/projects"),
@@ -87,6 +95,7 @@ var api = {
   putLimits: (slug, limits, o) => send("PUT", `${proj(slug)}/limits`, { limits }, o),
   // Backends, candidates, settings
   backends: () => get("/api/backends"),
+  backendUsage: (name) => get(`/api/backends/${enc(name)}/usage`, { quiet: true }),
   createBackend: (b, o) => send("POST", "/api/backends", b, o),
   probeBackend: (host, apiType, key = "", backend = "", cliPath = "") => send("POST", "/api/backends/probe", { host, api_type: apiType, api_key: key, backend, cli_path: cliPath }, { quiet: true }),
   patchBackend: (name, b, o) => send("PATCH", `/api/backends/${enc(name)}`, b, o),
@@ -108,6 +117,10 @@ var api = {
   clearProjectCandidates: (slug, role) => send("DELETE", `${proj(slug)}/candidates/${enc(role)}`),
   settings: () => get("/api/settings"),
   putSettings: (s, o) => send("PUT", "/api/settings", s, o),
+  peers: (o) => get("/api/peers", o),
+  invitePeer: (name) => send("POST", "/api/peers/invite", { name }),
+  acceptPeer: (p) => send("POST", "/api/peers/accept", p),
+  revokePeer: (name) => send("DELETE", `/api/peers/${enc(name)}`),
   modelStats: (project = "") => get(`/api/stats/models${project ? `?project=${enc(project)}` : ""}`),
   strikeHistory: (project = "", limit = 50) => get(`/api/strikes?limit=${limit}${project ? `&project=${enc(project)}` : ""}`),
   installs: (backend) => get(`/api/backends/${enc(backend)}/installs`),
@@ -414,7 +427,7 @@ function toast(text, kind) {
   }
 }
 function itemKey(i) {
-  return `${i.project}/${i.effort}/${i.task ?? ""}/${i.kind}/${i.since}`;
+  return `${i.backend ?? i.project}/${i.effort}/${i.task ?? ""}/${i.kind}/${i.since}`;
 }
 function titleWith(base, count) {
   const bare = base.replace(/^\(\d+\) /, "");
@@ -458,7 +471,8 @@ var AttentionBanner = class {
     if (this.seen) {
       for (const i of this.items) {
         if (this.seen.has(itemKey(i))) continue;
-        const text = `${i.project}, effort ${i.effort}: ${i.message}`;
+        const who = i.backend ? `backend ${i.backend}` : `${i.project}, effort ${i.effort}`;
+        const text = `${who}: ${i.message}`;
         void showToast(text, "error");
         try {
           if (typeof Notification !== "undefined" && Notification.permission === "granted") new Notification("AgentFlow needs you", { body: text });
@@ -482,7 +496,7 @@ var AttentionBanner = class {
       h("ul", {}, ...this.items.map((i) => h(
         "li",
         {},
-        h("a", { text: `${i.project}, effort ${i.effort}`, attrs: { href: "#", "data-project": i.project }, on: { click: (e) => {
+        i.backend ? h("strong", { text: `backend ${i.backend}` }) : h("a", { text: `${i.project}, effort ${i.effort}`, attrs: { href: "#", "data-project": i.project }, on: { click: (e) => {
           e.preventDefault();
           this.open(i.project);
         } } }),
@@ -1412,7 +1426,7 @@ var InstallPanel = class {
 };
 
 // web/agentflow/js/candidates.ts
-var ROLES = ["worker", "reviewer", "planner", "architect", "critic", "compiler", "resolver", "merger"];
+var ROLES = ["worker", "reviewer", "planner", "architect", "critic", "compiler", "resolver", "merger", "coordinator"];
 function isPaid(backends, backend, model) {
   const b = backends.find((x) => x.name === backend);
   return !!b && (b.paid || b.models.some((m) => m.model === model && m.paid));
@@ -1786,7 +1800,16 @@ var LIMIT_FIELDS = [
 ];
 var BACKLOG_FIELDS = [
   { key: "min_running_efforts", label: "Minimum running efforts", hint: "Auto-start ready efforts until this many run across all projects; 0 turns auto-start off" },
-  { key: "plan_revise_limit", label: "Plan revise limit", hint: "After this many revise rounds on the same FRD, stop and ask a person; 3 by default" }
+  { key: "plan_revise_limit", label: "Plan revise limit", hint: "After this many revise rounds on the same FRD, stop and ask a person; 3 by default" },
+  { key: "stage_home_keep_days", label: "Stage home keep days", hint: "Days a finished stage home is kept before pruning; 0 deletes it at once" },
+  { key: "min_free_space_gb", label: "Minimum free space (GB)", hint: "Below this, agentflow pauses new stages and asks for attention; 20 by default" }
+];
+var COORDINATOR_FIELDS = [
+  { key: "coordinator_check_minutes", label: "Coordinator check minutes", hint: "Minutes between coordinator checks; 0 turns the coordinator off" },
+  { key: "coordinator_runs_per_day", label: "Coordinator runs per day", hint: "How many coordinator runs may start in a day; 0 means no cap" },
+  { key: "coordinator_timeout", label: "Coordinator timeout", hint: "A duration such as 30m, for one coordinator run" },
+  { key: "coordinator_actions_per_run", label: "Coordinator actions per run", hint: "How many of one run's actions are applied; the rest are skipped and logged" },
+  { key: "coordinator_runbook", label: "Coordinator runbook", hint: "File the runbook section of the prompt is read from, such as ~/work/coordinator/BEAM-COORD.md" }
 ];
 var EXECUTION_FIELDS = [
   { key: "verify_slots", label: "Verify slots", hint: "Verify and merge stages that run at once, 1 to 64" },
@@ -1803,6 +1826,11 @@ var defaultSettingsDeps = () => ({
   serviceHold: api.serviceHold,
   holdService: api.holdService,
   liftHold: api.liftHold,
+  pruneStageHomes: api.pruneStageHomes,
+  peers: (o) => api.peers(o),
+  invitePeer: api.invitePeer,
+  acceptPeer: api.acceptPeer,
+  revokePeer: api.revokePeer,
   pickDir: (start) => pickDirectory(start),
   notify: (m) => void showToast4(m, "success")
 });
@@ -1824,6 +1852,7 @@ var SettingsView = class {
     this.svcHost = h("div", { attrs: { "data-role": "service" } });
     this.svcTimer = null;
     this.rootsHost = h("div", { class: "wizard-list", attrs: { "data-role": "browse-roots" } });
+    this.peersHost = h("div", { class: "wizard-list", attrs: { "data-role": "peers" } });
     this.dirty = false;
     this.auto = null;
     this.off = null;
@@ -1984,6 +2013,81 @@ var SettingsView = class {
       button("Add folder", () => void this.addRoot(edit), { field: "add-root", icon: "add" })
     );
   }
+  /** renderPeers lists paired nodes and offers invite/accept/revoke (AF-24). */
+  async renderPeers() {
+    const d = this.deps;
+    if (!d.peers) return;
+    let view;
+    try {
+      view = await d.peers({ quiet: true });
+    } catch {
+      return;
+    }
+    const reload = () => {
+      void this.renderPeers();
+    };
+    const rows = view.peers.map((p) => h(
+      "div",
+      { class: "inline-row", attrs: { "data-peer": p.name } },
+      h("code", { text: `${p.name} -> ${p.base_url}` }),
+      badge(p.enabled ? "enabled" : "off", p.enabled ? "ok" : "warn"),
+      h("span", { class: "field-hint", text: p.last_error || (p.last_ok ? `last ok ${new Date(p.last_ok * 1e3).toLocaleString()}` : "never reached") }),
+      button("Revoke", () => {
+        void (async () => {
+          try {
+            await d.revokePeer?.(p.name);
+          } catch {
+            return;
+          }
+          reload();
+        })();
+      }, { field: "peer-revoke", icon: "remove" })
+    ));
+    const inviteName = textInput("peer_invite_name", "", { placeholder: "builder" });
+    const inviteOut = h("div", { class: "field-hint", attrs: { "data-role": "peer-invite-code" } });
+    const aURL = textInput("peer_a_url", "", { placeholder: "http://a:8788" });
+    const code = textInput("peer_code", "", { placeholder: "pairing code" });
+    const name = textInput("peer_name", "", { placeholder: "name for that node" });
+    const bURL = textInput("peer_b_url", "", { placeholder: "http://b:8788" });
+    replace(
+      this.peersHost,
+      ...rows,
+      h(
+        "div",
+        { class: "inline-row" },
+        inviteName,
+        button("Create pairing code", () => {
+          void (async () => {
+            try {
+              const r = await d.invitePeer?.(inviteName.value.trim());
+              if (r) replace(inviteOut, h("p", { text: `Code: ${r.code}` }), h("p", { text: `On the other node use a_url ${r.a_url}` }));
+            } catch {
+              return;
+            }
+          })();
+        }, { field: "peer-invite", icon: "add" })
+      ),
+      inviteOut,
+      h(
+        "div",
+        { class: "inline-row" },
+        aURL,
+        code,
+        name,
+        bURL,
+        button("Accept invitation", () => {
+          void (async () => {
+            try {
+              await d.acceptPeer?.({ a_url: aURL.value.trim(), code: code.value.trim(), name: name.value.trim(), b_url: bURL.value.trim() });
+            } catch {
+              return;
+            }
+            reload();
+          })();
+        }, { field: "peer-accept", icon: "add" })
+      )
+    );
+  }
   async addRoot(edit) {
     const chosen = await this.deps.pickDir(this.roots[this.roots.length - 1] ?? "");
     if (chosen !== null && !this.roots.includes(chosen)) edit([...this.roots, chosen]);
@@ -2000,6 +2104,14 @@ var SettingsView = class {
   /** saveNow saves a pending change now (what the pause would do). */
   saveNow() {
     return this.auto?.flush() ?? Promise.resolve();
+  }
+  async pruneStageHomes() {
+    try {
+      const r = await this.deps.pruneStageHomes();
+      this.deps.notify(`Pruned ${r.pruned} stage homes`);
+    } catch (err) {
+      this.deps.notify(err instanceof Error ? err.message : String(err));
+    }
   }
   body() {
     const body = {};
@@ -2026,6 +2138,7 @@ var SettingsView = class {
     const limits = h("div", { class: "profile-fields" }, ...LIMIT_FIELDS.map((f) => this.row(f)));
     const exec = h("div", { class: "profile-fields" }, ...EXECUTION_FIELDS.map((f) => this.row(f)));
     const backlog = h("div", { class: "profile-fields" }, ...BACKLOG_FIELDS.map((f) => this.row(f)));
+    const coord = h("div", { class: "profile-fields" }, ...COORDINATOR_FIELDS.map((f) => this.row(f)));
     const path2 = this.row({ key: "opencode_path", label: "opencode path", hint: "Program to run" });
     const bcUrl = this.row({ key: "botchat_url", label: "BotChat address", hint: "e.g. https://botchat.example.net; empty turns the relay off" });
     const dispatch2 = checkbox("botchat_dispatch", str(this.values.botchat_mode) === "dispatch");
@@ -2047,14 +2160,18 @@ var SettingsView = class {
       section("Limits", limits),
       section("Execution", exec),
       section("Backlog", backlog),
+      section("Coordinator", coord),
       section("opencode", path2, this.ocHost),
       section("BotChat", bcUrl, bcKey, bcMode.el),
       section("Service", this.svcHost),
+      section("Peers", this.peersHost),
       section("Browse limit", this.rootsHost),
+      section("Stage homes", h("div", { class: "row-actions" }, button("Prune stage homes now", () => void this.pruneStageHomes(), { field: "prune-stage-homes", icon: "remove", word: true }))),
       this.errors.general,
       h("div", { class: "settings-actions" }, this.auto.status)
     );
     replace(this.host, root);
+    void this.renderPeers();
     this.auto.watch(root);
   }
 };
@@ -2106,8 +2223,8 @@ function budgetBar(b) {
 function effortSettings(ef, frdText, deps, onSaved) {
   const errors = new FormErrors();
   const deliberate = checkbox("effort_deliberate", ef.deliberate);
-  const tokens = textInput("budget_tokens", ef.budget_tokens ? String(ef.budget_tokens) : "", { type: "number", placeholder: "no limit" });
-  const minutes = textInput("budget_minutes", ef.budget_seconds ? String(Number((ef.budget_seconds / 60).toFixed(2))) : "", { type: "number", placeholder: "no limit" });
+  const tokens = textInput("budget_tokens", ef.budget_tokens ? String(ef.budget_tokens) : "", { type: "number", placeholder: "unlimited" });
+  const minutes = textInput("budget_minutes", ef.budget_seconds ? String(Number((ef.budget_seconds / 60).toFixed(2))) : "", { type: "number", placeholder: "unlimited" });
   const triggers = ef.deliberate ? [] : deliberateTriggers(frdText);
   const suggestion = triggers.length === 0 ? null : h(
     "div",
@@ -2147,11 +2264,11 @@ function effortSettings(ef, frdText, deps, onSaved) {
     h(
       "div",
       { class: "profile-fields" },
-      errors.add("budget_tokens", fieldRow("Token budget", tokens, "Runner tokens for the whole effort; blank is no limit")).el,
+      errors.add("budget_tokens", fieldRow("Token budget", tokens, "Runner tokens for the whole effort; blank is unlimited (the default). Only an effort with a budget is auto-raised or stopped")).el,
       errors.add("budget_seconds", fieldRow(
         "Time budget (minutes)",
         minutes,
-        "Total stage run time, so stages running in parallel add up; blank is no limit. From 90% no new task starts; at 100% the run stops"
+        "Total stage run time, so stages running in parallel add up; blank is unlimited. From 90% no new task starts; at 100% the run stops"
       )).el
     ),
     errors.general,
@@ -2189,6 +2306,7 @@ var opencodeLike = /* @__PURE__ */ new Set(["opencode", "kilo"]);
 var checkPollMs = 3e3;
 var defaultBackendsDeps = () => ({
   backends: api.backends,
+  backendUsage: api.backendUsage,
   createBackend: api.createBackend,
   probeBackend: api.probeBackend,
   patchBackend: api.patchBackend,
@@ -2249,6 +2367,8 @@ var BackendsView = class {
     this.holds = /* @__PURE__ */ new Set();
     /** The last seeded-defect reviewer check of each backend (H32), refreshed while one runs. */
     this.evals = /* @__PURE__ */ new Map();
+    /** Metered token usage by backend (AF-20), refreshed with the list. */
+    this.usage = /* @__PURE__ */ new Map();
     /** role -> rows being edited; present only while the role has unsaved edits. */
     this.drafts = /* @__PURE__ */ new Map();
     this.limitsSlug = "";
@@ -2301,6 +2421,13 @@ var BackendsView = class {
         this.holds = new Set((await this.deps.holds()).map((x) => x.backend + "\0" + x.model));
       } catch {
       }
+      this.usage = /* @__PURE__ */ new Map();
+      await Promise.all(backends.filter((b) => b.metered).map(async (b) => {
+        try {
+          this.usage.set(b.name, await this.deps.backendUsage(b.name));
+        } catch {
+        }
+      }));
       await Promise.all(backends.map(async (b) => {
         try {
           this.checks.set(b.name, await this.deps.checkStatus(b.name));
@@ -2336,6 +2463,9 @@ var BackendsView = class {
     const cap = textInput("window_cap_tokens", initial?.window_cap_tokens ? String(initial.window_cap_tokens) : "", { type: "number", placeholder: "no cap" });
     const hosted = checkbox("hosted", initial?.hosted ?? false);
     const paid = checkbox("paid", initial?.paid ?? false);
+    const metered = checkbox("metered", initial?.metered ?? false);
+    const dailyCap = textInput("daily_token_cap", initial?.daily_token_cap ? String(initial.daily_token_cap) : "", { type: "number", placeholder: "no cap" });
+    const monthlyCap = textInput("monthly_token_cap", initial?.monthly_token_cap ? String(initial.monthly_token_cap) : "", { type: "number", placeholder: "no cap" });
     const apiKey = textInput("api_key", "", { type: "password", placeholder: initial?.has_key ? "unchanged" : "API key" });
     apiKey.setAttribute("autocomplete", "new-password");
     let clearKey = false;
@@ -2459,6 +2589,11 @@ var BackendsView = class {
         window_cap_tokens: Math.max(0, Math.round(Number(cap.value) || 0)),
         models: models.map((m) => ({ model: m.model.value.trim(), paid: m.paid.checked, max_concurrent: Number(m.max.value) || 0, context_tokens: contexts[m.model.value.trim()] ?? 0, window_tokens: Math.max(0, Math.round(Number(m.ctx.value) || 0)), tier: Number(m.tier.value) || 0 })).filter((m) => m.model !== "")
       };
+      if (initial || metered.checked || Number(dailyCap.value) > 0 || Number(monthlyCap.value) > 0) {
+        body.metered = metered.checked;
+        body.daily_token_cap = Math.max(0, Math.round(Number(dailyCap.value) || 0));
+        body.monthly_token_cap = Math.max(0, Math.round(Number(monthlyCap.value) || 0));
+      }
       if (canPickBinary()) body.cli_path = cliPath.value.trim();
       if (!builtin() && apiKey.value !== "") body.api_key = apiKey.value;
       else if (clearKey) body.api_key = "";
@@ -2493,6 +2628,9 @@ var BackendsView = class {
         errors.add("window_cap_tokens", fieldRow("Window cap (tokens)", cap, "Never extend a window past this, for a host where a long context is too slow")).el,
         errors.add("hosted", fieldRow("Hosted", hosted, "A remote service rather than your own machine")).el,
         errors.add("paid", fieldRow("Paid", paid, "Every model on it costs money")).el,
+        errors.add("metered", fieldRow("Metered", metered, "Tokens on this backend cost money; its daily and monthly caps below apply (AF-20)")).el,
+        errors.add("daily_token_cap", fieldRow("Daily token cap", dailyCap, "Runner tokens per UTC day; blank or 0 is no cap")).el,
+        errors.add("monthly_token_cap", fieldRow("Monthly token cap", monthlyCap, "Runner tokens per UTC month; blank or 0 is no cap")).el,
         keyField.el
       ),
       modelsField.el,
@@ -2578,10 +2716,12 @@ var BackendsView = class {
           { class: "row-actions" },
           h("strong", { text: b.name }),
           b.paid ? badge("paid") : null,
+          b.metered ? badge("metered", "warn") : null,
           b.hosted ? badge("hosted", "muted") : null,
           b.has_key ? badge("key set", "ok") : null,
           b.hosted && !cliTypes.has(b.api_type) && isPrivateHost(b.host) ? h("span", { class: "badge badge-warn", text: "\u26A0 hosted?", attrs: { title: "Flagged hosted, but the host is a private or local address: it may be mis-flagged. Edit the backend and untick Hosted if it runs on your own machine or network.", "data-role": "hosted-warning" } }) : null,
           b.retired ? badge("disabled", "warn") : null,
+          b.unconfined_verification ? badge("unconfined verification", "warn") : null,
           b.suspended_since ? badge("suspended: not answering", "warn") : b.down_until ? badge("unreachable", "warn") : null
         ),
         h(
@@ -2607,6 +2747,7 @@ var BackendsView = class {
         cliTypes.has(b.api_type) ? null : h("div", {}, h("label", { text: "Host" }), h("span", { text: b.host })),
         h("div", {}, h("label", { text: "API type" }), h("span", { text: b.api_type })),
         h("div", {}, h("label", { text: "Slots" }), h("span", { text: String(b.slots) })),
+        b.metered ? h("div", {}, h("label", { text: "Token caps" }), h("span", { text: `${b.daily_token_cap ? formatTokens(b.daily_token_cap) + " / day" : "no daily cap"} \xB7 ${b.monthly_token_cap ? formatTokens(b.monthly_token_cap) + " / month" : "no monthly cap"}` })) : null,
         b.retired ? null : h("div", {}, h("label", { text: "Pace" }), this.paceSelect(b)),
         b.memory_budget_mb ? h("div", {}, h("label", { text: "Memory budget" }), h("span", { text: `${Math.round(b.memory_budget_mb / 1024)} GB${b.window_cap_tokens ? `, windows capped at ${formatTokens(b.window_cap_tokens)}` : ""}` })) : null,
         h("div", { class: "profile-wide" }, h("label", { text: "Models" }), h("div", { class: "model-list" }, ...models))
@@ -2778,6 +2919,21 @@ var BackendsView = class {
     }
     await this.load();
   }
+  /** meteredUsageSection is the dashboard card that shows where metered tokens go (AF-20). */
+  meteredUsageSection() {
+    const rows = [...this.usage.values()];
+    if (rows.length === 0) return null;
+    return section(
+      "Metered usage",
+      h("p", { class: "field-hint", text: "Runner tokens per UTC day and month. A metered backend at its cap rests until the window resets; work moves to the next candidate." }),
+      h("div", { class: "profile-list" }, ...rows.map((u) => h(
+        "div",
+        { class: "profile-card", attrs: { "data-role": "metered-usage", "data-backend": u.backend } },
+        h("div", { class: "profile-header" }, h("strong", { text: u.backend }), u.at_cap ? badge(`at cap until ${new Date(u.cap_resets ?? 0).toLocaleString()} (${u.cap_window})`, "warn") : badge("under cap", "ok")),
+        h("p", { text: `Today ${formatTokens(u.day_tokens)}${u.daily_token_cap ? ` of ${formatTokens(u.daily_token_cap)}` : " (no cap)"} \xB7 this month ${formatTokens(u.month_tokens)}${u.monthly_token_cap ? ` of ${formatTokens(u.monthly_token_cap)}` : " (no cap)"}` })
+      )))
+    );
+  }
   backendsSection() {
     const addForm = this.adding ? this.backendForm(null, () => {
       this.adding = false;
@@ -2910,6 +3066,7 @@ var BackendsView = class {
         { class: "settings-host" },
         warn,
         this.backendsSection(),
+        this.meteredUsageSection(),
         this.backends.length > 0 ? this.candidatesSection() : null,
         this.projects.length > 0 || this.backends.length > 0 ? this.limitsSection() : null,
         this.configSection()
@@ -5512,7 +5669,7 @@ function tokensShort(n) {
   if (n < 1e6) return `${(n / 1e3).toFixed(1)}k`;
   return `${(n / 1e6).toFixed(1)}M`;
 }
-var ROLES2 = ["", "planner", "architect", "critic", "compiler", "worker", "reviewer", "merger"];
+var ROLES2 = ["", "planner", "architect", "critic", "compiler", "worker", "reviewer", "merger", "coordinator"];
 var StatsView = class {
   constructor(host, deps) {
     this.host = host;
@@ -5657,7 +5814,41 @@ function mountStats(host) {
 }
 
 // web/agentflow/js/seatspage.ts
+async function copyText4(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = typeof document.execCommand === "function" && document.execCommand("copy");
+    ta.remove();
+    return !!ok;
+  } catch {
+    return false;
+  }
+}
+function policyLine(p) {
+  if (!p || !p.enabled) return "nudges off";
+  if (p.paused) return "nudges paused";
+  const parts = [`nudges on (${p.trigger || "idle"}`];
+  if (p.idle_minutes > 0) parts.push(`after ${p.idle_minutes}m idle`);
+  if (p.min_gap_minutes > 0) parts.push(`gap ${p.min_gap_minutes}m`);
+  if (p.max_per_hour > 0) parts.push(`max ${p.max_per_hour}/h`);
+  if (p.quiet_hours) parts.push(`quiet ${p.quiet_hours}`);
+  return parts.join(", ") + ")";
+}
 function seatState(s) {
+  if (s.kind === "gui") return "state unknown (no terminal)";
   if (!s.running) return "no session";
   if (s.dead) return "session ended";
   if (s.halt) return `waits for the owner: ${s.halt}`;
@@ -5667,48 +5858,179 @@ var SeatsPage = class {
   constructor(host, deps) {
     this.host = host;
     this.deps = deps;
+    this.seats = [];
+    this.report = null;
+    this.mode = "";
     this.msg = "";
+    this.disposed = false;
   }
   mount() {
     void this.load();
+    this.timer = setInterval(() => {
+      if (!this.disposed) void this.load(true);
+    }, 15e3);
+    const off = subscribe((ev) => {
+      if (ev.type === "state.changed") void this.load(true);
+    });
     return () => {
+      this.disposed = true;
+      if (this.timer) clearInterval(this.timer);
+      off();
     };
   }
-  async load() {
-    let seats = [];
-    let report = null;
+  async load(quiet = false) {
     try {
       const st = await this.deps.coordStatus({ quiet: true });
-      report = st.last_run;
-      seats = await this.deps.externalSeats({ quiet: true });
-      this.render(seats, report, st.enabled ? st.dry_run ? "on, dry run" : "on" : "configured, not running");
+      this.report = st.last_run;
+      this.mode = st.enabled ? st.dry_run ? "on, dry run" : "on" : "configured, not running";
+      this.seats = await this.deps.externalSeats({ quiet: true });
+      this.render();
     } catch (err) {
+      if (quiet) return;
       replace(this.host, h("p", { class: "field-hint", text: `The coordinator module is off: ${err instanceof Error ? err.message : String(err)}` }));
     }
   }
-  render(seats, report, mode) {
+  render() {
+    const cards = this.seats.map((s) => this.card(s));
     replace(
       this.host,
-      h("h2", { text: `Hand-run seats (coordinator ${mode})` }),
+      h("h2", { text: `Hand-run seats (coordinator ${this.mode})` }),
       this.msg ? h("p", { class: "field-hint", attrs: { "data-role": "seats-msg" }, text: this.msg }) : null,
-      h("ul", { class: "seat-list" }, ...seats.map((s) => h(
-        "li",
-        { attrs: { "data-seat": s.callsign } },
-        h("strong", { text: s.callsign }),
-        h("span", { text: ` (${s.session}) \u2014 ${seatState(s)}${s.current ? `; task ${s.current}` : ""}${s.last_action ? `; ${s.last_action}` : ""}` }),
-        h("button", { text: "Queue", attrs: { type: "button", "data-role": "seat-queue" }, on: { click: () => void this.showQueue(s.callsign) } }),
-        s.nudge ? h("button", { text: "Nudge", attrs: { type: "button", "data-role": "seat-nudge" }, on: { click: () => void this.nudge(s.callsign) } }) : null
-      ))),
-      h("h3", { text: report ? `Last pass ${new Date(report.finished).toLocaleString()}${report.dry ? " (dry run)" : ""}` : "No pass yet" }),
-      report?.error ? h("p", { class: "warn-box", text: report.error }) : null,
-      h("ul", { attrs: { "data-role": "coord-decisions" } }, ...(report?.decisions ?? []).map((d) => h("li", { text: `${d.kind} ${d.task ?? ""} ${d.seat ?? ""}: ${d.detail}` }))),
+      cards.length ? h("div", { class: "seat-cards" }, ...cards) : h("p", { class: "field-hint", text: "No seats registered yet." }),
+      this.addForm(),
+      h("h3", { text: this.report ? `Last pass ${new Date(this.report.finished).toLocaleString()}${this.report.dry ? " (dry run)" : ""}` : "No pass yet" }),
+      this.report?.error ? h("p", { class: "warn-box", text: this.report.error }) : null,
+      h("ul", { attrs: { "data-role": "coord-decisions" } }, ...(this.report?.decisions ?? []).map((d) => h("li", { text: `${d.kind} ${d.task ?? ""} ${d.seat ?? ""}: ${d.detail}` }))),
       h("button", { text: "Dry run now", attrs: { type: "button", "data-role": "coord-dry" }, on: { click: () => void this.dryRun() } })
     );
+  }
+  card(s) {
+    const message = s.suggested?.message ?? "";
+    const status = s.suggested?.status ?? "";
+    const ta = h("textarea", { class: "mono", attrs: { readonly: true, rows: 4, "data-role": "seat-message" }, text: message });
+    ta.value = message;
+    const copy = h("button", {
+      text: "Copy",
+      attrs: { type: "button", "data-role": "seat-copy", "data-seat": s.callsign },
+      on: { click: () => void this.copy(message, copy) }
+    });
+    const log = (s.nudge_log ?? []).slice(-3);
+    return h(
+      "section",
+      { class: "seat-card", attrs: { "data-seat": s.callsign } },
+      h("h3", { text: `${s.callsign} (${s.kind})` }),
+      h("p", { class: "field-hint", text: `${s.where} \u2014 ${seatState(s)}; task ${s.current ?? "none"}` }),
+      h("p", { class: "field-hint", text: policyLine(s.policy) }),
+      status ? h("p", { text: `status: ${status}` }) : null,
+      message ? ta : h("p", { class: "field-hint", attrs: { "data-role": "seat-empty" }, text: "nothing to send" }),
+      h(
+        "div",
+        { class: "row-actions" },
+        message ? copy : null,
+        h("button", {
+          text: s.policy?.paused ? "Resume nudges" : "Pause nudges",
+          attrs: { type: "button", "data-role": "seat-pause", "data-seat": s.callsign },
+          on: { click: () => void this.pause(s) }
+        }),
+        h("button", {
+          text: "Queue",
+          attrs: { type: "button", "data-role": "seat-queue", "data-seat": s.callsign },
+          on: { click: () => void this.showQueue(s.callsign) }
+        }),
+        s.nudge ? h("button", {
+          text: "Nudge",
+          attrs: { type: "button", "data-role": "seat-nudge", "data-seat": s.callsign },
+          on: { click: () => void this.nudge(s.callsign) }
+        }) : null,
+        h("button", {
+          text: "Remove",
+          attrs: { type: "button", "data-role": "seat-remove", "data-seat": s.callsign },
+          on: { click: () => void this.remove(s.callsign) }
+        })
+      ),
+      ...log.map((e) => h("p", {
+        class: "field-hint",
+        text: `nudged ${new Date(e.at).toLocaleString()}${e.typed ? "" : " (not typed)"}: ${e.message.slice(0, 80)}`
+      }))
+    );
+  }
+  addForm() {
+    const callsign = h("input", { attrs: { placeholder: "callsign", "data-field": "callsign" } });
+    const kind = h(
+      "select",
+      { attrs: { "data-field": "kind" } },
+      ...["freebuff", "kilo", "opencode", "gui", "other"].map((k) => h("option", { attrs: { value: k }, text: k }))
+    );
+    const where = h("input", { attrs: { placeholder: "tmux session or GUI label", "data-field": "where" } });
+    const queue = h("input", { attrs: { placeholder: "queue file (optional)", "data-field": "queue_file" } });
+    const enabled = h("input", { attrs: { type: "checkbox", "data-field": "enabled" } });
+    return h(
+      "section",
+      { class: "seat-add" },
+      h("h3", { text: "Register a seat" }),
+      callsign,
+      kind,
+      where,
+      queue,
+      h("label", { class: "field-hint" }, enabled, " nudges on"),
+      h("button", {
+        text: "Add seat",
+        attrs: { type: "button", "data-role": "seat-add" },
+        on: { click: () => void this.add(callsign, kind, where, queue, enabled) }
+      })
+    );
+  }
+  async add(callsign, kind, where, queue, enabled) {
+    const seat = {
+      callsign: callsign.value.trim(),
+      kind: kind.value,
+      where: where.value.trim(),
+      queue_file: queue.value.trim() || void 0,
+      policy: {
+        enabled: enabled.checked,
+        trigger: "both",
+        idle_minutes: 60,
+        min_gap_minutes: 60,
+        max_per_hour: 1
+      }
+    };
+    try {
+      await this.deps.saveSeat(seat);
+      this.msg = `registered ${seat.callsign}`;
+    } catch (err) {
+      this.msg = err instanceof Error ? err.message : String(err);
+    }
+    await this.load();
+  }
+  async copy(message, b) {
+    const ok = await (this.deps.copy ?? copyText4)(message);
+    b.textContent = ok ? "Copied" : "Copy failed";
+    setTimeout(() => {
+      b.textContent = "Copy";
+    }, 1500);
+  }
+  async pause(s) {
+    try {
+      await this.deps.pauseSeat(s.callsign, !s.policy?.paused);
+      this.msg = `${s.callsign}: nudges ${s.policy?.paused ? "resumed" : "paused"}`;
+    } catch (err) {
+      this.msg = err instanceof Error ? err.message : String(err);
+    }
+    await this.load();
+  }
+  async remove(cs) {
+    try {
+      await this.deps.deleteSeat(cs);
+      this.msg = `removed ${cs}`;
+    } catch (err) {
+      this.msg = err instanceof Error ? err.message : String(err);
+    }
+    await this.load();
   }
   async showQueue(cs) {
     try {
       const q = await this.deps.seatQueue(cs);
-      this.msg = "";
+      this.msg = `${cs} queue: ${q.text ? "read" : "(empty)"}`;
       await this.load();
       this.host.append(h("pre", { class: "mono", attrs: { "data-role": "seat-queue-text" }, text: q.text || "(empty)" }));
     } catch (err) {
