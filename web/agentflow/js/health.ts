@@ -36,7 +36,10 @@ export class HealthBanner {
 
   async load(): Promise<void> {
     try {
-      this.health = await this.deps.health({ quiet: true });
+      const next = await this.deps.health({ quiet: true });
+      const same = this.health && healthMessage(next) === healthMessage(this.health);
+      this.health = next;
+      if (same) return;
     } catch {
       return; // an unreachable server shows no banner of its own; the views already report errors
     }

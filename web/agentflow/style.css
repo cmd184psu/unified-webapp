@@ -100,6 +100,8 @@ body {
   margin-bottom: var(--space-4);
 }
 
+.view-mount, .board-detail-slot { display: contents; }
+
 .console-body {
   display: flex;
   align-items: flex-start;

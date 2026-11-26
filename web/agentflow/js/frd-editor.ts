@@ -193,6 +193,8 @@ export class FrdEditor {
   private partErrors = new Map<number, string>();
   private splitError = '';
   private disposed = false;
+  private docRequest = 0;
+  private lastDocSnapshot = '';
   private ticker: ReturnType<typeof setInterval> | null = null;
   private clocks: Array<{ el: HTMLElement; since: number }> = [];
 
@@ -201,9 +203,9 @@ export class FrdEditor {
   mount(): () => void {
     this.off = subscribe((ev: AgentflowEvent) => {
       const mine = 'project' in ev && ev.project === this.slug;
-      if (!this.dirty && (ev.type === 'state.changed' || mine && (ev.type === 'effort.update' || ev.type === 'project.update'))) void this.load();
+      if (!this.editing && !this.dirty && (ev.type === 'state.changed' || mine && (ev.type === 'effort.update' || ev.type === 'project.update'))) void this.load(true);
     });
-    this.stopPoll = startPoll(() => !this.dirty && (isTransient(this.current?.status) || this.draft?.state === 'running'), () => this.load());
+    this.stopPoll = startPoll(() => !this.editing && !this.dirty && (isTransient(this.current?.status) || this.draft?.state === 'running'), () => this.load(true));
     void this.load();
     return () => {
       this.disposed = true;
@@ -216,27 +218,28 @@ export class FrdEditor {
     };
   }
 
-  async load(): Promise<void> {
+  async load(background = false): Promise<void> {
     try {
-      this.efforts = await this.deps.efforts(this.slug);
+      const efforts = await this.deps.efforts(this.slug);
+      if (this.disposed || (background && (this.editing || this.dirty))) return;
+      this.efforts = efforts;
     } catch {
       if (!this.loaded) return;
     }
     this.loaded = true;
     this.current = chooseEffort(this.slug, this.efforts);
-    await this.loadDoc();
+    await this.loadDoc(background);
   }
 
-  private async loadDoc(): Promise<void> {
-    this.latest = null;
-    this.viewing = null;
-    this.revisions = [];
-    this.dirty = false;
+  private async loadDoc(background = false): Promise<void> {
+    const request = ++this.docRequest;
     const ef = this.current;
     if (ef) {
+      let latest: DocView<FRD> | null = null;
+      let revisions: DocView[] = [];
       try {
-        this.latest = await this.deps.frd(this.slug, ef.id, { quiet: true });
-        this.revisions = await this.deps.frdRevisions(this.slug, ef.id);
+        latest = await this.deps.frd(this.slug, ef.id, { quiet: true });
+        revisions = await this.deps.frdRevisions(this.slug, ef.id);
       } catch (err) {
         if (!(err instanceof ApiError && err.status === 404)) void alertDialog(err instanceof Error ? err.message : String(err));
       }
@@ -246,10 +249,17 @@ export class FrdEditor {
       const [draft, dod, size, parts] = await Promise.all([
         this.deps.draftState(this.slug, ef.id, q).catch(none),
         this.deps.definitionOfDone(this.slug, q).catch(none),
-        this.latest ? this.deps.frdSize(this.slug, ef.id, q).catch(none) : null,
+        latest ? this.deps.frdSize(this.slug, ef.id, q).catch(none) : null,
         this.deps.frdParts(this.slug, ef.id, q).catch(none),
       ]);
-      if (this.disposed) return;
+      if (this.disposed || request !== this.docRequest || (background && (this.dirty || this.editing))) return;
+      const snapshot = JSON.stringify([this.efforts, ef.id, latest, revisions, draft, dod, size, parts]);
+      if (background && snapshot === this.lastDocSnapshot) return;
+      this.lastDocSnapshot = snapshot;
+      this.latest = latest;
+      this.revisions = revisions;
+      if (!background) this.viewing = null;
+      this.dirty = false;
       if (this.draft?.state === 'running' && draft?.state === 'idle' && this.draft.purpose !== 'split' && this.draft.purpose !== 'polish' && this.desc.trim() === this.sentDesc) this.desc = '';
       this.draft = draft;
       this.draftError = '';
@@ -259,6 +269,11 @@ export class FrdEditor {
       this.form = new FrdForm(this.latest?.json ?? blankFRD(this.slug, ef), () => { this.dirty = true; this.auto?.touch(); });
       this.armAuto();
     } else {
+      if (background && this.lastDocSnapshot === 'empty') return;
+      this.lastDocSnapshot = 'empty';
+      this.latest = this.viewing = null;
+      this.revisions = [];
+      this.dirty = false;
       this.form = null;
       this.auto?.stop();
     }

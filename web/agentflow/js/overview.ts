@@ -205,7 +205,12 @@ export class Overview {
     }
   }
 
+  private lastView = '';
+
   render(): void {
+    const next = JSON.stringify([this.loaded, this.dropping, this.rows, [...this.done], [...this.git]]);
+    if (next === this.lastView) return;
+    this.lastView = next;
     if (!this.loaded) {
       replace(this.host, h('p', { class: 'field-hint', text: 'Loading projects…' }));
       return;
