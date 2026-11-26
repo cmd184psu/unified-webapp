@@ -6,6 +6,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strconv"
 )
@@ -65,29 +66,163 @@ func (s *Store) StageHomeCandidates(ctx context.Context, cutoff int64, after Sta
 	return candidates, nil
 }
 
-// RetireStageHome pins both the stage and its completion timestamp. The store
-// serializes ownership changes through the bounded removal callback. A missing
-// home is retired without credit, including after interruption before commit.
-func (s *Store) RetireStageHome(ctx context.Context, c StageHomeCandidate, cutoff int64, reason string,
-	remove func() (bool, error)) (removed bool, err error) {
-	err = s.WithTx(ctx, func(tx *sql.Tx) error {
-		var id int64
-		if err := tx.QueryRowContext(ctx, `SELECT s.id`+stageHomeSelection+
-			` AND s.id = ? AND s.finished = ?`, cutoff, c.ID, c.Finished).Scan(&id); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil
-			}
-			return err
-		}
-		var err error
-		removed, err = remove()
+// StageHomeClaim persists the identities checked before the home is renamed.
+// The event ID reserves a unique quarantine name for this claim.
+type StageHomeClaim struct {
+	StageHomeCandidate
+	Reason    string
+	Directory StageHomeIdentity
+	Home      StageHomeIdentity
+	Event     int64
+	Detached  bool
+}
+
+type StageHomeIdentity struct {
+	Device uint64
+	Inode  uint64
+}
+
+const (
+	stageHomeJournal = "stage_home_retirement"
+	stageHomeActive  = "active"
+	stageHomeClaimed = "stage.home_claimed"
+	stageHomeMoved   = "stage.home_detached"
+	stageHomeClosed  = "stage.home_claim_closed"
+)
+
+func readStageHomeClaim(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) (StageHomeClaim, error) {
+	var claim StageHomeClaim
+	var id int64
+	var action, raw string
+	err := db.QueryRowContext(ctx, `SELECT id, action, detail_json FROM events
+		WHERE subject_type = ? AND subject_id = ? ORDER BY id DESC LIMIT 1`, stageHomeJournal, stageHomeActive).
+		Scan(&id, &action, &raw)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && action == stageHomeClosed) {
+		return claim, nil
+	}
+	if err != nil {
+		return claim, err
+	}
+	if action != stageHomeClaimed && action != stageHomeMoved {
+		return claim, errors.New("invalid stage home journal action")
+	}
+	if err := json.Unmarshal([]byte(raw), &claim); err != nil {
+		return StageHomeClaim{}, err
+	}
+	if action == stageHomeClaimed {
+		claim.Event = id
+	}
+	claim.Detached = action == stageHomeMoved
+	if claim.ID <= 0 || claim.Finished <= 0 || claim.Event <= 0 || claim.Directory.Inode == 0 || claim.Home.Inode == 0 {
+		return StageHomeClaim{}, errors.New("invalid stage home claim")
+	}
+	return claim, nil
+}
+
+func (s *Store) StageHomeClaim(ctx context.Context) (StageHomeClaim, error) {
+	return readStageHomeClaim(ctx, s.db)
+}
+
+func stageHomeEligible(ctx context.Context, tx *sql.Tx, c StageHomeCandidate, cutoff int64) error {
+	var id int64
+	return tx.QueryRowContext(ctx, `SELECT s.id`+stageHomeSelection+
+		` AND s.id = ? AND s.finished = ?`, cutoff, c.ID, c.Finished).Scan(&id)
+}
+
+func (s *Store) ClaimStageHome(ctx context.Context, claim StageHomeClaim, cutoff int64) (StageHomeClaim, error) {
+	if claim.ID <= 0 || claim.Finished <= 0 || claim.Directory.Inode == 0 || claim.Home.Inode == 0 ||
+		claim.Event != 0 || claim.Detached || claim.Reason == "" {
+		return StageHomeClaim{}, errors.New("invalid stage home claim")
+	}
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		current, err := readStageHomeClaim(ctx, tx)
 		if err != nil {
 			return err
 		}
-		_, err = AppendEvent(tx, "system", "stage.home_retired", "stage", strconv.FormatInt(id, 10), map[string]any{
-			"reason": reason, "removed": removed, "finished": c.Finished,
-		})
+		if current.Event != 0 {
+			return ErrConflict
+		}
+		if err := stageHomeEligible(ctx, tx, claim.StageHomeCandidate, cutoff); err != nil {
+			return err
+		}
+		claim.Event, err = AppendEvent(tx, "system", stageHomeClaimed, stageHomeJournal, stageHomeActive, claim)
 		return err
 	})
-	return removed && err == nil, err
+	if errors.Is(err, sql.ErrNoRows) {
+		return StageHomeClaim{}, nil
+	}
+	return claim, err
+}
+
+// DetachStageHome checks ownership again under a SQLite write transaction.
+// Quarantine is committed before any contents are removed. If interrupted
+// during rename, recovery recognizes the already isolated original inode.
+func (s *Store) DetachStageHome(ctx context.Context, claim StageHomeClaim, quarantineExists bool,
+	move func() error) (bool, error) {
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		current, err := readStageHomeClaim(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if current != claim || claim.Detached {
+			return ErrConflict
+		}
+		if _, err := AppendEvent(tx, "system", stageHomeMoved, stageHomeJournal, stageHomeActive, claim); err != nil {
+			return err
+		}
+		if !quarantineExists {
+			if err := stageHomeEligible(ctx, tx, claim.StageHomeCandidate, claim.Finished); err != nil {
+				return err
+			}
+		}
+		return move()
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func appendStageHomeRetired(tx *sql.Tx, c StageHomeCandidate, reason string, removed bool) error {
+	_, err := AppendEvent(tx, "system", "stage.home_retired", "stage", strconv.FormatInt(c.ID, 10), map[string]any{
+		"reason": reason, "removed": removed, "finished": c.Finished,
+	})
+	return err
+}
+
+// CloseStageHomeClaim closes the same active claim inside the result
+// transaction. A recovered removal receives credit only once.
+func (s *Store) CloseStageHomeClaim(ctx context.Context, claim StageHomeClaim, retire, removed bool) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		current, err := readStageHomeClaim(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if current != claim || (removed && (!retire || !claim.Detached)) {
+			return ErrConflict
+		}
+		if retire {
+			if err := appendStageHomeRetired(tx, claim.StageHomeCandidate, claim.Reason, removed); err != nil {
+				return err
+			}
+		}
+		_, err = AppendEvent(tx, "system", stageHomeClosed, stageHomeJournal, stageHomeActive, claim)
+		return err
+	})
+}
+
+// RetireMissingStageHome never claims removal credit for an absent home.
+func (s *Store) RetireMissingStageHome(ctx context.Context, c StageHomeCandidate, cutoff int64, reason string) error {
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		if err := stageHomeEligible(ctx, tx, c, cutoff); err != nil {
+			return err
+		}
+		return appendStageHomeRetired(tx, c, reason, false)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	return err
 }

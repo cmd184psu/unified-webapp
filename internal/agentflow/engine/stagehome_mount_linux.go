@@ -17,3 +17,7 @@ func stageHomeMountID(fd int) (uint64, error) {
 	}
 	return st.Mnt_id, nil
 }
+
+func stageHomeRename(fd int, from, to string) error {
+	return unix.Renameat2(fd, from, fd, to, unix.RENAME_NOREPLACE)
+}

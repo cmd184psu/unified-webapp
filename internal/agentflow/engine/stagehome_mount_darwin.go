@@ -3,7 +3,10 @@
 
 package engine
 
-import "syscall"
+import (
+	"golang.org/x/sys/unix"
+	"syscall"
+)
 
 func stageHomeMountID(fd int) (uint64, error) {
 	var st syscall.Statfs_t
@@ -11,4 +14,8 @@ func stageHomeMountID(fd int) (uint64, error) {
 		return 0, err
 	}
 	return uint64(uint32(st.Fsid.Val[0]))<<32 | uint64(uint32(st.Fsid.Val[1])), nil
+}
+
+func stageHomeRename(fd int, from, to string) error {
+	return unix.RenameatxNp(fd, from, fd, to, unix.RENAME_EXCL)
 }

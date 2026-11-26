@@ -204,19 +204,35 @@ func (e *Engine) pruneStageHomeBatch(ctx context.Context, cutoff int64, reason s
 	defer e.stageHomeBatchMu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, stageHomePassBudget)
 	defer cancel()
+	r, err := openStageHomeRetirement(e.deps.DataDir)
+	if err != nil || r == nil {
+		return 0, err
+	}
+	defer r.close()
+	count, err := e.resumeStageHomeRetirement(ctx, r)
+	if err != nil {
+		return count, err
+	}
+	if count > 0 && continuePruning != nil {
+		keepGoing, err := continuePruning()
+		if err != nil || !keepGoing {
+			delete(e.stageHomeCursor, reason)
+			return count, err
+		}
+	}
 	if e.stageHomeCursor == nil {
 		e.stageHomeCursor = make(map[string]store.StageHomeCandidate)
 	}
-	candidates, err := e.deps.Store.StageHomeCandidates(ctx, cutoff, e.stageHomeCursor[reason], stageHomeBatchSize)
+	limit := stageHomeBatchSize - count
+	candidates, err := e.deps.Store.StageHomeCandidates(ctx, cutoff, e.stageHomeCursor[reason], limit)
 	if err != nil {
-		return 0, err
+		return count, err
 	}
-	count := 0
 	for _, c := range candidates {
 		if err := ctx.Err(); err != nil {
 			return count, err
 		}
-		removed, err := e.pruneStageHomeCandidate(ctx, c, cutoff, reason)
+		removed, err := e.retireStageHomeCandidate(ctx, r, c, cutoff, reason)
 		if err != nil && !errors.Is(err, errStageHomeProtected) {
 			return count, err
 		}
@@ -233,21 +249,27 @@ func (e *Engine) pruneStageHomeBatch(ctx context.Context, cutoff int64, reason s
 			}
 		}
 	}
-	if len(candidates) < stageHomeBatchSize {
+	if len(candidates) < limit {
 		delete(e.stageHomeCursor, reason)
 	}
 	return count, nil
 }
 
 func (e *Engine) pruneStageHomeCandidate(ctx context.Context, c store.StageHomeCandidate, cutoff int64, reason string) (bool, error) {
-	e.stageHomeUseMu.Lock()
-	defer e.stageHomeUseMu.Unlock()
-	if e.stageHomeUsers[c.ID] != 0 {
-		return false, errStageHomeProtected
+	r, err := openStageHomeRetirement(e.deps.DataDir)
+	if err != nil || r == nil {
+		return false, err
 	}
-	return e.deps.Store.RetireStageHome(ctx, c, cutoff, reason, func() (bool, error) {
-		return deleteStageHome(ctx, e.deps.DataDir, c.ID)
-	})
+	defer r.close()
+	active, err := e.deps.Store.StageHomeClaim(ctx)
+	if err != nil {
+		return false, err
+	}
+	count, err := e.resumeStageHomeRetirement(ctx, r)
+	if err != nil || (count != 0 && active.ID == c.ID) {
+		return count != 0, err
+	}
+	return e.retireStageHomeCandidate(ctx, r, c, cutoff, reason)
 }
 
 func (e *Engine) useStageHome(id int64) func() {

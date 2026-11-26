@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -299,6 +300,9 @@ func (e *Engine) Start(ctx context.Context) error {
 	}
 	if _, err := e.reconcile(ctx, true); err != nil {
 		return fmt.Errorf("reconcile at start: %w", err)
+	}
+	if err := e.recoverStageHomeRetirement(ctx); err != nil {
+		log.Printf("agentflow: recover stage home retirement: %v", err)
 	}
 	if err := e.Resume(ctx); err != nil {
 		return err
