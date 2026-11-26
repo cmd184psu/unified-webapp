@@ -102,6 +102,7 @@ var migrations = []migration{
 	{55, migration55SQL},
 	{56, migration56SQL},
 	{57, migration57PeerVisibilitySQL},
+	{58, transferSchema()},
 }
 
 // migration51SQL (AF-22) adds the decision_inbox table: pending ruling additions

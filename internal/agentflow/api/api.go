@@ -63,7 +63,8 @@ type ReviewRunner interface {
 
 // API serves the agentflow routes.
 type API struct {
-	deps Deps
+	deps       Deps
+	transferOS string // optional host override for the two-node fixture
 	// bus carries the event stream (RC5, UI3).
 	bus *broker.Broker
 

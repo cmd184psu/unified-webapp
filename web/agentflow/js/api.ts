@@ -1092,6 +1092,7 @@ export const api = {
   invitePeer: (name: string): Promise<{ code: string; a_url: string }> => send('POST', '/api/peers/invite', { name }),
   acceptPeer: (p: { a_url: string; code: string; name: string; b_url?: string; host_header?: string }): Promise<unknown> =>
     send('POST', '/api/peers/accept', p),
+  moveWork: (name: string, body: { request_id: string; project: string; effort?: number; preview: boolean }): Promise<{compatible: boolean} | Array<{status: string; blocker?: string}>> => send('POST', `/api/peers/${enc(name)}/delegate`, body),
   revokePeer: (name: string): Promise<unknown> => send('DELETE', `/api/peers/${enc(name)}`),
 
   modelStats: (project = ''): Promise<ModelStat[]> => get(`/api/stats/models${project ? `?project=${enc(project)}` : ''}`),

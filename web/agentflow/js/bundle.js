@@ -122,6 +122,7 @@ var api = {
   peers: (o) => get("/api/peers", o),
   invitePeer: (name) => send("POST", "/api/peers/invite", { name }),
   acceptPeer: (p) => send("POST", "/api/peers/accept", p),
+  moveWork: (name, body) => send("POST", `/api/peers/${enc(name)}/delegate`, body),
   revokePeer: (name) => send("DELETE", `/api/peers/${enc(name)}`),
   modelStats: (project = "") => get(`/api/stats/models${project ? `?project=${enc(project)}` : ""}`),
   strikeHistory: (project = "", limit = 50) => get(`/api/strikes?limit=${limit}${project ? `&project=${enc(project)}` : ""}`),
@@ -2178,6 +2179,7 @@ var defaultSettingsDeps = () => ({
   invitePeer: api.invitePeer,
   acceptPeer: api.acceptPeer,
   revokePeer: api.revokePeer,
+  moveWork: api.moveWork,
   pickDir: (start) => pickDirectory(start),
   notify: (m) => void showToast4(m, "success")
 });
@@ -2367,6 +2369,50 @@ var SettingsView = class {
     );
   }
   /** renderPeers lists paired nodes and offers invite/accept/revoke (AF-24). */
+  moveForm(peer) {
+    const project = textInput("transfer_project", "", { placeholder: "Project slug" });
+    const effort = textInput("transfer_effort", "", { placeholder: "Effort ID (blank for project)" });
+    const status = h("span", { attrs: { role: "status" } });
+    let approved = "", id = "", busy = false;
+    const action = button("Check move", () => {
+      void (async () => {
+        if (busy || !this.deps.moveWork) return;
+        const slug = project.value.trim(), num = effort.value.trim(), scope = JSON.stringify([slug, num]);
+        if (!slug || num !== "" && (!/^\d+$/.test(num) || !Number.isSafeInteger(Number(num)) || Number(num) < 1)) {
+          status.textContent = "Enter a project and an optional positive effort ID.";
+          return;
+        }
+        const preview = approved !== scope;
+        if (preview) {
+          id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (v) => v.toString(16).padStart(2, "0")).join("");
+        }
+        busy = true;
+        action.setAttribute("disabled", "");
+        try {
+          const result = await this.deps.moveWork(peer, { project: slug, effort: num ? Number(num) : void 0, request_id: id, preview });
+          if (Array.isArray(result)) {
+            status.textContent = result.map((r) => r.blocker || r.status).join(", ") || "Future placement recorded.";
+            action.textContent = "Refresh move";
+          } else if (result.compatible) {
+            approved = scope;
+            action.textContent = "Confirm move";
+            status.textContent = num ? `Move effort ${num} to ${peer}.` : `Move open and future efforts to ${peer}.`;
+          }
+        } catch (error) {
+          status.textContent = error instanceof Error ? error.message : "Move unavailable";
+        } finally {
+          busy = false;
+          action.removeAttribute("disabled");
+        }
+      })();
+    }, { field: "peer-transfer" });
+    for (const input of [project, effort]) input.addEventListener("input", () => {
+      approved = "";
+      action.textContent = "Check move";
+      status.textContent = "";
+    });
+    return h("div", { class: "inline-row" }, project, effort, action, status);
+  }
   async renderPeers() {
     const d = this.deps;
     if (!d.peers) return;
@@ -2385,6 +2431,7 @@ var SettingsView = class {
       h("code", { text: `${p.name} -> ${p.base_url}` }),
       badge(p.enabled ? "enabled" : "off", p.enabled ? "ok" : "warn"),
       h("span", { class: "field-hint", text: p.last_error || (p.last_ok ? `last ok ${new Date(p.last_ok * 1e3).toLocaleString()}` : "never reached") }),
+      this.moveForm(p.name),
       button("Revoke", () => {
         void (async () => {
           try {

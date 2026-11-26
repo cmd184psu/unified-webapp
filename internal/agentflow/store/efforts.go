@@ -36,7 +36,7 @@ func requireEffort(ctx context.Context, q querier, id int64) (model.Effort, erro
 func activeEffort(ctx context.Context, q querier, project string, except int64) (int64, error) {
 	var id int64
 	err := q.QueryRowContext(ctx, `SELECT id FROM efforts WHERE project = ? AND id <> ?
-		AND status NOT IN ('complete', 'abandoned')`, project, except).Scan(&id)
+		AND execution_peer='' AND status NOT IN ('complete', 'abandoned','ready')`, project, except).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -106,7 +106,7 @@ func (s *Store) ActiveEffort(ctx context.Context, project string) (model.Effort,
 // priority first and then oldest first, so the backlog and auto-start see the
 // same order (AF-15).
 func (s *Store) ListReadyEfforts(ctx context.Context) ([]model.Effort, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+effortCols+` FROM efforts WHERE status = 'ready'
+	rows, err := s.db.QueryContext(ctx, `SELECT `+effortCols+` FROM efforts WHERE execution_peer='' AND status='ready' AND NOT EXISTS(SELECT 1 FROM delegations d WHERE d.effort=efforts.id AND d.direction='out' AND d.status='draining')
 		ORDER BY priority DESC, created ASC, id ASC`)
 	if err != nil {
 		return nil, err
@@ -125,7 +125,7 @@ func (s *Store) ListReadyEfforts(ctx context.Context) ([]model.Effort, error) {
 
 // CountEffortsByStatus counts efforts in one status; project is empty for all.
 func (s *Store) CountEffortsByStatus(ctx context.Context, project, status string) (int, error) {
-	q := `SELECT COUNT(*) FROM efforts WHERE status = ?`
+	q := `SELECT COUNT(*) FROM efforts WHERE execution_peer='' AND status = ?`
 	args := []any{status}
 	if project != "" {
 		q += ` AND project = ?`

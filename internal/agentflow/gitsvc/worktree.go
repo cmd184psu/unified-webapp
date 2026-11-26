@@ -2,6 +2,7 @@ package gitsvc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -253,5 +254,38 @@ func (s *Service) pruneLocked(ctx context.Context, repo string) error {
 		return nil
 	}
 	_, err = s.run(ctx, repo, "worktree", "prune", "--expire", "now")
+	return err
+}
+
+// AttachReturnedBranch switches only an existing, clean, managed integration
+// worktree. A diverged or operator-edited checkout requires local review.
+func (s *Service) AttachReturnedBranch(ctx context.Context, repo, project, effort, oldBranch, newBranch string) error {
+	path, err := s.IntegrationPath(project, effort)
+	if err != nil {
+		return err
+	}
+	unlock := s.lockRepo(ctx, repo)
+	defer unlock()
+	entry, err := s.registered(ctx, repo, path)
+	if errors.Is(err, ErrNotRegistered) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if entry.Branch == newBranch {
+		return nil
+	}
+	if entry.Branch != oldBranch || !s.owned(ctx, repo, newBranch) {
+		return ErrForeignBranch
+	}
+	clean, err := s.run(ctx, path, "status", "--porcelain")
+	if err != nil || clean != "" {
+		return fmt.Errorf("integration worktree has local edits")
+	}
+	if _, err = s.run(ctx, repo, "merge-base", "--is-ancestor", entry.Head, newBranch); err != nil {
+		return err
+	}
+	_, err = s.run(ctx, path, "-c", "core.hooksPath=/dev/null", "switch", "--no-guess", newBranch)
 	return err
 }

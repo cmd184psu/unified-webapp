@@ -69,6 +69,10 @@ const protocolVersion = 1
 
 func (a *API) registerPeers(mux muxer) {
 	// Management (platform gate, module agentflow).
+	mux.HandleFunc("POST /api/peers/{name}/delegate", a.moveWork)
+	mux.HandleFunc("POST /api/peer/delegate", a.receiveMove)
+	mux.HandleFunc("POST /api/peer/delegate/placement", a.receivePlacement)
+	mux.HandleFunc("POST /api/peer/delegate/preflight", a.transferPreflight)
 	mux.HandleFunc("GET /api/peers", a.peersList)
 	mux.HandleFunc("POST /api/peers/invite", a.peersInvite)
 	mux.HandleFunc("POST /api/peers/accept", a.peersAccept)
@@ -678,6 +682,7 @@ func (a *API) PollPeersOnce(ctx context.Context) {
 		a.peerMu.Unlock()
 		return
 	}
+	a.recoverMoves(ctx)
 	peers, err := a.deps.Store.ListPeers(ctx)
 	if err != nil {
 		return

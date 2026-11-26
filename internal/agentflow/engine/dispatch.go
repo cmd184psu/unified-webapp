@@ -309,6 +309,10 @@ func (e *Engine) dispatchOne(ctx context.Context, v *view, p store.Project) (boo
 	if err != nil {
 		return false, err
 	}
+	fenced, err := s.TransferFenced(ctx, ef.ID)
+	if err != nil || fenced {
+		return false, err
+	}
 	hash, err := s.ApprovedQueueHash(ctx, ef.ID)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil

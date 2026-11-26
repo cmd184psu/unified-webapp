@@ -167,7 +167,10 @@ func (c *Client) doOnce(ctx context.Context, method, url, key string, hostHeader
 	var r *http.Request
 	var err error
 	if body != nil {
-		b, _ := json.Marshal(body)
+		b, marshalErr := json.Marshal(body)
+		if marshalErr != nil {
+			return marshalErr
+		}
 		r, err = http.NewRequestWithContext(ctx, method, url, bytes.NewReader(b))
 	} else {
 		r, err = http.NewRequestWithContext(ctx, method, url, nil)

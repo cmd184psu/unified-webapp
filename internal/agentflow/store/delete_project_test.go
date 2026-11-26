@@ -60,6 +60,9 @@ func seedJourney(t *testing.T, s *Store, slug string) {
 	if err := s.SetRoleCandidates(ctx, "t", "project", slug, "worker", []CandidateRef{{Backend: "bk", Model: "free-model"}}); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.BeginMove(ctx, "tester", slug+"-move", "fixture", slug, 0); err != nil {
+		t.Fatal(err)
+	}
 	must(`UPDATE efforts SET status = 'complete' WHERE id = ?`, e.ID)
 }
 

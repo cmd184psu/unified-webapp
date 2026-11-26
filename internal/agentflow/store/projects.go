@@ -620,10 +620,12 @@ func (s *Store) DeleteProject(ctx context.Context, actor, slug string) error {
 		if err := requireProject(ctx, tx, slug); err != nil {
 			return err
 		}
-		if id, err := activeEffort(ctx, tx, slug, 0); err != nil {
+		var open bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM efforts WHERE project=? AND status NOT IN ('complete','abandoned'))", slug).Scan(&open); err != nil {
 			return err
-		} else if id != 0 {
-			return fmt.Errorf("project %q has active effort %d: finish or abandon the active effort first: %w", slug, id, ErrConflict)
+		}
+		if open {
+			return fmt.Errorf("project %q has open efforts: %w", slug, ErrConflict)
 		}
 		for _, q := range []string{
 			`DELETE FROM efforts WHERE project = ?`,
