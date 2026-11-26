@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
@@ -43,6 +44,8 @@ type Adapter struct {
 	ParentEnv []string
 	// KeyEnvs names the AGENTFLOW_KEY_* variables to forward from ParentEnv.
 	KeyEnvs []string
+
+	backgroundGrace time.Duration // zero uses the normal post-answer drain window
 }
 
 var _ runner.Runner = (*Adapter)(nil)
@@ -205,21 +208,35 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 
 	argv := ArgvFor(path, req, a.majorVersion(ctx, path))
 	env := childEnv(req, a.parentEnv(), a.KeyEnvs)
+	runCtx, cancelRun := context.WithCancelCause(ctx)
+	defer cancelRun(nil)
 	var cmd *exec.Cmd
 	if a.Command != nil {
-		cmd, err = a.Command(ctx, req, argv, env)
+		cmd, err = a.Command(runCtx, req, argv, env)
 		if err != nil {
 			return res, fmt.Errorf("opencode: build command: %w", err)
 		}
 	} else {
-		cmd = exec.CommandContext(ctx, argv[0], argv[1:]...)
+		cmd = exec.CommandContext(runCtx, argv[0], argv[1:]...)
+		// Only direct commands create a group here. A supplied factory owns
+		// its cancellation (including named-container cleanup).
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error {
+			if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
+				return err
+			}
+			err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			if err == syscall.ESRCH {
+				return os.ErrProcessDone
+			}
+			return err
+		}
 		cmd.Dir = req.Workdir
 		cmd.Env = env
 	}
 	// Always set stdin explicitly: an inherited open pipe hangs opencode (S1).
 	cmd.Stdin = prompt
 	tail := &tailBuffer{max: stderrTail}
-	cmd.Stderr = tail
 	if cmd.WaitDelay == 0 {
 		cmd.WaitDelay = 5 * time.Second
 	}
@@ -227,15 +244,56 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	if err != nil {
 		return res, err
 	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		stdout.Close()
+		return res, err
+	}
+	// Invoke factory cleanup once even if cancellation races pipe closure and
+	// Wait. In particular, reap a leader holding a group only after sending
+	// cancellation to its own group.
+	if cmd.Cancel != nil {
+		cmd.Cancel = sync.OnceValue(cmd.Cancel)
+	}
 	if err := cmd.Start(); err != nil {
 		return res, &runner.Error{Class: runner.ErrCrash, Msg: "start: " + err.Error(), Cause: err}
 	}
-	out, parseErr := parseStream(stdout, events, req.OnEvent)
+	// A descendant can inherit either pipe. Stop local reads independently
+	// of the factory's process/container cancellation and join both readers.
+	closed := make(chan struct{})
+	stopClose := context.AfterFunc(runCtx, func() {
+		if cmd.Cancel != nil {
+			_ = cmd.Cancel()
+		} else {
+			_ = cmd.Process.Kill()
+		}
+		stdout.Close()
+		stderr.Close()
+		close(closed)
+	})
+	stderrDone := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(tail, stderr)
+		close(stderrDone)
+	}()
+	drain := newBackgroundDrain(a.backgroundGrace, cancelRun)
+	out, parseErr := parseStream(stdout, events, func(event runner.Event) {
+		if req.Backend.APIType != KiloAPIType {
+			drain.observe(event)
+		}
+		if req.OnEvent != nil {
+			req.OnEvent(event)
+		}
+	})
 	if parseErr != nil {
-		// Reading failed: stop the child so Wait cannot block on a full pipe.
-		_, _ = io.Copy(io.Discard, stdout)
+		cancelRun(parseErr)
 	}
+	<-stderrDone
 	waitErr := cmd.Wait()
+	drain.stop()
+	if !stopClose() {
+		<-closed
+	}
 
 	res = runner.Result{Final: out.final, Events: out.events, Usage: out.usagePtr(), SessionID: out.sessionID}
 	fail := func(class runner.ErrClass, msg string, cause error) (runner.Result, error) {
@@ -247,6 +305,9 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 		return fail(runner.ErrTimeout, "deadline exceeded", ctx.Err())
 	case ctx.Err() != nil:
 		return res, ctx.Err()
+	case errors.Is(context.Cause(runCtx), errBackgroundDrain):
+		cause := context.Cause(runCtx)
+		return fail(runner.ErrTimeout, cause.Error(), cause)
 	case parseErr != nil:
 		return fail(runner.ErrCrash, "read events: "+parseErr.Error(), parseErr)
 	case out.hasError:
