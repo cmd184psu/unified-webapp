@@ -999,3 +999,83 @@ func TestBroker_RecipeRoutesNotifyExactlyOnce(t *testing.T) {
 		hh.do(t, http.MethodDelete, "/api/recipes/nope", nil)
 	})
 }
+
+func TestHandlerCreateRetryAfterDroppedResponse(t *testing.T) {
+	for _, kind := range []string{"item", "recipe", "ingredient"} {
+		t.Run(kind, func(t *testing.T) {
+			hh := newHarness(t, nil)
+			path, listPath := "/api/items", "/api/items"
+			if kind == "recipe" {
+				path, listPath = "/api/recipes", "/api/recipes"
+			} else if kind == "ingredient" {
+				recipe := mkRecipe(t, hh, "Synthetic recipe")
+				path = "/api/recipes/" + recipe.ID + "/ingredients"
+			}
+			body := map[string]string{"name": "Synthetic name", "create_key": "stable-key"}
+			// The handler commits the first request, but its response is lost.
+			dropped := hh.do(t, http.MethodPost, path, body)
+			if dropped.Code != http.StatusCreated {
+				t.Fatalf("first create: got %d: %s", dropped.Code, dropped.Body.String())
+			}
+			list := hh.do(t, http.MethodGet, listPath, nil)
+			rows := decodeJSON[[]struct {
+				ID        string `json:"id"`
+				CreateKey string `json:"create_key"`
+				Name      string `json:"name"`
+			}](t, list)
+			if len(rows) != 1 || rows[0].ID == "" || rows[0].CreateKey != "stable-key" {
+				t.Fatalf("committed rows: %+v", rows)
+			}
+			retry := hh.do(t, http.MethodPost, path, body)
+			if retry.Code != http.StatusCreated {
+				t.Fatalf("retry: got %d: %s", retry.Code, retry.Body.String())
+			}
+			identity := decodeJSON[struct {
+				ID        string `json:"id"`
+				CreateKey string `json:"create_key"`
+				Name      string `json:"name"`
+			}](t, retry)
+			if identity != rows[0] {
+				t.Fatalf("retry identity %+v differs from committed row %+v", identity, rows[0])
+			}
+			list = hh.do(t, http.MethodGet, listPath, nil)
+			rows = decodeJSON[[]struct {
+				ID        string `json:"id"`
+				CreateKey string `json:"create_key"`
+				Name      string `json:"name"`
+			}](t, list)
+			if len(rows) != 1 || rows[0] != identity {
+				t.Fatalf("rows after retry: %+v", rows)
+			}
+		})
+	}
+}
+
+func TestHandlerUnkeyedCreatesRemainIndependent(t *testing.T) {
+	for _, kind := range []string{"item", "recipe", "ingredient"} {
+		t.Run(kind, func(t *testing.T) {
+			hh := newHarness(t, nil)
+			path := "/api/items"
+			if kind == "recipe" {
+				path = "/api/recipes"
+			} else if kind == "ingredient" {
+				recipe := mkRecipe(t, hh, "Synthetic recipe")
+				path = "/api/recipes/" + recipe.ID + "/ingredients"
+			}
+			var ids []string
+			for _, name := range []string{"Synthetic one", "Synthetic two"} {
+				w := hh.do(t, http.MethodPost, path, map[string]string{"name": name})
+				if w.Code != http.StatusCreated {
+					t.Fatalf("create: got %d: %s", w.Code, w.Body.String())
+				}
+				row := decodeJSON[struct {
+					ID string `json:"id"`
+				}](t, w)
+				ids = append(ids, row.ID)
+			}
+			if ids[0] == "" || ids[1] == "" || ids[0] == ids[1] {
+				t.Fatalf("unkeyed IDs: %v", ids)
+			}
+		})
+	}
+}

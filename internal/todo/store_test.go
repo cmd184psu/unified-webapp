@@ -1,18 +1,17 @@
-package todo_test
+package todo
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
-
-	"cmd184psu/unified-webapp/internal/todo"
 )
 
-func newTempStore(t *testing.T) *todo.Store {
+func newTempStore(t *testing.T) *Store {
 	t.Helper()
-	s, err := todo.NewStore(t.TempDir())
+	s, err := NewStore(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
@@ -38,7 +37,7 @@ func TestSubjects_ListsDirectories(t *testing.T) {
 	os.MkdirAll(filepath.Join(dir, "work"), 0755)
 	os.WriteFile(filepath.Join(dir, "home", "shopping.json"), []byte(`[]`), 0644)
 
-	s, _ := todo.NewStore(dir)
+	s, _ := NewStore(dir)
 	subs, err := s.Subjects()
 	if err != nil {
 		t.Fatalf("Subjects: %v", err)
@@ -60,7 +59,7 @@ func TestSubjects_NoSyntheticIndexEntry(t *testing.T) {
 	os.MkdirAll(filepath.Join(dir, "home"), 0755)
 	os.WriteFile(filepath.Join(dir, "home", "shopping.json"), []byte(`[]`), 0644)
 
-	s, _ := todo.NewStore(dir)
+	s, _ := NewStore(dir)
 	subs, _ := s.Subjects()
 	if len(subs) != 1 {
 		t.Fatalf("want 1 subject, got %d", len(subs))
@@ -81,7 +80,7 @@ func TestSubjects_RealIndexJsonIncludedAsNormalEntry(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "home", "index.json"), []byte(`{"title":"x","list":[]}`), 0644)
 	os.WriteFile(filepath.Join(dir, "home", "shopping.json"), []byte(`[]`), 0644)
 
-	s, _ := todo.NewStore(dir)
+	s, _ := NewStore(dir)
 	subs, _ := s.Subjects()
 	if len(subs) != 1 {
 		t.Fatalf("want 1 subject, got %d", len(subs))
@@ -106,12 +105,12 @@ func TestGenerateIndex_ExcludesIndexJson(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "home", "index.json"), []byte(`{}`), 0644)
 	os.WriteFile(filepath.Join(dir, "home", "shopping.json"), []byte(`[]`), 0644)
 
-	s, _ := todo.NewStore(dir)
+	s, _ := NewStore(dir)
 	data, err := s.GenerateIndex("home")
 	if err != nil {
 		t.Fatalf("GenerateIndex: %v", err)
 	}
-	var idx todo.IndexFile
+	var idx IndexFile
 	if err := json.Unmarshal(data, &idx); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
@@ -132,7 +131,7 @@ func TestGenerateIndex_MissingDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateIndex on missing dir: %v", err)
 	}
-	var idx todo.IndexFile
+	var idx IndexFile
 	json.Unmarshal(data, &idx)
 	if len(idx.List) != 0 {
 		t.Errorf("want empty list, got %d items", len(idx.List))
@@ -145,7 +144,7 @@ func TestIndexJSONExists_False_WhenAbsent(t *testing.T) {
 	dir := t.TempDir()
 	os.MkdirAll(filepath.Join(dir, "home"), 0755)
 
-	s, _ := todo.NewStore(dir)
+	s, _ := NewStore(dir)
 	if s.IndexJSONExists("home") {
 		t.Error("want false when no index.json present")
 	}
@@ -156,7 +155,7 @@ func TestIndexJSONExists_True_WhenPresent(t *testing.T) {
 	os.MkdirAll(filepath.Join(dir, "home"), 0755)
 	os.WriteFile(filepath.Join(dir, "home", "index.json"), []byte(`{}`), 0644)
 
-	s, _ := todo.NewStore(dir)
+	s, _ := NewStore(dir)
 	if !s.IndexJSONExists("home") {
 		t.Error("want true when index.json present")
 	}
@@ -177,7 +176,7 @@ func TestReadFile_ExistingFile(t *testing.T) {
 	want := []byte(`{"title":"test","list":[]}`)
 	os.WriteFile(filepath.Join(dir, "home", "tasks.json"), want, 0644)
 
-	s, _ := todo.NewStore(dir)
+	s, _ := NewStore(dir)
 	got, err := s.ReadFile("home", "tasks.json")
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
@@ -191,7 +190,7 @@ func TestReadFile_CreatesWhenMissing(t *testing.T) {
 	dir := t.TempDir()
 	os.MkdirAll(filepath.Join(dir, "home"), 0755)
 
-	s, _ := todo.NewStore(dir)
+	s, _ := NewStore(dir)
 	data, err := s.ReadFile("home", "new.json")
 	if err != nil {
 		t.Fatalf("ReadFile missing: %v", err)
@@ -210,7 +209,7 @@ func TestReadFile_CreatesWhenMissing(t *testing.T) {
 func TestWriteFile_Persists(t *testing.T) {
 	dir := t.TempDir()
 	os.MkdirAll(filepath.Join(dir, "home"), 0755)
-	s, _ := todo.NewStore(dir)
+	s, _ := NewStore(dir)
 
 	payload := []byte(`{"title":"saved","list":[]}`)
 	if err := s.WriteFile("home", "saved.json", payload); err != nil {
@@ -236,7 +235,7 @@ func TestMoveFile_MovesFile(t *testing.T) {
 	os.MkdirAll(filepath.Join(dir, "src"), 0755)
 	os.WriteFile(filepath.Join(dir, "src", "list.json"), []byte(`[]`), 0644)
 
-	s, _ := todo.NewStore(dir)
+	s, _ := NewStore(dir)
 	if err := s.MoveFile("src", "list.json", "dst"); err != nil {
 		t.Fatalf("MoveFile: %v", err)
 	}
@@ -253,7 +252,7 @@ func TestMoveFile_SameSubject_NoOp(t *testing.T) {
 	os.MkdirAll(filepath.Join(dir, "home"), 0755)
 	os.WriteFile(filepath.Join(dir, "home", "list.json"), []byte(`[]`), 0644)
 
-	s, _ := todo.NewStore(dir)
+	s, _ := NewStore(dir)
 	if err := s.MoveFile("home", "list.json", "home"); err != nil {
 		t.Fatalf("MoveFile same subject: %v", err)
 	}
@@ -289,4 +288,298 @@ func TestConcurrentDifferentSubjects_NoRace(t *testing.T) {
 		}(sub)
 	}
 	wg.Wait()
+}
+
+func TestSettingsVisibleDuringReplacement(t *testing.T) {
+	s := newTempStore(t)
+	settings := Settings{CooldownMinutes: 42}
+	if err := s.WriteSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		for i := 0; i < 100; i++ {
+			if err := s.WriteSettings(settings); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	for {
+		got, err := s.ReadSettings()
+		if err != nil || got != settings {
+			<-done
+			t.Fatalf("read during save returned %+v, %v", got, err)
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			return
+		default:
+		}
+	}
+}
+
+func TestSyntheticPublication(t *testing.T) {
+	for _, kind := range []string{"settings", "columns", "list"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			s, err := NewStore(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, kind+".json")
+			if kind == "list" {
+				path = filepath.Join(dir, "subject", "list.json")
+				if err := os.MkdirAll(filepath.Dir(path), 0750); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// A pre-existing matching name must never be reused or removed.
+			sentinel := filepath.Join(filepath.Dir(path), ".todo-existing.tmp")
+			if err := os.WriteFile(sentinel, []byte("sentinel"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			write := func(n int) error {
+				switch kind {
+				case "settings":
+					return s.WriteSettings(Settings{CooldownMinutes: n})
+				case "columns":
+					return s.WriteColumns(ColumnVisibility{Votes: n%2 == 0, Period: n%2 != 0})
+				default:
+					data, err := json.Marshal(struct {
+						Sequence int `json:"sequence"`
+					}{n})
+					if err != nil {
+						return err
+					}
+					return s.WriteFile("subject", "list.json", data)
+				}
+			}
+			if err := write(0); err != nil {
+				t.Fatal(err)
+			}
+			var writers sync.WaitGroup
+			errs := make(chan error, 4)
+			for w := 0; w < 4; w++ {
+				writers.Add(1)
+				go func(w int) {
+					defer writers.Done()
+					for i := 0; i < 50; i++ {
+						if err := write(w*50 + i); err != nil {
+							errs <- err
+							return
+						}
+					}
+				}(w)
+			}
+			done := make(chan struct{})
+			go func() { writers.Wait(); close(done) }()
+			for {
+				data, err := os.ReadFile(path)
+				if err != nil || !json.Valid(data) {
+					<-done
+					t.Fatalf("observed invalid document %q: %v", data, err)
+				}
+				select {
+				case <-done:
+					goto finished
+				default:
+				}
+			}
+		finished:
+			close(errs)
+			for err := range errs {
+				t.Errorf("publication: %v", err)
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode().Perm() != 0600 {
+				t.Errorf("mode = %04o, want 0600", info.Mode().Perm())
+			}
+			data, err := os.ReadFile(sentinel)
+			if err != nil || string(data) != "sentinel" {
+				t.Errorf("existing temporary file changed: %q, %v", data, err)
+			}
+			matches, err := filepath.Glob(filepath.Join(filepath.Dir(path), ".todo-*.tmp"))
+			if err != nil || len(matches) != 1 || matches[0] != sentinel {
+				t.Errorf("temporary files after publication: %v, %v", matches, err)
+			}
+		})
+	}
+}
+
+func TestPublicationRenameFailureCleansTemporaryFile(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Replacing a non-empty directory fails at rename on supported filesystems.
+	target := filepath.Join(dir, "settings.json")
+	if err := os.Mkdir(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(target, "old.json")
+	if err := os.WriteFile(old, []byte(`{"old":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WriteSettings(Settings{CooldownMinutes: 42}); err == nil {
+		t.Fatal("expected replacement to fail")
+	}
+	data, err := os.ReadFile(old)
+	if err != nil || string(data) != `{"old":true}` {
+		t.Errorf("old data = %q, %v", data, err)
+	}
+	info, err := os.Stat(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Errorf("old mode = %04o", info.Mode().Perm())
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, ".todo-*.tmp"))
+	if err != nil || len(matches) != 0 {
+		t.Errorf("temporary files after failure: %v, %v", matches, err)
+	}
+}
+
+func TestPublicationTemporaryFilesAreUniqueAndLocal(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "list.json")
+	const count = 8
+	type temporaryResult struct {
+		name string
+		err  error
+	}
+	ready := make(chan temporaryResult, count)
+	release := make(chan struct{})
+	errs := make(chan error, count)
+	for i := 0; i < count; i++ {
+		go func() {
+			reachedRename := false
+			err := replaceFileWith(path, []byte(`{"list":[]}`), (*os.File).Close, func(old, new string) error {
+				reachedRename = true
+				ready <- temporaryResult{name: old}
+				<-release
+				return os.Rename(old, new)
+			})
+			if !reachedRename {
+				ready <- temporaryResult{err: err}
+			}
+			errs <- err
+		}()
+	}
+	seen := make(map[string]bool)
+	for i := 0; i < count; i++ {
+		result := <-ready
+		if result.err != nil {
+			t.Error(result.err)
+			continue
+		}
+		name := result.name
+		if filepath.Dir(name) != dir || seen[name] {
+			t.Errorf("temporary path is not unique and local: %q", name)
+		}
+		seen[name] = true
+		info, err := os.Stat(name)
+		if err != nil {
+			t.Error(err)
+		} else if info.Mode().Perm() != 0600 {
+			t.Errorf("temporary mode = %04o", info.Mode().Perm())
+		}
+	}
+	close(release)
+	for i := 0; i < count; i++ {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, ".todo-*.tmp"))
+	if err != nil || len(matches) != 0 {
+		t.Errorf("temporary files after publication: %v, %v", matches, err)
+	}
+}
+
+func TestPublicationFailurePreservesExistingFile(t *testing.T) {
+	for _, failure := range []string{"close", "rename"} {
+		t.Run(failure, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "settings.json")
+			old := []byte(`{"old":true}`)
+			if err := os.WriteFile(path, old, 0640); err != nil {
+				t.Fatal(err)
+			}
+			injected := errors.New("injected " + failure + " failure")
+			renameCalled := false
+			closeFile := func(f *os.File) error {
+				if err := f.Close(); err != nil {
+					return err
+				}
+				if failure == "close" {
+					return injected
+				}
+				return nil
+			}
+			rename := func(old, new string) error {
+				renameCalled = true
+				return injected
+			}
+			if err := replaceFileWith(path, []byte(`{"new":true}`), closeFile, rename); !errors.Is(err, injected) {
+				t.Errorf("error = %v, want injected failure", err)
+			}
+			if renameCalled != (failure == "rename") {
+				t.Errorf("rename called = %v after %s failure", renameCalled, failure)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil || string(data) != string(old) {
+				t.Errorf("old data = %q, %v", data, err)
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode().Perm() != 0640 {
+				t.Errorf("old mode = %04o, want 0640", info.Mode().Perm())
+			}
+			matches, err := filepath.Glob(filepath.Join(dir, ".todo-*.tmp"))
+			if err != nil || len(matches) != 0 {
+				t.Errorf("temporary files after failure: %v, %v", matches, err)
+			}
+		})
+	}
+}
+
+func TestConcurrentListCreationAndWrite(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		s := newTempStore(t)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			if _, err := s.ReadFile("subject", "list.json"); err != nil {
+				t.Errorf("read: %v", err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			if err := s.WriteFile("subject", "list.json", []byte(`{"title":"written"}`)); err != nil {
+				t.Errorf("write: %v", err)
+			}
+		}()
+		close(start)
+		wg.Wait()
+		data, err := s.ReadFile("subject", "list.json")
+		if err != nil || string(data) != `{"title":"written"}` {
+			t.Fatalf("creation overwrote write: %q, %v", data, err)
+		}
+	}
 }

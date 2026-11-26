@@ -87,6 +87,10 @@ const suites = [
   { name: "agentflow-queue", entry: "web/agentflow/js/queue.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-yolo", entry: "web/agentflow/js/yolo.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-history", entry: "web/agentflow/js/history.test.ts", runner: "esbuild-cjs" },
+  { name: "utuber", entry: "web/utuber/js/main.test.ts", runner: "node-test" },
+  { name: "product-packages", entry: "scripts/gates/product-packages.mjs", runner: "node-test" },
+  { name: "product-packages-test", entry: "scripts/gates/product-packages.test.mjs", runner: "node-test" },
+  { name: "grocery-drag", entry: "web/grocery/js/drag.test.ts", runner: "node-test" },
   { name: "grocery", entry: "web/grocery/js/main.test.ts", runner: "node-test" },
 ];
 

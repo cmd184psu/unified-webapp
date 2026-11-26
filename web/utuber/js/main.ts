@@ -327,6 +327,7 @@ interface UJob {
   mode: string;
   progress: { pct: number | null; label: string } | null;
   output_file: string;
+  history_retry?: boolean;
   error: string;
   created_at: string;
   started_at: string | null;
@@ -355,7 +356,7 @@ function jobActions(j: UJob): QueueActionKind[] {
   switch (j.status) {
     case 'queued': return ['cancel', 'remove'];
     case 'running': return ['cancel'];
-    case 'failed':
+    case 'failed': return j.history_retry ? ['remove'] : ['rerun', 'remove'];
     case 'canceled': return ['rerun', 'remove'];
     default: return ['remove']; // success
   }
@@ -401,14 +402,37 @@ async function postAction(url: string, kind: 'cancel' | 'rerun' | 'remove'): Pro
   }
 }
 
+// The retry endpoint persists history without changing the finished job's status.
+const historyRetried = new Set<string>();
+const historyRetryPending = new Set<string>();
+
+async function retryHistory(j: UJob, button: HTMLButtonElement, message: HTMLElement): Promise<void> {
+  if (historyRetryPending.has(j.id) || historyRetried.has(j.id)) return;
+  historyRetryPending.add(j.id);
+  button.disabled = true;
+  try {
+    const res = await fetch('/jobs/history-retry?id=' + encodeURIComponent(j.id), { method: 'POST' });
+    if (!res.ok) throw new Error('History retry failed');
+    historyRetried.add(j.id);
+    message.textContent = 'History saved. Media: ' + j.output_file;
+    button.remove();
+  } catch {
+    message.textContent = 'Could not save history. Media: ' + j.output_file;
+    button.disabled = false;
+  } finally {
+    historyRetryPending.delete(j.id);
+  }
+}
+
 // decorateJobRow adds the success download links and the failure reason as
 // module extras. Both use DOM APIs / textContent — never innerHTML — so
 // yt-dlp's error text can never inject markup.
 function decorateJobRow(row: HTMLElement, j: UJob): void {
   row.querySelector('.utuber-links')?.remove();
   row.querySelector('.utuber-error')?.remove();
+  row.querySelector('.utuber-history')?.remove();
 
-  if (j.status === 'success' && j.output_file) {
+  if ((j.status === 'success' || (j.status === 'failed' && j.history_retry)) && j.output_file) {
     const href = '/downloads/' + encodeURIComponent(j.output_file);
     const wrap = document.createElement('div');
     wrap.className = 'utuber-links';
@@ -427,6 +451,22 @@ function decorateJobRow(row: HTMLElement, j: UJob): void {
     dl.textContent = 'Download';
 
     wrap.append(play, dl);
+    row.appendChild(wrap);
+  }
+  if (j.status === 'failed' && j.history_retry) {
+    const wrap = document.createElement('div');
+    wrap.className = 'utuber-history';
+    const message = document.createElement('span');
+    message.textContent = (historyRetried.has(j.id) ? 'History saved. Media: ' : 'Could not save history. Media: ') + j.output_file;
+    wrap.appendChild(message);
+    if (!historyRetried.has(j.id)) {
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.textContent = 'Retry saving history';
+      retry.disabled = historyRetryPending.has(j.id);
+      retry.addEventListener('click', () => retryHistory(j, retry, message));
+      wrap.appendChild(retry);
+    }
     row.appendChild(wrap);
   } else if (j.status === 'failed' && j.error) {
     const err = document.createElement('button');

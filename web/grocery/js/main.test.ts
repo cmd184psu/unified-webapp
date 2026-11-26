@@ -941,17 +941,10 @@ describe('AC-9.7 static half — escaping in the shipped source', () => {
     //                   li.title PROPERTY. A property assignment is not a markup
     //                   boundary; the DOM stores the string literally, so esc()
     //                   here would render the entities visibly in the tooltip.
-    //   syncCreateRecipe — builds "Chili (2)" as the replay retry name. It goes
-    //                   through JSON.stringify into a request BODY, never near
-    //                   innerHTML; esc() here would send visible entities to
-    //                   the server as the recipe's actual name.
-    //
-    // Adding a fourth raw interpolation must fail this until someone states
-    // which of those arguments it relies on.
+    // Each plain-text interpolation is enumerated below.
     const patterns = [
       /return r \? ` \(\$\{r\.name\}\)` : '';/,
       /return r \? `Belongs to recipe \$\{r\.name\}` : '';/,
-      /attempt === 1 \? r\.name : `\$\{r\.name\} \(\$\{attempt\}\)`;/,
     ];
     assert.equal(rawNameLines.length, patterns.length,
       `expected exactly ${patterns.length} raw ${'${r.name}'} lines; found ` +
@@ -1174,36 +1167,98 @@ describe('offline queue — edits made with sync off replay on reconnect', () =>
   });
 
   it('replayPendingOps drains with a while loop, not a one-pass for', () => {
-    assert.match(APP_N, /while \(pendingOps\.length\) \{/);
+    assert.match(APP_N, /while \(pendingOps\.length && syncEnabled\) \{/);
   });
 
-  it('every offline mutation queues instead of silently dropping its sync step', () => {
-    // One arm per mutation family; the shape `if (syncEnabled) await sync();
-    // else pendingOps.push(sync);` is the wiring this pins. Counting the else
-    // branches catches a mutation reverted to the old fire-and-forget-or-drop.
-    const queued = (APP_N.match(/else pendingOps\.push\(sync\);/g) || []).length;
-    assert.ok(queued >= 12,
-      `only ${queued} mutations queue when offline — one has lost its else branch`);
+  function fixture(initialItems = []) {
+    const values = new Map();
+    const storage = {
+      fail: false,
+      getItem: key => values.get(key) ?? null,
+      setItem(key, value) { if (this.fail) throw new Error('storage unavailable'); values.set(key, value); },
+    };
+    const server = { items: structuredClone(initialItems), recipes: [], calls: [], fail: false, dropCreate: false };
+    async function api(method, path, body) {
+      if (method === 'GET') return structuredClone(path === '/api/items' ? server.items : server.recipes);
+      server.calls.push({ method, path, body: structuredClone(body) });
+      if (server.fail) { server.fail = false; throw new Error('offline'); }
+      if (method === 'POST' && path === '/api/items') {
+        let row = server.items.find(x => x.create_key === body.create_key);
+        if (!row) {
+          row = { id: 'canonical-1', create_key: body.create_key, name: body.name, group: body.group, state: 'needed', completed: false, order: 0 };
+          server.items.push(row);
+        }
+        if (server.dropCreate) { server.dropCreate = false; throw new Error('response dropped'); }
+        return structuredClone(row);
+      }
+      if (method === 'PATCH') {
+        const row = server.items.find(x => path === '/api/items/' + x.id);
+        assert.ok(row, 'patch target exists on the server');
+        Object.assign(row, body); return structuredClone(row);
+      }
+      throw new Error('unexpected request ' + path);
+    }
+    function client() {
+      const queueCode = APP_SRC.slice(APP_SRC.indexOf('function resolveId('), APP_SRC.indexOf('// ────────────────────────────────────────────────────────────────\n// Group select'));
+      const mutationCode = APP_SRC.slice(APP_SRC.indexOf('async function addItem('), APP_SRC.indexOf('async function deleteItem('));
+      const make = new Function('localStorage', 'api', 'applyRecipeToggle', `
+        let pendingOps = [], idMap = {}, baseItems = [], baseRecipes = [], items = [], recipes = [];
+        let syncEnabled = true; const QUEUE_KEY = 'grocery.mutations.v1';
+        const banner = { textContent: '', classList: { remove() {} } };
+        const NO_GROUP = 'No Group'; let sequence = 0;
+        function newLocalId() { return 'local-' + (++sequence); }
+        function render() {} function rebuildGroupSelect() {} async function loadConfigData() {}
+        function nextState(value) { return value === 'needed' ? 'check' : 'not_needed'; }
+        ${queueCode}
+        ${mutationCode}
+        return { restoreQueue, refreshAll, replayPendingOps, addItem, toggleComplete, cycleState,
+          get items() { return items; }, get pending() { return pendingOps; }, get banner() { return banner.textContent; },
+          set online(value) { syncEnabled = value; } };
+      `);
+      return make(storage, api, applyRecipeToggle);
+    }
+    return { server, client, storage };
+  }
+
+  it('retains ordered edits through failure, reload, refresh and two reconnects', async () => {
+    const f = fixture([{ id: 'item-1', name: 'Milk', group: 'Dairy', state: 'needed', completed: false, order: 0 }]);
+    let c = f.client(); await c.refreshAll(); c.online = false;
+    await c.toggleComplete('item-1'); await c.cycleState('item-1');
+    c = f.client(); c.restoreQueue();
+    assert.equal(c.items[0].completed, true); assert.equal(c.items[0].state, 'check');
+    await c.refreshAll();
+    assert.equal(c.items[0].completed, true); assert.equal(c.items[0].state, 'check');
+    f.server.fail = true; await c.replayPendingOps();
+    assert.equal(c.pending.length, 2); assert.match(c.banner, /offline/);
+    assert.equal(c.items[0].state, 'check');
+    await c.replayPendingOps(); await c.refreshAll(); await c.replayPendingOps();
+    assert.deepEqual(f.server.calls.map(x => x.body), [{ completed: true }, { completed: true }, { state: 'check' }]);
+    assert.equal(c.pending.length, 0); assert.equal(c.items[0].state, 'check');
   });
 
-  it('a GET refresh preserves local-only (not yet synced) entities', () => {
-    // refreshAll runs on every SSE tick from ANY client; a wholesale
-    // `items = data` here is exactly the wipe the offline work removed.
-    assert.match(APP_N, /mergeServerItems\(data \|\| \[\]\);/);
-    assert.match(APP_N, /mergeServerRecipes\(data \|\| \[\]\);/);
-    assert.doesNotMatch(APP_N, /items = data \|\| \[\];/);
-    assert.doesNotMatch(APP_N, /recipes = data \|\| \[\];/);
+  it('stops before delivery when persistence fails', async () => {
+    const f = fixture([{ id: 'item-1', name: 'Milk', group: 'Dairy', state: 'needed', completed: false, order: 0 }]);
+    const c = f.client(); await c.refreshAll();
+    f.storage.fail = true; await c.toggleComplete('item-1');
+    assert.equal(f.server.calls.length, 0); assert.equal(c.pending.length, 1);
+    assert.match(c.banner, /storage unavailable/);
+    f.storage.fail = false; await c.replayPendingOps();
+    assert.equal(f.server.calls.length, 1); assert.equal(c.pending.length, 0);
   });
 
-  it('adoptRecipePatch merges items rather than replacing the array', () => {
-    assert.doesNotMatch(APP_N, /if \(Array\.isArray\(patched\.items\)\) items = patched\.items;/,
-      'adoptRecipePatch replaces items wholesale — pending local creates are destroyed');
-    assert.match(APP_N, /if \(Array\.isArray\(patched\.items\)\) mergeServerItems\(patched\.items\);/);
-  });
-
-  it('create-then-delete offline cancels out instead of replaying a dead POST', () => {
-    assert.match(APP_N, /if \(r\._deleted\) return;/);
-    assert.match(APP_N, /if \(it\._deleted\) return;/);
+  it('reconciles a committed create before retry and targets its canonical ID', async () => {
+    const f = fixture(); let c = f.client(); await c.refreshAll();
+    f.server.dropCreate = true; await c.addItem('Bread', 'Bakery');
+    c.online = false; await c.toggleComplete('local-1');
+    c = f.client(); c.restoreQueue(); await c.refreshAll();
+    assert.equal(c.items.length, 1); assert.equal(c.items[0].id, 'canonical-1');
+    assert.equal(c.items[0].completed, true);
+    await c.replayPendingOps(); await c.refreshAll(); await c.replayPendingOps();
+    assert.equal(c.items.length, 1); assert.equal(f.server.items.length, 1);
+    assert.equal(f.server.items[0].completed, true);
+    assert.equal(f.server.calls[0].body.create_key, f.server.calls[1].body.create_key);
+    assert.equal(f.server.calls[2].path, '/api/items/canonical-1');
+    assert.equal(f.server.calls.length, 3);
   });
 
   it('the recipes tab is no longer locked while offline (AC-10.1 retired)', () => {
@@ -1218,6 +1273,75 @@ describe('offline queue — edits made with sync off replay on reconnect', () =>
       'recipe controls are gated on sync again — offline recipe edits are locked out');
     assert.match(body, /el\.dataset\.edge === '1'/,
       'the move-button edge state must survive the lockout removal');
+  });
+});
+
+describe('last-good grocery reads', () => {
+  const row = { id: '1', name: 'Milk', group: 'Dairy', state: 'needed', completed: false, order: 0 };
+  const config = { groups: ['Dairy'], progress: true, sync_interval_seconds: 5, title: 'Shopping' };
+
+  function fixture() {
+    const responses = {
+      '/api/items': { status: 200, body: [row] },
+      '/api/config': { status: 200, body: config },
+      '/api/recipes': { status: 200, body: [] },
+    };
+    const fetch = async path => {
+      const result = responses[path];
+      if (result.error) throw new Error('offline');
+      return { ok: result.status >= 200 && result.status < 300, status: result.status,
+        json: async () => structuredClone(result.body) };
+    };
+    const code = APP_SRC.slice(APP_SRC.indexOf('async function api('), APP_SRC.indexOf('// ────────────────────────────────────────────────────────────────\n// Group select'));
+    const make = new Function('fetch', 'applyRecipeToggle', `
+      let groups = [], showProgress = false, syncIntervalSeconds = 1, listTitle = 'Grocery List';
+      let pendingOps = [], idMap = {}, baseItems = [], baseRecipes = [], items = [], recipes = [];
+      let syncEnabled = true; const QUEUE_KEY = 'queue';
+      const localStorage = { setItem() {} };
+      const document = { title: '', getElementById() { return null; }, querySelector() { return null; } };
+      const banner = { textContent: '', classList: { remove() {} } };
+      function rebuildGroupSelect() {} function render() {} function renderProgressBar() {}
+      ${code}
+      return { refreshAll, get items() { return items; }, get groups() { return groups; },
+        get config() { return [showProgress, syncIntervalSeconds, listTitle]; },
+        setPending(ops) { pendingOps = ops; applyPending(); } };
+    `);
+    return { responses, client: make(fetch, applyRecipeToggle) };
+  }
+
+  for (const scope of ['items', 'config']) {
+    for (const [name, failure] of [
+      ['network error', { error: true }],
+      ['non-success JSON', { status: 503, body: scope === 'items' ? [] : { ...config, groups: [] } }],
+      ['malformed success', { status: 200, body: scope === 'items' ? [{ ...row, completed: 'yes' }] : { ...config, groups: [42] } }],
+      ['wrong response shape', { status: 200, body: scope === 'items' ? null : [] }],
+    ]) {
+      it(`preserves last-good ${scope} on ${name} while the other scope updates`, async () => {
+        const { responses, client } = fixture();
+        await client.refreshAll();
+        client.setPending([{ type: 'patchItem', id: '1', fields: { completed: true } }]);
+        responses['/api/' + scope] = failure;
+        if (scope === 'items') responses['/api/config'] = { status: 200, body: { ...config, groups: ['Produce'] } };
+        else responses['/api/items'] = { status: 200, body: [{ ...row, name: 'Oat milk' }] };
+        await client.refreshAll();
+        assert.equal(client.items[0].name, scope === 'items' ? 'Milk' : 'Oat milk');
+        assert.equal(client.items[0].completed, true);
+        assert.deepEqual(client.groups, scope === 'items' ? ['Produce'] : ['Dairy']);
+        assert.deepEqual(client.config, [true, 5, 'Shopping']);
+      });
+    }
+  }
+
+  it('accepts empty collections while retaining pending optimistic additions', async () => {
+    const { responses, client } = fixture();
+    await client.refreshAll();
+    const local = { ...row, id: 'local-1', name: 'Bread' };
+    client.setPending([{ type: 'addItem', id: local.id, row: local }]);
+    responses['/api/items'] = { status: 200, body: [] };
+    responses['/api/config'] = { status: 200, body: { ...config, groups: [] } };
+    await client.refreshAll();
+    assert.deepEqual(client.groups, []);
+    assert.deepEqual(client.items, [local]);
   });
 });
 
@@ -1275,4 +1399,104 @@ describe('move-to-group button — a tap alternative to dragging across groups',
     assert.match(APP_N, /<span class="item-actions">/,
       'move-btn and delete-btn must be wrapped in one flex container occupying the 4th track');
   });
+});
+
+describe('integrated grocery drag lifecycle', () => {
+  class Element extends EventTarget {
+    constructor() {
+      super(); this.dataset = {}; this.children = []; this.classes = new Set();
+      this.classList = {
+        add: (...names) => names.forEach(name => this.classes.add(name)),
+        remove: (...names) => names.forEach(name => this.classes.delete(name)),
+        contains: name => this.classes.has(name),
+        toggle: (name, on) => on ? this.classes.add(name) : this.classes.delete(name),
+      };
+    }
+    set className(value) { this.classes = new Set(value.split(/\s+/)); }
+    set innerHTML(value) { this.children = []; if (value.includes('class="drag-handle"')) { this.handle = new Element(); this.handle.parent = this; } }
+    appendChild(child) { child.parent = this; this.children.push(child); return child; }
+    querySelector(selector) { return selector === '.drag-handle' ? this.handle : null; }
+    querySelectorAll(selector) {
+      const all = this.children.flatMap(child => [child, ...child.querySelectorAll('*')]);
+      if (selector === '*') return all;
+      return all.filter(el => selector.split(',').some(part => part.slice(1).split('.').every(name => el.classes.has(name))));
+    }
+    closest(selector) { for (let el = this; el; el = el.parent) if (el.classes.has(selector.slice(1))) return el; return null; }
+    getBoundingClientRect() { return { top: 0, height: 100 }; }
+  }
+  class Document extends EventTarget {
+    listeners = new Map();
+    createElement() { return new Element(); }
+    elementFromPoint() { return this.target; }
+    addEventListener(type, listener, options) { super.addEventListener(type, listener, options); if (!this.listeners.has(type)) this.listeners.set(type, new Set()); this.listeners.get(type).add(listener); }
+    removeEventListener(type, listener, options) { super.removeEventListener(type, listener, options); this.listeners.get(type)?.delete(listener); }
+    count() { return [...this.listeners.values()].reduce((sum, listeners) => sum + listeners.size, 0); }
+  }
+  function pointer(target, type, pointerType, id = 1, y = 25) {
+    const event = new Event(type, { cancelable: true });
+    Object.assign(event, { pointerId: id, pointerType, isPrimary: true, button: 0, clientX: 10, clientY: y });
+    target.dispatchEvent(event);
+  }
+  function fixture(createDragController) {
+    const document = new Document();
+    const gc = new Element();
+    const init = APP_SRC.slice(APP_SRC.indexOf('const { state: drag, attachDragToHandle }'), APP_SRC.indexOf('const emptyEl'));
+    const renderCode = APP_SRC.slice(APP_SRC.indexOf('function renderGroceryTab()'), APP_SRC.indexOf('// ────────────────────────────────────────────────────────────────\n// Move-to-group modal'));
+    const mutations = APP_SRC.slice(APP_SRC.indexOf('async function moveItem('), APP_SRC.indexOf('// ────────────────────────────────────────────────────────────────\n// Recipe mutations'));
+    const make = new Function('document', 'gc', 'createDragController', `
+      let items = [{id:'one', name:'One', group:'A', state:'needed', order:0}, {id:'two', name:'Two', group:'A', state:'needed', order:1}, {id:'three', name:'Three', group:'B', state:'needed', order:0}];
+      let collapsedGroups = { B: true }, recipes = [], visibilityMode = 0;
+      const NO_GROUP = 'No Group', STATE_LABELS = { needed: 'Needed' }, emptyEl = new (gc.constructor)(), calls = [];
+      function groupsForRender() { return ['A', 'B']; }
+      function itemsForGroup(group) { return items.filter(item => item.group === group).sort((a,b) => a.order-b.order); }
+      function groupIsVisible() { return true; } function visibilityFilter() { return true; }
+      function groupLabel(group) { return group; } function groupEmptyHint() { return ''; }
+      function esc(value) { return value; } function recipeSuffix() { return ''; }
+      function isOwned() { return false; } function ownedTooltip() { return ''; }
+      function render() { renderGroceryTab(); }
+      async function enqueueMutation(op) { calls.push(op); }
+      ${init}
+      ${renderCode}
+      ${mutations}
+      render();
+      return { drag, calls, collapsedGroups, get items() { return items; } };
+    `);
+    const app = make(document, gc, createDragController);
+    const find = (selector, data, value) => gc.querySelectorAll(selector).find(el => el.dataset[data] === value);
+    return { document, gc, app, row: id => find('.item-row', 'id', id), section: group => find('.group-section', 'group', group) };
+  }
+  function clean(f) {
+    assert.equal(f.document.count(), 0);
+    assert.deepEqual(f.app.drag, { active: false, id: null, srcGroup: null });
+    assert.equal(f.gc.querySelectorAll('.dragging,.drag-target,.drag-over-above,.drag-over-below').length, 0);
+  }
+  for (const pointerType of ['mouse', 'touch']) {
+    it(`${pointerType} cancels after expansion and completes the next drag once`, async () => {
+      const { createDragController } = await import('./drag.ts');
+      const f = fixture(createDragController);
+      const original = f.row('one');
+      pointer(original.handle, 'pointerdown', pointerType);
+      f.document.target = f.section('B');
+      pointer(f.document, 'pointermove', pointerType);
+      assert.equal(f.app.collapsedGroups.B, false);
+      assert.equal(f.section('B').classList.contains('drag-target'), true);
+      assert.equal(f.row('one').classList.contains('dragging'), true);
+      pointer(f.document, 'pointercancel', pointerType);
+      assert.equal(original.classList.contains('dragging'), false);
+      assert.deepEqual(f.app.calls, []);
+      assert.equal(f.app.items.find(item => item.id === 'one').group, 'A');
+      clean(f);
+      pointer(f.document, 'pointermove', pointerType);
+      pointer(f.document, 'pointerup', pointerType);
+      assert.deepEqual(f.app.calls, []);
+      pointer(f.row('one').handle, 'pointerdown', pointerType, 2);
+      f.document.target = f.section('B');
+      pointer(f.document, 'pointermove', pointerType, 2);
+      pointer(f.document, 'pointerup', pointerType, 2);
+      pointer(f.document, 'pointerup', pointerType, 2);
+      assert.deepEqual(f.app.calls, [{ type: 'moveItem', id: 'one', group: 'B', ids: ['three', 'one'] }]);
+      assert.equal(f.app.items.find(item => item.id === 'one').group, 'B');
+      clean(f);
+    });
+  }
 });

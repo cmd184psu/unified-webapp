@@ -1,8 +1,10 @@
 package history
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -96,5 +98,54 @@ func TestOpenCorruptFile(t *testing.T) {
 	_, err := Open(path)
 	if err == nil {
 		t.Fatal("expected error for corrupt JSON, got nil")
+	}
+}
+
+func TestRecordReplacementFailurePreservesSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "history.json")
+	// Seed storage independently of Record so this test does not rely on its writer.
+	original := []byte(`[{"url":"http://a.com","output_file":"old.mp4","show_name":"A","mode":"video"}]`)
+	if err := os.WriteFile(path, original, 0644); err != nil {
+		t.Fatal(err)
+	}
+	log, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := *log.Lookup("http://a.com")
+	replaceErr := errors.New("replacement failed")
+	log.rename = func(source, destination string) error {
+		if filepath.Dir(source) != dir || destination != path {
+			t.Fatalf("replacement paths: %q -> %q", source, destination)
+		}
+		return replaceErr
+	}
+	if err := log.Record(Entry{URL: want.URL, OutputFile: "new.mp4"}); !errors.Is(err, replaceErr) {
+		t.Fatalf("Record error = %v, want %v", err, replaceErr)
+	}
+	if got := log.Lookup(want.URL); got == nil || *got != want {
+		t.Fatalf("memory after failure = %+v, want %+v", got, want)
+	}
+	disk, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(disk, original) {
+		t.Fatalf("disk after failure = %s, want %s", disk, original)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened.Lookup(want.URL); got == nil || *got != want {
+		t.Fatalf("reopened entry = %+v, want %+v", got, want)
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || files[0].Name() != "history.json" {
+		t.Fatalf("candidate was not removed: %v", files)
 	}
 }

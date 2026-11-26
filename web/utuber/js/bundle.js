@@ -287,6 +287,7 @@ function jobActions(j) {
     case "running":
       return ["cancel"];
     case "failed":
+      return j.history_retry ? ["remove"] : ["rerun", "remove"];
     case "canceled":
       return ["rerun", "remove"];
     default:
@@ -329,10 +330,30 @@ async function postAction(url, kind) {
     showToast(`Could not ${kind} it.`, "error");
   }
 }
+var historyRetried = /* @__PURE__ */ new Set();
+var historyRetryPending = /* @__PURE__ */ new Set();
+async function retryHistory(j, button, message) {
+  if (historyRetryPending.has(j.id) || historyRetried.has(j.id)) return;
+  historyRetryPending.add(j.id);
+  button.disabled = true;
+  try {
+    const res = await fetch("/jobs/history-retry?id=" + encodeURIComponent(j.id), { method: "POST" });
+    if (!res.ok) throw new Error("History retry failed");
+    historyRetried.add(j.id);
+    message.textContent = "History saved. Media: " + j.output_file;
+    button.remove();
+  } catch {
+    message.textContent = "Could not save history. Media: " + j.output_file;
+    button.disabled = false;
+  } finally {
+    historyRetryPending.delete(j.id);
+  }
+}
 function decorateJobRow(row, j) {
   row.querySelector(".utuber-links")?.remove();
   row.querySelector(".utuber-error")?.remove();
-  if (j.status === "success" && j.output_file) {
+  row.querySelector(".utuber-history")?.remove();
+  if ((j.status === "success" || j.status === "failed" && j.history_retry) && j.output_file) {
     const href = "/downloads/" + encodeURIComponent(j.output_file);
     const wrap = document.createElement("div");
     wrap.className = "utuber-links";
@@ -348,6 +369,22 @@ function decorateJobRow(row, j) {
     dl.setAttribute("download", "");
     dl.textContent = "Download";
     wrap.append(play, dl);
+    row.appendChild(wrap);
+  }
+  if (j.status === "failed" && j.history_retry) {
+    const wrap = document.createElement("div");
+    wrap.className = "utuber-history";
+    const message = document.createElement("span");
+    message.textContent = (historyRetried.has(j.id) ? "History saved. Media: " : "Could not save history. Media: ") + j.output_file;
+    wrap.appendChild(message);
+    if (!historyRetried.has(j.id)) {
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.textContent = "Retry saving history";
+      retry.disabled = historyRetryPending.has(j.id);
+      retry.addEventListener("click", () => retryHistory(j, retry, message));
+      wrap.appendChild(retry);
+    }
     row.appendChild(wrap);
   } else if (j.status === "failed" && j.error) {
     const err = document.createElement("button");
