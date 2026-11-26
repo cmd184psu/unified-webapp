@@ -187,6 +187,12 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	}
 	path, err := a.pathFor(req.Backend)
 	if err != nil {
+		// These backends run through a local CLI and have no host to probe.
+		// An unavailable executable rests the backend until the next cooldown check.
+		if req.Backend.Host == "" && (req.Backend.APIType == KiloAPIType || req.Backend.APIType == BuiltinProvider) {
+			res.ErrClass = runner.ErrUnreachable
+			return res, &runner.Error{Class: res.ErrClass, Msg: err.Error(), Cause: err}
+		}
 		return res, &runner.Error{Class: runner.ErrCrash, Msg: err.Error(), Cause: err}
 	}
 	prompt, err := os.Open(req.PromptPath)

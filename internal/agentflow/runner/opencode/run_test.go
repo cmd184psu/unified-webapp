@@ -320,6 +320,25 @@ func TestRequiredRequestFieldsAndMissingBinary(t *testing.T) {
 	wantClass(t, err, runner.ErrCrash)
 }
 
+func TestMissingHostlessCLITriggersBackendFailover(t *testing.T) {
+	h := newHarness(t, "ok", 0, "")
+	for _, apiType := range []string{KiloAPIType, "opencode"} {
+		t.Run(apiType, func(t *testing.T) {
+			req := h.request([]byte("hello"))
+			req.Backend = runner.Backend{Name: "local-cli", APIType: apiType, CLIPath: filepath.Join(h.stage, "missing")}
+			result, err := h.adapter().Run(runCtx(t), req)
+			wantClass(t, err, runner.ErrUnreachable)
+			if result.ErrClass != runner.ErrUnreachable {
+				t.Fatalf("result.ErrClass = %q, want unreachable", result.ErrClass)
+			}
+			req.Backend.CLIPath = h.bin
+			if _, err := h.adapter().Run(runCtx(t), req); err != nil {
+				t.Fatalf("restored CLI: %v", err)
+			}
+		})
+	}
+}
+
 func TestVersion(t *testing.T) {
 	h := newHarness(t, "", 0, "")
 	v, err := h.adapter().Version(runCtx(t))
