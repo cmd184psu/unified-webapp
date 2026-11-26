@@ -11,7 +11,7 @@ import (
 
 func TestPeerResultReplayAndDependency(t *testing.T) {
 	s, path := openTemp(t)
-	seedJourney(t, s, "peer-project")
+	newProject(t, s, "peer-project")
 	ef, err := s.CreateEffort(ctx, "owner", "peer-project", "remote work", false)
 	if err != nil {
 		t.Fatal(err)

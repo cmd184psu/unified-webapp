@@ -138,7 +138,13 @@ func TestPeerResultTwoNodeNativeReplay(t *testing.T) {
 			fixturePeerCredential(t, remote, owner, "mac", "builder", "fixture-inbound-receipt-key")
 			const id = "11111111111111111111111111111111"
 			binding := store.PeerResultBinding{Delegation: id, Peer: "builder", Project: "game", Effort: local.ID, RemoteEffort: shadow.ID, BaseCommit: base, QueueHash: queue}
-			_, err := owner.st.DB().ExecContext(ctx, "UPDATE efforts SET execution_peer='builder' WHERE id=?", local.ID)
+			localBranch, err := owner.api.deps.Git.EnsureIntegrationBranch(ctx, ownerRepo, "effort-1", base, "")
+			peerTestMust(t, err)
+			localWT, err := owner.api.deps.Git.AddIntegrationWorktree(ctx, ownerRepo, "game", "effort-1", localBranch)
+			peerTestMust(t, err)
+			_, err = owner.st.UpdateEffort(ctx, "fixture", local.ID, store.EffortPatch{BaseCommit: &base, IntegrationBranch: &localBranch})
+			peerTestMust(t, err)
+			_, err = owner.st.DB().ExecContext(ctx, "UPDATE efforts SET execution_peer='builder' WHERE id=?", local.ID)
 			peerTestMust(t, err)
 			_, err = owner.st.DB().ExecContext(ctx, `INSERT INTO delegations
 				(id,peer,project,effort,source_effort,remote_effort,base_commit,direction,status,request,created)
@@ -170,12 +176,6 @@ func TestPeerResultTwoNodeNativeReplay(t *testing.T) {
 			}
 			peerTestMust(t, remote.st.FinishAttempt(ctx, attempt.ID, model.OutcomePassed, "", "reviewer"))
 			_, err = remote.st.UpdateEffort(ctx, "fixture", shadow.ID, store.EffortPatch{Status: &complete})
-			peerTestMust(t, err)
-			localBranch, err := owner.api.deps.Git.EnsureIntegrationBranch(ctx, ownerRepo, "effort-1", base, "")
-			peerTestMust(t, err)
-			localWT, err := owner.api.deps.Git.AddIntegrationWorktree(ctx, ownerRepo, "game", "effort-1", localBranch)
-			peerTestMust(t, err)
-			_, err = owner.st.UpdateEffort(ctx, "fixture", local.ID, store.EffortPatch{BaseCommit: &base, IntegrationBranch: &localBranch})
 			peerTestMust(t, err)
 			peerTestMust(t, os.WriteFile(filepath.Join(localWT.Path, "kept.txt"), []byte("owner diverged\n"), 0o600))
 			if tc == "conflict" {

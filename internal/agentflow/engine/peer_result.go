@@ -198,7 +198,7 @@ func (x mergeExecutor) executePeerResult(ctx context.Context, st model.Stage, p 
 	if err != nil {
 		return StageResult{}, err
 	}
-	branch, wt, err := e.ensureIntegration(ctx, proj, r.Effort)
+	branch, wt, err := e.ensurePeerResultIntegration(ctx, proj, ef, r)
 	if err != nil {
 		return StageResult{}, err
 	}
@@ -260,4 +260,28 @@ func (x mergeExecutor) executePeerResult(ctx context.Context, st model.Stage, p 
 	result, err := mergeResult(OutcomePass, "verified peer result "+merged, mergeReport{Kind: "merged", Commit: merged, Report: &rep})
 	keep = err == nil
 	return result, err
+}
+
+func (e *Engine) ensurePeerResultIntegration(ctx context.Context, proj store.Project, ef model.Effort, r store.PeerResult) (string, string, error) {
+	g := e.deps.Git
+	name := effortName(ef.ID)
+	override := ef.IntegrationBranch
+	if override == gitsvc.IntegrationBranch(name, "") {
+		override = ""
+	}
+	base := ef.BaseCommit
+	if base == "" {
+		base = r.BaseCommit
+	}
+	branch, err := g.EnsureIntegrationBranch(ctx, proj.RepoPath, name, base, override)
+	if err != nil {
+		return "", "", err
+	}
+	if ef.IntegrationBranch != branch || ef.BaseCommit != base {
+		if err := e.deps.Store.SetPeerResultIntegration(ctx, r.PeerResultBinding, branch, base); err != nil {
+			return "", "", err
+		}
+	}
+	wt, err := g.AddIntegrationWorktree(ctx, proj.RepoPath, proj.Slug, name, branch)
+	return branch, wt.Path, err
 }
