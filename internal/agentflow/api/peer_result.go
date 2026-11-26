@@ -28,6 +28,7 @@ func (a *API) registerPeerResults(mux muxer) {
 	mux.HandleFunc("GET /api/peer/results/{id}/{view}", a.peerResultRead)
 	mux.HandleFunc("GET /api/projects/{slug}/efforts/{id}/peer-result", a.effortPeerResult)
 	mux.HandleFunc("POST /api/projects/{slug}/efforts/{id}/peer-result/{delegation}/retry", a.retryPeerResult)
+	mux.HandleFunc("POST /api/projects/{slug}/efforts/{id}/peer-result/dependencies", a.linkPeerResultDependency)
 }
 
 func (a *API) scopedPeerResult(w http.ResponseWriter, r *http.Request, direction string) (store.PeerResultDelegation, bool) {
@@ -655,4 +656,50 @@ func (a *API) peerResultObjectAudit(ctx context.Context) (func([]byte) error, er
 		}
 		return nil
 	}, nil
+}
+
+func (a *API) linkPeerResultDependency(w http.ResponseWriter, r *http.Request) {
+	ef, ok := a.ownerResultEffort(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Delegation string `json:"delegation"`
+		Task       string `json:"task"`
+	}
+	if !decodeBody(w, r, &req, false) {
+		return
+	}
+	ctx := r.Context()
+	s := a.deps.Store
+	d, err := s.PeerResultDelegation(ctx, req.Delegation)
+	if err != nil || d.Direction != "out" || d.Status != "running" {
+		writeErr(w, store.ErrNotFound)
+		return
+	}
+	allowed, err := s.PeerResultGrant(ctx, d.Peer, d.Project)
+	if err != nil || !allowed {
+		writeJSON(w, http.StatusForbidden, errorBody{Error: "project policy refused this dependency"})
+		return
+	}
+	if _, _, err := a.ensurePeerResultBinding(ctx, d); err != nil {
+		writeErr(w, err)
+		return
+	}
+	tasks, err := s.ListTasks(ctx, ef.ID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	for _, task := range tasks {
+		if task.Key == req.Task {
+			if err := s.LinkPeerResultDependency(ctx, actorOf(r), d.ID, task.ID); err != nil {
+				writeErr(w, err)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
+	writeErr(w, store.ErrNotFound)
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -121,12 +122,12 @@ func TestPeerResultTwoNodeNativeReplay(t *testing.T) {
 			if tc == "rejected verification" {
 				checks = []string{"sh -c 'echo owner-rejected; exit 9'"}
 			}
-			local, assigned, queue := fixtureResultEffort(t, owner, "game", ownerRepo, checks)
+			local, _, queue := fixtureResultEffort(t, owner, "game", ownerRepo, checks)
 			shadow, produced, remoteQueue := fixtureResultEffort(t, remote, "game", remoteRepo, nil)
 			if queue != remoteQueue {
 				t.Fatal("checkpoint queue hashes differ")
 			}
-			_, dependent, _ := fixtureResultEffort(t, owner, "follow", followRepo, nil)
+			follow, dependent, _ := fixtureResultEffort(t, owner, "follow", followRepo, nil)
 			owner.fake.Fallback(runner.Step{Block: true})
 			peerTestMust(t, owner.eng.AddBackend(ctx, "fixture", store.Backend{Name: "local", Host: "http://127.0.0.1:11434", APIType: "ollama", Slots: 1,
 				Models: []store.BackendModel{{Model: "writer"}, {Model: "reviewer"}}}))
@@ -137,7 +138,6 @@ func TestPeerResultTwoNodeNativeReplay(t *testing.T) {
 			fixturePeerCredential(t, owner, remote, "builder", "mac", "fixture-outbound-result-key")
 			fixturePeerCredential(t, remote, owner, "mac", "builder", "fixture-inbound-receipt-key")
 			const id = "11111111111111111111111111111111"
-			binding := store.PeerResultBinding{Delegation: id, Peer: "builder", Project: "game", Effort: local.ID, RemoteEffort: shadow.ID, BaseCommit: base, QueueHash: queue}
 			localBranch, err := owner.api.deps.Git.EnsureIntegrationBranch(ctx, ownerRepo, "effort-1", base, "")
 			peerTestMust(t, err)
 			localWT, err := owner.api.deps.Git.AddIntegrationWorktree(ctx, ownerRepo, "game", "effort-1", localBranch)
@@ -154,7 +154,10 @@ func TestPeerResultTwoNodeNativeReplay(t *testing.T) {
 				(id,peer,project,effort,source_effort,remote_effort,base_commit,direction,status,request,created)
 				VALUES (?,'mac','game',?,?,?,?,'in','running','fixture',1)`, id, shadow.ID, local.ID, shadow.ID, base)
 			peerTestMust(t, err)
-			peerTestMust(t, owner.st.BindPeerResult(ctx, binding, []int64{assigned.ID}, []int64{dependent.ID}, time.Now()))
+			for range 2 {
+				owner.ok(http.MethodPost, fmt.Sprintf("/api/projects/follow/efforts/%d/peer-result/dependencies", follow.ID),
+					map[string]string{"delegation": id, "task": dependent.Key}, http.StatusNoContent)
+			}
 			peerTestMust(t, owner.eng.Runs().Start(ctx, "fixture", "follow"))
 			offline.Store(true)
 			peerTestMust(t, os.WriteFile(filepath.Join(remoteRepo, "game.txt"), []byte("reviewed current result\n"), 0o600))

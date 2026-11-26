@@ -582,3 +582,37 @@ func (s *Store) SetPeerResultIntegration(ctx context.Context, b PeerResultBindin
 		return nil
 	})
 }
+
+// LinkPeerResultDependency installs a local wait before the task can start.
+// Repeating the same operator request leaves the link and audit unchanged.
+func (s *Store) LinkPeerResultDependency(ctx context.Context, actor, id string, taskID int64) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		r, err := peerResult(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM peer_result_tasks
+			WHERE delegation=? AND task=? AND delegated=0)`, id, taskID).Scan(&exists); err != nil || exists {
+			return err
+		}
+		var taskEffort int64
+		var alreadyStarted bool
+		err = tx.QueryRowContext(ctx, `SELECT q.effort,
+			EXISTS(SELECT 1 FROM attempts a WHERE a.task=t.id AND (a.outcome='' OR a.outcome='passed'))
+			OR EXISTS(SELECT 1 FROM overrides o WHERE o.task=t.id)
+			OR EXISTS(SELECT 1 FROM peer_result_tasks l WHERE l.task=t.id AND l.delegated=1)
+			FROM tasks t JOIN queues q ON q.id=t.queue WHERE t.id=?`, taskID).Scan(&taskEffort, &alreadyStarted)
+		if err != nil {
+			return err
+		}
+		if taskEffort == r.Effort || alreadyStarted {
+			return ErrConflict
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO peer_result_tasks(task,delegation,delegated) VALUES (?,?,0)", taskID, id); err != nil {
+			return err
+		}
+		_, err = AppendEvent(tx, actor, "peer.result.dependency", "task", fmt.Sprint(taskID), map[string]string{"delegation": id})
+		return err
+	})
+}
