@@ -474,6 +474,17 @@ export interface CandidateInput {
   model: string;
 }
 
+export interface AppendCandidatesInput extends CandidateInput {
+  roles: string[];
+  paid_opt_in: boolean;
+}
+
+export interface AppendCandidatesResult {
+  added: string[];
+  present: string[];
+  skipped: string[];
+}
+
 /** GlobalSettings is GET /api/settings: the limits (numbers or Go durations), opencode_path, verify_slots, backend_cooldown. */
 export type Settings = Record<string, string | number | string[]>;
 
@@ -938,8 +949,7 @@ export async function apiFetch<T>(path: string, opts: FetchOptions = {}): Promis
     return fail(new ApiError(0, 'Network error contacting the server: ' + msg), opts.quiet);
   }
   if (resp.status === 401) {
-    window.location.reload();
-    throw new ApiError(401, 'unauthorized');
+    return fail(new ApiError(401, 'Authorization required. Check your sign-in and retry.'), opts.quiet);
   }
   if (!resp.ok) {
     let message = resp.statusText || `HTTP ${resp.status}`;
@@ -1067,6 +1077,10 @@ export const api = {
   checkReviewers: (name: string, body: { layers?: string[]; repeats?: number } = {}): Promise<EvalView> => send('POST', `/api/backends/${enc(name)}/evals`, body),
   evalStatus: (name: string): Promise<EvalView> => get(`/api/backends/${enc(name)}/evals`, { quiet: true }),
   candidates: (): Promise<Candidate[]> => get('/api/candidates'),
+  appendCandidates: (body: AppendCandidatesInput, o?: FetchOptions): Promise<AppendCandidatesResult> =>
+    send('POST', '/api/candidates/append', body, o),
+  appendProjectCandidates: (slug: string, body: AppendCandidatesInput, o?: FetchOptions): Promise<AppendCandidatesResult> =>
+    send('POST', `${proj(slug)}/candidates/append`, body, o),
   putCandidates: (role: string, candidates: CandidateInput[], o?: FetchOptions): Promise<Candidate[]> =>
     send('PUT', `/api/candidates/${enc(role)}`, { candidates }, o),
   putProjectCandidates: (slug: string, role: string, candidates: CandidateInput[], o?: FetchOptions): Promise<Candidate[]> =>

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,12 +17,14 @@ import (
 // newCoordinatorBlocked is a run with one task stopped on needs_files (the worker
 // asked for a file outside its list) and the coordinator role listed after the
 // worker and reviewer: an attention item the coordinator can act on.
-func newCoordinatorBlocked(t *testing.T) *chainRun {
+func newCoordinatorBlocked(t *testing.T, coordinators ...string) *chainRun {
 	t.Helper()
 	defs := []model.TaskDef{{Key: "T1", Phase: "P", Title: "port the truce", Prompt: "Port the truce into `src/rules/truce.go`.",
 		Acceptance: []string{"ok"}, FilesTouched: []string{"src/rules/truce.go"}}}
 	c := newChainRun(t, nil, defs)
-	c.candidates("global", "", "coordinator", "gpu/m1", "gpu/m2")
+	if len(coordinators) > 0 {
+		c.candidates("global", "", "coordinator", coordinators...)
+	}
 	c.fake.Script("worker", runner.Step{Reply: workerNeedsState, Edit: func(r runner.Request) error {
 		if err := os.MkdirAll(filepath.Join(r.Workdir, "src/rules"), 0o755); err != nil {
 			return err
@@ -103,7 +106,7 @@ func TestCoordinatorTickLeavesAnEmptyServiceAlone(t *testing.T) {
 // AF-19 item 3: a run whose model is rate limited rests that model and the next
 // tick walks to the next candidate.
 func TestCoordinatorWalksToTheNextCandidateAfterARateLimit(t *testing.T) {
-	c := newCoordinatorBlocked(t)
+	c := newCoordinatorBlocked(t, "gpu/m1", "gpu/m2")
 	ctx := context.Background()
 	c.fake.Script("coordinator", runner.Step{ErrClass: runner.ErrRateLimit})
 	if err := c.eng.CoordinatorTick(ctx); err != nil {
@@ -155,7 +158,7 @@ func doneCoordinator(c *chainRun) []model.Stage {
 // AF-19 item 3: with every candidate down the tick starts nothing and says so in
 // the attention list.
 func TestCoordinatorAsksWhenNoCandidateIsEligible(t *testing.T) {
-	c := newCoordinatorBlocked(t)
+	c := newCoordinatorBlocked(t, "gpu/m1", "gpu/m2")
 	ctx := context.Background()
 	now := time.Now()
 	for _, m := range []string{"m1", "m2"} {
@@ -188,7 +191,7 @@ func TestCoordinatorAsksWhenNoCandidateIsEligible(t *testing.T) {
 // as a question, an allowed one is applied, and coordinator_actions_per_run caps
 // how many are applied.
 func TestCoordinatorRefusesOwnerActionsAndCapsTheRun(t *testing.T) {
-	c := newCoordinatorBlocked(t)
+	c := newCoordinatorBlocked(t, "gpu/m1", "gpu/m2")
 	ctx := context.Background()
 	if err := c.st.UpdateSettings(ctx, "t", map[string]string{"coordinator_actions_per_run": "1"}); err != nil {
 		t.Fatal(err)
@@ -291,5 +294,79 @@ func TestCoordinatorDueFollowsTheScheduleAndTheDayCap(t *testing.T) {
 				t.Fatalf("coordinatorDue = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCoordinatorExcludesClaudeAtSelectionAndExecution(t *testing.T) {
+	ctx := context.Background()
+	h := newDispHarness(t)
+	h.addBackend("gateway", 2, false, false, "claude-sonnet-5-5", "beam")
+	direct := h.backend("native", 2)
+	direct.APIType = "claude"
+	direct.Models = []store.BackendModel{{Model: "sonnet"}}
+	if err := h.eng.AddBackend(ctx, "test", direct); err != nil {
+		t.Fatal(err)
+	}
+	p := store.Project{Slug: "coordpolicy", RepoPath: t.TempDir(), ModelScope: "any"}
+	if err := os.Mkdir(filepath.Join(p.RepoPath, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.CreateProject(ctx, "test", p); err != nil {
+		t.Fatal(err)
+	}
+	assertPick := func(label, want string) {
+		t.Helper()
+		pick, reason, err := h.eng.pickCoordinator(ctx, p)
+		if err != nil || pick.Model != want || (want == "" && reason == "") {
+			t.Errorf("%s: picked %+v, reason %q, err %v; want %q", label, pick, reason, err, want)
+		}
+	}
+	assertPick("unconfigured", "")
+	h.candidates("global", "", "coordinator", "native/sonnet", "gateway/claude-sonnet-5-5", "gateway/beam")
+	assertPick("global", "beam")
+	if _, err := h.st.RestModel(ctx, "native", "sonnet", "rate limit", time.Hour, time.Hour, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.SetModelHold(ctx, "native", "sonnet", true); err != nil {
+		t.Fatal(err)
+	}
+	assertPick("excluded candidate holding its rest", "beam")
+	h.candidates("project", p.Slug, "coordinator", "gateway/claude-sonnet-5-5")
+	assertPick("only excluded in project", "")
+	st := model.Stage{Role: "coordinator", Backend: "native", Model: "sonnet"}
+	var tokens int64
+	res := h.eng.modelCall(ctx, nil, st, StagePayload{Project: p.Slug}, &tokens)
+	if res.Outcome != OutcomeInfraRerouted || tokens != 0 {
+		t.Fatalf("previously queued native Claude stage: outcome %s, tokens %d", res.Outcome, tokens)
+	}
+}
+
+func TestCoordinatorEmptyListStartsNoStageAndShowsOneNotice(t *testing.T) {
+	c := newCoordinatorBlocked(t)
+	ctx := context.Background()
+	c.addBackend("implicit", 1, false, false, "claude-sonnet-5-5", "beam")
+	for range 2 {
+		if err := c.eng.CoordinatorTick(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := coordinatorStages(t, c); len(got) != 0 {
+		t.Fatalf("stages = %+v", got)
+	}
+	items, err := c.eng.Attention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, item := range items {
+		if item.Kind == "coordinator_unavailable" {
+			if !strings.Contains(item.Message, "coordinator has no candidates") {
+				t.Fatalf("unexpected message: %s", item.Message)
+			}
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("got %d coordinator notices, want one", n)
 	}
 }

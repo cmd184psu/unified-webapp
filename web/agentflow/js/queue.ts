@@ -135,7 +135,11 @@ export class QueueApproval {
       list('Depends on', t.depends_on));
   }
 
+  private lastView = '';
   render(): void {
+    const next = JSON.stringify([this.loaded, this.efforts, this.current?.id, this.queue]);
+    if (next === this.lastView) return;
+    this.lastView = next;
     if (!this.loaded) {
       replace(this.host, h('p', { class: 'field-hint', text: 'Loading efforts…' }));
       return;

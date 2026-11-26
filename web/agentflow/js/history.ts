@@ -59,7 +59,9 @@ export class History {
 
   async load(): Promise<void> {
     try {
-      this.efforts = await this.deps.efforts(this.slug);
+      const efforts = await this.deps.efforts(this.slug);
+      if (this.loaded && JSON.stringify(efforts) === JSON.stringify(this.efforts)) return;
+      this.efforts = efforts;
     } catch {
       if (!this.loaded) return;
     }

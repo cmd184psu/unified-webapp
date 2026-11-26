@@ -9,13 +9,13 @@
 import { autosave, type Autosave } from './autosave.js';
 import { confirmDialog, showToast } from '@shared';
 import {
-  api, type Backend, type BackendInput, type BackendResult, type BackendUsage, type Candidate, type CheckView, type EvalView, type EvalSummary, type ModelCheck, type ModelRest, type ProjectView,
+  api, type Backend, type BackendInput, type BackendResult, type BackendUsage, type Candidate, type CheckView, type EvalView, type EvalSummary, type ModelCheck, type ModelRest, type ProjectView, type Settings,
 } from './api.js';
 import { h, replace } from './dom.js';
 import { subscribe, type AgentflowEvent } from './events.js';
 import { defaultInstallDeps, InstallPanel, type InstallDeps } from './installs.js';
 import { FormErrors, badge, button, checkbox, type ToggleEl, fieldRow, section, selectInput, textInput } from './forms.js';
-import { ROLES, buildRoleEditor, isPaid, unconsented, type CandRow } from './candidates.js';
+import { ROLES, buildBulkEditor, buildRoleEditor, isPaid, unconsented, type CandRow } from './candidates.js';
 import { ConfigPanel, defaultConfigDeps } from './configfile.js';
 import { LIMIT_FIELDS } from './settings.js';
 import { formatTokens } from './effort-settings.js';
@@ -61,7 +61,7 @@ export const setCheckPollMs = (ms: number): void => { checkPollMs = ms; };
 
 export type BackendsDeps = Pick<
   typeof api,
-  'backends' | 'backendUsage' | 'createBackend' | 'probeBackend' | 'patchBackend' | 'retireBackend' | 'enableBackend' | 'deleteBackend' | 'rests' | 'wakeModel' | 'holds' | 'setHold' | 'checkModels' | 'checkStatus' | 'checkReviewers' | 'evalStatus' | 'extendWindows' | 'candidates' | 'putCandidates' |
+  'backends' | 'backendUsage' | 'createBackend' | 'probeBackend' | 'patchBackend' | 'retireBackend' | 'enableBackend' | 'deleteBackend' | 'rests' | 'wakeModel' | 'holds' | 'setHold' | 'checkModels' | 'checkStatus' | 'checkReviewers' | 'evalStatus' | 'extendWindows' | 'candidates' | 'appendCandidates' | 'putCandidates' |
   'projects' | 'limits' | 'putLimits' | 'settings'
 > & { notify(message: string): void; confirm(message: string, confirmLabel?: string): Promise<boolean> };
 
@@ -85,6 +85,7 @@ export const defaultBackendsDeps = (): BackendsDeps => ({
   extendWindows: api.extendWindows,
   candidates: api.candidates,
   putCandidates: api.putCandidates,
+  appendCandidates: api.appendCandidates,
   projects: api.projects,
   limits: api.limits,
   putLimits: api.putLimits,
@@ -115,9 +116,10 @@ export class BackendsView {
   backends: Backend[] = [];
   candidates: Candidate[] = [];
   projects: ProjectView[] = [];
-  globals: Record<string, string | number> = {};
+  globals: Settings = {};
   warnings: string[] = [];
   private loaded = false;
+  private disposed = false;
   private adding = false;
   private editing = new Set<string>();
   private retiring = new Set<string>();
@@ -154,65 +156,94 @@ export class BackendsView {
   }
 
   mount(): () => void {
+    this.disposed = false;
     this.off = subscribe((ev: AgentflowEvent) => {
-      if (['backend.update', 'candidates.update', 'state.changed', 'settings.update'].includes(ev.type) && this.idle()) void this.load();
+      switch (ev.type) {
+        case 'backend.update': void this.refresh('backends', 'runtime', 'holds', 'checks:' + (ev.backend || '*')); break;
+        case 'candidates.update': void this.refreshCandidates(); break;
+        case 'state.changed':
+        case 'strikes.update':
+          // The engine broadcasts unscoped kicks. Coalesce them and fetch only data
+          // affected by dispatch (availability, rests and usage).
+          if (!this.runtimeTimer) this.runtimeTimer = setTimeout(() => {
+            this.runtimeTimer = undefined;
+            void this.refresh('backends', 'runtime');
+          }, checkPollMs);
+          break;
+        case 'settings.update': void this.refresh('settings'); break;
+        case 'snapshot': void this.load(); break;
+        case 'project.update':
+        case 'project.delete': void this.refresh('projects'); break;
+      }
     });
     void this.load();
     return () => {
       this.off?.();
       this.off = null;
+      this.disposed = true;
+      clearTimeout(this.runtimeTimer);
+      this.runtimeTimer = undefined;
+      this.pending.clear();
       this.panels.forEach((p) => p.unmount());
       this.panels.clear();
     };
   }
 
-  private idle(): boolean {
-    return !this.adding && this.editing.size === 0 && this.retiring.size === 0 && this.drafts.size === 0;
+  async load(): Promise<void> {
+    await this.refresh('backends', 'runtime', 'holds', 'checks:*', 'candidates', 'projects', 'settings');
   }
 
-  async load(): Promise<void> {
-    try {
-      const [backends, candidates, projects, globals] = await Promise.all([
-        this.deps.backends(), this.deps.candidates(), this.deps.projects(), this.deps.settings(),
-      ]);
-      Object.assign(this, { backends, candidates, projects, globals, loaded: true });
+  private refreshCandidates(): Promise<void> {
+    return this.refresh('candidates');
+  }
+
+  // Combine overlapping notifications, then drain serially so stale responses
+  // cannot overwrite newer data. Only the requested resources are fetched.
+  private runtimeTimer?: ReturnType<typeof setTimeout>;
+  private pending = new Set<string>();
+  private refreshing: Promise<void> | null = null;
+  private refresh(...resources: string[]): Promise<void> {
+    resources.forEach((r) => this.pending.add(r));
+    if (!this.refreshing) this.refreshing = Promise.resolve().then(async () => {
       try {
-        this.rests = new Map((await this.deps.rests()).map((r) => [r.backend + '\u0000' + r.model, r]));
-      } catch {
-        // no list of rests yet: nothing is shown as resting
+        while (this.pending.size) {
+          const wanted = this.pending;
+          this.pending = new Set();
+          await this.fetchResources(wanted);
+          if (!this.disposed) this.render();
+        }
+      } finally {
+        this.refreshing = null;
       }
+    });
+    return this.refreshing;
+  }
+
+  private async fetchResources(wanted: Set<string>): Promise<void> {
+    // Read the catalog before requesting usage and status for its members.
+    if (wanted.has('backends')) {
       try {
-        this.holds = new Set((await this.deps.holds()).map((x) => x.backend + '\u0000' + x.model));
-      } catch {
-        // no list of holds yet: nothing is shown as held
-      }
-      this.usage = new Map();
-      await Promise.all(backends.filter((b) => b.metered).map(async (b) => {
-        try {
-          this.usage.set(b.name, await this.deps.backendUsage(b.name));
-        } catch {
-          // usage is informative; the backend still works without it
-        }
-      }));
-      await Promise.all(backends.map(async (b) => {
-        try {
-          this.checks.set(b.name, await this.deps.checkStatus(b.name));
-        } catch {
-          // a backend with no check yet shows none
-        }
-        try {
-          this.evals.set(b.name, await this.deps.evalStatus(b.name));
-        } catch {
-          // nor a reviewer check
-        }
-      }));
-    } catch {
-      // apiFetch already told the user; keep what is shown.
-      if (!this.loaded) return;
+        this.backends = await this.deps.backends();
+        this.loaded = true;
+      } catch { /* retain the last catalog on a transient error */ }
     }
-    if (!this.projects.some((p) => p.slug === this.limitsSlug)) this.limitsSlug = this.projects[0]?.slug ?? '';
-    this.render();
-    void this.drawLimits();
+    const reads: Promise<unknown>[] = [];
+    if (wanted.has('candidates')) reads.push(this.deps.candidates().then((v) => { this.candidates = v; }));
+    if (wanted.has('settings')) reads.push(this.deps.settings().then((v) => { this.globals = v; }));
+    if (wanted.has('projects')) reads.push(this.deps.projects().then((v) => { this.projects = v; }));
+    if (wanted.has('holds')) reads.push(this.deps.holds().then((v) => { this.holds = new Set(v.map((r) => r.backend + '\u0000' + r.model)); }));
+    if (wanted.has('runtime')) {
+      reads.push(this.deps.rests().then((v) => { this.rests = new Map(v.map((r) => [r.backend + '\u0000' + r.model, r])); }));
+      const metered = this.backends.filter((b) => b.metered);
+      for (const name of this.usage.keys()) if (!metered.some((b) => b.name === name)) this.usage.delete(name);
+      for (const b of metered) reads.push(this.deps.backendUsage(b.name).then((v) => this.usage.set(b.name, v)));
+    }
+    for (const b of this.backends) {
+      if (!wanted.has('checks:*') && !wanted.has('checks:' + b.name)) continue;
+      reads.push(this.deps.checkStatus(b.name).then((v) => this.checks.set(b.name, v)));
+      reads.push(this.deps.evalStatus(b.name).then((v) => this.evals.set(b.name, v)));
+    }
+    await Promise.allSettled(reads);
   }
 
   // ─── Backend list ────────────────────────────────────────────────────────
@@ -426,7 +457,7 @@ export class BackendsView {
       }
       this.retiring.delete(b.name);
       this.showResult(res, `${b.name} is disabled`);
-      await this.load();
+      await this.refresh('backends', 'runtime');
     };
     return h('div', { class: 'warn-box', attrs: { 'data-panel': 'retire' } },
       ...notes.map((n) => h('p', { text: n })),
@@ -438,7 +469,7 @@ export class BackendsView {
 
   private card(b: Backend): HTMLElement {
     if (this.editing.has(b.name)) {
-      return this.backendForm(b, () => { this.editing.delete(b.name); void this.load(); });
+      return this.backendForm(b, () => { this.editing.delete(b.name); void this.refresh('backends'); });
     }
     const checked = new Map((this.checks.get(b.name)?.results ?? []).map((c) => [c.Model, c]));
     const models = b.models.map((m) => h('div', { class: 'model-row' }, h('strong', { class: 'model-name', text: m.model }), m.paid ? badge('paid') : null,
@@ -501,7 +532,7 @@ export class BackendsView {
         } catch {
           // the server's message is already shown
         }
-        await this.load();
+        await this.refresh('backends');
       })();
     });
     return sel;
@@ -545,15 +576,17 @@ export class BackendsView {
     } catch {
       return;
     }
-    this.render();
+    this.drawCards();
     while (this.evals.get(name)?.state === 'running') {
       await new Promise((r) => setTimeout(r, checkPollMs));
+      if (this.disposed) return;
       try {
         this.evals.set(name, await this.deps.evalStatus(name));
       } catch {
         break;
       }
-      this.render();
+      if (this.disposed) return;
+      this.drawCards();
     }
     const weak = (this.evals.get(name)?.summary ?? []).filter((s) => s.caught < s.defects || s.false_alarms > 0);
     this.deps.notify(weak.length ? `${weak.length} model score${weak.length === 1 ? '' : 's'} on ${name} missed a defect or raised a false alarm` : `Every model on ${name} caught every planted defect`);
@@ -566,15 +599,17 @@ export class BackendsView {
     } catch {
       return;
     }
-    this.render();
+    this.drawCards();
     while (this.checks.get(name)?.state === 'running') {
       await new Promise((r) => setTimeout(r, checkPollMs));
+      if (this.disposed) return;
       try {
         this.checks.set(name, await this.deps.checkStatus(name));
       } catch {
         break;
       }
-      this.render();
+      if (this.disposed) return;
+      this.drawCards();
     }
     const bad = (this.checks.get(name)?.results ?? []).filter((c) => !c.OK);
     this.deps.notify(bad.length ? `${bad.length} model${bad.length === 1 ? '' : 's'} on ${name} did not answer: ${bad.map((c) => c.Model).join(', ')}` : `Every model on ${name} answered`);
@@ -589,7 +624,7 @@ export class BackendsView {
     } catch {
       return;
     }
-    await this.load();
+    await this.refresh('backends');
   }
 
   /** Why a backend cannot be deleted yet, or '' when it can. The server enforces the same two rules. */
@@ -627,7 +662,7 @@ export class BackendsView {
     } catch {
       return;
     }
-    await this.load();
+    await this.refresh('holds');
   }
 
   private async wake(backend: string, model: string): Promise<void> {
@@ -637,7 +672,7 @@ export class BackendsView {
     } catch {
       return;
     }
-    await this.load();
+    await this.refresh('runtime');
   }
 
   private async remove(b: Backend): Promise<void> {
@@ -650,7 +685,7 @@ export class BackendsView {
     } catch {
       return;
     }
-    await this.load();
+    await this.refresh('backends', 'runtime');
   }
 
   private async enable(name: string): Promise<void> {
@@ -659,7 +694,7 @@ export class BackendsView {
     } catch {
       return;
     }
-    await this.load();
+    await this.refresh('backends', 'runtime');
   }
 
   /** meteredUsageSection is the dashboard card that shows where metered tokens go (AF-20). */
@@ -673,22 +708,18 @@ export class BackendsView {
         h('p', { text: `Today ${formatTokens(u.day_tokens)}${u.daily_token_cap ? ` of ${formatTokens(u.daily_token_cap)}` : ' (no cap)'} · this month ${formatTokens(u.month_tokens)}${u.monthly_token_cap ? ` of ${formatTokens(u.monthly_token_cap)}` : ' (no cap)'}` })))));
   }
 
-  private backendsSection(): HTMLElement {
-    const addForm = this.adding ? this.backendForm(null, () => { this.adding = false; void this.load(); }) : null;
-    const addBtn = button('Add backend', () => { this.adding = true; this.render(); }, { primary: true, field: 'add-backend', icon: 'add' });
-    if (this.backends.length === 0) {
-      return h('div', { class: 'plan-empty', attrs: { 'data-role': 'no-backends' } },
-        h('h3', { text: 'No backends configured' }),
-        h('p', { text: 'Nothing is dispatched until you add a backend that serves at least one model.' }),
-        this.adding ? addForm : addBtn);
-    }
-    return section('Backends',
-      h('div', { class: 'section-header' }, h('span', { class: 'field-hint', text: `${this.backends.length} configured` }), this.adding ? null : addBtn),
-      addForm,
-      h('div', { class: 'profile-list profile-grid' }, ...this.backends.map((b) => this.card(b))));
-  }
-
   // ─── Role candidates ─────────────────────────────────────────────────────
+
+  private bulkEditor(): HTMLElement {
+    return buildBulkEditor({
+      backends: this.backends,
+      editors: this.rolesHost,
+      onCatalogUpdate: (update) => { this.bulkUpdate = update; },
+      hasDraft: (role) => this.drafts.has(role),
+      append: (body) => this.deps.appendCandidates(body, { quiet: true }),
+      refresh: () => this.refreshCandidates(),
+    });
+  }
 
   private serverRows(role: string): CandRow[] {
     return this.candidates
@@ -700,6 +731,7 @@ export class BackendsView {
   private roleEditor(role: string): HTMLElement {
     return buildRoleEditor({
       role,
+      onRefresh: (fn) => this.roleUpdates.set(role, fn),
       backends: this.backends,
       rows: () => this.drafts.get(role) ?? this.serverRows(role),
       hasDraft: () => this.drafts.has(role),
@@ -712,12 +744,6 @@ export class BackendsView {
     });
   }
 
-  private candidatesSection(): HTMLElement {
-    return section('Role candidates',
-      h('p', { class: 'field-hint', text: 'Tried in order; a paid model is used only when you list it here and opt in.' }),
-      h('div', { class: 'profile-list' }, ...ROLES.map((r) => this.roleEditor(r))));
-  }
-
   // ─── Per-project limits ──────────────────────────────────────────────────
 
   private limitsAuto: Autosave | null = null;
@@ -726,6 +752,8 @@ export class BackendsView {
     // Leaving a project with a change pending saves it first (to that project).
     void this.limitsAuto?.flush();
     const slug = this.limitsSlug;
+    const seq = ++this.limitRead;
+    this.limitInputs = new Map();
     if (!slug) {
       replace(this.limitsHost, h('p', { class: 'field-hint', text: 'No projects yet.' }));
       return;
@@ -736,8 +764,11 @@ export class BackendsView {
     } catch {
       return;
     }
+    if (this.disposed || seq !== this.limitRead) return;
+    this.limitValues = overrides;
     const errors = new FormErrors();
     const inputs = new Map<string, HTMLInputElement>();
+    this.limitInputs = inputs;
     const rows = LIMIT_FIELDS.map((f) => {
       const input = textInput(f.key, overrides[f.key] ?? '', { placeholder: `inherit (${String(this.globals[f.key] ?? '')})` });
       inputs.set(f.key, input);
@@ -751,7 +782,8 @@ export class BackendsView {
     const save = async (): Promise<boolean> => {
       errors.clear();
       try {
-        await this.deps.putLimits(slug, read(), { quiet: true });
+        const saved = await this.deps.putLimits(slug, read(), { quiet: true });
+        if (seq === this.limitRead) this.limitValues = saved.limits ?? {};
       } catch (err) {
         errors.show(err);
         return false;
@@ -765,12 +797,6 @@ export class BackendsView {
     auto.watch(box);
   }
 
-  private limitsSection(): HTMLElement {
-    const pick = selectInput('project', this.projects.map((p) => [p.slug, p.slug] as [string, string]), this.limitsSlug);
-    pick.addEventListener('change', () => { this.limitsSlug = pick.value; void this.drawLimits(); });
-    return section('Project limits', fieldRow('Project', pick).el, this.limitsHost);
-  }
-
   // ─── Whole view ──────────────────────────────────────────────────────────
 
   /** The configuration file section: export, and a previewed import (H13). The panel keeps its state across renders. */
@@ -782,22 +808,142 @@ export class BackendsView {
     return section('Configuration file', this.configPanel.el);
   }
 
-  render(): void {
-    if (!this.loaded) {
-      replace(this.host, h('p', { class: 'field-hint', text: 'Loading backends…' }));
-      return;
+  private readonly warningsHost = h('div');
+  private readonly backendHeader = h('div', { class: 'section-header' });
+  private readonly addHost = h('div');
+  private readonly cardsHost = h('div', { class: 'profile-list profile-grid' });
+  private readonly usageHost = h('div');
+  private bulkUpdate?: (backends: Backend[]) => void;
+  private readonly bulkHost = h('div');
+  private readonly rolesHost = h('div', { class: 'profile-list' });
+  private readonly projectPicker = selectInput('project', [], '');
+  private readonly roleUpdates = new Map<string, (backends: Backend[], catalogChanged: boolean) => void>();
+  private readonly deferredCards = new WeakSet<Element>();
+  private readonly cards = new Map<string, HTMLElement>();
+  private readonly signatures = new Map<string, string>();
+  private limitValues: Record<string, string> = {};
+  private limitRead = 0;
+  private limitInputs = new Map<string, HTMLInputElement>();
+  private shellReady = false;
+
+  private changed(key: string, value: unknown): boolean {
+    const signature = JSON.stringify(value);
+    if (this.signatures.get(key) === signature) return false;
+    this.signatures.set(key, signature);
+    return true;
+  }
+
+  private drawCards(): void {
+    for (const [name, slot] of this.cards) {
+      if (this.backends.some((b) => b.name === name)) continue;
+      this.cardsHost.removeChild(slot);
+      this.cards.delete(name);
+      this.signatures.delete('card:' + name);
+      this.panels.get(name)?.unmount();
+      this.panels.delete(name);
     }
-    const warn = this.warnings.length === 0 ? null : h('div', { class: 'warn-box', attrs: { 'data-role': 'warnings' } },
-      ...this.warnings.map((w) => h('p', { text: w })),
-      button('Dismiss', () => { this.warnings = []; this.render(); }, { field: 'dismiss', icon: 'remove' }));
-    replace(this.host,
-      h('div', { class: 'settings-host' },
-        warn,
-        this.backendsSection(),
-        this.meteredUsageSection(),
-        this.backends.length > 0 ? this.candidatesSection() : null,
-        this.projects.length > 0 || this.backends.length > 0 ? this.limitsSection() : null,
+    for (const b of this.backends) {
+      let slot = this.cards.get(b.name);
+      if (!slot) {
+        slot = h('div');
+        this.cards.set(b.name, slot);
+        this.cardsHost.appendChild(slot);
+      }
+      // Inputs on open edit/disable forms belong to the operator until closed.
+      const state = this.editing.has(b.name) ? 'editing' : this.retiring.has(b.name) ? 'retiring' : [
+        b, this.checks.get(b.name), this.evals.get(b.name), this.whyNotDelete(b),
+        ...b.models.map((m) => {
+          const key = b.name + '\u0000' + m.model;
+          const rest = this.rests.get(key);
+          return [rest && rest.until > Date.now() ? rest : null, this.holds.has(key)];
+        }),
+      ];
+      // Keep an open pace selector or install form mounted while its backend reports progress.
+      const active = document.activeElement;
+      if (Array.isArray(state) && active && ['INPUT', 'SELECT', 'TEXTAREA'].includes(active.tagName) && slot.contains(active)) {
+        if (!this.deferredCards.has(active)) {
+          this.deferredCards.add(active);
+          active.addEventListener('blur', () => {
+            this.deferredCards.delete(active);
+            queueMicrotask(() => { if (!this.disposed) this.drawCards(); });
+          }, { once: true });
+        }
+        continue;
+      }
+      if (this.changed('card:' + b.name, state)) replace(slot, this.card(b));
+    }
+  }
+
+  render(): void {
+    if (!this.loaded) return;
+    if (!this.shellReady) {
+      this.projectPicker.addEventListener('change', () => {
+        this.limitsSlug = this.projectPicker.value;
+        void this.drawLimits();
+      });
+      replace(this.host, h('div', { class: 'settings-host' },
+        this.warningsHost,
+        section('Backends', this.backendHeader, this.addHost, this.cardsHost),
+        this.usageHost,
+        section('Role candidates',
+          h('p', { class: 'field-hint', text: 'Tried in order; a paid model is used only when you list it here and opt in.' }),
+          this.bulkHost, this.rolesHost),
+        section('Project limits', fieldRow('Project', this.projectPicker).el, this.limitsHost),
         this.configSection()));
+      this.shellReady = true;
+    }
+    if (this.changed('warnings', this.warnings)) replace(this.warningsHost,
+      this.warnings.length ? h('div', { class: 'warn-box', attrs: { 'data-role': 'warnings' } },
+        ...this.warnings.map((w) => h('p', { text: w })),
+        button('Dismiss', () => { this.warnings = []; this.render(); }, { field: 'dismiss', icon: 'remove' })) : null);
+    if (this.changed('header', [this.backends.length, this.adding])) {
+      replace(this.backendHeader, this.backends.length
+        ? h('span', { class: 'field-hint', text: `${this.backends.length} configured` })
+        : h('div', { class: 'plan-empty', attrs: { 'data-role': 'no-backends' } },
+          h('h3', { text: 'No backends configured' }),
+          h('p', { text: 'Nothing is dispatched until you add a backend that serves at least one model.' })),
+      this.adding ? null : button('Add backend', () => { this.adding = true; this.render(); },
+        { primary: true, field: 'add-backend', icon: 'add' }));
+    }
+    if (this.changed('adding', this.adding)) replace(this.addHost,
+      this.adding ? this.backendForm(null, () => { this.adding = false; void this.refresh('backends', 'runtime', 'checks:*'); }) : null);
+    this.drawCards();
+    if (this.changed('usage', [...this.usage.values()])) replace(this.usageHost, this.meteredUsageSection());
+
+    const catalogChanged = this.changed('choices', this.backends.map((b) =>
+      [b.name, b.retired, b.paid, b.models.map((m) => [m.model, m.paid, m.tier, m.tools, m.too_big])]));
+    if (catalogChanged) {
+      if (this.bulkUpdate) this.bulkUpdate(this.backends);
+      else replace(this.bulkHost, this.bulkEditor());
+    }
+    for (const role of ROLES) {
+      const rowsChanged = this.changed('role:' + role, this.serverRows(role));
+      const update = this.roleUpdates.get(role);
+      if (!update) this.rolesHost.appendChild(this.roleEditor(role));
+      else if (rowsChanged || catalogChanged) update(this.backends, catalogChanged);
+    }
+
+    const slugs = this.projects.map((p) => p.slug);
+    if (this.changed('projects', slugs)) {
+      replace(this.projectPicker, ...slugs.map((slug) => h('option', { text: slug, attrs: { value: slug } })));
+      const slug = slugs.includes(this.limitsSlug) ? this.limitsSlug : slugs[0] ?? '';
+      this.projectPicker.value = slug;
+      if (slug !== this.limitsSlug || !slug) {
+        this.limitsSlug = slug;
+        void this.drawLimits();
+      }
+    }
+    const stored = this.projects.find((p) => p.slug === this.limitsSlug)?.limits ?? {};
+    if (this.changed('limits', [this.limitsSlug, stored]) && this.limitInputs.size) {
+      for (const [key, input] of this.limitInputs) {
+        if (input.value === (this.limitValues[key] ?? '')) input.value = stored[key] ?? '';
+      }
+      this.limitValues = stored;
+    }
+    for (const [key, input] of this.limitInputs) {
+      const hint = `inherit (${String(this.globals[key] ?? '')})`;
+      if (input.getAttribute('placeholder') !== hint) input.setAttribute('placeholder', hint);
+    }
   }
 }
 

@@ -133,13 +133,18 @@ export class SettingsView {
 
   async load(): Promise<void> {
     try {
-      const [settings, oc] = await Promise.all([this.deps.settings(), this.deps.opencodeVersion(false)]);
+      const [settings, oc, svc, hold] = await Promise.all([
+        this.deps.settings(), this.deps.opencodeVersion(false),
+        this.deps.restartStatus({ quiet: true }).catch(() => null),
+        this.deps.serviceHold({ quiet: true }).catch(() => null),
+      ]);
+      if (this.dirty) return;
       // Our own save echoes back as an update: nothing to redraw, and redrawing would drop what is being typed.
       const same = this.auto !== null && JSON.stringify(settings) === JSON.stringify(this.values);
       this.values = settings;
       this.oc = oc;
-      this.svc = await this.deps.restartStatus({ quiet: true }).catch(() => null);
-      this.hold = await this.deps.serviceHold({ quiet: true }).catch(() => null);
+      this.svc = svc;
+      this.hold = hold;
       if (same) return;
       this.roots = Array.isArray(settings.browse_roots) ? [...settings.browse_roots] : [];
     } catch {

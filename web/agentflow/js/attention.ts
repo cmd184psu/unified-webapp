@@ -69,7 +69,9 @@ export class AttentionBanner {
       const items = await this.deps.attention({ quiet: true });
       if (request < this.applied) return;
       this.applied = request;
-      this.items = [...new Map(items.map((item) => [itemKey(item), item])).values()];
+      const next = [...new Map(items.map((item) => [itemKey(item), item])).values()];
+      if (this.seen && JSON.stringify(next) === JSON.stringify(this.items)) return;
+      this.items = next;
     } catch {
       return;
     }

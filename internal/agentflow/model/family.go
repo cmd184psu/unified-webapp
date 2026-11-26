@@ -27,6 +27,19 @@ func ModelFamily(name string) string {
 	return n
 }
 
+// CoordinatorModelAllowed also checks the adapter because a native Claude CLI may use a model alias.
+func CoordinatorModelAllowed(apiType, name string) bool {
+	if apiType == "claude" {
+		return false
+	}
+	switch ModelFamily(name) {
+	case "claude", "sonnet", "opus", "haiku":
+		return false
+	default:
+		return true
+	}
+}
+
 // Review independence levels, from the best check to the worst.
 const (
 	IndependenceFamily    = "different_family"
@@ -46,4 +59,13 @@ func ReviewIndependence(worker, reviewer string) string {
 		return IndependenceModel
 	}
 	return IndependenceFamily
+}
+
+// IsPlanningRole is a role whose output every later stage builds on.
+func IsPlanningRole(role string) bool {
+	switch role {
+	case "planner", "architect", "critic", "compiler":
+		return true
+	}
+	return false
 }

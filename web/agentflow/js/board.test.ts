@@ -508,6 +508,21 @@ test('F1: the board polls while the effort is running and refetches on project.u
   stop();
 });
 
+test('board leaves an open task and header controls mounted on an unchanged refresh', async () => {
+  const w = mixed();
+  const t = harness(w);
+  await t.board.load();
+  await t.board.select('T002');
+  const pane = byAttr(t.host, 'data-role', 'detail-pane')[0];
+  const selector = byField(t.host, 'effort');
+  await t.board.refresh();
+  ok(byField(t.host, 'effort') === selector, 'effort picker survives');
+  w.tasks[0] = {...w.tasks[0], title: 'Updated elsewhere'};
+  await t.board.refresh();
+  ok(byAttr(t.host, 'data-role', 'detail-pane')[0] === pane, 'unrelated task update preserves detail');
+  ok(t.host.textContent.includes('Updated elsewhere'), 'task list was updated');
+});
+
 void run('agentflow-board');
 
 test('H2: a reviewer from the worker\'s model family is flagged on the attempt', async () => {
