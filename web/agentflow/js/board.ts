@@ -131,7 +131,8 @@ export class Board {
 
   mount(): () => void {
     this.off = subscribe((ev: AgentflowEvent) => this.handle(ev));
-    this.stopPoll = startPoll(() => isTransient(this.current?.status), () => this.refresh());
+    this.stopPoll = startPoll(() => isTransient(this.current?.status) ||
+      (this.runState === 'running' && this.current?.run_state === 'running'), () => this.refresh());
     void this.load();
     return () => {
       this.off?.();
