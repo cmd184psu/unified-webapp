@@ -629,6 +629,73 @@ func TestRevisedFRDPlannerRetainsOnlyCurrentRequirementPointers(t *testing.T) {
 	}
 }
 
+func TestSameFRDRevisionRetainsEarlierReviewFindings(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	ctx := context.Background()
+	const sourceCheck = "R2 verify both adopted callers use the only job-cost formula"
+	const coldCheck = "R4 assert exact cold-reloaded progress after both owner passes"
+	const newerFinding = "R3 require the Gone guard before processing a worker"
+	const repeatedFinding = `{"description":"R5 pin both HTTP refusal bodies","severity":"major"}`
+	firstArchitect := `{"verdict":"revise","issues":[{"description":"` + sourceCheck + `","severity":"major"}]}`
+	const oversizedFinding = "oversized historical finding"
+	firstCritic := `{"verdict":"revise","issues":[{"description":"` + oversizedFinding +
+		strings.Repeat("x", 13*1024) + `","severity":"major"},{"description":"` + coldCheck + `","severity":"major"},` + repeatedFinding + `]}`
+	secondCritic := `{"verdict":"revise","issues":[{"description":"` + newerFinding + `","severity":"major"},` + repeatedFinding + `]}`
+	const phaseText = "Implement shared JobCost and inspect both callers in the adopted rules"
+	secondPlan := strings.Replace(planReply, `"tasks_description":"t"`, `"tasks_description":"`+phaseText+`"`, 1)
+	f.fake.Script("planner", runner.Step{Reply: planReply}, runner.Step{Reply: secondPlan}, runner.Step{Reply: planReply})
+	f.fake.Script("architect", runner.Step{Reply: firstArchitect}, runner.Step{Reply: approveReply}, runner.Step{Reply: approveReply})
+	f.fake.Script("critic", runner.Step{Reply: firstCritic}, runner.Step{Reply: secondCritic}, runner.Step{Reply: approveReply})
+	f.startEngine()
+	if err := f.eng.GeneratePlan(ctx, "owner", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(model.EffortPlanReady)
+	calls := f.fake.CallsFor("planner")
+	if len(calls) != 3 {
+		t.Fatalf("planner ran %d times, want 3", len(calls))
+	}
+	if prompt := calls[1].Prompt; strings.Count(prompt, sourceCheck) != 1 ||
+		strings.Count(prompt, coldCheck) != 1 || !strings.Contains(prompt, oversizedFinding) {
+		t.Fatal("the second planner should receive both immediate reviews in full")
+	}
+	prompt := calls[2].Prompt
+	for _, want := range []string{"Previous plan:", phaseText, "Architect review:", "Critic review:", newerFinding} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("third planner lost immediate revision input %q", want)
+		}
+	}
+	for _, want := range []string{sourceCheck, coldCheck} {
+		if strings.Count(prompt, want) != 1 {
+			t.Errorf("third planner lost earlier same-FRD finding %q", want)
+		}
+	}
+	if strings.Contains(prompt, oversizedFinding) || strings.Count(prompt, repeatedFinding) != 1 {
+		t.Error("earlier findings must fit the history budget and must not duplicate the latest reviews")
+	}
+	for _, role := range []string{"architect", "critic"} {
+		for _, call := range f.fake.CallsFor(role) {
+			for _, finding := range []string{sourceCheck, coldCheck, newerFinding} {
+				if strings.Contains(call.Prompt, finding) {
+					t.Errorf("%s received prior review finding %q", role, finding)
+				}
+			}
+		}
+	}
+	f.fake.Script("planner", runner.Step{Reply: planReply})
+	f.fake.Script("architect", runner.Step{Reply: approveReply})
+	f.fake.Script("critic", runner.Step{Reply: approveReply})
+	if err := f.eng.GeneratePlan(ctx, "owner", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(model.EffortPlanReady)
+	calls = f.fake.CallsFor("planner")
+	if len(calls) != 4 || strings.Contains(calls[3].Prompt, sourceCheck) || strings.Contains(calls[3].Prompt, coldCheck) {
+		t.Fatal("a fresh planning session should start without same-FRD review history")
+	}
+}
+
 func TestCompilerUsesFRDOfApprovedNativePlan(t *testing.T) {
 	f := newPlanFix(t, false)
 	f.standardPool()

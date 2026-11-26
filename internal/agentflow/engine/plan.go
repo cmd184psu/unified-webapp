@@ -876,8 +876,8 @@ func planJSON(p schema.PlanOut) string {
 	return string(b)
 }
 
-// revisionContext tells a revising planner what the last round concluded: its
-// previous plan and both reviews (RP2). A revised FRD may have first-round pointers.
+// revisionContext gives a revising planner its previous plan, both reviews (RP2)
+// and relevant history from the current session. A revised FRD may have first-round pointers.
 func revisionContext(sess *planSession, stage int64) string {
 	prev, ok := sess.latestPlan(stage)
 	if !ok && len(sess.start.Pointers) > 0 {
@@ -888,6 +888,7 @@ func revisionContext(sess *planSession, stage int64) string {
 	}
 	var b strings.Builder
 	b.WriteString("## Revision round\n\nYour previous plan was reviewed by an architect and a critic. Write a revised plan that resolves their issues, or records in the ADR why an issue is declined.\n\nPrevious plan:\n\n```json\n" + planJSON(prev.PlanOut) + "\n```\n")
+	seen := make(map[schema.Issue]bool)
 	for _, r := range sess.reviews {
 		if r.Round != prev.Round || r.Stage >= stage {
 			continue
@@ -898,8 +899,62 @@ func revisionContext(sess *planSession, stage int64) string {
 			Issues  []schema.Issue `json:"issues"`
 		}{r.Verdict, r.Summary, r.Issues})
 		fmt.Fprintf(&b, "\n%s review:\n\n```json\n%s\n```\n", strings.ToUpper(r.Role[:1])+r.Role[1:], raw)
+		for _, issue := range r.Issues {
+			seen[issue] = true
+		}
+	}
+	if history := earlierReviewFindings(sess, prev, seen); history != "" {
+		b.WriteString("\n## Earlier review findings in this session\n\n")
+		b.WriteString("Use these historical findings to check that their FRD acceptance details survive this revision. Keep checks already spelled out in the previous plan unless the current FRD or latest reviews require a change. The current FRD and latest reviews govern.\n\n```json\n[\n")
+		b.WriteString(history)
+		b.WriteString("\n]\n```\n")
 	}
 	return b.String()
+}
+
+const earlierReviewFindingsLimit = 12 * 1024
+
+func earlierReviewFindings(sess *planSession, prev planRec, seen map[schema.Issue]bool) string {
+	// Runs started before FRD pinning cannot prove that an earlier plan had the
+	// same input document. Their immediate revision context is still available.
+	if sess.start.FRDRevision == 0 || prev.FRDRevision != sess.start.FRDRevision {
+		return ""
+	}
+	older := make(map[int]planRec)
+	for _, p := range sess.plans {
+		if p.Stage > sess.floor && p.Stage < prev.Stage && p.FRDRevision == prev.FRDRevision {
+			older[p.Revision] = p
+		}
+	}
+	var findings strings.Builder
+	for i := len(sess.reviews) - 1; i >= 0; i-- {
+		r := sess.reviews[i]
+		p, ok := older[r.PlanRevision]
+		if !ok || r.Round != p.Round || r.Stage <= p.Stage || r.Stage >= prev.Stage ||
+			(r.Verdict != "revise" && r.Verdict != "reject") {
+			continue
+		}
+		for _, issue := range r.Issues {
+			if seen[issue] || strings.TrimSpace(issue.Description) == "" {
+				continue
+			}
+			raw, _ := json.Marshal(struct {
+				PlanRevision int          `json:"plan_revision"`
+				Role         string       `json:"role"`
+				Issue        schema.Issue `json:"issue"`
+			}{p.Revision, r.Role, issue})
+			// Bound the history without truncating any included finding.
+			if findings.Len()+len(raw)+2 > earlierReviewFindingsLimit {
+				continue
+			}
+			if findings.Len() > 0 {
+				findings.WriteString(",\n")
+			}
+			findings.Write(raw)
+			seen[issue] = true
+		}
+	}
+	return findings.String()
 }
 
 // avoidKey names one backend and model, for a retry that must not use the
