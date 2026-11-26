@@ -225,6 +225,10 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	if a.Command != nil {
 		cmd, err = a.Command(runCtx, req, argv, env)
 		if err != nil {
+			if req.Backend.APIType == KiloAPIType && req.Backend.Host == "" && errors.Is(err, errKiloLoginUnavailable) {
+				res.ErrClass = runner.ErrUnreachable
+				return res, &runner.Error{Class: res.ErrClass, Msg: err.Error(), Cause: err}
+			}
 			return res, fmt.Errorf("opencode: build command: %w", err)
 		}
 	} else {

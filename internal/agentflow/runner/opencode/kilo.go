@@ -1,6 +1,7 @@
 package opencode
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +9,21 @@ import (
 
 	"cmd184psu/unified-webapp/internal/agentflow/sandbox"
 )
+
+// This identifies only Kilo's host-side login inputs. Project files and
+// writable stage setup errors must retain their ordinary failure handling.
+var errKiloLoginUnavailable = errors.New("Kilo login unavailable")
+
+func requireKiloLoginPath(path string, mode os.FileMode) error {
+	info, err := os.Stat(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("opencode: kilo: inspect login input: %w", err)
+	}
+	if err != nil || info.Mode().Type() != mode {
+		return fmt.Errorf("opencode: kilo: %w: expected %s; log in with the Kilo CLI first", errKiloLoginUnavailable, path)
+	}
+	return nil
+}
 
 // kiloDirs prepares the read-only Kilo state a sandboxed run needs. Kilo keeps
 // its provider config in ~/.config/kilo and its login in
@@ -30,11 +46,11 @@ func kiloDirs(stageDir string) ([]sandbox.Bind, map[string]string, error) {
 	}
 	config := filepath.Join(home, ".config", "kilo")
 	auth := filepath.Join(home, ".local", "share", "kilo", "auth.json")
-	if fi, err := os.Stat(config); err != nil || !fi.IsDir() {
-		return nil, nil, fmt.Errorf("opencode: kilo: %s is missing; log in with the Kilo CLI first", config)
+	if err := requireKiloLoginPath(config, os.ModeDir); err != nil {
+		return nil, nil, err
 	}
-	if fi, err := os.Stat(auth); err != nil || !fi.Mode().IsRegular() {
-		return nil, nil, fmt.Errorf("opencode: kilo: %s is missing; log in with the Kilo CLI first", auth)
+	if err := requireKiloLoginPath(auth, 0); err != nil {
+		return nil, nil, err
 	}
 	// Kilo writes its session database and repos under XDG_DATA_HOME. Keep that
 	// in the stage's writable home and link only the auth file into it.
