@@ -764,15 +764,6 @@ func unratedTier(hosted bool) int {
 	return localDefaultTier
 }
 
-// planningRole is a role whose output every later stage builds on.
-func planningRole(role string) bool {
-	switch role {
-	case "planner", "architect", "critic", "compiler":
-		return true
-	}
-	return false
-}
-
 // effectiveTier is the tier of a model: of that backend's entry when backend
 // is given, else of the first backend that lists it.
 func effectiveTier(snap store.Snapshot, backend, mdl string) int {
@@ -802,7 +793,7 @@ func effectiveTier(snap store.Snapshot, backend, mdl string) int {
 
 // lightForRole reports whether c is rated light and its role is a planning one.
 func lightForRole(v *view, c store.Candidate) bool {
-	if !planningRole(c.Role) {
+	if !model.IsPlanningRole(c.Role) {
 		return false
 	}
 	// only a rating the owner set bars a model: the default tier of an unrated

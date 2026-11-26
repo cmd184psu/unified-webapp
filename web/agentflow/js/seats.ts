@@ -19,6 +19,12 @@ export function seatLabel(s: SeatStage): string {
 
 export class SeatPanel {
   private seats: SeatStage[] = [];
+  private readonly count = h('p');
+  private readonly list = h('ul');
+  private readonly panel = h('div', { class: 'seat-panel', attrs: { 'data-role': 'seat-panel' } }, this.count, this.list);
+  private readonly rows = new Map<number, { el: HTMLElement; info: HTMLElement; signature: string }>();
+  private requested = 0;
+  private applied = 0;
   private armed = new Set<number>(); // stages whose Cancel was pressed once
   private off: (() => void) | null = null;
   private stopPoll: (() => void) | null = null;
@@ -37,8 +43,12 @@ export class SeatPanel {
   }
 
   async load(): Promise<void> {
+    const request = ++this.requested;
     try {
-      this.seats = await this.deps.seats({ quiet: true });
+      const next = await this.deps.seats({ quiet: true });
+      if (request < this.applied) return;
+      this.applied = request;
+      this.seats = next;
     } catch {
       return;
     }
@@ -53,36 +63,55 @@ export class SeatPanel {
     await this.load();
   }
 
-  private async cancel(stage: number): Promise<void> {
+  private async cancel(stage: number, button: HTMLElement): Promise<void> {
     if (!this.armed.has(stage)) {
       this.armed.add(stage);
-      this.render();
+      button.textContent = 'Really cancel the stage';
       return;
     }
-    this.armed.delete(stage);
     await this.deps.cancelSeat(stage);
+    this.armed.delete(stage);
+    button.textContent = 'Cancel';
     await this.load();
   }
 
   render(): void {
-    if (this.seats.length === 0) {
-      replace(this.host);
+    const live = new Set(this.seats.map((s) => s.stage));
+    for (const [stage, row] of this.rows) {
+      if (live.has(stage)) continue;
+      this.list.removeChild(row.el);
+      this.rows.delete(stage);
+      this.armed.delete(stage);
+    }
+    if (!live.size) {
       this.host.setAttribute('hidden', '');
       return;
     }
-    replace(this.host, h('div', { class: 'seat-panel', attrs: { 'data-role': 'seat-panel' } },
-      h('p', { text: this.seats.length === 1 ? 'One seat is working:' : `${this.seats.length} seats are working:` }),
-      h('ul', {}, ...this.seats.map((s) => {
+    if (this.panel.parentNode !== this.host) replace(this.host, this.panel);
+    const label = live.size === 1 ? 'One seat is working:' : `${live.size} seats are working:`;
+    if (this.count.textContent !== label) this.count.textContent = label;
+    for (const s of this.seats) {
+      let row = this.rows.get(s.stage);
+      if (!row) {
         const input = h('input', { attrs: { type: 'text', placeholder: 'Answer the seat', 'data-role': 'seat-answer' } }) as HTMLInputElement;
-        return h('li', { attrs: { 'data-stage': String(s.stage) } },
-          h('span', { text: seatLabel(s) }),
+        const cancel = h('button', { text: 'Cancel', attrs: { type: 'button', 'data-role': 'seat-cancel' } });
+        cancel.addEventListener('click', () => void this.cancel(s.stage, cancel));
+        const info = h('div');
+        const el = h('li', { attrs: { 'data-stage': String(s.stage) } }, info,
+          h('div', { class: 'seat-actions' }, input,
+            h('button', { text: 'Send', attrs: { type: 'button', 'data-role': 'seat-send' }, on: { click: () => void this.answer(s.stage, input) } }), cancel));
+        row = { el, info, signature: '' };
+        this.rows.set(s.stage, row);
+        this.list.appendChild(el);
+      }
+      const signature = JSON.stringify([seatLabel(s), s.attach, s.model, s.waiting?.message]);
+      if (row.signature !== signature) {
+        replace(row.info, h('span', { text: seatLabel(s) }),
           s.attach ? h('code', { class: 'seat-attach', text: s.attach, attrs: { 'data-role': 'seat-attach' } }) : h('span', { text: ` — ${s.model} on BotChat` }),
-          s.waiting ? h('div', { class: 'warn-box', text: s.waiting.message }) : h('span', {}),
-          h('div', { class: 'seat-actions' },
-            input,
-            h('button', { text: 'Send', attrs: { type: 'button', 'data-role': 'seat-send' }, on: { click: () => { void this.answer(s.stage, input); } } }),
-            h('button', { text: this.armed.has(s.stage) ? 'Really cancel the stage' : 'Cancel', attrs: { type: 'button', 'data-role': 'seat-cancel' }, on: { click: () => { void this.cancel(s.stage); } } })));
-      }))));
+          s.waiting ? h('div', { class: 'warn-box', text: s.waiting.message }) : null);
+        row.signature = signature;
+      }
+    }
     this.host.removeAttribute('hidden');
   }
 }

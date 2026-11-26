@@ -55,7 +55,7 @@ function renderTabs(): void {
       class: 'tab-btn' + (t.id === active ? ' active' : ''),
       text: t.label,
       attrs: { type: 'button', 'data-tab': t.id, role: 'tab' },
-      on: { click: () => showTab(t.id) },
+      on: { click: () => { if (active !== t.id) showTab(t.id); } },
     })));
 }
 
@@ -66,8 +66,10 @@ function showTab(id: TabId, arg = ''): void {
   if (typeof dispose === 'function') dispose();
   active = id;
   renderTabs();
-  replace(host);
-  dispose = tab.mount(host, arg);
+  // A late response from the previous tab can only paint its detached mount.
+  const mount = h('div', { class: 'view-mount' });
+  replace(host, mount);
+  dispose = tab.mount(mount, arg);
 }
 
 function initHamburger(): void {

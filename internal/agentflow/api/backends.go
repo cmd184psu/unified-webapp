@@ -32,6 +32,8 @@ func (a *API) registerBackends(mux muxer) {
 	mux.HandleFunc("GET /api/backends/{name}/evals", a.evalStatus)
 	mux.HandleFunc("POST /api/backends/{name}/evals", a.checkReviewers)
 	mux.HandleFunc("GET /api/candidates", a.listCandidates)
+	mux.HandleFunc("POST /api/candidates/append", a.appendRoleCandidate)
+	mux.HandleFunc("POST /api/projects/{slug}/candidates/append", a.appendRoleCandidate)
 	mux.HandleFunc("PUT /api/candidates/{role}", a.putGlobalCandidates)
 	mux.HandleFunc("PUT /api/projects/{slug}/candidates/{role}", a.putProjectCandidates)
 	mux.HandleFunc("DELETE /api/projects/{slug}/candidates/{role}", a.clearProjectCandidates)
@@ -484,6 +486,28 @@ func (a *API) putCandidates(w http.ResponseWriter, r *http.Request, scope, proje
 	}
 	a.emit("candidates.update", map[string]any{"role": role, "project": project})
 	a.listCandidates(w, r)
+}
+
+func (a *API) appendRoleCandidate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Backend   string   `json:"backend"`
+		Model     string   `json:"model"`
+		Roles     []string `json:"roles"`
+		PaidOptIn bool     `json:"paid_opt_in"`
+	}
+	if !decodeBody(w, r, &req, false) {
+		return
+	}
+	project := r.PathValue("slug")
+	result, err := a.deps.Store.AppendRoleCandidate(r.Context(), actorOf(r), project, store.CandidateRef{Backend: strings.TrimSpace(req.Backend), Model: strings.TrimSpace(req.Model)}, req.Roles, req.PaidOptIn)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if len(result.Added) > 0 {
+		a.emit("candidates.update", map[string]any{"roles": result.Added, "project": project})
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (a *API) putGlobalCandidates(w http.ResponseWriter, r *http.Request) {
