@@ -6443,11 +6443,12 @@ var SeatTerminalWorkspace = class {
       this.tabBar.removeChild(node);
       this.tabButtons.delete(key);
     }
+    const counts2 = /* @__PURE__ */ new Map();
+    for (const tab of this.tabs) counts2.set(tab.callsign, (counts2.get(tab.callsign) ?? 0) + 1);
     const nodes = this.tabs.map((tab) => {
       let node = this.tabButtons.get(tab.key);
       if (!node) {
         node = h("button", {
-          text: tab.callsign,
           attrs: {
             type: "button",
             role: "tab",
@@ -6459,6 +6460,8 @@ var SeatTerminalWorkspace = class {
         });
         this.tabButtons.set(tab.key, node);
       }
+      const nodeLabel = tab.key.startsWith("local:") ? "this node" : tab.node;
+      setText(node, counts2.get(tab.callsign) === 1 ? tab.callsign : `${tab.callsign} (${nodeLabel})`);
       const active2 = tab.key === this.activeKey;
       node.setAttribute("aria-selected", active2 ? "true" : "false");
       node.className = "seat-terminal-tab" + (active2 ? " active" : "");
@@ -6951,7 +6954,7 @@ function mountSeatsPage(host, factory) {
   return new SeatsPage(host, factory ? { ...api, factory } : api).mount();
 }
 
-// node_modules/@xterm/xterm/lib/xterm.mjs
+// ../../../Users/cdelezenski/work/af-peer-workflow-terminals-1125/node_modules/@xterm/xterm/lib/xterm.mjs
 var zs = Object.defineProperty;
 var Rl = Object.getOwnPropertyDescriptor;
 var Ll = (s15, t) => {
@@ -16065,7 +16068,7 @@ var Dl = class extends D {
   }
 };
 
-// node_modules/@xterm/addon-fit/lib/addon-fit.mjs
+// ../../../Users/cdelezenski/work/af-peer-workflow-terminals-1125/node_modules/@xterm/addon-fit/lib/addon-fit.mjs
 var h2 = 2;
 var _ = 1;
 var o = class {

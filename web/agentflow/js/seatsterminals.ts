@@ -207,11 +207,12 @@ export class SeatTerminalWorkspace {
       this.tabBar.removeChild(node);
       this.tabButtons.delete(key);
     }
+    const counts = new Map<string, number>();
+    for (const tab of this.tabs) counts.set(tab.callsign, (counts.get(tab.callsign) ?? 0) + 1);
     const nodes = this.tabs.map((tab) => {
       let node = this.tabButtons.get(tab.key);
       if (!node) {
         node = h("button", {
-          text: tab.callsign,
           attrs: {
             type: "button",
             role: "tab",
@@ -223,6 +224,8 @@ export class SeatTerminalWorkspace {
         });
         this.tabButtons.set(tab.key, node);
       }
+      const nodeLabel = tab.key.startsWith("local:") ? "this node" : tab.node;
+      setText(node, counts.get(tab.callsign) === 1 ? tab.callsign : `${tab.callsign} (${nodeLabel})`);
       const active = tab.key === this.activeKey;
       node.setAttribute("aria-selected", active ? "true" : "false");
       node.className = "seat-terminal-tab" + (active ? " active" : "");

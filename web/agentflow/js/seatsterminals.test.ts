@@ -52,6 +52,23 @@ function setup(metadata?: (t: SeatTerminalTab) => Partial<SeatTerminalTab> | Pro
 
 const els = (root: FakeEl, role: string): FakeEl[] => findAll(root, (e) => e.getAttribute("data-role") === role);
 
+test("matching callsigns show their node and become compact again when the duplicate leaves", () => {
+  const { ws } = setup();
+  const local = tab();
+  const remote = tab({ key: "peer:builder:solar", node: "builder" });
+  const unique = tab({ key: "peer:builder:unique", node: "builder", callsign: "unique" });
+  const buttons = () => els(ws.el as unknown as FakeEl, "seat-terminal-tab");
+  ws.sync([local, unique]);
+  const first = buttons()[0];
+  eq(first.textContent, "solar");
+  ws.sync([local, remote, unique]);
+  ok(buttons()[0] === first, "retains the existing tab button");
+  eq(buttons().map(b => b.textContent).join("|"), "solar (this node)|solar (builder)|unique");
+  ws.sync([local, unique]);
+  ok(buttons()[0] === first, "retains the existing tab button");
+  eq(first.textContent, "solar");
+});
+
 test("many metadata tabs allocate no renderer until a seat is selected", () => {
   const { ws, views } = setup();
   const many = Array.from({ length: 20 }, (_, i) => tab({
