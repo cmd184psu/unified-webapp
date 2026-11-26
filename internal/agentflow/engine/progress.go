@@ -171,7 +171,7 @@ func writeReview(b *strings.Builder, r schema.ReviewOut) {
 		}
 		fmt.Fprintf(b, "- [%s] %s %s\n", is.Severity, loc, is.Description)
 	}
-	b.WriteString("\n### Reviewer repair instructions\n\n" + r.RepairPrompt + "\n")
+	b.WriteString("\n### Repair instructions from the previous review\n\n" + r.RepairPrompt + "\n")
 }
 
 // recentProgressNotes returns the last progress-log entry per task for an

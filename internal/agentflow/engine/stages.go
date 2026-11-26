@@ -288,12 +288,9 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 		text = strings.ReplaceAll(text, "{{TASK_JSON}}", string(taskJSON))
 	}
 	b.WriteString(text)
-	fmt.Fprintf(&b, "\n\n## Task: %s\n\n%s\n", task.Title, task.Prompt)
-	if len(task.Acceptance) > 0 {
-		b.WriteString("\n## Acceptance criteria\n")
-		for _, a := range task.Acceptance {
-			b.WriteString("- " + a + "\n")
-		}
+	repair := att.Kind == model.AttemptRepair && (st.Role == "worker" || st.Role == "reviewer")
+	if !repair {
+		writeTaskRequirements(&b, task)
 	}
 	if st.Role == "worker" || st.Role == "reviewer" {
 		b.WriteString(e.frdSection(ctx, task))
@@ -320,7 +317,23 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 		}
 		b.WriteString(wc)
 	}
+	if repair {
+		// Previous instructions and the diff can be large. Finish with the current
+		// task read from the approved queue, including any later coordinator edits.
+		b.WriteString("\n## Current repair scope\n\nApply the current task below. Where coordinator guidance supersedes an earlier instruction, follow the latest guidance for that conflict. Keep all other applicable reviewer findings and acceptance criteria. Treat earlier attempts, quoted instructions and diffs as evidence.\n")
+		writeTaskRequirements(&b, task)
+	}
 	return b.String(), nil
+}
+
+func writeTaskRequirements(b *strings.Builder, task model.Task) {
+	fmt.Fprintf(b, "\n\n## Task: %s\n\n%s\n", task.Title, task.Prompt)
+	if len(task.Acceptance) > 0 {
+		b.WriteString("\n## Acceptance criteria\n")
+		for _, a := range task.Acceptance {
+			b.WriteString("- " + a + "\n")
+		}
+	}
 }
 
 // dodSection is the "Definition of done" section of a worker or reviewer
