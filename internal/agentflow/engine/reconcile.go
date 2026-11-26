@@ -94,6 +94,9 @@ func kindForRole(role string) string {
 // job and close it as lost. p.Stage is filled in. If the job cannot be
 // submitted the stage is closed as infra:crash.
 func (e *Engine) Submit(ctx context.Context, laneName string, sp store.StageSpec, p StagePayload) (model.Stage, golane.Job, error) {
+	if err := e.checkStageDiskAdmission(ctx); err != nil {
+		return model.Stage{}, golane.Job{}, err
+	}
 	e.submitMu.RLock()
 	defer e.submitMu.RUnlock()
 	l, ok := e.Lane(laneName)
@@ -304,6 +307,7 @@ func (e *Engine) Start(ctx context.Context) error {
 	if err := e.recoverStageHomeRetirement(ctx); err != nil {
 		log.Printf("agentflow: recover stage home retirement: %v", err)
 	}
+	e.maintainStageHomePressure(ctx)
 	if err := e.Resume(ctx); err != nil {
 		return err
 	}

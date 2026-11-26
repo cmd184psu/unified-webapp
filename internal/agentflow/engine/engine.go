@@ -149,6 +149,7 @@ type Engine struct {
 	stageHomeCursor  map[string]store.StageHomeCandidate
 	stageHomeUseMu   sync.Mutex
 	stageHomeUsers   map[int64]int
+	diskPressure     diskPressureStatus // under mu
 
 	runs *RunControl
 	disp *dispatcher
@@ -191,6 +192,7 @@ func New(d Deps) (*Engine, error) {
 		d.Clock = time.Now
 	}
 	e := &Engine{deps: d, handles: map[string]golane.Lane{}, holding: true, retryTimers: map[int64]*time.Timer{}, planWaiting: map[int64]string{}}
+	e.tickHooks = append(e.tickHooks, e.maintainStageHomePressure)
 	e.runs = newRunControl(e)
 	e.tickHooks = append(e.tickHooks, func(ctx context.Context) { _ = e.AutoStartBacklog(ctx) })
 	e.tickHooks = append(e.tickHooks, func(ctx context.Context) { _ = e.AutoBudget(ctx) })

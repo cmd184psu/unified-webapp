@@ -87,6 +87,8 @@ func settingsView(s store.Settings) map[string]any {
 		"coordinator_timeout":         s.CoordinatorTimeout.String(),
 		"coordinator_runbook":         s.CoordinatorRunbook,
 		"coordinator_actions_per_run": s.CoordinatorActionsPerRun,
+
+		"stage_home_pressure_enabled": onOff(s.StageHomePressureEnabled),
 	}
 }
 

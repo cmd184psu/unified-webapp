@@ -100,7 +100,7 @@ func (e *Engine) Attention(ctx context.Context) ([]AttentionItem, error) {
 	}
 	out = append(out, e.seatAttention(ctx)...)
 	out = append(out, e.peerAttention(ctx)...)
-	out = append(out, e.diskLowAttention(ctx)...)
+	out = append(out, e.diskLowAttention()...)
 	out = append(out, e.coordinatorAttention(ctx)...)
 	out = append(out, e.unconfinedAttention(ctx)...)
 	out = capConflictingGuidance(out)

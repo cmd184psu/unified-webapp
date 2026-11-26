@@ -45,17 +45,17 @@ func (e *Engine) MinFreeSpaceBytes(ctx context.Context) (int64, error) {
 	return gbToBytes(s.MinFreeSpaceGB), nil
 }
 
-// DiskLow reports whether free space is below the configured threshold.
+// DiskLow preserves the legacy floor when scheduled pressure is disabled.
 func (e *Engine) DiskLow(ctx context.Context) bool {
-	free, err := e.FreeSpaceBytes()
+	settings, err := e.deps.Store.GetSettings(ctx)
 	if err != nil {
 		return false
 	}
-	threshold, err := e.MinFreeSpaceBytes(ctx)
+	free, err := e.stageHomeFreeSpace()
 	if err != nil {
-		return false
+		return settings.StageHomePressureEnabled
 	}
-	return free < threshold
+	return DiskPressureThresholds(settings.MinFreeSpaceGB, settings.StageHomePressureEnabled).AdmissionPaused(free)
 }
 
 // LowDisk is an alias for DiskLow.
@@ -154,12 +154,15 @@ func (e *Engine) PruneStageHome(ctx context.Context, stage int64) error {
 	return err
 }
 
-func (e *Engine) PruneStageHomesNow(ctx context.Context) (int, error) {
-	probe := e.deps.StageHomeFreeSpace
-	if probe == nil {
-		probe = e.FreeSpaceBytes
+func (e *Engine) stageHomeFreeSpace() (int64, error) {
+	if probe := e.deps.StageHomeFreeSpace; probe != nil {
+		return probe()
 	}
-	return e.pruneStageHomesNow(ctx, probe)
+	return e.FreeSpaceBytes()
+}
+
+func (e *Engine) PruneStageHomesNow(ctx context.Context) (int, error) {
+	return e.pruneStageHomesNow(ctx, e.stageHomeFreeSpace)
 }
 
 // PruneExpiredStageHomes performs one bounded pass. Force ignores the
@@ -173,7 +176,8 @@ func (e *Engine) PruneExpiredStageHomes(ctx context.Context, force bool) (int, e
 		return 0, err
 	}
 	cutoff := e.deps.Clock().Add(-time.Duration(keepDays) * 24 * time.Hour)
-	return e.pruneStageHomeBatch(ctx, cutoff.UnixMilli(), "age", nil)
+	n, _, err := e.pruneStageHomeBatch(ctx, cutoff.UnixMilli(), "age", nil)
+	return n, err
 }
 
 func (e *Engine) pruneStageHomesNow(ctx context.Context, probe func() (int64, error)) (int, error) {
@@ -191,33 +195,36 @@ func (e *Engine) pruneStageHomesNow(ctx context.Context, probe func() (int64, er
 		return 0, err
 	}
 	if !needed {
-		return e.pruneStageHomeBatch(ctx, e.deps.Clock().UnixMilli(), "manual", nil)
+		n, _, err := e.pruneStageHomeBatch(ctx, e.deps.Clock().UnixMilli(), "manual", nil)
+		return n, err
 	}
-	return e.pruneStageHomeBatch(ctx, e.deps.Clock().UnixMilli(), "pressure", stillUnderPressure)
+	n, _, err := e.pruneStageHomeBatch(ctx, e.deps.Clock().UnixMilli(), "pressure", stillUnderPressure)
+	return n, err
 }
 
 func (e *Engine) pruneStageHomeBatch(ctx context.Context, cutoff int64, reason string,
-	continuePruning func() (bool, error)) (int, error) {
+	continuePruning func() (bool, error)) (int, int, error) {
 	if !e.stageHomeBatchMu.TryLock() {
-		return 0, nil
+		return 0, 0, nil
 	}
 	defer e.stageHomeBatchMu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, stageHomePassBudget)
 	defer cancel()
 	r, err := openStageHomeRetirement(e.deps.DataDir)
 	if err != nil || r == nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer r.close()
 	count, err := e.resumeStageHomeRetirement(ctx, r)
+	inspected := count
 	if err != nil {
-		return count, err
+		return count, inspected, err
 	}
 	if count > 0 && continuePruning != nil {
 		keepGoing, err := continuePruning()
 		if err != nil || !keepGoing {
 			delete(e.stageHomeCursor, reason)
-			return count, err
+			return count, inspected, err
 		}
 	}
 	if e.stageHomeCursor == nil {
@@ -226,15 +233,16 @@ func (e *Engine) pruneStageHomeBatch(ctx context.Context, cutoff int64, reason s
 	limit := stageHomeBatchSize - count
 	candidates, err := e.deps.Store.StageHomeCandidates(ctx, cutoff, e.stageHomeCursor[reason], limit)
 	if err != nil {
-		return count, err
+		return count, inspected, err
 	}
 	for _, c := range candidates {
+		inspected++
 		if err := ctx.Err(); err != nil {
-			return count, err
+			return count, inspected, err
 		}
 		removed, err := e.retireStageHomeCandidate(ctx, r, c, cutoff, reason)
 		if err != nil && !errors.Is(err, errStageHomeProtected) {
-			return count, err
+			return count, inspected, err
 		}
 		e.stageHomeCursor[reason] = c
 		if removed {
@@ -244,7 +252,7 @@ func (e *Engine) pruneStageHomeBatch(ctx context.Context, cutoff int64, reason s
 				if err != nil || !keepGoing {
 					// A new pressure incident starts at the oldest unretired home.
 					delete(e.stageHomeCursor, reason)
-					return count, err
+					return count, inspected, err
 				}
 			}
 		}
@@ -252,7 +260,7 @@ func (e *Engine) pruneStageHomeBatch(ctx context.Context, cutoff int64, reason s
 	if len(candidates) < limit {
 		delete(e.stageHomeCursor, reason)
 	}
-	return count, nil
+	return count, inspected, nil
 }
 
 func (e *Engine) pruneStageHomeCandidate(ctx context.Context, c store.StageHomeCandidate, cutoff int64, reason string) (bool, error) {
@@ -311,16 +319,6 @@ func (e *Engine) pruneAfterStage(ctx context.Context, stage int64) {
 		return
 	}
 	_ = e.PruneStageHome(ctx, stage)
-}
-
-// Attention: disk low item. Called by Attention() in attention.go? We'll add separate method.
-func (e *Engine) diskLowAttention(ctx context.Context) []AttentionItem {
-	if !e.DiskLow(ctx) {
-		return nil
-	}
-	free, _ := e.FreeSpaceBytes()
-	msg := fmt.Sprintf("Disk low: %.1f GB free, below the configured threshold", float64(free)/(1024*1024*1024))
-	return []AttentionItem{{Kind: "disk_low", Message: msg, Since: e.deps.Clock().UnixMilli()}}
 }
 
 // Compatibility aliases for AF-15b tests and callers.
