@@ -28,7 +28,8 @@ type CandidateRef struct {
 
 // SetRoleCandidates replaces the ordered candidate list for role in scope
 // ("global", or "project" with a project slug). The list must be non-empty
-// and every entry must name a model of a live backend. Nothing is eligible
+// and each new entry must name a model of a live backend. An exact reorder of
+// a stored project list may retain retired fallbacks. Nothing is eligible
 // unless listed here, so a paid model is used only when named (MB5).
 func (s *Store) SetRoleCandidates(ctx context.Context, actor, scope, projectID, role string, refs []CandidateRef) error {
 	if !validRole(role) {
@@ -47,6 +48,7 @@ func (s *Store) SetRoleCandidates(ctx context.Context, actor, scope, projectID, 
 			}
 		}
 		seen := map[CandidateRef]bool{}
+		firstRetired := -1
 		for i, r := range refs {
 			if seen[r] {
 				return Invalid(fmt.Sprintf("candidates[%d]", i), fmt.Sprintf("duplicate %s/%s", r.Backend, r.Model))
@@ -63,11 +65,20 @@ func (s *Store) SetRoleCandidates(ctx context.Context, actor, scope, projectID, 
 			if err != nil {
 				return err
 			}
-			if retired != 0 {
-				return Invalid(fmt.Sprintf("candidates[%d]", i), fmt.Sprintf("backend %q is retired", r.Backend))
+			if retired != 0 && firstRetired < 0 {
+				firstRetired = i
 			}
 			if tools == "no" {
 				return Invalid(fmt.Sprintf("candidates[%d]", i), fmt.Sprintf("%s/%s does not support tool calls, which every role needs", r.Backend, r.Model))
+			}
+		}
+		if firstRetired >= 0 {
+			same, err := sameProjectCandidates(ctx, tx, scope, projectID, role, seen)
+			if err != nil {
+				return err
+			}
+			if !same {
+				return Invalid(fmt.Sprintf("candidates[%d]", firstRetired), fmt.Sprintf("backend %q is retired", refs[firstRetired].Backend))
 			}
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM role_candidates WHERE scope = ? AND project_id = ? AND role = ?`,
@@ -84,6 +95,31 @@ func (s *Store) SetRoleCandidates(ctx context.Context, actor, scope, projectID, 
 		_, err := AppendEvent(tx, actor, "candidates.set", "role_candidates", scope+":"+projectID+":"+role, refs)
 		return err
 	})
+}
+
+// Compare stored membership in the same transaction as the subsequent write.
+// An inherited list or another role cannot authorize a retired candidate.
+func sameProjectCandidates(ctx context.Context, tx *sql.Tx, scope, projectID, role string, remaining map[CandidateRef]bool) (bool, error) {
+	if scope != "project" {
+		return false, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT backend, model FROM role_candidates
+		WHERE scope = 'project' AND project_id = ? AND role = ?`, projectID, role)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ref CandidateRef
+		if err := rows.Scan(&ref.Backend, &ref.Model); err != nil {
+			return false, err
+		}
+		if !remaining[ref] {
+			return false, nil
+		}
+		delete(remaining, ref)
+	}
+	return len(remaining) == 0, rows.Err()
 }
 
 // ClearProjectRoleCandidates removes a project's override list for role so
