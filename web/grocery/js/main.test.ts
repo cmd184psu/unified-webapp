@@ -1276,6 +1276,75 @@ describe('offline queue — edits made with sync off replay on reconnect', () =>
   });
 });
 
+describe('last-good grocery reads', () => {
+  const row = { id: '1', name: 'Milk', group: 'Dairy', state: 'needed', completed: false, order: 0 };
+  const config = { groups: ['Dairy'], progress: true, sync_interval_seconds: 5, title: 'Shopping' };
+
+  function fixture() {
+    const responses = {
+      '/api/items': { status: 200, body: [row] },
+      '/api/config': { status: 200, body: config },
+      '/api/recipes': { status: 200, body: [] },
+    };
+    const fetch = async path => {
+      const result = responses[path];
+      if (result.error) throw new Error('offline');
+      return { ok: result.status >= 200 && result.status < 300, status: result.status,
+        json: async () => structuredClone(result.body) };
+    };
+    const code = APP_SRC.slice(APP_SRC.indexOf('async function api('), APP_SRC.indexOf('// ────────────────────────────────────────────────────────────────\n// Group select'));
+    const make = new Function('fetch', 'applyRecipeToggle', `
+      let groups = [], showProgress = false, syncIntervalSeconds = 1, listTitle = 'Grocery List';
+      let pendingOps = [], idMap = {}, baseItems = [], baseRecipes = [], items = [], recipes = [];
+      let syncEnabled = true; const QUEUE_KEY = 'queue';
+      const localStorage = { setItem() {} };
+      const document = { title: '', getElementById() { return null; }, querySelector() { return null; } };
+      const banner = { textContent: '', classList: { remove() {} } };
+      function rebuildGroupSelect() {} function render() {} function renderProgressBar() {}
+      ${code}
+      return { refreshAll, get items() { return items; }, get groups() { return groups; },
+        get config() { return [showProgress, syncIntervalSeconds, listTitle]; },
+        setPending(ops) { pendingOps = ops; applyPending(); } };
+    `);
+    return { responses, client: make(fetch, applyRecipeToggle) };
+  }
+
+  for (const scope of ['items', 'config']) {
+    for (const [name, failure] of [
+      ['network error', { error: true }],
+      ['non-success JSON', { status: 503, body: scope === 'items' ? [] : { ...config, groups: [] } }],
+      ['malformed success', { status: 200, body: scope === 'items' ? [{ ...row, completed: 'yes' }] : { ...config, groups: [42] } }],
+      ['wrong response shape', { status: 200, body: scope === 'items' ? null : [] }],
+    ]) {
+      it(`preserves last-good ${scope} on ${name} while the other scope updates`, async () => {
+        const { responses, client } = fixture();
+        await client.refreshAll();
+        client.setPending([{ type: 'patchItem', id: '1', fields: { completed: true } }]);
+        responses['/api/' + scope] = failure;
+        if (scope === 'items') responses['/api/config'] = { status: 200, body: { ...config, groups: ['Produce'] } };
+        else responses['/api/items'] = { status: 200, body: [{ ...row, name: 'Oat milk' }] };
+        await client.refreshAll();
+        assert.equal(client.items[0].name, scope === 'items' ? 'Milk' : 'Oat milk');
+        assert.equal(client.items[0].completed, true);
+        assert.deepEqual(client.groups, scope === 'items' ? ['Produce'] : ['Dairy']);
+        assert.deepEqual(client.config, [true, 5, 'Shopping']);
+      });
+    }
+  }
+
+  it('accepts empty collections while retaining pending optimistic additions', async () => {
+    const { responses, client } = fixture();
+    await client.refreshAll();
+    const local = { ...row, id: 'local-1', name: 'Bread' };
+    client.setPending([{ type: 'addItem', id: local.id, row: local }]);
+    responses['/api/items'] = { status: 200, body: [] };
+    responses['/api/config'] = { status: 200, body: { ...config, groups: [] } };
+    await client.refreshAll();
+    assert.deepEqual(client.groups, []);
+    assert.deepEqual(client.items, [local]);
+  });
+});
+
 describe('move-to-group button — a tap alternative to dragging across groups', () => {
   // Reported pain point: dragging an item out of the bottom-most Unallocated
   // group to a named group is fiddly on a small touch screen. Every row gets
