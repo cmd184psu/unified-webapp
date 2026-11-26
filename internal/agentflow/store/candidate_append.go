@@ -70,9 +70,9 @@ func (s *Store) AppendRoleCandidate(ctx context.Context, actor, project string, 
 				return Invalid("backend", "project only accepts local backends")
 			}
 		}
-		claude := apiType == "claude" || model.ModelFamily(ref.Model) == "claude"
+		coordinatorAllowed := model.CoordinatorModelAllowed(apiType, ref.Model)
 		for _, role := range selected {
-			if (tier == 3 && model.IsPlanningRole(role)) || (claude && role == "coordinator") {
+			if (tier == 3 && model.IsPlanningRole(role)) || (role == "coordinator" && !coordinatorAllowed) {
 				result.Skipped = append(result.Skipped, role)
 				continue
 			}
