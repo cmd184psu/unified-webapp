@@ -22,6 +22,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -30,13 +31,15 @@ import (
 )
 
 type transferNode struct {
-	t         *testing.T
-	dir, repo string
-	mu        sync.RWMutex
-	tm        *taskmaster.Engine
-	api       *API
-	server    *httptest.Server
-	lose      atomic.Bool
+	t           *testing.T
+	dir, repo   string
+	mu          sync.RWMutex
+	tm          *taskmaster.Engine
+	api         *API
+	server      *httptest.Server
+	lose        atomic.Bool
+	resultMerge bool
+	fault       func(http.ResponseWriter, *http.Request) bool
 }
 
 func moveMust(t *testing.T, err error) {
@@ -46,7 +49,12 @@ func moveMust(t *testing.T, err error) {
 	}
 }
 func testNode(t *testing.T, repo string) *transferNode {
-	n := &transferNode{t: t, dir: t.TempDir(), repo: repo}
+	return openTransferNode(t, repo, false, nil)
+}
+
+func openTransferNode(t *testing.T, repo string, resultMerge bool, fault func(http.ResponseWriter, *http.Request) bool) *transferNode {
+	t.Helper()
+	n := &transferNode{t: t, dir: t.TempDir(), repo: repo, resultMerge: resultMerge, fault: fault}
 	n.restart()
 	n.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n.mu.RLock()
@@ -55,7 +63,10 @@ func testNode(t *testing.T, repo string) *transferNode {
 			r = r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{Method: "apikey", Subject: "agent"}))
 		}
 		mux := http.NewServeMux()
-		n.api.registerPeers(mux)
+		n.api.Register(mux)
+		if n.fault != nil && n.fault(w, r) {
+			return
+		}
 		if r.URL.Path == "/api/peer/delegate" && n.lose.Load() {
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, r)
@@ -86,7 +97,14 @@ func (n *transferNode) restart() {
 	cfg := config.TaskmasterConfig{StaticDir: n.dir, DBPath: filepath.Join(n.dir, "tm.db"), ProgressIntervalMs: 50}
 	n.tm, err = taskmaster.Open(cfg, taskmaster.OpenOptions{})
 	moveMust(n.t, err)
-	eng, err := engine.New(engine.Deps{Store: s, Host: n.tm, Runner: runner.NewFake(), DataDir: n.dir, TestWidthZero: true})
+	fake := runner.NewFake()
+	fake.Fallback(runner.Step{Block: true})
+	deps := engine.Deps{Store: s, Host: n.tm, Runner: fake, DataDir: n.dir, TestWidthZero: !n.resultMerge}
+	if n.resultMerge {
+		deps.Git = git
+		deps.ReconcileEvery = 100 * time.Millisecond
+	}
+	eng, err := engine.New(deps)
 	moveMust(n.t, err)
 	moveMust(n.t, eng.Start(context.Background()))
 	n.api = New(Deps{Store: s, Engine: eng, Git: git, DataDir: n.dir})
