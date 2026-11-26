@@ -41,6 +41,7 @@ export interface PeerBoardNode {
         status: string;
         run_state: string;
         progress: Record<string, number>;
+        result_state?: string;
         blockers: Array<{ task?: string; kind: string }>;
       }>;
     }>;

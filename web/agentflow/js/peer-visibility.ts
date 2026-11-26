@@ -13,10 +13,20 @@ const blockerText: Record<string, string> = {
   needs_input: 'Supply the missing input on the execution host.',
   needs_attention: 'Check the task on its execution host.',
   waiting: 'Check task admission on the execution host.',
+  awaiting_peer_result: 'Waiting for the peer result to be verified and integrated.',
   missing_evidence: 'Supply the missing result evidence, then retry integration on the owning host.',
   integration_conflict: 'Resolve the integration conflict on the owning host, then retry integration.',
   verification_rejected: 'Review the failed result verification on the owning host before retrying.',
   project_policy: 'Review the project policy gate on the owning host.',
+};
+
+const resultText: Record<string, string> = {
+  waiting: 'Waiting for peer result',
+  finished: 'Peer work finished',
+  reviewed: 'Peer result reviewed',
+  received: 'Peer result received',
+  integrated: 'Peer result integrated',
+  blocked: 'Peer result blocked',
 };
 
 function headroom(free: number | null, total: number | null): string {
@@ -70,10 +80,12 @@ function renderNode(node: PeerBoardNode, project?: string): HTMLElement {
           ? `${done}/${e.progress.total} tasks done · ${e.progress.running ?? 0} running`
           : 'No task queue';
         const running = e.status === e.run_state ? e.status : `${e.status} · ${e.run_state}`;
+        const result = resultText[e.result_state ?? ''];
         return h('li', { attrs: { 'data-peer-effort': e.id } },
           h('span', { text: `#${e.id} ${e.title} · ${running} · ${progress}` }),
+          result ? h('div', { class: 'field-hint', text: result, attrs: { 'data-role': 'peer-result' } }) : null,
           ...e.blockers.map((b) => h('div', {
-            class: 'field-error',
+            class: b.kind === 'awaiting_peer_result' ? 'field-hint' : 'field-error',
             text: [b.task, blockerText[b.kind] || 'Review this effort on its execution host.'].filter(Boolean).join(' · '),
           })));
       }))

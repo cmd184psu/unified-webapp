@@ -353,6 +353,34 @@ func (s *Store) PeerResultAssignedTasks(ctx context.Context, id string) ([]int64
 	return tasks, rows.Err()
 }
 
+// PeerDependency identifies the remote work required for a local task.
+type PeerDependency struct {
+	Peer, Project string
+	Effort        int64
+}
+
+func (s *Store) PendingPeerDependencies(ctx context.Context, effort int64) (map[string][]PeerDependency, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT t.task_key, r.peer, r.project, r.remote_effort
+		FROM peer_result_tasks l JOIN peer_results r ON r.delegation=l.delegation
+		JOIN tasks t ON t.id=l.task JOIN queues q ON q.id=t.queue
+		WHERE q.effort=? AND l.delegated=0 AND r.state!='integrated'
+		ORDER BY t.task_key,r.peer,r.project,r.remote_effort`, effort)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string][]PeerDependency)
+	for rows.Next() {
+		var key string
+		var d PeerDependency
+		if err := rows.Scan(&key, &d.Peer, &d.Project, &d.Effort); err != nil {
+			return nil, err
+		}
+		out[key] = append(out[key], d)
+	}
+	return out, rows.Err()
+}
+
 // peerTaskResult is used by status derivation and again inside worker admission.
 func peerTaskResult(ctx context.Context, q querier, task int64) (waiting, integrated bool, err error) {
 	err = q.QueryRowContext(ctx, `SELECT
