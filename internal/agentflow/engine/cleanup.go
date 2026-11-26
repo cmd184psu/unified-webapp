@@ -54,7 +54,7 @@ func (e *Engine) afterReview(ctx context.Context, c *chain, last model.Stage) (b
 	// Nothing to clean when the worker declared nothing to change and the
 	// checkpoint found nothing to commit.
 	if reason := c.noChangesReason(); reason != "" {
-		if none, err := e.atBase(ctx, c); err != nil {
+		if none, err := e.deps.Git.CleanAt(ctx, c.proj.RepoPath, c.att.Worktree, c.eff.IntegrationBranch); err != nil {
 			return false, err
 		} else if none {
 			return true, e.completeNoChanges(ctx, c, reason)
