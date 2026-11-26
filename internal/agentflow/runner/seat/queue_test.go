@@ -126,8 +126,8 @@ func TestADeafQueueSeatIsNudgedThreeTimesThenNeedsAttention(t *testing.T) {
 		return ok && n.Kind == runner.SeatSilent && strings.Contains(n.Message, "nudged 3 times")
 	})
 	time.Sleep(300 * time.Millisecond) // more than one nudge wait: no fourth nudge
-	if n := strings.Count(strings.Join(fm.TypedInto(ownerSession), "|"), "check your queue"); n != 3 {
-		t.Fatalf("nudged %d times, want 3", n)
+	if got := strings.Join(fm.TypedInto(ownerSession), "|"); got != "check your queue|<Enter>|<Enter>|please take a look at your queue|<Enter>|<Enter>|please check your queue for work|<Enter>|<Enter>" {
+		t.Fatalf("unexpected nudge sequence: %q", got)
 	}
 	cancel()
 	var re *runner.Error
@@ -267,5 +267,14 @@ func TestQueueBlocksKeepOtherText(t *testing.T) {
 	}
 	if got := readFile(t, f); got != "" {
 		t.Fatalf("%q", got)
+	}
+}
+
+func TestQueueNudgeKeepsProfileInstructions(t *testing.T) {
+	prof := Profile{NudgeText: "please check the release queue"}
+	for sent := 0; sent < 4; sent++ {
+		if got := QueueNudge(prof, sent).NudgeText; got != prof.NudgeText {
+			t.Fatalf("custom reminder changed to %q", got)
+		}
 	}
 }

@@ -32,7 +32,7 @@ func (f *fakeScreens) ProfileNamed(context.Context, string) (seat.Profile, error
 }
 
 // seatwatch.sh's rules on AF-11's seat runner: an idle seat at its input box is nudged with
-// "read from your queue" once per renotify period; a changing spinner box is not activity; a
+// a queue reminder once per renotify period; a changing spinner box is not activity; a
 // seat showing the take-over screen is never typed into, the owner is told instead.
 func TestTheWatcherNudgesIdleSeatsAndNeverTypesIntoAHaltScreen(t *testing.T) {
 	now := time.Unix(1000, 0)
@@ -52,7 +52,7 @@ func TestTheWatcherNudgesIdleSeatsAndNeverTypesIntoAHaltScreen(t *testing.T) {
 	now = now.Add(11 * time.Minute)
 	sc.screen["deepseek4"] = "done with TASK-1\n╭ ad 2 (rotated) ╮\nEnter a coding task"
 	w.Pass(context.Background(), false)
-	if strings.Join(sc.nudged, ",") != "deepseek4:read from your queue" {
+	if strings.Join(sc.nudged, ",") != "deepseek4:check your queue" {
 		t.Fatalf("nudged %v", sc.nudged)
 	}
 	if len(notes) != 1 || !strings.Contains(notes[0], "fb-beam") || !strings.Contains(notes[0], "in use elsewhere") {
@@ -62,6 +62,9 @@ func TestTheWatcherNudgesIdleSeatsAndNeverTypesIntoAHaltScreen(t *testing.T) {
 	w.Pass(context.Background(), false)
 	if len(sc.nudged) != 1 || len(notes) != 1 {
 		t.Fatal("at most one nudge or notice per renotify period")
+	}
+	if err := w.NudgeNow(context.Background(), "deepseek4"); err != nil || sc.nudged[1] != "deepseek4:please take a look at your queue" {
+		t.Fatalf("manual follow-up = %v, %v", sc.nudged, err)
 	}
 	if err := w.NudgeNow(context.Background(), "fb-beam"); err != seat.ErrHalted {
 		t.Fatalf("a nudge by hand into a halt screen: %v", err)
