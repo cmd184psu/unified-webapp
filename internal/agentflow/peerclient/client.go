@@ -86,6 +86,7 @@ type Client struct {
 	Peer               string
 	Timeout            time.Duration
 	InsecureSkipVerify bool
+	StatusReadLimit    int64 // when set, reject redirects and cap a status response
 
 	local breaker
 }
@@ -117,16 +118,17 @@ type Load struct {
 }
 
 type PeerStatus struct {
-	Protocol  int      `json:"protocol"`
-	Node      string   `json:"node"`
-	Build     string   `json:"build"`
-	Schema    int      `json:"schema"`
-	Time      int64    `json:"time"`
-	Accepting bool     `json:"accepting"`
-	Load      Load     `json:"load"`
-	Backends  []any    `json:"backends"`
-	Projects  []any    `json:"projects"`
-	Delegable []string `json:"delegable"`
+	Protocol   int         `json:"protocol"`
+	Node       string      `json:"node"`
+	Build      string      `json:"build"`
+	Schema     int         `json:"schema"`
+	Time       int64       `json:"time"`
+	Accepting  bool        `json:"accepting"`
+	Load       Load        `json:"load"`
+	Backends   []any       `json:"backends"`
+	Projects   []any       `json:"projects"`
+	Delegable  []string    `json:"delegable"`
+	Visibility *Visibility `json:"visibility,omitempty"`
 }
 
 func (c *Client) Do(ctx context.Context, method, url, key string, hostHeader string, body any, out any) error {
@@ -181,6 +183,9 @@ func (c *Client) doOnce(ctx context.Context, method, url, key string, hostHeader
 	}
 	r.Header.Set("Content-Type", "application/json")
 	hc := &http.Client{Timeout: c.timeout()}
+	if c.StatusReadLimit > 0 {
+		hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
 	if c.InsecureSkipVerify {
 		hc.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 	}
@@ -189,7 +194,20 @@ func (c *Client) doOnce(ctx context.Context, method, url, key string, hostHeader
 		return err
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(resp.Body)
+	if c.StatusReadLimit > 0 && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
+		return &HTTPError{StatusCode: resp.StatusCode}
+	}
+	var bodyReader io.Reader = resp.Body
+	if c.StatusReadLimit > 0 {
+		bodyReader = io.LimitReader(resp.Body, c.StatusReadLimit+1)
+	}
+	data, err := io.ReadAll(bodyReader)
+	if err != nil {
+		return err
+	}
+	if c.StatusReadLimit > 0 && int64(len(data)) > c.StatusReadLimit {
+		return errors.New("peer status response exceeds limit")
+	}
 	if resp.StatusCode >= 400 {
 		return &HTTPError{StatusCode: resp.StatusCode, Body: string(data)}
 	}

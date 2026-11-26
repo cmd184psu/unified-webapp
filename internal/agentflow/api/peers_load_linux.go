@@ -6,24 +6,26 @@
 package api
 
 import (
+	"context"
 	"os"
-	"strconv"
-	"strings"
 )
 
-// load1m reports the host's one-minute load average, or 0 when unavailable.
-func load1m() float64 {
-	b, err := os.ReadFile("/proc/loadavg")
+func hostLoad(_ context.Context) *float64 {
+	data, err := os.ReadFile("/proc/loadavg")
 	if err != nil {
-		return 0
+		return nil
 	}
-	f := strings.Fields(string(b))
-	if len(f) == 0 {
-		return 0
-	}
-	v, err := strconv.ParseFloat(f[0], 64)
+	return parseHostLoad(string(data))
+}
+
+func hostMemory(_ context.Context) (available, total *uint64, method string) {
+	data, err := os.ReadFile("/proc/meminfo")
 	if err != nil {
-		return 0
+		return nil, nil, ""
 	}
-	return v
+	available, total = parseLinuxMemory(string(data))
+	if available != nil {
+		method = "kernel MemAvailable"
+	}
+	return available, total, method
 }

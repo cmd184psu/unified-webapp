@@ -14,12 +14,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/peerclient"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
@@ -479,6 +479,7 @@ func (a *API) peerUnpair(w http.ResponseWriter, r *http.Request) {
 	}
 	a.deletePeerKey(name)
 	_ = a.deps.Store.DeletePeer(r.Context(), name)
+	a.forgetPeerBoard(name)
 	_ = a.deps.Store.DeleteInboundKey(r.Context(), name)
 	a.forgetPeerKey(name)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -554,6 +555,7 @@ func (a *API) peersRevoke(w http.ResponseWriter, r *http.Request) {
 	}
 	a.deletePeerKey(name)
 	_ = a.deps.Store.DeletePeer(r.Context(), name)
+	a.forgetPeerBoard(name)
 	_ = a.deps.Store.DeleteInboundKey(r.Context(), name)
 	a.forgetPeerKey(name)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -636,27 +638,44 @@ func (a *API) peerTest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 		return
 	}
-	key, _ := a.readPeerKey(name)
-	client := &peerclient.Client{Peer: name, Timeout: 10 * time.Second, InsecureSkipVerify: p.InsecureSkipVerify}
-	var st peerclient.PeerStatus
-	url := strings.TrimRight(p.BaseURL, "/") + "/api/peer/status"
-	if err := client.Do(r.Context(), http.MethodGet, url, key, p.HostHeader, nil, &st); err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+	st, err := a.fetchPeerStatus(r.Context(), p)
+	if err != nil {
+		issue, _ := peerVisibilityIssue(err)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": issue})
 		return
 	}
 	if st.Protocol != protocolVersion {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":    false,
-			"error": "peer speaks protocol " + strconv.Itoa(st.Protocol) + "; upgrade the older node",
+			"ok": false, "error": "peer speaks protocol " + strconv.Itoa(st.Protocol) + "; upgrade the older node",
 		})
 		return
+	}
+	if st.Visibility == nil || st.Visibility.Version != peerclient.VisibilityVersion {
+		st.Projects, st.Delegable, st.Visibility = nil, nil, nil
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": st})
 }
 
-// PollPeersOnce refreshes last_seen/last_ok/last_error for every enabled peer.
+func (a *API) fetchPeerStatus(ctx context.Context, p store.Peer) (peerclient.PeerStatus, error) {
+	var st peerclient.PeerStatus
+	key, err := a.readPeerKey(p.Name)
+	if err != nil || key == "" {
+		return st, &peerclient.HTTPError{StatusCode: http.StatusUnauthorized}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	client := &peerclient.Client{Peer: p.Name, Timeout: 10 * time.Second, InsecureSkipVerify: p.InsecureSkipVerify, StatusReadLimit: 4 << 20}
+	url := strings.TrimRight(p.BaseURL, "/") + "/api/peer/status"
+	err = client.Do(ctx, http.MethodGet, url, key, p.HostHeader, nil, &st)
+	return st, err
+}
+
+// PollPeersOnce refreshes contact and snapshots for each enabled peer.
 func (a *API) PollPeersOnce(ctx context.Context) {
 	if !a.peersEnabled() {
+		a.peerMu.Lock()
+		a.peerBoardCache = nil
+		a.peerMu.Unlock()
 		return
 	}
 	peers, err := a.deps.Store.ListPeers(ctx)
@@ -665,26 +684,35 @@ func (a *API) PollPeersOnce(ctx context.Context) {
 	}
 	for _, p := range peers {
 		if !p.Enabled {
+			a.forgetPeerBoard(p.Name)
 			continue
 		}
-		key, _ := a.readPeerKey(p.Name)
-		if key == "" {
-			continue
-		}
-		client := &peerclient.Client{Peer: p.Name, Timeout: 10 * time.Second, InsecureSkipVerify: p.InsecureSkipVerify}
-		var st peerclient.PeerStatus
-		url := strings.TrimRight(p.BaseURL, "/") + "/api/peer/status"
+		st, err := a.fetchPeerStatus(ctx, p)
 		now := time.Now().Unix()
-		if err := client.Do(ctx, http.MethodGet, url, key, p.HostHeader, nil, &st); err != nil {
-			_ = a.deps.Store.UpdatePeerStatus(ctx, p.Name, now, p.LastOK, err.Error(), p.RemoteBuild, p.Protocol, p.Delegable)
+		if err != nil {
+			issue, retain := peerVisibilityIssue(err)
+			delegable := p.Delegable
+			if !retain {
+				delegable = nil
+			}
+			_ = a.deps.Store.UpdatePeerStatus(ctx, p.Name, now, p.LastOK, issue, p.RemoteBuild, p.Protocol, delegable)
+			a.rememberPeerBoard(p, nil, issue, retain)
 			continue
 		}
 		if st.Protocol != protocolVersion {
-			_ = a.deps.Store.UpdatePeerStatus(ctx, p.Name, now, p.LastOK,
-				"peer speaks protocol "+strconv.Itoa(st.Protocol)+"; upgrade the older node", st.Build, st.Protocol, st.Delegable)
+			issue := "peer speaks protocol " + strconv.Itoa(st.Protocol) + "; upgrade the older node"
+			_ = a.deps.Store.UpdatePeerStatus(ctx, p.Name, now, p.LastOK, issue, st.Build, st.Protocol, nil)
+			a.rememberPeerBoard(p, nil, issue, false)
+			continue
+		}
+		if st.Visibility == nil || st.Visibility.Version != peerclient.VisibilityVersion {
+			issue := "Upgrade peer to see its scoped project board"
+			_ = a.deps.Store.UpdatePeerStatus(ctx, p.Name, now, now, "", st.Build, st.Protocol, nil)
+			a.rememberPeerBoard(p, nil, issue, false)
 			continue
 		}
 		_ = a.deps.Store.UpdatePeerStatus(ctx, p.Name, now, now, "", st.Build, st.Protocol, st.Delegable)
+		a.rememberPeerBoard(p, &st, "", false)
 	}
 }
 
@@ -707,10 +735,56 @@ func (a *API) RunPeerPoller(ctx context.Context) {
 }
 
 func (a *API) peerStatus(w http.ResponseWriter, r *http.Request) {
-	presented := extractBearer(r)
-	if _, ok := a.deps.Store.ValidateInboundKey(r.Context(), presented); !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+	w.Header().Set("Cache-Control", "no-store")
+	ctx := r.Context()
+	name, ok := a.deps.Store.ValidateInboundKey(ctx, extractBearer(r))
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, errorBody{Error: "unauthorized"})
 		return
+	}
+	p, err := a.deps.Store.GetPeer(ctx, name)
+	if !a.peersEnabled() || err != nil || !p.Enabled {
+		writeJSON(w, http.StatusForbidden, errorBody{Error: "peer is disabled"})
+		return
+	}
+	visibility, err := a.localVisibility(ctx)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, errorBody{Error: "peer status unavailable"})
+		return
+	}
+	projects, err := a.deps.Store.PeerProjects(ctx, name)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, errorBody{Error: "peer status unavailable"})
+		return
+	}
+	legacy := []map[string]any{}
+	for _, slug := range projects {
+		p, err := a.visibilityProject(ctx, slug)
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, errorBody{Error: "peer status unavailable"})
+			return
+		}
+		allowed, err := a.deps.Store.PeerProjectAllowed(ctx, name, slug)
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, errorBody{Error: "peer status unavailable"})
+			return
+		}
+		if !allowed {
+			continue
+		}
+		visibility.Projects = append(visibility.Projects, p)
+		legacy = append(legacy, legacyPeerProject(p))
+	}
+	delegable := make([]string, 0, len(visibility.Projects))
+	for _, project := range visibility.Projects {
+		delegable = append(delegable, project.Slug)
+	}
+	legacyLoad, legacyDisk := 0.0, 0.0
+	if visibility.Host.Load1m != nil {
+		legacyLoad = *visibility.Host.Load1m
+	}
+	if visibility.Host.DiskFree != nil {
+		legacyDisk = float64(*visibility.Host.DiskFree) / (1 << 30)
 	}
 	st := map[string]any{
 		"protocol":  protocolVersion,
@@ -718,53 +792,45 @@ func (a *API) peerStatus(w http.ResponseWriter, r *http.Request) {
 		"build":     "dev",
 		"schema":    schemaVersion(a.deps.Store),
 		"time":      time.Now().Unix(),
-		"accepting": true,
+		"accepting": visibility.Blocker == "",
 		"load": map[string]any{
-			"1m":      load1m(),
-			"cores":   numCPU(),
-			"free_gb": freeGB(a.dataDir()),
+			"1m":      legacyLoad,
+			"cores":   visibility.Host.Cores,
+			"free_gb": legacyDisk,
 		},
-		"backends":  []map[string]any{},
-		"projects":  []map[string]any{},
-		"delegable": []string{},
-	}
-	running, rest := a.peerBackendStatus(r.Context())
-	if bs, err := a.deps.Store.ListBackends(r.Context()); err == nil {
-		blist := []map[string]any{}
-		for _, b := range bs {
-			blist = append(blist, map[string]any{
-				"name":       b.Name,
-				"slots":      b.Slots,
-				"running":    running[b.Name],
-				"rest_until": rest[b.Name],
-			})
-		}
-		st["backends"] = blist
-	}
-	if plist, delegable, err := a.peerProjectStatus(r.Context()); err == nil {
-		st["projects"] = plist
-		st["delegable"] = delegable
+		"backends":   visibility.Capacity,
+		"projects":   legacy,
+		"delegable":  delegable,
+		"visibility": visibility,
 	}
 	writeJSON(w, http.StatusOK, st)
 }
 
 // peerBackendStatus counts running stages per backend and lists rest ends.
-func (a *API) peerBackendStatus(ctx context.Context) (map[string]int, map[string][]int64) {
+func (a *API) peerBackendStatus(ctx context.Context) (map[string]int, map[string][]int64, *int) {
 	running := map[string]int{}
 	rest := map[string][]int64{}
+	var executing *int
 	db := a.deps.Store.DB()
 	if db == nil {
-		return running, rest
+		return running, rest, executing
 	}
-	if rows, err := db.QueryContext(ctx, `SELECT backend, COUNT(*) FROM stages WHERE state = 'running' AND backend <> '' GROUP BY backend`); err == nil {
-		defer rows.Close()
+	if rows, err := db.QueryContext(ctx, `SELECT backend, COUNT(*) FROM stages WHERE state = 'running' GROUP BY backend`); err == nil {
+		count, valid := 0, true
 		for rows.Next() {
 			var name string
 			var n int
-			if rows.Scan(&name, &n) == nil {
-				running[name] = n
+			if err := rows.Scan(&name, &n); err != nil {
+				valid = false
+				break
 			}
+			running[name] = n
+			count += n
 		}
+		if valid && rows.Err() == nil {
+			executing = &count
+		}
+		rows.Close()
 	}
 	if rows, err := db.QueryContext(ctx, `SELECT backend, until FROM model_rest WHERE until > ? ORDER BY until`, time.Now().UnixMilli()); err == nil {
 		defer rows.Close()
@@ -776,49 +842,26 @@ func (a *API) peerBackendStatus(ctx context.Context) (map[string]int, map[string
 			}
 		}
 	}
-	return running, rest
+	return running, rest, executing
 }
 
-// peerProjectStatus reports each project's active effort state and open work.
-func (a *API) peerProjectStatus(ctx context.Context) ([]map[string]any, []string, error) {
-	db := a.deps.Store.DB()
-	if db == nil {
-		return []map[string]any{}, []string{}, nil
-	}
-	rows, err := db.QueryContext(ctx, `
-		SELECT p.slug, COALESCE(e.run_state, 'stopped'), e.id,
-		       (SELECT COUNT(*) FROM stages s WHERE s.effort = e.id AND s.state = 'running'),
-		       (SELECT COUNT(*) FROM tasks t JOIN queues q ON q.id = t.queue WHERE q.effort = e.id)
-		FROM projects p
-		LEFT JOIN efforts e ON e.project = p.slug AND e.status NOT IN ('complete', 'abandoned')
-		ORDER BY p.slug`)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer rows.Close()
-	out := []map[string]any{}
-	delegable := []string{}
-	for rows.Next() {
-		var slug, state string
-		var effort int64
-		var runningStages, openTasks int
-		if err := rows.Scan(&slug, &state, &effort, &runningStages, &openTasks); err != nil {
-			return nil, nil, err
+// legacyPeerProject retains the PEER-1 status shape for scoped callers.
+func legacyPeerProject(project peerclient.VisibilityProject) map[string]any {
+	state := model.RunStopped
+	openEfforts, openTasks, running := 0, 0, 0
+	for _, effort := range project.Efforts {
+		if !model.IsActiveEffortStatus(effort.Status) {
+			continue
 		}
-		openEfforts := 0
-		if effort > 0 {
-			openEfforts = 1
-		}
-		out = append(out, map[string]any{
-			"slug":           slug,
-			"run_state":      state,
-			"running_stages": runningStages,
-			"open_efforts":   openEfforts,
-			"open_tasks":     openTasks,
-		})
-		delegable = append(delegable, slug)
+		openEfforts++
+		state = effort.RunState
+		openTasks += effort.Progress["total"] - effort.Progress["passed"] - effort.Progress["overridden"]
+		running += effort.Progress["running"]
 	}
-	return out, delegable, rows.Err()
+	return map[string]any{
+		"slug": project.Slug, "run_state": state, "running_stages": running,
+		"open_efforts": openEfforts, "open_tasks": openTasks,
+	}
 }
 
 func extractBearer(r *http.Request) string {
@@ -846,8 +889,6 @@ func schemaVersion(s *store.Store) int {
 	_ = s.DB().QueryRow(`SELECT COALESCE(MAX(version),0) FROM schema_version`).Scan(&v)
 	return v
 }
-
-func numCPU() int { return runtime.NumCPU() }
 
 func sha256Hex(s string) string {
 	h := sha256.Sum256([]byte(s))

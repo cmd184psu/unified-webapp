@@ -24,6 +24,7 @@ export type AgentflowEvent =
   | { type: 'install.update'; id: number; backend: string; model: string; state: string; status: string; completed: number; total: number }
   | { type: 'strikes.update'; backend: string; model: string; role: string }
   | { type: 'seats.update'; seat: string }
+  | { type: 'peer_visibility.update' }
   | { type: 'settings.update' }
   | { type: 'state.changed' };
 

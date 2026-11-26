@@ -423,6 +423,9 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 
 	// AF-24 peer routes (peers disabled by default -> 404, except unpair/status).
 	ok("GET", "/api/peers", "", 404)
+	ok("GET", "/api/peer-board", "", 404)
+	ok("GET", "/api/peers/foo/projects", "", 404)
+	ok("PUT", "/api/peers/foo/projects/demo", `{"allowed":true}`, 404)
 	ok("POST", "/api/peers/invite", `{"name":"x"}`, 404)
 	ok("POST", "/api/peers/accept", `{"a_url":"http://x","code":"y","name":"z"}`, 404)
 	ok("GET", "/api/peers/foo/status", "", 404)

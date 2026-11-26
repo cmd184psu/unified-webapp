@@ -7,14 +7,12 @@ package api
 
 import "golang.org/x/sys/unix"
 
-// freeGB reports the free space available to the data directory in GiB.
-func freeGB(dir string) float64 {
-	if dir == "" {
-		return 0
-	}
+// hostDisk reports space available to the process on the data filesystem.
+func hostDisk(dir string) (available, total *uint64) {
 	var st unix.Statfs_t
-	if err := unix.Statfs(dir, &st); err != nil {
-		return 0
+	if dir == "" || unix.Statfs(dir, &st) != nil || st.Bsize <= 0 {
+		return nil, nil
 	}
-	return float64(st.Bavail) * float64(st.Bsize) / (1 << 30)
+	return bytesForBlocks(uint64(st.Bavail), uint64(st.Bsize)),
+		bytesForBlocks(uint64(st.Blocks), uint64(st.Bsize))
 }

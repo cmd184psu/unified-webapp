@@ -9,7 +9,7 @@ import (
 )
 
 // seedJourney gives a project a completed effort with a row in every table
-// that hangs off an effort, plus limits, plugins and candidates.
+// that hangs off an effort, plus project settings and peer grants.
 func seedJourney(t *testing.T, s *Store, slug string) {
 	t.Helper()
 	newProject(t, s, slug)
@@ -50,6 +50,12 @@ func seedJourney(t *testing.T, s *Store, slug string) {
 	must(`INSERT INTO frd_parts (effort, n, title, json) VALUES (?, 1, 't', '{}')`, e.ID)
 	must(`INSERT INTO project_limits (project, key, value) VALUES (?, 'max_attempts', '3')`, slug)
 	must(`INSERT INTO project_plugins (project, name, version) VALUES (?, 'p', '1.0.0')`, slug)
+	if err := s.UpsertPeer(ctx, Peer{Name: "peer", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetPeerProjectAccess(ctx, "tester", "peer", slug, true); err != nil {
+		t.Fatal(err)
+	}
 	_ = s.CreateBackend(ctx, "t", goodBackend("bk")) // second call is a harmless duplicate
 	if err := s.SetRoleCandidates(ctx, "t", "project", slug, "worker", []CandidateRef{{Backend: "bk", Model: "free-model"}}); err != nil {
 		t.Fatal(err)
