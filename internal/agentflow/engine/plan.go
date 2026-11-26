@@ -37,8 +37,9 @@ const (
 // that produced it. Revisions are immutable (DBS4).
 type planDoc struct {
 	schema.PlanOut
-	Round int   `json:"round"`
-	Stage int64 `json:"stage"`
+	FRDRevision int   `json:"frd_revision,omitempty"`
+	Round       int   `json:"round"`
+	Stage       int64 `json:"stage"`
 }
 
 // PlanReview is one architect or critic review, stored as a "review"
@@ -62,6 +63,7 @@ type planRec struct {
 // planSession is the part of an effort's history that belongs to its current
 // planning session: stages and documents newer than the plan.start event.
 type planSession struct {
+	start   planStart
 	floor   int64
 	stages  []model.Stage
 	plans   []planRec
@@ -159,11 +161,18 @@ func (e *Engine) maxStageID(ctx context.Context, effort int64) (int64, error) {
 }
 
 func (e *Engine) loadPlanSession(ctx context.Context, effort int64) (*planSession, error) {
-	floor, err := e.eventFloor(ctx, effort, eventPlanStart)
+	events, err := e.effortEvents(ctx, effort, eventPlanStart)
 	if err != nil {
 		return nil, err
 	}
-	sess := &planSession{floor: floor}
+	var start planStart
+	if len(events) > 0 {
+		if err := json.Unmarshal([]byte(events[len(events)-1].DetailJSON), &start); err != nil {
+			return nil, err
+		}
+	}
+	floor := start.After
+	sess := &planSession{floor: floor, start: start}
 	all, err := e.deps.Store.ListEffortStages(ctx, effort)
 	if err != nil {
 		return nil, err
@@ -379,7 +388,8 @@ func (e *Engine) GeneratePlan(ctx context.Context, actor string, effort int64) e
 	default:
 		return fmt.Errorf("effort %d is %s, a plan cannot be generated: %w", effort, ef.Status, store.ErrConflict)
 	}
-	if _, err := s.GetDoc(ctx, effort, model.DocFRD, 0); errors.Is(err, store.ErrNotFound) {
+	frd, err := s.GetDoc(ctx, effort, model.DocFRD, 0)
+	if errors.Is(err, store.ErrNotFound) {
 		return fmt.Errorf("effort %d has no FRD: %w", effort, store.ErrConflict)
 	} else if err != nil {
 		return err
@@ -393,7 +403,11 @@ func (e *Engine) GeneratePlan(ctx context.Context, actor string, effort int64) e
 	if err != nil {
 		return err
 	}
-	if err := e.noteEffort(ctx, actor, eventPlanStart, effort, map[string]any{"after_stage": floor}); err != nil {
+	start, err := e.newPlanStart(ctx, effort, floor, frd)
+	if err != nil {
+		return err
+	}
+	if err := e.noteEffort(ctx, actor, eventPlanStart, effort, start); err != nil {
 		return err
 	}
 	planning := model.EffortPlanning
@@ -571,7 +585,7 @@ func (e *Engine) recordPlanStage(ctx context.Context, sess *planSession, st mode
 		if err != nil {
 			return fmt.Errorf("stage %d: %w", st.ID, err)
 		}
-		pd := planDoc{PlanOut: out, Round: round, Stage: st.ID}
+		pd := planDoc{PlanOut: out, FRDRevision: sess.start.FRDRevision, Round: round, Stage: st.ID}
 		raw, err := json.Marshal(pd)
 		if err != nil {
 			return err
@@ -770,11 +784,35 @@ func (e *Engine) EffortPrompt(ctx context.Context, st model.Stage) (string, erro
 	if err != nil {
 		return "", err
 	}
+	var sess *planSession
+	var compile compileStart
+	revision := 0
+	if slices.Contains(planRoles, st.Role) {
+		sess, err = e.loadPlanSession(ctx, st.Effort)
+		if err != nil {
+			return "", err
+		}
+		if st.ID > 0 && st.ID <= sess.floor {
+			return "", fmt.Errorf("stage %d belongs to an earlier planning session: %w", st.ID, store.ErrConflict)
+		}
+		revision = sess.start.FRDRevision
+	} else if st.Role == "compiler" {
+		compile, err = e.loadCompileStart(ctx, st.Effort)
+		if err != nil {
+			return "", err
+		}
+		if st.ID > 0 && st.ID <= compile.After {
+			return "", fmt.Errorf("stage %d belongs to an earlier compilation: %w", st.ID, store.ErrConflict)
+		}
+		revision = compile.FRDRevision
+	}
 	frd := "null"
-	if d, err := s.GetDoc(ctx, st.Effort, model.DocFRD, 0); err == nil {
-		frd = compactJSON(d.JSON)
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return "", err
+	if st.Role != "compiler" || revision > 0 {
+		if d, err := s.GetDoc(ctx, st.Effort, model.DocFRD, revision); err == nil {
+			frd = compactJSON(d.JSON)
+		} else if revision != 0 || !errors.Is(err, store.ErrNotFound) {
+			return "", err
+		}
 	}
 	rep := map[string]string{
 		"{{FRD_JSON}}":         frd,
@@ -790,25 +828,13 @@ func (e *Engine) EffortPrompt(ctx context.Context, st model.Stage) (string, erro
 	}
 	switch st.Role {
 	case "planner":
-		sess, err := e.loadPlanSession(ctx, st.Effort)
-		if err != nil {
-			return "", err
-		}
 		rep["{{REVISION_CONTEXT}}"] = revisionContext(sess, st.ID)
 	case "architect", "critic":
-		sess, err := e.loadPlanSession(ctx, st.Effort)
-		if err != nil {
-			return "", err
-		}
 		if pl, ok := sess.latestPlan(st.ID); ok {
 			rep["{{PLAN_JSON}}"] = planJSON(pl.PlanOut)
 		}
 	case "compiler":
-		a, err := s.ApprovedRevision(ctx, st.Effort, model.DocPlan)
-		if err != nil {
-			return "", err
-		}
-		d, err := s.GetDoc(ctx, st.Effort, model.DocPlan, a.Revision)
+		d, err := s.GetDoc(ctx, st.Effort, model.DocPlan, compile.PlanRevision)
 		if err != nil {
 			return "", err
 		}
@@ -830,7 +856,7 @@ func (e *Engine) EffortPrompt(ctx context.Context, st model.Stage) (string, erro
 			}
 			text += model.LiteralsNote(model.ExtractLiterals(model.FRDText(f)), where)
 			if st.Role == "compiler" {
-				text += e.compilerFRDNote(ctx, st, f)
+				text += e.compilerFRDNote(ctx, st, f, compile.After)
 			}
 		}
 	}
@@ -851,9 +877,12 @@ func planJSON(p schema.PlanOut) string {
 }
 
 // revisionContext tells a revising planner what the last round concluded: its
-// previous plan and both reviews (RP2). It is empty in round one.
+// previous plan and both reviews (RP2). A revised FRD may have first-round pointers.
 func revisionContext(sess *planSession, stage int64) string {
 	prev, ok := sess.latestPlan(stage)
+	if !ok && len(sess.start.Pointers) > 0 {
+		return "Previously reviewed requirement pointers. The current FRD governs. Check these retained requirements against the repository independently.\n" + strings.Join(sess.start.Pointers, "\n")
+	}
 	if !ok {
 		return ""
 	}
@@ -1054,7 +1083,7 @@ func (e *Engine) effortInfra(ctx context.Context, p store.Project, stages []mode
 
 // compilerFRDNote lists the FRD ids the compiler must cite and, on a retry,
 // what was wrong with its last queue (H14).
-func (e *Engine) compilerFRDNote(ctx context.Context, st model.Stage, f model.FRD) string {
+func (e *Engine) compilerFRDNote(ctx context.Context, st model.Stage, f model.FRD, floor int64) string {
 	var b strings.Builder
 	b.WriteString("\n\n## FRD ids\n\nCite these ids, and only these, as the label of an acceptance criterion; every one must be cited by at least one task:\n\n")
 	for _, r := range f.Requirements {
@@ -1066,17 +1095,17 @@ func (e *Engine) compilerFRDNote(ctx context.Context, st model.Stage, f model.FR
 	if all, err := e.deps.Store.ListEffortStages(ctx, st.Effort); err == nil {
 		var prev model.Stage
 		for _, o := range all {
-			if o.Role == "compiler" && o.ID < st.ID && o.Outcome == OutcomePass {
+			if o.Role == "compiler" && o.ID > floor && o.ID < st.ID && o.Outcome == OutcomePass {
 				prev = o
 			}
 		}
 		if out, err := schema.Parse[schema.CompileOut](prev.Parsed); prev.ID != 0 && err == nil {
 			if defs, err := compiledTasks(out); err == nil {
 				var fixes []string
-				if miss, err := e.queueMissingLiterals(ctx, st.Effort, defs); err == nil && len(miss) > 0 {
+				if miss := queueMissingLiterals(f, defs); len(miss) > 0 {
 					fixes = append(fixes, (&literalsError{missing: miss, from: "the task queue"}).Error())
 				}
-				if probs, err := e.queueProblems(ctx, st.Effort, defs); err == nil {
+				if probs, err := e.queueProblems(ctx, st.Effort, f, true, defs); err == nil {
 					fixes = append(fixes, probs...)
 				}
 				if len(fixes) > 0 {
