@@ -117,6 +117,9 @@ func validateKeyScopes(keys []config.NamedHash, knownModules []string) error {
 		known[m] = true
 	}
 	for _, k := range keys {
+		if k.Purpose != "" && k.Purpose != config.APIKeyPeerTransport && k.Purpose != config.APIKeyOperator {
+			return fmt.Errorf("auth.api_keys: unknown purpose for %q", k.Name)
+		}
 		for _, m := range k.Modules {
 			if m == config.AgentflowHostGrantScope {
 				if len(k.Modules) != 1 {

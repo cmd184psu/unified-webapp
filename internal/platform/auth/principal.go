@@ -16,8 +16,9 @@ const MethodAgentflowHostGrant = "agentflow-host-grant-key"
 // has already decided to let it through. Subject is the configured name for
 // an API key method, or the session identity for LDAP and passkeys.
 type Principal struct {
-	Method  string
-	Subject string
+	APIKeyPurpose string
+	Method        string
+	Subject       string
 }
 
 // principalCtxKey is the unexported context key under which a Principal is
