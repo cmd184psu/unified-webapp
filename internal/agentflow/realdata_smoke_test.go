@@ -2,7 +2,9 @@ package agentflow
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -69,6 +71,13 @@ func TestRealDataSmoke(t *testing.T) {
 		"peer_poll_seconds": "3600",
 	}); err != nil {
 		t.Fatalf("stub integrations on the copy: %v", err)
+	}
+	// The native result route uses a delegation ID, independent of local effort IDs.
+	var delegation, resultView string
+	err = st.DB().QueryRowContext(stubCtx, `SELECT id, CASE direction WHEN 'out' THEN 'receipt' ELSE 'manifest' END
+		FROM delegations ORDER BY id LIMIT 1`).Scan(&delegation, &resultView)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("read fixture delegation: %v", err)
 	}
 	_ = st.Close()
 
@@ -251,6 +260,12 @@ func TestRealDataSmoke(t *testing.T) {
 	// silently sent empty (empty values miss their pattern: the 307s and
 	// catch-all 404s of the old harness).
 	substitute := func(pattern, path string) (string, string, bool) {
+		if path == "/api/peer/results/{id}/{view}" {
+			if delegation == "" {
+				return "", "peer delegation", false
+			}
+			return "/api/peer/results/" + delegation + "/" + resultView, "", true
+		}
 		use := path
 		if strings.Contains(use, "{slug}") {
 			if slug == "" {
