@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
@@ -73,6 +74,13 @@ func (v *view) candidates(role, slug string) []store.Candidate {
 	for i, c := range all {
 		k := modelKey(c.Backend, c.Model)
 		if _, resting := v.restModel[k]; resting && v.held[k] {
+			// A forbidden coordinator must never hold up its eligible successors.
+			if role == "coordinator" {
+				b := v.candidateBackend(c.Backend)
+				if b == nil || !model.CoordinatorModelAllowed(b.APIType, c.Model) {
+					continue
+				}
+			}
 			return all[:i+1]
 		}
 	}

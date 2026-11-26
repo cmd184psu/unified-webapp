@@ -407,6 +407,10 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 	if err != nil {
 		return fail(err)
 	}
+	// An older process may have already queued a now-ineligible coordinator.
+	if isCoordinator(st) && !model.CoordinatorModelAllowed(b.APIType, st.Model) {
+		return StageResult{Outcome: OutcomeInfraRerouted, Raw: "Claude is ineligible for the coordinator role"}
+	}
 	set, err := d.Store.EffectiveSettings(ctx, p.Project)
 	if err != nil {
 		return fail(err)

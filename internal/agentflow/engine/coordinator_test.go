@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -291,5 +292,80 @@ func TestCoordinatorDueFollowsTheScheduleAndTheDayCap(t *testing.T) {
 				t.Fatalf("coordinatorDue = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCoordinatorExcludesClaudeAtSelectionAndExecution(t *testing.T) {
+	ctx := context.Background()
+	h := newDispHarness(t)
+	h.addBackend("gateway", 2, false, false, "claude-sonnet-5-5", "beam")
+	direct := h.backend("native", 2)
+	direct.APIType = "claude"
+	direct.Models = []store.BackendModel{{Model: "sonnet"}}
+	if err := h.eng.AddBackend(ctx, "test", direct); err != nil {
+		t.Fatal(err)
+	}
+	p := store.Project{Slug: "coordpolicy", RepoPath: t.TempDir(), ModelScope: "any"}
+	if err := os.Mkdir(filepath.Join(p.RepoPath, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.CreateProject(ctx, "test", p); err != nil {
+		t.Fatal(err)
+	}
+	assertPick := func(label, want string) {
+		t.Helper()
+		pick, reason, err := h.eng.pickCoordinator(ctx, p)
+		if err != nil || pick.Model != want || (want == "" && reason == "") {
+			t.Errorf("%s: picked %+v, reason %q, err %v; want %q", label, pick, reason, err, want)
+		}
+	}
+	assertPick("unconfigured", "")
+	h.candidates("global", "", "coordinator", "native/sonnet", "gateway/claude-sonnet-5-5", "gateway/beam")
+	assertPick("global", "beam")
+	if _, err := h.st.RestModel(ctx, "native", "sonnet", "rate limit", time.Hour, time.Hour, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.SetModelHold(ctx, "native", "sonnet", true); err != nil {
+		t.Fatal(err)
+	}
+	assertPick("excluded candidate holding its rest", "beam")
+	h.candidates("project", p.Slug, "coordinator", "gateway/claude-sonnet-5-5")
+	assertPick("only excluded in project", "")
+	st := model.Stage{Role: "coordinator", Backend: "native", Model: "sonnet"}
+	var tokens int64
+	res := h.eng.modelCall(ctx, nil, st, StagePayload{Project: p.Slug}, &tokens)
+	if res.Outcome != OutcomeInfraRerouted || tokens != 0 {
+		t.Fatalf("previously queued native Claude stage: outcome %s, tokens %d", res.Outcome, tokens)
+	}
+}
+
+func TestCoordinatorEmptyListStartsNoStageAndShowsOneNotice(t *testing.T) {
+	c := newCoordinatorBlocked(t)
+	ctx := context.Background()
+	c.candidates("global", "", "coordinator")
+	c.addBackend("implicit", 1, false, false, "claude-sonnet-5-5", "beam")
+	for range 2 {
+		if err := c.eng.CoordinatorTick(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := coordinatorStages(t, c); len(got) != 0 {
+		t.Fatalf("stages = %+v", got)
+	}
+	items, err := c.eng.Attention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, item := range items {
+		if item.Kind == "coordinator_unavailable" {
+			if !strings.Contains(item.Message, "coordinator has no candidates") {
+				t.Fatalf("unexpected message: %s", item.Message)
+			}
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("got %d coordinator notices, want one", n)
 	}
 }
