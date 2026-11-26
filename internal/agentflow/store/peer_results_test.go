@@ -60,6 +60,21 @@ func TestPeerResultReplayAndDependency(t *testing.T) {
 	}
 	ensureStates(s, model.StatusBlocked, model.StatusBlocked)
 	ev := PeerResultEvidenceID{Commit: strings.Repeat("b", 40), BundleHash: strings.Repeat("c", 64), EvidenceHash: strings.Repeat("d", 64)}
+	if err := s.RecordPeerResult(ctx, b, ev, PeerResultFinished, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BlockPeerResult(ctx, b.Delegation, PeerResultEvidence, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordPeerResult(ctx, b, ev, PeerResultReviewed, now); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := s.GetPeerResult(ctx, b.Delegation); err != nil || r.Blocker != PeerResultEvidence || r.Commit != ev.Commit {
+		t.Fatalf("missing evidence receipt: %+v %v", r, err)
+	}
+	if err := s.BlockPeerResult(ctx, b.Delegation, PeerResultEvidence, now); err != nil {
+		t.Fatal(err)
+	}
 	for _, state := range []string{PeerResultFinished, PeerResultReviewed, PeerResultReceived} {
 		if err := s.RecordPeerResult(ctx, b, ev, state, now); err != nil {
 			t.Fatal(err)
@@ -111,7 +126,7 @@ func TestPeerResultReplayAndDependency(t *testing.T) {
 		t.Fatalf("duplicate dependent admission: %v", err)
 	}
 	var blocks, successes int
-	if err := s.db.QueryRow("SELECT count(*) FILTER(WHERE action='peer.result.blocked'), count(*) FILTER(WHERE action='peer.result.integrated') FROM events").Scan(&blocks, &successes); err != nil || blocks != 1 || successes != 1 {
+	if err := s.db.QueryRow("SELECT count(*) FILTER(WHERE action='peer.result.blocked'), count(*) FILTER(WHERE action='peer.result.integrated') FROM events").Scan(&blocks, &successes); err != nil || blocks != 2 || successes != 1 {
 		t.Fatalf("events: %d blocked, %d integrated, %v", blocks, successes, err)
 	}
 }

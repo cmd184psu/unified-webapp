@@ -78,3 +78,47 @@ func TestPeerResultTwoReposReplayAndConflict(t *testing.T) {
 		t.Fatal("main checkout changed")
 	}
 }
+
+func TestPeerResultRejectsExpandedObjectBeforeImport(t *testing.T) {
+	owner := newRepo(t)
+	remote := filepath.Join(t.TempDir(), "remote")
+	tgit(t, owner, "clone", "--no-local", "--", owner, remote)
+	base := tgit(t, owner, "rev-parse", "HEAD")
+	// This marker is disposable data and exists only in the remote fixture.
+	const marker = "fixture protected material"
+	write(t, remote, "a.txt", strings.Repeat(marker+"\n", 200))
+	tgit(t, remote, "add", "a.txt")
+	tgit(t, remote, "commit", "-qm", "fixture rejected by object policy")
+	result := tgit(t, remote, "rev-parse", "HEAD")
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := filepath.Join(t.TempDir(), "result.bundle")
+	if err := s.CreatePeerResultBundle(bg, remote, bundle, result, base); err != nil {
+		t.Fatal(err)
+	}
+	rejected := errors.New("fixture contents rejected")
+	check := func(body []byte) error {
+		if strings.Contains(string(body), marker) {
+			return rejected
+		}
+		return nil
+	}
+	id := strings.Repeat("2", 32)
+	if err := s.ImportPeerResult(bg, owner, bundle, id, result, base, nil, check); !errors.Is(err, rejected) {
+		t.Fatalf("reject expanded contents: %v", err)
+	}
+	if _, err := s.resolveCommit(bg, owner, result); err == nil {
+		t.Fatal("rejected commit entered owner object database")
+	}
+	if err := s.CreatePeerResultBundle(bg, owner, bundle, base, base); !errors.Is(err, ErrPeerResult) {
+		t.Fatalf("no-op should not export base history: %v", err)
+	}
+	if err := s.PinUnchangedPeerResult(bg, owner, id, base); err != nil {
+		t.Fatal(err)
+	}
+	if paths, err := s.PeerResultPaths(bg, owner, id, base, base); err != nil || len(paths) != 0 {
+		t.Fatalf("no-op paths: %v, %v", paths, err)
+	}
+}
