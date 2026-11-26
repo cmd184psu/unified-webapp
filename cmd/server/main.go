@@ -370,7 +370,19 @@ func buildDispatcher(cfg *config.Config, svc *auth.Service) *Dispatcher {
 				if c, ok := hh.(io.Closer); ok {
 					dispatch.closers = append(dispatch.closers, c)
 				}
-				h = middleware.BodyLimit(limitFor(module, cfg), svc.Gate(module, static.WithShared(hh, cfg.Server.SharedStaticDir)))
+				gated := svc.Gate(module, static.WithShared(hh, cfg.Server.SharedStaticDir))
+				h = middleware.BodyLimit(limitFor(module, cfg), gated)
+				if module == "agentflow" {
+					normal := h
+					transfer := middleware.BodyLimit(24<<20, gated)
+					h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.Method == "POST" && r.URL.Path == "/api/peer/delegate" {
+							transfer.ServeHTTP(w, r)
+							return
+						}
+						normal.ServeHTTP(w, r)
+					})
+				}
 			}
 			built[module] = h
 		}

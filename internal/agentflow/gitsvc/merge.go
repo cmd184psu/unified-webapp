@@ -73,6 +73,14 @@ func (s *Service) Merge(ctx context.Context, repo, integrationWT, integrationBra
 	}
 	unlock := s.lockRepo(ctx, repo)
 	defer unlock()
+	commit, err := s.branchCommit(ctx, repo, taskBranch)
+	if err != nil {
+		return "", err
+	}
+	return s.mergeCommit(ctx, repo, integrationWT, integrationBranch, taskBranch, commit)
+}
+
+func (s *Service) mergeCommit(ctx context.Context, repo, integrationWT, integrationBranch, label, commit string) (string, error) {
 	pre, admin, err := s.wtPre(ctx, repo, integrationWT)
 	if err != nil {
 		return "", err
@@ -80,13 +88,9 @@ func (s *Service) Merge(ctx context.Context, repo, integrationWT, integrationBra
 	if e, err := s.registered(ctx, repo, integrationWT); err != nil || e.Branch != integrationBranch || integrationBranch == "" {
 		return "", fmt.Errorf("gitsvc: %s is not on integration branch %q", integrationWT, integrationBranch)
 	}
-	commit, err := s.branchCommit(ctx, repo, taskBranch)
-	if err != nil {
-		return "", err
-	}
 	_, err = s.runIn(ctx, repo, integrationWT, pre, nil,
 		"-c", "user.name="+engineName, "-c", "user.email="+engineEmail,
-		"merge", "--no-ff", "--no-verify", "--no-edit", "-m", "agentflow: merge "+taskBranch, commit)
+		"merge", "--no-ff", "--no-verify", "--no-edit", "-m", "agentflow: merge "+label, commit)
 	if err != nil {
 		bg := context.WithoutCancel(ctx)
 		files, cerr := s.conflicted(bg, repo, integrationWT, pre)

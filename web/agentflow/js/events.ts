@@ -23,6 +23,7 @@ export type AgentflowEvent =
   | { type: 'candidates.update'; role: string; project?: string }
   | { type: 'install.update'; id: number; backend: string; model: string; state: string; status: string; completed: number; total: number }
   | { type: 'strikes.update'; backend: string; model: string; role: string }
+  | { type: 'peer_visibility.update' }
   | { type: 'settings.update' }
   | { type: 'state.changed' };
 

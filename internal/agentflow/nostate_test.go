@@ -14,6 +14,9 @@ import (
 // JSON: stage artifacts and per-task bookkeeping markers under the data dir.
 // Everything else lives in SQLite (DBS1). Keys are "<slash path>:<function>".
 var stateWriters = map[string]string{
+	"api/peer_result.go:buildPeerResult":  "immutable reviewed evidence published beside the bounded result bundle",
+	"api/peer_result.go:importPeerResult": "verified incoming evidence archived with its quarantined result bundle",
+
 	"engine/stages.go:modelCall":                  "prompt.md and corrective.md of a stage",
 	"engine/review.go:RunReview":                  "prompt.md of a review",
 	"engine/review.go:reviewPrompt":               "the verify report embedded in the review prompt",

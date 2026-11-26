@@ -7,6 +7,7 @@
 // complete, the git commands for the human to run. Everything from the server
 // or the models is placed with h(), so it is text.
 
+import { withPeerVisibility } from './peer-visibility.js';
 import { autosave } from './autosave.js';
 import { confirmDialog, copyText, showToast } from '@shared';
 import { api, ApiError, type Attempt, type EffortView, type GitCommands, type Stage, type TaskDef, type TaskDetail, type TaskView } from './api.js';
@@ -451,5 +452,5 @@ export class Board {
 export function mountBoard(host: HTMLElement, slug: string): () => void {
   const panel = document.getElementById('stream-panel');
   if (!panel) throw new Error('board: #stream-panel is missing from the page');
-  return new Board(host, panel, slug, defaultBoardDeps(), defaultStreamDeps()).mount();
+  return withPeerVisibility(host, (local) => new Board(local, panel, slug, defaultBoardDeps(), defaultStreamDeps()).mount(), slug);
 }

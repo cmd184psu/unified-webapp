@@ -46,19 +46,27 @@ type Reset struct {
 
 // TaskInput is everything DeriveTaskStatus needs about one task.
 type TaskInput struct {
-	Key        string
-	Deps       []string
-	Attempts   []Attempt // any order
-	Stages     []Stage   // stages of this task's attempts
-	Overridden bool
-	Resets     []Reset
-	InfraIDs   []int64 // IDs of this task's infra_retries rows
+	Key            string
+	Deps           []string
+	Attempts       []Attempt // any order
+	Stages         []Stage   // stages of this task's attempts
+	Overridden     bool
+	PeerWaiting    bool
+	PeerIntegrated bool
+	Resets         []Reset
+	InfraIDs       []int64 // IDs of this task's infra_retries rows
 }
 
 // DeriveTaskStatus is pure. depStatuses are the statuses of in.Deps. A halted
 // task blocks only its dependents (AT8): a halted dependency is not Done, so
 // the dependent is blocked, while unrelated tasks are unaffected.
 func DeriveTaskStatus(in TaskInput, depStatuses []Status, lim Limits) Status {
+	if in.PeerWaiting {
+		return StatusBlocked
+	}
+	if in.PeerIntegrated {
+		return StatusPassed
+	}
 	if in.Overridden {
 		return StatusOverridden
 	}

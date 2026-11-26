@@ -11,6 +11,7 @@ import { startEvents, startPoll } from './events.js';
 import { AttentionBanner } from './attention.js';
 import { SeatPanel } from './seats.js';
 import { HealthBanner } from './health.js';
+import { withPeerVisibility } from './peer-visibility.js';
 import { Overview, defaultDeps } from './overview.js';
 import { mountBackends } from './backends.js';
 import { mountProjectTab } from './projecttab.js';
@@ -35,7 +36,7 @@ const TABS: Tab[] = [
   {
     id: 'overview',
     label: 'Overview',
-    mount: (host) => new Overview(host, defaultDeps((slug) => showTab('project', slug))).mount(),
+    mount: (host) => withPeerVisibility(host, (local) => new Overview(local, defaultDeps((slug) => showTab('project', slug))).mount()),
   },	{ id: 'project', label: 'Project', mount: mountProjectTab },
 	{ id: 'backlog', label: 'Backlog', mount: (host) => new Backlog(host, defaultBacklogDeps((slug) => showTab('project', slug))).mount() },
   { id: 'backends', label: 'Backends', mount: mountBackends },
