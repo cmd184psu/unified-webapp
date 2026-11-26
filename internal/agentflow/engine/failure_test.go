@@ -854,7 +854,8 @@ func TestRepairHonorsCurrentCoordinatorGuidance(t *testing.T) {
 		if last < 0 || !strings.Contains(p, "Apply the current task below") || last < strings.LastIndex(p, old) {
 			t.Errorf("%s did not receive the current ruling after superseded guidance", role)
 		}
-		if role == "worker" && (!strings.Contains(p, other) || last < strings.Index(p, "### Changes so far")) {
+		t.Logf("%s prompt bytes=%d; previous scope at %d, latest coordinator edit at %d", role, len(p), strings.LastIndex(p, old), last)
+		if role == "worker" && (!strings.Contains(p, "> "+old) || !strings.Contains(p, other) || last < strings.Index(p, "### Changes so far")) {
 			t.Error("worker repair history, unrelated finding, or final precedence missing")
 		}
 		if strings.Contains(calls[0].Prompt, current) {
