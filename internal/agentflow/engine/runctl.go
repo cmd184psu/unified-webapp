@@ -522,10 +522,14 @@ func (r *RunControl) kick() {
 
 // RetireTransferred releases only the project controller that admitted this
 // effort. A concurrent Start for a different effort keeps its controller.
-func (r *RunControl) RetireTransferred(project string, effort int64) {
+func (r *RunControl) RetireTransferred(ctx context.Context, project string, effort int64, delegation string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if en := r.runs[project]; en != nil && en.effort == effort {
+		row, err := r.e.deps.Store.GetDelegation(ctx, delegation)
+		if err != nil || row.Direction != "out" || row.Effort != effort || row.Project != project || (row.Status != "sending" && row.Status != "running") {
+			return
+		}
 		delete(r.runs, project)
 	}
 }

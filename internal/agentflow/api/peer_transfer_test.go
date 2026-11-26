@@ -236,6 +236,11 @@ func TestProjectTransferLostAckRestartAndHandback(t *testing.T) {
 	if len(back) != 1 || back[0].Status != "running" || back[0].RemoteEffort != active.ID {
 		t.Fatalf("handback: %+v", back)
 	}
+	// A delayed source callback from the original move cannot retire the returned run.
+	a.api.deps.Engine.Runs().RetireTransferred(ctx, "game", active.ID, rows[1].ID)
+	if a.api.deps.Engine.Runs().State("game") != "running" {
+		t.Fatal("stale handoff stopped returned controller")
+	}
 	if git(wt.Path, "rev-parse", "HEAD") != tip || git(wt.Path, "branch", "--show-current") != "agentflow/delegated-"+back[0].ID {
 		t.Fatal("existing integration checkout not reattached")
 	}

@@ -396,12 +396,12 @@ func (a *API) advanceTransfer(ctx context.Context, d store.Delegation) {
 			return
 		}
 	}
-	if a.deps.Engine != nil {
-		a.deps.Engine.Runs().RetireTransferred(d.Project, d.Effort)
-	}
 	b, err := s.TransferPayload(ctx, d.ID)
 	if err != nil {
 		return
+	}
+	if a.deps.Engine != nil {
+		a.deps.Engine.Runs().RetireTransferred(ctx, d.Project, d.Effort, d.ID)
 	}
 	var ack moveAck
 	if err = a.moveCall(ctx, d.Peer, "delegate", json.RawMessage(b), &ack); err != nil || ack.ID != d.ID || ack.Digest != moveDigest(b) || ack.Effort <= 0 {
