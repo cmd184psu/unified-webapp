@@ -1,6 +1,6 @@
 import { test, run, eq, ok, installFakeDom, FakeEl, asEl, findAll } from './testkit';
 import { SeatsPage, policyLine, seatState } from './seatspage';
-import type { CoordStatus, ExternalSeat, SeatInput } from './api';
+import type { CoordReport, CoordStatus, ExternalSeat, SeatInput } from './api';
 
 installFakeDom();
 
@@ -27,6 +27,7 @@ const status: CoordStatus = {
 
 const deps = (seats: ExternalSeat[], over: Record<string, unknown> = {}) => ({
   coordStatus: async () => status,
+  coordRun: async (dry: boolean): Promise<CoordReport> => ({ started: '', finished: '', dry, decisions: [] }),
   externalSeats: async () => seats,
   seatQueue: async (cs: string) => ({ callsign: cs, text: '# Queue' }),
   nudgeSeat: async (cs: string) => ({ nudged: cs }),
