@@ -1400,3 +1400,103 @@ describe('move-to-group button — a tap alternative to dragging across groups',
       'move-btn and delete-btn must be wrapped in one flex container occupying the 4th track');
   });
 });
+
+describe('integrated grocery drag lifecycle', () => {
+  class Element extends EventTarget {
+    constructor() {
+      super(); this.dataset = {}; this.children = []; this.classes = new Set();
+      this.classList = {
+        add: (...names) => names.forEach(name => this.classes.add(name)),
+        remove: (...names) => names.forEach(name => this.classes.delete(name)),
+        contains: name => this.classes.has(name),
+        toggle: (name, on) => on ? this.classes.add(name) : this.classes.delete(name),
+      };
+    }
+    set className(value) { this.classes = new Set(value.split(/\s+/)); }
+    set innerHTML(value) { this.children = []; if (value.includes('class="drag-handle"')) { this.handle = new Element(); this.handle.parent = this; } }
+    appendChild(child) { child.parent = this; this.children.push(child); return child; }
+    querySelector(selector) { return selector === '.drag-handle' ? this.handle : null; }
+    querySelectorAll(selector) {
+      const all = this.children.flatMap(child => [child, ...child.querySelectorAll('*')]);
+      if (selector === '*') return all;
+      return all.filter(el => selector.split(',').some(part => part.slice(1).split('.').every(name => el.classes.has(name))));
+    }
+    closest(selector) { for (let el = this; el; el = el.parent) if (el.classes.has(selector.slice(1))) return el; return null; }
+    getBoundingClientRect() { return { top: 0, height: 100 }; }
+  }
+  class Document extends EventTarget {
+    listeners = new Map();
+    createElement() { return new Element(); }
+    elementFromPoint() { return this.target; }
+    addEventListener(type, listener, options) { super.addEventListener(type, listener, options); if (!this.listeners.has(type)) this.listeners.set(type, new Set()); this.listeners.get(type).add(listener); }
+    removeEventListener(type, listener, options) { super.removeEventListener(type, listener, options); this.listeners.get(type)?.delete(listener); }
+    count() { return [...this.listeners.values()].reduce((sum, listeners) => sum + listeners.size, 0); }
+  }
+  function pointer(target, type, pointerType, id = 1, y = 25) {
+    const event = new Event(type, { cancelable: true });
+    Object.assign(event, { pointerId: id, pointerType, isPrimary: true, button: 0, clientX: 10, clientY: y });
+    target.dispatchEvent(event);
+  }
+  function fixture(createDragController) {
+    const document = new Document();
+    const gc = new Element();
+    const init = APP_SRC.slice(APP_SRC.indexOf('const { state: drag, attachDragToHandle }'), APP_SRC.indexOf('const emptyEl'));
+    const renderCode = APP_SRC.slice(APP_SRC.indexOf('function renderGroceryTab()'), APP_SRC.indexOf('// ────────────────────────────────────────────────────────────────\n// Move-to-group modal'));
+    const mutations = APP_SRC.slice(APP_SRC.indexOf('async function moveItem('), APP_SRC.indexOf('// ────────────────────────────────────────────────────────────────\n// Recipe mutations'));
+    const make = new Function('document', 'gc', 'createDragController', `
+      let items = [{id:'one', name:'One', group:'A', state:'needed', order:0}, {id:'two', name:'Two', group:'A', state:'needed', order:1}, {id:'three', name:'Three', group:'B', state:'needed', order:0}];
+      let collapsedGroups = { B: true }, recipes = [], visibilityMode = 0;
+      const NO_GROUP = 'No Group', STATE_LABELS = { needed: 'Needed' }, emptyEl = new (gc.constructor)(), calls = [];
+      function groupsForRender() { return ['A', 'B']; }
+      function itemsForGroup(group) { return items.filter(item => item.group === group).sort((a,b) => a.order-b.order); }
+      function groupIsVisible() { return true; } function visibilityFilter() { return true; }
+      function groupLabel(group) { return group; } function groupEmptyHint() { return ''; }
+      function esc(value) { return value; } function recipeSuffix() { return ''; }
+      function isOwned() { return false; } function ownedTooltip() { return ''; }
+      function render() { renderGroceryTab(); }
+      async function enqueueMutation(op) { calls.push(op); }
+      ${init}
+      ${renderCode}
+      ${mutations}
+      render();
+      return { drag, calls, collapsedGroups, get items() { return items; } };
+    `);
+    const app = make(document, gc, createDragController);
+    const find = (selector, data, value) => gc.querySelectorAll(selector).find(el => el.dataset[data] === value);
+    return { document, gc, app, row: id => find('.item-row', 'id', id), section: group => find('.group-section', 'group', group) };
+  }
+  function clean(f) {
+    assert.equal(f.document.count(), 0);
+    assert.deepEqual(f.app.drag, { active: false, id: null, srcGroup: null });
+    assert.equal(f.gc.querySelectorAll('.dragging,.drag-target,.drag-over-above,.drag-over-below').length, 0);
+  }
+  for (const pointerType of ['mouse', 'touch']) {
+    it(`${pointerType} cancels after expansion and completes the next drag once`, async () => {
+      const { createDragController } = await import('./drag.ts');
+      const f = fixture(createDragController);
+      const original = f.row('one');
+      pointer(original.handle, 'pointerdown', pointerType);
+      f.document.target = f.section('B');
+      pointer(f.document, 'pointermove', pointerType);
+      assert.equal(f.app.collapsedGroups.B, false);
+      assert.equal(f.section('B').classList.contains('drag-target'), true);
+      assert.equal(f.row('one').classList.contains('dragging'), true);
+      pointer(f.document, 'pointercancel', pointerType);
+      assert.equal(original.classList.contains('dragging'), false);
+      assert.deepEqual(f.app.calls, []);
+      assert.equal(f.app.items.find(item => item.id === 'one').group, 'A');
+      clean(f);
+      pointer(f.document, 'pointermove', pointerType);
+      pointer(f.document, 'pointerup', pointerType);
+      assert.deepEqual(f.app.calls, []);
+      pointer(f.row('one').handle, 'pointerdown', pointerType, 2);
+      f.document.target = f.section('B');
+      pointer(f.document, 'pointermove', pointerType, 2);
+      pointer(f.document, 'pointerup', pointerType, 2);
+      pointer(f.document, 'pointerup', pointerType, 2);
+      assert.deepEqual(f.app.calls, [{ type: 'moveItem', id: 'one', group: 'B', ids: ['three', 'one'] }]);
+      assert.equal(f.app.items.find(item => item.id === 'one').group, 'B');
+      clean(f);
+    });
+  }
+});

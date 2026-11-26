@@ -1,5 +1,6 @@
 // @ts-nocheck
 import { ThemeManager, HamburgerMenu } from '@shared';
+import { createDragController } from './drag.ts';
 
 const themes = new ThemeManager({ module: 'grocery', default: 'dark' });
 themes.apply();
@@ -51,9 +52,10 @@ const TAB_KEY        = 'grocery.activeTab';
 let recipeDrafts  = {};    // recipeId -> { value, caret }
 let focusRecipeId = null;  // card whose input should hold focus after the next pass
 
-const drag = { active: false, id: null, srcGroup: null };
-
 const gc           = document.getElementById('groups-container');
+const { state: drag, attachDragToHandle } = createDragController({
+  container: gc, document, collapsedGroups, render, itemsForGroup, moveItem, reorderWithinGroup,
+});
 const emptyEl      = document.getElementById('empty-state');
 const addForm      = document.getElementById('add-form');
 const newInput     = document.getElementById('new-item-input');
@@ -1479,126 +1481,6 @@ function buildRow(item) {
 
   attachDragToHandle(li, li.querySelector('.drag-handle'));
   return li;
-}
-
-// ────────────────────────────────────────────────────────────────
-// Drag  (handle-only, mouse + touch)
-// ────────────────────────────────────────────────────────────────
-function attachDragToHandle(row, handle) {
-  function clearIndicators() {
-    gc.querySelectorAll('.drag-over-above,.drag-over-below')
-      .forEach(el => el.classList.remove('drag-over-above', 'drag-over-below'));
-    gc.querySelectorAll('.drag-target')
-      .forEach(el => el.classList.remove('drag-target'));
-  }
-
-  function pointerStart() {
-    drag.active   = true;
-    drag.id       = row.dataset.id;
-    drag.srcGroup = row.dataset.group;
-    row.classList.add('dragging');
-  }
-
-  function pointerMove(clientX, clientY) {
-    if (!drag.active) return;
-    clearIndicators();
-    const el = document.elementFromPoint(clientX, clientY);
-    if (!el) return;
-
-    const targetSection = el.closest('.group-section');
-    const targetGroup   = targetSection?.dataset?.group;
-
-    if (targetGroup && targetGroup !== drag.srcGroup) {
-      targetSection.classList.add('drag-target');
-      if (collapsedGroups[targetGroup]) {
-        collapsedGroups[targetGroup] = false;
-        render();
-        const reRendered = gc.querySelector(`[data-id="${drag.id}"]`);
-        if (reRendered) reRendered.classList.add('dragging');
-        const sec = gc.querySelector(
-          `.group-section[data-group="${CSS.escape(targetGroup)}"]`
-        );
-        if (sec) sec.classList.add('drag-target');
-      }
-      return;
-    }
-
-    const targetRow = el.closest('.item-row');
-    if (targetRow && targetRow.dataset.id !== drag.id) {
-      const rect = targetRow.getBoundingClientRect();
-      targetRow.classList.add(
-        clientY < rect.top + rect.height / 2 ? 'drag-over-above' : 'drag-over-below'
-      );
-    }
-  }
-
-  function pointerEnd(clientX, clientY) {
-    if (!drag.active) return;
-    drag.active = false;
-    const el = document.elementFromPoint(clientX, clientY);
-    clearIndicators();
-    gc.querySelectorAll('.item-row.dragging').forEach(r => r.classList.remove('dragging'));
-
-    if (!el) { drag.id = null; return; }
-
-    const targetSection = el.closest('.group-section');
-    const targetGroup   = targetSection?.dataset?.group;
-    const targetRow     = el.closest('.item-row');
-
-    if (targetGroup && targetGroup !== drag.srcGroup) {
-      const destIds = itemsForGroup(targetGroup).map(i => i.id);
-      destIds.push(drag.id);
-      moveItem(drag.id, targetGroup, destIds);
-    } else if (
-      targetRow &&
-      targetRow.dataset.id !== drag.id &&
-      targetRow.dataset.group === drag.srcGroup
-    ) {
-      const ids     = itemsForGroup(drag.srcGroup).map(i => i.id);
-      const fromIdx = ids.indexOf(drag.id);
-      const rect    = targetRow.getBoundingClientRect();
-      let   toIdx   = ids.indexOf(targetRow.dataset.id);
-      if (clientY >= rect.top + rect.height / 2) toIdx++;
-      ids.splice(fromIdx, 1);
-      ids.splice(Math.max(0, fromIdx < toIdx ? toIdx - 1 : toIdx), 0, drag.id);
-      reorderWithinGroup(drag.srcGroup, ids);
-    } else {
-      render();
-    }
-    drag.id = null; drag.srcGroup = null;
-  }
-
-  // Mouse
-  handle.addEventListener('mousedown', e => {
-    e.preventDefault();
-    pointerStart();
-    const onMove = e => pointerMove(e.clientX, e.clientY);
-    const onUp   = e => {
-      pointerEnd(e.clientX, e.clientY);
-      document.removeEventListener('mousemove', onMove);
-      document.removeEventListener('mouseup',   onUp);
-    };
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup',   onUp);
-  });
-
-  // Touch
-  handle.addEventListener('touchstart', e => {
-    pointerStart();
-    const onMove = e => {
-      const t = e.touches[0];
-      pointerMove(t.clientX, t.clientY);
-      e.preventDefault();
-    };
-    const onEnd = e => {
-      const t = e.changedTouches[0];
-      pointerEnd(t.clientX, t.clientY);
-      handle.removeEventListener('touchmove', onMove);
-      handle.removeEventListener('touchend',  onEnd);
-    };
-    handle.addEventListener('touchmove', onMove, { passive: false });
-    handle.addEventListener('touchend',  onEnd);
-  }, { passive: true });
 }
 
 // ────────────────────────────────────────────────────────────────
