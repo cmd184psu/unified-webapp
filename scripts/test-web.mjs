@@ -88,6 +88,7 @@ const suites = [
   { name: "utuber", entry: "web/utuber/js/main.test.ts", runner: "node-test" },
   { name: "product-packages", entry: "scripts/gates/product-packages.mjs", runner: "node-test" },
   { name: "product-packages-test", entry: "scripts/gates/product-packages.test.mjs", runner: "node-test" },
+  { name: "grocery-drag", entry: "web/grocery/js/drag.test.ts", runner: "node-test" },
   { name: "grocery", entry: "web/grocery/js/main.test.ts", runner: "node-test" },
 ];
 
