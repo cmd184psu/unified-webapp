@@ -194,3 +194,63 @@ func containsAny(s, sub string) bool {
 	}
 	return false
 }
+
+func TestContradictIssuesProgressClausePolarity(t *testing.T) {
+	check := func(text string) Issues {
+		return Issues{Issues: []SchemaIssue{{Description: text}}}
+	}
+	tests := []struct {
+		name        string
+		left, right string
+		want        bool
+	}{
+		{
+			name:  "file inventory and word fragments carry no polarity",
+			left:  "Preserved the final population calculation.\nFiles: src/advisor/serve.go, src/advisor/serve_test.go\nLearned: Use the bounded count, not a fabricated one.",
+			right: "Updated the quantitative rules.\nFiles: src/advisor/serve.go, src/advisor/serve_test.go\nLearned: The known-only bounds hold.",
+		},
+		{
+			name:  "withdrawal notes agree",
+			left:  "Reverted the prior extraction and removed serve.go and serve_test.go.",
+			right: "Withdrew serve.go and serve_test.go: the separate readiness gate is not met, so the cutover remains pending.",
+		},
+		{
+			name:  "unrelated polarity stays in its own sentence",
+			left:  "The export format includes a revision number. An unrelated legacy input is not supported.",
+			right: "The export format includes a revision number. The inline compression flag stays true.",
+		},
+		{
+			name:  "opposite state",
+			left:  "The satellite upload switch stays enabled.",
+			right: "The satellite upload switch stays disabled.",
+			want:  true,
+		},
+		{
+			name:  "same negated state",
+			left:  "The satellite upload switch must not be enabled.",
+			right: "The satellite upload switch stays disabled.",
+		},
+		{
+			name:  "opposite negated state",
+			left:  "The satellite upload switch must not be disabled.",
+			right: "The satellite upload switch stays disabled.",
+			want:  true,
+		},
+		{
+			name:  "direct denial without a state word",
+			left:  "The final inventory must be retained.",
+			right: "The final inventory must not be retained.",
+			want:  true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ContradictIssues(check(tc.left), check(tc.right)); got != tc.want {
+				t.Fatalf("forward = %t, want %t", got, tc.want)
+			}
+			if got := ContradictIssues(check(tc.right), check(tc.left)); got != tc.want {
+				t.Fatalf("reverse = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}

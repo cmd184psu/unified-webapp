@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -487,43 +488,83 @@ func sliceContains(ss []string, s string) bool {
 	return false
 }
 
-// ContradictIssues reports whether any issue in `a` contradicts any issue in `b`
-// (two notes on one task that clash). It uses the same clause-polarity heuristic
-// on the issue descriptions. It is used for the "two notes contradict each other"
-// attention case.
+// ContradictIssues reports opposite guidance on a shared phrase in two progress
+// notes. Compare the clauses themselves so a file list or an unrelated sentence
+// cannot lend its words or negation to the clause under comparison.
 func ContradictIssues(a, b Issues) bool {
 	if len(a.Issues) == 0 || len(b.Issues) == 0 {
 		return false
 	}
-	ta := normalizedClauseText(a)
-	tb := normalizedClauseText(b)
-	if ta == "" || tb == "" {
-		return false
-	}
-	// Two notes clash when each contains a clause whose opposite appears in the
-	// other, i.e. they assert and deny the same thing.
-	for _, ca := range splitClauses(reverseJoin(a.Issues)) {
-		if clausePolarityClash(ca, tb) {
-			return true
-		}
-	}
-	for _, cb := range splitClauses(reverseJoin(b.Issues)) {
-		if clausePolarityClash(cb, ta) {
-			return true
+	left, right := progressClauses(a), progressClauses(b)
+	for _, l := range left {
+		for _, r := range right {
+			if l.opposes(r) && sharedPhrase(l.text, r.text) != "" {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-func reverseJoin(issues []SchemaIssue) string {
-	var b strings.Builder
-	for i := len(issues) - 1; i >= 0; i-- {
-		if issues[i].Description != "" {
-			if b.Len() > 0 {
-				b.WriteByte(' ')
+type progressClause struct {
+	text         string
+	affirmative  string
+	negated      bool
+	value        string
+	valueNegated bool
+}
+
+func (l progressClause) opposes(r progressClause) bool {
+	// Directly negating the same statement is meaningful without a state word.
+	if l.negated != r.negated && l.affirmative == r.affirmative {
+		return true
+	}
+	if l.value == "" || r.value == "" {
+		return false
+	}
+	if l.value == r.value {
+		return l.valueNegated != r.valueNegated
+	}
+	return l.valueNegated == r.valueNegated && oppositeValue(l.value, r.value)
+}
+
+func progressClauses(issues Issues) []progressClause {
+	bodies := make([]string, 0, len(issues.Issues)+1)
+	for _, issue := range issues.Issues {
+		bodies = append(bodies, issue.Description)
+	}
+	bodies = append(bodies, issues.RepairPrompt)
+
+	var out []progressClause
+	for _, body := range bodies {
+		for _, line := range strings.Split(body, "\n") {
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "files:") {
+				continue
 			}
-			b.WriteString(issues[i].Description)
+			for _, raw := range splitClauses(line) {
+				text := normalizePhrase(raw)
+				words := strings.Fields(text)
+				if len(words) < 3 {
+					continue
+				}
+				for i, word := range words {
+					words[i] = strings.Trim(word, ".!?")
+				}
+				clause := progressClause{text: text}
+				for _, state := range []string{"true", "false", "enabled", "disabled", "on", "off", "yes", "no"} {
+					if i := slices.Index(words, state); i >= 0 {
+						clause.value = state
+						clause.valueNegated = i > 0 && words[i-1] == "not" ||
+							i > 1 && words[i-2] == "not" && words[i-1] == "be"
+						break
+					}
+				}
+				clause.negated = slices.Contains(words, "not") || slices.Contains(words, "never")
+				affirmative := slices.DeleteFunc(words, func(word string) bool { return word == "not" || word == "never" })
+				clause.affirmative = strings.Join(affirmative, " ")
+				out = append(out, clause)
+			}
 		}
 	}
-	return b.String()
+	return out
 }
