@@ -66,7 +66,7 @@ func (e *Engine) advancePeerResult(ctx context.Context, r store.PeerResult, canS
 			if err != nil {
 				return false, err
 			}
-			head, err := e.deps.Git.HeadOfBranch(ctx, p.RepoPath, ef.IntegrationBranch)
+			head, err := e.deps.Git.HeadOfBranch(ctx, p.RepoPath, gitsvc.IntegrationBranch(effortName(ef.ID), ef.IntegrationBranch))
 			if err != nil {
 				return false, err
 			}
@@ -207,7 +207,7 @@ func (x mergeExecutor) executePeerResult(ctx context.Context, st model.Stage, p 
 	if err != nil {
 		return StageResult{}, err
 	}
-	if err := e.recordPreMerge(st.ID, p, before.Commit); err != nil {
+	if err := e.recordPreMerge(st.ID, p, before.Commit, branch); err != nil {
 		return StageResult{}, err
 	}
 	merged, err := g.MergePeerResult(ctx, proj.RepoPath, wt, branch, r.Delegation, r.Commit)
@@ -234,7 +234,7 @@ func (x mergeExecutor) executePeerResult(ctx context.Context, st model.Stage, p 
 		return StageResult{}, err
 	}
 	rep := verify.VerifyReport{Checks: []verify.Check{}, Warnings: []string{}, NewFailures: []string{}, BaselineFailures: []string{}}
-	results, err := e.feedback(ctx, &chain{proj: proj, eff: ef}, &rep, wt, admin,
+	_, err = e.feedback(ctx, &chain{proj: proj, eff: ef}, &rep, wt, admin,
 		filepath.Join(e.StageDir(st.ID), "home"), st.ID, set, paths, toolchains, dotnet)
 	if err != nil {
 		return StageResult{}, err
@@ -253,9 +253,6 @@ func (x mergeExecutor) executePeerResult(ctx context.Context, st model.Stage, p 
 	}
 	if !allowed {
 		return block(store.PeerResultPolicy)
-	}
-	if err := e.saveBaseline(ctx, p.Effort, baselineFrom(merged, results)); err != nil {
-		return StageResult{}, err
 	}
 	result, err := mergeResult(OutcomePass, "verified peer result "+merged, mergeReport{Kind: "merged", Commit: merged, Report: &rep})
 	keep = err == nil
@@ -276,11 +273,6 @@ func (e *Engine) ensurePeerResultIntegration(ctx context.Context, proj store.Pro
 	branch, err := g.EnsureIntegrationBranch(ctx, proj.RepoPath, name, base, override)
 	if err != nil {
 		return "", "", err
-	}
-	if ef.IntegrationBranch != branch || ef.BaseCommit != base {
-		if err := e.deps.Store.SetPeerResultIntegration(ctx, r.PeerResultBinding, branch, base); err != nil {
-			return "", "", err
-		}
 	}
 	wt, err := g.AddIntegrationWorktree(ctx, proj.RepoPath, proj.Slug, name, branch)
 	return branch, wt.Path, err

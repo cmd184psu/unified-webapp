@@ -546,43 +546,6 @@ func (s *Store) LostPeerResultStages(ctx context.Context, effort int64, promptRe
 	return n, err
 }
 
-// SetPeerResultIntegration records a missing local integration target without
-// releasing the transfer fence. An existing base or branch is immutable here.
-func (s *Store) SetPeerResultIntegration(ctx context.Context, b PeerResultBinding, branch, base string) error {
-	if branch == "" || !ValidPeerCommit(base) {
-		return ErrConflict
-	}
-	return s.WithTx(ctx, func(tx *sql.Tx) error {
-		r, err := peerResult(ctx, tx, b.Delegation)
-		if err != nil {
-			return err
-		}
-		if r.PeerResultBinding != b || r.State != PeerResultReceived {
-			return ErrConflict
-		}
-		ef, err := requireEffort(ctx, tx, b.Effort)
-		if err != nil {
-			return err
-		}
-		if ef.Project != b.Project || (ef.IntegrationBranch != "" && ef.IntegrationBranch != branch) ||
-			(ef.BaseCommit != "" && ef.BaseCommit != base) || (ef.BaseCommit == "" && b.BaseCommit != base) {
-			return ErrConflict
-		}
-		res, err := tx.ExecContext(ctx, `UPDATE efforts SET integration_branch=?,base_commit=?,updated=?
-			WHERE id=? AND EXISTS(SELECT 1 FROM delegations d WHERE d.id=? AND d.direction='out'
-				AND d.status='running' AND d.effort=efforts.id AND d.peer=? AND d.remote_effort=?)`,
-			branch, base, nowMS(), b.Effort, b.Delegation, b.Peer, b.RemoteEffort)
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil || n != 1 {
-			return errors.Join(ErrConflict, err)
-		}
-		return nil
-	})
-}
-
 // LinkPeerResultDependency installs a local wait before the task can start.
 // Repeating the same operator request leaves the link and audit unchanged.
 func (s *Store) LinkPeerResultDependency(ctx context.Context, actor, id string, taskID int64) error {
