@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	botchatconfig "cmd184psu/unified-webapp/internal/botchat/config"
 )
@@ -196,11 +197,30 @@ type SessionConfig struct {
 // NamedHash pairs an operator-facing name with a stored credential hash.
 // Hash is bcrypt for pins, "sha256:<hex>" for api keys.
 type NamedHash struct {
-	Name string `json:"name"`
-	Hash string `json:"hash"`
+	Purpose string `json:"purpose,omitempty"`
+	Name    string `json:"name"`
+	Hash    string `json:"hash"`
 	// Modules is where an API key works: module names, or "*" for every
 	// protected module. An empty list (a legacy key) means "*". Unused by pins.
 	Modules []string `json:"modules,omitempty"`
+}
+
+const (
+	APIKeyOperator      = "operator"
+	APIKeyPeerTransport = "peer-transport"
+)
+
+// EffectiveKeyPurpose handles old mirrors, whose only distinguishing metadata
+// was the peer: name prefix. Explicit operator metadata keeps a verified manual
+// key with that name usable under its existing module scopes.
+func EffectiveKeyPurpose(name, purpose string) string {
+	if purpose != "" {
+		return purpose
+	}
+	if strings.HasPrefix(name, "peer:") || strings.HasPrefix(name, "peer-transport:") {
+		return APIKeyPeerTransport
+	}
+	return APIKeyOperator
 }
 
 // AllModules is the Modules value meaning "every protected module".

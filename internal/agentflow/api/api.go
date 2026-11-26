@@ -70,10 +70,11 @@ type API struct {
 	mu sync.Mutex
 	oc OpenCodeStatus
 
-	peerMu         sync.Mutex
-	peerBoardCache map[string]peerBoardNode
-	peerSampleMu   sync.Mutex
-	peerSample     peerclient.Visibility
+	peerCredentialMu sync.Mutex
+	peerMu           sync.Mutex
+	peerBoardCache   map[string]peerBoardNode
+	peerSampleMu     sync.Mutex
+	peerSample       peerclient.Visibility
 	// pulls cancels the running model installs by id (H6).
 	pulls map[int64]context.CancelFunc
 	// restart is the restart waiting for running work to end, if any.

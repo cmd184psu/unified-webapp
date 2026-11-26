@@ -18,6 +18,7 @@ import (
 	"os/signal"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -400,15 +401,20 @@ func peerKeyHooks(cfg *config.Config, svc *auth.Service) *agentflow.Hooks {
 		svc.SwapPolicy(p)
 		return nil
 	}
+	var mu sync.Mutex
 	return &agentflow.Hooks{
 		SetPeerKey: func(peerName, hash string) error {
-			if _, err := admin.AddAPIKeyToConfigFile(path, "peer:"+peerName, hash, []string{"agentflow"}); err != nil {
+			mu.Lock()
+			defer mu.Unlock()
+			if err := admin.SetPeerTransportAPIKey(path, peerName, hash); err != nil {
 				return err
 			}
 			return reload()
 		},
 		DeletePeerKey: func(peerName string) error {
-			if _, err := admin.RemoveAPIKeyFromConfigFile(path, "peer:"+peerName); err != nil {
+			mu.Lock()
+			defer mu.Unlock()
+			if err := admin.DeletePeerTransportAPIKey(path, peerName); err != nil {
 				return err
 			}
 			return reload()

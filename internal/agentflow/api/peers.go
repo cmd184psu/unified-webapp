@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -129,10 +130,11 @@ func (a *API) writePeerKey(name, key string) error {
 		return err
 	}
 	path := a.peerKeyPath(name)
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	f, err := os.CreateTemp(dir, ".peer-*")
 	if err != nil {
 		return err
 	}
+	defer os.Remove(f.Name())
 	if _, err := f.WriteString(key); err != nil {
 		f.Close()
 		return err
@@ -140,7 +142,7 @@ func (a *API) writePeerKey(name, key string) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Chmod(path, 0o600)
+	return os.Rename(f.Name(), path)
 }
 
 func (a *API) readPeerKey(name string) (string, error) {
@@ -151,8 +153,12 @@ func (a *API) readPeerKey(name string) (string, error) {
 	return strings.TrimSpace(string(b)), nil
 }
 
-func (a *API) deletePeerKey(name string) {
-	os.Remove(a.peerKeyPath(name))
+func (a *API) deletePeerKey(name string) error {
+	err := os.Remove(a.peerKeyPath(name))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // mirrorPeerKey records an inbound key hash in auth.api_keys so the platform
@@ -165,10 +171,63 @@ func (a *API) mirrorPeerKey(name, key string) error {
 	return a.deps.PeerKeySink(name, "sha256:"+sha256Hex(key))
 }
 
-func (a *API) forgetPeerKey(name string) {
+func (a *API) forgetPeerKey(name string) error {
 	if a.deps.PeerKeyDelete != nil {
-		_ = a.deps.PeerKeyDelete(name)
+		return a.deps.PeerKeyDelete(name)
 	}
+	return nil
+}
+
+var errPeerCredentialsChanged = errors.New("peer credentials changed")
+
+func (a *API) revokeLocalPeer(ctx context.Context, name, presented string) error {
+	a.peerCredentialMu.Lock()
+	defer a.peerCredentialMu.Unlock()
+	if presented != "" {
+		old, err := a.deps.Store.InboundKeyHash(ctx, name)
+		if err != nil {
+			return err
+		}
+		if sha256Hex(presented) != old {
+			return errPeerCredentialsChanged
+		}
+	}
+	// Invalidate the native verifier even if a file or the platform mirror is
+	// unavailable. Management can repeat this cleanup by name.
+	if err := a.deps.Store.RevokePeer(ctx, name); err != nil {
+		return err
+	}
+	a.forgetPeerBoard(name)
+	return errors.Join(a.deletePeerKey(name), a.forgetPeerKey(name))
+}
+
+func (a *API) replacePeerKeys(ctx context.Context, name, expectedIn, expectedOut, newIn, newOut string) error {
+	a.peerCredentialMu.Lock()
+	defer a.peerCredentialMu.Unlock()
+	oldIn, err := a.deps.Store.InboundKeyHash(ctx, name)
+	if err != nil {
+		return err
+	}
+	oldOut, err := a.readPeerKey(name)
+	if err != nil {
+		return err
+	}
+	if expectedIn != "" && sha256Hex(expectedIn) != oldIn || expectedOut != "" && expectedOut != oldOut {
+		return errPeerCredentialsChanged
+	}
+	if err := a.writePeerKey(name, newOut); err != nil {
+		return err
+	}
+	if err := a.deps.Store.StoreInboundKey(ctx, name, sha256Hex(newIn)); err != nil {
+		return errors.Join(err, a.writePeerKey(name, oldOut))
+	}
+	if err := a.mirrorPeerKey(name, newIn); err != nil {
+		dbErr := a.deps.Store.StoreInboundKey(ctx, name, oldIn)
+		fileErr := a.writePeerKey(name, oldOut)
+		mirrorErr := a.deps.PeerKeySink(name, "sha256:"+oldIn)
+		return errors.Join(err, dbErr, fileErr, mirrorErr)
+	}
+	return nil
 }
 
 func (a *API) peersList(w http.ResponseWriter, r *http.Request) {
@@ -477,11 +536,14 @@ func (a *API) peerUnpair(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
-	a.deletePeerKey(name)
-	_ = a.deps.Store.DeletePeer(r.Context(), name)
-	a.forgetPeerBoard(name)
-	_ = a.deps.Store.DeleteInboundKey(r.Context(), name)
-	a.forgetPeerKey(name)
+	if err := a.revokeLocalPeer(r.Context(), name, presented); err != nil {
+		if errors.Is(err, errPeerCredentialsChanged) || errors.Is(err, store.ErrNotFound) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "local peer revocation incomplete; retry using peer management"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -510,16 +572,8 @@ func (a *API) peerRotate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing fields"})
 		return
 	}
-	if err := a.deps.Store.StoreInboundKey(r.Context(), name, sha256Hex(req.Inbound)); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	if err := a.writePeerKey(name, req.Outbound); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	if err := a.mirrorPeerKey(name, req.Inbound); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	if err := a.replacePeerKeys(r.Context(), name, extractBearer(r), "", req.Inbound, req.Outbound); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "local peer rotation failed; verify the pair before retrying"})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -553,11 +607,10 @@ func (a *API) peersRevoke(w http.ResponseWriter, r *http.Request) {
 		body := map[string]any{"base_url": scheme + "://" + r.Host}
 		_ = client.Do(r.Context(), http.MethodPost, url, key, p.HostHeader, body, nil)
 	}
-	a.deletePeerKey(name)
-	_ = a.deps.Store.DeletePeer(r.Context(), name)
-	a.forgetPeerBoard(name)
-	_ = a.deps.Store.DeleteInboundKey(r.Context(), name)
-	a.forgetPeerKey(name)
+	if err := a.revokeLocalPeer(r.Context(), name, ""); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "local peer revocation incomplete; retry using peer management"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -606,16 +659,8 @@ func (a *API) peersRotate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "peer did not accept the rotation: " + err.Error()})
 		return
 	}
-	if err := a.writePeerKey(name, newOut); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	if err := a.deps.Store.StoreInboundKey(r.Context(), name, sha256Hex(newIn)); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	if err := a.mirrorPeerKey(name, newIn); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	if err := a.replacePeerKeys(r.Context(), name, "", oldOut, newIn, newOut); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "peer accepted rotation but local rotation failed; re-pair both nodes"})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

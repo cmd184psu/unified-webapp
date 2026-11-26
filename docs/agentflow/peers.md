@@ -21,10 +21,39 @@ delegable_json)`.
 Outbound keys live ONLY in `0600` files `<data_dir>/peers/<name>.key` (never
 in the DB, never in backups, never in any API/log/event). Inbound keys are
 stored as sha256 hashes in the `peer_inbound` table and mirrored into the
-config `auth.api_keys` as `peer:<name>` (scope `agentflow`). The mirror is
-written with the same admin writer `-gen-api-key` uses and the auth policy is
-swapped immediately, so the platform gate accepts the key on the next request
-with no restart.
+config `auth.api_keys` with name `peer-transport:<node>`, purpose
+`peer-transport`, and module scope `agentflow`. The platform gate limits this
+purpose to Agentflow's native peer routes. Each authenticated native operation
+also validates the currently registered inbound credential. Revocation clears
+the inbound verifier and peer grants together. A cleanup error is returned to
+the caller and local management can retry by node name.
+
+### Upgrading existing installations
+
+Previously, both native mirrors and some manually issued operator credentials
+used names beginning with `peer:`. Those records carry no reliable provenance.
+Before upgrading, use a trusted issuance record to identify each existing
+credential and edit only its metadata in the protected platform configuration.
+
+- For a confirmed manual operator credential such as `peer:laptop-manual`, keep
+  its name, hash, and existing modules and add `"purpose": "operator"`. This
+  retains the same credential and its existing permissions across the upgrade.
+- For a confirmed native mirror, keep its hash and scopes, rename
+  `peer:<node>` to `peer-transport:<node>`, and set
+  `"purpose": "peer-transport"`. Coordinate this edit with activation so the
+  old process cannot overwrite it. Future rotations and revocations then
+  manage that exact record.
+- An unclassified legacy `peer:` entry receives transport-only access. A
+  native peer can continue using its existing registration. If that old alias
+  is retained during upgrade, remove the old configuration entry after native
+  rotation or revocation. The native verifier rejects retired credentials.
+  Verify provenance before granting any such entry operator purpose.
+
+Load the updated configuration as part of activation. For a rollback, restore
+the matching pre-upgrade protected configuration with its corresponding binary.
+A failed rotation that the other node already accepted requires re-pairing
+both nodes. A failed mirrored write during local rotation attempts to restore
+the previous inbound and outbound credentials and reports the failure.
 
 ## Routes
 
