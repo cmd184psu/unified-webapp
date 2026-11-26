@@ -468,19 +468,29 @@ func (a *API) receiveMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := store.Delegation{ID: in.ID, Request: in.Request, Peer: peer, Project: in.Project, SourceEffort: in.Source, Predecessor: in.Predecessor, BaseCommit: in.Base}
+	var attach func() error
 	if in.Predecessor != "" {
 		pred, err := a.deps.Store.GetDelegation(ctx, in.Predecessor)
 		if err != nil || pred.Direction != "out" || pred.Status != "running" || pred.Peer != peer || pred.Project != p.Slug || pred.RemoteEffort != in.Source || pred.BaseCommit != in.Base {
 			http.Error(w, "handback identity mismatch", 409)
 			return
 		}
-		old, err := a.deps.Store.GetEffort(ctx, pred.Effort)
-		if err != nil || a.deps.Git.AttachReturnedBranch(ctx, p.RepoPath, p.Slug, fmt.Sprintf("effort-%d", pred.Effort), old.IntegrationBranch, branch) != nil {
-			http.Error(w, "inspect the existing integration worktree", 409)
+		idle, err := a.deps.Store.TransferIdle(ctx, pred.Effort)
+		if err != nil || !idle {
+			http.Error(w, "wait for local result verification", 409)
 			return
 		}
+		old, err := a.deps.Store.GetEffort(ctx, pred.Effort)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		attach = func() error {
+			return a.deps.Git.AttachReturnedBranch(ctx, p.RepoPath, p.Slug, fmt.Sprintf("effort-%d", pred.Effort), old.IntegrationBranch, branch)
+		}
+
 	}
-	local, err := a.deps.Store.AcceptTransfer(ctx, d, digest, branch, in.Checkpoint)
+	local, err := a.deps.Store.AcceptTransfer(ctx, d, digest, branch, in.Checkpoint, attach)
 	if err != nil {
 		http.Error(w, "destination checkpoint conflict", 409)
 		return

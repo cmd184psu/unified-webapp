@@ -232,6 +232,19 @@ func TestProjectTransferLostAckRestartAndHandback(t *testing.T) {
 	if got := git(right, "show", "agentflow/delegated-"+rows[1].ID+":result"); got != "artifact" {
 		t.Fatal(got)
 	}
+	// Only the receipt-bound result integration stage can run at the source.
+	for _, ref := range []string{"ordinary-merge", "peer-result:" + rows[0].ID + ":1"} {
+		if _, err := a.api.deps.Store.DB().Exec("INSERT INTO stages(effort,role,state,prompt_path) VALUES(?,'merge','queued',?)", active.ID, ref); err == nil {
+			t.Fatalf("foreign merge stage escaped fence: %s", ref)
+		}
+	}
+	_, err = a.api.deps.Store.DB().Exec("INSERT INTO stages(effort,role,state,prompt_path) VALUES(?,'merge','queued',?)", active.ID, "peer-result:"+rows[1].ID+":1")
+	moveMust(t, err)
+	// The local result evidence survives handback under its original ID.
+	a.sql("UPDATE stages SET state='done' WHERE effort=? AND prompt_path=?", active.ID, "peer-result:"+rows[1].ID+":1")
+	if _, err = a.api.deps.Store.DB().Exec("INSERT INTO overrides(task,actor,reason,at) VALUES(?,'fixture','source edit',1)", task); err == nil {
+		t.Fatal("source task mutation escaped ownership fence")
+	}
 	// A future effort follows placement and waits if the destination is busy.
 	future, err := a.api.deps.Store.CreateEffort(ctx, "fixture", "game", "future", false)
 	moveMust(t, err)
@@ -247,6 +260,9 @@ func TestProjectTransferLostAckRestartAndHandback(t *testing.T) {
 	a.api.deps.Engine.Runs().RetireTransferred(ctx, "game", active.ID, rows[1].ID)
 	if a.api.deps.Engine.Runs().State("game") != "running" {
 		t.Fatal("stale handoff stopped returned controller")
+	}
+	if a.count("SELECT count(*) FROM stages WHERE effort=? AND prompt_path=? AND state='done'", active.ID, "peer-result:"+rows[1].ID+":1") != 1 {
+		t.Fatal("lost local result evidence on return")
 	}
 	if git(wt.Path, "rev-parse", "HEAD") != tip || git(wt.Path, "branch", "--show-current") != "agentflow/delegated-"+back[0].ID {
 		t.Fatal("existing integration checkout not reattached")
@@ -315,6 +331,14 @@ func TestTransferPlacementConflictCancellationAndDenial(t *testing.T) {
 	if fenced, err := s.TransferFenced(ctx, e.ID); err != nil || fenced {
 		t.Fatal("unsent effort still fenced")
 	}
+	moveMust(t, s.SetPeerTransferAccess(ctx, "fixture", "builder", "game", false))
+	allowed, err := s.PeerProjectAllowed(ctx, "builder", "game")
+	moveMust(t, err)
+	if !allowed {
+		t.Fatal("visibility grant was lost")
+	}
+	a.call("builder", moveScope{Request: strings.Repeat("3", 32), Project: "game", Effort: e.ID}, 403)
+	moveMust(t, s.SetPeerTransferAccess(ctx, "fixture", "builder", "game", true))
 	moveMust(t, s.SetPeerProjectAccess(ctx, "fixture", "builder", "game", false))
 	a.call("builder", moveScope{Request: strings.Repeat("2", 32), Project: "game", Effort: e.ID}, 403)
 }

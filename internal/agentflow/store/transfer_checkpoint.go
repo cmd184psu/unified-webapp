@@ -35,7 +35,7 @@ var portableTables = []transferTable{
 	{"tasks", "id,queue,task_key,phase,title,prompt,acceptance_json,files_touched_json,waiting_reason,toolchains_json", "queue IN (SELECT id FROM queues WHERE effort=?)"},
 	{"task_deps", "task,depends_on", "task IN (" + taskScope + ")"},
 	{"attempts", "id,task,n,kind,outcome,fingerprint,worker_model,reviewer_model,started,finished", "task IN (" + taskScope + ")"},
-	{"stages", "id,attempt,effort,role,backend,model,queue_hash,state,outcome,tokens,started,finished", "effort=? OR attempt IN (" + attemptScope + ")"},
+	{"stages", "id,attempt,effort,role,backend,model,queue_hash,state,outcome,tokens,started,finished", "(effort=? OR attempt IN (" + attemptScope + ")) AND NOT (role='merge' AND prompt_path LIKE 'peer-result:%')"},
 	{"infra_retries", "id,task,stage,reason,at", "task IN (" + taskScope + ")"},
 	{"overrides", "task,actor,reason,at", "task IN (" + taskScope + ")"},
 	{"task_resets", "id,task,after_attempt_id,after_infra_id,clean,actor,at", "task IN (" + taskScope + ")"},
@@ -185,7 +185,7 @@ func (c TransferCheckpoint) Validate(source int64) error {
 	return nil
 }
 
-func (s *Store) AcceptTransfer(ctx context.Context, d Delegation, digest, branch string, cp TransferCheckpoint) (int64, error) {
+func (s *Store) AcceptTransfer(ctx context.Context, d Delegation, digest, branch string, cp TransferCheckpoint, attach func() error) (int64, error) {
 	if err := cp.Validate(d.SourceEffort); err != nil {
 		return 0, err
 	}
@@ -212,6 +212,15 @@ func (s *Store) AcceptTransfer(ctx context.Context, d Delegation, digest, branch
 		if d.Predecessor != "" {
 			err = tx.QueryRowContext(ctx, "SELECT effort FROM delegations WHERE id=? AND peer=? AND project=? AND direction='out' AND status='running' AND remote_effort=?", d.Predecessor, d.Peer, d.Project, d.SourceEffort).Scan(&local)
 			if err != nil {
+				return ErrConflict
+			}
+			// Local result verification evidence stays on its owner. Its active
+			// native stage must finish before the execution owner can change.
+			var busy bool
+			if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM stages WHERE effort=? AND state<>'done')", local).Scan(&busy); err != nil {
+				return err
+			}
+			if busy {
 				return ErrConflict
 			}
 			if _, err = tx.ExecContext(ctx, "UPDATE delegations SET status='returned' WHERE id=?", d.Predecessor); err != nil {
@@ -359,6 +368,9 @@ func (s *Store) AcceptTransfer(ctx context.Context, d Delegation, digest, branch
 					return err
 				}
 			}
+		}
+		if attach != nil {
+			return attach()
 		}
 		return nil
 	})
