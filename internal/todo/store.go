@@ -210,19 +210,23 @@ func (s *Store) WriteFile(subject, item string, data []byte) error {
 }
 
 func replaceFile(path string, data []byte) error {
+	return replaceFileWith(path, data, (*os.File).Close, os.Rename)
+}
+
+func replaceFileWith(path string, data []byte, closeFile func(*os.File) error, rename func(string, string) error) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".todo-*.tmp")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
 	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
+		closeFile(tmp)
 		return err
 	}
-	if err := tmp.Close(); err != nil {
+	if err := closeFile(tmp); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	return rename(tmp.Name(), path)
 }
 
 // MoveFile moves {dataDir}/{subject}/{item} to {dataDir}/{newSubject}/{item}.
