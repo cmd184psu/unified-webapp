@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/peerclient"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
+	"cmd184psu/unified-webapp/internal/taskmaster/worker"
 )
 
 func peerResultTestGit(t *testing.T, dir string, args ...string) string {
@@ -44,17 +46,208 @@ func peerTestMust(t *testing.T, err error) {
 
 func fixtureResultEffort(t *testing.T, e *env, slug, repo string, feedback []string) (model.Effort, model.Task, string) {
 	t.Helper()
+	peerTestMust(t, e.st.CreateProject(t.Context(), "fixture", store.Project{Slug: slug, RepoPath: repo, ModelScope: "any", FeedbackCmds: feedback}))
+	return approveResultFixture(t, e.st, slug)
+}
+
+func approveResultFixture(t *testing.T, s *store.Store, slug string) (model.Effort, model.Task, string) {
+	t.Helper()
 	ctx := t.Context()
-	peerTestMust(t, e.st.CreateProject(ctx, "fixture", store.Project{Slug: slug, RepoPath: repo, ModelScope: "any", FeedbackCmds: feedback}))
-	ef, err := e.st.CreateEffort(ctx, "fixture", slug, "Result fixture", false)
+	ef, err := s.CreateEffort(ctx, "fixture", slug, "Result fixture", false)
 	peerTestMust(t, err)
-	q, err := e.st.SaveQueue(ctx, "fixture", ef.ID, []model.TaskDef{{Key: "A", Phase: "P1", Title: "Current work", Prompt: "Edit a file", Acceptance: []string{"reviewed"}, FilesTouched: []string{"game.txt"}}})
+	q, err := s.SaveQueue(ctx, "fixture", ef.ID, []model.TaskDef{{Key: "A", Phase: "P1", Title: "Current work", Prompt: "Edit a file", Acceptance: []string{"reviewed"}, FilesTouched: []string{"game.txt"}}})
 	peerTestMust(t, err)
-	_, err = e.st.ApproveQueue(ctx, "fixture", ef.ID, q.Hash)
+	_, err = s.ApproveQueue(ctx, "fixture", ef.ID, q.Hash)
 	peerTestMust(t, err)
-	tasks, err := e.st.ListTasks(ctx, ef.ID)
+	tasks, err := s.ListTasks(ctx, ef.ID)
 	peerTestMust(t, err)
 	return ef, tasks[0], q.Hash
+}
+
+func TestPeerTransferResultAutomaticRecovery(t *testing.T) {
+	worker.SetPollIntervalForTest(20 * time.Millisecond)
+	t.Cleanup(func() { worker.SetPollIntervalForTest(5 * time.Second) })
+	ctx := t.Context()
+	ownerRepo, remoteRepo, followRepo := t.TempDir(), t.TempDir(), t.TempDir()
+	peerResultTestGit(t, ownerRepo, "init", "-qb", "main")
+	peerResultTestGit(t, ownerRepo, "commit", "--allow-empty", "-qm", "trusted base")
+	base := peerResultTestGit(t, ownerRepo, "rev-parse", "HEAD")
+	for _, repo := range []string{remoteRepo, followRepo} {
+		peerResultTestGit(t, repo, "clone", "--no-local", "--", ownerRepo, ".")
+	}
+
+	var staleReceipt atomic.Pointer[[]byte]
+	var replays, droppedBundles atomic.Int64
+	var dropBundle atomic.Bool
+	owner := openTransferNode(t, ownerRepo, true, func(w http.ResponseWriter, r *http.Request) bool {
+		if stale := staleReceipt.Load(); stale != nil && strings.HasSuffix(r.URL.Path, "/receipt") {
+			w.Header().Set("Content-Type", "application/json")
+			if _, err := w.Write(*stale); err == nil {
+				replays.Add(1)
+			}
+			return true
+		}
+		return false
+	})
+	remote := openTransferNode(t, remoteRepo, false, func(w http.ResponseWriter, r *http.Request) bool {
+		if dropBundle.Load() && strings.HasSuffix(r.URL.Path, "/bundle") {
+			droppedBundles.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return true
+		}
+		return false
+	})
+	const ownerKey, remoteKey = "fixture-owner-key", "fixture-remote-key"
+	owner.pair("builder", remote, ownerKey, remoteKey)
+	remote.pair("mac", owner, remoteKey, ownerKey)
+	s, rs := owner.api.deps.Store, remote.api.deps.Store
+	peerTestMust(t, s.UpdateSettings(ctx, "fixture", map[string]string{"peer_poll_seconds": "1", "min_free_space_gb": "1"}))
+	peerTestMust(t, rs.UpdateSettings(ctx, "fixture", map[string]string{"peer_poll_seconds": "1"}))
+	peerTestMust(t, s.CreateProject(ctx, "fixture", store.Project{Slug: "follow", RepoPath: followRepo, ModelScope: "local"}))
+	follow, dependent, _ := approveResultFixture(t, s, "follow")
+	source, assigned, _ := approveResultFixture(t, s, "game")
+	eng := owner.api.deps.Engine
+	peerTestMust(t, eng.AddBackend(ctx, "fixture", store.Backend{Name: "local", Host: "http://127.0.0.1:11434", APIType: "ollama", Slots: 1,
+		Models: []store.BackendModel{{Model: "writer"}, {Model: "reviewer"}}}))
+	peerTestMust(t, s.SetRoleCandidates(ctx, "fixture", "global", "", "worker", []store.CandidateRef{{Backend: "local", Model: "writer"}}))
+	peerTestMust(t, s.SetRoleCandidates(ctx, "fixture", "global", "", "reviewer", []store.CandidateRef{{Backend: "local", Model: "reviewer"}}))
+
+	effortName := fmt.Sprintf("effort-%d", source.ID)
+	git := owner.api.deps.Git
+	branch, err := git.EnsureIntegrationBranch(ctx, ownerRepo, effortName, base, "")
+	peerTestMust(t, err)
+	wt, err := git.AddIntegrationWorktree(ctx, ownerRepo, "game", effortName, branch)
+	peerTestMust(t, err)
+	_, err = s.UpdateEffort(ctx, "fixture", source.ID, store.EffortPatch{BaseCommit: &base, IntegrationBranch: &branch})
+	peerTestMust(t, err)
+
+	scope := moveScope{Request: strings.Repeat("8", 32), Project: "game", Effort: source.ID}
+	rows := owner.call("builder", scope, http.StatusAccepted)
+	if len(rows) != 1 || rows[0].Status != "running" || rows[0].RemoteEffort == source.ID || rows[0].RemoteEffort <= 0 {
+		t.Fatalf("transfer did not bind distinct source and destination efforts: %+v", rows)
+	}
+	move := rows[0]
+	if replay := owner.call("builder", scope, http.StatusAccepted); len(replay) != 1 || replay[0].ID != move.ID || replay[0].RemoteEffort != move.RemoteEffort {
+		t.Fatalf("duplicate transfer changed ownership: %+v", replay)
+	}
+	if _, err := s.StartAttempt(ctx, assigned.ID, model.AttemptNormal, "", "writer"); err == nil {
+		t.Fatal("source admitted an attempt after transfer")
+	}
+	shadow, err := rs.GetEffort(ctx, move.RemoteEffort)
+	peerTestMust(t, err)
+	produced, err := rs.ListTasks(ctx, shadow.ID)
+	peerTestMust(t, err)
+	if len(produced) != 1 || produced[0].Key != assigned.Key {
+		t.Fatalf("wrong checkpoint tasks: %+v", produced)
+	}
+
+	link := fmt.Sprintf("/api/projects/follow/efforts/%d/peer-result/dependencies", follow.ID)
+	body := fmt.Sprintf(`{"delegation":%q,"task":%q}`, move.ID, dependent.Key)
+	for range 2 {
+		peerWorkflowRequest(t, owner, http.MethodPost, link, "fixture-agent", body, http.StatusNoContent)
+	}
+	peerWorkflowRequest(t, owner, http.MethodPost, "/api/projects/follow/run/start", "fixture-agent", "", http.StatusOK)
+
+	// Seed the producer's completed stage evidence. Transfer, export,
+	// receipt, Git integration and dependent dispatch use native paths.
+	attempt, err := rs.StartAttempt(ctx, produced[0].ID, model.AttemptNormal, "", "writer")
+	peerTestMust(t, err)
+	remoteWT, err := remote.api.deps.Git.AddIntegrationWorktree(ctx, remoteRepo, "game", fmt.Sprintf("effort-%d", shadow.ID), shadow.IntegrationBranch)
+	peerTestMust(t, err)
+	peerTestMust(t, os.WriteFile(filepath.Join(remoteWT.Path, "game.txt"), []byte("reviewed result\n"), 0o600))
+	peerResultTestGit(t, remoteWT.Path, "add", "game.txt")
+	peerResultTestGit(t, remoteWT.Path, "commit", "-qm", "reviewed result")
+	commit := peerResultTestGit(t, remoteWT.Path, "rev-parse", "HEAD")
+	proof := json.RawMessage(fmt.Sprintf(`{"kind":"merged","commit":%q,"report":{"pass":true}}`, commit))
+	for _, role := range []string{"verify", "reviewer", "merge"} {
+		stage, err := rs.CreateStage(ctx, store.StageSpec{Attempt: attempt.ID, Role: role, Model: "reviewer"})
+		peerTestMust(t, err)
+		peerTestMust(t, rs.FinishStage(ctx, stage.ID, "pass", "fixture", proof))
+	}
+	peerTestMust(t, rs.FinishAttempt(ctx, attempt.ID, model.OutcomePassed, "", "reviewer"))
+	complete := model.EffortComplete
+	_, err = rs.UpdateEffort(ctx, "fixture", shadow.ID, store.EffortPatch{Status: &complete})
+	peerTestMust(t, err)
+	dropBundle.Store(true)
+
+	startPoller := func(n *transferNode) func() {
+		pollCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			n.api.RunPeerPoller(pollCtx)
+		}()
+		return func() { cancel(); <-done }
+	}
+	stopOwner := startPoller(owner)
+	t.Cleanup(stopOwner)
+	peerResultObserved(t, func() bool {
+		result, _ := s.GetPeerResult(ctx, move.ID)
+		return droppedBundles.Load() > 0 && result.State == store.PeerResultBlocked && result.Blocker == store.PeerResultEvidence
+	})
+	stale := peerWorkflowRequest(t, owner, http.MethodGet, "/api/peer/results/"+move.ID+"/receipt", remoteKey, "", http.StatusOK)
+	var blocked store.PeerResultView
+	peerTestMust(t, json.Unmarshal(stale, &blocked))
+	if blocked.State != store.PeerResultBlocked || blocked.Blocker != store.PeerResultEvidence {
+		t.Fatalf("missing evidence receipt: %s", stale)
+	}
+	if count := owner.count("SELECT count(*) FROM attempts WHERE task=?", dependent.ID); count != 0 {
+		t.Fatalf("dependent dispatched with %d attempts before reviewed artifact delivery", count)
+	}
+
+	remote.restart()
+	rs = remote.api.deps.Store
+	if fenced, err := rs.TransferFenced(ctx, shadow.ID); err != nil || fenced {
+		t.Fatalf("restart changed destination ownership: fenced=%v err=%v", fenced, err)
+	}
+	t.Cleanup(startPoller(remote))
+	dropBundle.Store(false)
+	var accepted store.PeerResultView
+	peerResultObserved(t, func() bool {
+		local, _ := s.EffortPeerResult(ctx, source.ID)
+		mirror, _ := rs.EffortPeerResult(ctx, shadow.ID)
+		accepted = local
+		return local.State == store.PeerResultIntegrated && local == mirror &&
+			owner.count("SELECT count(*) FROM attempts WHERE task=?", dependent.ID) == 1
+	})
+	result, err := s.GetPeerResult(ctx, move.ID)
+	peerTestMust(t, err)
+	if result.Commit != commit || accepted.Commit != peerResultTestGit(t, wt.Path, "rev-parse", "HEAD") ||
+		peerResultTestGit(t, wt.Path, "show", "HEAD:game.txt") != "reviewed result" ||
+		peerResultTestGit(t, ownerRepo, "rev-parse", "HEAD") != base {
+		t.Fatalf("unexpected integration or promotion: %+v", result)
+	}
+
+	// A proxy replay of the earlier genuine receipt must not downgrade the
+	// completed mirror or cause a second merge or dependent attempt.
+	staleReceipt.Store(&stale)
+	peerResultObserved(t, func() bool { return replays.Load() >= 2 })
+	mirror, err := rs.EffortPeerResult(ctx, shadow.ID)
+	peerTestMust(t, err)
+	if mirror != accepted ||
+		owner.count("SELECT count(*) FROM stages WHERE effort=? AND prompt_path LIKE 'peer-result:%'", source.ID) != 1 ||
+		owner.count("SELECT count(*) FROM attempts WHERE task=?", dependent.ID) != 1 {
+		t.Fatalf("replayed receipt changed a completed workflow: source=%+v mirror=%+v", accepted, mirror)
+	}
+	if fenced, err := s.TransferFenced(ctx, source.ID); err != nil || !fenced {
+		t.Fatalf("result integration changed source ownership: fenced=%v err=%v", fenced, err)
+	}
+}
+
+func peerWorkflowRequest(t *testing.T, n *transferNode, method, path, key, body string, status int) []byte {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), method, n.server.URL+path, strings.NewReader(body))
+	peerTestMust(t, err)
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := n.server.Client().Do(req)
+	peerTestMust(t, err)
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	peerTestMust(t, err)
+	if resp.StatusCode != status {
+		t.Fatalf("%s %s returned %d, want %d: %s", method, path, resp.StatusCode, status, data)
+	}
+	return data
 }
 
 func fixturePeerGrant(t *testing.T, e *env, name, url, project string, allowed bool) {
