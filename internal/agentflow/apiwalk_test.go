@@ -149,6 +149,7 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 		ok("PUT", "/api/candidates/"+role, `{"candidates":[{"backend":"gpu","model":"`+m+`"}]}`, 200)
 	}
 	ok("GET", "/api/candidates", "", 200)
+	ok("POST", "/api/candidates/append", `{"backend":"gpu","model":"m1","roles":["critic","worker"]}`, 200)
 	ok("GET", "/api/stats/models", "", 200)
 	ok("POST", "/api/strikes/clear", `{"backend":"gpu","model":"m1","role":"worker"}`, 204)
 	ok("GET", "/api/strikes", "", 200)
@@ -164,6 +165,15 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("POST", "/api/seats/external/deepseek4/pause", `{}`, 404)
 	ok("GET", "/api/seats/deepseek4/queue", "", 404)
 	ok("POST", "/api/seats/deepseek4/nudge", "{}", 404)
+	// Seat terminal metadata and the WebSocket routes. With coord off the
+	// metadata is a 404; the WebSocket route is visited the same way (the
+	// upgrade cannot succeed in this walk).
+	ok("GET", "/api/seats/deepseek4/terminal/info", "", 404)
+	ok("GET", "/api/seats/deepseek4/terminal", "", 0)
+	ok("GET", "/api/peer/seats/deepseek4/terminal/info", "", 404)
+	ok("GET", "/api/peer/seats/deepseek4/terminal", "", 0)
+	ok("GET", "/api/peers/builder/seats/deepseek4/terminal/info", "", 404)
+	ok("GET", "/api/peers/builder/seats/deepseek4/terminal", "", 0)
 	ok("POST", "/api/handoffs/TASK-1/merge", `{"dry":true}`, 404)
 	ok("POST", "/api/seats/999999/answer", `{"text":"go on"}`, 404)
 	ok("POST", "/api/seats/999999/cancel", "", 404)
@@ -214,6 +224,7 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("GET", "/api/projects/demo/limits", "", 200)
 	ok("PUT", "/api/projects/demo/limits", `{"limits":{"max_attempts":"4"}}`, 200)
 	ok("PUT", "/api/projects/demo/candidates/worker", `{"candidates":[{"backend":"gpu","model":"m1"}]}`, 200)
+	ok("POST", "/api/projects/demo/candidates/append", `{"backend":"gpu","model":"m1","roles":["worker"]}`, 200)
 	ok("DELETE", "/api/projects/demo/candidates/worker", "", 204)
 
 	// Effort: FRD, plan, queue, tasks.

@@ -4,9 +4,11 @@
 // with a pause button. The owner registers seats in the form at the bottom; nothing here types
 // into a session, and freebuff/gui seats start with nudges off.
 
-import { api, type CoordReport, type ExternalSeat, type SeatInput, type SeatPolicy } from './api.js';
+import { api, type CoordReport, type ExternalSeat, type Peer, type RemoteSeat, type SeatInput, type SeatPolicy, peerSeatTerminalURL, seatTerminalURL } from './api.js';
 import { h, replace } from './dom.js';
 import { subscribe } from './events.js';
+import { SeatTerminalWorkspace, type SeatTerminalTab } from './seatsterminals.js';
+import type { SeatTerminalFactory } from './seatterminal.js';
 
 export type SeatsPageDeps = Pick<
   typeof api,
@@ -14,6 +16,15 @@ export type SeatsPageDeps = Pick<
 > & {
   /** copy writes text to the clipboard; the default tries the Clipboard API, then execCommand. */
   copy?: (text: string) => Promise<boolean>;
+  /** The xterm renderer; injected here so the page and its tests never import xterm. */
+  factory?: SeatTerminalFactory;
+  /** B120's paired-node inventory and Request update contracts. */
+  peers?: typeof api.peers;
+  peerSeats?: typeof api.peerSeats;
+  peerSeatNudge?: typeof api.peerSeatNudge;
+  newPeerRequestID?: typeof api.newPeerRequestID;
+  seatTerminalInfo?: typeof api.seatTerminalInfo;
+  peerSeatTerminalInfo?: typeof api.peerSeatTerminalInfo;
 };
 
 /** copyText is the card's copy button: Clipboard API first, a hidden textarea and
@@ -93,9 +104,22 @@ export class SeatsPage {
   private readonly reportHost = h('div');
   private reportSignature = '';
   private readonly queueView = h('pre', { class: 'mono', attrs: { 'data-role': 'seat-queue-text', hidden: true } });
+  private readonly terminals: SeatTerminalWorkspace;
+  private readonly terminalHost = h('div', { attrs: { 'data-role': 'seat-terminal-workspace-host' } });
+  peers: Peer[] = [];
+  remoteSeats: RemoteSeat[] = [];
+  private peersLoaded = false;
   private timer: ReturnType<typeof setInterval> | undefined;
 
-  constructor(private host: HTMLElement, private deps: SeatsPageDeps) {}
+  constructor(private host: HTMLElement, private deps: SeatsPageDeps) {
+    this.terminals = new SeatTerminalWorkspace({
+      factory: deps.factory,
+      url: (tab) => tab.node === 'local' ? seatTerminalURL(tab.callsign) : peerSeatTerminalURL(tab.node, tab.callsign),
+      requestUpdate: (tab) => this.requestTerminalUpdate(tab),
+      metadata: (tab) => this.terminalMetadata(tab),
+    });
+    this.terminalHost.append(this.terminals.el);
+  }
 
   mount(): () => void {
     void this.load();
@@ -130,6 +154,8 @@ export class SeatsPage {
       }
       if (version === this.loadVersion) this.seats = seats;
       if (version === this.loadVersion || version === this.statusVersion) this.render();
+      if (this.deps.peers && !this.peersLoaded) await this.loadPeers();
+      else if (this.peersLoaded && this.deps.peers) void this.loadRemote();
     } catch (err) {
       if (this.disposed || version !== this.loadVersion || (quiet && this.viewReady)) return;
       const error = err instanceof Error ? err.message : String(err);
@@ -146,10 +172,11 @@ export class SeatsPage {
 
   private render(): void {
     if (!this.viewReady) {
-      replace(this.host, this.heading, this.notice, this.cardList, this.empty, this.addForm(), this.reportHost,
+      replace(this.host, this.heading, this.notice, this.terminalHost, this.cardList, this.empty, this.addForm(), this.reportHost,
         h('button', { text: 'Dry run now', attrs: { type: 'button', 'data-role': 'coord-dry' }, on: { click: () => void this.dryRun() } }), this.queueView);
       this.viewReady = true;
     }
+    this.terminals.sync(this.terminalTabs());
     setText(this.heading, `Hand-run seats (coordinator ${this.mode})`);
     this.showMessage(this.msg);
 
@@ -345,6 +372,84 @@ export class SeatsPage {
     await this.load(false, true);
   }
 
+  private async loadPeers(): Promise<void> {
+    this.peersLoaded = true;
+    if (!this.deps.peers) return;
+    try {
+      const view = await this.deps.peers({ quiet: true });
+      this.peers = (view.peers ?? []).filter((p) => p.enabled);
+    } catch {
+      this.peers = [];
+    }
+    await this.loadRemote();
+  }
+
+  private async loadRemote(): Promise<void> {
+    if (!this.deps.peerSeats || this.peers.length === 0) {
+      this.remoteSeats = [];
+      if (!this.disposed) this.render();
+      return;
+    }
+    const lists = await Promise.all(this.peers.map(async (p) => {
+      try {
+        const view = await this.deps.peerSeats!(p.name, { quiet: true });
+        return (view.seats ?? []).map((seat) => ({ ...seat, node: p.name }));
+      } catch {
+        return [];
+      }
+    }));
+    if (this.disposed) return;
+    this.remoteSeats = lists.flat();
+    this.render();
+  }
+
+  private terminalTabs(): SeatTerminalTab[] {
+    const local = this.seats.map((seat): SeatTerminalTab => ({
+      key: `local:${seat.callsign}`,
+      node: 'local',
+      callsign: seat.callsign,
+      kind: seat.kind,
+      provider: seat.kind,
+      session: seat.where,
+      queueFile: seat.queue_file,
+      terminal: seat.kind !== 'gui' && !!seat.where,
+    }));
+    const remote = this.remoteSeats.map((seat): SeatTerminalTab => ({
+      key: `peer:${seat.node}:${seat.callsign}`,
+      node: seat.node,
+      callsign: seat.callsign,
+      kind: seat.kind,
+      provider: seat.kind,
+      session: seat.session,
+      queueFile: seat.queue_file ?? seat.queue_name,
+      terminal: seat.kind !== 'gui',
+    }));
+    return [...local, ...remote];
+  }
+
+  private async terminalMetadata(tab: SeatTerminalTab): Promise<Partial<SeatTerminalTab>> {
+    if (tab.node === 'local') {
+      if (!this.deps.seatTerminalInfo) return {};
+      const info = await this.deps.seatTerminalInfo(tab.callsign, { quiet: true });
+      return { node: info.node || tab.node, provider: info.provider || tab.provider, session: info.session, queueFile: info.queue_file, terminal: info.terminal };
+    }
+    if (!this.deps.peerSeatTerminalInfo) return {};
+    const info = await this.deps.peerSeatTerminalInfo(tab.node, tab.callsign, { quiet: true });
+    return { node: info.node || tab.node, provider: info.provider || tab.provider, session: info.session, queueFile: info.queue_file, terminal: info.terminal };
+  }
+
+  private async requestTerminalUpdate(tab: SeatTerminalTab): Promise<string> {
+    if (tab.node === 'local') {
+      await this.deps.nudgeSeat(tab.callsign);
+      return `update requested for ${tab.callsign}`;
+    }
+    if (!this.deps.peerSeatNudge || !this.deps.newPeerRequestID) {
+      throw new Error('the paired-node nudge contract is not available');
+    }
+    const receipt = await this.deps.peerSeatNudge(tab.node, tab.callsign, this.deps.newPeerRequestID());
+    return receipt.detail || `update requested for ${tab.callsign}`;
+  }
+
   private async dryRun(): Promise<void> {
     try {
       const r = await this.deps.coordRun(true);
@@ -356,6 +461,6 @@ export class SeatsPage {
   }
 }
 
-export function mountSeatsPage(host: HTMLElement): () => void {
-  return new SeatsPage(host, api).mount();
+export function mountSeatsPage(host: HTMLElement, factory?: SeatTerminalFactory): () => void {
+  return new SeatsPage(host, factory ? { ...api, factory } : api).mount();
 }

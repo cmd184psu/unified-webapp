@@ -170,6 +170,7 @@ func (a *API) Register(mux muxer) {
 	a.registerStageHome(mux)
 	a.registerExport(mux)
 	a.registerSeats(mux)
+	a.registerSeatTerminals(mux)
 	a.registerCoord(mux)
 	a.registerReviews(mux)
 	a.registerPeers(mux)

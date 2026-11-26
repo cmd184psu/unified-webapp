@@ -200,6 +200,20 @@ export interface SeatNotice {
   attach?: string;
 }
 
+/** SeatTerminalInfo is the metadata behind one terminal sub-tab. */
+export interface SeatTerminalInfo {
+  node: string;
+  callsign: string;
+  kind: string;
+  provider: string;
+  /** The registered tmux target on the owning node. */
+  session?: string;
+  /** The configured queue file, or the <queue_dir>/<seat ID>.md default. */
+  queue_file?: string;
+  /** False for a GUI-only seat: it keeps its existing controls and has no terminal. */
+  terminal: boolean;
+}
+
 /** SeatStage is one open stage worked by a seat (GET /api/seats). */
 export interface SeatStage {
   stage: number;
@@ -777,6 +791,35 @@ export interface ExternalSeat {
   nudge_log?: SeatNudgeLogEntry[];
 }
 
+/** RemoteSeat is one seat as a paired owning node lists it (B120 contract). */
+export interface RemoteSeat {
+  node: string;
+  callsign: string;
+  kind: string;
+  running: boolean;
+  halt?: string;
+  dead?: boolean;
+  ready: boolean;
+  policy: SeatPolicy;
+  queue_name?: string;
+  /** Present on terminal metadata only; the operator list keeps the path on its node. */
+  session?: string;
+  queue_file?: string;
+  status: string;
+}
+
+/** RemoteSeatNudge is the owning node's delivery receipt for a request update. */
+export interface RemoteSeatNudge {
+  node: string;
+  callsign: string;
+  request_id: string;
+  status: string;
+  delivered: boolean;
+  typed: boolean;
+  detail?: string;
+  at: string;
+}
+
 /** SeatInput is what the Seats page sends to register or edit a seat. */
 export interface SeatInput {
   callsign: string;
@@ -982,6 +1025,25 @@ export const api = {
   seatQueue: (callsign: string): Promise<{ callsign: string; text: string }> => get(`/api/seats/${encodeURIComponent(callsign)}/queue`),
   nudgeSeat: (callsign: string): Promise<{ nudged: string }> => send('POST', `/api/seats/${encodeURIComponent(callsign)}/nudge`, {}),
   seats: (o?: FetchOptions): Promise<SeatStage[]> => get('/api/seats', o),
+  /** Metadata for the local terminal sub-tab; no terminal bytes are allocated. */
+  seatTerminalInfo: (callsign: string, o?: FetchOptions): Promise<SeatTerminalInfo> =>
+    get(`/api/seats/${encodeURIComponent(callsign)}/terminal/info`, o),
+  /** B120's peer seat inventory; the terminal workspace consumes this contract. */
+  peerSeats: (name: string, o?: FetchOptions): Promise<{ node: string; seats: RemoteSeat[] }> =>
+    get(`/api/peers/${encodeURIComponent(name)}/seats`, o),
+  /** B120's nudge route supplies the delivery receipt behind Request update. */
+  peerSeatNudge: (name: string, callsign: string, requestID: string): Promise<RemoteSeatNudge> =>
+    send('POST', `/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/nudge`, { request_id: requestID }),
+  /** newPeerRequestID makes a retryable Request update id. */
+  newPeerRequestID: (): string => {
+    const bytes = new Uint8Array(16);
+    if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
+    else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  },
+  /** Metadata for a terminal on a paired owning node. */
+  peerSeatTerminalInfo: (name: string, callsign: string, o?: FetchOptions): Promise<SeatTerminalInfo> =>
+    get(`/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/terminal/info`, o),
   answerSeat: (stage: number, text: string): Promise<{ stage: number; answered: boolean }> => send('POST', `/api/seats/${stage}/answer`, { text }),
   cancelSeat: (stage: number): Promise<{ stage: number; cancelled: boolean }> => send('POST', `/api/seats/${stage}/cancel`),
   opencodeVersion: (refresh = false): Promise<OpenCodeStatus> =>
@@ -1139,6 +1201,18 @@ export const api = {
 export function exportURL(effort: number, format: 'json' | 'md', doc?: 'frd' | 'plan', revision?: number): string {
   const base = doc ? `/api/efforts/${effort}/${doc}/export` : `/api/efforts/${effort}/export`;
   return `${base}?format=${format}${revision ? `&revision=${revision}` : ''}`;
+}
+
+/** seatTerminalURL is the same-origin WebSocket for a local seat terminal. */
+export function seatTerminalURL(callsign: string): string {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${location.host}/api/seats/${encodeURIComponent(callsign)}/terminal`;
+}
+
+/** peerSeatTerminalURL is the Mac proxy WebSocket for a terminal on a paired node. */
+export function peerSeatTerminalURL(name: string, callsign: string): string {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${location.host}/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/terminal`;
 }
 
 /** stageStreamURL is the SSE proxy for one stage's live output. */

@@ -16,6 +16,7 @@ import { mountBackends } from './backends.js';
 import { mountProjectTab } from './projecttab.js';
 import { mountStats } from './stats.js';
 import { mountSeatsPage } from './seatspage.js';
+import { createSeatTerminal } from './seatterminal.js';
 import { mountReviewsPage } from './reviewpage.js';
 import { SettingsView, defaultSettingsDeps } from './settings.js';
 import { Backlog, defaultBacklogDeps } from './backlog.js';
@@ -40,7 +41,7 @@ const TABS: Tab[] = [
 	{ id: 'backlog', label: 'Backlog', mount: (host) => new Backlog(host, defaultBacklogDeps((slug) => showTab('project', slug))).mount() },
   { id: 'backends', label: 'Backends', mount: mountBackends },
   { id: 'stats', label: 'Stats', mount: mountStats },
-  { id: 'seats', label: 'Seats', mount: mountSeatsPage },
+  { id: 'seats', label: 'Seats', mount: (host) => mountSeatsPage(host, createSeatTerminal) },
   { id: 'reviews', label: 'Reviews', mount: mountReviewsPage },
 ];
 

@@ -193,4 +193,20 @@ test('late queue response cannot overwrite the next selected seat', async () => 
   eq(findAll(host, e => e.getAttribute('data-role') === 'seat-queue-text')[0].textContent, 'second queue');
 });
 
+test('peer seats appear as remote tabs after the inventory call', async () => {
+  const host = new FakeEl('DIV');
+  const p = new SeatsPage(asEl(host), deps([], {
+    peers: async () => ({ peers: [{ name: 'builder', base_url: 'http://builder', host_header: '', enabled: true, protocol: 1 }] }),
+    peerSeats: async () => ({ node: 'builder', seats: [{
+      node: 'builder', callsign: 'remote', kind: 'freebuff', running: true, ready: true,
+      policy: { enabled: false, trigger: 'idle', idle_minutes: 0, min_gap_minutes: 0, max_per_hour: 0 },
+      status: 'ready', queue_name: 'remote.md',
+    }] }),
+  }));
+  await p.load();
+  const tabs = findAll(host, e => e.getAttribute('data-role') === 'seat-terminal-tab');
+  eq(tabs.length, 1, 'the peer seat became a sub-tab after its inventory loaded');
+  eq(tabs[0].getAttribute('data-seat'), 'peer:builder:remote', 'the tab carries its node and stable seat ID');
+});
+
 void run('agentflow-seatspage');
