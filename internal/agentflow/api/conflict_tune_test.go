@@ -252,3 +252,73 @@ func TestConflictTuneWindowIgnoresEvictedNotes(t *testing.T) {
 		t.Fatalf("evicted contradiction raised %d conflicting_guidance items, want 0: %v", n, items)
 	}
 }
+
+func TestConflictTuneTaskReset(t *testing.T) {
+	e := newEnv(t, envOpt{})
+	ctx := context.Background()
+	tasks, _ := conflictTuneSetup(t, e, "ct-reset", []string{"T011", "T012"})
+	start := func(task int64) int64 {
+		t.Helper()
+		a, err := e.st.StartAttempt(ctx, task, model.AttemptNormal, "", "worker")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.ID
+	}
+	note := func(task, attempt int64, text string) {
+		t.Helper()
+		if err := e.st.AppendProgress(ctx, task, attempt, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want int) {
+		t.Helper()
+		got := map[string]int{}
+		for _, item := range conflictTuneAttention(t, e) {
+			if item.Kind == "conflicting_guidance" {
+				got[item.Task]++
+			}
+		}
+		if got["T012"] != 1 || got["T011"] != want {
+			t.Fatalf("conflict counts %v, want T011=%d and T012=1", got, want)
+		}
+	}
+	task := tasks[0].ID
+	old := start(task)
+	for _, text := range conflictTunePair {
+		note(task, old, text)
+		note(tasks[1].ID, 0, text)
+	}
+	if err := e.st.FinishAttempt(ctx, old, model.OutcomeBlocked, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	if err := e.st.ResetTask(ctx, "owner", task, false, model.Limits{}); err != nil {
+		t.Fatal(err)
+	}
+	current := start(task)
+	note(task, current, conflictTunePair[0])
+	check(0)
+	// A delayed progress write still belongs to its originating attempt.
+	note(task, old, conflictTunePair[1])
+	check(0)
+	// A normal retry within the same epoch must still see the preceding note.
+	if err := e.st.FinishAttempt(ctx, current, model.OutcomeFailed, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	note(task, start(task), conflictTunePair[1])
+	check(1)
+	// Task-level guidance has no originating attempt to retire.
+	sibling := tasks[1].ID
+	if err := e.st.FinishAttempt(ctx, start(sibling), model.OutcomeBlocked, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.ResetTask(ctx, "owner", sibling, false, model.Limits{}); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	history, err := e.st.ListProgress(ctx, task, 10)
+	if err != nil || len(history) != 5 {
+		t.Fatalf("full progress history: %v, %v", history, err)
+	}
+}

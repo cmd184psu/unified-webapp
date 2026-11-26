@@ -278,7 +278,7 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 		// different tasks never conflict, even when they mention the same
 		// rule: pairing them is what spammed the banner with false positives.
 		// The pairwise scan is bounded: the newest attentionNotesPerTask
-		// entries of each task are compared within the task (at most 45 pairs
+		// current entries of each task are compared within the task (at most 45 pairs
 		// per task), so the work is linear in the task count, never quadratic
 		// across tasks or over the whole history. The global item budget is
 		// enforced in Attention via capConflictingGuidance.
@@ -286,7 +286,7 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 			if status[t.Key].Done() {
 				continue
 			}
-			entries, err := e.deps.Store.ListProgress(ctx, t.ID, attentionNotesPerTask)
+			entries, err := e.deps.Store.ListCurrentProgress(ctx, t.ID, attentionNotesPerTask)
 			if err != nil || len(entries) < 2 {
 				continue
 			}

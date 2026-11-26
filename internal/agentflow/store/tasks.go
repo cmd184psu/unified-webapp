@@ -153,7 +153,22 @@ func (s *Store) AppendProgress(ctx context.Context, taskID, attemptID int64, ent
 
 // ListProgress returns the task's last limit entries, oldest first.
 func (s *Store) ListProgress(ctx context.Context, taskID int64, limit int) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT entry FROM (SELECT id, entry FROM progress_log WHERE task = ? ORDER BY id DESC LIMIT ?) ORDER BY id`, taskID, limit)
+	return s.listProgress(ctx, taskID, limit, false)
+}
+
+// ListCurrentProgress returns recent progress for the current reset epoch.
+// Task-level entries have no attempt and survive an attempt reset.
+func (s *Store) ListCurrentProgress(ctx context.Context, taskID int64, limit int) ([]string, error) {
+	return s.listProgress(ctx, taskID, limit, true)
+}
+
+func (s *Store) listProgress(ctx context.Context, taskID int64, limit int, currentOnly bool) ([]string, error) {
+	query := `SELECT id, entry FROM progress_log WHERE task = ?1`
+	if currentOnly {
+		query += ` AND (attempt IS NULL OR attempt > (
+			SELECT COALESCE(MAX(after_attempt_id), 0) FROM task_resets WHERE task = ?1))`
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT entry FROM (`+query+` ORDER BY id DESC LIMIT ?2) ORDER BY id`, taskID, limit)
 	if err != nil {
 		return nil, err
 	}
