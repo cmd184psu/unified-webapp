@@ -27,6 +27,8 @@ type Settings struct {
 	// StageHomeKeepDays is how many days a finished stage's home directory is
 	// kept before pruning; 0 deletes it as soon as the stage is done (AF-15b).
 	StageHomeKeepDays int
+	// StageHomePressureEnabled enables the engine-owned bounded disk-pressure pass.
+	StageHomePressureEnabled bool
 	// MinFreeSpaceGB is the free-disk threshold below which agentflow stops
 	// starting new stages (AF-15b); 20 by default.
 	MinFreeSpaceGB int
@@ -130,6 +132,8 @@ type Settings struct {
 }
 
 // Resolver modes.
+const stageHomePressureKey = "stage_home_pressure_enabled"
+
 const (
 	ResolverOff    = "off"
 	ResolverAdvise = "advise"
@@ -202,6 +206,14 @@ func parseSettings(m map[string]string) (Settings, error) {
 	}
 	if s.StageHomeKeepDays, err = validateInt("stage_home_keep_days", m["stage_home_keep_days"], 0, 365); err != nil {
 		return s, err
+	}
+	switch strings.ToLower(strings.TrimSpace(m[stageHomePressureKey])) {
+	case "", "on", "true", "1", "yes":
+		s.StageHomePressureEnabled = true
+	case "off", "false", "0", "no":
+		s.StageHomePressureEnabled = false
+	default:
+		return s, Invalid(stageHomePressureKey, "must be on or off")
 	}
 	if s.MinFreeSpaceGB, err = validateInt("min_free_space_gb", m["min_free_space_gb"], 1, 10000); err != nil {
 		return s, err
@@ -546,7 +558,7 @@ func (s *Store) UpdateSettings(ctx context.Context, actor string, patch map[stri
 			if strings.HasPrefix(k, unconfinedVerificationPrefix) {
 				return Invalid(k, "use the owner-authorized backend operation")
 			}
-			if _, known := m[k]; !known {
+			if _, known := m[k]; !known && k != stageHomePressureKey {
 				return Invalid(k, "unknown setting")
 			}
 			m[k] = strings.TrimSpace(v)
@@ -560,7 +572,8 @@ func (s *Store) UpdateSettings(ctx context.Context, actor string, patch map[stri
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			if _, err := tx.ExecContext(ctx, `UPDATE settings SET value = ? WHERE key = ?`, m[k], k); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?)
+				ON CONFLICT(key) DO UPDATE SET value = excluded.value`, k, m[k]); err != nil {
 				return err
 			}
 		}
