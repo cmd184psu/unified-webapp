@@ -63,6 +63,10 @@ func seedJourney(t *testing.T, s *Store, slug string) {
 	if err := s.BeginMove(ctx, "tester", slug+"-move", "fixture", slug, 0); err != nil {
 		t.Fatal(err)
 	}
+	must(`INSERT INTO peer_results (delegation,peer,project,effort,remote_effort,base_commit,queue_hash,updated)
+		VALUES (?, 'peer', ?, ?, 1, 'base', 'queue', 1)`, "result-"+slug, slug, e.ID)
+	must(`INSERT INTO peer_result_tasks (task,delegation,delegated) VALUES (?, ?, 1)`, a, "result-"+slug)
+	must(`INSERT INTO peer_result_mirrors VALUES (?, ?, 'waiting', '', '', 1)`, "mirror-"+slug, e.ID)
 	must(`UPDATE efforts SET status = 'complete' WHERE id = ?`, e.ID)
 }
 

@@ -203,7 +203,10 @@ func taskInput(ctx context.Context, q querier, t model.Task) (model.TaskInput, e
 	if in.Resets, err = taskResets(ctx, q, t.ID); err != nil {
 		return in, err
 	}
-	in.InfraIDs, err = infraIDs(ctx, q, t.ID)
+	if in.InfraIDs, err = infraIDs(ctx, q, t.ID); err != nil {
+		return in, err
+	}
+	in.PeerWaiting, in.PeerIntegrated, err = peerTaskResult(ctx, q, t.ID)
 	return in, err
 }
 

@@ -438,6 +438,9 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("POST", "/api/peer/unpair", `{}`, 404)
 	ok("POST", "/api/peer/rotate", `{}`, 404)
 	ok("GET", "/api/peer/status", "", 401)
+	ok("GET", "/api/peer/results/result/manifest", "", 404)
+	ok("GET", "/api/projects/gone/efforts/1/peer-result", "", 404)
+	ok("POST", "/api/projects/gone/efforts/1/peer-result/result/retry", "", 404)
 
 	var missing []string
 	for _, p := range api.Patterns() {

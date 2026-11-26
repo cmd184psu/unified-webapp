@@ -735,6 +735,7 @@ func (a *API) RunPeerPoller(ctx context.Context) {
 			return
 		case <-time.After(time.Duration(secs) * time.Second):
 			a.PollPeersOnce(ctx)
+			a.PollPeerResults(ctx)
 		}
 	}
 }

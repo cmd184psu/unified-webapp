@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -38,6 +39,9 @@ func mergeResult(outcome, raw string, m mergeReport) (StageResult, error) {
 
 // Execute implements Executor.
 func (x mergeExecutor) Execute(ctx context.Context, rc golane.RunContext, st model.Stage, p StagePayload) (StageResult, error) {
+	if strings.HasPrefix(st.PromptRef, peerResultPrefix) {
+		return x.executePeerResult(ctx, st, p)
+	}
 	e := x.e
 	g := e.deps.Git
 	c, err := e.loadChain(ctx, p)

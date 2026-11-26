@@ -219,3 +219,48 @@ func (c *Client) doOnce(ctx context.Context, method, url, key string, hostHeader
 	}
 	return nil
 }
+
+// GetBounded streams one authenticated peer response within a total deadline.
+// Redirects and arbitrary response bodies are excluded from the peer protocol.
+func (c *Client) GetBounded(ctx context.Context, url, key, host string, dst io.Writer, max int64) error {
+	if key == "" || max <= 0 {
+		return errors.New("peer result request is incomplete")
+	}
+	if c.circuitOpen() {
+		return errors.New("peer circuit is open")
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.timeout())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return errors.New("invalid peer endpoint")
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Host = host
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	if c.InsecureSkipVerify {
+		tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+		defer tr.CloseIdleConnections()
+		client.Transport = tr
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		c.recordFailure()
+		return errors.New("peer endpoint is unavailable")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return &HTTPError{StatusCode: resp.StatusCode}
+	}
+	if resp.ContentLength > max {
+		return errors.New("peer response exceeds its byte limit")
+	}
+	n, err := io.Copy(dst, io.LimitReader(resp.Body, max+1))
+	if err != nil || n > max {
+		return errors.New("peer response could not be read within its byte limit")
+	}
+	c.recordSuccess()
+	return nil
+}

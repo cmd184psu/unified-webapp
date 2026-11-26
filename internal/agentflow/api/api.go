@@ -78,7 +78,9 @@ type API struct {
 	// pulls cancels the running model installs by id (H6).
 	pulls map[int64]context.CancelFunc
 	// restart is the restart waiting for running work to end, if any.
-	restart restartState
+	restart      restartState
+	resultCursor [2]string
+	resultPollMu sync.Mutex
 }
 
 // OpenCodeStatus is the result of the last opencode version probe.
@@ -182,6 +184,7 @@ func (a *API) Register(mux muxer) {
 	a.registerReviews(mux)
 	a.registerPeers(mux)
 	a.registerPeerVisibility(mux)
+	a.registerPeerResults(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 	})
