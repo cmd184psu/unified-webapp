@@ -173,19 +173,40 @@ func (w *Watcher) Pass(ctx context.Context, dry bool) []Decision {
 
 // NudgeNow nudges one seat at once (the API's button), unless a halt text shows.
 func (w *Watcher) NudgeNow(ctx context.Context, callsign string) error {
+	_, err := w.NudgeNowResult(ctx, callsign)
+	return err
+}
+
+// NudgeNowResult nudges one seat and reports the delivery boundary. The
+// terminal adapter can say whether the text was typed and whether Enter was
+// submitted; other Screens implementations fall back to success or failure.
+func (w *Watcher) NudgeNowResult(ctx context.Context, callsign string) (seat.NudgeResult, error) {
 	s, ok := w.Cfg.seat(callsign)
 	if !ok || s.Session == "" {
-		return ErrUnknownSeat
+		return seat.NudgeResult{}, ErrUnknownSeat
 	}
-	if err := w.Screens.Nudge(ctx, s.Session, w.profile(ctx, s)); err != nil {
-		return err
+	prof := w.profile(ctx, s)
+	type detailedNudger interface {
+		NudgeResult(context.Context, string, seat.Profile) (seat.NudgeResult, error)
+	}
+	var result seat.NudgeResult
+	var err error
+	if d, ok := w.Screens.(detailedNudger); ok {
+		result, err = d.NudgeResult(ctx, s.Session, prof)
+	} else {
+		err = w.Screens.Nudge(ctx, s.Session, prof)
+		result.Submitted = err == nil
+		result.Typed = err == nil
+	}
+	if err != nil && !result.Typed {
+		return result, err
 	}
 	w.mu.Lock()
 	if st := w.seats[callsign]; st != nil {
 		st.LastNote, st.LastAction = w.now(), "nudged by hand"
 	}
 	w.mu.Unlock()
-	return nil
+	return result, err
 }
 
 // ErrUnknownSeat: no configured seat has that callsign (or it has no session).

@@ -1,0 +1,367 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"cmd184psu/unified-webapp/internal/agentflow/coord"
+	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
+	"cmd184psu/unified-webapp/internal/agentflow/runner/seat"
+)
+
+type peerSeatFixture struct {
+	ea, eb       *env
+	srvA, srvB   *httptest.Server
+	keyAtoB      string
+	fake         *mux.Fake
+	dataDir      string
+	queueDir     string
+	queueFile    string
+	seatCallsign string
+	session      string
+}
+
+func newPeerSeatFixture(t *testing.T) *peerSeatFixture {
+	t.Helper()
+	fake := &mux.Fake{}
+	if err := fake.Create(context.Background(), mux.Spec{Name: "builder-seat", Argv: []string{"/bin/cat"}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(fake.KillAll)
+	f := newPeerSeatFixtureWithMux(t, fake)
+	f.fake = fake
+	return f
+}
+
+func newPeerSeatFixtureWithMux(t *testing.T, mx mux.Multiplexer) *peerSeatFixture {
+	t.Helper()
+	ea, eb, srvA, srvB, keyAtoB, _ := pairPeers(t)
+	dataDir := t.TempDir()
+	queueDir := filepath.Join(dataDir, "queues")
+	if err := os.MkdirAll(queueDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	queueFile := filepath.Join(queueDir, "builder.md")
+	if err := os.WriteFile(queueFile, []byte("# Builder queue\n\n- TASK-1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &coord.Config{
+		QueueDir:  queueDir,
+		StateFile: filepath.Join(dataDir, "state.json"),
+		Seats:     []coord.Seat{{Callsign: "builder-seat", Session: "builder-seat", Nudge: true}},
+	}
+	adapter := &seat.Adapter{
+		Mux:      func(context.Context) (mux.Multiplexer, error) { return mx, nil },
+		NudgeGap: time.Millisecond,
+	}
+	svc := &coord.Service{Cfg: cfg, Dir: dataDir, Watch: &coord.Watcher{Cfg: cfg, Screens: adapter}}
+	if _, err := svc.SaveSeat(coord.RegistrySeat{
+		Callsign: "builder-seat", Kind: coord.KindFreebuff, Where: "builder-seat", QueueFile: queueFile,
+		Policy: coord.NudgePolicy{Enabled: true, Trigger: "idle", IdleMinutes: 60, MinGapMinutes: 60, MaxPerHour: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	eb.api.deps.Coord = svc
+	return &peerSeatFixture{ea: ea, eb: eb, srvA: srvA, srvB: srvB, keyAtoB: keyAtoB,
+		dataDir: dataDir, queueDir: queueDir, queueFile: queueFile, seatCallsign: "builder-seat", session: "builder-seat"}
+}
+
+func TestPeerSeatNudgeOnRealTmux(t *testing.T) {
+	bin, err := exec.LookPath("tmux")
+	if err != nil {
+		if _, statErr := os.Stat("/opt/homebrew/bin/tmux"); statErr != nil {
+			t.Skip("no tmux")
+		}
+		bin = "/opt/homebrew/bin/tmux"
+	}
+	sockDir, err := os.MkdirTemp("/tmp", "afps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sock := filepath.Join(sockDir, "s")
+	wrapper := filepath.Join(t.TempDir(), "tmux")
+	if err := os.WriteFile(wrapper, []byte(fmt.Sprintf("#!/bin/sh\nexec %s -S %s \"$@\"\n", bin, sock)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = exec.Command(bin, "-S", sock, "kill-server").Run() })
+	tm := &mux.Tmux{Bin: wrapper}
+	ctx := context.Background()
+	if err := tm.Create(ctx, mux.Spec{Name: "builder-seat", Dir: t.TempDir(),
+		Argv: []string{"/bin/sh", "-c", `printf 'ready\n'; while IFS= read -r line; do printf 'read:%s\n' "$line"; done`},
+		Env:  []string{"PATH=/usr/bin:/bin"}}); err != nil {
+		t.Fatal(err)
+	}
+	f := newPeerSeatFixtureWithMux(t, tm)
+	waitFor(t, "the disposable seat session", func() bool {
+		s, _ := tm.Capture(ctx, "builder-seat", 0)
+		return strings.Contains(s, "ready")
+	})
+	code, body := peerSeatRequest(t, f.srvB, http.MethodPost, "/api/peer/seats/"+f.seatCallsign+"/nudge",
+		f.keyAtoB, map[string]string{"request_id": strings.Repeat("e", 32)})
+	if code != http.StatusOK {
+		t.Fatalf("real tmux nudge = %d: %s", code, body)
+	}
+	waitFor(t, "the submitted nudge line", func() bool {
+		s, _ := tm.Capture(ctx, "builder-seat", 0)
+		return strings.Contains(s, "read:read from your queue")
+	})
+}
+
+func peerSeatRequest(t *testing.T, srv *httptest.Server, method, path, key string, body any) (int, []byte) {
+	t.Helper()
+	var rd *strings.Reader
+	if body == nil {
+		rd = strings.NewReader("")
+	} else {
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rd = strings.NewReader(string(b))
+	}
+	req, err := http.NewRequestWithContext(context.Background(), method, srv.URL+path, rd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode, readAll(resp)
+}
+
+func TestPeerSeatInventoryIsSanitized(t *testing.T) {
+	f := newPeerSeatFixture(t)
+
+	code, body := peerSeatRequest(t, f.srvB, http.MethodGet, "/api/peer/seats", f.keyAtoB, nil)
+	if code != http.StatusOK {
+		t.Fatalf("owning node list = %d: %s", code, body)
+	}
+	if !strings.Contains(string(body), `"queue_name":"builder.md"`) {
+		t.Fatalf("queue basename missing: %s", body)
+	}
+	for _, leaked := range []string{f.dataDir, f.queueDir, "builder-seat:", "/bin/cat", "fake attach", "tmux attach"} {
+		if strings.Contains(string(body), leaked) {
+			t.Errorf("peer inventory leaks %q: %s", leaked, body)
+		}
+	}
+
+	code, body = peerSeatRequest(t, f.srvA, http.MethodGet, "/api/peers/builder/seats", "", nil)
+	if code != http.StatusOK {
+		t.Fatalf("Mac list = %d: %s", code, body)
+	}
+	var out peerSeatListResponse
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Node != "builder" {
+		t.Fatalf("Mac list node = %q", out.Node)
+	}
+	found := false
+	for _, s := range out.Seats {
+		if s.Callsign != f.seatCallsign {
+			continue
+		}
+		found = true
+		if s.Status == "" {
+			t.Fatal("Mac list has no seat status")
+		}
+	}
+	if !found {
+		t.Fatalf("Mac list lacks %s: %+v", f.seatCallsign, out)
+	}
+}
+
+func TestPeerSeatNudgeIsIdempotentAndProxied(t *testing.T) {
+	f := newPeerSeatFixture(t)
+	id := strings.Repeat("a", 32)
+	code, body := peerSeatRequest(t, f.srvB, http.MethodPost, "/api/peer/seats/"+f.seatCallsign+"/nudge",
+		f.keyAtoB, map[string]string{"request_id": id})
+	if code != http.StatusOK {
+		t.Fatalf("direct nudge = %d: %s", code, body)
+	}
+	var result peerSeatNudgeResult
+	if err := json.Unmarshal(body, &result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.Delivered || !result.Typed || result.Status != "delivered" {
+		t.Fatalf("direct nudge = %+v", result)
+	}
+	typed := f.fake.TypedInto(f.session)
+	if len(typed) != 3 {
+		t.Fatalf("typed %v, want text and two Enters", typed)
+	}
+
+	code, body = peerSeatRequest(t, f.srvB, http.MethodPost, "/api/peer/seats/"+f.seatCallsign+"/nudge",
+		f.keyAtoB, map[string]string{"request_id": id})
+	if code != http.StatusOK {
+		t.Fatalf("retry = %d: %s", code, body)
+	}
+	if got := f.fake.TypedInto(f.session); len(got) != len(typed) {
+		t.Fatalf("retry typed again: %v", got)
+	}
+
+	macID := strings.Repeat("b", 32)
+	code, body = peerSeatRequest(t, f.srvA, http.MethodPost,
+		"/api/peers/builder/seats/"+f.seatCallsign+"/nudge", "", map[string]string{"request_id": macID})
+	if code != http.StatusOK {
+		t.Fatalf("Mac nudge = %d: %s", code, body)
+	}
+	if err := json.Unmarshal(body, &result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.Delivered || result.RequestID != macID {
+		t.Fatalf("Mac nudge = %+v", result)
+	}
+	code, body = peerSeatRequest(t, f.srvA, http.MethodPost,
+		"/api/peers/builder/seats/"+f.seatCallsign+"/nudge", "", map[string]string{"request_id": macID})
+	if code != http.StatusOK {
+		t.Fatalf("Mac retry = %d: %s", code, body)
+	}
+	if got := f.fake.TypedInto(f.session); len(got) != len(typed)+3 {
+		t.Fatalf("Mac retry typed again: %v", got)
+	}
+}
+
+func TestPeerSeatPauseQueueAndDelete(t *testing.T) {
+	f := newPeerSeatFixture(t)
+	code, body := peerSeatRequest(t, f.srvB, http.MethodPatch, "/api/peer/seats/"+f.seatCallsign,
+		f.keyAtoB, map[string]any{"policy": map[string]any{"paused": true}})
+	if code != http.StatusOK {
+		t.Fatalf("pause = %d: %s", code, body)
+	}
+	before := len(f.fake.TypedInto(f.session))
+	code, body = peerSeatRequest(t, f.srvB, http.MethodPost, "/api/peer/seats/"+f.seatCallsign+"/nudge",
+		f.keyAtoB, map[string]string{"request_id": strings.Repeat("c", 32)})
+	if code != http.StatusOK || !strings.Contains(string(body), `"status":"paused"`) {
+		t.Fatalf("paused nudge = %d: %s", code, body)
+	}
+	if got := f.fake.TypedInto(f.session); len(got) != before {
+		t.Fatalf("paused nudge typed %v", got[before:])
+	}
+
+	code, body = peerSeatRequest(t, f.srvA, http.MethodGet,
+		"/api/peers/builder/seats/"+f.seatCallsign+"/queue", "", nil)
+	if code != http.StatusOK || !strings.Contains(string(body), "TASK-1") {
+		t.Fatalf("Mac queue = %d: %s", code, body)
+	}
+
+	code, body = peerSeatRequest(t, f.srvB, http.MethodPost, "/api/peer/seats/"+f.seatCallsign+"/pause",
+		f.keyAtoB, map[string]any{"paused": false})
+	if code != http.StatusOK {
+		t.Fatalf("resume = %d: %s", code, body)
+	}
+	code, body = peerSeatRequest(t, f.srvA, http.MethodDelete,
+		"/api/peers/builder/seats/"+f.seatCallsign, "", nil)
+	if code != http.StatusOK {
+		t.Fatalf("Mac delete = %d: %s", code, body)
+	}
+	code, body = peerSeatRequest(t, f.srvB, http.MethodGet, "/api/peer/seats", f.keyAtoB, nil)
+	if code != http.StatusOK || strings.Contains(string(body), f.seatCallsign) {
+		t.Fatalf("deleted seat still listed = %d: %s", code, body)
+	}
+}
+
+func TestPeerSeatStagesRoutes(t *testing.T) {
+	f := newPeerSeatFixture(t)
+	code, body := peerSeatRequest(t, f.srvB, http.MethodGet, "/api/peer/seat-stages", f.keyAtoB, nil)
+	if code != http.StatusOK {
+		t.Fatalf("owning stage list = %d: %s", code, body)
+	}
+	code, body = peerSeatRequest(t, f.srvA, http.MethodGet, "/api/peers/builder/seat-stages", "", nil)
+	if code != http.StatusOK {
+		t.Fatalf("Mac stage list = %d: %s", code, body)
+	}
+	code, body = peerSeatRequest(t, f.srvA, http.MethodPost, "/api/peers/builder/seat-stages/999/answer",
+		"", map[string]string{"text": "go on"})
+	if code != http.StatusNotFound {
+		t.Fatalf("Mac stage answer = %d: %s", code, body)
+	}
+}
+
+func TestPeerSeatLostNudgeReplyStaysUncertainUntilRetried(t *testing.T) {
+	f := newPeerSeatFixture(t)
+	var drop atomic.Bool
+	drop.Store(true)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if drop.CompareAndSwap(true, false) && r.URL.Path == "/api/peer/seats/"+f.seatCallsign+"/nudge" {
+			rec := httptest.NewRecorder()
+			f.eb.mux.ServeHTTP(rec, r)
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, err := hj.Hijack(); err == nil {
+					_ = conn.Close()
+					return
+				}
+			}
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		f.eb.mux.ServeHTTP(w, r)
+	}))
+	t.Cleanup(proxy.Close)
+	p, err := f.ea.st.GetPeer(t.Context(), "builder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.BaseURL = proxy.URL
+	if err := f.ea.st.UpsertPeer(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+
+	id := strings.Repeat("d", 32)
+	code, body := peerSeatRequest(t, f.srvA, http.MethodPost,
+		"/api/peers/builder/seats/"+f.seatCallsign+"/nudge", "", map[string]string{"request_id": id})
+	if code != http.StatusBadGateway || !strings.Contains(string(body), `"status":"uncertain"`) {
+		t.Fatalf("lost reply = %d: %s", code, body)
+	}
+	typed := f.fake.TypedInto(f.session)
+	if len(typed) != 3 {
+		t.Fatalf("first delivery typed %v", typed)
+	}
+	code, body = peerSeatRequest(t, f.srvA, http.MethodPost,
+		"/api/peers/builder/seats/"+f.seatCallsign+"/nudge", "", map[string]string{"request_id": id})
+	if code != http.StatusOK || !strings.Contains(string(body), `"status":"delivered"`) {
+		t.Fatalf("reconcile = %d: %s", code, body)
+	}
+	if got := f.fake.TypedInto(f.session); len(got) != len(typed) {
+		t.Fatalf("reconcile typed again: %v", got)
+	}
+}
+
+func TestPeerSeatRoutesNeedKeyAndPeersEnabled(t *testing.T) {
+	e := newEnv(t, envOpt{})
+	code, body := peerSeatRequest(t, httptest.NewServer(e.mux), http.MethodGet, "/api/peer/seats", "", nil)
+	if code != http.StatusNotFound {
+		t.Fatalf("peers disabled = %d: %s", code, body)
+	}
+	enablePeers(t, e)
+	srv := httptest.NewServer(e.mux)
+	t.Cleanup(srv.Close)
+	code, body = peerSeatRequest(t, srv, http.MethodGet, "/api/peer/seats", "not-a-key", nil)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("bad key = %d: %s", code, body)
+	}
+}
+
+func TestPeerSafeTextRemovesTerminalAccess(t *testing.T) {
+	got := peerSafeText("run tmux attach -t builder-seat; see /Users/alice/queue.md")
+	if strings.Contains(got, "builder-seat") || strings.Contains(got, "/Users/") || strings.Contains(got, "tmux attach") {
+		t.Fatalf("sanitized text = %q", got)
+	}
+}

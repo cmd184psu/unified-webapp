@@ -433,6 +433,28 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("POST", "/api/peer/rotate", `{}`, 404)
 	ok("GET", "/api/peer/status", "", 401)
 
+	// Peer seats (R6): with peers disabled every route is a JSON 404, never a 500.
+	ok("GET", "/api/peer/seats", "", 404)
+	ok("PUT", "/api/peer/seats/x", `{"kind":"other","where":"s"}`, 404)
+	ok("PATCH", "/api/peer/seats/x", `{}`, 404)
+	ok("DELETE", "/api/peer/seats/x", "", 404)
+	ok("POST", "/api/peer/seats/x/pause", `{"paused":true}`, 404)
+	ok("GET", "/api/peer/seats/x/queue", "", 404)
+	ok("POST", "/api/peer/seats/x/nudge", `{"request_id":"0123456789abcdef0123456789abcdef"}`, 404)
+	ok("GET", "/api/peer/seat-stages", "", 404)
+	ok("POST", "/api/peer/seat-stages/1/answer", `{"text":"x"}`, 404)
+	ok("POST", "/api/peer/seat-stages/1/cancel", `{}`, 404)
+	ok("GET", "/api/peers/foo/seats", "", 404)
+	ok("PUT", "/api/peers/foo/seats/x", `{"kind":"other","where":"s"}`, 404)
+	ok("PATCH", "/api/peers/foo/seats/x", `{}`, 404)
+	ok("DELETE", "/api/peers/foo/seats/x", "", 404)
+	ok("POST", "/api/peers/foo/seats/x/pause", `{"paused":true}`, 404)
+	ok("GET", "/api/peers/foo/seats/x/queue", "", 404)
+	ok("POST", "/api/peers/foo/seats/x/nudge", `{"request_id":"0123456789abcdef0123456789abcdef"}`, 404)
+	ok("GET", "/api/peers/foo/seat-stages", "", 404)
+	ok("POST", "/api/peers/foo/seat-stages/1/answer", `{"text":"x"}`, 404)
+	ok("POST", "/api/peers/foo/seat-stages/1/cancel", `{}`, 404)
+
 	var missing []string
 	for _, p := range api.Patterns() {
 		if !visited[p] {
