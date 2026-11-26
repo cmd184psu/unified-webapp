@@ -101,6 +101,7 @@ var migrations = []migration{
 	{54, migration54SQL},
 	{55, migration55SQL},
 	{56, migration56SQL},
+	{57, migration57SQL},
 }
 
 // migration51SQL (AF-22) adds the decision_inbox table: pending ruling additions
@@ -1228,4 +1229,12 @@ ALTER TABLE seat_tasks ADD COLUMN fed_to TEXT NOT NULL DEFAULT '';
 ALTER TABLE seat_tasks ADD COLUMN fed_at INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE seat_tasks ADD COLUMN done_at INTEGER NOT NULL DEFAULT 0;
 INSERT OR IGNORE INTO settings (key, value) VALUES ('seat_feed_native', 'false');
+`
+
+// migration57SQL (QA2) scopes stage invalidation to the stage's effective
+// inputs. Legacy rows keep an empty input_hash and the queue-hash rule; new
+// attempt stages record the task, dependency, policy, worktree and reviewer
+// inputs they actually depend on.
+const migration57SQL = `
+ALTER TABLE stages ADD COLUMN input_hash TEXT NOT NULL DEFAULT '';
 `

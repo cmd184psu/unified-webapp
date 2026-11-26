@@ -132,6 +132,13 @@ func (e *Engine) stale(ctx context.Context, p StagePayload) (bool, error) {
 	if err != nil || st.QueueHash == "" {
 		return false, err
 	}
+	if st.InputHash != "" {
+		cur, err := e.stageInputHash(ctx, p.Project, st)
+		if err != nil {
+			return false, err
+		}
+		return cur != st.InputHash, nil
+	}
 	cur, err := e.deps.Store.ApprovedQueueHash(ctx, p.Effort)
 	if errors.Is(err, store.ErrNotFound) {
 		return true, nil
