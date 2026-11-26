@@ -25,10 +25,9 @@ import (
 // the stage's model as the actor, so it is audited like an operator's action.
 //
 // Failover is the role's candidate list, project first then global. When no
-// coordinator list is configured a code-level default is tried (the Claude model
-// the interim coordinator ran on, then any Beam model) so an unconfigured
-// service still gets one. A run whose model is rate limited or unreachable rests
-// that model (rest.go) and the next tick picks the next candidate.
+// coordinator list is configured, report it through attention. A run whose
+// model is rate limited or unreachable rests that model, and the next tick
+// picks the next configured candidate.
 //
 // Two limits bound it: coordinator_runs_per_day starts per day and
 // coordinator_actions_per_run actions per run. Actions that stay with the owner
@@ -46,12 +45,6 @@ const (
 	coordinatorRunbookLimit     = 64 * 1024
 	coordinatorRunLookback      = 50
 )
-
-// defaultCoordinatorModels is the order a run is tried in when the service lists
-// no coordinator candidates: the Claude model the owner's coordinator ran on
-// first, then any Beam model, matching the stand-in list the interim coordinator
-// used. Only models a backend serves are tried.
-var defaultCoordinatorModels = []string{"claude-sonnet-5-5", "beam"}
 
 // isCoordinator reports whether a stage is a coordinator run.
 func isCoordinator(st model.Stage) bool { return st.Role == "coordinator" }
@@ -342,7 +335,7 @@ func (e *Engine) coordinatorRunOpen(ctx context.Context, evs []store.Event) (boo
 }
 
 // pickCoordinator is the run's candidate picker: the role's list (project first,
-// then global), or the code-level default, walked past the models that are down,
+// then global), walked past the models that are down,
 // resting or benched. reason says why no candidate is eligible.
 func (e *Engine) pickCoordinator(ctx context.Context, p store.Project) (Pick, string, error) {
 	v, err := e.newView(ctx)
@@ -351,10 +344,7 @@ func (e *Engine) pickCoordinator(ctx context.Context, p store.Project) (Pick, st
 	}
 	list := v.candidates("coordinator", p.Slug)
 	if len(list) == 0 {
-		list = v.defaultCoordinatorCandidates()
-	}
-	if len(list) == 0 {
-		return Pick{}, "no coordinator candidates are configured and no claude or beam model is served by a backend", nil
+		return Pick{}, "coordinator has no candidates", nil
 	}
 	var reasons []string
 	for _, c := range list {
@@ -373,26 +363,6 @@ func (e *Engine) pickCoordinator(ctx context.Context, p store.Project) (Pick, st
 		return Pick{Backend: c.Backend, Model: c.Model}, "", nil
 	}
 	return Pick{}, noEligible("coordinator", reasons), nil
-}
-
-// defaultCoordinatorCandidates is defaultCoordinatorModels as candidates over the
-// backends that serve them, in the order listed.
-func (v *view) defaultCoordinatorCandidates() []store.Candidate {
-	var out []store.Candidate
-	for _, want := range defaultCoordinatorModels {
-		for _, b := range v.snap.Backends {
-			if b.Retired {
-				continue
-			}
-			for _, m := range b.Models {
-				if !strings.Contains(strings.ToLower(m.Model), strings.ToLower(want)) {
-					continue
-				}
-				out = append(out, store.Candidate{Scope: "global", Role: "coordinator", Backend: b.Name, Model: m.Model})
-			}
-		}
-	}
-	return out
 }
 
 // applyCoordinatorRuns applies the actions of every finished run that has none
