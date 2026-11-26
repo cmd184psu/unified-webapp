@@ -145,6 +145,10 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("GET", "/api/fs/dirs", "", 200)
 	ok("GET", "/api/fs/dirs?path="+url.QueryEscape(repo), "", 200)
 	ok("GET", "/api/fs/dirs?path=/", "", 400) // outside the browse roots
+	const appendWorker = `{"backend":"gpu","model":"m1","roles":["worker"]}`
+	if out := ok("POST", "/api/candidates/append", appendWorker, 200); !strings.Contains(string(out), `"added":["worker"]`) {
+		t.Fatalf("append global worker: %s", out)
+	}
 	for role, m := range map[string]string{"planner": "m1", "architect": "m2", "critic": "m3", "compiler": "m1", "worker": "m1", "reviewer": "m2"} {
 		ok("PUT", "/api/candidates/"+role, `{"candidates":[{"backend":"gpu","model":"`+m+`"}]}`, 200)
 	}
@@ -213,6 +217,9 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("PATCH", "/api/projects/demo", `{"definition_of_done":null}`, 200)
 	ok("GET", "/api/projects/demo/limits", "", 200)
 	ok("PUT", "/api/projects/demo/limits", `{"limits":{"max_attempts":"4"}}`, 200)
+	if out := ok("POST", "/api/projects/demo/candidates/append", appendWorker, 200); !strings.Contains(string(out), `"present":["worker"]`) {
+		t.Fatalf("append inherited worker: %s", out)
+	}
 	ok("PUT", "/api/projects/demo/candidates/worker", `{"candidates":[{"backend":"gpu","model":"m1"}]}`, 200)
 	ok("DELETE", "/api/projects/demo/candidates/worker", "", 204)
 

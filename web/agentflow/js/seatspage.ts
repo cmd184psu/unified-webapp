@@ -64,12 +64,35 @@ export function seatState(s: ExternalSeat): string {
   return s.ready ? `at its input box since ${new Date(s.since).toLocaleTimeString()}` : 'working';
 }
 
+function setText(node: HTMLElement, value: string): void {
+  if (node.textContent !== value) node.textContent = value;
+}
+
+function setHidden(node: HTMLElement, hidden: boolean): void {
+  if (node.hasAttribute('hidden') === hidden) return;
+  if (hidden) node.setAttribute('hidden', '');
+  else node.removeAttribute('hidden');
+}
+
 export class SeatsPage {
   seats: ExternalSeat[] = [];
   report: CoordReport | null = null;
   mode = '';
   msg = '';
   private disposed = false;
+  private viewReady = false;
+  private loadVersion = 0;
+  private statusVersion = 0;
+  private queueVersion = 0;
+  private queueSeat = '';
+  private readonly heading = h('h2');
+  private readonly notice = h('p', { class: 'field-hint', attrs: { 'data-role': 'seats-msg', hidden: true } });
+  private readonly cardList = h('div', { class: 'seat-cards' });
+  private readonly empty = h('p', { class: 'field-hint', text: 'No seats registered yet.' });
+  private readonly cards = new Map<string, ReturnType<SeatsPage['card']>>();
+  private readonly reportHost = h('div');
+  private reportSignature = '';
+  private readonly queueView = h('pre', { class: 'mono', attrs: { 'data-role': 'seat-queue-text', hidden: true } });
   private timer: ReturnType<typeof setInterval> | undefined;
 
   constructor(private host: HTMLElement, private deps: SeatsPageDeps) {}
@@ -80,7 +103,8 @@ export class SeatsPage {
       if (!this.disposed) void this.load(true);
     }, 15000);
     const off = subscribe((ev) => {
-      if (ev.type === 'state.changed') void this.load(true);
+      if (ev.type === 'seats.update') void this.load(true, true);
+      if (ev.type === 'snapshot') void this.load(true);
     });
     return () => {
       this.disposed = true;
@@ -89,80 +113,135 @@ export class SeatsPage {
     };
   }
 
-  async load(quiet = false): Promise<void> {
+  async load(quiet = false, seatsOnly = false): Promise<void> {
+    if (this.disposed) return;
+    const version = ++this.loadVersion;
+    const readStatus = !seatsOnly || !this.viewReady;
+    if (readStatus) this.statusVersion = version;
     try {
-      const st = await this.deps.coordStatus({ quiet: true });
-      this.report = st.last_run;
-      this.mode = st.enabled ? (st.dry_run ? 'on, dry run' : 'on') : 'configured, not running';
-      this.seats = await this.deps.externalSeats({ quiet: true });
-      this.render();
+      const [st, seats] = await Promise.all([
+        readStatus ? this.deps.coordStatus({ quiet: true }) : null,
+        this.deps.externalSeats({ quiet: true }),
+      ]);
+      if (this.disposed) return;
+      if (st && version === this.statusVersion) {
+        this.report = st.last_run;
+        this.mode = st.enabled ? (st.dry_run ? 'on, dry run' : 'on') : 'configured, not running';
+      }
+      if (version === this.loadVersion) this.seats = seats;
+      if (version === this.loadVersion || version === this.statusVersion) this.render();
     } catch (err) {
-      if (quiet) return;
-      replace(this.host, h('p', { class: 'field-hint', text: `The coordinator module is off: ${err instanceof Error ? err.message : String(err)}` }));
+      if (this.disposed || version !== this.loadVersion || (quiet && this.viewReady)) return;
+      const error = err instanceof Error ? err.message : String(err);
+      if (this.viewReady) this.showMessage(error);
+      else replace(this.host, h('p', { class: 'field-hint', text: `The coordinator module is off: ${error}` }));
     }
   }
 
-  private render(): void {
-    const cards = this.seats.map((s) => this.card(s));
-    replace(
-      this.host,
-      h('h2', { text: `Hand-run seats (coordinator ${this.mode})` }),
-      this.msg ? h('p', { class: 'field-hint', attrs: { 'data-role': 'seats-msg' }, text: this.msg }) : null,
-      cards.length ? h('div', { class: 'seat-cards' }, ...cards) : h('p', { class: 'field-hint', text: 'No seats registered yet.' }),
-      this.addForm(),
-      h('h3', { text: this.report ? `Last pass ${new Date(this.report.finished).toLocaleString()}${this.report.dry ? ' (dry run)' : ''}` : 'No pass yet' }),
-      this.report?.error ? h('p', { class: 'warn-box', text: this.report.error }) : null,
-      h('ul', { attrs: { 'data-role': 'coord-decisions' } }, ...(this.report?.decisions ?? []).map((d) =>
-        h('li', { text: `${d.kind} ${d.task ?? ''} ${d.seat ?? ''}: ${d.detail}` }))),
-      h('button', { text: 'Dry run now', attrs: { type: 'button', 'data-role': 'coord-dry' }, on: { click: () => void this.dryRun() } }),
-    );
+  private showMessage(message: string): void {
+    this.msg = message;
+    setText(this.notice, message);
+    setHidden(this.notice, !message);
   }
 
-  private card(s: ExternalSeat): HTMLElement {
-    const message = s.suggested?.message ?? '';
-    const status = s.suggested?.status ?? '';
-    const ta = h('textarea', { class: 'mono', attrs: { readonly: true, rows: 4, 'data-role': 'seat-message' }, text: message }) as HTMLTextAreaElement;
-    ta.value = message;
-    const copy = h('button', {
-      text: 'Copy',
-      attrs: { type: 'button', 'data-role': 'seat-copy', 'data-seat': s.callsign },
-      on: { click: () => void this.copy(message, copy) },
-    });
-    const log = (s.nudge_log ?? []).slice(-3);
-    return h('section', { class: 'seat-card', attrs: { 'data-seat': s.callsign } },
-      h('h3', { text: `${s.callsign} (${s.kind})` }),
-      h('p', { class: 'field-hint', text: `${s.where} — ${seatState(s)}; task ${s.current ?? 'none'}` }),
-      h('p', { class: 'field-hint', text: policyLine(s.policy) }),
-      status ? h('p', { text: `status: ${status}` }) : null,
-      message ? ta : h('p', { class: 'field-hint', attrs: { 'data-role': 'seat-empty' }, text: 'nothing to send' }),
-      h('div', { class: 'row-actions' },
-        message ? copy : null,
-        h('button', {
-          text: s.policy?.paused ? 'Resume nudges' : 'Pause nudges',
-          attrs: { type: 'button', 'data-role': 'seat-pause', 'data-seat': s.callsign },
-          on: { click: () => void this.pause(s) },
-        }),
-        h('button', {
-          text: 'Queue',
-          attrs: { type: 'button', 'data-role': 'seat-queue', 'data-seat': s.callsign },
-          on: { click: () => void this.showQueue(s.callsign) },
-        }),
-        s.nudge ? h('button', {
-          text: 'Nudge',
-          attrs: { type: 'button', 'data-role': 'seat-nudge', 'data-seat': s.callsign },
-          on: { click: () => void this.nudge(s.callsign) },
-        }) : null,
-        h('button', {
-          text: 'Remove',
-          attrs: { type: 'button', 'data-role': 'seat-remove', 'data-seat': s.callsign },
-          on: { click: () => void this.remove(s.callsign) },
-        }),
-      ),
-      ...log.map((e) => h('p', {
-        class: 'field-hint',
-        text: `nudged ${new Date(e.at).toLocaleString()}${e.typed ? '' : ' (not typed)'}: ${e.message.slice(0, 80)}`,
-      })),
-    );
+  private render(): void {
+    if (!this.viewReady) {
+      replace(this.host, this.heading, this.notice, this.cardList, this.empty, this.addForm(), this.reportHost,
+        h('button', { text: 'Dry run now', attrs: { type: 'button', 'data-role': 'coord-dry' }, on: { click: () => void this.dryRun() } }), this.queueView);
+      this.viewReady = true;
+    }
+    setText(this.heading, `Hand-run seats (coordinator ${this.mode})`);
+    this.showMessage(this.msg);
+
+    const present = new Set(this.seats.map((seat) => seat.callsign));
+    for (const [cs, card] of this.cards) {
+      if (!present.has(cs)) {
+        this.cardList.removeChild(card.el);
+        this.cards.delete(cs);
+      }
+    }
+    if (this.queueSeat && !present.has(this.queueSeat)) {
+      this.queueSeat = '';
+      this.queueVersion++;
+      setHidden(this.queueView, true);
+      this.queueView.textContent = '';
+    }
+    for (const [index, seat] of this.seats.entries()) {
+      let card = this.cards.get(seat.callsign);
+      if (!card) {
+        card = this.card(seat);
+        this.cards.set(seat.callsign, card);
+      }
+      card.update(seat);
+      const at = this.cardList.childNodes[index];
+      if (!at) this.cardList.appendChild(card.el);
+      else if (at !== card.el) this.cardList.insertBefore(card.el, at);
+    }
+    setHidden(this.empty, this.seats.length > 0);
+
+    const report = this.report;
+    const reportSignature = JSON.stringify([report?.finished, report?.dry, report?.decisions, report?.error]);
+    if (reportSignature !== this.reportSignature) {
+      this.reportSignature = reportSignature;
+      replace(this.reportHost,
+        h('h3', { text: report ? `Last pass ${new Date(report.finished).toLocaleString()}${report.dry ? ' (dry run)' : ''}` : 'No pass yet' }),
+        report?.error ? h('p', { class: 'warn-box', text: report.error }) : null,
+        h('ul', { attrs: { 'data-role': 'coord-decisions' } }, ...(report?.decisions ?? []).map((d) =>
+          h('li', { text: `${d.kind} ${d.task ?? ''} ${d.seat ?? ''}: ${d.detail}` }))));
+    }
+  }
+
+  private card(initial: ExternalSeat): { el: HTMLElement; update(s: ExternalSeat): void } {
+    let current = initial;
+    const cs = initial.callsign;
+    const heading = h('h3');
+    const state = h('p', { class: 'field-hint' });
+    const policy = h('p', { class: 'field-hint' });
+    const status = h('p');
+    const messageHost = h('div');
+    const copyHost = h('span');
+    const nudgeHost = h('span');
+    const log = h('div');
+    let logSignature = '';
+    const text = h('textarea', { class: 'mono', attrs: { readonly: true, rows: 4, 'data-role': 'seat-message' } }) as HTMLTextAreaElement;
+    const empty = h('p', { class: 'field-hint', attrs: { 'data-role': 'seat-empty' }, text: 'nothing to send' });
+    const action = (name: string, label: string, run: () => void): HTMLElement =>
+      h('button', { text: label, attrs: { type: 'button', 'data-role': `seat-${name}`, 'data-seat': cs }, on: { click: run } });
+    const copy = action('copy', 'Copy', () => void this.copy(current.suggested?.message ?? '', copy));
+    const pause = action('pause', '', () => void this.pause(current));
+    const nudge = action('nudge', 'Nudge', () => void this.nudge(cs));
+    const el = h('section', { class: 'seat-card', attrs: { 'data-seat': cs } }, heading, state, policy, status, messageHost,
+      h('div', { class: 'row-actions' }, copyHost, pause, action('queue', 'Queue', () => void this.showQueue(cs)), nudgeHost,
+        action('remove', 'Remove', () => void this.remove(cs))), log);
+
+    return { el, update: (s) => {
+      current = s;
+      setText(heading, `${cs} (${s.kind})`);
+      setText(state, `${s.where} — ${seatState(s)}; task ${s.current ?? 'none'}`);
+      setText(policy, policyLine(s.policy));
+      setText(status, s.suggested?.status ? `status: ${s.suggested.status}` : '');
+      setHidden(status, !status.textContent);
+      setText(pause, s.policy?.paused ? 'Resume nudges' : 'Pause nudges');
+
+      const message = s.suggested?.message ?? '';
+      if (text.value !== message) {
+        text.value = message;
+        text.textContent = message;
+      }
+      const messageNode = message ? text : empty;
+      if (messageHost.firstChild !== messageNode) {
+        replace(messageHost, messageNode);
+        replace(copyHost, message ? copy : null);
+      }
+      if (s.nudge !== Boolean(nudgeHost.firstChild)) replace(nudgeHost, s.nudge ? nudge : null);
+      const entries = (s.nudge_log ?? []).slice(-3);
+      const signature = JSON.stringify(entries);
+      if (logSignature !== signature) {
+        logSignature = signature;
+        replace(log, ...entries.map((e) => h('p', { class: 'field-hint',
+          text: `nudged ${new Date(e.at).toLocaleString()}${e.typed ? '' : ' (not typed)'}: ${e.message.slice(0, 80)}` })));
+      }
+    } };
   }
 
   private addForm(): HTMLElement {
@@ -201,10 +280,16 @@ export class SeatsPage {
     try {
       await this.deps.saveSeat(seat);
       this.msg = `registered ${seat.callsign}`;
+      if (callsign.value.trim() === seat.callsign && kind.value === seat.kind && where.value.trim() === seat.where &&
+          queue.value.trim() === (seat.queue_file ?? '') && enabled.checked === seat.policy?.enabled) {
+        callsign.value = where.value = queue.value = '';
+        kind.value = 'freebuff';
+        enabled.checked = false;
+      }
     } catch (err) {
       this.msg = err instanceof Error ? err.message : String(err);
     }
-    await this.load();
+    await this.load(false, true);
   }
 
   private async copy(message: string, b: HTMLElement): Promise<void> {
@@ -220,7 +305,7 @@ export class SeatsPage {
     } catch (err) {
       this.msg = err instanceof Error ? err.message : String(err);
     }
-    await this.load();
+    await this.load(false, true);
   }
 
   private async remove(cs: string): Promise<void> {
@@ -230,18 +315,23 @@ export class SeatsPage {
     } catch (err) {
       this.msg = err instanceof Error ? err.message : String(err);
     }
-    await this.load();
+    await this.load(false, true);
   }
 
   private async showQueue(cs: string): Promise<void> {
+    const version = ++this.queueVersion;
+    if (this.queueSeat !== cs) setHidden(this.queueView, true);
+    this.queueSeat = cs;
     try {
       const q = await this.deps.seatQueue(cs);
-      this.msg = `${cs} queue: ${q.text ? 'read' : '(empty)'}`;
-      await this.load();
-      this.host.append(h('pre', { class: 'mono', attrs: { 'data-role': 'seat-queue-text' }, text: q.text || '(empty)' }));
+      if (this.disposed || version !== this.queueVersion) return;
+      this.showMessage(`${cs} queue: ${q.text ? 'read' : '(empty)'}`);
+      setText(this.queueView, q.text || '(empty)');
+      setHidden(this.queueView, false);
     } catch (err) {
-      this.msg = `${cs}: ${err instanceof Error ? err.message : String(err)}`;
-      await this.load();
+      if (this.disposed || version !== this.queueVersion) return;
+      setHidden(this.queueView, true);
+      this.showMessage(`${cs}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -252,7 +342,7 @@ export class SeatsPage {
     } catch (err) {
       this.msg = `${cs}: ${err instanceof Error ? err.message : String(err)}`;
     }
-    await this.load();
+    await this.load(false, true);
   }
 
   private async dryRun(): Promise<void> {

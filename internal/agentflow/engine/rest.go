@@ -2,9 +2,13 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/modelref"
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
@@ -18,6 +22,25 @@ const (
 	stallRestBase     = 3 * time.Minute
 	stallRestMax      = 20 * time.Minute
 )
+
+// providerModelUnavailable checks the exact model reference sent by the adapter.
+// For example opencode-free dispatches an unqualified model as opencode/<id>.
+func providerModelUnavailable(req runner.Request, cause error) bool {
+	var re *runner.Error
+	if req.Model == "" || !errors.As(cause, &re) || re.Class != runner.ErrCrash {
+		return false
+	}
+	name, ok := strings.CutPrefix(strings.TrimSpace(re.Msg), "Model unavailable:")
+	if !ok {
+		return false
+	}
+	name = strings.TrimSpace(name)
+	expected := req.Model
+	if !store.HostlessAPIType(req.Backend.APIType) || req.Backend.APIType == "opencode" {
+		expected = modelref.OpenCode(req.Backend.APIType, req.Backend.Name, req.Model)
+	}
+	return name == expected
+}
 
 // noteRest rests or clears the model of a stage that just ended, by its outcome.
 func (e *Engine) noteRest(ctx context.Context, stage int64, outcome string) error {

@@ -267,6 +267,11 @@ func (e *Engine) handleInfra(ctx context.Context, c *chain, last model.Stage) (b
 		e.advanceAfter(last.ID, wait)
 		return false, nil
 	}
+	if last.Role == "reviewer" || last.Role == "worker" {
+		// A waiting candidate spends nothing. Queuing its successor also records
+		// the strike, so a restart cannot separate these two writes.
+		return e.resubmitModel(ctx, c, last, true)
+	}
 	if err := e.resubmit(ctx, c, last); err != nil {
 		return false, err
 	}
@@ -322,6 +327,12 @@ func (e *Engine) resubmit(ctx context.Context, c *chain, last model.Stage) error
 		// from the worker list the generic path below would pick.
 		return e.resubmitMerger(ctx, c, last)
 	}
+	_, err := e.resubmitModel(ctx, c, last, false)
+	return err
+}
+
+// resubmitModel reports whether an eligible candidate was admitted.
+func (e *Engine) resubmitModel(ctx context.Context, c *chain, last model.Stage, charge bool) (bool, error) {
 	pick := func(avoid string, skipModel bool) (Pick, string, error) {
 		v, err := e.newView(ctx)
 		if err != nil {
@@ -365,23 +376,17 @@ func (e *Engine) resubmit(ctx context.Context, c *chain, last model.Stage) error
 		pk, why, err = pick("", false) // no other model could serve: let the same one try again
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if why != "" {
-		return e.deps.Store.SetWaitingReason(ctx, c.task.ID, why)
+		return false, e.deps.Store.SetWaitingReason(ctx, c.task.ID, why)
 	}
-	if err := e.submit(ctx, c, BackendLane(pk.Backend), last.Role, pk.Backend, pk.Model, last.QueueHash); err != nil {
-		return err
+	sp := store.StageSpec{Attempt: c.att.ID, Role: last.Role, Backend: pk.Backend, Model: pk.Model, QueueHash: last.QueueHash, ModelRetryOf: last.ID, ChargeInfraRetry: charge}
+	if _, _, err := e.Submit(ctx, BackendLane(pk.Backend), sp, c.payload(last.QueueHash)); err != nil {
+		return false, err
 	}
-	if last.Role == "worker" && pk.Model != c.att.WorkerModel {
-		if err := e.deps.Store.SetAttemptWorker(ctx, c.att.ID, pk.Model); err != nil {
-			return err
-		}
-	}
-	if c.task.WaitingReason != "" {
-		return e.deps.Store.SetWaitingReason(ctx, c.task.ID, "")
-	}
-	return nil
+
+	return true, nil
 }
 
 // resubmitMerger retries an infrastructure-failed merger with the next merger

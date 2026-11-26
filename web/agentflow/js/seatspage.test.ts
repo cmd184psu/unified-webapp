@@ -1,5 +1,6 @@
 import { test, run, eq, ok, installFakeDom, FakeEl, asEl, findAll } from './testkit';
 import { SeatsPage, policyLine, seatState } from './seatspage';
+import { dispatch } from './events';
 import type { CoordStatus, ExternalSeat, SeatInput } from './api';
 
 installFakeDom();
@@ -27,6 +28,7 @@ const status: CoordStatus = {
 
 const deps = (seats: ExternalSeat[], over: Record<string, unknown> = {}) => ({
   coordStatus: async () => status,
+  coordRun: async () => status.last_run!,
   externalSeats: async () => seats,
   seatQueue: async (cs: string) => ({ callsign: cs, text: '# Queue' }),
   nudgeSeat: async (cs: string) => ({ nudged: cs }),
@@ -110,6 +112,85 @@ test('a server without the module says it is off', async () => {
   const p = new SeatsPage(asEl(host), deps([], { coordStatus: async () => { throw new Error('the coordinator module is off'); } }));
   await p.load();
   ok(host.textContent.includes('module is off'), host.textContent);
+});
+
+test('seat updates retain registration fields, open queue and controls', async () => {
+  const host = new FakeEl('DIV');
+  const data = [seat(), seat({ callsign: 'other' })];
+  let reads = 0;
+  let reports = 0;
+  const p = new SeatsPage(asEl(host), deps([], {
+    externalSeats: async () => { reads++; return data; },
+    coordStatus: async () => { reports++; return status; },
+  }));
+  const stop = p.mount();
+  try {
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const field = () => findAll(host, e => e.getAttribute('data-field') === 'where')[0];
+    const role = (name: string) => findAll(host, e => e.getAttribute('data-role') === name)[0];
+    const register = field();
+    register.value = 'a draft tmux session';
+    const copy = role('seat-copy');
+    const message = role('seat-message');
+    const queue = role('seat-queue');
+    queue.click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const queueText = role('seat-queue-text');
+    eq(queueText.textContent, '# Queue');
+    eq(queueText.hasAttribute('hidden'), false);
+    dispatch(JSON.stringify({ type: 'task.update', project: 'game', effort: 3, task: 'T1' }));
+    dispatch(JSON.stringify({ type: 'state.changed' }));
+    eq(reads, 1);
+    data[0] = seat({ current: 'TASK-222' });
+    dispatch(JSON.stringify({ type: 'seats.update', seat: 'deepseek4' }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    eq(reports, 1, 'a seat change does not refetch the coordinator report');
+    ok(host.textContent.includes('TASK-222'), 'changed seat status refreshed');
+    ok(field() === register && field().value === 'a draft tmux session', 'live seat update preserves registration input and draft');
+    ok(role('seat-copy') === copy && role('seat-message') === message && role('seat-queue') === queue, 'focused card controls remain attached');
+    ok(role('seat-queue-text') === queueText && !queueText.hasAttribute('hidden'), 'queue stays open');
+    data.shift();
+    await p.load(true);
+    eq(queueText.hasAttribute('hidden'), true, 'removed seat closes its queue');
+  } finally {
+    stop();
+  }
+});
+
+test('stale or post-navigation reads cannot replace the visible state', async () => {
+  const host = new FakeEl('DIV');
+  const pending: Array<(seats: ExternalSeat[]) => void> = [];
+  const p = new SeatsPage(asEl(host), deps([], { externalSeats: () => new Promise(resolve => pending.push(resolve)) }));
+  const stop = p.mount();
+  const newer = p.load(true);
+  pending[1]([seat({ current: 'new data' })]);
+  await newer;
+  pending[0]([seat({ current: 'stale data' })]);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  ok(host.textContent.includes('new data') && !host.textContent.includes('stale data'), 'newest read wins');
+  const last = p.load(true);
+  stop();
+  host.textContent = 'another page';
+  pending[2]([seat()]);
+  await last;
+  eq(host.textContent, 'another page');
+});
+
+test('late queue response cannot overwrite the next selected seat', async () => {
+  const pending: Array<(res: {callsign: string; text: string}) => void> = [];
+  const host = new FakeEl('DIV');
+  const p = new SeatsPage(asEl(host), deps([seat(), seat({ callsign: 'other' })], {
+    seatQueue: () => new Promise(resolve => pending.push(resolve)),
+  }));
+  await p.load();
+  const buttons = findAll(host, e => e.getAttribute('data-role') === 'seat-queue');
+  buttons[0].click();
+  buttons[1].click();
+  pending[1]({ callsign: 'other', text: 'second queue' });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  pending[0]({ callsign: 'deepseek4', text: 'first queue' });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  eq(findAll(host, e => e.getAttribute('data-role') === 'seat-queue-text')[0].textContent, 'second queue');
 });
 
 void run('agentflow-seatspage');
