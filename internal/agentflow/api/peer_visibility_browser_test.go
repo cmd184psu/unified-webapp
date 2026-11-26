@@ -8,10 +8,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 // TestPeerVisibilityBrowser is the optional AC1 check against built web assets
@@ -34,6 +36,14 @@ func TestPeerVisibilityBrowser(t *testing.T) {
 	macEffort := seedVisibilityProject(t, mac, "shared", "Mac work")
 	visibilityFinishTask(t, mac, macEffort, model.OutcomeBlocked)
 	builderEffort := seedVisibilityProject(t, builder, "shared", "Builder work")
+	mirror := func(view store.PeerResultView) {
+		t.Helper()
+		d := store.PeerResultDelegation{ID: "browser-fixture", Effort: builderEffort}
+		if err := builder.api.deps.Store.MirrorPeerResult(t.Context(), d, view, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mirror(store.PeerResultView{State: store.PeerResultWaiting})
 	for e, peer := range map[*env]string{mac: "builder", builder: "laptop"} {
 		e.mux.Handle("/shared/", http.FileServer(http.Dir(root)))
 		e.mux.Handle("/", http.FileServer(http.Dir(filepath.Join(root, "agentflow"))))
@@ -72,6 +82,7 @@ func TestPeerVisibilityBrowser(t *testing.T) {
 	}
 	open(macBrowser, macServer.URL, "builder")
 	open(builderBrowser, builderServer.URL, "laptop")
+	macBrowser("wait", "--fn", `document.querySelector('[data-peer-node=builder] [data-role=peer-result]')?.textContent === 'Waiting for peer result'`)
 	macBrowser("wait", "--fn", `(() => {
 		const capacity = document.querySelector('[data-peer-node=builder] [data-role=host-capacity]').textContent;
 		return capacity.includes('Capacity sampled') && capacity.includes('1-minute load') &&
@@ -104,9 +115,11 @@ func TestPeerVisibilityBrowser(t *testing.T) {
 	})()`)
 
 	visibilityFinishTask(t, builder, builderEffort, model.OutcomePassed)
+	mirror(store.PeerResultView{State: store.PeerResultIntegrated, Commit: strings.Repeat("a", 40)})
 	builder.api.emit("task.update", map[string]any{"project": "shared", "effort": builderEffort, "task": "T001"})
 	mac.api.PollPeersOnce(t.Context())
 	builderBrowser("wait", "[data-task=T001].status-passed")
+	macBrowser("wait", "--fn", `document.querySelector('[data-peer-node=builder] [data-role=peer-result]')?.textContent === 'Peer result integrated'`)
 	macBrowser("wait", "--fn", `document.querySelector('[data-peer-node=builder]').textContent.includes('1/1 tasks done')`)
 	macBrowser("wait", "--fn", `document.activeElement === window.fixtureDraft &&
 		window.fixtureDraft.value === 'Uncommitted Mac draft' &&

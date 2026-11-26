@@ -234,6 +234,15 @@ func (a *API) visibilityProject(ctx context.Context, slug string) (peerclient.Vi
 					data.Blockers = append(data.Blockers, peerclient.VisibilityBlock{Task: key, Kind: "waiting"})
 				}
 			}
+			pending, err := a.deps.Store.PendingPeerDependencies(ctx, ef.ID)
+			if err != nil {
+				return p, err
+			}
+			for key := range pending {
+				if status[key] == model.StatusBlocked {
+					data.Blockers = append(data.Blockers, peerclient.VisibilityBlock{Task: key, Kind: "awaiting_peer_result"})
+				}
+			}
 			sort.Slice(data.Blockers, func(i, j int) bool { return data.Blockers[i].Task < data.Blockers[j].Task })
 			if len(data.Blockers) > 20 {
 				data.Blockers = data.Blockers[:20]

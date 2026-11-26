@@ -148,6 +148,41 @@ func TestPeerTransferResultAutomaticRecovery(t *testing.T) {
 	}
 	peerWorkflowRequest(t, owner, http.MethodPost, "/api/projects/follow/run/start", "fixture-agent", "", http.StatusOK)
 
+	// Inspect the local operator's task and the explicitly shared peer projection.
+	peerTestMust(t, s.SetPeerProjectAccess(ctx, "fixture", "builder", "follow", true))
+	localTask := func() TaskDetail {
+		raw := peerWorkflowRequest(t, owner, http.MethodGet, fmt.Sprintf("/api/projects/follow/efforts/%d/tasks/%s", follow.ID, dependent.Key), "fixture-agent", "", http.StatusOK)
+		var v TaskDetail
+		peerTestMust(t, json.Unmarshal(raw, &v))
+		return v
+	}
+	sharedEffort := func(n *transferNode, key, slug string, id int64) peerclient.VisibilityEffort {
+		raw := peerWorkflowRequest(t, n, http.MethodGet, "/api/peer/status", key, "", http.StatusOK)
+		var st peerclient.PeerStatus
+		peerTestMust(t, json.Unmarshal(raw, &st))
+		for _, p := range st.Visibility.Projects {
+			if p.Slug == slug {
+				for _, e := range p.Efforts {
+					if e.ID == id {
+						return e
+					}
+				}
+			}
+		}
+		t.Fatalf("missing authorized effort %s/%d", slug, id)
+		return peerclient.VisibilityEffort{}
+	}
+	waitingOnPeer := func(e peerclient.VisibilityEffort) bool {
+		return slices.ContainsFunc(e.Blockers, func(b peerclient.VisibilityBlock) bool {
+			return b.Task == dependent.Key && b.Kind == "awaiting_peer_result"
+		})
+	}
+	before := localTask()
+	sharedBefore := sharedEffort(owner, remoteKey, "follow", follow.ID)
+	t.Logf("before remote completion: local=%s reason=%q shared=%v", before.Status, before.WaitingReason, sharedBefore.Blockers)
+	if !strings.Contains(before.WaitingReason, "builder") || !strings.Contains(before.WaitingReason, "game") || !waitingOnPeer(sharedBefore) {
+		t.Error("local or shared board omitted the outstanding peer dependency")
+	}
 	// Seed the producer's completed stage evidence. Transfer, export,
 	// receipt, Git integration and dependent dispatch use native paths.
 	attempt, err := rs.StartAttempt(ctx, produced[0].ID, model.AttemptNormal, "", "writer")
@@ -218,6 +253,13 @@ func TestPeerTransferResultAutomaticRecovery(t *testing.T) {
 		t.Fatalf("unexpected integration or promotion: %+v", result)
 	}
 
+	// The same operator surfaces clear the wait after automatic result integration.
+	src, dst := sharedEffort(owner, remoteKey, "game", source.ID), sharedEffort(remote, ownerKey, "game", shadow.ID)
+	opened := localTask()
+	if src.ResultState != store.PeerResultIntegrated || dst.ResultState != src.ResultState || strings.Contains(opened.WaitingReason, "builder") || waitingOnPeer(sharedEffort(owner, remoteKey, "follow", follow.ID)) {
+		t.Fatalf("unexpected post-integration board: owner=%s remote=%s follow=%+v", src.ResultState, dst.ResultState, opened.TaskView)
+	}
+	t.Logf("after verified integration: owner=%s producer=%s follow=%s attempts=%d", src.ResultState, dst.ResultState, opened.Status, opened.Attempts)
 	// A proxy replay of the earlier genuine receipt must not downgrade the
 	// completed mirror or cause a second merge or dependent attempt.
 	staleReceipt.Store(&stale)
