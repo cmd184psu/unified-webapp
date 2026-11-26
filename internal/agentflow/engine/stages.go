@@ -338,6 +338,26 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 		}
 	}
 	if st.Role == "worker" {
+		if att.Worktree != "" {
+			stages, err := e.deps.Store.ListAttemptStages(ctx, att.ID)
+			if err != nil {
+				return "", err
+			}
+			for i := len(stages) - 1; i >= 0; i-- {
+				prior := stages[i]
+				if prior.ID >= st.ID || prior.Role != "worker" {
+					continue
+				}
+				switch prior.Outcome {
+				case OutcomeInfraRateLimit:
+					// A refused dispatch can intervene between work and its replacement.
+					continue
+				case OutcomeInfraTimeout, OutcomeInfraContext, OutcomeInfraLost, OutcomeInfraCrash:
+					fmt.Fprintf(&b, "\n## Interrupted worker in this attempt\n\nWorker stage %d ended with %s. This attempt reuses its worktree. Start with git status --short, inspect any existing changes (including untracked files) in the task's allowed paths, and continue valid work. Check it against the original acceptance criteria before reporting completion.\n", prior.ID, prior.Outcome)
+				}
+				break
+			}
+		}
 		wc, err := e.WorkerContext(ctx, project, att.ID)
 		if err != nil {
 			return "", err
