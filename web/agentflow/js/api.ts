@@ -791,33 +791,51 @@ export interface ExternalSeat {
   nudge_log?: SeatNudgeLogEntry[];
 }
 
-/** RemoteSeat is one seat as a paired owning node lists it (B120 contract). */
+/** RemoteSeat is an owning node's sanitized seat view (GET /api/peers/{name}/seats). */
 export interface RemoteSeat {
   node: string;
   callsign: string;
   kind: string;
   running: boolean;
+  since?: string;
   halt?: string;
   dead?: boolean;
   ready: boolean;
+  last_note?: string;
+  last_action?: string;
+  feed: boolean;
+  nudge: boolean;
+  current?: string;
   policy: SeatPolicy;
+  /** Just the queue file's basename; the path stays on the owning node. */
   queue_name?: string;
-  /** Present on terminal metadata only; the operator list keeps the path on its node. */
-  session?: string;
-  queue_file?: string;
   status: string;
 }
 
-/** RemoteSeatNudge is the owning node's delivery receipt for a request update. */
+/** RemoteSeatNudge is the owning node's delivery receipt. Retry a failed call with the same request_id. */
 export interface RemoteSeatNudge {
   node: string;
   callsign: string;
   request_id: string;
-  status: string;
+  status: 'delivered' | 'paused' | 'halted' | 'unavailable' | 'uncertain' | 'failed' | string;
   delivered: boolean;
   typed: boolean;
+  replayed?: boolean;
   detail?: string;
   at: string;
+}
+
+/** RemoteSeatStage is a seat stage on a peer; it carries no terminal attach command. */
+export interface RemoteSeatStage {
+  stage: number;
+  project: string;
+  effort: number;
+  task?: string;
+  role: string;
+  backend: string;
+  api_type: string;
+  model: string;
+  waiting?: { kind: string; message: string; since: string };
 }
 
 /** SeatInput is what the Seats page sends to register or edit a seat. */
@@ -1024,23 +1042,29 @@ export const api = {
     send('POST', `/api/seats/external/${encodeURIComponent(callsign)}/pause`, { paused }),
   seatQueue: (callsign: string): Promise<{ callsign: string; text: string }> => get(`/api/seats/${encodeURIComponent(callsign)}/queue`),
   nudgeSeat: (callsign: string): Promise<{ nudged: string }> => send('POST', `/api/seats/${encodeURIComponent(callsign)}/nudge`, {}),
+  // Peer seats (R6): every call runs on the owning node through its paired key.
+  peerSeats: (name: string, o?: FetchOptions): Promise<{ node: string; seats: RemoteSeat[] }> =>
+    get(`/api/peers/${encodeURIComponent(name)}/seats`, o),
+  peerSeatSave: (name: string, seat: SeatInput): Promise<RemoteSeat> =>
+    send('PUT', `/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(seat.callsign)}`, seat),
+  peerSeatPause: (name: string, callsign: string, paused: boolean): Promise<RemoteSeat> =>
+    send('POST', `/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/pause`, { paused }),
+  peerSeatQueue: (name: string, callsign: string): Promise<{ callsign: string; text: string }> =>
+    get(`/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/queue`),
+  peerSeatNudge: (name: string, callsign: string, requestID: string): Promise<RemoteSeatNudge> =>
+    send('POST', `/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/nudge`, { request_id: requestID }),
+  peerSeatDelete: (name: string, callsign: string): Promise<{ deleted: string }> =>
+    send('DELETE', `/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}`),
+  peerSeatStages: (name: string, o?: FetchOptions): Promise<{ node: string; stages: RemoteSeatStage[] }> =>
+    get(`/api/peers/${encodeURIComponent(name)}/seat-stages`, o),
+  peerSeatAnswer: (name: string, stage: number, text: string): Promise<{ stage: number; answered: boolean }> =>
+    send('POST', `/api/peers/${encodeURIComponent(name)}/seat-stages/${stage}/answer`, { text }),
+  peerSeatCancel: (name: string, stage: number): Promise<{ stage: number; cancelled: boolean }> =>
+    send('POST', `/api/peers/${encodeURIComponent(name)}/seat-stages/${stage}/cancel`),
   seats: (o?: FetchOptions): Promise<SeatStage[]> => get('/api/seats', o),
   /** Metadata for the local terminal sub-tab; no terminal bytes are allocated. */
   seatTerminalInfo: (callsign: string, o?: FetchOptions): Promise<SeatTerminalInfo> =>
     get(`/api/seats/${encodeURIComponent(callsign)}/terminal/info`, o),
-  /** B120's peer seat inventory; the terminal workspace consumes this contract. */
-  peerSeats: (name: string, o?: FetchOptions): Promise<{ node: string; seats: RemoteSeat[] }> =>
-    get(`/api/peers/${encodeURIComponent(name)}/seats`, o),
-  /** B120's nudge route supplies the delivery receipt behind Request update. */
-  peerSeatNudge: (name: string, callsign: string, requestID: string): Promise<RemoteSeatNudge> =>
-    send('POST', `/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/nudge`, { request_id: requestID }),
-  /** newPeerRequestID makes a retryable Request update id. */
-  newPeerRequestID: (): string => {
-    const bytes = new Uint8Array(16);
-    if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
-    else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
-    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  },
   /** Metadata for a terminal on a paired owning node. */
   peerSeatTerminalInfo: (name: string, callsign: string, o?: FetchOptions): Promise<SeatTerminalInfo> =>
     get(`/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/terminal/info`, o),
@@ -1108,6 +1132,13 @@ export const api = {
   settings: (): Promise<Settings> => get('/api/settings'),
   putSettings: (s: Settings, o?: FetchOptions): Promise<Settings> => send('PUT', '/api/settings', s, o),
   peers: (o?: FetchOptions): Promise<PeersView> => get('/api/peers', o),
+  /** newPeerRequestID makes the id a remote nudge retry must reuse. */
+  newPeerRequestID: (): string => {
+    const bytes = new Uint8Array(16);
+    if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
+    else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  },
   invitePeer: (name: string): Promise<{ code: string; a_url: string }> => send('POST', '/api/peers/invite', { name }),
   acceptPeer: (p: { a_url: string; code: string; name: string; b_url?: string; host_header?: string }): Promise<unknown> =>
     send('POST', '/api/peers/accept', p),

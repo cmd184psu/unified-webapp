@@ -72,6 +72,11 @@ type API struct {
 	pulls map[int64]context.CancelFunc
 	// restart is the restart waiting for running work to end, if any.
 	restart restartState
+
+	// peerSeatOnce and peerSeatJournal remember remote operator requests for idempotent
+	// retries. They are created lazily so tests and callers need no extra setup.
+	peerSeatOnce    sync.Once
+	peerSeatJournal *peerSeatJournal
 }
 
 // OpenCodeStatus is the result of the last opencode version probe.
@@ -174,6 +179,7 @@ func (a *API) Register(mux muxer) {
 	a.registerCoord(mux)
 	a.registerReviews(mux)
 	a.registerPeers(mux)
+	a.registerPeerSeats(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 	})
@@ -218,3 +224,8 @@ func (a *API) PublishRun(ev engine.RunEvent) {
 // Notify tells event stream subscribers that engine-driven state (a stage
 // ended, an effort moved on) may have changed, so they refetch what they show.
 func (a *API) Notify() { a.emit("state.changed", nil) }
+
+func (a *API) peerSeatJournalFor() *peerSeatJournal {
+	a.peerSeatOnce.Do(func() { a.peerSeatJournal = newPeerSeatJournal(a.dataDir()) })
+	return a.peerSeatJournal
+}

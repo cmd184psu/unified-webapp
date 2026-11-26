@@ -129,6 +129,23 @@ type PeerStatus struct {
 	Delegable []string `json:"delegable"`
 }
 
+// DoOnce is Do without transport retries. A mutation whose first attempt may
+// already have run (a seat nudge, for example) must not be sent again just
+// because its reply was lost; the caller reconciles it with the same request
+// id instead.
+func (c *Client) DoOnce(ctx context.Context, method, url, key string, hostHeader string, body any, out any) error {
+	if c.circuitOpen() {
+		return fmt.Errorf("circuit open for peer %q", c.Peer)
+	}
+	err := c.doOnce(ctx, method, url, key, hostHeader, body, out)
+	if err == nil {
+		c.recordSuccess()
+		return nil
+	}
+	c.recordFailure()
+	return err
+}
+
 func (c *Client) Do(ctx context.Context, method, url, key string, hostHeader string, body any, out any) error {
 	if c.circuitOpen() {
 		return fmt.Errorf("circuit open for peer %q", c.Peer)

@@ -69,20 +69,19 @@ var api = {
   pauseSeat: (callsign, paused) => send("POST", `/api/seats/external/${encodeURIComponent(callsign)}/pause`, { paused }),
   seatQueue: (callsign) => get(`/api/seats/${encodeURIComponent(callsign)}/queue`),
   nudgeSeat: (callsign) => send("POST", `/api/seats/${encodeURIComponent(callsign)}/nudge`, {}),
+  // Peer seats (R6): every call runs on the owning node through its paired key.
+  peerSeats: (name, o2) => get(`/api/peers/${encodeURIComponent(name)}/seats`, o2),
+  peerSeatSave: (name, seat) => send("PUT", `/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(seat.callsign)}`, seat),
+  peerSeatPause: (name, callsign, paused) => send("POST", `/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/pause`, { paused }),
+  peerSeatQueue: (name, callsign) => get(`/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/queue`),
+  peerSeatNudge: (name, callsign, requestID) => send("POST", `/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/nudge`, { request_id: requestID }),
+  peerSeatDelete: (name, callsign) => send("DELETE", `/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}`),
+  peerSeatStages: (name, o2) => get(`/api/peers/${encodeURIComponent(name)}/seat-stages`, o2),
+  peerSeatAnswer: (name, stage, text) => send("POST", `/api/peers/${encodeURIComponent(name)}/seat-stages/${stage}/answer`, { text }),
+  peerSeatCancel: (name, stage) => send("POST", `/api/peers/${encodeURIComponent(name)}/seat-stages/${stage}/cancel`),
   seats: (o2) => get("/api/seats", o2),
   /** Metadata for the local terminal sub-tab; no terminal bytes are allocated. */
   seatTerminalInfo: (callsign, o2) => get(`/api/seats/${encodeURIComponent(callsign)}/terminal/info`, o2),
-  /** B120's peer seat inventory; the terminal workspace consumes this contract. */
-  peerSeats: (name, o2) => get(`/api/peers/${encodeURIComponent(name)}/seats`, o2),
-  /** B120's nudge route supplies the delivery receipt behind Request update. */
-  peerSeatNudge: (name, callsign, requestID) => send("POST", `/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/nudge`, { request_id: requestID }),
-  /** newPeerRequestID makes a retryable Request update id. */
-  newPeerRequestID: () => {
-    const bytes = new Uint8Array(16);
-    if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
-    else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
-    return Array.from(bytes, (b2) => b2.toString(16).padStart(2, "0")).join("");
-  },
   /** Metadata for a terminal on a paired owning node. */
   peerSeatTerminalInfo: (name, callsign, o2) => get(`/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/terminal/info`, o2),
   answerSeat: (stage, text) => send("POST", `/api/seats/${stage}/answer`, { text }),
@@ -134,6 +133,13 @@ var api = {
   settings: () => get("/api/settings"),
   putSettings: (s15, o2) => send("PUT", "/api/settings", s15, o2),
   peers: (o2) => get("/api/peers", o2),
+  /** newPeerRequestID makes the id a remote nudge retry must reuse. */
+  newPeerRequestID: () => {
+    const bytes = new Uint8Array(16);
+    if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
+    else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    return Array.from(bytes, (b2) => b2.toString(16).padStart(2, "0")).join("");
+  },
   invitePeer: (name) => send("POST", "/api/peers/invite", { name }),
   acceptPeer: (p) => send("POST", "/api/peers/accept", p),
   revokePeer: (name) => send("DELETE", `/api/peers/${enc(name)}`),
@@ -6583,10 +6589,27 @@ var SeatsPage = class {
     this.reportHost = h("div");
     this.reportSignature = "";
     this.queueView = h("pre", { class: "mono", attrs: { "data-role": "seat-queue-text", hidden: true } });
+    this.remotePeer = h("select", { attrs: { "data-role": "remote-peer" } });
+    this.remoteNotice = h("p", { class: "field-hint", attrs: { "data-role": "remote-msg", hidden: true } });
+    this.remoteBody = h("div", { class: "seat-cards", attrs: { "data-role": "remote-seats" } });
+    this.remoteHost = h(
+      "section",
+      { class: "seat-add", attrs: { "data-role": "remote-section", hidden: true } },
+      h("h3", { text: "Remote seats" }),
+      this.remotePeer,
+      h("button", { text: "Load seats", attrs: { type: "button", "data-role": "remote-load" }, on: { click: () => void this.loadRemote() } }),
+      this.remoteNotice,
+      this.remoteBody
+    );
     this.terminalHost = h("div", { attrs: { "data-role": "seat-terminal-workspace-host" } });
+    this.terminalPeers = [];
     this.peers = [];
+    this.remoteNode = "";
     this.remoteSeats = [];
+    this.remoteStages = [];
+    this.remoteStale = false;
     this.peersLoaded = false;
+    this.pendingNudges = /* @__PURE__ */ new Map();
     this.terminals = new SeatTerminalWorkspace({
       factory: deps.factory,
       url: (tab) => tab.node === "local" ? seatTerminalURL(tab.callsign) : peerSeatTerminalURL(tab.node, tab.callsign),
@@ -6628,7 +6651,7 @@ var SeatsPage = class {
       if (version === this.loadVersion) this.seats = seats;
       if (version === this.loadVersion || version === this.statusVersion) this.render();
       if (this.deps.peers && !this.peersLoaded) await this.loadPeers();
-      else if (this.peersLoaded && this.deps.peers) void this.loadRemote();
+      else if (this.remoteNode) void this.loadRemote(true);
     } catch (err) {
       if (this.disposed || version !== this.loadVersion || quiet && this.viewReady) return;
       const error = err instanceof Error ? err.message : String(err);
@@ -6653,6 +6676,7 @@ var SeatsPage = class {
         this.addForm(),
         this.reportHost,
         h("button", { text: "Dry run now", attrs: { type: "button", "data-role": "coord-dry" }, on: { click: () => void this.dryRun() } }),
+        this.remoteHost,
         this.queueView
       );
       this.viewReady = true;
@@ -6667,7 +6691,7 @@ var SeatsPage = class {
         this.cards.delete(cs2);
       }
     }
-    if (this.queueSeat && !present.has(this.queueSeat)) {
+    if (this.queueSeat && !this.queueSeat.startsWith("peer:") && !present.has(this.queueSeat)) {
       this.queueSeat = "";
       this.queueVersion++;
       setHidden2(this.queueView, true);
@@ -6685,6 +6709,7 @@ var SeatsPage = class {
       else if (at2 !== card.el) this.cardList.insertBefore(card.el, at2);
     }
     setHidden2(this.empty, this.seats.length > 0);
+    this.renderRemote();
     const report = this.report;
     const reportSignature = JSON.stringify([report?.finished, report?.dry, report?.decisions, report?.error]);
     if (reportSignature !== this.reportSignature) {
@@ -6868,33 +6893,249 @@ var SeatsPage = class {
     await this.load(false, true);
   }
   async loadPeers() {
-    this.peersLoaded = true;
     if (!this.deps.peers) return;
     try {
       const view = await this.deps.peers({ quiet: true });
-      this.peers = (view.peers ?? []).filter((p) => p.enabled);
-    } catch {
-      this.peers = [];
+      if (this.disposed) return;
+      this.peers = view.peers ?? [];
+      this.peersLoaded = true;
+      this.remoteStale = false;
+      if (!this.remoteNode) {
+        const first = this.peers.find((p) => p.enabled) ?? this.peers[0];
+        this.remoteNode = first?.name ?? "";
+      }
+      this.renderRemote();
+      if (this.remoteNode) await this.loadRemote(true);
+    } catch (err) {
+      if (this.disposed) return;
+      const message = err instanceof Error ? err.message : String(err);
+      this.remoteStale = true;
+      this.renderRemote();
+      this.remoteNotice.textContent = `Remote seats unavailable: ${message}`;
+      setHidden2(this.remoteNotice, false);
+    }
+  }
+  async loadRemote(quiet = false) {
+    if (!this.deps.peerSeats) return;
+    const node = this.remotePeer.value || this.remoteNode;
+    if (!node) return;
+    this.remoteNode = node;
+    try {
+      const [list3, stages] = await Promise.all([
+        this.deps.peerSeats(node, { quiet: true }),
+        this.deps.peerSeatStages ? this.deps.peerSeatStages(node, { quiet: true }) : Promise.resolve({ node, stages: [] })
+      ]);
+      if (this.disposed || this.remoteNode !== node) return;
+      this.remoteSeats = list3.seats ?? [];
+      const otherNodes = this.peers.filter((peer) => peer.enabled && peer.name !== node);
+      const others = await Promise.all(otherNodes.map(async (peer) => {
+        try {
+          return (await this.deps.peerSeats(peer.name, { quiet: true })).seats;
+        } catch {
+          return [];
+        }
+      }));
+      if (this.disposed || this.remoteNode !== node) return;
+      this.terminalPeers = [...this.remoteSeats, ...others.flat()];
+      this.terminals.sync(this.terminalTabs());
+      this.remoteStages = stages.stages ?? [];
+      this.remoteStale = false;
+      this.renderRemote();
+      this.showMessage(`Remote ${node}: ${this.remoteSeats.length} seat(s), ${this.remoteStages.length} stage(s)`);
+    } catch (err) {
+      if (this.disposed || this.remoteNode !== node) return;
+      const message = err instanceof Error ? err.message : String(err);
+      this.remoteStale = true;
+      this.renderRemote();
+      this.remoteNotice.textContent = `${node}: ${message} (last view is stale)`;
+      setHidden2(this.remoteNotice, false);
+      if (!quiet) this.showMessage(`${node}: ${message} (last view is stale)`);
+    }
+  }
+  renderRemote() {
+    const enabled = Boolean(this.deps.peers && this.deps.peerSeats);
+    setHidden2(this.remoteHost, !enabled);
+    if (!enabled) return;
+    const names = this.peers.map((p) => p.name).join("|");
+    if (this.remotePeer.getAttribute("data-peers") !== names) {
+      this.remotePeer.setAttribute("data-peers", names);
+      replace(this.remotePeer, ...this.peers.map((p) => h("option", {
+        attrs: { value: p.name },
+        text: p.enabled ? p.name : `${p.name} (off)`
+      })));
+    }
+    if (this.remoteNode) this.remotePeer.value = this.remoteNode;
+    const card = (s15) => h(
+      "section",
+      { class: "seat-card", attrs: { "data-remote-seat": s15.callsign, "data-stale": this.remoteStale ? "1" : "" } },
+      h("h3", { text: `${s15.callsign} (${s15.kind}) on ${s15.node}` }),
+      h("p", { class: "field-hint", text: `${this.remoteStale ? "stale: " : ""}${s15.status}; task ${s15.current ?? "none"}${s15.queue_name ? `; queue ${s15.queue_name}` : ""}` }),
+      h("p", { class: "field-hint", text: policyLine(s15.policy) }),
+      h(
+        "div",
+        { class: "row-actions" },
+        h("button", {
+          text: "Nudge",
+          attrs: { type: "button", "data-role": "remote-nudge", "data-seat": s15.callsign },
+          on: { click: () => void this.remoteNudge(s15.callsign) }
+        }),
+        h("button", {
+          text: s15.policy?.paused ? "Resume nudges" : "Pause nudges",
+          attrs: { type: "button", "data-role": "remote-pause", "data-seat": s15.callsign },
+          on: { click: () => void this.remotePause(s15) }
+        }),
+        h("button", {
+          text: "Queue",
+          attrs: { type: "button", "data-role": "remote-queue", "data-seat": s15.callsign },
+          on: { click: () => void this.showRemoteQueue(s15.callsign) }
+        }),
+        h("button", {
+          text: "Remove",
+          attrs: { type: "button", "data-role": "remote-remove", "data-seat": s15.callsign },
+          on: { click: () => void this.remoteRemove(s15.callsign) }
+        })
+      )
+    );
+    const stageRow = (st2) => {
+      const answer = h("input", { attrs: { placeholder: "answer", "data-role": "remote-answer", "data-stage": String(st2.stage) } });
+      return h(
+        "div",
+        { class: "seat-card", attrs: { "data-remote-stage": String(st2.stage) } },
+        h("p", { text: `${st2.task ?? `stage ${st2.stage}`} (${st2.role}, ${st2.model})` }),
+        st2.waiting ? h("p", { class: "warn-box", text: `${st2.waiting.kind}: ${st2.waiting.message}` }) : null,
+        answer,
+        h("button", {
+          text: "Answer",
+          attrs: { type: "button", "data-role": "remote-stage-answer", "data-stage": String(st2.stage) },
+          on: { click: () => void this.remoteStageAnswer(st2.stage, answer.value) }
+        }),
+        h("button", {
+          text: "Cancel",
+          attrs: { type: "button", "data-role": "remote-stage-cancel", "data-stage": String(st2.stage) },
+          on: { click: () => void this.remoteStageCancel(st2.stage) }
+        })
+      );
+    };
+    const add = this.remoteAddForm();
+    replace(
+      this.remoteBody,
+      ...this.remoteSeats.map(card),
+      ...this.remoteStages.map(stageRow),
+      this.remoteSeats.length || this.remoteStages.length ? null : h("p", { class: "field-hint", text: "No remote seats yet." }),
+      add
+    );
+  }
+  remoteAddForm() {
+    const callsign = h("input", { attrs: { placeholder: "callsign", "data-field": "remote-callsign" } });
+    const kind = h(
+      "select",
+      { attrs: { "data-field": "remote-kind" } },
+      ...["freebuff", "kilo", "opencode", "gui", "other"].map((k) => h("option", { attrs: { value: k }, text: k }))
+    );
+    const where = h("input", { attrs: { placeholder: "tmux session or GUI label", "data-field": "remote-where" } });
+    const queue = h("input", { attrs: { placeholder: "queue file (optional)", "data-field": "remote-queue-file" } });
+    const enabled = h("input", { attrs: { type: "checkbox", "data-field": "remote-enabled" } });
+    return h(
+      "section",
+      { class: "seat-add" },
+      h("h3", { text: `Register or update on ${this.remoteNode || "a peer"}` }),
+      callsign,
+      kind,
+      where,
+      queue,
+      h("label", { class: "field-hint" }, enabled, " nudges on"),
+      h("button", {
+        text: "Save on peer",
+        attrs: { type: "button", "data-role": "remote-add" },
+        on: { click: () => void this.remoteAdd(callsign, kind, where, queue, enabled) }
+      })
+    );
+  }
+  async remoteAdd(callsign, kind, where, queue, enabled) {
+    if (!this.deps.peerSeatSave || !this.remoteNode) return;
+    const seat = {
+      callsign: callsign.value.trim(),
+      kind: kind.value,
+      where: where.value.trim(),
+      queue_file: queue.value.trim() || void 0,
+      policy: { enabled: enabled.checked, trigger: "both", idle_minutes: 60, min_gap_minutes: 60, max_per_hour: 1 }
+    };
+    try {
+      await this.deps.peerSeatSave(this.remoteNode, seat);
+      this.msg = `registered ${seat.callsign} on ${this.remoteNode}`;
+    } catch (err) {
+      this.msg = err instanceof Error ? err.message : String(err);
     }
     await this.loadRemote();
   }
-  async loadRemote() {
-    if (!this.deps.peerSeats || this.peers.length === 0) {
-      this.remoteSeats = [];
-      if (!this.disposed) this.render();
-      return;
+  async remotePause(s15) {
+    if (!this.deps.peerSeatPause) return;
+    try {
+      await this.deps.peerSeatPause(s15.node, s15.callsign, !s15.policy?.paused);
+      this.msg = `${s15.callsign} on ${s15.node}: nudges ${s15.policy?.paused ? "resumed" : "paused"}`;
+    } catch (err) {
+      this.msg = err instanceof Error ? err.message : String(err);
     }
-    const lists = await Promise.all(this.peers.map(async (p) => {
-      try {
-        const view = await this.deps.peerSeats(p.name, { quiet: true });
-        return (view.seats ?? []).map((seat) => ({ ...seat, node: p.name }));
-      } catch {
-        return [];
-      }
-    }));
-    if (this.disposed) return;
-    this.remoteSeats = lists.flat();
-    this.render();
+    await this.loadRemote();
+  }
+  async remoteRemove(cs2) {
+    if (!this.deps.peerSeatDelete || !this.remoteNode) return;
+    try {
+      await this.deps.peerSeatDelete(this.remoteNode, cs2);
+      this.msg = `removed ${cs2} on ${this.remoteNode}`;
+    } catch (err) {
+      this.msg = err instanceof Error ? err.message : String(err);
+    }
+    await this.loadRemote();
+  }
+  async remoteNudge(cs2) {
+    if (!this.deps.peerSeatNudge || !this.remoteNode) return;
+    const key = `${this.remoteNode}/${cs2}`;
+    const id = this.pendingNudges.get(key) ?? (this.deps.newPeerRequestID ?? api.newPeerRequestID)();
+    this.pendingNudges.set(key, id);
+    try {
+      const result = await this.deps.peerSeatNudge(this.remoteNode, cs2, id);
+      this.msg = `${cs2} on ${this.remoteNode}: ${result.status}${result.detail ? ` (${result.detail})` : ""}`;
+      if (result.status !== "uncertain") this.pendingNudges.delete(key);
+    } catch (err) {
+      this.msg = `${cs2} on ${this.remoteNode}: ${err instanceof Error ? err.message : String(err)}; retry keeps request ${id}`;
+    }
+    await this.loadRemote();
+  }
+  async showRemoteQueue(cs2) {
+    if (!this.deps.peerSeatQueue || !this.remoteNode) return;
+    const version = ++this.queueVersion;
+    this.queueSeat = `peer:${this.remoteNode}/${cs2}`;
+    try {
+      const q2 = await this.deps.peerSeatQueue(this.remoteNode, cs2);
+      if (this.disposed || version !== this.queueVersion) return;
+      this.showMessage(`${this.remoteNode}/${cs2} queue: ${q2.text ? "read" : "(empty)"}`);
+      setText2(this.queueView, q2.text || "(empty)");
+      setHidden2(this.queueView, false);
+    } catch (err) {
+      if (this.disposed || version !== this.queueVersion) return;
+      this.showMessage(`${cs2} on ${this.remoteNode}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  async remoteStageAnswer(stage, text) {
+    if (!this.deps.peerSeatAnswer || !this.remoteNode || !text.trim()) return;
+    try {
+      await this.deps.peerSeatAnswer(this.remoteNode, stage, text);
+      this.msg = `stage ${stage} answered on ${this.remoteNode}`;
+    } catch (err) {
+      this.msg = err instanceof Error ? err.message : String(err);
+    }
+    await this.loadRemote();
+  }
+  async remoteStageCancel(stage) {
+    if (!this.deps.peerSeatCancel || !this.remoteNode) return;
+    try {
+      await this.deps.peerSeatCancel(this.remoteNode, stage);
+      this.msg = `stage ${stage} cancelled on ${this.remoteNode}`;
+    } catch (err) {
+      this.msg = err instanceof Error ? err.message : String(err);
+    }
+    await this.loadRemote();
   }
   terminalTabs() {
     const local = this.seats.map((seat) => ({
@@ -6907,14 +7148,13 @@ var SeatsPage = class {
       queueFile: seat.queue_file,
       terminal: seat.kind !== "gui" && !!seat.where
     }));
-    const remote = this.remoteSeats.map((seat) => ({
+    const remote = this.terminalPeers.map((seat) => ({
       key: `peer:${seat.node}:${seat.callsign}`,
       node: seat.node,
       callsign: seat.callsign,
       kind: seat.kind,
       provider: seat.kind,
-      session: seat.session,
-      queueFile: seat.queue_file ?? seat.queue_name,
+      queueFile: seat.queue_name,
       terminal: seat.kind !== "gui"
     }));
     return [...local, ...remote];

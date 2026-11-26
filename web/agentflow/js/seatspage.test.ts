@@ -1,7 +1,7 @@
 import { test, run, eq, ok, installFakeDom, FakeEl, asEl, findAll } from './testkit';
 import { SeatsPage, policyLine, seatState } from './seatspage';
 import { dispatch } from './events';
-import type { CoordStatus, ExternalSeat, SeatInput } from './api';
+import type { CoordStatus, ExternalSeat, RemoteSeat, SeatInput } from './api';
 
 installFakeDom();
 
@@ -198,7 +198,7 @@ test('peer seats appear as remote tabs after the inventory call', async () => {
   const p = new SeatsPage(asEl(host), deps([], {
     peers: async () => ({ peers: [{ name: 'builder', base_url: 'http://builder', host_header: '', enabled: true, protocol: 1 }] }),
     peerSeats: async () => ({ node: 'builder', seats: [{
-      node: 'builder', callsign: 'remote', kind: 'freebuff', running: true, ready: true,
+      node: 'builder', callsign: 'remote', kind: 'freebuff', feed: true, nudge: false, running: true, ready: true,
       policy: { enabled: false, trigger: 'idle', idle_minutes: 0, min_gap_minutes: 0, max_per_hour: 0 },
       status: 'ready', queue_name: 'remote.md',
     }] }),
@@ -207,6 +207,57 @@ test('peer seats appear as remote tabs after the inventory call', async () => {
   const tabs = findAll(host, e => e.getAttribute('data-role') === 'seat-terminal-tab');
   eq(tabs.length, 1, 'the peer seat became a sub-tab after its inventory loaded');
   eq(tabs[0].getAttribute('data-seat'), 'peer:builder:remote', 'the tab carries its node and stable seat ID');
+});
+
+test('remote seats load, nudge with a stable id, pause and register on the peer', async () => {
+  const host = new FakeEl('DIV');
+  const calls: string[] = [];
+  const ids: string[] = [];
+  const remote: RemoteSeat = {
+    node: 'builder', callsign: 'builder-seat', kind: 'freebuff', running: true, ready: true,
+    feed: true, nudge: true, policy: { enabled: true, trigger: 'idle', idle_minutes: 60, min_gap_minutes: 60, max_per_hour: 1 },
+    queue_name: 'builder.md', status: 'ready', current: 'TASK-9',
+  };
+  const p = new SeatsPage(asEl(host), deps([], {
+    peers: async () => ({ peers: [{ name: 'builder', base_url: 'http://b', host_header: '', enabled: true, protocol: 1 }] }),
+    peerSeats: async () => ({ node: 'builder', seats: [remote] }),
+    peerSeatStages: async () => ({ node: 'builder', stages: [] }),
+    peerSeatNudge: async (_name: string, _cs: string, id: string) => {
+      ids.push(id);
+      return { node: 'builder', callsign: 'builder-seat', request_id: id, status: 'delivered', delivered: true, typed: true, at: '2026-11-20T08:00:00Z' };
+    },
+    peerSeatPause: async (name: string, cs: string, paused: boolean) => {
+      calls.push(`pause:${name}/${cs}:${paused}`);
+      return remote;
+    },
+    peerSeatSave: async (name: string, s: SeatInput) => {
+      calls.push(`save:${name}/${s.callsign}/${s.where}`);
+      return remote;
+    },
+    peerSeatQueue: async () => ({ callsign: 'builder-seat', text: '# remote queue' }),
+    peerSeatDelete: async () => ({ deleted: 'builder-seat' }),
+    peerSeatAnswer: async () => ({ stage: 1, answered: true }),
+    peerSeatCancel: async () => ({ stage: 1, cancelled: true }),
+    newPeerRequestID: () => 'a'.repeat(32),
+  }));
+  await p.load();
+  ok(host.textContent.includes('Remote seats'), host.textContent);
+  ok(host.textContent.includes('builder-seat (freebuff) on builder'), host.textContent);
+
+  const button = (role: string) => findAll(host, (e) => e.getAttribute('data-role') === role)[0];
+  button('remote-nudge').click();
+  await new Promise((r) => setTimeout(r, 0));
+  eq(ids.join(','), 'a'.repeat(32));
+  button('remote-pause').click();
+  await new Promise((r) => setTimeout(r, 0));
+  eq(calls[0], 'pause:builder/builder-seat:true');
+
+  const field = (name: string) => findAll(host, (e) => e.getAttribute('data-field') === name)[0];
+  field('remote-callsign').value = 'muse';
+  field('remote-where').value = 'tmux muse';
+  button('remote-add').click();
+  await new Promise((r) => setTimeout(r, 0));
+  ok(calls.includes('save:builder/muse/tmux muse'), calls.join(','));
 });
 
 void run('agentflow-seatspage');
