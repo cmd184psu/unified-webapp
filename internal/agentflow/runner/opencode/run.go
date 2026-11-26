@@ -260,12 +260,24 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	}
 	// A descendant can inherit either pipe. Stop local reads independently
 	// of the factory's process/container cancellation and join both readers.
+	readersDone := make(chan struct{})
 	closed := make(chan struct{})
 	stopClose := context.AfterFunc(runCtx, func() {
 		if cmd.Cancel != nil {
 			_ = cmd.Cancel()
 		} else {
 			_ = cmd.Process.Kill()
+		}
+		if a.Command != nil && cmd.SysProcAttr != nil && cmd.SysProcAttr.Setpgid && cmd.SysProcAttr.Pgid == 0 {
+			// The sandbox factory first sends TERM and escalates its own group
+			// after a grace period. Keep a pipe-holding child observable until
+			// that cleanup completes, even if the group leader already exited.
+			timer := time.NewTimer(cmd.WaitDelay)
+			select {
+			case <-readersDone:
+			case <-timer.C:
+			}
+			timer.Stop()
 		}
 		stdout.Close()
 		stderr.Close()
@@ -289,6 +301,7 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 		cancelRun(parseErr)
 	}
 	<-stderrDone
+	close(readersDone)
 	waitErr := cmd.Wait()
 	drain.stop()
 	if !stopClose() {

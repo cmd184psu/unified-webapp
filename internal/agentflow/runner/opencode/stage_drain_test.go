@@ -2,6 +2,7 @@ package opencode
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -64,14 +65,21 @@ func TestBackgroundDrainOnlyCancelsInvocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = other.Process.Kill(); _ = other.Wait() })
-	for _, factory := range []bool{false, true} {
-		t.Run(fmt.Sprintf("factory=%t", factory), func(t *testing.T) {
+	for _, mode := range []string{"direct", "factory", "factory-grace"} {
+		t.Run(mode, func(t *testing.T) {
+			factory := mode != "direct"
+			job := "(sleep .85; touch escaped) &"
+			limit := 700 * time.Millisecond
+			if mode == "factory-grace" {
+				job = "(trap '' TERM; sleep 5.8; touch escaped) &"
+				limit = 7 * time.Second
+			}
 			// Let the leader exit while its own background job keeps both pipes.
 			// The number in the provider event names the unrelated process.
 			extra := fmt.Sprintf(`echo '{"type":"background_wait","jobs":[{"id":"%d","kind":"shell","title":"worker"}]}'
 echo source > task.txt
-(sleep .85; touch escaped) &
-exit 0`, other.Process.Pid)
+%s
+exit 0`, other.Process.Pid, job)
 			h := newHarness(t, "ok", 0, extra)
 			a := h.adapter()
 			a.backgroundGrace = 100 * time.Millisecond
@@ -110,7 +118,7 @@ exit 0`, other.Process.Pid)
 			if res.Final != "FINAL-ANSWER-OK" || !strings.Contains(err.Error(), "1 reported") {
 				t.Fatalf("partial result or safe timeout diagnostic missing: %q %v", res.Final, err)
 			}
-			if time.Since(start) > 700*time.Millisecond {
+			if time.Since(start) > limit {
 				t.Fatal("unbounded background drain")
 			}
 			if factory && !called.Load() {
@@ -122,10 +130,38 @@ exit 0`, other.Process.Pid)
 			if b, err := os.ReadFile(filepath.Join(h.worktree, "task.txt")); err != nil || string(b) != "source\n" {
 				t.Fatal("stage work lost", err)
 			}
+			if mode == "factory-grace" && time.Since(start) < 4*time.Second {
+				t.Fatal("production group cleanup grace was bypassed")
+			}
 			time.Sleep(900 * time.Millisecond)
 			if _, err := os.Stat(filepath.Join(h.worktree, "escaped")); !os.IsNotExist(err) {
 				t.Fatalf("a stage descendant survived: %v", err)
 			}
 		})
+	}
+}
+
+func TestRepeatedWaitDoesNotExtendDrain(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	stage, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	d := newBackgroundDrain(100*time.Millisecond, stop)
+	defer d.stop()
+	d.observe(runner.Event{Type: "text", Text: "answer"})
+	d.observe(runner.Event{Type: "step_finish", Raw: []byte(`{"part":{"reason":"stop"}}`)})
+	wait := runner.Event{Type: "background_wait", Raw: []byte(`{"jobs":[{"id":"a"},{"id":"a"}]}`)}
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-tick.C:
+			d.observe(wait)
+		case <-stage.Done():
+			if !errors.Is(context.Cause(stage), errBackgroundDrain) || !strings.Contains(context.Cause(stage).Error(), "1 reported") {
+				t.Fatalf("repeated wait renewed or double-counted jobs: %v", context.Cause(stage))
+			}
+			return
+		}
 	}
 }
