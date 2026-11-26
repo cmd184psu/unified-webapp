@@ -322,7 +322,7 @@ func TestRequiredRequestFieldsAndMissingBinary(t *testing.T) {
 
 func TestMissingHostlessCLITriggersBackendFailover(t *testing.T) {
 	h := newHarness(t, "ok", 0, "")
-	for _, apiType := range []string{KiloAPIType, "opencode"} {
+	for _, apiType := range []string{KiloAPIType, BuiltinProvider} {
 		t.Run(apiType, func(t *testing.T) {
 			req := h.request([]byte("hello"))
 			req.Backend = runner.Backend{Name: "local-cli", APIType: apiType, CLIPath: filepath.Join(h.stage, "missing")}
@@ -335,6 +335,22 @@ func TestMissingHostlessCLITriggersBackendFailover(t *testing.T) {
 			if _, err := h.adapter().Run(runCtx(t), req); err != nil {
 				t.Fatalf("restored CLI: %v", err)
 			}
+		})
+	}
+}
+
+func TestMissingCLIOutsideHostlessProvidersRemainsCrash(t *testing.T) {
+	h := newHarness(t, "", 0, "")
+	for _, backend := range []runner.Backend{
+		{Name: "configured-host", APIType: KiloAPIType, Host: "http://localhost"},
+		{Name: "other-api", APIType: "openai-compatible"},
+	} {
+		t.Run(backend.Name, func(t *testing.T) {
+			req := h.request([]byte("hello"))
+			req.Backend = backend
+			req.Backend.CLIPath = filepath.Join(h.stage, "missing")
+			_, err := h.adapter().Run(runCtx(t), req)
+			wantClass(t, err, runner.ErrCrash)
 		})
 	}
 }
