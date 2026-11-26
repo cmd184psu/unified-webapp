@@ -6954,7 +6954,7 @@ function mountSeatsPage(host, factory) {
   return new SeatsPage(host, factory ? { ...api, factory } : api).mount();
 }
 
-// ../../../Users/cdelezenski/work/af-peer-workflow-terminals-1125/node_modules/@xterm/xterm/lib/xterm.mjs
+// node_modules/@xterm/xterm/lib/xterm.mjs
 var zs = Object.defineProperty;
 var Rl = Object.getOwnPropertyDescriptor;
 var Ll = (s15, t) => {
@@ -16068,7 +16068,7 @@ var Dl = class extends D {
   }
 };
 
-// ../../../Users/cdelezenski/work/af-peer-workflow-terminals-1125/node_modules/@xterm/addon-fit/lib/addon-fit.mjs
+// node_modules/@xterm/addon-fit/lib/addon-fit.mjs
 var h2 = 2;
 var _ = 1;
 var o = class {
