@@ -13,6 +13,7 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/peerclient"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 	"cmd184psu/unified-webapp/internal/platform/auth"
+	"cmd184psu/unified-webapp/internal/platform/config"
 )
 
 type peerBoardNode struct {
@@ -43,15 +44,12 @@ func (m peerRouteMux) HandleFunc(pattern string, next func(http.ResponseWriter, 
 		return
 	}
 	m.muxer.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		if p, ok := auth.PrincipalFromContext(r.Context()); ok && p.Method == "apikey" && config.EffectiveKeyPurpose(p.Subject, p.APIKeyPurpose) != config.APIKeyOperator {
+			writeJSON(w, http.StatusForbidden, errorBody{Error: "peer keys are limited to peer routes"})
+			return
+		}
 		s := m.api.deps.Store
 		if s != nil && extractBearer(r) != "" {
-			if p, ok := auth.PrincipalFromContext(r.Context()); ok && p.Method == "apikey" && strings.HasPrefix(p.Subject, "peer:") {
-				name := strings.TrimPrefix(p.Subject, "peer:")
-				if _, err := s.GetPeer(r.Context(), name); !errors.Is(err, store.ErrNotFound) {
-					writeJSON(w, http.StatusForbidden, errorBody{Error: "peer keys are limited to peer routes"})
-					return
-				}
-			}
 			if _, ok := s.ValidateInboundKey(r.Context(), extractBearer(r)); ok {
 				writeJSON(w, http.StatusForbidden, errorBody{Error: "peer keys are limited to peer routes"})
 				return

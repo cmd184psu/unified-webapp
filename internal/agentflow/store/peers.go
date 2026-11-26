@@ -104,6 +104,22 @@ func (s *Store) DeletePeer(ctx context.Context, name string) error {
 	return err
 }
 
+// RevokePeer invalidates the native verifier and its peer grants together.
+func (s *Store) RevokePeer(ctx context.Context, name string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "DELETE FROM peer_inbound WHERE peer_name = ?", name); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM peers WHERE name = ?", name); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Store) UpdatePeerStatus(ctx context.Context, name string, lastSeen, lastOK int64, lastError, remoteBuild string, protocol int, delegable []string) error {
 	delegableB, _ := json.Marshal(delegable)
 	if delegable == nil {

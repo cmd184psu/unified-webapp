@@ -262,8 +262,8 @@ func (s *Service) Gate(module string, next http.Handler) http.Handler {
 				return
 			}
 		} else {
-			if name, ok := s.checkAPIKey(r, module); ok {
-				r = r.WithContext(WithPrincipal(r.Context(), Principal{Method: "apikey", Subject: name}))
+			if key, ok := matchAPIKey(p.APIKeys, module, r); ok {
+				r = r.WithContext(WithPrincipal(r.Context(), Principal{Method: "apikey", Subject: key.Name, APIKeyPurpose: key.Purpose}))
 				next.ServeHTTP(w, r)
 				return
 			}
