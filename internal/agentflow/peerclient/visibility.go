@@ -26,12 +26,13 @@ type VisibilityProject struct {
 }
 
 type VisibilityEffort struct {
-	ID       int64             `json:"id"`
-	Title    string            `json:"title"`
-	Status   string            `json:"status"`
-	RunState string            `json:"run_state"`
-	Progress map[string]int    `json:"progress"`
-	Blockers []VisibilityBlock `json:"blockers"`
+	ID          int64             `json:"id"`
+	Title       string            `json:"title"`
+	Status      string            `json:"status"`
+	RunState    string            `json:"run_state"`
+	ResultState string            `json:"result_state,omitempty"`
+	Progress    map[string]int    `json:"progress"`
+	Blockers    []VisibilityBlock `json:"blockers"`
 }
 
 type VisibilityBlock struct {

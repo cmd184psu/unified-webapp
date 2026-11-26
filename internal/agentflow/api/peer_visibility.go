@@ -245,6 +245,16 @@ func (a *API) visibilityProject(ctx context.Context, slug string) (peerclient.Vi
 		case model.EffortDraft, model.EffortPlanReady, model.EffortQueueDraft, model.EffortPaused:
 			data.Blockers = append(data.Blockers, peerclient.VisibilityBlock{Kind: ef.Status})
 		}
+		result, err := a.deps.Store.EffortPeerResult(ctx, ef.ID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return p, err
+		}
+		if err == nil {
+			data.ResultState = result.State
+			if result.Blocker != "" {
+				data.Blockers = append(data.Blockers, peerclient.VisibilityBlock{Kind: result.Blocker})
+			}
+		}
 		p.Efforts = append(p.Efforts, data)
 	}
 	return p, nil

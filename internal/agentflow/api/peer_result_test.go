@@ -12,12 +12,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/peerclient"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
@@ -222,6 +224,12 @@ func TestPeerResultTwoNodeNativeReplay(t *testing.T) {
 					t.Fatalf("blocker did not converge to %s: %+v %+v", wantBlocker, here, there)
 				}
 				for _, node := range []*env{owner, remote} {
+					p, err := node.api.visibilityProject(ctx, "game")
+					peerTestMust(t, err)
+					if len(p.Efforts) != 1 || p.Efforts[0].ResultState != store.PeerResultBlocked ||
+						!slices.ContainsFunc(p.Efforts[0].Blockers, func(b peerclient.VisibilityBlock) bool { return b.Kind == wantBlocker }) {
+						t.Fatalf("board result blocker: %+v", p)
+					}
 					items, err := node.eng.Attention(ctx)
 					peerTestMust(t, err)
 					count := 0
