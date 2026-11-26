@@ -4,6 +4,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"runtime"
 	"strings"
 	"time"
@@ -22,10 +24,12 @@ import (
 )
 
 type moveScope struct {
-	Request string `json:"request_id"`
-	Project string `json:"project"`
-	Effort  int64  `json:"effort,omitempty"`
-	Preview bool   `json:"preview,omitempty"`
+	Pull      bool   `json:"pull,omitempty"`
+	KeepLocal bool   `json:"keep_local,omitempty"`
+	Request   string `json:"request_id"`
+	Project   string `json:"project"`
+	Effort    int64  `json:"effort,omitempty"`
+	Preview   bool   `json:"preview,omitempty"`
 }
 type moveEnvelope struct {
 	ID, Request, Project, Predecessor, Base, Tip string
@@ -58,7 +62,7 @@ func moveJSON(w http.ResponseWriter, r *http.Request, limit int64, out any) bool
 	return true
 }
 func (a *API) moveAllowed(ctx context.Context, peer, project string) bool {
-	allowed, err := a.deps.Store.PeerProjectAllowed(ctx, peer, project)
+	allowed, err := a.deps.Store.PeerTransferAllowed(ctx, peer, project)
 	return err == nil && allowed
 }
 func (a *API) peerMoveIdentity(r *http.Request) (string, bool) {
@@ -171,8 +175,8 @@ func (a *API) checkDestination(ctx context.Context, peer string, need moveRequir
 func (a *API) moveWork(w http.ResponseWriter, r *http.Request) {
 	peer := r.PathValue("name")
 	ctx := r.Context()
-	p, ok := auth.PrincipalFromContext(ctx)
-	if !ok || p.Subject == "" && p.Method == "apikey" || !(p.Method == "ldap" || p.Method == "admin_pin" || p.Method == "passkey" || p.Method == "apikey") || strings.HasPrefix(p.Subject, "peer:") || strings.HasPrefix(p.Subject, "seat:") || !a.peersEnabled() {
+	actor, ok := a.moveOperator(r)
+	if !ok {
 		http.Error(w, "operator or agent authentication required", 403)
 		return
 	}
@@ -186,6 +190,45 @@ func (a *API) moveWork(w http.ResponseWriter, r *http.Request) {
 	}
 	if !a.moveAllowed(ctx, peer, in.Project) {
 		http.Error(w, "project grant required", 403)
+		return
+	}
+	if in.Pull {
+		in.Pull = false
+		var out remoteMoveResponse
+		if err := a.moveCall(ctx, peer, "delegate/request", in, &out); err != nil {
+			writeJSON(w, 503, map[string]string{"error": "check the source transfer grant and retry the same request"})
+			return
+		}
+		if out.Code != 200 && out.Code != 202 && out.Code != 400 && out.Code != 403 && out.Code != 404 && out.Code != 409 && out.Code != 503 {
+			http.Error(w, "invalid peer response", 502)
+			return
+		}
+		if !json.Valid(out.Body) {
+			http.Error(w, "invalid peer response", 502)
+			return
+		}
+		writeJSON(w, out.Code, out.Body)
+		return
+	}
+	a.moveFromHere(w, r, peer, actor, in)
+}
+func (a *API) moveFromHere(w http.ResponseWriter, r *http.Request, peer, actor string, in moveScope) {
+	ctx := r.Context()
+	if in.KeepLocal {
+		if in.Preview || in.Effort <= 0 {
+			http.Error(w, "select a draining effort", 400)
+			return
+		}
+		if err := a.deps.Store.KeepDrainingEffort(ctx, peer, in.Project, in.Request, in.Effort); err != nil {
+			writeErr(w, err)
+			return
+		}
+		rows, err := a.deps.Store.TransferRows(ctx, in.Request)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, 202, rows)
 		return
 	}
 	var exists bool
@@ -239,7 +282,7 @@ func (a *API) moveWork(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, moveDisposition{Compatible: true})
 		return
 	}
-	if err := a.deps.Store.BeginMove(ctx, p.Subject, in.Request, peer, in.Project, in.Effort); err != nil {
+	if err := a.deps.Store.BeginMove(ctx, actor, in.Request, peer, in.Project, in.Effort); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -306,6 +349,23 @@ func (a *API) advanceTransfer(ctx context.Context, d store.Delegation) {
 				return
 			}
 		}
+		if a.deps.Git != nil {
+			dir, err := a.deps.Git.IntegrationPath(d.Project, fmt.Sprintf("effort-%d", d.Effort))
+			if err != nil {
+				block("invalid local integration checkout")
+				return
+			}
+			if _, err = os.Stat(dir); err == nil {
+				dirty, err := moveGit(ctx, dir, nil, "status", "--porcelain")
+				if err != nil || dirty != "" {
+					block("commit or preserve local integration checkout edits")
+					return
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				block("check the source integration checkout")
+				return
+			}
+		}
 		scan, err := a.moveScanner(ctx)
 		if err != nil || scan.checkObjects(ctx, repo, need.Base, tip) != nil {
 			block("inspect outgoing artifacts for credentials or oversized objects")
@@ -332,13 +392,16 @@ func (a *API) advanceTransfer(ctx context.Context, d store.Delegation) {
 			return b, moveDigest(b), err
 		})
 		if err != nil {
-			block("checkpoint unavailable; inspect active work and linked efforts")
+			block("checkpoint unavailable; inspect credentials, size, active work and linked efforts")
 			return
 		}
 	}
 	b, err := s.TransferPayload(ctx, d.ID)
 	if err != nil {
 		return
+	}
+	if a.deps.Engine != nil {
+		a.deps.Engine.Runs().RetireTransferred(ctx, d.Project, d.Effort, d.ID)
 	}
 	var ack moveAck
 	if err = a.moveCall(ctx, d.Peer, "delegate", json.RawMessage(b), &ack); err != nil || ack.ID != d.ID || ack.Digest != moveDigest(b) || ack.Effort <= 0 {
@@ -405,19 +468,29 @@ func (a *API) receiveMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := store.Delegation{ID: in.ID, Request: in.Request, Peer: peer, Project: in.Project, SourceEffort: in.Source, Predecessor: in.Predecessor, BaseCommit: in.Base}
+	var attach func() error
 	if in.Predecessor != "" {
 		pred, err := a.deps.Store.GetDelegation(ctx, in.Predecessor)
 		if err != nil || pred.Direction != "out" || pred.Status != "running" || pred.Peer != peer || pred.Project != p.Slug || pred.RemoteEffort != in.Source || pred.BaseCommit != in.Base {
 			http.Error(w, "handback identity mismatch", 409)
 			return
 		}
-		old, err := a.deps.Store.GetEffort(ctx, pred.Effort)
-		if err != nil || a.deps.Git.AttachReturnedBranch(ctx, p.RepoPath, p.Slug, fmt.Sprintf("effort-%d", pred.Effort), old.IntegrationBranch, branch) != nil {
-			http.Error(w, "inspect the existing integration worktree", 409)
+		idle, err := a.deps.Store.TransferIdle(ctx, pred.Effort)
+		if err != nil || !idle {
+			http.Error(w, "wait for local result verification", 409)
 			return
 		}
+		old, err := a.deps.Store.GetEffort(ctx, pred.Effort)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		attach = func() error {
+			return a.deps.Git.AttachReturnedBranch(ctx, p.RepoPath, p.Slug, fmt.Sprintf("effort-%d", pred.Effort), old.IntegrationBranch, branch)
+		}
+
 	}
-	local, err := a.deps.Store.AcceptTransfer(ctx, d, digest, branch, in.Checkpoint)
+	local, err := a.deps.Store.AcceptTransfer(ctx, d, digest, branch, in.Checkpoint, attach)
 	if err != nil {
 		http.Error(w, "destination checkpoint conflict", 409)
 		return
@@ -477,6 +550,12 @@ func (a *API) syncPlacements(ctx context.Context, request string) error {
 		}
 		var ack struct{ ID string }
 		if err = a.moveCall(ctx, p.Peer, "delegate/placement", p, &ack); err != nil || ack.ID != p.ID {
+			var he *peerclient.HTTPError
+			if errors.As(err, &he) && he.StatusCode == 409 {
+				if err = a.deps.Store.RejectPlacement(ctx, p.ID); err != nil {
+					return err
+				}
+			}
 			failed = store.ErrConflict
 			continue
 		}
@@ -513,4 +592,71 @@ func (a *API) macMoveHost() bool {
 		return a.transferOS == "darwin"
 	}
 	return runtime.GOOS == "darwin"
+}
+
+func (a *API) moveOperator(r *http.Request) (string, bool) {
+	p, ok := auth.PrincipalFromContext(r.Context())
+	if !ok || !a.peersEnabled() {
+		return "", false
+	}
+	switch p.Method {
+	case "ldap", "admin_pin", "passkey":
+		return p.Subject, true
+	case "apikey":
+		return p.Subject, p.Subject != "" && !strings.HasPrefix(p.Subject, "peer:") && !strings.HasPrefix(p.Subject, "seat:")
+	}
+	return "", false
+}
+func (a *API) transferAccess(w http.ResponseWriter, r *http.Request) {
+	actor, ok := a.moveOperator(r)
+	if !ok {
+		http.Error(w, "denied", 403)
+		return
+	}
+	var in struct {
+		Allowed bool `json:"allowed"`
+	}
+	if !moveJSON(w, r, 512, &in) {
+		return
+	}
+	if err := a.deps.Store.SetPeerTransferAccess(r.Context(), actor, r.PathValue("name"), r.PathValue("slug"), in.Allowed); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, in)
+}
+
+type remoteMoveResponse struct {
+	Code int
+	Body json.RawMessage
+}
+type moveWriter struct {
+	bytes.Buffer
+	header http.Header
+	code   int
+}
+
+func (w *moveWriter) Header() http.Header  { return w.header }
+func (w *moveWriter) WriteHeader(code int) { w.code = code }
+func (a *API) requestedMove(w http.ResponseWriter, r *http.Request) {
+	peer, ok := a.peerMoveIdentity(r)
+	if !ok {
+		http.Error(w, "denied", 403)
+		return
+	}
+	var in moveScope
+	if !moveJSON(w, r, 4096, &in) {
+		return
+	}
+	if !a.moveAllowed(r.Context(), peer, in.Project) || !moveID.MatchString(in.Request) || in.Effort < 0 || in.Pull {
+		http.Error(w, "denied", 403)
+		return
+	}
+	cap := moveWriter{header: make(http.Header), code: 200}
+	a.moveFromHere(&cap, r, peer, "peer:"+peer, in)
+	body := cap.Bytes()
+	if !json.Valid(body) {
+		body, _ = json.Marshal(map[string]string{"error": http.StatusText(cap.code)})
+	}
+	writeJSON(w, 200, remoteMoveResponse{cap.code, body})
 }
