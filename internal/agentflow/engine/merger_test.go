@@ -13,6 +13,7 @@ import (
 
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
@@ -174,5 +175,75 @@ func TestMergerTimeoutAndMergeFiles(t *testing.T) {
 	}
 	if got := mergeConflictFiles(&chain{stages: stages}); !slices.Equal(got, []string{"b.go", "c.go"}) {
 		t.Fatalf("newest conflict files: %v", got)
+	}
+}
+
+func TestDeliveredMergerPromptsIncludeProcessRulings(t *testing.T) {
+	for _, tc := range []struct{ role, ref, reply string }{
+		{"merger", mergerRef, `{"summary":"kept both","files":["notes.txt"],"notes":[]}`},
+		{"reviewer", mergeReviewRef, reviewPass},
+	} {
+		t.Run(tc.role, func(t *testing.T) {
+			c := newChainRun(t, nil, chainDefs()[:1])
+			c.setLimits(map[string]string{"rulings_file": "RULINGS.md"})
+			c.mustResume()
+			ctx := context.Background()
+			ef, err := c.st.GetEffort(ctx, c.effort)
+			if err != nil {
+				t.Fatal(err)
+			}
+			task := c.tasks[0]
+			proj, err := c.st.GetProject(ctx, c.slug)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(c.repo, "RULINGS.md"), testRulingsFile)
+			gitT(t, c.repo, "add", "RULINGS.md")
+			gitT(t, c.repo, "commit", "-m", "record project rulings")
+			_, integration, err := c.eng.ensureIntegration(ctx, proj, ef.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			head, err := c.deps().Git.Head(ctx, integration)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wt, err := c.deps().Git.AddTaskWorktree(ctx, c.repo, c.slug, effortName(ef.ID), taskName(task), head.Commit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			att, err := c.st.StartAttempt(ctx, task.ID, model.AttemptNormal, wt.Path, "m1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, site := range []struct{ path, side string }{{integration, "base"}, {wt.Path, "task"}} {
+				writeFile(t, filepath.Join(site.path, "notes.txt"), site.side+" side\n")
+				if _, err := c.deps().Git.CommitAll(ctx, c.repo, site.path, site.side+" side", gitsvc.Trailers{Task: taskName(task), Attempt: 1}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h, err := c.st.ApprovedQueueHash(ctx, ef.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, err := c.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: tc.role, PromptRef: tc.ref + task.Key, Backend: "gpu", Model: "m2", QueueHash: h})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.fake.Script(tc.role, runner.Step{Reply: tc.reply})
+			finished := c.harness.run(fixture{stage: st, lane: c.lane(BackendLane("gpu")), payload: StagePayload{Project: c.slug, Effort: ef.ID, Task: task.ID, Stage: st.ID, Attempt: att.ID, QueueHash: h}})
+			calls := c.fake.CallsFor(tc.role)
+			if len(calls) != 1 {
+				t.Fatalf("got %d runner calls: %s %s", len(calls), finished.Outcome, finished.RawOutput)
+			}
+			raw, err := os.ReadFile(calls[0].Request.PromptPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := string(raw)
+			if strings.Count(p, "| R-PROC | process |") != 1 || !strings.Contains(p, "project's single source of truth") || strings.Contains(p, "| R-003 | corruption distance |") {
+				t.Fatalf("delivered %s prompt did not contain exactly the scoped process ruling", tc.role)
+			}
+		})
 	}
 }

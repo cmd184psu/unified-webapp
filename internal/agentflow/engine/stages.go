@@ -258,19 +258,20 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 		}
 		return e.EffortPrompt(ctx, st)
 	}
-	if st.Role == "merger" {
-		// merger ships its own prompt shape; the ruling header still applies
-		// for the merge decision, files=nil.
+	if isMerger(st) || isMergeReview(st) {
+		// Both conflict roles have their own templates and receive process rulings.
+		if isMerger(st) {
+			text, err = e.mergerPrompt(ctx, project, st)
+		} else {
+			text, err = e.mergerReviewPrompt(ctx, project, st)
+		}
+		if err != nil {
+			return "", err
+		}
 		if h := e.rulingHeader(ctx, st, project, nil); h != "" {
 			text += "\n\n" + h
 		}
-		return e.mergerPrompt(ctx, project, st)
-	}
-	if isMergeReview(st) {
-		if h := e.rulingHeader(ctx, st, project, nil); h != "" {
-			text += "\n\n" + h
-		}
-		return e.mergerReviewPrompt(ctx, project, st)
+		return text, nil
 	}
 	if st.Role == "reviewer" {
 		ev, err := e.reviewEvidence(ctx, st.Attempt)
