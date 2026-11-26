@@ -33,10 +33,12 @@ const (
 // Deps are the engine's collaborators. Clock and DataDir are carried for the
 // stage runtime (C2 onwards).
 type Deps struct {
-	Store  *store.Store
-	Host   golane.Host
-	Runner runner.Runner
-	Clock  func() time.Time
+	// StageHomeFreeSpace optionally supplies the volume sample used for pruning.
+	StageHomeFreeSpace func() (int64, error)
+	Store              *store.Store
+	Host               golane.Host
+	Runner             runner.Runner
+	Clock              func() time.Time
 	// DataDir is the root of worktrees/ and stages/.
 	DataDir string
 	// Prompt builds the prompt a model stage sends. Nil uses the role prompt
@@ -140,6 +142,13 @@ type Engine struct {
 	// tickHooks run after every periodic reconcile.
 	tickHooks []func(context.Context)
 	ticker    *tickerState
+
+	// Batch cursors bound sweeps without letting an unremovable home block
+	// later candidates. The use lock coordinates deletion with stage execution.
+	stageHomeBatchMu sync.Mutex
+	stageHomeCursor  map[string]store.StageHomeCandidate
+	stageHomeUseMu   sync.Mutex
+	stageHomeUsers   map[int64]int
 
 	runs *RunControl
 	disp *dispatcher

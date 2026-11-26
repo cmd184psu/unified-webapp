@@ -105,6 +105,7 @@ func (e *Engine) runStage(ctx context.Context, rc golane.RunContext, p StagePayl
 
 // guarded runs the stage and turns a panic into infra:panic.
 func (e *Engine) guarded(ctx context.Context, rc golane.RunContext, p StagePayload) (res StageResult) {
+	defer e.useStageHome(p.Stage)()
 	defer func() {
 		if r := recover(); r != nil {
 			msg := fmt.Sprintf("panic: %v", r)
