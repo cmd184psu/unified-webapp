@@ -155,8 +155,9 @@ func (e *Engine) Advance(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	changed, peerErr := e.advancePeerResults(ctx)
 	var errs []error
-	changed := false
+	errs = append(errs, peerErr)
 	for _, p := range projects {
 		ef, err := s.ActiveEffort(ctx, p.Slug)
 		if errors.Is(err, store.ErrNotFound) {

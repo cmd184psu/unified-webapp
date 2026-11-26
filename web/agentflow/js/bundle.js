@@ -52,6 +52,7 @@ var eff = (slug, id) => `${proj(slug)}/efforts/${id}`;
 var get = (path2, o) => apiFetch(path2, o);
 var send = (method, path2, body, o) => apiFetch(path2, { ...o, method, body });
 var api = {
+  peerBoard: (opts) => apiFetch("/api/peer-board", opts),
   // Health and opencode
   health: (o) => get("/api/health", o),
   attention: (o) => get("/api/attention", o),
@@ -121,6 +122,7 @@ var api = {
   peers: (o) => get("/api/peers", o),
   invitePeer: (name) => send("POST", "/api/peers/invite", { name }),
   acceptPeer: (p) => send("POST", "/api/peers/accept", p),
+  moveWork: (name, body) => send("POST", `/api/peers/${enc(name)}/delegate`, body),
   revokePeer: (name) => send("DELETE", `/api/peers/${enc(name)}`),
   modelStats: (project = "") => get(`/api/stats/models${project ? `?project=${enc(project)}` : ""}`),
   strikeHistory: (project = "", limit = 50) => get(`/api/strikes?limit=${limit}${project ? `&project=${enc(project)}` : ""}`),
@@ -731,6 +733,163 @@ var HealthBanner = class {
     }
   }
 };
+
+// web/agentflow/js/peer-visibility.ts
+var blockerText = {
+  draft: "Prepare the FRD on the execution host.",
+  plan_ready: "Review and approve the plan on the execution host.",
+  queue_draft: "Review and approve the queue on the execution host.",
+  paused: "Resume the effort on the execution host when ready.",
+  stuck: "Repeated failure. Review the task on its execution host.",
+  exhausted: "Attempts exhausted. Review the task on its execution host.",
+  needs_input: "Supply the missing input on the execution host.",
+  needs_attention: "Check the task on its execution host.",
+  waiting: "Check task admission on the execution host.",
+  missing_evidence: "Supply the missing result evidence, then retry integration on the owning host.",
+  integration_conflict: "Resolve the integration conflict on the owning host, then retry integration.",
+  verification_rejected: "Review the failed result verification on the owning host before retrying.",
+  project_policy: "Review the project policy gate on the owning host."
+};
+function headroom(free, total) {
+  if (free == null) return "unknown";
+  const gib = (bytes) => (bytes / 2 ** 30).toFixed(1);
+  return `${gib(free)} GiB available${total == null ? "" : ` of ${gib(total)} GiB`}`;
+}
+function hostCapacity(node) {
+  const sample = node.visibility?.host;
+  if (!sample || !sample.sampled_at) {
+    return h("p", { class: "field-hint", text: "Host capacity unknown", attrs: { "data-role": "host-capacity" } });
+  }
+  const load = sample.load_1m;
+  const cpu = sample.cores > 0 ? `${sample.cores} logical cores` : "core count unknown";
+  const relative = load != null && sample.cores > 0 ? ` (${Math.round(load / sample.cores * 100)}% of core count)` : "";
+  return h(
+    "div",
+    { attrs: { "data-role": "host-capacity" } },
+    h("p", { class: "field-hint", text: `Capacity sampled ${new Date(sample.sampled_at).toLocaleString()}${node.stale ? " \xB7 stale" : ""}` }),
+    h("p", { text: `1-minute load ${load == null ? "unknown" : load.toFixed(2)} \xB7 ${cpu}${relative}` }),
+    h("p", { text: `Memory ${headroom(sample.memory_free_bytes, sample.memory_total_bytes)}${sample.memory_method ? ` \xB7 ${sample.memory_method}` : ""}` }),
+    h("p", { text: `Data disk ${headroom(sample.disk_free_bytes, sample.disk_total_bytes)}` }),
+    h("p", { text: `Executing stages ${sample.executing_stages ?? "unknown"}` })
+  );
+}
+function renderNode(node, project) {
+  const local = !node.peer;
+  const v = node.visibility;
+  const title = h("h4", { class: "pane-title", text: local ? `${node.name} \xB7 this host` : node.name });
+  const state = h("p", {
+    class: node.stale ? "field-error" : "field-hint",
+    text: node.stale ? `Stale \xB7 ${node.issue || "Connection interrupted"}` : local ? "Local execution host" : "Peer connected",
+    attrs: { "data-role": "peer-node-state" }
+  });
+  const contact = node.last_ok ? h("p", { class: "field-hint", text: `Last contact ${new Date(node.last_ok * 1e3).toLocaleString()}` }) : null;
+  const capabilities = v ? h("p", {
+    class: "field-hint",
+    text: [`${v.platform}/${v.architecture}`, ...v.capabilities].join(" \xB7 ")
+  }) : null;
+  const capacity = !v ? null : h("p", {
+    text: v.capacity.map((b) => `${b.name} ${b.running ?? "unknown"}/${b.slots} slots`).join(" \xB7 ") || "No execution backends"
+  });
+  const projects = v?.projects.filter((p) => !project || p.slug === project) ?? [];
+  const projectRows = projects.map((p) => h(
+    "div",
+    { attrs: { "data-peer-project": p.slug } },
+    h("strong", { text: p.slug }),
+    p.efforts.length ? h("ul", {}, ...p.efforts.map((e) => {
+      const done = (e.progress.passed ?? 0) + (e.progress.overridden ?? 0);
+      const progress = e.progress.total ? `${done}/${e.progress.total} tasks done \xB7 ${e.progress.running ?? 0} running` : "No task queue";
+      const running = e.status === e.run_state ? e.status : `${e.status} \xB7 ${e.run_state}`;
+      return h(
+        "li",
+        { attrs: { "data-peer-effort": e.id } },
+        h("span", { text: `#${e.id} ${e.title} \xB7 ${running} \xB7 ${progress}` }),
+        ...e.blockers.map((b) => h("div", {
+          class: "field-error",
+          text: [b.task, blockerText[b.kind] || "Review this effort on its execution host."].filter(Boolean).join(" \xB7 ")
+        }))
+      );
+    })) : h("p", { class: "field-hint", text: "No efforts" })
+  ));
+  return h(
+    "div",
+    { class: "peer-node", attrs: { "data-peer-node": node.peer || "local" } },
+    title,
+    state,
+    contact,
+    capabilities,
+    hostCapacity(node),
+    capacity,
+    v?.blocker ? h("p", { class: "field-error", text: v.blocker }) : null,
+    ...projectRows,
+    !local && v && !projects.length ? h("p", { class: "field-hint", text: project ? "This project is not shared by the peer." : "No shared projects." }) : null
+  );
+}
+function mountPeerVisibility(host, project, load = () => api.peerBoard({ quiet: true })) {
+  let active2 = true;
+  let enabled = true;
+  let pending = false;
+  let again = false;
+  let previous = "";
+  async function refresh() {
+    if (!active2) return;
+    if (pending) {
+      again = true;
+      return;
+    }
+    pending = true;
+    try {
+      do {
+        again = false;
+        try {
+          const view = await load();
+          if (!active2) return;
+          enabled = true;
+          const key = JSON.stringify(view);
+          if (key !== previous) {
+            previous = key;
+            host.removeAttribute("hidden");
+            replace(
+              host,
+              h("h3", { class: "pane-title", text: "Execution hosts" }),
+              h("div", { class: "peer-node-list" }, renderNode(view.local), ...view.peers.map((p) => renderNode(p, project)))
+            );
+          }
+        } catch (err) {
+          if (!active2) return;
+          if (err instanceof ApiError && err.status === 404) {
+            previous = "";
+            enabled = false;
+            host.setAttribute("hidden", "");
+            replace(host);
+          }
+        }
+      } while (active2 && again);
+    } finally {
+      pending = false;
+    }
+  }
+  const off = subscribe((ev) => {
+    if (ev.type === "peer_visibility.update" || ev.type === "settings.update") void refresh();
+  });
+  const stop = startPoll(() => enabled, refresh);
+  void refresh();
+  return () => {
+    active2 = false;
+    off();
+    stop();
+  };
+}
+function withPeerVisibility(host, mount, project) {
+  const local = h("div");
+  const remote = h("section", { class: "peer-visibility", attrs: { hidden: "", "aria-label": "Execution hosts", "data-role": "peer-visibility" } });
+  replace(host, local, remote);
+  const dispose2 = mount(local);
+  const disposePeer = mountPeerVisibility(remote, project);
+  return () => {
+    disposePeer();
+    dispose2();
+  };
+}
 
 // web/agentflow/js/overview.ts
 import { confirmDialog as confirmDialog3, copyText as copyText2 } from "/shared/dist/shared.mjs";
@@ -2020,6 +2179,7 @@ var defaultSettingsDeps = () => ({
   invitePeer: api.invitePeer,
   acceptPeer: api.acceptPeer,
   revokePeer: api.revokePeer,
+  moveWork: api.moveWork,
   pickDir: (start) => pickDirectory(start),
   notify: (m) => void showToast4(m, "success")
 });
@@ -2209,6 +2369,68 @@ var SettingsView = class {
     );
   }
   /** renderPeers lists paired nodes and offers invite/accept/revoke (AF-24). */
+  moveForm(peer) {
+    const project = textInput("transfer_project", "", { placeholder: "Project slug" });
+    const direction = selectInput("transfer_direction", [["send", `Move to ${peer}`], ["pull", `Move from ${peer} to this node`]], "send");
+    const effort = textInput("transfer_effort", "", { placeholder: "Effort ID (blank for project)" });
+    const status = h("span", { attrs: { role: "status" } });
+    const recovery = h("div");
+    let approved = "", id = "", busy = false;
+    const action = button("Check move", () => {
+      void submit();
+    }, { field: "peer-transfer" });
+    const submit = async (keep) => {
+      const move = this.deps.moveWork;
+      if (busy || !move) return;
+      const slug = project.value.trim(), num = effort.value.trim();
+      if (!slug || num && (!/^\d+$/.test(num) || !Number.isSafeInteger(Number(num)) || Number(num) < 1)) {
+        status.textContent = "Enter a project and an optional positive effort ID.";
+        return;
+      }
+      const pull = direction.value === "pull";
+      const target = pull ? "this node" : peer;
+      const scope = JSON.stringify([slug, num, pull]);
+      const preview = approved !== scope;
+      if (preview) {
+        id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (v) => v.toString(16).padStart(2, "0")).join("");
+      }
+      busy = true;
+      action.setAttribute("disabled", "");
+      try {
+        const result = await move(peer, {
+          project: slug,
+          effort: keep ?? (num ? Number(num) : void 0),
+          request_id: id,
+          preview,
+          pull,
+          keep_local: keep ? true : void 0
+        });
+        if (Array.isArray(result)) {
+          status.textContent = result.map((r) => `Effort ${r.effort}: ${r.blocker || r.status}`).join(" \xB7 ") || "Future placement recorded.";
+          action.textContent = "Refresh move";
+          replace(recovery, ...result.filter((r) => r.status === "draining" && r.effort).map((r) => button(`Keep effort ${r.effort} at its source`, () => {
+            void submit(r.effort);
+          })));
+        } else if (result.compatible) {
+          approved = scope;
+          action.textContent = "Confirm move";
+          status.textContent = num ? `Move effort ${num} to ${target}.` : `Move open and future efforts to ${target}.`;
+        }
+      } catch (error) {
+        status.textContent = error instanceof Error ? error.message : "Move unavailable";
+      } finally {
+        busy = false;
+        action.removeAttribute("disabled");
+      }
+    };
+    for (const input of [project, effort, direction]) input.addEventListener("input", () => {
+      approved = "";
+      action.textContent = "Check move";
+      status.textContent = "";
+      replace(recovery);
+    });
+    return h("div", { class: "inline-row" }, direction, project, effort, action, status, recovery);
+  }
   async renderPeers() {
     const d = this.deps;
     if (!d.peers) return;
@@ -2227,6 +2449,7 @@ var SettingsView = class {
       h("code", { text: `${p.name} -> ${p.base_url}` }),
       badge(p.enabled ? "enabled" : "off", p.enabled ? "ok" : "warn"),
       h("span", { class: "field-hint", text: p.last_error || (p.last_ok ? `last ok ${new Date(p.last_ok * 1e3).toLocaleString()}` : "never reached") }),
+      this.moveForm(p.name),
       button("Revoke", () => {
         void (async () => {
           try {
@@ -4157,7 +4380,7 @@ var Board = class {
 function mountBoard(host, slug) {
   const panel = document.getElementById("stream-panel");
   if (!panel) throw new Error("board: #stream-panel is missing from the page");
-  return new Board(host, panel, slug, defaultBoardDeps(), defaultStreamDeps()).mount();
+  return withPeerVisibility(host, (local) => new Board(local, panel, slug, defaultBoardDeps(), defaultStreamDeps()).mount(), slug);
 }
 
 // web/agentflow/js/history.ts
@@ -6781,7 +7004,7 @@ var TABS = [
   {
     id: "overview",
     label: "Overview",
-    mount: (host) => new Overview(host, defaultDeps((slug) => showTab("project", slug))).mount()
+    mount: (host) => withPeerVisibility(host, (local) => new Overview(local, defaultDeps((slug) => showTab("project", slug))).mount())
   },
   { id: "project", label: "Project", mount: mountProjectTab },
   { id: "backlog", label: "Backlog", mount: (host) => new Backlog(host, defaultBacklogDeps((slug) => showTab("project", slug))).mount() },

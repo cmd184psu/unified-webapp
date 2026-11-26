@@ -14,6 +14,7 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/peerclient"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 	"cmd184psu/unified-webapp/internal/platform/broker"
 )
@@ -62,16 +63,24 @@ type ReviewRunner interface {
 
 // API serves the agentflow routes.
 type API struct {
-	deps Deps
+	deps       Deps
+	transferOS string // optional host override for the two-node fixture
 	// bus carries the event stream (RC5, UI3).
 	bus *broker.Broker
 
 	mu sync.Mutex
 	oc OpenCodeStatus
+
+	peerMu         sync.Mutex
+	peerBoardCache map[string]peerBoardNode
+	peerSampleMu   sync.Mutex
+	peerSample     peerclient.Visibility
 	// pulls cancels the running model installs by id (H6).
 	pulls map[int64]context.CancelFunc
 	// restart is the restart waiting for running work to end, if any.
-	restart restartState
+	restart      restartState
+	resultCursor [2]string
+	resultPollMu sync.Mutex
 }
 
 // OpenCodeStatus is the result of the last opencode version probe.
@@ -149,6 +158,7 @@ func Patterns() []string {
 // Register adds the routes to mux. Every path under /api/ that no route claims
 // answers a JSON 404 instead of falling through to the static handler.
 func (a *API) Register(mux muxer) {
+	mux = peerRouteMux{muxer: mux, api: a}
 	mux.HandleFunc("GET /api/health", a.health)
 	a.registerProjects(mux)
 	a.registerBackends(mux)
@@ -173,6 +183,8 @@ func (a *API) Register(mux muxer) {
 	a.registerCoord(mux)
 	a.registerReviews(mux)
 	a.registerPeers(mux)
+	a.registerPeerVisibility(mux)
+	a.registerPeerResults(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 	})

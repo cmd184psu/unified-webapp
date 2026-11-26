@@ -100,6 +100,14 @@ func (e *Engine) Attention(ctx context.Context) ([]AttentionItem, error) {
 	}
 	out = append(out, e.seatAttention(ctx)...)
 	out = append(out, e.peerAttention(ctx)...)
+	blockers, err := s.PeerResultBlockers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range blockers {
+		out = append(out, AttentionItem{Project: b.Project, Effort: b.Effort, Kind: "peer_result_blocked",
+			Message: peerResultBlockerMessage(b.Code), Since: b.At})
+	}
 	out = append(out, e.diskLowAttention(ctx)...)
 	out = append(out, e.coordinatorAttention(ctx)...)
 	out = append(out, e.unconfinedAttention(ctx)...)
@@ -343,4 +351,17 @@ func (e *Engine) peerAttention(ctx context.Context) []AttentionItem {
 		}
 	}
 	return out
+}
+
+func peerResultBlockerMessage(code string) string {
+	switch code {
+	case store.PeerResultEvidence:
+		return "Peer result evidence is missing. Check the execution node's approved task and merge reports."
+	case store.PeerResultConflict:
+		return "Peer result conflicts with local integration. Resolve the conflicting changes, then retry the saved result."
+	case store.PeerResultVerify:
+		return "Local verification rejected the peer result. Check the native merge verification report before retrying."
+	default:
+		return "Project policy blocked the peer result. Check the project grant, approved queue and verification requirements."
+	}
 }

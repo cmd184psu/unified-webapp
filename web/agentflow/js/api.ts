@@ -10,6 +10,48 @@ import { alertDialog } from '@shared';
 export type RunState = 'stopped' | 'running' | 'pausing' | 'paused';
 export type RunOp = 'start' | 'pause' | 'stop' | 'run-one';
 
+export interface PeerBoardNode {
+  peer?: string;
+  name: string;
+  last_ok?: number;
+  stale: boolean;
+  issue?: string;
+  visibility?: {
+    platform: string;
+    architecture: string;
+    capabilities: string[];
+    host?: {
+      sampled_at: number;
+      cores: number;
+      load_1m: number | null;
+      memory_free_bytes: number | null;
+      memory_total_bytes: number | null;
+      memory_method?: string;
+      disk_free_bytes: number | null;
+      disk_total_bytes: number | null;
+      executing_stages: number | null;
+    };
+    capacity: Array<{ name: string; slots: number; running: number | null }>;
+    blocker?: string;
+    projects: Array<{
+      slug: string;
+      efforts: Array<{
+        id: number;
+        title: string;
+        status: string;
+        run_state: string;
+        progress: Record<string, number>;
+        blockers: Array<{ task?: string; kind: string }>;
+      }>;
+    }>;
+  };
+}
+
+export interface PeerBoardView {
+  local: PeerBoardNode;
+  peers: PeerBoardNode[];
+}
+
 export interface Effort {
   id: number;
   project: string;
@@ -961,6 +1003,7 @@ export interface PeersView {
 // ─── Typed endpoints ────────────────────────────────────────────────────────
 
 export const api = {
+  peerBoard: (opts?: FetchOptions) => apiFetch<PeerBoardView>('/api/peer-board', opts),
   // Health and opencode
   health: (o?: FetchOptions): Promise<Health> => get('/api/health', o),
   attention: (o?: FetchOptions): Promise<AttentionItem[]> => get('/api/attention', o),
@@ -1049,6 +1092,7 @@ export const api = {
   invitePeer: (name: string): Promise<{ code: string; a_url: string }> => send('POST', '/api/peers/invite', { name }),
   acceptPeer: (p: { a_url: string; code: string; name: string; b_url?: string; host_header?: string }): Promise<unknown> =>
     send('POST', '/api/peers/accept', p),
+  moveWork: (name: string, body: { request_id: string; project: string; effort?: number; preview: boolean; keep_local?: boolean; pull?: boolean }): Promise<{compatible: boolean} | Array<{effort?: number; status: string; blocker?: string}>> => send('POST', `/api/peers/${enc(name)}/delegate`, body),
   revokePeer: (name: string): Promise<unknown> => send('DELETE', `/api/peers/${enc(name)}`),
 
   modelStats: (project = ''): Promise<ModelStat[]> => get(`/api/stats/models${project ? `?project=${enc(project)}` : ''}`),

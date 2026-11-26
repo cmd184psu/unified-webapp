@@ -209,4 +209,16 @@ test('H1: a cancelled picker adds nothing', async () => {
   stop();
 });
 
+test('moving a project previews placement and confirms the same request', async () => {
+ const requests: Array<{request_id:string;project:string;effort?:number;preview:boolean}> = [];
+ const t=harness({peers:async()=>({peers:[{name:'builder',base_url:'https://fixture',host_header:'',protocol:1,enabled:true}]}),
+ moveWork:async(peer,body)=>{eq(peer,'builder');requests.push(body);return body.preview?{compatible:true}:[{status:'draining'}];}});
+ const stop=t.view.mount();await flush();
+ byField(t.host,'transfer_project').value='game';
+ button(t.host,'Check move').click();await flush();
+ ok(t.host.textContent.includes('open and future efforts'),'placement scope shown before confirmation');
+ button(t.host,'Confirm move').click();await flush();
+ eq(requests.length,2);eq(requests[0].preview,true);eq(requests[1].preview,false);
+ eq(requests[0].request_id,requests[1].request_id);eq(requests[1].effort,undefined);stop();
+});
 void run('agentflow-settings');

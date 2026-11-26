@@ -428,8 +428,15 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("POST", "/api/projects/_all_", `{"confirm":true}`, 200)
 	ok("GET", "/api/projects/demo", "", 404)
 
+	for _, path := range []string{"/api/peers/foo/delegate", "/api/peer/delegate", "/api/peer/delegate/preflight", "/api/peer/delegate/placement", "/api/peer/delegate/request"} {
+		ok("POST", path, "{}", 403)
+	}
+	ok("PUT", "/api/peers/foo/projects/demo/transfer", "{}", 403)
 	// AF-24 peer routes (peers disabled by default -> 404, except unpair/status).
 	ok("GET", "/api/peers", "", 404)
+	ok("GET", "/api/peer-board", "", 404)
+	ok("GET", "/api/peers/foo/projects", "", 404)
+	ok("PUT", "/api/peers/foo/projects/demo", `{"allowed":true}`, 404)
 	ok("POST", "/api/peers/invite", `{"name":"x"}`, 404)
 	ok("POST", "/api/peers/accept", `{"a_url":"http://x","code":"y","name":"z"}`, 404)
 	ok("GET", "/api/peers/foo/status", "", 404)
@@ -439,6 +446,10 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("POST", "/api/peer/unpair", `{}`, 404)
 	ok("POST", "/api/peer/rotate", `{}`, 404)
 	ok("GET", "/api/peer/status", "", 401)
+	ok("GET", "/api/peer/results/result/manifest", "", 404)
+	ok("GET", "/api/projects/gone/efforts/1/peer-result", "", 404)
+	ok("POST", "/api/projects/gone/efforts/1/peer-result/result/retry", "", 404)
+	ok("POST", "/api/projects/gone/efforts/1/peer-result/dependencies", "", 404)
 
 	var missing []string
 	for _, p := range api.Patterns() {
