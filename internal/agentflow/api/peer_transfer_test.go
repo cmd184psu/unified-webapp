@@ -178,6 +178,13 @@ func TestProjectTransferLostAckRestartAndHandback(t *testing.T) {
 	att, err := s.StartAttempt(ctx, task, "normal", "", "worker")
 	moveMust(t, err)
 	b.api.transferOS = "linux"
+	// A completed compiler stage still has output the local driver must consume.
+	a.sql("UPDATE efforts SET status='compiling' WHERE id=?", active.ID)
+	a.call("builder", moveScope{Request: strings.Repeat("9", 32), Project: "game", Effort: active.ID}, 409)
+	if a.count("SELECT count(*) FROM peer_moves") != 0 {
+		t.Fatal("in-flight compiler session was fenced")
+	}
+	a.sql("UPDATE efforts SET status='running' WHERE id=?", active.ID)
 	a.sql("UPDATE tasks SET prompt='Mac-only GUI verification' WHERE id=?", task)
 	blocked := moveScope{Request: strings.Repeat("f", 32), Project: "game", Preview: true}
 	a.call("builder", blocked, 409)

@@ -305,8 +305,18 @@ func transferSchema() string {
 // Unmerged repair work lives in a machine-local worktree. The origin keeps
 // ownership until it is integrated or the operator requests a clean retry.
 func (s *Store) TransferPortable(ctx context.Context, effort int64) error {
+	return transferPortable(ctx, s.db, effort)
+}
+func transferPortable(ctx context.Context, q querier, effort int64) error {
+	var pending bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM efforts WHERE id=? AND status IN ('planning','compiling')) OR COALESCE((SELECT action='frd.draft' FROM events WHERE subject_type='effort' AND subject_id=CAST(? AS TEXT) AND action IN ('frd.draft','frd.draft.done','frd.draft.failed') ORDER BY id DESC LIMIT 1),0)`, effort, effort).Scan(&pending); err != nil {
+		return err
+	}
+	if pending {
+		return errors.New("finish the current drafting, planning or compilation session before moving")
+	}
 	var repair, child bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM attempts a WHERE a.task IN (`+taskScope+`) AND a.outcome IN ('failed','blocked','policy_violation') AND a.worktree<>'' AND NOT EXISTS(SELECT 1 FROM attempts later WHERE later.task=a.task AND later.n>a.n) AND NOT EXISTS(SELECT 1 FROM task_resets r WHERE r.task=a.task AND r.clean=1 AND r.after_attempt_id>=a.id)), EXISTS(SELECT 1 FROM frd_parts WHERE effort=? AND started_effort<>0)`, effort, effort).Scan(&repair, &child)
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM attempts a WHERE a.task IN (`+taskScope+`) AND a.outcome IN ('failed','blocked','policy_violation') AND a.worktree<>'' AND NOT EXISTS(SELECT 1 FROM attempts later WHERE later.task=a.task AND later.n>a.n) AND NOT EXISTS(SELECT 1 FROM task_resets r WHERE r.task=a.task AND r.clean=1 AND r.after_attempt_id>=a.id)), EXISTS(SELECT 1 FROM frd_parts WHERE effort=? AND started_effort<>0)`, effort, effort).Scan(&repair, &child)
 	if err != nil {
 		return err
 	}

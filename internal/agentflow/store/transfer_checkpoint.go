@@ -91,6 +91,9 @@ func (s *Store) FreezeTransfer(ctx context.Context, d Delegation, base string, e
 		if state != "draining" {
 			return nil
 		}
+		if err := transferPortable(ctx, tx, d.Effort); err != nil {
+			return err
+		}
 		cp, err := snapshotTransfer(ctx, tx, d.Effort)
 		if err != nil {
 			return err
@@ -160,6 +163,8 @@ func (c TransferCheckpoint) Validate(source int64) error {
 				v := *row[i]
 				switch {
 				case t.name == "efforts" && col == "id" && v != strconv.FormatInt(source, 10), t.name == "attempts" && col == "outcome" && v == "", t.name == "stages" && col == "state" && v != "done", col == "started_effort" && v != "0":
+					return ErrConflict
+				case t.name == "efforts" && col == "status" && (v == "planning" || v == "compiling" || v == "complete" || v == "abandoned"):
 					return ErrConflict
 				case col == "task_key" && !transferKey.MatchString(v):
 					return ErrConflict
