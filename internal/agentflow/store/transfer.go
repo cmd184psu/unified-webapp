@@ -18,6 +18,7 @@ ALTER TABLE efforts ADD COLUMN execution_peer TEXT NOT NULL DEFAULT '';
 DROP INDEX idx_efforts_one_active;
 CREATE UNIQUE INDEX idx_efforts_one_active ON efforts(project)
  WHERE execution_peer='' AND status NOT IN ('complete','abandoned','ready');
+CREATE TABLE peer_transfer_access(peer TEXT NOT NULL,project TEXT NOT NULL,PRIMARY KEY(peer,project),FOREIGN KEY(peer,project) REFERENCES peer_project_access(peer,project) ON DELETE CASCADE);
 CREATE TABLE peer_moves (
  id TEXT PRIMARY KEY, peer TEXT NOT NULL, project TEXT NOT NULL REFERENCES projects(slug) ON DELETE CASCADE,
  effort INTEGER NOT NULL, created INTEGER NOT NULL
@@ -25,7 +26,7 @@ CREATE TABLE peer_moves (
 CREATE TABLE peer_placements (
  project TEXT PRIMARY KEY REFERENCES projects(slug) ON DELETE CASCADE, request TEXT NOT NULL REFERENCES peer_moves(id) ON DELETE CASCADE
 );
-CREATE TABLE peer_placement_receipts(id TEXT PRIMARY KEY,peer TEXT NOT NULL,project TEXT NOT NULL);
+CREATE TABLE peer_placement_receipts(id TEXT PRIMARY KEY,peer TEXT NOT NULL,project TEXT NOT NULL,accepted INTEGER NOT NULL);
 ALTER TABLE peer_moves ADD COLUMN placed INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE peer_moves ADD COLUMN previous TEXT NOT NULL DEFAULT '';
 CREATE TABLE delegations (
@@ -166,7 +167,7 @@ func (s *Store) BeginMove(ctx context.Context, actor, id, peer, project string, 
 			if pending {
 				return ErrConflict
 			}
-			if _, err = tx.ExecContext(ctx, "UPDATE peer_moves SET previous=COALESCE((SELECT id FROM peer_placement_receipts WHERE project=? ORDER BY rowid DESC LIMIT 1),'') WHERE id=?", project, id); err != nil {
+			if _, err = tx.ExecContext(ctx, "UPDATE peer_moves SET previous=COALESCE((SELECT id FROM peer_placement_receipts WHERE project=? AND accepted=1 ORDER BY rowid DESC LIMIT 1),'') WHERE id=?", project, id); err != nil {
 				return err
 			}
 
@@ -230,9 +231,10 @@ func (s *Store) PendingPlacements(ctx context.Context) ([]ProjectPlacement, erro
 	return out, rows.Err()
 }
 func (s *Store) RecordPlacement(ctx context.Context, p ProjectPlacement) error {
-	return s.WithTx(ctx, func(tx *sql.Tx) error {
+	accepted := false
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
 		var peer, project string
-		err := tx.QueryRowContext(ctx, "SELECT peer,project FROM peer_placement_receipts WHERE id=?", p.ID).Scan(&peer, &project)
+		err := tx.QueryRowContext(ctx, "SELECT peer,project,accepted FROM peer_placement_receipts WHERE id=?", p.ID).Scan(&peer, &project, &accepted)
 		if err == nil {
 			if peer != p.Peer || project != p.Project {
 				return ErrConflict
@@ -247,15 +249,29 @@ func (s *Store) RecordPlacement(ctx context.Context, p ProjectPlacement) error {
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if current != p.Previous {
-			return ErrConflict
+		accepted = current == p.Previous
+		if accepted && current != "" {
+			var safe bool
+			err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM peer_moves WHERE id=? AND peer=? AND placed=1) AND NOT EXISTS(SELECT 1 FROM delegations WHERE request=? AND status IN ('draining','sending'))`, current, p.Peer, current).Scan(&safe)
+			if err != nil {
+				return err
+			}
+			accepted = safe
+		}
+		if !accepted {
+			_, err = tx.ExecContext(ctx, "INSERT INTO peer_placement_receipts VALUES(?,?,?,0)", p.ID, p.Peer, p.Project)
+			return err
 		}
 		if _, err = tx.ExecContext(ctx, "DELETE FROM peer_placements WHERE project=?", p.Project); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO peer_placement_receipts VALUES(?,?,?)", p.ID, p.Peer, p.Project)
+		_, err = tx.ExecContext(ctx, "INSERT INTO peer_placement_receipts VALUES(?,?,?,1)", p.ID, p.Peer, p.Project)
 		return err
 	})
+	if err == nil && !accepted {
+		return ErrConflict
+	}
+	return err
 }
 
 // Enforce immutability below every write path after an effort leaves this
@@ -274,6 +290,15 @@ func transferSchema() string {
 		}
 	}
 	sql.WriteString(`CREATE TRIGGER peer_task_readonly BEFORE UPDATE ON tasks WHEN EXISTS(SELECT 1 FROM efforts e JOIN queues q ON q.effort=e.id WHERE q.id=OLD.queue AND e.execution_peer NOT IN ('','receiving')) BEGIN SELECT RAISE(ABORT,'effort assigned to peer');END;`)
+	for _, tab := range []string{"overrides", "task_resets", "progress_log", "infra_retries"} {
+		for _, op := range []string{"INSERT", "UPDATE", "DELETE"} {
+			row := "NEW"
+			if op == "DELETE" {
+				row = "OLD"
+			}
+			sql.WriteString("CREATE TRIGGER peer_guard_" + tab + "_" + op + " BEFORE " + op + " ON " + tab + " WHEN EXISTS(SELECT 1 FROM tasks t JOIN queues q ON q.id=t.queue JOIN efforts e ON e.id=q.effort WHERE t.id=" + row + ".task AND e.execution_peer NOT IN ('','receiving')) BEGIN SELECT RAISE(ABORT,'effort assigned to peer');END;")
+		}
+	}
 	return sql.String()
 }
 
@@ -292,4 +317,47 @@ func (s *Store) TransferPortable(ctx context.Context, effort int64) error {
 		return errors.New("resolve linked child efforts before moving")
 	}
 	return nil
+}
+
+func (s *Store) RejectPlacement(ctx context.Context, id string) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM peer_placements WHERE request=? AND EXISTS(SELECT 1 FROM peer_moves WHERE id=? AND placed=0)", id, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE delegations SET status='cancelled',detail='conflicting project move; choose placement again' WHERE request=? AND status='draining' AND EXISTS(SELECT 1 FROM peer_moves WHERE id=? AND placed=0)", id, id); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE peer_moves SET placed=-1 WHERE id=? AND placed=0", id)
+		return err
+	})
+}
+func (s *Store) KeepDrainingEffort(ctx context.Context, peer, project, request string, effort int64) error {
+	res, err := s.db.ExecContext(ctx, "UPDATE delegations SET status='cancelled',detail='kept on source by operator' WHERE peer=? AND project=? AND request=? AND effort=? AND direction='out' AND status IN ('draining','cancelled')", peer, project, request, effort)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return ErrConflict
+	}
+	return err
+}
+
+func (s *Store) PeerTransferAllowed(ctx context.Context, peer, project string) (bool, error) {
+	var ok bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM peer_transfer_access a JOIN peers p ON p.name=a.peer WHERE p.enabled=1 AND a.peer=? AND a.project=?)`, peer, project).Scan(&ok)
+	return ok, err
+}
+func (s *Store) SetPeerTransferAccess(ctx context.Context, actor, peer, project string, allow bool) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		query := "DELETE FROM peer_transfer_access WHERE peer=? AND project=?"
+		if allow {
+			query = "INSERT INTO peer_transfer_access(peer,project) VALUES(?,?) ON CONFLICT DO NOTHING"
+		}
+		if _, err := tx.ExecContext(ctx, query, peer, project); err != nil {
+			return ErrConflict
+		}
+		_, err := AppendEvent(tx, actor, "peer.transfer.access", "project", project, map[string]any{"peer": peer, "allowed": allow})
+		return err
+	})
 }

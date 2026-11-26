@@ -160,3 +160,31 @@ node's backends. Missing probes are JSON null and display as unknown,
 even when a real zero measurement would be meaningful. Both UI regions
 use the shared node sample. Peer polling remains one request per node
 at the configured interval.
+
+## Moving execution
+
+Grant project visibility on both nodes first. An operator can then opt each
+node into execution transfers for that peer and project with
+`PUT /api/peers/{name}/projects/{slug}/transfer` and `{"allowed":true}`.
+A visibility grant alone gives no execution authority. Removing visibility
+also removes the associated transfer grant.
+
+In Settings → Peers, choose the direction, enter the project slug, and
+optionally enter the source effort ID. Check the move to see the destination
+compatibility result, then confirm. Leaving the effort blank changes the
+placement of open and future efforts. The same authenticated agent API is
+`POST /api/peers/{name}/delegate`. For example:
+
+```json
+{"request_id":"69853d6aa74e4148aa11f3911d02bc67","project":"game","effort":21,"pull":true,"preview":true}
+```
+
+Use the same request ID with preview false to commit and refresh. Pull selects
+the paired node as the source. The receiving project needs the pinned base.
+Integration commits above it are sent with the checkpoint. Unmerged repair
+work and linked child efforts require disposition at the source. During
+draining, “Keep effort at its source” cancels that unsent effort. The API uses
+`keep_local:true` with the original request and source effort ID. After the
+checkpoint enters the outbox, retries use the frozen payload until the receiver
+acknowledges it. A subsequent move back preserves the original local effort
+and task identities.

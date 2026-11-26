@@ -371,7 +371,7 @@ func (e *Engine) dispatchOne(ctx context.Context, v *view, p store.Project) (boo
 			errs = append(errs, e.setWaiting(ctx, t, reason))
 			continue
 		}
-		done, ok := e.runs.Admit(ctx, p.Slug)
+		done, ok := e.runs.admit(ctx, p.Slug, ef.ID)
 		if !ok {
 			return false, errors.Join(errs...)
 		}

@@ -5,6 +5,11 @@ package api
 
 import (
 	"bytes"
+	"cmd184psu/unified-webapp/internal/agentflow/engine"
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
+	"cmd184psu/unified-webapp/internal/platform/config"
+	"cmd184psu/unified-webapp/internal/taskmaster"
+	"context"
 
 	"encoding/json"
 	"fmt"
@@ -28,6 +33,7 @@ type transferNode struct {
 	t         *testing.T
 	dir, repo string
 	mu        sync.RWMutex
+	tm        *taskmaster.Engine
 	api       *API
 	server    *httptest.Server
 	lose      atomic.Bool
@@ -61,7 +67,7 @@ func testNode(t *testing.T, repo string) *transferNode {
 		}
 		mux.ServeHTTP(w, r)
 	}))
-	t.Cleanup(func() { n.server.Close(); n.api.deps.Store.Close() })
+	t.Cleanup(func() { n.server.Close(); n.close() })
 	s := n.api.deps.Store
 	moveMust(t, s.UpdateSettings(t.Context(), "fixture", map[string]string{"peers_enabled": "on"}))
 	moveMust(t, s.CreateProject(t.Context(), "fixture", store.Project{Slug: "game", RepoPath: repo, ModelScope: "local"}))
@@ -71,14 +77,21 @@ func (n *transferNode) restart() {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.api != nil {
-		n.api.deps.Store.Close()
+		n.close()
 	}
 	s, err := store.Open(filepath.Join(n.dir, "agentflow.db"))
 	moveMust(n.t, err)
 	git, err := gitsvc.New(n.dir)
 	moveMust(n.t, err)
-	n.api = New(Deps{Store: s, Git: git, DataDir: n.dir})
+	cfg := config.TaskmasterConfig{StaticDir: n.dir, DBPath: filepath.Join(n.dir, "tm.db"), ProgressIntervalMs: 50}
+	n.tm, err = taskmaster.Open(cfg, taskmaster.OpenOptions{})
+	moveMust(n.t, err)
+	eng, err := engine.New(engine.Deps{Store: s, Host: n.tm, Runner: runner.NewFake(), DataDir: n.dir, TestWidthZero: true})
+	moveMust(n.t, err)
+	moveMust(n.t, eng.Start(context.Background()))
+	n.api = New(Deps{Store: s, Engine: eng, Git: git, DataDir: n.dir})
 }
+func (n *transferNode) close() { n.api.deps.Engine.Close(); n.tm.Close(); n.api.deps.Store.Close() }
 func (n *transferNode) pair(name string, other *transferNode, out, in string) {
 	t := n.t
 	s := n.api.deps.Store
@@ -86,6 +99,7 @@ func (n *transferNode) pair(name string, other *transferNode, out, in string) {
 	moveMust(t, n.api.writePeerKey(name, out))
 	moveMust(t, s.StoreInboundKey(t.Context(), name, sha256Hex(in)))
 	moveMust(t, s.SetPeerProjectAccess(t.Context(), "fixture", name, "game", true))
+	moveMust(t, s.SetPeerTransferAccess(t.Context(), "fixture", name, "game", true))
 }
 func (n *transferNode) call(peer string, in moveScope, code int) []store.Delegation {
 	t := n.t
@@ -156,6 +170,7 @@ func TestProjectTransferLostAckRestartAndHandback(t *testing.T) {
 	git(wt.Path, "-c", "user.name=fixture", "-c", "user.email=a@example.org", "commit", "-qm", "first result")
 	tip := git(wt.Path, "rev-parse", "HEAD")
 	a.sql("UPDATE efforts SET status='running',run_state='running',base_commit=?,integration_branch=? WHERE id=?", base, branch, active.ID)
+	moveMust(t, a.api.deps.Engine.Runs().Start(ctx, "fixture", "game"))
 	localTasks, err := s.ListTasks(ctx, active.ID)
 	moveMust(t, err)
 	task := localTasks[0].ID
@@ -188,10 +203,17 @@ func TestProjectTransferLostAckRestartAndHandback(t *testing.T) {
 	if b.count("SELECT count(*) FROM delegations WHERE direction='in'") != 2 {
 		t.Fatal("destination did not accept both efforts")
 	}
+	if a.api.deps.Engine.Runs().State("game") != "stopped" || b.api.deps.Engine.Runs().State("game") != "running" {
+		t.Fatal("native controllers did not change owners before acknowledgment")
+	}
 	a.restart()
 	b.restart()
 	b.lose.Store(false)
 	a.api.recoverMoves(ctx)
+	b.api.recoverMoves(ctx)
+	if b.api.deps.Engine.Runs().State("game") != "running" {
+		t.Fatal("receiver restart stranded native run")
+	}
 	rows = a.call("builder", scope, 202)
 	remote := rows[1].RemoteEffort
 	if remote <= 0 || rows[1].Status != "running" || rows[1].BaseCommit != base {
@@ -210,7 +232,7 @@ func TestProjectTransferLostAckRestartAndHandback(t *testing.T) {
 		t.Fatalf("future placement: %v %v", fenced, err)
 	}
 	a.sql("UPDATE efforts SET status='ready' WHERE id=?", future.ID)
-	back := b.call("mac", moveScope{Request: strings.Repeat("b", 32), Project: "game", Effort: remote}, 202)
+	back := a.call("builder", moveScope{Pull: true, Request: strings.Repeat("b", 32), Project: "game", Effort: remote}, 202)
 	if len(back) != 1 || back[0].Status != "running" || back[0].RemoteEffort != active.ID {
 		t.Fatalf("handback: %+v", back)
 	}
@@ -223,4 +245,64 @@ func TestProjectTransferLostAckRestartAndHandback(t *testing.T) {
 	if n := b.count("SELECT count(*) FROM efforts WHERE execution_peer='' AND id=?", remote); n != 0 {
 		t.Fatal("builder still owns effort")
 	}
+	for _, node := range []*transferNode{a, b} {
+		eng := node.api.deps.Engine
+		moveMust(t, eng.AddBackend(ctx, "fixture", store.Backend{Name: "fixture", Host: "http://127.0.0.1:11434", APIType: "ollama", Slots: 1, Models: []store.BackendModel{{Model: "fixture"}, {Model: "reviewer"}}}))
+		moveMust(t, node.api.deps.Store.SetRoleCandidates(ctx, "fixture", "project", "game", "worker", []store.CandidateRef{{Backend: "fixture", Model: "fixture"}}))
+		moveMust(t, node.api.deps.Store.SetRoleCandidates(ctx, "fixture", "project", "game", "reviewer", []store.CandidateRef{{Backend: "fixture", Model: "reviewer"}}))
+		moveMust(t, eng.DispatchOnce(ctx))
+	}
+	if n := a.count("SELECT count(*) FROM stages WHERE role='worker' AND state='queued'"); n != 1 {
+		ts, _ := a.api.deps.Store.ListTasks(ctx, active.ID)
+		ef, _ := a.api.deps.Store.GetEffort(ctx, active.ID)
+		t.Logf("native dispatch diagnostics state=%s effort=%+v tasks=%+v", a.api.deps.Engine.Runs().State("game"), ef, ts)
+	}
+	waitFor(t, "one worker stage on the returned owner", func() bool { return a.count("SELECT count(*) FROM stages WHERE role='worker' AND state='queued'") == 1 })
+	if b.count("SELECT count(*) FROM stages WHERE state IN ('queued','running')") != 0 {
+		t.Fatal("former owner retained a worker slot")
+	}
+	moveMust(t, a.api.deps.Engine.DispatchOnce(ctx))
+	if a.count("SELECT count(*) FROM attempts WHERE outcome=''") != 1 {
+		t.Fatal("native retry admitted duplicate work")
+	}
+
+}
+
+func TestTransferPlacementConflictCancellationAndDenial(t *testing.T) {
+	ctx := t.Context()
+	gitRepo := func() string {
+		dir := t.TempDir()
+		_, err := moveGit(ctx, dir, nil, "init", "-q")
+		moveMust(t, err)
+		_, err = moveGit(ctx, dir, nil, "-c", "user.name=fixture", "-c", "user.email=f@example.org", "commit", "-qm", "base", "--allow-empty")
+		moveMust(t, err)
+		return dir
+	}
+	a, b := testNode(t, gitRepo()), testNode(t, gitRepo())
+	a.pair("builder", b, "fixture-outbound-A", "fixture-outbound-B")
+	b.pair("mac", a, "fixture-outbound-B", "fixture-outbound-A")
+	left, right := strings.Repeat("c", 32), strings.Repeat("d", 32)
+	moveMust(t, a.api.deps.Store.BeginMove(ctx, "fixture", left, "builder", "game", 0))
+	moveMust(t, b.api.deps.Store.BeginMove(ctx, "fixture", right, "mac", "game", 0))
+	if err := a.api.syncPlacements(ctx, left); err == nil {
+		t.Fatal("simultaneous move on both nodes should conflict")
+	}
+	// The counterpart may now safely win; replaying the rejected intent cannot reinstall placement.
+	moveMust(t, b.api.syncPlacements(ctx, right))
+	if a.count("SELECT count(*) FROM peer_placements") != 0 || b.count("SELECT count(*) FROM peer_placements") != 1 {
+		t.Fatal("placement conflict left two pending owners")
+	}
+	a.call("builder", moveScope{Request: strings.Repeat("1", 32), Project: "game"}, 202)
+	if a.count("SELECT count(*) FROM peer_placements") != 1 || b.count("SELECT count(*) FROM peer_placements") != 0 {
+		t.Fatal("empty project handback did not move future placement")
+	}
+	s := a.api.deps.Store
+	e, err := s.CreateEffort(ctx, "fixture", "game", "future", false)
+	moveMust(t, err)
+	a.call("builder", moveScope{Request: strings.Repeat("1", 32), Project: "game", Effort: e.ID, KeepLocal: true}, 202)
+	if fenced, err := s.TransferFenced(ctx, e.ID); err != nil || fenced {
+		t.Fatal("unsent effort still fenced")
+	}
+	moveMust(t, s.SetPeerProjectAccess(ctx, "fixture", "builder", "game", false))
+	a.call("builder", moveScope{Request: strings.Repeat("2", 32), Project: "game", Effort: e.ID}, 403)
 }

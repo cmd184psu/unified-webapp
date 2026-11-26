@@ -2371,47 +2371,65 @@ var SettingsView = class {
   /** renderPeers lists paired nodes and offers invite/accept/revoke (AF-24). */
   moveForm(peer) {
     const project = textInput("transfer_project", "", { placeholder: "Project slug" });
+    const direction = selectInput("transfer_direction", [["send", `Move to ${peer}`], ["pull", `Move from ${peer} to this node`]], "send");
     const effort = textInput("transfer_effort", "", { placeholder: "Effort ID (blank for project)" });
     const status = h("span", { attrs: { role: "status" } });
+    const recovery = h("div");
     let approved = "", id = "", busy = false;
     const action = button("Check move", () => {
-      void (async () => {
-        if (busy || !this.deps.moveWork) return;
-        const slug = project.value.trim(), num = effort.value.trim(), scope = JSON.stringify([slug, num]);
-        if (!slug || num !== "" && (!/^\d+$/.test(num) || !Number.isSafeInteger(Number(num)) || Number(num) < 1)) {
-          status.textContent = "Enter a project and an optional positive effort ID.";
-          return;
-        }
-        const preview = approved !== scope;
-        if (preview) {
-          id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (v) => v.toString(16).padStart(2, "0")).join("");
-        }
-        busy = true;
-        action.setAttribute("disabled", "");
-        try {
-          const result = await this.deps.moveWork(peer, { project: slug, effort: num ? Number(num) : void 0, request_id: id, preview });
-          if (Array.isArray(result)) {
-            status.textContent = result.map((r) => r.blocker || r.status).join(", ") || "Future placement recorded.";
-            action.textContent = "Refresh move";
-          } else if (result.compatible) {
-            approved = scope;
-            action.textContent = "Confirm move";
-            status.textContent = num ? `Move effort ${num} to ${peer}.` : `Move open and future efforts to ${peer}.`;
-          }
-        } catch (error) {
-          status.textContent = error instanceof Error ? error.message : "Move unavailable";
-        } finally {
-          busy = false;
-          action.removeAttribute("disabled");
-        }
-      })();
+      void submit();
     }, { field: "peer-transfer" });
-    for (const input of [project, effort]) input.addEventListener("input", () => {
+    const submit = async (keep) => {
+      const move = this.deps.moveWork;
+      if (busy || !move) return;
+      const slug = project.value.trim(), num = effort.value.trim();
+      if (!slug || num && (!/^\d+$/.test(num) || !Number.isSafeInteger(Number(num)) || Number(num) < 1)) {
+        status.textContent = "Enter a project and an optional positive effort ID.";
+        return;
+      }
+      const pull = direction.value === "pull";
+      const target = pull ? "this node" : peer;
+      const scope = JSON.stringify([slug, num, pull]);
+      const preview = approved !== scope;
+      if (preview) {
+        id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (v) => v.toString(16).padStart(2, "0")).join("");
+      }
+      busy = true;
+      action.setAttribute("disabled", "");
+      try {
+        const result = await move(peer, {
+          project: slug,
+          effort: keep ?? (num ? Number(num) : void 0),
+          request_id: id,
+          preview,
+          pull,
+          keep_local: keep ? true : void 0
+        });
+        if (Array.isArray(result)) {
+          status.textContent = result.map((r) => `Effort ${r.effort}: ${r.blocker || r.status}`).join(" \xB7 ") || "Future placement recorded.";
+          action.textContent = "Refresh move";
+          replace(recovery, ...result.filter((r) => r.status === "draining" && r.effort).map((r) => button(`Keep effort ${r.effort} at its source`, () => {
+            void submit(r.effort);
+          })));
+        } else if (result.compatible) {
+          approved = scope;
+          action.textContent = "Confirm move";
+          status.textContent = num ? `Move effort ${num} to ${target}.` : `Move open and future efforts to ${target}.`;
+        }
+      } catch (error) {
+        status.textContent = error instanceof Error ? error.message : "Move unavailable";
+      } finally {
+        busy = false;
+        action.removeAttribute("disabled");
+      }
+    };
+    for (const input of [project, effort, direction]) input.addEventListener("input", () => {
       approved = "";
       action.textContent = "Check move";
       status.textContent = "";
+      replace(recovery);
     });
-    return h("div", { class: "inline-row" }, project, effort, action, status);
+    return h("div", { class: "inline-row" }, direction, project, effort, action, status, recovery);
   }
   async renderPeers() {
     const d = this.deps;

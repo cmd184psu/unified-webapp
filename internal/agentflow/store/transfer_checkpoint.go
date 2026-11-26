@@ -187,7 +187,7 @@ func (s *Store) AcceptTransfer(ctx context.Context, d Delegation, digest, branch
 	var local int64
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
 		var granted bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM peer_project_access a JOIN peers p ON p.name=a.peer WHERE p.enabled=1 AND a.peer=? AND a.project=?)`, d.Peer, d.Project).Scan(&granted); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM peer_transfer_access a JOIN peers p ON p.name=a.peer WHERE p.enabled=1 AND a.peer=? AND a.project=?)`, d.Peer, d.Project).Scan(&granted); err != nil {
 			return err
 		}
 		if !granted {

@@ -69,6 +69,8 @@ const protocolVersion = 1
 
 func (a *API) registerPeers(mux muxer) {
 	// Management (platform gate, module agentflow).
+	mux.HandleFunc("PUT /api/peers/{name}/projects/{slug}/transfer", a.transferAccess)
+	mux.HandleFunc("POST /api/peer/delegate/request", a.requestedMove)
 	mux.HandleFunc("POST /api/peers/{name}/delegate", a.moveWork)
 	mux.HandleFunc("POST /api/peer/delegate", a.receiveMove)
 	mux.HandleFunc("POST /api/peer/delegate/placement", a.receivePlacement)
