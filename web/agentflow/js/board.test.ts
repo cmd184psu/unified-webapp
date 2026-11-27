@@ -483,6 +483,26 @@ test('F3: the Ready to merge card shows the branch, commits, file count, diffsta
   stop();
 });
 
+test('native release receipts show the branch, commit or blocker and omit manual commands', async () => {
+  for (const [state, heading] of [['merged', 'Merged locally'], ['prepared', 'Local merge prepared'], ['blocked', 'Local merge blocked']] as const) {
+    const w = mixed();
+    const release = { state, branch: 'release/test',
+      ...(state === 'blocked' ? { reason: 'Branch moved' } : { candidate: { base: 'old', source: 'effort', commit: 'abcdef123456' } }) };
+    w.effort = state === 'merged'
+      ? effort({ status: 'complete', run_state: 'stopped' })
+      : effort({ status: 'running', release });
+    const t = harness(w, { gitCommands: async () => ({ commands: ['manual command'], release }) });
+    const stop = t.board.mount();
+    await flush();
+    const card = byAttr(t.host, 'data-role', 'git-commands')[0];
+    ok(card.textContent.includes(heading) && card.textContent.includes('release/test'), 'release status');
+    ok(card.textContent.includes(state === 'blocked' ? 'Branch moved' : 'abcdef123456'), 'release detail');
+    eq(byAttr(card, 'data-action', 'copy-command').length, 0);
+    ok(!card.textContent.includes('manual command'), 'manual command hidden');
+    stop();
+  }
+});
+
 test('F3: a complete effort whose git commands cannot be fetched still shows the card with the branch', async () => {
   const w = mixed();
   w.effort = effort({ status: 'complete', run_state: 'stopped', integration_branch: '' });

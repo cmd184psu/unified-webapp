@@ -1218,6 +1218,20 @@ function mergeBranch(ef, git) {
   return git?.branch || ef.integration_branch || `agentflow/effort-${ef.id}`;
 }
 function mergeCard(ef, git, copy) {
+  const release = ef.release ?? git?.release;
+  if (release) {
+    const { state, branch: branch2, candidate, reason } = release;
+    const heading = { merged: "Merged locally", prepared: "Local merge prepared", blocked: "Local merge blocked" }[state];
+    return h(
+      "div",
+      { class: "merge-card", attrs: { "data-role": "git-commands" } },
+      h("h4", { text: heading }),
+      h("p", { text: ef.title }),
+      h("p", { text: `Release branch: ${branch2}` }),
+      candidate ? h("code", { text: candidate.commit }) : null,
+      reason ? h("p", { text: reason }) : null
+    );
+  }
   const branch = mergeBranch(ef, git);
   const files = git?.files;
   return h(
@@ -1410,7 +1424,7 @@ var Overview = class {
         const newest = (await efforts(p.slug)).reduce((m, e) => !m || e.id > m.id ? e : m, void 0);
         if (!newest || newest.status !== "complete") continue;
         this.done.set(p.slug, newest);
-        if (gitCommands && !this.git.has(newest.id)) this.git.set(newest.id, await gitCommands(p.slug, newest.id, { quiet: true }).catch(() => null));
+        if (gitCommands && !newest.release && !this.git.has(newest.id)) this.git.set(newest.id, await gitCommands(p.slug, newest.id, { quiet: true }).catch(() => null));
       } catch {
       }
     }
@@ -1525,6 +1539,7 @@ var Overview = class {
   row(p) {
     const { pct: pct2, text } = progressText(p.progress ?? {});
     const ef = p.effort;
+    const releaseEffort = ef?.release ? ef : this.done.get(p.slug);
     const bar = h("div", { class: "progress-bar-wrap" }, h("div", { class: "progress-bar", attrs: { style: `width: ${pct2}%` } }));
     const work = (p.current ?? []).length > 0 ? (p.current ?? []).map((w) => h("div", { class: "task-item-meta", text: workLine(w) })) : [h("div", { class: "task-item-meta", text: ef ? "no stage running" : "no active effort" })];
     const runnable = p.run_state !== "stopped" || !!ef && ["queue_approved", "running", "paused"].includes(ef.status);
@@ -1552,7 +1567,7 @@ var Overview = class {
       h("div", { class: "progress-pct", text }),
       ...work,
       h("div", { class: "task-item-meta" }, ...buttons, trash),
-      this.done.has(p.slug) ? mergeCard(this.done.get(p.slug), this.git.get(this.done.get(p.slug).id) ?? null, (t) => this.deps.copy?.(t)) : null
+      releaseEffort ? mergeCard(releaseEffort, this.git.get(releaseEffort.id) ?? null, (t) => this.deps.copy?.(t)) : null
     );
   }
 };
@@ -4058,7 +4073,7 @@ var Board = class {
         const detail = await this.deps.task(this.slug, ef.id, key);
         if (this.selected === key && this.current?.id === ef.id) this.detail = detail;
       }
-      if (ef?.status === "complete" && !this.git && this.gitFailed !== ef.id) {
+      if (ef?.status === "complete" && !ef.release && !this.git && this.gitFailed !== ef.id) {
         try {
           this.git = await this.deps.gitCommands(this.slug, ef.id, { quiet: true });
         } catch {
@@ -4359,7 +4374,7 @@ var Board = class {
           ef.run_state !== this.runState && ef.run_state === "running" ? h("span", { class: "field-hint", text: "was running before restart", attrs: { "data-role": "was-running" } }) : null,
           ...controls
         ),
-        ef.status === "complete" ? mergeCard(ef, this.git, this.deps.copy) : null,
+        ef.status === "complete" || ef.release ? mergeCard(ef, this.git, this.deps.copy) : null,
         ef.budget ? budgetBar(ef.budget) : null,
         this.runState === "stopped" && this.stopReason === "budget" ? h(
           "div",
@@ -5833,6 +5848,8 @@ var ProjectForm = class {
     this.drawRepo();
     this.scope = selectInput("model_scope", SCOPES, p?.model_scope ?? "local");
     this.baseBranch = textInput("base_branch", p?.base_branch ?? "", { placeholder: "feature/diplomacy-screen" });
+    this.releaseBranch = textInput("release_branch", p?.release_branch ?? "");
+    this.releaseBranch.addEventListener("input", () => this.bump());
     this.baseBranch.addEventListener("input", () => this.bump());
     this.maxRunning = textInput("max_running_efforts", String(p?.max_running_efforts ?? 1), { type: "number", placeholder: "1" });
     this.maxRunning.addEventListener("input", () => this.bump());
@@ -5898,6 +5915,7 @@ var ProjectForm = class {
       repo_path: this.repoPath,
       model_scope: this.scope.value,
       base_branch: this.baseBranch.value.trim(),
+      release_branch: this.releaseBranch.value.trim(),
       max_running_efforts: Number(this.maxRunning.value) || 1,
       feedback_cmds: this.cmds.read().filter((c) => c !== ""),
       cleanup_enabled: this.cleanup.checked,
@@ -5911,7 +5929,7 @@ var ProjectForm = class {
   async save() {
     this.errors.clear();
     const body = this.body();
-    const attempt = () => this.mode.project ? this.deps.patchProject(this.mode.project.slug, { repo_path: body.repo_path, model_scope: body.model_scope, base_branch: body.base_branch, max_running_efforts: body.max_running_efforts, feedback_cmds: body.feedback_cmds, cleanup_enabled: body.cleanup_enabled, plugins: body.plugins, toolchains: body.toolchains, feedback_env: body.feedback_env, verify_in_copy: body.verify_in_copy, ...this.dodPatch() }, { quiet: true }) : this.deps.createProject(body, { quiet: true });
+    const attempt = () => this.mode.project ? this.deps.patchProject(this.mode.project.slug, { repo_path: body.repo_path, model_scope: body.model_scope, base_branch: body.base_branch, release_branch: body.release_branch, max_running_efforts: body.max_running_efforts, feedback_cmds: body.feedback_cmds, cleanup_enabled: body.cleanup_enabled, plugins: body.plugins, toolchains: body.toolchains, feedback_env: body.feedback_env, verify_in_copy: body.verify_in_copy, ...this.dodPatch() }, { quiet: true }) : this.deps.createProject(body, { quiet: true });
     let saved;
     try {
       saved = await attempt();
@@ -5942,7 +5960,7 @@ var ProjectForm = class {
     this.errors.clear();
     const b = this.body();
     try {
-      await this.deps.patchProject(p.slug, { repo_path: b.repo_path, model_scope: b.model_scope, base_branch: b.base_branch, max_running_efforts: b.max_running_efforts, feedback_cmds: b.feedback_cmds, cleanup_enabled: b.cleanup_enabled, plugins: b.plugins, toolchains: b.toolchains, feedback_env: b.feedback_env, verify_in_copy: b.verify_in_copy, ...this.dodPatch() }, { quiet: true });
+      await this.deps.patchProject(p.slug, { repo_path: b.repo_path, model_scope: b.model_scope, base_branch: b.base_branch, release_branch: b.release_branch, max_running_efforts: b.max_running_efforts, feedback_cmds: b.feedback_cmds, cleanup_enabled: b.cleanup_enabled, plugins: b.plugins, toolchains: b.toolchains, feedback_env: b.feedback_env, verify_in_copy: b.verify_in_copy, ...this.dodPatch() }, { quiet: true });
     } catch (err) {
       this.errors.show(err);
       return false;
@@ -6073,6 +6091,7 @@ var ProjectForm = class {
           e.add("repo_path", fieldRow("Repository", this.repoBtn, "A git repository on this machine; if the folder is not one you are offered git init")).el,
           e.add("model_scope", fieldRow("Model scope", this.scope, "local keeps this project off hosted backends")).el,
           e.add("base_branch", fieldRow("Base branch", this.baseBranch, "A new effort fetches and starts from this branch tip (AF-15); empty uses the clone HEAD")).el,
+          e.add("release_branch", fieldRow("Local release branch", this.releaseBranch, "Leave blank to merge completed efforts manually.")).el,
           e.add("max_running_efforts", fieldRow("Max running efforts", this.maxRunning, "How many efforts of this project may run at once; auto-start uses it as the per-project cap (AF-15)")).el,
           e.add("cleanup_enabled", fieldRow(
             "Cleanup pass",

@@ -1,6 +1,11 @@
 package api
 
-import "testing"
+import (
+	"database/sql"
+	"testing"
+
+	"cmd184psu/unified-webapp/internal/agentflow/store"
+)
 
 func TestProjectReleaseBranchConfig(t *testing.T) {
 	e := newEnv(t, envOpt{})
@@ -21,4 +26,25 @@ func TestProjectReleaseBranchConfig(t *testing.T) {
 	e.field("PATCH", project, `{"release_branch":"main"}`, "release_branch")
 	assertBranch(e.ok("GET", project, nil, 200), "release/next")
 	assertBranch(e.ok("PATCH", project, `{"release_branch":""}`, 200), "")
+}
+
+func TestActiveProjectReleaseReceipt(t *testing.T) {
+	e := newEnv(t, envOpt{})
+	e.ok("POST", "/api/projects", map[string]any{"slug": "p", "repo_path": repo(t), "release_branch": "release/test"}, 201)
+	ef := decode[EffortView](t, e.ok("POST", "/api/projects/p/efforts", map[string]any{"title": "feature"}, 201))
+	err := e.st.WithTx(t.Context(), func(tx *sql.Tx) error {
+		_, err := store.AppendEvent(tx, "engine", "release.blocked", "effort", itoa(ef.ID), map[string]string{"branch": "release/test", "reason": "branch moved"})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	views := decode[[]ProjectView](t, e.ok("GET", "/api/projects", nil, 200))
+	if len(views) != 1 || views[0].Effort == nil || views[0].Effort.ID != ef.ID {
+		t.Fatal("missing active effort")
+	}
+	r := views[0].Effort.Release
+	if r == nil || r.State != "blocked" || r.Branch != "release/test" || r.Reason != "branch moved" {
+		t.Fatalf("receipt = %+v", r)
+	}
 }

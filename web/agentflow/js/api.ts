@@ -54,6 +54,7 @@ export interface PeerBoardView {
 }
 
 export interface Effort {
+  release?: GitCommands['release'];
   id: number;
   project: string;
   title: string;
@@ -144,6 +145,7 @@ export interface ProjectView {
   verify_in_copy?: boolean;
   /** Branch a new effort starts from (AF-15); empty uses the clone HEAD. */
   base_branch?: string;
+  release_branch?: string;
   /** How many efforts of this project may run at once (AF-15). */
   max_running_efforts?: number;
   created: number;
@@ -190,6 +192,7 @@ export interface ProjectInput {
   worker_env?: Record<string, string>;
   verify_in_copy?: boolean;
   base_branch?: string;
+  release_branch?: string;
   max_running_efforts?: number;
 }
 
@@ -693,6 +696,12 @@ export interface PlanView {
 
 /** GET .../git-commands: what to run to merge a complete effort; commits, diffstat and files are optional extras. */
 export interface GitCommands {
+  release?: {
+    state: 'merged' | 'prepared' | 'blocked';
+    branch: string;
+    candidate?: { base: string; source: string; commit: string };
+    reason?: string;
+  };
   commands: string[];
   branch?: string;
   commits?: Array<{ sha: string; subject: string }>;

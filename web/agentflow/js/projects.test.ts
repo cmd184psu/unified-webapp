@@ -67,6 +67,7 @@ test('PJ1: create sends slug, repo_path, scope and the feedback commands as argv
   byField(t.host, 'slug').value = ' demo ';
   await pick(t, '/srv/demo');
   byField(t.host, 'model_scope').value = 'any';
+  byField(t.host, 'release_branch').value = 'release/test';
   byField(t.host, 'cleanup_enabled').checked = true;
   button(t.host, 'Add command').click();
   allByField(t.host, 'feedback_cmd')[0].value = '  go   test ./... ';
@@ -74,7 +75,7 @@ test('PJ1: create sends slug, repo_path, scope and the feedback commands as argv
   allByField(t.host, 'feedback_cmd')[1].value = '   ';
   button(t.host, 'Create project').click();
   await flush();
-  eq(t.bodies.create, { slug: 'demo', repo_path: '/srv/demo', model_scope: 'any', base_branch: '', max_running_efforts: 1, feedback_cmds: ['go test ./...'], cleanup_enabled: true, plugins: [], toolchains: [], feedback_env: {}, verify_in_copy: false });
+  eq(t.bodies.create, { slug: 'demo', repo_path: '/srv/demo', model_scope: 'any', base_branch: '', release_branch: 'release/test', max_running_efforts: 1, feedback_cmds: ['go test ./...'], cleanup_enabled: true, plugins: [], toolchains: [], feedback_env: {}, verify_in_copy: false });
   eq(t.done, ['demo']);
 });
 
@@ -174,15 +175,18 @@ test('a bad feedback row error lands beside the feedback commands, a slug error 
 });
 
 test('edit: the slug is fixed, the save patches, and the role editor shows the global fallback', async () => {
-  const t = harness({}, { project: view('p1') });
+  const t = harness({}, { project: view('p1', { release_branch: 'release/old' }) });
   await t.form.mount();
+  eq(byField(t.host, 'release_branch').value, 'release/old');
+  byField(t.host, 'release_branch').value = '';
+  byField(t.host, 'release_branch').fire('input');
   eq(byField(t.host, 'slug').getAttribute('readonly'), '');
   eq(allByField(t.host, 'feedback_cmd')[0].value, 'go vet ./...');
   const worker = byAttr(t.host, 'data-role-editor', 'worker')[0];
   ok(worker.textContent.includes('Uses the global list: b1/m1'), 'fallback note: ' + worker.textContent);
   await pick(t, '/r/moved');
   await settle();
-  eq(t.bodies.patch, { repo_path: '/r/moved', model_scope: 'local', base_branch: '', max_running_efforts: 1, feedback_cmds: ['go vet ./...'], cleanup_enabled: false, plugins: [], toolchains: [], feedback_env: {}, verify_in_copy: false });
+  eq(t.bodies.patch, { repo_path: '/r/moved', model_scope: 'local', base_branch: '', release_branch: '', max_running_efforts: 1, feedback_cmds: ['go vet ./...'], cleanup_enabled: false, plugins: [], toolchains: [], feedback_env: {}, verify_in_copy: false });
   eq(t.done, []);
   button(t.host, 'Done').click();
   await flush();

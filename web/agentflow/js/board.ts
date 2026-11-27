@@ -197,7 +197,7 @@ export class Board {
         const detail = await this.deps.task(this.slug, ef.id, key);
         if (this.selected === key && this.current?.id === ef.id) this.detail = detail;
       }
-      if (ef?.status === 'complete' && !this.git && this.gitFailed !== ef.id) {
+      if (ef?.status === 'complete' && !ef.release && !this.git && this.gitFailed !== ef.id) {
         try {
           this.git = await this.deps.gitCommands(this.slug, ef.id, { quiet: true });
         } catch {
@@ -447,7 +447,7 @@ export class Board {
         h('div', { class: 'console-header' },
           h('span', { class: 'pane-title', text: 'Progress' }), bar, h('span', { class: 'progress-pct', text }), chip(this.runState), ef.run_state !== this.runState && ef.run_state === 'running'
             ? h('span', { class: 'field-hint', text: 'was running before restart', attrs: { 'data-role': 'was-running' } }) : null, ...controls),
-        ef.status === 'complete' ? mergeCard(ef, this.git, this.deps.copy) : null,
+        ef.status === 'complete' || ef.release ? mergeCard(ef, this.git, this.deps.copy) : null,
         ef.budget ? budgetBar(ef.budget) : null,
         this.runState === 'stopped' && this.stopReason === 'budget'
           ? h('div', { class: 'warn-box', attrs: { 'data-role': 'budget-stop' } },

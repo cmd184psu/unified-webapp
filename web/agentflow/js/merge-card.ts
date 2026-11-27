@@ -1,14 +1,10 @@
-// merge-card.ts — the "Ready to merge" card shown on the Board and the Overview
-// for a complete effort. agentflow only ever writes the effort's own branch, so
-// the card says plainly that main is untouched and lists the commands to run,
-// each with a copy button. Branch, commits and diffstat come from
-// GET .../git-commands and may be missing. All text is placed with h().
+// Shared Board and Overview card for completed efforts.
 
 import type { Effort, GitCommands } from './api.js';
 import { h } from './dom.js';
 import { icon } from './icons.js';
 
-type Merged = Pick<Effort, 'id' | 'title' | 'integration_branch'>;
+type Merged = Pick<Effort, 'id' | 'title' | 'integration_branch' | 'release'>;
 
 /** mergeBranch is the branch the effort's work is on: the server's name, else the effort's own. */
 export function mergeBranch(ef: Merged, git: GitCommands | null): string {
@@ -17,6 +13,17 @@ export function mergeBranch(ef: Merged, git: GitCommands | null): string {
 
 /** mergeCard builds the card; git is null when the commands could not be fetched. */
 export function mergeCard(ef: Merged, git: GitCommands | null, copy: (text: string) => void): HTMLElement {
+  const release = ef.release ?? git?.release;
+  if (release) {
+    const { state, branch, candidate, reason } = release;
+    const heading = { merged: 'Merged locally', prepared: 'Local merge prepared', blocked: 'Local merge blocked' }[state];
+    return h('div', { class: 'merge-card', attrs: { 'data-role': 'git-commands' } },
+      h('h4', { text: heading }),
+      h('p', { text: ef.title }),
+      h('p', { text: `Release branch: ${branch}` }),
+      candidate ? h('code', { text: candidate.commit }) : null,
+      reason ? h('p', { text: reason }) : null);
+  }
   const branch = mergeBranch(ef, git);
   const files = git?.files;
   return h('div', { class: 'merge-card', attrs: { 'data-role': 'git-commands' } },

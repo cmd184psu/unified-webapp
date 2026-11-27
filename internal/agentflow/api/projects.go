@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 
+	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
@@ -98,15 +99,21 @@ type ProjectView struct {
 	BaseBranch    string `json:"base_branch"`
 	ReleaseBranch string `json:"release_branch"`
 	// MaxRunningEfforts caps concurrently running efforts (AF-15).
-	MaxRunningEfforts int            `json:"max_running_efforts"`
-	Created           int64          `json:"created"`
-	Updated           int64          `json:"updated"`
-	RunState          string         `json:"run_state"`
-	Remembered        string         `json:"remembered_run_state"`
-	StopReason        string         `json:"stop_reason"`
-	Effort            *model.Effort  `json:"effort"`
-	Progress          map[string]int `json:"progress"`
-	Current           []WorkItem     `json:"current"`
+	MaxRunningEfforts int                  `json:"max_running_efforts"`
+	Created           int64                `json:"created"`
+	Updated           int64                `json:"updated"`
+	RunState          string               `json:"run_state"`
+	Remembered        string               `json:"remembered_run_state"`
+	StopReason        string               `json:"stop_reason"`
+	Effort            *ProjectActiveEffort `json:"effort"`
+	Progress          map[string]int       `json:"progress"`
+	Current           []WorkItem           `json:"current"`
+}
+
+// ProjectActiveEffort includes the current release receipt on the overview.
+type ProjectActiveEffort struct {
+	model.Effort
+	Release *engine.ReleaseView `json:"release,omitempty"`
 }
 
 // projectView assembles the overview of one project.
@@ -159,7 +166,11 @@ func (a *API) projectView(ctx context.Context, p store.Project) (ProjectView, er
 	if err != nil {
 		return v, err
 	}
-	v.Effort, v.Remembered = &ef, ef.RunState
+	release, err := a.deps.Engine.ReleaseStatus(ctx, ef.ID)
+	if err != nil {
+		return v, err
+	}
+	v.Effort, v.Remembered = &ProjectActiveEffort{Effort: ef, Release: release}, ef.RunState
 	statuses, err := a.deps.Engine.TaskStatuses(ctx, p.Slug, ef.ID)
 	if errors.Is(err, store.ErrNotFound) {
 		return v, nil // no queue yet

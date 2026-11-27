@@ -150,7 +150,7 @@ export class Overview {
         const newest = (await efforts(p.slug)).reduce<Effort | undefined>((m, e) => (!m || e.id > m.id ? e : m), undefined);
         if (!newest || newest.status !== 'complete') continue;
         this.done.set(p.slug, newest);
-        if (gitCommands && !this.git.has(newest.id)) this.git.set(newest.id, await gitCommands(p.slug, newest.id, { quiet: true }).catch(() => null));
+        if (gitCommands && !newest.release && !this.git.has(newest.id)) this.git.set(newest.id, await gitCommands(p.slug, newest.id, { quiet: true }).catch(() => null));
       } catch {
         // keep the row without a card
       }
@@ -267,6 +267,7 @@ export class Overview {
   private row(p: ProjectView): HTMLElement {
     const { pct, text } = progressText(p.progress ?? {});
     const ef = p.effort;
+    const releaseEffort = ef?.release ? ef : this.done.get(p.slug);
     const bar = h('div', { class: 'progress-bar-wrap' }, h('div', { class: 'progress-bar', attrs: { style: `width: ${pct}%` } }));
     const work = (p.current ?? []).length > 0
       ? (p.current ?? []).map((w) => h('div', { class: 'task-item-meta', text: workLine(w) }))
@@ -292,6 +293,6 @@ export class Overview {
       h('div', { class: 'progress-pct', text: text }),
       ...work,
       h('div', { class: 'task-item-meta' }, ...buttons, trash),
-      this.done.has(p.slug) ? mergeCard(this.done.get(p.slug) as Effort, this.git.get((this.done.get(p.slug) as Effort).id) ?? null, (t) => this.deps.copy?.(t)) : null);
+      releaseEffort ? mergeCard(releaseEffort, this.git.get(releaseEffort.id) ?? null, (t) => this.deps.copy?.(t)) : null);
   }
 }
