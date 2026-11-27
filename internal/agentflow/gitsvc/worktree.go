@@ -193,6 +193,16 @@ func (s *Service) addDetachedReview(ctx context.Context, repo, project, name, re
 	if err != nil {
 		return Worktree{}, err
 	}
+	if release {
+		if resolve(path) != path || !s.underRoot(path) {
+			return Worktree{}, ErrOutsideDataDir
+		}
+		if _, err := os.Lstat(path); err == nil {
+			return s.reuseReleaseCheckout(ctx, repo, path, commit)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return Worktree{}, err
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return Worktree{}, err
 	}

@@ -253,3 +253,61 @@ func (s *Service) AdvanceRelease(ctx context.Context, repo, branch, sourceBranch
 	}
 	return nil
 }
+
+// An adopted reviewer retains its original stage directory. Reuse it only
+// when the worktree and both directions of Git's registration still match.
+func (s *Service) reuseReleaseCheckout(ctx context.Context, repo, path, commit string) (Worktree, error) {
+	dir, err := s.AdminGitDir(ctx, repo, path)
+	if err != nil {
+		return Worktree{}, err
+	}
+	marker, err := os.ReadFile(filepath.Join(path, ".git"))
+	if err != nil {
+		return Worktree{}, err
+	}
+	target, ok := strings.CutPrefix(strings.TrimSuffix(string(marker), "\n"), "gitdir: ")
+	if !ok {
+		return Worktree{}, ErrTamperedWorktree
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(path, target)
+	}
+	if resolve(target) != resolve(dir) {
+		return Worktree{}, ErrTamperedWorktree
+	}
+	run := func(args ...string) (string, error) {
+		pre := []string{"--git-dir=" + dir, "--work-tree=" + path}
+		return s.releaseGit(ctx, repo, nil, append(pre, args...)...)
+	}
+	if _, err = run("symbolic-ref", "-q", "HEAD"); err == nil {
+		return Worktree{}, ErrReleaseStale
+	} else if !releaseExit(err, 1) {
+		return Worktree{}, err
+	}
+	oid, err := run("rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return Worktree{}, err
+	}
+	if oid != commit {
+		return Worktree{}, ErrReleaseStale
+	}
+	// Skip-worktree and assume-unchanged entries can conceal modified bytes
+	// from status. An ordinary detached release checkout has neither flag.
+	entries, err := run("ls-files", "-v", "-z")
+	if err != nil {
+		return Worktree{}, err
+	}
+	for _, entry := range strings.Split(entries, "\x00") {
+		if entry != "" && !strings.HasPrefix(entry, "H ") {
+			return Worktree{}, ErrReleaseStale
+		}
+	}
+	status, err := run("status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none")
+	if err != nil {
+		return Worktree{}, err
+	}
+	if status != "" {
+		return Worktree{}, ErrReleaseStale
+	}
+	return Worktree{Path: path, Commit: commit}, nil
+}

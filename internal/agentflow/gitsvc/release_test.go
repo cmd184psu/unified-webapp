@@ -196,3 +196,49 @@ func TestReleaseDetachedCheckoutUsesOriginalObject(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestReleaseAdoptOnlyPristineDetachedStage(t *testing.T) {
+	s, repo, target, source := releaseFixture(t)
+	c, err := s.PrepareRelease(bg, repo, target, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"clean", "tracked", "staged", "untracked", "ignored", "hidden", "branch", "wrong-tip", "redirected"} {
+		t.Run(mode, func(t *testing.T) {
+			wt, err := s.AddReleaseWorktree(bg, repo, "p", mode, c.Commit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "tracked":
+				write(t, wt.Path, "game.txt", "changed")
+			case "staged":
+				write(t, wt.Path, "game.txt", "changed")
+				tgit(t, wt.Path, "add", "game.txt")
+			case "untracked":
+				write(t, wt.Path, "extra", "extra")
+			case "ignored":
+				tgit(t, repo, "config", "core.excludesFile", filepath.Join(repo, ".git", "exclude-demo"))
+				write(t, repo, ".git/exclude-demo", "output\n")
+				write(t, wt.Path, "output", "extra")
+			case "hidden":
+				tgit(t, wt.Path, "update-index", "--assume-unchanged", "game.txt")
+				write(t, wt.Path, "game.txt", "changed")
+			case "branch":
+				tgit(t, wt.Path, "switch", "-c", "review-br")
+			case "wrong-tip":
+				tgit(t, wt.Path, "checkout", "--detach", c.Base)
+			case "redirected":
+				write(t, wt.Path, ".git", "gitdir: "+filepath.Join(repo, ".git")+"\n")
+			}
+			adopted, err := s.AddReleaseWorktree(bg, repo, "p", mode, c.Commit)
+			if mode == "clean" {
+				if err != nil || adopted != wt {
+					t.Fatalf("adoption %+v %v", adopted, err)
+				}
+			} else if err == nil {
+				t.Fatalf("adopted %s", mode)
+			}
+		})
+	}
+}
