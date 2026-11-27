@@ -155,6 +155,19 @@ func (s *Service) AddIntegrationWorktree(ctx context.Context, repo, project, eff
 // <data_dir>/worktrees/<project>/_reviews/<name>. The API uses it so a review
 // reads exactly the branch it was asked about and writes nothing back.
 func (s *Service) AddReviewWorktree(ctx context.Context, repo, project, name, rev string) (Worktree, error) {
+	return s.addDetachedReview(ctx, repo, project, name, rev, false)
+}
+
+// AddReleaseWorktree checks out only the exact immutable object that the
+// release plan approved, ignoring replacement refs and implicit fetches.
+func (s *Service) AddReleaseWorktree(ctx context.Context, repo, project, name, commit string) (Worktree, error) {
+	if !peerObjectID(commit) {
+		return Worktree{}, ErrInvalidName
+	}
+	return s.addDetachedReview(ctx, repo, project, name, commit, true)
+}
+
+func (s *Service) addDetachedReview(ctx context.Context, repo, project, name, rev string, release bool) (Worktree, error) {
 	if err := validName("project", project); err != nil {
 		return Worktree{}, err
 	}
@@ -167,14 +180,23 @@ func (s *Service) AddReviewWorktree(ctx context.Context, repo, project, name, re
 	path := filepath.Join(s.WorktreeRoot(), project, "_reviews", name)
 	unlock := s.lockRepo(ctx, repo)
 	defer unlock()
-	commit, err := s.resolveCommit(ctx, repo, rev)
+	run := s.run
+	if release {
+		run = func(ctx context.Context, repo string, args ...string) (string, error) {
+			return s.releaseGit(ctx, repo, nil, args...)
+		}
+	}
+	if strings.HasPrefix(rev, "-") {
+		return Worktree{}, ErrInvalidName
+	}
+	commit, err := run(ctx, repo, "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
 	if err != nil {
 		return Worktree{}, err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return Worktree{}, err
 	}
-	if _, err := s.run(ctx, repo, "worktree", "add", "--detach", "--end-of-options", path, commit); err != nil {
+	if _, err := run(ctx, repo, "worktree", "add", "--detach", "--end-of-options", path, commit); err != nil {
 		return Worktree{}, err
 	}
 	return Worktree{Path: path, Commit: commit}, nil
