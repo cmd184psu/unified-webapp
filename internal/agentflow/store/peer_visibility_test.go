@@ -13,7 +13,8 @@ func TestPeerProjectGrantSurvivesUpgradeAndReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = prev.Close() }()
-	if err := prev.CreateProject(ctx, "fixture", Project{Slug: "shared", RepoPath: mkRepo(t), ModelScope: "local"}); err != nil {
+	// Seed with the schema under test. Current project writes use newer columns.
+	if _, err := prev.db.ExecContext(ctx, `INSERT INTO projects(slug,repo_path,model_scope,created,updated) VALUES('shared',?,'local',1,1)`, mkRepo(t)); err != nil {
 		t.Fatal(err)
 	}
 	if err := prev.UpsertPeer(ctx, Peer{Name: "builder", Enabled: true}); err != nil {
