@@ -1,11 +1,15 @@
 package gitsvc
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
 func releaseFixture(t *testing.T) (*Service, string, string, string) {
@@ -240,5 +244,132 @@ func TestReleaseAdoptOnlyPristineDetachedStage(t *testing.T) {
 				t.Fatalf("adopted %s", mode)
 			}
 		})
+	}
+}
+
+// The helper is a distinct process so normal service mutexes cannot hide a
+// broken cross-process lock or simulate what happens to flock after SIGKILL.
+func TestReleaseReservationCrashHelper(t *testing.T) {
+	root := os.Getenv("AGENTFLOW_TEST_RELEASE_ROOT")
+	if root == "" {
+		t.Skip("subprocess only")
+	}
+	s, err := New(filepath.Join(root, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := filepath.Join(root, "repo")
+	if _, err := s.reserveRelease(bg, repo, "feature/release", true); err != nil {
+		t.Fatal(err)
+	}
+	if os.Getenv("AGENTFLOW_TEST_AFTER_RELEASE") == "1" {
+		tgit(t, repo, "update-ref", "refs/heads/feature/release", os.Getenv("AGENTFLOW_TEST_RELEASE_COMMIT"))
+	}
+	if err := os.WriteFile(filepath.Join(root, "acquired"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Minute)
+}
+
+func TestReleaseReservationSurvivesProcessDeathBeforeAndAfterCAS(t *testing.T) {
+	for _, after := range []bool{false, true} {
+		t.Run(fmt.Sprint("after-", after), func(t *testing.T) {
+			_, repo, target, source := releaseFixture(t)
+			root := filepath.Dir(repo)
+			s, _ := New(filepath.Join(root, "data"))
+			c, err := s.PrepareRelease(bg, repo, target, source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(os.Args[0], "-test.run=^TestReleaseReservationCrashHelper$")
+			cmd.Env = append(os.Environ(), "AGENTFLOW_TEST_RELEASE_ROOT="+root, "AGENTFLOW_TEST_RELEASE_COMMIT="+c.Commit)
+			if after {
+				cmd.Env = append(cmd.Env, "AGENTFLOW_TEST_AFTER_RELEASE=1")
+			}
+			var output bytes.Buffer
+			cmd.Stderr = &output
+			cmd.Stdout = &output
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			waited := false
+			defer func() {
+				if !waited {
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+				}
+			}()
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				if _, err := os.Stat(filepath.Join(root, "acquired")); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+					waited = true
+					t.Fatalf("helper failed to reserve: %s", output.String())
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if err = s.AdvanceRelease(bg, repo, target, source, c); !errors.Is(err, ErrReleaseCheckedOut) {
+				t.Fatalf("took live reservation: %v", err)
+			}
+			if err = cmd.Process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+			_ = cmd.Wait()
+			waited = true
+			if err = s.AdvanceRelease(bg, repo, target, source, c); err != nil {
+				t.Fatalf("could not recover orphan: %v", err)
+			}
+			if got := tgit(t, repo, "rev-parse", target); got != c.Commit {
+				t.Fatalf("release tip %s", got)
+			}
+			list, err := s.listWorktrees(bg, repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, w := range list {
+				if w.Branch == target {
+					t.Fatalf("orphan checkout left at %s", w.Path)
+				}
+			}
+		})
+	}
+}
+
+func TestReleaseReservationPreservesUnexpectedFiles(t *testing.T) {
+	s, repo, target, source := releaseFixture(t)
+	c, err := s.PrepareRelease(bg, repo, target, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeReservation, err := s.reserveRelease(bg, repo, target, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.listWorktrees(bg, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wt string
+	for _, entry := range list {
+		if entry.Branch == target {
+			wt = entry.Path
+		}
+	}
+	if wt == "" {
+		t.Fatal("missing reservation")
+	}
+	write(t, wt, "operator-note", "keep")
+	if err = closeReservation(); !errors.Is(err, ErrReleaseCheckedOut) {
+		t.Fatalf("removed modified reservation: %v", err)
+	}
+	if err = s.AdvanceRelease(bg, repo, target, source, c); !errors.Is(err, ErrReleaseCheckedOut) {
+		t.Fatalf("adopted modified reservation: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(wt, "operator-note")); err != nil || string(b) != "keep" {
+		t.Fatalf("data changed: %q %v", b, err)
 	}
 }

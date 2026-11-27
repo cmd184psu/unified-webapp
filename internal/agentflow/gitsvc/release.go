@@ -207,43 +207,13 @@ func (s *Service) AdvanceRelease(ctx context.Context, repo, branch, sourceBranch
 	}
 	target := "refs/heads/" + branch
 	update := "verify " + target + " " + c.Commit
-	if live.Base != c.Commit {
-		if err := os.MkdirAll(s.WorktreeRoot(), 0700); err != nil {
-			return err
-		}
-		dir, err := os.MkdirTemp(s.WorktreeRoot(), ".release-")
-		if err != nil {
-			return err
-		}
-		defer os.RemoveAll(dir)
-		wt := filepath.Join(dir, "reservation")
-		// No files or index are checked out. Ordinary switches/worktree adds see
-		// this branch as occupied until the ref transaction has finished.
-		if _, err = s.releaseGit(ctx, repo, nil, "worktree", "add", "--no-guess-remote", "--no-checkout", "--", wt, branch); err != nil {
-			return errors.Join(ErrReleaseCheckedOut, err)
-		}
-		defer func() {
-			_, err := s.releaseGit(context.WithoutCancel(ctx), repo, nil, "worktree", "remove", "--force", "--", wt)
-			if err != nil {
-				result = errors.Join(result, err)
-			}
-		}()
-		list, err := s.listWorktrees(ctx, repo)
-		if err != nil {
-			return err
-		}
-		reserved := false
-		for _, entry := range list {
-			if entry.Branch == branch && resolve(entry.Path) == resolve(wt) {
-				reserved = true
-			}
-			if entry.Branch == branch && resolve(entry.Path) != resolve(wt) {
-				return ErrReleaseCheckedOut
-			}
-		}
-		if !reserved {
-			return ErrReleaseStale
-		}
+	moving := live.Base != c.Commit
+	finish, err := s.reserveRelease(ctx, repo, branch, moving)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, finish()) }()
+	if moving {
 		update = "update " + target + " " + c.Commit + " " + c.Base
 	}
 	tx := "start\noption no-deref\nverify refs/heads/" + sourceBranch + " " + c.Source + "\noption no-deref\n" + update + "\nprepare\ncommit\n"
@@ -257,23 +227,9 @@ func (s *Service) AdvanceRelease(ctx context.Context, repo, branch, sourceBranch
 // An adopted reviewer retains its original stage directory. Reuse it only
 // when the worktree and both directions of Git's registration still match.
 func (s *Service) reuseReleaseCheckout(ctx context.Context, repo, path, commit string) (Worktree, error) {
-	dir, err := s.AdminGitDir(ctx, repo, path)
+	dir, err := s.releaseAdmin(ctx, repo, path)
 	if err != nil {
 		return Worktree{}, err
-	}
-	marker, err := os.ReadFile(filepath.Join(path, ".git"))
-	if err != nil {
-		return Worktree{}, err
-	}
-	target, ok := strings.CutPrefix(strings.TrimSuffix(string(marker), "\n"), "gitdir: ")
-	if !ok {
-		return Worktree{}, ErrTamperedWorktree
-	}
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(path, target)
-	}
-	if resolve(target) != resolve(dir) {
-		return Worktree{}, ErrTamperedWorktree
 	}
 	run := func(args ...string) (string, error) {
 		pre := []string{"--git-dir=" + dir, "--work-tree=" + path}
@@ -310,4 +266,26 @@ func (s *Service) reuseReleaseCheckout(ctx context.Context, repo, path, commit s
 		return Worktree{}, ErrReleaseStale
 	}
 	return Worktree{Path: path, Commit: commit}, nil
+}
+
+func (s *Service) releaseAdmin(ctx context.Context, repo, path string) (string, error) {
+	dir, err := s.AdminGitDir(ctx, repo, path)
+	if err != nil {
+		return "", err
+	}
+	marker, err := os.ReadFile(filepath.Join(path, ".git"))
+	if err != nil {
+		return "", err
+	}
+	target, ok := strings.CutPrefix(strings.TrimSuffix(string(marker), "\n"), "gitdir: ")
+	if !ok {
+		return "", ErrTamperedWorktree
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(path, target)
+	}
+	if resolve(target) != resolve(dir) {
+		return "", ErrTamperedWorktree
+	}
+	return dir, nil
 }
