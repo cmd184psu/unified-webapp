@@ -104,6 +104,7 @@ var migrations = []migration{
 	{57, migration57PeerVisibilitySQL},
 	{58, transferSchema()},
 	{59, peerResultsSQL},
+	{60, `ALTER TABLE projects ADD COLUMN release_branch TEXT NOT NULL DEFAULT '';`},
 }
 
 // migration51SQL (AF-22) adds the decision_inbox table: pending ruling additions
