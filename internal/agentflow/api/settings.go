@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/store"
@@ -30,6 +31,7 @@ func limitMap(s store.Settings) map[string]string {
 		"stall_minutes":       strconv.Itoa(s.StallMinutes),
 		"acceptance_rounds":   strconv.Itoa(s.AcceptanceRounds),
 		"review_panel":        strconv.Itoa(s.ReviewPanel),
+		"risky_review_panel":  strconv.Itoa(s.RiskyReviewPanel),
 		"worker_timeout":      dur(s.WorkerTimeout),
 		"review_timeout":      dur(s.ReviewTimeout),
 		"plan_timeout":        dur(s.PlanTimeout),
@@ -55,6 +57,7 @@ func settingsView(s store.Settings) map[string]any {
 		"stall_minutes":        s.StallMinutes,
 		"acceptance_rounds":    s.AcceptanceRounds,
 		"review_panel":         s.ReviewPanel,
+		"risky_review_panel":   s.RiskyReviewPanel,
 		"worker_timeout":       s.WorkerTimeout.String(),
 		"review_timeout":       s.ReviewTimeout.String(),
 		"plan_timeout":         s.PlanTimeout.String(),
@@ -79,6 +82,9 @@ func settingsView(s store.Settings) map[string]any {
 		"auto_retry":           onOff(s.AutoRetry),
 		"auto_approve":         onOff(s.AutoApprove),
 		"auto_replan":          onOff(s.AutoReplan),
+		"auto_risk":            onOff(s.AutoRisk),
+		"risky_paths":          strings.Join(s.RiskyPaths, ", "),
+		"risky_words":          strings.Join(s.RiskyWords, ", "),
 		"budget_raise_percent": s.BudgetRaisePercent,
 		"budget_raise_cap":     s.BudgetRaiseCap,
 		// The coordinator role (AF-19): its schedule, caps and runbook.
