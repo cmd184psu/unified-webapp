@@ -9,7 +9,7 @@ CONFIG    := ~/.unified-webapp.json
 BUILD_TIME := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS    := -X cmd184psu/unified-webapp/internal/taskmaster/coordinator.BuildTime=$(BUILD_TIME)
 
-.PHONY: run build build-rpi test clean clean-local-test-db init-config web typecheck web-verify gates test-web check install
+.PHONY: run build build-rpi test clean clean-local-test-db init-config web typecheck web-verify gates test-web check install verify
 
 run:
 	go run $(CMD) -config $(CONFIG)
@@ -73,6 +73,12 @@ test-web:
 	npm run test:web
 
 check: web-verify test-web gates test
+
+# Last step before a delivery: ten ordered checks (base, gofmt, vet, tests,
+# size, scope, migrations, secrets, named test, web) in the current worktree,
+# without modifying it. See scripts/gates/delivery.mjs for the details.
+verify:
+	BASE="$(BASE)" TEST="$(TEST)" MAX_LINES="$(MAX_LINES)" JSON="$(JSON)" TASK_FILES="$(TASK_FILES)" node scripts/gates/delivery.mjs
 
 # Installs the systemd unit, reloads systemd, and (re)starts the service.
 # Needs root: run as `sudo make install` or as a user with sudo rights.
