@@ -136,6 +136,47 @@ func queryStages(ctx context.Context, q querier, where string, args ...any) ([]m
 	return out, rows.Err()
 }
 
+// StageHomeCandidates returns at most limit stage ids whose homes may be
+// reclaimed, oldest finished timestamp first and then stage id. One query
+// applies the bound. A stage is included only when it is done, its completion
+// timestamp is known, and its owner is either a closed attempt or an effort
+// with no attempt. An open attempt, a missing attempt row, any other state,
+// a missing timestamp, or unknown ownership leaves the home out. A non-positive
+// limit returns no ids. A query error returns no ids.
+func (s *Store) StageHomeCandidates(ctx context.Context, limit int) ([]int64, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT s.id
+		FROM stages s
+		LEFT JOIN attempts a ON a.id = s.attempt
+		WHERE s.state = 'done'
+		  AND s.finished > 0
+		  AND (
+		    (s.attempt IS NOT NULL AND s.effort IS NULL AND a.id IS NOT NULL AND a.outcome <> '')
+		    OR (s.attempt IS NULL AND s.effort IS NOT NULL)
+		  )
+		ORDER BY s.finished ASC, s.id ASC
+		LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
 // ListAttemptStages returns an attempt's stages in order.
 func (s *Store) ListAttemptStages(ctx context.Context, attempt int64) ([]model.Stage, error) {
 	return s.queryStages(ctx, `attempt = ?`, attempt)
