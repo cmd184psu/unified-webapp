@@ -98,6 +98,7 @@ var api = {
   putLimits: (slug, limits, o) => send("PUT", `${proj(slug)}/limits`, { limits }, o),
   // Backends, candidates, settings
   backends: () => get("/api/backends"),
+  backendUsage: (name) => get(`/api/backends/${enc(name)}/usage`, { quiet: true }),
   createBackend: (b, o) => send("POST", "/api/backends", b, o),
   probeBackend: (host, apiType, key = "", backend = "", cliPath = "") => send("POST", "/api/backends/probe", { host, api_type: apiType, api_key: key, backend, cli_path: cliPath }, { quiet: true }),
   patchBackend: (name, b, o) => send("PATCH", `/api/backends/${enc(name)}`, b, o),
@@ -119,6 +120,10 @@ var api = {
   clearProjectCandidates: (slug, role) => send("DELETE", `${proj(slug)}/candidates/${enc(role)}`),
   settings: () => get("/api/settings"),
   putSettings: (s, o) => send("PUT", "/api/settings", s, o),
+  peers: (o) => get("/api/peers", o),
+  invitePeer: (name) => send("POST", "/api/peers/invite", { name }),
+  acceptPeer: (p) => send("POST", "/api/peers/accept", p),
+  revokePeer: (name) => send("DELETE", `/api/peers/${enc(name)}`),
   modelStats: (project = "") => get(`/api/stats/models${project ? `?project=${enc(project)}` : ""}`),
   strikeHistory: (project = "", limit = 50) => get(`/api/strikes?limit=${limit}${project ? `&project=${enc(project)}` : ""}`),
   installs: (backend) => get(`/api/backends/${enc(backend)}/installs`),
@@ -425,7 +430,7 @@ function toast(text, kind) {
   }
 }
 function itemKey(i) {
-  return `${i.project}/${i.effort}/${i.task ?? ""}/${i.kind}/${i.since}`;
+  return `${i.backend ?? i.project}/${i.effort}/${i.task ?? ""}/${i.kind}/${i.since}`;
 }
 function titleWith(base, count) {
   const bare = base.replace(/^\(\d+\) /, "");
@@ -469,7 +474,8 @@ var AttentionBanner = class {
     if (this.seen) {
       for (const i of this.items) {
         if (this.seen.has(itemKey(i))) continue;
-        const text = `${i.project}, effort ${i.effort}: ${i.message}`;
+        const who = i.backend ? `backend ${i.backend}` : `${i.project}, effort ${i.effort}`;
+        const text = `${who}: ${i.message}`;
         void showToast(text, "error");
         try {
           if (typeof Notification !== "undefined" && Notification.permission === "granted") new Notification("AgentFlow needs you", { body: text });
@@ -493,7 +499,7 @@ var AttentionBanner = class {
       h("ul", {}, ...this.items.map((i) => h(
         "li",
         {},
-        h("a", { text: `${i.project}, effort ${i.effort}`, attrs: { href: "#", "data-project": i.project }, on: { click: (e) => {
+        i.backend ? h("strong", { text: `backend ${i.backend}` }) : h("a", { text: `${i.project}, effort ${i.effort}`, attrs: { href: "#", "data-project": i.project }, on: { click: (e) => {
           e.preventDefault();
           this.open(i.project);
         } } }),
@@ -1423,7 +1429,7 @@ var InstallPanel = class {
 };
 
 // web/agentflow/js/candidates.ts
-var ROLES = ["worker", "reviewer", "planner", "architect", "critic", "compiler", "resolver", "merger"];
+var ROLES = ["worker", "reviewer", "planner", "architect", "critic", "compiler", "resolver", "merger", "coordinator"];
 function isPaid(backends, backend, model) {
   const b = backends.find((x) => x.name === backend);
   return !!b && (b.paid || b.models.some((m) => m.model === model && m.paid));
@@ -1799,6 +1805,13 @@ var BACKLOG_FIELDS = [
   { key: "min_running_efforts", label: "Minimum running efforts", hint: "Auto-start ready efforts until this many run across all projects; 0 turns auto-start off" },
   { key: "plan_revise_limit", label: "Plan revise limit", hint: "After this many revise rounds on the same FRD, stop and ask a person; 3 by default" }
 ];
+var COORDINATOR_FIELDS = [
+  { key: "coordinator_check_minutes", label: "Coordinator check minutes", hint: "Minutes between coordinator checks; 0 turns the coordinator off" },
+  { key: "coordinator_runs_per_day", label: "Coordinator runs per day", hint: "How many coordinator runs may start in a day; 0 means no cap" },
+  { key: "coordinator_timeout", label: "Coordinator timeout", hint: "A duration such as 30m, for one coordinator run" },
+  { key: "coordinator_actions_per_run", label: "Coordinator actions per run", hint: "How many of one run's actions are applied; the rest are skipped and logged" },
+  { key: "coordinator_runbook", label: "Coordinator runbook", hint: "File the runbook section of the prompt is read from, such as ~/work/coordinator/BEAM-COORD.md" }
+];
 var EXECUTION_FIELDS = [
   { key: "verify_slots", label: "Verify slots", hint: "Verify and merge stages that run at once, 1 to 64" },
   { key: "context_floor_tokens", label: "Context floor", hint: "Tokens of context assumed for a model whose served window is not known, 2048 or more" },
@@ -1814,6 +1827,10 @@ var defaultSettingsDeps = () => ({
   serviceHold: api.serviceHold,
   holdService: api.holdService,
   liftHold: api.liftHold,
+  peers: (o) => api.peers(o),
+  invitePeer: api.invitePeer,
+  acceptPeer: api.acceptPeer,
+  revokePeer: api.revokePeer,
   pickDir: (start) => pickDirectory(start),
   notify: (m) => void showToast4(m, "success")
 });
@@ -1835,6 +1852,7 @@ var SettingsView = class {
     this.svcHost = h("div", { attrs: { "data-role": "service" } });
     this.svcTimer = null;
     this.rootsHost = h("div", { class: "wizard-list", attrs: { "data-role": "browse-roots" } });
+    this.peersHost = h("div", { class: "wizard-list", attrs: { "data-role": "peers" } });
     this.dirty = false;
     this.auto = null;
     this.off = null;
@@ -1995,6 +2013,81 @@ var SettingsView = class {
       button("Add folder", () => void this.addRoot(edit), { field: "add-root", icon: "add" })
     );
   }
+  /** renderPeers lists paired nodes and offers invite/accept/revoke (AF-24). */
+  async renderPeers() {
+    const d = this.deps;
+    if (!d.peers) return;
+    let view;
+    try {
+      view = await d.peers({ quiet: true });
+    } catch {
+      return;
+    }
+    const reload = () => {
+      void this.renderPeers();
+    };
+    const rows = view.peers.map((p) => h(
+      "div",
+      { class: "inline-row", attrs: { "data-peer": p.name } },
+      h("code", { text: `${p.name} -> ${p.base_url}` }),
+      badge(p.enabled ? "enabled" : "off", p.enabled ? "ok" : "warn"),
+      h("span", { class: "field-hint", text: p.last_error || (p.last_ok ? `last ok ${new Date(p.last_ok * 1e3).toLocaleString()}` : "never reached") }),
+      button("Revoke", () => {
+        void (async () => {
+          try {
+            await d.revokePeer?.(p.name);
+          } catch {
+            return;
+          }
+          reload();
+        })();
+      }, { field: "peer-revoke", icon: "remove" })
+    ));
+    const inviteName = textInput("peer_invite_name", "", { placeholder: "builder" });
+    const inviteOut = h("div", { class: "field-hint", attrs: { "data-role": "peer-invite-code" } });
+    const aURL = textInput("peer_a_url", "", { placeholder: "http://a:8788" });
+    const code = textInput("peer_code", "", { placeholder: "pairing code" });
+    const name = textInput("peer_name", "", { placeholder: "name for that node" });
+    const bURL = textInput("peer_b_url", "", { placeholder: "http://b:8788" });
+    replace(
+      this.peersHost,
+      ...rows,
+      h(
+        "div",
+        { class: "inline-row" },
+        inviteName,
+        button("Create pairing code", () => {
+          void (async () => {
+            try {
+              const r = await d.invitePeer?.(inviteName.value.trim());
+              if (r) replace(inviteOut, h("p", { text: `Code: ${r.code}` }), h("p", { text: `On the other node use a_url ${r.a_url}` }));
+            } catch {
+              return;
+            }
+          })();
+        }, { field: "peer-invite", icon: "add" })
+      ),
+      inviteOut,
+      h(
+        "div",
+        { class: "inline-row" },
+        aURL,
+        code,
+        name,
+        bURL,
+        button("Accept invitation", () => {
+          void (async () => {
+            try {
+              await d.acceptPeer?.({ a_url: aURL.value.trim(), code: code.value.trim(), name: name.value.trim(), b_url: bURL.value.trim() });
+            } catch {
+              return;
+            }
+            reload();
+          })();
+        }, { field: "peer-accept", icon: "add" })
+      )
+    );
+  }
   async addRoot(edit) {
     const chosen = await this.deps.pickDir(this.roots[this.roots.length - 1] ?? "");
     if (chosen !== null && !this.roots.includes(chosen)) edit([...this.roots, chosen]);
@@ -2037,6 +2130,7 @@ var SettingsView = class {
     const limits = h("div", { class: "profile-fields" }, ...LIMIT_FIELDS.map((f) => this.row(f)));
     const exec = h("div", { class: "profile-fields" }, ...EXECUTION_FIELDS.map((f) => this.row(f)));
     const backlog = h("div", { class: "profile-fields" }, ...BACKLOG_FIELDS.map((f) => this.row(f)));
+    const coord = h("div", { class: "profile-fields" }, ...COORDINATOR_FIELDS.map((f) => this.row(f)));
     const path2 = this.row({ key: "opencode_path", label: "opencode path", hint: "Program to run" });
     const bcUrl = this.row({ key: "botchat_url", label: "BotChat address", hint: "e.g. https://botchat.example.net; empty turns the relay off" });
     const dispatch2 = checkbox("botchat_dispatch", str(this.values.botchat_mode) === "dispatch");
@@ -2058,14 +2152,17 @@ var SettingsView = class {
       section("Limits", limits),
       section("Execution", exec),
       section("Backlog", backlog),
+      section("Coordinator", coord),
       section("opencode", path2, this.ocHost),
       section("BotChat", bcUrl, bcKey, bcMode.el),
       section("Service", this.svcHost),
+      section("Peers", this.peersHost),
       section("Browse limit", this.rootsHost),
       this.errors.general,
       h("div", { class: "settings-actions" }, this.auto.status)
     );
     replace(this.host, root);
+    void this.renderPeers();
     this.auto.watch(root);
   }
 };
@@ -2117,8 +2214,8 @@ function budgetBar(b) {
 function effortSettings(ef, frdText, deps, onSaved) {
   const errors = new FormErrors();
   const deliberate = checkbox("effort_deliberate", ef.deliberate);
-  const tokens = textInput("budget_tokens", ef.budget_tokens ? String(ef.budget_tokens) : "", { type: "number", placeholder: "no limit" });
-  const minutes = textInput("budget_minutes", ef.budget_seconds ? String(Number((ef.budget_seconds / 60).toFixed(2))) : "", { type: "number", placeholder: "no limit" });
+  const tokens = textInput("budget_tokens", ef.budget_tokens ? String(ef.budget_tokens) : "", { type: "number", placeholder: "unlimited" });
+  const minutes = textInput("budget_minutes", ef.budget_seconds ? String(Number((ef.budget_seconds / 60).toFixed(2))) : "", { type: "number", placeholder: "unlimited" });
   const triggers = ef.deliberate ? [] : deliberateTriggers(frdText);
   const suggestion = triggers.length === 0 ? null : h(
     "div",
@@ -2158,11 +2255,11 @@ function effortSettings(ef, frdText, deps, onSaved) {
     h(
       "div",
       { class: "profile-fields" },
-      errors.add("budget_tokens", fieldRow("Token budget", tokens, "Runner tokens for the whole effort; blank is no limit")).el,
+      errors.add("budget_tokens", fieldRow("Token budget", tokens, "Runner tokens for the whole effort; blank is unlimited (the default). Only an effort with a budget is auto-raised or stopped")).el,
       errors.add("budget_seconds", fieldRow(
         "Time budget (minutes)",
         minutes,
-        "Total stage run time, so stages running in parallel add up; blank is no limit. From 90% no new task starts; at 100% the run stops"
+        "Total stage run time, so stages running in parallel add up; blank is unlimited. From 90% no new task starts; at 100% the run stops"
       )).el
     ),
     errors.general,
@@ -2200,6 +2297,7 @@ var opencodeLike = /* @__PURE__ */ new Set(["opencode", "kilo"]);
 var checkPollMs = 3e3;
 var defaultBackendsDeps = () => ({
   backends: api.backends,
+  backendUsage: api.backendUsage,
   createBackend: api.createBackend,
   probeBackend: api.probeBackend,
   patchBackend: api.patchBackend,
@@ -2260,6 +2358,8 @@ var BackendsView = class {
     this.holds = /* @__PURE__ */ new Set();
     /** The last seeded-defect reviewer check of each backend (H32), refreshed while one runs. */
     this.evals = /* @__PURE__ */ new Map();
+    /** Metered token usage by backend (AF-20), refreshed with the list. */
+    this.usage = /* @__PURE__ */ new Map();
     /** role -> rows being edited; present only while the role has unsaved edits. */
     this.drafts = /* @__PURE__ */ new Map();
     this.limitsSlug = "";
@@ -2312,6 +2412,13 @@ var BackendsView = class {
         this.holds = new Set((await this.deps.holds()).map((x) => x.backend + "\0" + x.model));
       } catch {
       }
+      this.usage = /* @__PURE__ */ new Map();
+      await Promise.all(backends.filter((b) => b.metered).map(async (b) => {
+        try {
+          this.usage.set(b.name, await this.deps.backendUsage(b.name));
+        } catch {
+        }
+      }));
       await Promise.all(backends.map(async (b) => {
         try {
           this.checks.set(b.name, await this.deps.checkStatus(b.name));
@@ -2347,6 +2454,9 @@ var BackendsView = class {
     const cap = textInput("window_cap_tokens", initial?.window_cap_tokens ? String(initial.window_cap_tokens) : "", { type: "number", placeholder: "no cap" });
     const hosted = checkbox("hosted", initial?.hosted ?? false);
     const paid = checkbox("paid", initial?.paid ?? false);
+    const metered = checkbox("metered", initial?.metered ?? false);
+    const dailyCap = textInput("daily_token_cap", initial?.daily_token_cap ? String(initial.daily_token_cap) : "", { type: "number", placeholder: "no cap" });
+    const monthlyCap = textInput("monthly_token_cap", initial?.monthly_token_cap ? String(initial.monthly_token_cap) : "", { type: "number", placeholder: "no cap" });
     const apiKey = textInput("api_key", "", { type: "password", placeholder: initial?.has_key ? "unchanged" : "API key" });
     apiKey.setAttribute("autocomplete", "new-password");
     let clearKey = false;
@@ -2470,6 +2580,11 @@ var BackendsView = class {
         window_cap_tokens: Math.max(0, Math.round(Number(cap.value) || 0)),
         models: models.map((m) => ({ model: m.model.value.trim(), paid: m.paid.checked, max_concurrent: Number(m.max.value) || 0, context_tokens: contexts[m.model.value.trim()] ?? 0, window_tokens: Math.max(0, Math.round(Number(m.ctx.value) || 0)), tier: Number(m.tier.value) || 0 })).filter((m) => m.model !== "")
       };
+      if (initial || metered.checked || Number(dailyCap.value) > 0 || Number(monthlyCap.value) > 0) {
+        body.metered = metered.checked;
+        body.daily_token_cap = Math.max(0, Math.round(Number(dailyCap.value) || 0));
+        body.monthly_token_cap = Math.max(0, Math.round(Number(monthlyCap.value) || 0));
+      }
       if (canPickBinary()) body.cli_path = cliPath.value.trim();
       if (!builtin() && apiKey.value !== "") body.api_key = apiKey.value;
       else if (clearKey) body.api_key = "";
@@ -2504,6 +2619,9 @@ var BackendsView = class {
         errors.add("window_cap_tokens", fieldRow("Window cap (tokens)", cap, "Never extend a window past this, for a host where a long context is too slow")).el,
         errors.add("hosted", fieldRow("Hosted", hosted, "A remote service rather than your own machine")).el,
         errors.add("paid", fieldRow("Paid", paid, "Every model on it costs money")).el,
+        errors.add("metered", fieldRow("Metered", metered, "Tokens on this backend cost money; its daily and monthly caps below apply (AF-20)")).el,
+        errors.add("daily_token_cap", fieldRow("Daily token cap", dailyCap, "Runner tokens per UTC day; blank or 0 is no cap")).el,
+        errors.add("monthly_token_cap", fieldRow("Monthly token cap", monthlyCap, "Runner tokens per UTC month; blank or 0 is no cap")).el,
         keyField.el
       ),
       modelsField.el,
@@ -2589,10 +2707,12 @@ var BackendsView = class {
           { class: "row-actions" },
           h("strong", { text: b.name }),
           b.paid ? badge("paid") : null,
+          b.metered ? badge("metered", "warn") : null,
           b.hosted ? badge("hosted", "muted") : null,
           b.has_key ? badge("key set", "ok") : null,
           b.hosted && !cliTypes.has(b.api_type) && isPrivateHost(b.host) ? h("span", { class: "badge badge-warn", text: "\u26A0 hosted?", attrs: { title: "Flagged hosted, but the host is a private or local address: it may be mis-flagged. Edit the backend and untick Hosted if it runs on your own machine or network.", "data-role": "hosted-warning" } }) : null,
           b.retired ? badge("disabled", "warn") : null,
+          b.unconfined_verification ? badge("unconfined verification", "warn") : null,
           b.suspended_since ? badge("suspended: not answering", "warn") : b.down_until ? badge("unreachable", "warn") : null
         ),
         h(
@@ -2618,6 +2738,7 @@ var BackendsView = class {
         cliTypes.has(b.api_type) ? null : h("div", {}, h("label", { text: "Host" }), h("span", { text: b.host })),
         h("div", {}, h("label", { text: "API type" }), h("span", { text: b.api_type })),
         h("div", {}, h("label", { text: "Slots" }), h("span", { text: String(b.slots) })),
+        b.metered ? h("div", {}, h("label", { text: "Token caps" }), h("span", { text: `${b.daily_token_cap ? formatTokens(b.daily_token_cap) + " / day" : "no daily cap"} \xB7 ${b.monthly_token_cap ? formatTokens(b.monthly_token_cap) + " / month" : "no monthly cap"}` })) : null,
         b.retired ? null : h("div", {}, h("label", { text: "Pace" }), this.paceSelect(b)),
         b.memory_budget_mb ? h("div", {}, h("label", { text: "Memory budget" }), h("span", { text: `${Math.round(b.memory_budget_mb / 1024)} GB${b.window_cap_tokens ? `, windows capped at ${formatTokens(b.window_cap_tokens)}` : ""}` })) : null,
         h("div", { class: "profile-wide" }, h("label", { text: "Models" }), h("div", { class: "model-list" }, ...models))
@@ -2789,6 +2910,21 @@ var BackendsView = class {
     }
     await this.load();
   }
+  /** meteredUsageSection is the dashboard card that shows where metered tokens go (AF-20). */
+  meteredUsageSection() {
+    const rows = [...this.usage.values()];
+    if (rows.length === 0) return null;
+    return section(
+      "Metered usage",
+      h("p", { class: "field-hint", text: "Runner tokens per UTC day and month. A metered backend at its cap rests until the window resets; work moves to the next candidate." }),
+      h("div", { class: "profile-list" }, ...rows.map((u) => h(
+        "div",
+        { class: "profile-card", attrs: { "data-role": "metered-usage", "data-backend": u.backend } },
+        h("div", { class: "profile-header" }, h("strong", { text: u.backend }), u.at_cap ? badge(`at cap until ${new Date(u.cap_resets ?? 0).toLocaleString()} (${u.cap_window})`, "warn") : badge("under cap", "ok")),
+        h("p", { text: `Today ${formatTokens(u.day_tokens)}${u.daily_token_cap ? ` of ${formatTokens(u.daily_token_cap)}` : " (no cap)"} \xB7 this month ${formatTokens(u.month_tokens)}${u.monthly_token_cap ? ` of ${formatTokens(u.monthly_token_cap)}` : " (no cap)"}` })
+      )))
+    );
+  }
   backendsSection() {
     const addForm = this.adding ? this.backendForm(null, () => {
       this.adding = false;
@@ -2921,6 +3057,7 @@ var BackendsView = class {
         { class: "settings-host" },
         warn,
         this.backendsSection(),
+        this.meteredUsageSection(),
         this.backends.length > 0 ? this.candidatesSection() : null,
         this.projects.length > 0 || this.backends.length > 0 ? this.limitsSection() : null,
         this.configSection()
@@ -5523,7 +5660,7 @@ function tokensShort(n) {
   if (n < 1e6) return `${(n / 1e3).toFixed(1)}k`;
   return `${(n / 1e6).toFixed(1)}M`;
 }
-var ROLES2 = ["", "planner", "architect", "critic", "compiler", "worker", "reviewer", "merger"];
+var ROLES2 = ["", "planner", "architect", "critic", "compiler", "worker", "reviewer", "merger", "coordinator"];
 var StatsView = class {
   constructor(host, deps) {
     this.host = host;

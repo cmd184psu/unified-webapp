@@ -171,7 +171,9 @@ export interface AttentionItem {
   effort: number;
   /** the task key; absent for an item about the whole effort */
   task?: string;
-  kind: 'stalled' | 'draft_failed' | 'plan_halted' | 'compile_halted' | 'task_halted' | 'task_needs_files' | 'task_resolved' | 'task_unassignable' | 'seat_question' | 'seat_silent' | 'service_hold';
+  /** the backend a metered_cap item is about */
+  backend?: string;
+  kind: 'stalled' | 'draft_failed' | 'plan_halted' | 'compile_halted' | 'task_halted' | 'task_needs_files' | 'task_resolved' | 'task_unassignable' | 'seat_question' | 'seat_silent' | 'service_hold' | 'metered_cap';
   message: string;
   /** Unix ms, 0 when not known */
   since: number;
@@ -258,6 +260,23 @@ export interface ModelRest {
   since: number;
 }
 
+/** BackendUsage is GET /api/backends/{name}/usage: token spend for the current UTC day/month and the caps (AF-20). */
+export interface BackendUsage {
+  backend: string;
+  metered: boolean;
+  day: string;
+  month: string;
+  day_tokens: number;
+  month_tokens: number;
+  daily_token_cap: number;
+  monthly_token_cap: number;
+  day_resets: number;
+  month_resets: number;
+  at_cap: boolean;
+  cap_resets?: number;
+  cap_window?: string;
+}
+
 export interface ModelCheck {
   Backend: string;
   Model: string;
@@ -315,6 +334,10 @@ export interface Backend {
   cli_path?: string;
   hosted: boolean;
   paid: boolean;
+  /** Tokens on this backend cost money; its daily/monthly caps apply (AF-20). */
+  metered?: boolean;
+  daily_token_cap?: number;
+  monthly_token_cap?: number;
   slots: number;
   /** Memory one loaded model may use on the host, weights and context cache, in MB; 0 = not set (H15d). */
   memory_budget_mb?: number;
@@ -323,6 +346,7 @@ export interface Backend {
   /** Share of the time the backend may be kept busy, 10 to 100; 100 = no cap (H20). */
   duty_percent?: number;
   retired: boolean;
+  unconfined_verification?: boolean;
   /** True when an API key is stored; the key itself is never sent to the UI. */
   has_key?: boolean;
   models: BackendModel[];
@@ -364,6 +388,9 @@ export interface BackendInput {
   cli_path?: string;
   hosted: boolean;
   paid: boolean;
+  metered?: boolean;
+  daily_token_cap?: number;
+  monthly_token_cap?: number;
   slots: number;
   memory_budget_mb: number;
   window_cap_tokens: number;
@@ -880,6 +907,25 @@ export interface FsDirs {
   dirs: Array<{ name: string; path: string; git: boolean }>;
 }
 
+/** Peer is one paired agentflow node (GET /api/peers); it never carries a key. */
+export interface Peer {
+  name: string;
+  base_url: string;
+  host_header: string;
+  enabled: boolean;
+  protocol: number;
+  remote_build?: string;
+  paired_at?: number;
+  last_seen?: number;
+  last_ok?: number;
+  last_error?: string;
+  delegable?: string[];
+}
+
+export interface PeersView {
+  peers: Peer[];
+}
+
 // ─── Typed endpoints ────────────────────────────────────────────────────────
 
 export const api = {
@@ -936,6 +982,7 @@ export const api = {
 
   // Backends, candidates, settings
   backends: (): Promise<Backend[]> => get('/api/backends'),
+  backendUsage: (name: string): Promise<BackendUsage> => get(`/api/backends/${enc(name)}/usage`, { quiet: true }),
   createBackend: (b: BackendInput, o?: FetchOptions): Promise<BackendResult> => send('POST', '/api/backends', b, o),
   probeBackend: (host: string, apiType: string, key = '', backend = '', cliPath = ''): Promise<{ models: string[]; contexts?: Record<string, number>; tools?: Record<string, string> }> =>
     send('POST', '/api/backends/probe', { host, api_type: apiType, api_key: key, backend, cli_path: cliPath }, { quiet: true }),
@@ -963,6 +1010,11 @@ export const api = {
     send('DELETE', `${proj(slug)}/candidates/${enc(role)}`),
   settings: (): Promise<Settings> => get('/api/settings'),
   putSettings: (s: Settings, o?: FetchOptions): Promise<Settings> => send('PUT', '/api/settings', s, o),
+  peers: (o?: FetchOptions): Promise<PeersView> => get('/api/peers', o),
+  invitePeer: (name: string): Promise<{ code: string; a_url: string }> => send('POST', '/api/peers/invite', { name }),
+  acceptPeer: (p: { a_url: string; code: string; name: string; b_url?: string; host_header?: string }): Promise<unknown> =>
+    send('POST', '/api/peers/accept', p),
+  revokePeer: (name: string): Promise<unknown> => send('DELETE', `/api/peers/${enc(name)}`),
 
   modelStats: (project = ''): Promise<ModelStat[]> => get(`/api/stats/models${project ? `?project=${enc(project)}` : ''}`),
   strikeHistory: (project = '', limit = 50): Promise<StrikeHistory> =>
