@@ -199,3 +199,26 @@ func TestMacOSStatsSocketOwnerEmpty(t *testing.T) {
 		t.Errorf("macOS StatsSocketOwner = %q, want empty (same user, `user` option needs root)", got)
 	}
 }
+
+// The Homebrew root daemon is driven with `sudo brew services` and read from
+// launchd's system domain.
+func TestMacOSBrewManagedUsesSudoBrew(t *testing.T) {
+	ctx := context.Background()
+	x := newScriptedExec()
+	d := NewMacOS(x, DriverOptions{ServiceName: "sh.brew.haproxy"})
+	if err := d.Reload(ctx); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if !x.argvContains("sudo") || !x.argvContains("kickstart") || !x.argvContains("system/sh.brew.haproxy") {
+		t.Errorf("reload must run sudo launchctl kickstart -k system/sh.brew.haproxy: %v", x.argvStrings())
+	}
+	if x.argvContains("kill") || x.argvContains("services") {
+		t.Errorf("brew-managed reload must not signal or run brew: %v", x.argvStrings())
+	}
+	if _, err := d.Status(ctx); err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if !x.argvContains("system/sh.brew.haproxy") {
+		t.Errorf("status must read the system domain: %v", x.argvStrings())
+	}
+}
