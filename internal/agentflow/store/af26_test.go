@@ -69,7 +69,7 @@ func TestTaskRiskRejectsUnknownValue(t *testing.T) {
 	}
 }
 
-// Migration 58 adds the two columns to a database at version 55 and
+// Migration 57 adds the two columns to a database at version 55 and
 // is a no-op the second time it is reached (later migrations run on the same
 // pass, so the version lands on the newest one).
 func TestMigration58TaskRisk(t *testing.T) {

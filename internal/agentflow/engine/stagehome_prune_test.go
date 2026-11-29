@@ -13,7 +13,7 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
-// TestStageHomePruneSkipsReviewPendingAttempt pins the eligibility rule of
+// TestStageHomePruneSkipsReviewPendingAttemptDispatch pins the eligibility rule of
 // AF-DISK-1 R2 through the engine's existing prune entry points: a finished
 // stage whose home is still owned by an open attempt (the review-pending state
 // left behind when submitReview cannot pick a reviewer) must survive, while a
@@ -23,7 +23,7 @@ import (
 // homes created under the engine's DataDir. No lane, runner or clock is
 // involved, and stage_home_keep_days is 0 so every finished stage is inside
 // the keep window on both the forced and the age path.
-func TestStageHomePruneSkipsReviewPendingAttempt(t *testing.T) {
+func TestStageHomePruneSkipsReviewPendingAttemptDispatch(t *testing.T) {
 	h := newDispHarness(t)
 	ctx := context.Background()
 	if err := h.st.UpdateSettings(ctx, "t", map[string]string{"stage_home_keep_days": "0"}); err != nil {
