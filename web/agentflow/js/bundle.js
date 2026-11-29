@@ -74,6 +74,8 @@ var api = {
   createSeatTask: (task) => send("POST", "/api/seat-tasks", task),
   /** setSeatTaskState moves one backlog task: ready -> fed -> done. */
   setSeatTaskState: (id, state) => send("PATCH", `/api/seat-tasks/${id}`, { state }),
+  /** deleteSeatTask removes one backlog task. */
+  deleteSeatTask: (id) => send("DELETE", `/api/seat-tasks/${id}`),
   seats: (o) => get("/api/seats", o),
   answerSeat: (stage, text) => send("POST", `/api/seats/${stage}/answer`, { text }),
   cancelSeat: (stage) => send("POST", `/api/seats/${stage}/cancel`),
@@ -5904,7 +5906,14 @@ var SeatTaskBacklog = class {
         attrs: { type: "button", "data-role": "backlog-advance", "data-task": String(t.id) },
         text: next === "fed" ? "Feed" : "Done",
         on: { click: () => void this.advance(t, next) }
-      }) : null
+      }) : null,
+      h("button", {
+        attrs: { type: "button", "data-role": "backlog-delete", "data-task": String(t.id) },
+        text: "Delete",
+        on: { click: () => {
+          if (typeof window === "undefined" || !window.confirm || window.confirm(`Delete #${t.id}?`)) void this.remove(t.id);
+        } }
+      })
     );
   }
   form() {
@@ -5940,6 +5949,9 @@ var SeatTaskBacklog = class {
   }
   async advance(t, state) {
     await this.run(() => this.deps.setSeatTaskState(t.id, state), (updated) => `#${updated.id} is ${updated.state}`);
+  }
+  async remove(id) {
+    await this.run(() => this.deps.deleteSeatTask(id), () => `deleted #${id}`);
   }
   /** run sends one change, keeps its outcome in msg, then re-reads the list. */
   async run(send2, done) {

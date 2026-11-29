@@ -15,6 +15,7 @@ test('the page lists the seats, their state and the last pass, and Nudge nudges'
     seatTasks: async () => [],
     createSeatTask: async () => { throw new Error('unused'); },
     setSeatTaskState: async () => { throw new Error('unused'); },
+    deleteSeatTask: async () => { throw new Error('unused'); },
     coordStatus: async () => status,
     externalSeats: async () => [seat(), seat({ callsign: 'fb-beam', session: 'freebuff-beam', halt: 'in use elsewhere', nudge: true })],
     seatQueue: async (cs: string) => ({ callsign: cs, text: '# Queue' }),
@@ -38,6 +39,7 @@ test('a server without the module says it is off', async () => {
     seatTasks: async () => [],
     createSeatTask: async () => { throw new Error('unused'); },
     setSeatTaskState: async () => { throw new Error('unused'); },
+    deleteSeatTask: async () => { throw new Error('unused'); },
     coordStatus: async () => { throw new Error('the coordinator module is off'); },
     externalSeats: async () => [], seatQueue: async () => ({ callsign: '', text: '' }), nudgeSeat: async () => ({ nudged: '' }), coordRun: async () => status.last_run!,
   });
