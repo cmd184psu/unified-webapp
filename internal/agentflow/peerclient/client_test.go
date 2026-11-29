@@ -5,6 +5,7 @@ package peerclient
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -91,5 +92,33 @@ func TestClientBreakerSharedAcrossInstances(t *testing.T) {
 	err := c.Do(context.Background(), http.MethodGet, srv.URL, "", "", nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "circuit open") {
 		t.Fatalf("error = %v, want circuit open", err)
+	}
+}
+
+// TestHTTPErrorCarriesNoRemoteBody guards S3: the peer's body is free text and
+// must never reach the error string, only the status and a bounded code.
+func TestHTTPErrorCarriesNoRemoteBody(t *testing.T) {
+	const planted = "sk-live-5f4c2a9b7d1e3f60a8b9c0d1"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("upstream said: " + planted))
+	}))
+	defer srv.Close()
+	ResetBreakersForTest()
+	err := (&Client{Peer: t.Name()}).Do(context.Background(), http.MethodGet, srv.URL, "", "", nil, nil)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	var he *HTTPError
+	if !errors.As(err, &he) {
+		t.Fatalf("error = %T %v, want *HTTPError", err, err)
+	}
+	if he.StatusCode != http.StatusInternalServerError || he.Code != "server_error" {
+		t.Fatalf("HTTPError = %+v", he)
+	}
+	for _, bad := range []string{planted, "upstream said"} {
+		if strings.Contains(err.Error(), bad) {
+			t.Fatalf("error echoes the peer body: %q", err.Error())
+		}
 	}
 }

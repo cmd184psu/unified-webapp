@@ -65,8 +65,9 @@ var peerNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 func validPeerName(name string) bool { return peerNameRE.MatchString(name) }
 
-// protocolVersion is the only peer protocol this build speaks.
-const protocolVersion = 1
+// protocolVersion is the only peer protocol this build speaks; the number lives
+// with the client so the two halves of a handshake cannot drift apart.
+const protocolVersion = peerclient.ProtocolVersion
 
 func (a *API) registerPeers(mux muxer) {
 	// Management (platform gate, module agentflow).
@@ -76,6 +77,7 @@ func (a *API) registerPeers(mux muxer) {
 	mux.HandleFunc("GET /api/peers/{name}/status", a.peerTest)
 	mux.HandleFunc("POST /api/peers/{name}/rotate", a.peersRotate)
 	mux.HandleFunc("DELETE /api/peers/{name}", a.peersRevoke)
+	a.registerDelegations(mux)
 	// Peer routes: pair is the only one allow-listed at the gate; unpair,
 	// rotate and status require the presenting peer's inbound key, which is
 	// also mirrored into auth.api_keys so the gate accepts it.
@@ -263,7 +265,6 @@ func (a *API) peersAccept(w http.ResponseWriter, r *http.Request) {
 		Name     string `json:"name"`
 		BURL     string `json:"b_url"`
 		HostHdr  string `json:"host_header"`
-		Protocol int    `json:"protocol"`
 		Build    string `json:"build"`
 		NodeName string `json:"node_name"`
 	}
@@ -312,10 +313,6 @@ func (a *API) peersAccept(w http.ResponseWriter, r *http.Request) {
 	if hostHeader == "" {
 		hostHeader = r.Host
 	}
-	protocol := req.Protocol
-	if protocol == 0 {
-		protocol = protocolVersion
-	}
 	build := req.Build
 	if build == "" {
 		build = "dev"
@@ -324,7 +321,10 @@ func (a *API) peersAccept(w http.ResponseWriter, r *http.Request) {
 	// could never reach B through a proxy.
 	client := &peerclient.Client{Peer: "pair:" + localName, Timeout: 30 * time.Second}
 	var resp struct {
-		Key        string `json:"key"`
+		OK         bool   `json:"ok"`
+		Node       string `json:"node"`
+		BaseURL    string `json:"base_url"`
+		Protocol   int    `json:"protocol"`
 		HostHeader string `json:"host_header"`
 	}
 	body := map[string]any{
@@ -333,7 +333,7 @@ func (a *API) peersAccept(w http.ResponseWriter, r *http.Request) {
 		"base_url":    bURL,
 		"host_header": hostHeader,
 		"key":         kb,
-		"protocol":    protocol,
+		"protocol":    protocolVersion,
 		"build":       build,
 	}
 	pairURL := strings.TrimRight(req.AURL, "/") + "/api/peer/pair"
@@ -343,13 +343,26 @@ func (a *API) peersAccept(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
 		return
 	}
-	if resp.Key == "" {
+	if !resp.OK {
 		cleanup()
 		peerLimiter.recordFailure(ip)
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
 		return
 	}
-	if err := a.writePeerKey(localName, resp.Key); err != nil {
+	// The answer must speak this protocol: a node that still speaks 1 puts a
+	// live key in this body, so the pair is dropped rather than trusted. The
+	// keys minted here go with it.
+	if resp.Protocol != protocolVersion {
+		cleanup()
+		peerLimiter.recordFailure(ip)
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": "peer speaks protocol " + strconv.Itoa(resp.Protocol) + "; this node speaks " + strconv.Itoa(protocolVersion) + ", upgrade the older node",
+		})
+		return
+	}
+	// A never sends a key back. B's outbound key for A is the same key B
+	// minted and sent, which A stored as its inbound hash.
+	if err := a.writePeerKey(localName, kb); err != nil {
 		cleanup()
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -368,7 +381,7 @@ func (a *API) peersAccept(w http.ResponseWriter, r *http.Request) {
 		BaseURL:     strings.TrimRight(req.AURL, "/"),
 		HostHeader:  aHostHeader,
 		Enabled:     true,
-		Protocol:    protocol,
+		Protocol:    protocolVersion,
 		RemoteBuild: build,
 		PairedAt:    now,
 		Delegable:   []string{},
@@ -410,6 +423,15 @@ func (a *API) peerPair(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing fields"})
 		return
 	}
+	// Checked before the code is consumed, so a refused handshake does not burn
+	// the invite. A node that does not say 2 gets no pair: it would expect a key
+	// back in the answer, and this node never sends one.
+	if req.Protocol != protocolVersion {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "peer speaks protocol " + strconv.Itoa(req.Protocol) + "; this node speaks " + strconv.Itoa(protocolVersion) + ", upgrade the older node",
+		})
+		return
+	}
 	name, err := a.deps.Store.ConsumePairingCode(r.Context(), sha256Hex(req.Code))
 	if err != nil {
 		peerLimiter.recordFailure(ip)
@@ -429,34 +451,27 @@ func (a *API) peerPair(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	ka, err := genKey()
-	if err != nil {
-		a.deletePeerKey(name)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
-		return
-	}
-	if err := a.deps.Store.StoreInboundKey(r.Context(), name, sha256Hex(ka)); err != nil {
+	// One key per pair, both directions: the key B sent in this request is the
+	// key it presents, so A stores that key's hash as the inbound key and
+	// never has to hand a key back in the response (S3).
+	if err := a.deps.Store.StoreInboundKey(r.Context(), name, sha256Hex(req.Key)); err != nil {
 		a.deletePeerKey(name)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	if err := a.mirrorPeerKey(name, ka); err != nil {
+	if err := a.mirrorPeerKey(name, req.Key); err != nil {
 		a.deletePeerKey(name)
 		_ = a.deps.Store.DeleteInboundKey(r.Context(), name)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
 	now := time.Now().Unix()
-	protocol := req.Protocol
-	if protocol == 0 {
-		protocol = protocolVersion
-	}
 	peer := store.Peer{
 		Name:        name,
 		BaseURL:     strings.TrimRight(req.BaseURL, "/"),
 		HostHeader:  req.HostHdr,
 		Enabled:     true,
-		Protocol:    protocol,
+		Protocol:    protocolVersion,
 		RemoteBuild: req.Build,
 		PairedAt:    now,
 		Delegable:   []string{},
@@ -469,11 +484,20 @@ func (a *API) peerPair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	peerLimiter.reset(ip)
-	// The pairing exchange is the one place a key travels in a response: B
-	// needs K_A to call A. It never appears anywhere else. A also returns the
-	// Host header B should send it, so B's row for A is not seeded with B's own
-	// host header.
-	writeJSON(w, http.StatusOK, map[string]any{"key": ka, "protocol": protocolVersion, "host_header": r.Host})
+	// No key in the answer: B already holds the only key of this pair, the one
+	// it sent, and A stored that same key's hash. The response confirms who A
+	// is and nothing more.
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"node":        a.nodeName(),
+		"base_url":    scheme + "://" + r.Host,
+		"protocol":    protocolVersion,
+		"host_header": r.Host,
+	})
 }
 
 // peerUnpair is authenticated by the presenting peer key; it never matches by
@@ -741,6 +765,18 @@ func (a *API) peerStatus(w http.ResponseWriter, r *http.Request) {
 		"delegable": []string{},
 	}
 	running, rest := a.peerBackendStatus(r.Context())
+	// rest_until maps "backend\x00model" to the rest end so a peer's 429 does
+	// not burn the other node's tries.
+	restUntil := map[string]int64{}
+	if rs, err := a.deps.Store.ModelRests(r.Context()); err == nil {
+		now := time.Now().UnixMilli()
+		for _, mr := range rs {
+			if mr.Until > now {
+				restUntil[mr.Backend+"\x00"+mr.Model] = mr.Until
+			}
+		}
+	}
+	st["rest_until"] = restUntil
 	if bs, err := a.deps.Store.ListBackends(r.Context()); err == nil {
 		blist := []map[string]any{}
 		for _, b := range bs {

@@ -6,8 +6,12 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"io/fs"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -159,45 +163,367 @@ func TestPeerRevoke(t *testing.T) {
 	}
 }
 
+// TestNoKeyInOutput guards S3: no response of a peer route, no log line and no
+// written file carries a bearer key. It runs the whole surface in one go -
+// invite, accept, list, status, pair, delegate, delegate status, result,
+// collect, rotate - and scans every body for the keys it minted.
 func TestNoKeyInOutput(t *testing.T) {
-	ea := newEnv(t, envOpt{})
-	eb := newEnv(t, envOpt{})
-	enablePeers(t, ea)
-	enablePeers(t, eb)
-	srvA := httptest.NewServer(ea.mux)
-	defer srvA.Close()
-	srvB := httptest.NewServer(eb.mux)
-	defer srvB.Close()
+	// Whatever the peer code logs is scanned too.
+	var logs bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(prev) })
 
-	resp, _ := postJSON(srvA.URL+"/api/peers/invite", map[string]any{"name": "builder"})
+	a := flowWithRepo(t)
+	approvedEffort(t, a)
+	b := newEnv(t, envOpt{fastPoll: true, engineGit: true})
+	b.ok("POST", "/api/projects", map[string]any{"slug": "p1", "repo_path": gitRepo(t)}, http.StatusCreated)
+	for _, e := range []*env{a.env, b} {
+		enablePeers(t, e)
+		if err := e.st.UpdateSettings(t.Context(), "test", map[string]string{"load_cap_tenths": "100", "min_free_mem_gb": "0", "min_free_space_gb": "1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.st.UpdateSettings(t.Context(), "test", map[string]string{"node_name": "laptop"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.st.UpdateSettings(t.Context(), "test", map[string]string{"node_name": "builder"}); err != nil {
+		t.Fatal(err)
+	}
+	srvA := httptest.NewServer(a.mux)
+	t.Cleanup(srvA.Close)
+	srvB := httptest.NewServer(b.mux)
+	t.Cleanup(srvB.Close)
+
+	// The handshake: A invites, B accepts. The invitation's one-time code is
+	// the handshake secret by design and is not a bearer key, so the scan set
+	// is the pair's keys, read after the handshake has written them.
+	invite := a.ok("POST", "/api/peers/invite", map[string]any{"name": "builder"}, http.StatusOK)
+	var iv struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(invite, &iv); err != nil || iv.Code == "" {
+		t.Fatalf("no invite code: %s", invite)
+	}
+	accept := b.ok("POST", "/api/peers/accept", map[string]any{"a_url": srvA.URL, "code": iv.Code, "name": "laptop", "b_url": srvB.URL}, http.StatusOK)
+
+	keyAtoB, err := a.api.readPeerKey("builder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyBtoA, err := b.api.readPeerKey("laptop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := [][]byte{[]byte(keyAtoB), []byte(keyBtoA)}
+	check := func(label string, body []byte) {
+		t.Helper()
+		for _, k := range keys {
+			if bytes.Contains(body, k) {
+				t.Errorf("%s leaks a key", label)
+			}
+		}
+	}
+
+	check("invite", invite)
+	check("accept", accept)
+	check("peers list", a.ok("GET", "/api/peers", nil, http.StatusOK))
+	check("rotate", a.ok("POST", "/api/peers/builder/rotate", map[string]any{}, http.StatusOK))
+	// rotate replaced both halves, so re-read the keys before the rest.
+	keyAtoB, _ = a.api.readPeerKey("builder")
+	keyBtoA, _ = b.api.readPeerKey("laptop")
+	keys = [][]byte{[]byte(keyAtoB), []byte(keyBtoA)}
+	_ = keyBtoA
+
+	// peer-to-peer status, presented with A's outbound key.
+	_, statusBody := peerStatus(t, srvB, keyAtoB)
+	check("peer status", statusBody)
+
+	// delegation: the request carries the manifest, never a key; the response
+	// is a view of the owner's own row.
+	delegated := a.ok("POST", "/api/peers/builder/delegate", map[string]any{
+		"project": "p1", "effort": a.effort, "tasks": []string{"T001"}, "reason": "laptop at capacity",
+	}, http.StatusCreated)
+	check("delegate", delegated)
+	dv := decode[delegationView](t, delegated)
+	check("delegation view", a.ok("GET", "/api/delegations/"+dv.ID, nil, http.StatusOK))
+
+	// peer-side status and result, then the owner collecting.
+	peerGet := func(path string) []byte {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+keyAtoB)
+		rec := httptest.NewRecorder()
+		b.mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s = %d: %s", path, rec.Code, rec.Body.String())
+		}
+		return rec.Body.Bytes()
+	}
+	check("peer delegation status", peerGet("/api/peer/delegations/"+dv.ID))
+	check("peer result", peerGet("/api/peer/result/"+dv.ID))
+	// Give the shadow effort a finished task branch, then collect it.
+	in, err := b.st.GetDelegation(t.Context(), dv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoB, err := b.st.GetProject(t.Context(), "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repoB.RepoPath, "branch", "agentflow-task/"+itoa(in.Effort)+"/T001")
+	check("collect", a.ok("POST", "/api/delegations/"+dv.ID+"/collect", nil, http.StatusOK))
+
+	// Files the routes wrote: bundles and stored documents, but not the two
+	// places keys are meant to live (the 0600 peer key file and the database
+	// the gate mirrors the key hash into).
+	for _, dir := range []string{a.dataDir, b.dataDir} {
+		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			if strings.HasSuffix(path, ".key") || strings.HasSuffix(path, ".db") || strings.Contains(path, "-wal") || strings.Contains(path, "-shm") {
+				return nil
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return nil
+			}
+			check("file "+path, raw)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The pair route is the one place a key used to travel back. Pair a
+	// throwaway name directly and assert the answer has no key field and no
+	// key material at all.
+	probeInvite := a.ok("POST", "/api/peers/invite", map[string]any{"name": "ghost"}, http.StatusOK)
+	var pv struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(probeInvite, &pv); err != nil || pv.Code == "" {
+		t.Fatalf("no probe invite code: %s", probeInvite)
+	}
+	probeKey := "probe-" + strings.Repeat("k", 40)
+	pairBody := a.ok("POST", "/api/peer/pair", map[string]any{
+		"code": pv.Code, "node_name": "ghost", "base_url": "http://ghost.example",
+		"key": probeKey, "protocol": protocolVersion,
+	}, http.StatusOK)
+	var pairFields map[string]json.RawMessage
+	if err := json.Unmarshal(pairBody, &pairFields); err != nil {
+		t.Fatalf("pair answer: %s", pairBody)
+	}
+	if _, ok := pairFields["key"]; ok {
+		t.Errorf("the pair response carries a key field: %s", pairBody)
+	}
+	if bytes.Contains(pairBody, []byte(probeKey)) {
+		t.Errorf("the pair response echoes the presented key: %s", pairBody)
+	}
+	check("pair", pairBody)
+
+	check("logs", logs.Bytes())
+}
+
+// TestRemoteBodyNeverReachesOwner guards the other half of S3: a peer's
+// response body is free text, and neither an error nor an owner-facing
+// response may echo it.
+func TestRemoteBodyNeverReachesOwner(t *testing.T) {
+	const planted = "sk-live-5f4c2a9b7d1e3f60a8b9c0d1"
+
+	// A peer that answers every call with a 500 whose body carries the string.
+	evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("broken: " + planted))
+	}))
+	defer evil.Close()
+
+	e := newEnv(t, envOpt{fastPoll: true})
+	enablePeers(t, e)
+	if err := e.st.UpdateSettings(t.Context(), "test", map[string]string{"node_name": "laptop"}); err != nil {
+		t.Fatal(err)
+	}
+	// A peer row pointing at the hostile server, with the key this node uses
+	// to call it (the row is the only way to reach peer code without pairing).
+	if err := e.api.writePeerKey("hostile", "k-"+strings.Repeat("a", 40)); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.UpsertPeer(t.Context(), store.Peer{Name: "hostile", BaseURL: evil.URL, Enabled: true, Protocol: protocolVersion}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Every owner-facing answer about that peer: the connection test, a
+	// delegation attempt, and a delegation row read back.
+	body := e.ok("GET", "/api/peers/hostile/status", nil, http.StatusOK)
+	if bytes.Contains(body, []byte(planted)) {
+		t.Errorf("the connection test echoed the peer's body: %s", body)
+	}
+	code, out := e.call(nil, "POST", "/api/peers/hostile/delegate", map[string]any{"project": "p1", "effort": 1})
+	if code == http.StatusOK || code == http.StatusCreated {
+		t.Fatalf("delegate to a hostile peer = %d", code)
+	}
+	if bytes.Contains(out, []byte(planted)) {
+		t.Errorf("the delegation error echoed the peer's body: %s", out)
+	}
+	if bytes.Contains(out, []byte("broken")) {
+		t.Errorf("the delegation error echoed peer text: %s", out)
+	}
+	if rows, err := e.st.ListDelegations(t.Context(), ""); err == nil {
+		for _, row := range rows {
+			if strings.Contains(row.Detail, planted) || strings.Contains(row.Detail, "broken") {
+				t.Errorf("the delegation row stores peer text: %q", row.Detail)
+			}
+		}
+	}
+	vs := e.ok("GET", "/api/delegations", nil, http.StatusOK)
+	if bytes.Contains(vs, []byte(planted)) {
+		t.Errorf("the delegation list echoed the peer's body: %s", vs)
+	}
+	if p, err := e.st.GetPeer(t.Context(), "hostile"); err == nil && strings.Contains(p.LastError, planted) {
+		t.Errorf("the peer row stores the peer's body: %q", p.LastError)
+	}
+}
+
+// TestPairRefusesAnOlderProtocol pins the version that made the handshake
+// key-free: a peer that does not say 2 expects a key back, so the pair route
+// refuses it, and the refusal does not burn the invite.
+func TestPairRefusesAnOlderProtocol(t *testing.T) {
+	ea := newEnv(t, envOpt{})
+	enablePeers(t, ea)
+	srvA := httptest.NewServer(ea.mux)
+	t.Cleanup(srvA.Close)
+
+	resp, err := postJSON(srvA.URL+"/api/peers/invite", map[string]any{"name": "builder"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	var inv struct {
 		Code string `json:"code"`
 	}
 	json.NewDecoder(resp.Body).Decode(&inv)
 	resp.Body.Close()
-
-	r1, _ := postJSON(srvB.URL+"/api/peers/accept", map[string]any{"a_url": srvA.URL, "code": inv.Code, "name": "laptop", "b_url": srvB.URL})
-	r1.Body.Close()
-
-	keyA, _ := ea.api.readPeerKey("builder")
-	// capture all output: list peers, status, logs not accessible; check responses
-	respL, _ := http.Get(srvA.URL + "/api/peers")
-	body := readAll(respL)
-	respL.Body.Close()
-	if bytes.Contains(body, []byte(keyA)) {
-		t.Fatal("key leaked in peers list")
+	if inv.Code == "" {
+		t.Fatal("no invite code")
 	}
-	// status response
-	keyB, _ := eb.api.readPeerKey("laptop")
-	req, _ := http.NewRequest(http.MethodGet, srvA.URL+"/api/peer/status", nil)
-	req.Header.Set("Authorization", "Bearer "+keyB)
-	r, _ := http.DefaultClient.Do(req)
-	b := readAll(r)
+
+	probe := "pair-probe-" + strings.Repeat("p", 40)
+	for _, proto := range []int{1, 0, 3} {
+		r, err := postJSON(srvA.URL+"/api/peer/pair", map[string]any{
+			"code": inv.Code, "node_name": "ghost", "base_url": "http://ghost.example",
+			"key": probe, "protocol": proto,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := readAll(r)
+		r.Body.Close()
+		if r.StatusCode != http.StatusBadRequest {
+			t.Fatalf("protocol %d: status %d, want 400: %s", proto, r.StatusCode, body)
+		}
+		if !bytes.Contains(body, []byte("upgrade the older node")) {
+			t.Errorf("protocol %d: refusal does not name the protocol: %s", proto, body)
+		}
+		if bytes.Contains(body, []byte(probe)) {
+			t.Errorf("protocol %d: refusal echoes the key: %s", proto, body)
+		}
+	}
+	if _, err := ea.api.deps.Store.GetPeer(t.Context(), "ghost"); err == nil {
+		t.Error("a refused handshake stored a peer")
+	}
+
+	// The invite survived the refusals.
+	r, err := postJSON(srvA.URL+"/api/peer/pair", map[string]any{
+		"code": inv.Code, "node_name": "ghost", "base_url": "http://ghost.example",
+		"key": probe, "protocol": protocolVersion,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := readAll(r)
 	r.Body.Close()
-	if bytes.Contains(b, []byte(keyB)) {
-		t.Fatal("key leaked in status")
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("pair after refusals = %d: %s", r.StatusCode, body)
 	}
-	_ = keyA
+}
+
+// TestAcceptRefusesAnOldInviterAnswer covers the other half: a node that still
+// speaks protocol 1 puts a key in its pair answer, and the accepting side throws
+// the pair away instead of trusting whatever it was handed.
+func TestAcceptRefusesAnOldInviterAnswer(t *testing.T) {
+	eb := newEnv(t, envOpt{})
+	enablePeers(t, eb)
+
+	var oldKey string
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Key string `json:"key"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		oldKey = body.Key // what a v1 inviter echoed back
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": true, "node": "old", "base_url": "http://old.example", "protocol": 1,
+			"key": "v1-key-" + strings.Repeat("k", 34),
+		})
+	}))
+	t.Cleanup(old.Close)
+
+	srvB := httptest.NewServer(eb.mux)
+	t.Cleanup(srvB.Close)
+	r, err := postJSON(srvB.URL+"/api/peers/accept", map[string]any{
+		"a_url": old.URL, "code": "invite-code", "name": "laptop", "b_url": srvB.URL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := readAll(r)
+	r.Body.Close()
+	if r.StatusCode != http.StatusConflict {
+		t.Fatalf("accept of a v1 inviter = %d, want 409: %s", r.StatusCode, body)
+	}
+	if !bytes.Contains(body, []byte("upgrade the older node")) {
+		t.Errorf("refusal does not name the protocol: %s", body)
+	}
+	if oldKey != "" && bytes.Contains(body, []byte(oldKey)) {
+		t.Errorf("refusal echoes a key: %s", body)
+	}
+	if _, err := eb.api.deps.Store.GetPeer(t.Context(), "laptop"); err == nil {
+		t.Error("a refused pair stored the peer")
+	}
+	if _, err := eb.api.readPeerKey("laptop"); err == nil {
+		t.Error("a refused pair left a key on disk")
+	}
+	if _, ok := eb.api.deps.Store.ValidateInboundKey(t.Context(), oldKey); ok {
+		t.Error("a refused pair kept an inbound key")
+	}
+}
+
+// TestDelegateRefusesAnOlderPeer stops a delegation from being offered to a
+// node that cannot read the allowlisted manifest: a v1 peer would import
+// nothing, and the effort would look delegated while it sat nowhere.
+func TestDelegateRefusesAnOlderPeer(t *testing.T) {
+	ea, eb, srvA, _, _, _ := pairPeers(t)
+	_ = eb
+	// A row whose stored protocol is 1 and whose host is gone: the refresh in
+	// peerSpeaksCurrentProtocol cannot rescue it, so the guard has to answer.
+	if err := ea.st.UpsertPeer(t.Context(), store.Peer{
+		Name: "builder", BaseURL: "http://127.0.0.1:1", Enabled: true, Protocol: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := postJSON(srvA.URL+"/api/peers/builder/delegate", map[string]any{"project": "x", "effort": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := readAll(r)
+	r.Body.Close()
+	if r.StatusCode != http.StatusConflict {
+		t.Fatalf("delegate to a v1 peer = %d, want 409: %s", r.StatusCode, body)
+	}
+	if !bytes.Contains(body, []byte("upgrade the older node")) {
+		t.Errorf("refusal does not name the protocol: %s", body)
+	}
 }
 
 // pairPeers runs the invite/accept handshake and returns the two servers and
@@ -417,8 +743,8 @@ func TestPeerStatusReportsRealLoad(t *testing.T) {
 	if err := json.Unmarshal(body, &st); err != nil {
 		t.Fatal(err)
 	}
-	if st.Protocol != 1 {
-		t.Errorf("protocol = %d", st.Protocol)
+	if st.Protocol != protocolVersion {
+		t.Errorf("protocol = %d, want %d", st.Protocol, protocolVersion)
 	}
 	if st.Load.Cores <= 0 {
 		t.Errorf("cores = %d", st.Load.Cores)
@@ -543,8 +869,7 @@ func TestNoKeyInAnyPeerOutput(t *testing.T) {
 	}
 	check("accept", accBody)
 
-	// pair is the one response that legitimately carries K_A once; allow that
-	// single key and assert no other minted key appears.
+	// Protocol 2: the pair answer carries no key at all.
 	invResp3, _ := postJSON(srvA.URL+"/api/peers/invite", map[string]any{"name": "pairtest"})
 	if invResp3.StatusCode < 200 || invResp3.StatusCode >= 300 {
 		invResp3.Body.Close()
@@ -563,7 +888,7 @@ func TestNoKeyInAnyPeerOutput(t *testing.T) {
 		"base_url":    srvB.URL,
 		"host_header": "b.example",
 		"key":         "kb-pairtest-secret",
-		"protocol":    1,
+		"protocol":    protocolVersion,
 		"build":       "dev",
 	})
 	if pairResp.StatusCode < 200 || pairResp.StatusCode >= 300 {
@@ -573,14 +898,12 @@ func TestNoKeyInAnyPeerOutput(t *testing.T) {
 	}
 	pairBody := readAll(pairResp)
 	pairResp.Body.Close()
-	var pairOut struct {
-		Key string `json:"key"`
-	}
+	var pairOut map[string]any
 	_ = json.Unmarshal(pairBody, &pairOut)
-	if pairOut.Key != "" {
-		keys = append(keys, []byte(pairOut.Key))
+	if _, has := pairOut["key"]; has {
+		t.Fatalf("pair answer carries a key field: %s", pairBody)
 	}
-	check("pair", pairBody, []byte(pairOut.Key))
+	check("pair", pairBody)
 
 	respL, _ := http.Get(srvA.URL + "/api/peers")
 	check("peers list", readAll(respL))

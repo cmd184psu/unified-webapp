@@ -432,6 +432,18 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("POST", "/api/peer/rotate", `{}`, 404)
 	ok("GET", "/api/peer/status", "", 401)
 
+	// Peer delegation (AF-25): owner-side rows are empty/peers-disabled,
+	// receiver-side rows need a peer key (401) without one.
+	ok("GET", "/api/delegations", "", 200)
+	ok("GET", "/api/delegations/walk-missing", "", 404)
+	ok("POST", "/api/delegations/walk-missing/collect", "", 404)
+	ok("POST", "/api/peers/foo/delegate", `{"project":"demo","effort":1}`, 404)
+	ok("POST", "/api/peers/foo/delegations/walk-missing/cancel", "", 404)
+	ok("GET", "/api/peer/delegations/walk-missing", "", 401)
+	ok("POST", "/api/peer/delegations/walk-missing/cancel", "", 401)
+	ok("GET", "/api/peer/result/walk-missing", "", 401)
+	ok("POST", "/api/peer/delegate", `{}`, 404)
+
 	var missing []string
 	for _, p := range api.Patterns() {
 		if !visited[p] {

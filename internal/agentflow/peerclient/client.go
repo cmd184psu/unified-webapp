@@ -18,14 +18,42 @@ import (
 
 // HTTPError is a peer answer with a status >= 400. It is not retried: the
 // request reached the peer and the peer refused it, so repeating it changes
-// nothing.
+// nothing. It carries the status and a bounded code, never the response body:
+// the body is peer-supplied free text and must not travel on into an error
+// string, a log line or an owner-facing response (AF-25 rework, S3).
 type HTTPError struct {
 	StatusCode int
-	Body       string
+	Code       string
 }
 
 func (e *HTTPError) Error() string {
-	return fmt.Sprintf("peer answered %d: %s", e.StatusCode, e.Body)
+	return fmt.Sprintf("peer answered %d (%s)", e.StatusCode, e.Code)
+}
+
+// peerErrorCode maps an HTTP status onto one of a few bounded codes.
+func peerErrorCode(status int) string {
+	switch status {
+	case http.StatusBadRequest:
+		return "bad_request"
+	case http.StatusUnauthorized:
+		return "unauthorized"
+	case http.StatusForbidden:
+		return "forbidden"
+	case http.StatusNotFound:
+		return "not_found"
+	case http.StatusConflict:
+		return "conflict"
+	case http.StatusRequestEntityTooLarge:
+		return "too_large"
+	case http.StatusTooManyRequests:
+		return "rate_limited"
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return "peer_unavailable"
+	}
+	if status >= 500 {
+		return "server_error"
+	}
+	return "unexpected_status"
 }
 
 // breaker is one peer's circuit breaker. It is shared by every Client that
@@ -110,10 +138,26 @@ func (c *Client) recordFailure() { c.state().recordFailure() }
 
 func (c *Client) recordSuccess() { c.state().recordSuccess() }
 
+// ProtocolVersion is the peer wire protocol this build speaks. Version 2 is the
+// one-key handshake: the accepting node mints the only key of the pair and sends
+// it in the pair request, and the inviter answers with public material only. A
+// node that still speaks 1 hands a live key back in its pair answer, so pairing
+// with it is refused instead of trusted.
+const ProtocolVersion = 2
+
 type Load struct {
 	OneMinute float64 `json:"1m"`
 	Cores     int     `json:"cores"`
 	FreeGB    float64 `json:"free_gb"`
+}
+
+// PeerBackend is one backend in a peer's status.
+type PeerBackend struct {
+	Name      string   `json:"name"`
+	Slots     int      `json:"slots"`
+	Running   int      `json:"running"`
+	RestUntil []any    `json:"rest_until"`
+	Models    []string `json:"models,omitempty"`
 }
 
 type PeerStatus struct {
@@ -127,6 +171,10 @@ type PeerStatus struct {
 	Backends  []any    `json:"backends"`
 	Projects  []any    `json:"projects"`
 	Delegable []string `json:"delegable"`
+	// RestUntil maps "backend\x00model" to the epoch millisecond the peer's
+	// last rate limit holds it until (AF-25). A node that uses the same
+	// account applies the later of the two rests.
+	RestUntil map[string]int64 `json:"rest_until,omitempty"`
 }
 
 func (c *Client) Do(ctx context.Context, method, url, key string, hostHeader string, body any, out any) error {
@@ -189,9 +237,15 @@ func (c *Client) doOnce(ctx context.Context, method, url, key string, hostHeader
 		return err
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 400 {
-		return &HTTPError{StatusCode: resp.StatusCode, Body: string(data)}
+		// Drain a bounded prefix so the connection can be reused, then drop
+		// it: the body is peer-supplied text and never becomes an error.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		return &HTTPError{StatusCode: resp.StatusCode, Code: peerErrorCode(resp.StatusCode)}
+	}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
 	}
 	if out != nil {
 		return json.Unmarshal(data, out)

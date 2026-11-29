@@ -107,6 +107,8 @@ var migrations = []migration{
 	{57, migration57SQL},
 	{58, migration58SQL},
 	{59, migration59SQL},
+	{60, migration60SQL},
+	{61, migration61SQL},
 }
 
 // migration51SQL (AF-22) adds the decision_inbox table: pending ruling additions
@@ -1256,4 +1258,39 @@ ALTER TABLE seat_tasks ADD COLUMN fed_to TEXT NOT NULL DEFAULT '';
 ALTER TABLE seat_tasks ADD COLUMN fed_at INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE seat_tasks ADD COLUMN done_at INTEGER NOT NULL DEFAULT 0;
 INSERT OR IGNORE INTO settings (key, value) VALUES ('seat_feed_native', 'false');
+`
+
+// migration60SQL (AF-25 rework) adds delegation tracking and load-gate
+// settings. Muse assigned the PEER-2 rework ladder slot 61; 57-60 belong to
+// AF-27b and the AF-26 chain.
+const migration60SQL = `
+CREATE TABLE delegations (
+  id TEXT PRIMARY KEY,
+  peer TEXT NOT NULL,
+  project TEXT NOT NULL,
+  effort INTEGER NOT NULL,
+  task_keys TEXT NOT NULL DEFAULT '[]',
+  reason TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',
+  remote_effort INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
+CREATE INDEX idx_delegations_peer ON delegations(peer);
+INSERT OR IGNORE INTO settings (key, value) VALUES ('load_cap_tenths', '15');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('min_free_mem_gb', '2');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('delegation_timeout_minutes', '30');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('account_group', '');
+`
+
+// migration61SQL (AF-25 rework) records the direction and remote identity of a
+// delegation on both nodes, and marks a shadow effort with the node it was
+// delegated from.
+const migration61SQL = `
+ALTER TABLE delegations ADD COLUMN direction TEXT NOT NULL DEFAULT 'out';
+ALTER TABLE delegations ADD COLUMN source_effort INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE delegations ADD COLUMN last_contact INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE delegations ADD COLUMN detail TEXT NOT NULL DEFAULT '';
+ALTER TABLE delegations ADD COLUMN base_commit TEXT NOT NULL DEFAULT '';
+ALTER TABLE efforts ADD COLUMN delegated_from TEXT NOT NULL DEFAULT '';
 `
