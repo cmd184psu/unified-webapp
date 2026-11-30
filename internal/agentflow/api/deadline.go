@@ -24,6 +24,10 @@ const (
 var streamingRoutes = map[string]bool{
 	"GET /api/events":             true, // SSE: the event stream (RC5)
 	"GET /api/stages/{id}/stream": true, // stage log follow (UI3)
+	// Seat terminals upgrade to a WebSocket, which needs the raw connection.
+	"GET /api/seats/{callsign}/terminal":              true,
+	"GET /api/peer/seats/{callsign}/terminal":         true,
+	"GET /api/peers/{name}/seats/{callsign}/terminal": true,
 }
 
 // deadlineMux wraps each route as it is registered: GET handlers run under the

@@ -114,7 +114,7 @@ func TestPeerSeatNudgeOnRealTmux(t *testing.T) {
 	}
 	waitFor(t, "the submitted nudge line", func() bool {
 		s, _ := tm.Capture(ctx, "builder-seat", 0)
-		return strings.Contains(s, "read:read from your queue")
+		return strings.Contains(s, "read:"+seat.DefaultNudgeText)
 	})
 }
 
