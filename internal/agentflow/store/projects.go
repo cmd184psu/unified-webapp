@@ -521,6 +521,15 @@ func (s *Store) UpdateProject(ctx context.Context, actor string, p Project) erro
 		if err := requireProject(ctx, tx, p.Slug); err != nil {
 			return err
 		}
+		previous, err := loadProjects(ctx, tx, p.Slug)
+		if err != nil {
+			return err
+		}
+		if verifierInputsChanged(previous[0], p) {
+			if err := requestInputRechecks(ctx, tx, actor, p.Slug); err != nil {
+				return err
+			}
+		}
 		if err := checkOverrides(ctx, tx, p); err != nil {
 			return err
 		}
@@ -532,7 +541,7 @@ func (s *Store) UpdateProject(ctx context.Context, actor string, p Project) erro
 		if err := writeProjectBody(ctx, tx, p); err != nil {
 			return err
 		}
-		_, err := AppendEvent(tx, actor, "project.update", "project", p.Slug, map[string]string{"repo_path": repo})
+		_, err = AppendEvent(tx, actor, "project.update", "project", p.Slug, map[string]string{"repo_path": repo})
 		return err
 	})
 }

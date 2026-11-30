@@ -237,6 +237,15 @@ func taskInput(ctx context.Context, q querier, t model.Task) (model.TaskInput, e
 	if in.Stages, err = taskStages(ctx, q, t.ID); err != nil {
 		return in, err
 	}
+	if len(in.Stages) > 0 {
+		last := in.Stages[len(in.Stages)-1]
+		if last.Outcome == model.StageVerifyEnvironment {
+			err = q.QueryRowContext(ctx, `SELECT COALESCE((SELECT CASE WHEN action='restored' THEN ? ELSE 0 END FROM events WHERE subject_type='verify_input_recheck' AND subject_id=CAST(? AS TEXT) ORDER BY id DESC LIMIT 1),0)`, last.ID, last.ID).Scan(&in.RestoredVerifierStage)
+			if err != nil {
+				return in, err
+			}
+		}
+	}
 	var n int
 	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM overrides WHERE task = ?`, t.ID).Scan(&n); err != nil {
 		return in, err

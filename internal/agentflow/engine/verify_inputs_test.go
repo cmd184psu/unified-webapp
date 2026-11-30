@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -23,15 +24,14 @@ func TestRequiredVerifierInputsGateWorker(t *testing.T) {
 		required bool
 		cached   bool
 		wantHalt bool
-		recovery string
+		retry    bool
 		remove   bool
 	}{
-		{name: "missing before baseline", path: "absent.txt", required: true, wantHalt: true, recovery: "project update"},
-		{name: "missing with cached baseline", path: "absent.txt", required: true, cached: true, wantHalt: true},
-		{name: "missing fixture restored in place", required: true, cached: true, wantHalt: true, recovery: "restore fixture"},
+		{name: "missing before baseline", path: "absent.txt", required: true, wantHalt: true, retry: true},
+		{name: "missing with cached baseline", path: "absent.txt", required: true, cached: true, wantHalt: true, retry: true},
 		{name: "sandbox-hidden", required: true, wantHalt: true},
 		{name: "usable copy", path: "README", required: true},
-		{name: "lost after worker", required: true, wantHalt: true, remove: true},
+		{name: "lost after worker", required: true, wantHalt: true, remove: true, retry: true},
 		{name: "undeclared value", path: "absent.txt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -49,9 +49,7 @@ func TestRequiredVerifierInputsGateWorker(t *testing.T) {
 				t.Fatal(err)
 			}
 			path := tc.path
-			if tc.recovery == "restore fixture" {
-				path = filepath.Join(t.TempDir(), "synthetic-fixture")
-			} else if path == "" {
+			if path == "" {
 				hidden := t.TempDir()
 				path = filepath.Join(hidden, "synthetic-fixture")
 				writeFile(t, path, "synthetic input\n")
@@ -78,7 +76,9 @@ func TestRequiredVerifierInputsGateWorker(t *testing.T) {
 			}
 			// Isolate lifecycle assertions from the host launcher. The native
 			// verifier test covers this policy with the real sandbox command.
+			var probes atomic.Int32
 			c.eng.feedbackInputCheck = func(_ context.Context, cfg verify.FeedbackConfig, names []string) error {
+				probes.Add(1)
 				if !cfg.WritableWorktree || filepath.Base(cfg.Spec.Worktree) != "verify-copy" {
 					t.Error("preflight did not use the verifier's writable copy")
 				}
@@ -103,6 +103,9 @@ func TestRequiredVerifierInputsGateWorker(t *testing.T) {
 				}
 				return nil
 			})
+			if tc.remove {
+				c.script(1, reviewPass, nil)
+			}
 			c.run()
 			if !tc.wantHalt {
 				waitFor(t, "task passed", func() bool {
@@ -160,46 +163,66 @@ func TestRequiredVerifierInputsGateWorker(t *testing.T) {
 					t.Fatalf("bad environment recorded a baseline: %v", err)
 				}
 			}
-			if tc.recovery != "" {
-				if tc.recovery == "project update" {
-					p.FeedbackEnv["FIXTURE"] = "README"
+			if tc.retry {
+				if err := c.st.RecordInfraRetry(ctx, c.tasks[0].ID, 0, "earlier infrastructure failure"); err != nil {
+					t.Fatal(err)
+				}
+				update := func() {
+					t.Helper()
 					if err := c.st.UpdateProject(ctx, "test", p); err != nil {
 						t.Fatal(err)
 					}
+				}
+				advance := func() {
+					t.Helper()
+					if err := c.eng.Advance(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+				p.FeedbackEnv["FIXTURE"] = "still-missing"
+				update()
+				advance()
+				afterMissing := probes.Load()
+				p.FeedbackEnv["UNDECLARED"] = "unrelated-change"
+				update()
+				advance()
+				advance()
+				if probes.Load() != afterMissing || len(c.attempts(0)) != 1 || len(c.fake.CallsFor("worker")) != wantStages-1 {
+					t.Fatal("unchanged unavailable fixture triggered another probe or attempt")
+				}
+				p.FeedbackEnv["FIXTURE"] = "README"
+				if !tc.cached && !tc.remove {
+					if err := c.eng.Runs().Pause(ctx, "test", c.slug); err != nil {
+						t.Fatal(err)
+					}
+					update()
+					advance()
+					if probes.Load() != afterMissing || c.eng.Runs().State(c.slug) != model.RunPaused {
+						t.Fatal("paused project resumed or probed")
+					}
+					if err := c.eng.Runs().Stop(ctx, "test", c.slug); err != nil {
+						t.Fatal(err)
+					}
+					advance()
+					if probes.Load() != afterMissing || c.eng.Runs().State(c.slug) != model.RunStopped {
+						t.Fatal("stopped project resumed or probed")
+					}
+					if err := c.eng.Runs().Start(ctx, "test", c.slug); err != nil {
+						t.Fatal(err)
+					}
 				} else {
-					writeFile(t, path, "restored synthetic input\n")
+					update()
 				}
-				// A settings change or an external file appearing does not
-				// reset a halted task, even when the dispatcher wakes.
-				if err := c.eng.DispatchOnce(ctx); err != nil {
-					t.Fatal(err)
-				}
-				if attempts := c.attempts(0); len(attempts) != 1 || attempts[0].Outcome != model.OutcomeAbandoned {
-					t.Fatalf("halt changed without a retry: %+v", attempts)
-				}
-				if err := c.eng.Retry(ctx, "test", c.tasks[0].ID, false); err != nil {
-					t.Fatal(err)
-				}
+				advance()
 				waitFor(t, "task passed after input was fixed", func() bool {
 					attempts := c.attempts(0)
 					return len(attempts) == 2 && attempts[1].Outcome == model.OutcomePassed
 				})
-				if n := len(c.fake.CallsFor("worker")); n != 1 {
-					t.Fatalf("worker ran %d time(s) after recovery, want 1", n)
+				inputs, err := c.st.TaskInputs(ctx, c.effort)
+				if err != nil || len(inputs) != 1 || len(inputs[0].Resets) != 0 || len(inputs[0].InfraIDs) != 1 {
+					t.Fatalf("recovery changed prior failure accounting: %+v %v", inputs, err)
 				}
-				recovered, err := c.st.GetTask(ctx, c.tasks[0].ID)
-				if err != nil || recovered.WaitingReason != "" {
-					t.Fatalf("waiting reason after retry = %q, err = %v", recovered.WaitingReason, err)
-				}
-				attention, err = c.eng.Attention(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, item := range attention {
-					if item.Project == c.slug && item.Effort == c.effort && item.Task == c.tasks[0].Key {
-						t.Fatalf("task still in Attention after passing: %+v", item)
-					}
-				}
+
 			}
 		})
 	}
