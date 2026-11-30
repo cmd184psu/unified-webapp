@@ -34,6 +34,7 @@ type SeatState struct {
 	LastNote   time.Time `json:"last_note,omitempty"`
 	LastAction string    `json:"last_action,omitempty"`
 	hash       string
+	nudgesSent int
 }
 
 // Watcher replaces seatwatch.sh: every minute it compares each seat's screen (without its
@@ -85,12 +86,11 @@ func (w *Watcher) profile(ctx context.Context, s Seat) seat.Profile {
 
 // DefaultSeatProfile is seatwatch.sh's rules as a seat profile: the freebuff halt texts plus
 // seatwatch's login and take-over screens, the box-drawn lines (ads, the input box) ignored,
-// and the owner-approved nudge text.
+// and the built-in queue reminder.
 func DefaultSeatProfile() seat.Profile {
 	p := seat.Freebuff()
 	p.HaltTexts = append(p.HaltTexts, "take over", "Take over", "press enter to login", "log in to", "Log in to", "sign in", "Sign in")
 	p.QuietLines = append(p.QuietLines, `[╭╮╰╯│]`, `^\s*$`)
-	p.NudgeText = "read from your queue"
 	return p
 }
 
@@ -148,11 +148,13 @@ func (w *Watcher) Pass(ctx context.Context, dry bool) []Decision {
 		if s.Nudge && !st.Dead && st.Halt == "" && !busy && st.Ready {
 			out = append(out, Decision{Kind: "nudge", Seat: s.Callsign, Detail: reason})
 			if !dry {
-				if err := w.Screens.Nudge(ctx, s.Session, prof); err != nil {
+				if err := w.Screens.Nudge(ctx, s.Session, seat.QueueNudge(prof, st.nudgesSent)); err != nil {
 					if errors.Is(err, seat.ErrHalted) {
 						st.Halt = "halt text"
 					}
 					out = append(out, Decision{Kind: "alert", Seat: s.Callsign, Detail: "nudge failed: " + err.Error()})
+				} else {
+					st.nudgesSent++
 				}
 			}
 			st.LastNote, st.LastAction = now, "nudged"
@@ -177,14 +179,21 @@ func (w *Watcher) NudgeNow(ctx context.Context, callsign string) error {
 	if !ok || s.Session == "" {
 		return ErrUnknownSeat
 	}
-	if err := w.Screens.Nudge(ctx, s.Session, w.profile(ctx, s)); err != nil {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.seats == nil {
+		w.seats = map[string]*SeatState{}
+	}
+	st := w.seats[callsign]
+	if st == nil {
+		st = &SeatState{Callsign: callsign, Session: s.Session, Since: w.now()}
+		w.seats[callsign] = st
+	}
+	if err := w.Screens.Nudge(ctx, s.Session, seat.QueueNudge(w.profile(ctx, s), st.nudgesSent)); err != nil {
 		return err
 	}
-	w.mu.Lock()
-	if st := w.seats[callsign]; st != nil {
-		st.LastNote, st.LastAction = w.now(), "nudged by hand"
-	}
-	w.mu.Unlock()
+	st.nudgesSent++
+	st.LastNote, st.LastAction = w.now(), "nudged by hand"
 	return nil
 }
 

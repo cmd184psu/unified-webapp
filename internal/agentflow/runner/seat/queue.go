@@ -212,6 +212,16 @@ func (a *Adapter) nudgeGap() time.Duration {
 	return 2 * time.Second
 }
 
+// QueueNudge rotates the built-in reminder while keeping explicit profile instructions verbatim.
+func QueueNudge(prof Profile, sent int) Profile {
+	if prof.NudgeText != "" {
+		return prof
+	}
+	phrases := [...]string{DefaultNudgeText, "please take a look at your queue", "please check your queue for work"}
+	prof.NudgeText = phrases[sent%len(phrases)]
+	return prof
+}
+
 // nudge types the nudge text, Enter, waits, and presses Enter again, unless a halt text shows.
 func (a *Adapter) nudge(ctx context.Context, m mux.Multiplexer, session string, prof Profile) error {
 	if screen, err := m.Capture(ctx, session, 200); err != nil {
@@ -372,7 +382,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				notice(runner.SeatSilent, fmt.Sprintf("The seat was nudged %d times and its screen never changed; attach with `%s`", st.Nudges, attach))
 				break
 			}
-			if err := a.nudge(ctx, m, st.Session, prof); err != nil {
+			if err := a.nudge(ctx, m, st.Session, QueueNudge(prof, st.Nudges)); err != nil {
 				if ctx.Err() != nil {
 					return a.queueStopped(ctx, req.StageDir)
 				}
