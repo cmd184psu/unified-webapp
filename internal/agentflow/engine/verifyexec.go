@@ -48,6 +48,9 @@ func (e *Engine) loadChain(ctx context.Context, p StagePayload) (*chain, error) 
 // with the report attached; the report is also the reviewer's evidence.
 func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st model.Stage, p StagePayload) (StageResult, error) {
 	e := x.e
+	if isReleaseVerify(st) {
+		return e.verifyRelease(ctx, st, p)
+	}
 	c, err := e.loadChain(ctx, p)
 	if err != nil {
 		return StageResult{}, err

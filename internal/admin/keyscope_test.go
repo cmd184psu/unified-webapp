@@ -19,6 +19,7 @@ func TestNormalizeKeyScope(t *testing.T) {
 		{[]string{" smbedit ", "todo", "todo"}, []string{"smbedit", "todo"}},
 		{[]string{"*"}, []string{"*"}},
 		{[]string{"todo", "*"}, []string{"*"}},
+		{[]string{config.AgentflowHostGrantScope}, []string{config.AgentflowHostGrantScope}},
 	}
 	for _, c := range good {
 		got, err := NormalizeKeyScope(c.in, known)
@@ -26,7 +27,7 @@ func TestNormalizeKeyScope(t *testing.T) {
 			t.Errorf("NormalizeKeyScope(%v) = %v, %v; want %v", c.in, got, err, c.want)
 		}
 	}
-	for _, in := range [][]string{nil, {}, {""}, {"admin"}, {"nope"}} {
+	for _, in := range [][]string{nil, {}, {""}, {"admin"}, {"nope"}, {"*", config.AgentflowHostGrantScope}} {
 		if got, err := NormalizeKeyScope(in, known); err == nil {
 			t.Errorf("NormalizeKeyScope(%v) = %v, want an error (a key is never unscoped)", in, got)
 		}

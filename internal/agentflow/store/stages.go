@@ -187,6 +187,28 @@ func (s *Store) ListEffortStages(ctx context.Context, effort int64) ([]model.Sta
 	return s.queryStages(ctx, `effort = ?`, effort)
 }
 
+// EffortAuthorModels identifies models that produced task code in this effort.
+func (s *Store) EffortAuthorModels(ctx context.Context, effort int64) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT s.model FROM stages s
+		JOIN attempts a ON a.id = s.attempt
+		JOIN tasks t ON t.id = a.task
+		JOIN queues q ON q.id = t.queue
+		WHERE q.effort = ? AND s.outcome = 'pass' AND s.role IN ('worker', 'cleanup', 'merger')`, effort)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var authors []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		authors = append(authors, name)
+	}
+	return authors, rows.Err()
+}
+
 // OpenStages returns every queued or running stage, for reconciliation.
 func (s *Store) OpenStages(ctx context.Context) ([]model.Stage, error) {
 	return s.queryStages(ctx, `state <> 'done'`)

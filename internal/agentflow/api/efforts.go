@@ -47,10 +47,11 @@ type BudgetView struct {
 // is set only for an effort that has a budget.
 type EffortView struct {
 	model.Effort
-	FRD    DocInfo     `json:"frd"`
-	Plan   DocInfo     `json:"plan"`
-	Queue  *QueueInfo  `json:"queue"`
-	Budget *BudgetView `json:"budget"`
+	FRD     DocInfo             `json:"frd"`
+	Plan    DocInfo             `json:"plan"`
+	Queue   *QueueInfo          `json:"queue"`
+	Budget  *BudgetView         `json:"budget"`
+	Release *engine.ReleaseView `json:"release,omitempty"`
 }
 
 func (a *API) docInfo(ctx context.Context, effort int64, kind string) (DocInfo, error) {
@@ -75,6 +76,9 @@ func (a *API) docInfo(ctx context.Context, effort int64, kind string) (DocInfo, 
 func (a *API) effortView(ctx context.Context, ef model.Effort) (EffortView, error) {
 	v := EffortView{Effort: ef}
 	var err error
+	if v.Release, err = a.deps.Engine.ReleaseStatus(ctx, ef.ID); err != nil {
+		return v, err
+	}
 	if v.FRD, err = a.docInfo(ctx, ef.ID, model.DocFRD); err != nil {
 		return v, err
 	}

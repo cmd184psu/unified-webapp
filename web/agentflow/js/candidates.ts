@@ -4,7 +4,7 @@
 // saved after its opt-in box is ticked (MB5): paid models are used only when
 // explicitly listed, and listing one here is that act.
 
-import type { Backend, CandidateInput } from './api.js';
+import type { AppendCandidatesInput, AppendCandidatesResult, Backend, CandidateInput } from './api.js';
 import { autosave } from './autosave.js';
 import { h, replace } from './dom.js';
 import { FormErrors, badge, button, checkbox, selectInput } from './forms.js';
@@ -45,6 +45,8 @@ export function dropIndex(mids: number[], from: number, y: number): number {
 
 export interface RoleEditorOpts {
   role: string;
+  /** Update saved rows and eligible choices in place when the surrounding view receives new data. */
+  onRefresh?(refresh: (backends: Backend[], catalogChanged: boolean) => void): void;
   backends: Backend[];
   /** The rows to show: the unsaved draft if there is one, else what the server has. */
   rows(): CandRow[];
@@ -105,15 +107,15 @@ export function buildRoleEditor(o: RoleEditorOpts): HTMLElement {
     draw();
     auto.touch();
   };
-  const active = o.backends.filter((b) => !b.retired);
+  let active = o.backends.filter((b) => !b.retired);
   const pickBackend = selectInput('backend', active.map((b) => [b.name, b.name] as [string, string]), active[0]?.name ?? '');
   const pickModel = selectInput('model', [], '');
-  const fillModels = (): void => {
+  const fillModels = (keep = ''): void => {
     const b = active.find((x) => x.name === pickBackend.value);
     replace(pickModel, ...(b?.models ?? []).map((m) => h('option', { text: m.model + (m.paid ? ' (paid)' : ''), attrs: { value: m.model } })));
-    pickModel.value = b?.models[0]?.model ?? '';
+    pickModel.value = b?.models.some((m) => m.model === keep) ? keep : b?.models[0]?.model ?? '';
   };
-  pickBackend.addEventListener('change', fillModels);
+  pickBackend.addEventListener('change', () => fillModels());
   fillModels();
 
   const save = async (): Promise<boolean> => {
@@ -128,13 +130,15 @@ export function buildRoleEditor(o: RoleEditorOpts): HTMLElement {
       errors.show(new Error(`Tick the paid opt-in for: ${missing.map((m) => `${m.backend}/${m.model}`).join(', ')}`));
       return false;
     }
+    const submitted = o.rows();
     try {
-      await o.save(o.rows().map((r) => ({ backend: r.backend, model: r.model })));
+      await o.save(submitted.map((r) => ({ backend: r.backend, model: r.model })));
     } catch (err) {
       errors.show(err);
       return false;
     }
-    o.setDraft(null);
+    // Edits made while the request was in flight have their own pending save.
+    if (JSON.stringify(o.rows()) === JSON.stringify(submitted)) o.setDraft(null);
     draw();
     return true;
   };
@@ -144,10 +148,12 @@ export function buildRoleEditor(o: RoleEditorOpts): HTMLElement {
 
   const handles: HTMLElement[] = [];
 
+  const headerAndRows = h('div');
+  const actions = h('div', { class: 'settings-actions' });
   const draw = (): void => {
     const list = o.rows();
     handles.length = 0;
-    replace(host,
+    replace(headerAndRows,
       h('div', { class: 'profile-header' }, h('strong', { text: role }), o.hasDraft() ? badge('unsaved', 'warn') : null),
       h('div', { class: 'wizard-list' }, ...(list.length === 0
         ? [h('p', { class: 'field-hint', text: o.emptyNote })]
@@ -181,22 +187,143 @@ export function buildRoleEditor(o: RoleEditorOpts): HTMLElement {
             paid ? h('span', { class: 'inline-check' }, optIn, 'I opt in to paid use') : null,
             button('Remove', () => edit((all) => all.filter((_, j) => j !== i)), { field: 'remove', icon: 'remove' }));
           return row;
-        }))),
-      h('div', { class: 'inline-row' }, pickBackend, pickModel,
-        button('Add candidate', () => {
-          if (pickBackend.value && pickModel.value) {
-            edit((all) => [...all, { backend: pickBackend.value, model: pickModel.value, optIn: !isPaid(o.backends, pickBackend.value, pickModel.value) }]);
-          }
-        }, { field: 'add-candidate', icon: 'add' })),
-      errors.general,
-      h('div', { class: 'settings-actions' },
+        }))));
+    replace(actions,
         ...(o.extra ?? []),
         auto.status,
-        o.hasDraft() ? button('Discard', () => { auto.stop(); o.setDraft(null); draw(); }, { field: 'discard', icon: 'cancel' }) : null));
+        o.hasDraft() ? button('Discard', () => { auto.stop(); o.setDraft(null); draw(); }, { field: 'discard', icon: 'cancel' }) : null);
     // A keyboard move redraws the list; keep the focus on the handle that moved.
     if (focusIdx >= 0) handles[focusIdx]?.focus();
     focusIdx = -1;
   };
+  replace(host, headerAndRows,
+    h('div', { class: 'inline-row' }, pickBackend, pickModel,
+      button('Add candidate', () => {
+        if (pickBackend.value && pickModel.value) {
+          edit((all) => [...all, { backend: pickBackend.value, model: pickModel.value, optIn: !isPaid(o.backends, pickBackend.value, pickModel.value) }]);
+        }
+      }, { field: 'add-candidate', icon: 'add' })),
+    errors.general, actions);
+  o.onRefresh?.((backends, catalogChanged) => {
+    if (catalogChanged) {
+      o.backends = backends;
+      active = backends.filter((b) => !b.retired);
+      const previousBackend = pickBackend.value;
+      const previousModel = pickModel.value;
+      replace(pickBackend, ...active.map((b) => h('option', { text: b.name, attrs: { value: b.name } })));
+      pickBackend.value = active.some((b) => b.name === previousBackend) ? previousBackend : active[0]?.name ?? '';
+      fillModels(pickBackend.value === previousBackend ? previousModel : '');
+    }
+    if (!o.hasDraft()) draw();
+  });
   draw();
   return host;
+}
+
+interface BulkEditorOpts {
+  backends: Backend[];
+  project?: string;
+  editors: HTMLElement;
+  onCatalogUpdate?(update: (backends: Backend[]) => void): void;
+  hasDraft(role: string): boolean;
+  append(body: AppendCandidatesInput): Promise<AppendCandidatesResult>;
+  refresh(roles: string[]): Promise<void>;
+}
+
+/** Append a fallback to many role lists in one server transaction. */
+export function buildBulkEditor(o: BulkEditorOpts): HTMLElement {
+  const choices = (backends: Backend[]) => backends.filter((b) => !b.retired).flatMap((b) =>
+    b.models.filter((m) => m.tools !== 'no' && !m.too_big).map((m) => ({
+      backend: b.name, model: m.model, paid: b.paid || m.paid,
+    })));
+  let models = choices(o.backends);
+  const modelOptions = (): Array<[string, string]> => [
+    ['', 'Choose provider / model'],
+    ...models.map((m, i): [string, string] => [String(i), `${m.backend} / ${m.model}${m.paid ? ' (paid)' : ''}`]),
+  ];
+  const picker = selectInput('bulk-model', modelOptions(), '');
+  picker.setAttribute('aria-label', 'Provider and model for multiple roles');
+  const consent = checkbox('bulk-paid', false);
+  consent.appendChild(h('span', { text: 'Allow paid use for these roles' }));
+  const paidLabel = h('span', { attrs: { hidden: true } }, consent);
+  const roleBoxes = ROLES.map((role) => ({ role, box: checkbox(`bulk-${role}`, true) }));
+  const options = h('details', {},
+    h('summary', { text: 'Choose roles' }),
+    h('div', { class: 'inline-row' }, ...roleBoxes.map(({ role, box }) => {
+      box.appendChild(h('span', { text: role }));
+      return box;
+    })));
+  const status = h('span', { attrs: { role: 'status', 'aria-live': 'polite' } });
+  const errors = new FormErrors();
+  let busy = false;
+  function update(): void {
+    const selected = models[Number(picker.value)];
+    const valid = picker.value !== '' && selected && (!selected.paid || consent.checked);
+    const count = roleBoxes.filter(({ box }) => box.checked).length;
+    add.textContent = count === ROLES.length ? 'Add to all roles' : 'Add to selected roles';
+    if (valid && count && !busy) add.removeAttribute('disabled');
+    else add.setAttribute('disabled', '');
+  }
+  const add = button('Add to all roles', () => void submit(), { field: 'bulk-add', primary: true });
+  picker.addEventListener('change', () => {
+    consent.checked = false;
+    if (picker.value !== '' && models[Number(picker.value)]?.paid) paidLabel.removeAttribute('hidden');
+    else paidLabel.setAttribute('hidden', '');
+    errors.clear();
+    status.textContent = '';
+    update();
+  });
+  consent.addEventListener('change', update);
+  for (const { box } of roleBoxes) box.addEventListener('change', update);
+  update();
+
+  async function submit(): Promise<void> {
+    const model = models[Number(picker.value)];
+    const roles = roleBoxes.filter(({ box }) => box.checked).map(({ role }) => role);
+    if (busy || picker.value === '' || !model || !roles.length || (model.paid && !consent.checked)) return;
+    status.textContent = '';
+    errors.clear();
+    if (roles.some((role) => o.hasDraft(role))) {
+      errors.show(new Error('Finish saving or discard the selected roles’ pending edits first.'));
+      return;
+    }
+    busy = true;
+    update();
+    o.editors.setAttribute('inert', '');
+    controls.setAttribute('disabled', '');
+    try {
+      const result = await o.append({ backend: model.backend, model: model.model, roles, paid_opt_in: model.paid && consent.checked });
+      const parts = [];
+      if (result.added.length) parts.push('Added to ' + result.added.join(', ') + '.');
+      if (result.present.length) parts.push('Already listed for ' + result.present.join(', ') + '.');
+      if (result.skipped.length) parts.push('Ineligible for ' + result.skipped.join(', ') + '.');
+      status.textContent = parts.join(' ');
+      await o.refresh(roles);
+    } catch (err) {
+      errors.show(err);
+    } finally {
+      controls.removeAttribute('disabled');
+      o.editors.removeAttribute('inert');
+      busy = false;
+      update();
+    }
+  }
+  const controls = h('fieldset', { class: 'profile-card', attrs: { 'data-role': 'bulk-candidates' } },
+    h('legend', { text: 'Add a fallback model to role lists' }),
+    o.project ? h('p', { class: 'field-hint', text: `New overrides for ${o.project} start with the inherited order.` }) : null,
+    h('div', { class: 'inline-row' }, picker, paidLabel, add), options, errors.general, status);
+  o.onCatalogUpdate?.((backends) => {
+    const next = choices(backends);
+    if (JSON.stringify(next) === JSON.stringify(models)) return;
+    const selected = picker.value === '' ? undefined : models[Number(picker.value)];
+    models = next;
+    const index = models.findIndex(m => m.backend === selected?.backend && m.model === selected.model);
+    replace(picker, ...modelOptions().map(([value, text]) => h('option', { text, attrs: { value } })));
+    picker.value = index < 0 ? '' : String(index);
+    if (index < 0 || selected?.paid !== models[index].paid) consent.checked = false;
+    if (index >= 0 && models[index].paid) paidLabel.removeAttribute('hidden');
+    else paidLabel.setAttribute('hidden', '');
+    update();
+  });
+  return controls;
 }

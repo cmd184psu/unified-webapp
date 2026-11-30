@@ -187,7 +187,7 @@ func TestB1_LostMergeResetsIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.eng.recordPreMerge(st.ID, StagePayload{Project: c.slug, Effort: c.effort}, before); err != nil {
+	if err := c.eng.recordPreMerge(st.ID, StagePayload{Project: c.slug, Effort: c.effort}, before, branch); err != nil {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(intWT, "merged.txt"), "x\n")

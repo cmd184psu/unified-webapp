@@ -23,6 +23,8 @@ import (
 	"strings"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/platform/config"
+
 	"cmd184psu/unified-webapp/internal/platform/response"
 )
 
@@ -202,6 +204,16 @@ func (s *Service) Gate(module string, next http.Handler) http.Handler {
 			}
 		}
 
+		// The owner-grant key only supplies an identity to this exact route.
+		// The handler still checks that identity against its configured owner.
+		if module == "agentflow" && agentflowHostGrantRequest(r) {
+			if name, ok := checkAPIKey(p.APIKeys, config.AgentflowHostGrantScope, r); ok {
+				r = r.WithContext(WithPrincipal(r.Context(), Principal{Method: MethodAgentflowHostGrant, Subject: name}))
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
+
 		// Step 3: protected := module has a matrix entry, or is "admin".
 		// Admin is always protected when routed, with or without a matrix
 		// entry, evaluated fresh against this request's snapshot.
@@ -263,8 +275,8 @@ func (s *Service) Gate(module string, next http.Handler) http.Handler {
 				return
 			}
 		} else {
-			if name, ok := s.checkAPIKey(r, module); ok {
-				r = r.WithContext(WithPrincipal(r.Context(), Principal{Method: "apikey", Subject: name}))
+			if key, ok := matchAPIKey(p.APIKeys, module, r); ok {
+				r = r.WithContext(WithPrincipal(r.Context(), Principal{Method: "apikey", Subject: key.Name, APIKeyPurpose: key.Purpose}))
 				next.ServeHTTP(w, r)
 				return
 			}

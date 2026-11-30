@@ -153,7 +153,22 @@ func (s *Store) AppendProgress(ctx context.Context, taskID, attemptID int64, ent
 
 // ListProgress returns the task's last limit entries, oldest first.
 func (s *Store) ListProgress(ctx context.Context, taskID int64, limit int) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT entry FROM (SELECT id, entry FROM progress_log WHERE task = ? ORDER BY id DESC LIMIT ?) ORDER BY id`, taskID, limit)
+	return s.listProgress(ctx, taskID, limit, false)
+}
+
+// ListCurrentProgress returns recent progress for the current reset epoch.
+// Task-level entries have no attempt and survive an attempt reset.
+func (s *Store) ListCurrentProgress(ctx context.Context, taskID int64, limit int) ([]string, error) {
+	return s.listProgress(ctx, taskID, limit, true)
+}
+
+func (s *Store) listProgress(ctx context.Context, taskID int64, limit int, currentOnly bool) ([]string, error) {
+	query := `SELECT id, entry FROM progress_log WHERE task = ?1`
+	if currentOnly {
+		query += ` AND (attempt IS NULL OR attempt > (
+			SELECT COALESCE(MAX(after_attempt_id), 0) FROM task_resets WHERE task = ?1))`
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT entry FROM (`+query+` ORDER BY id DESC LIMIT ?2) ORDER BY id`, taskID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +185,7 @@ func (s *Store) ListProgress(ctx context.Context, taskID int64, limit int) ([]st
 }
 
 // RecentProgressByTask returns the newest perTask progress entries of every
-// task in the effort, oldest first, keyed by task key. The attention path uses
+// task in the effort for each task's current reset epoch, oldest first, keyed by task key. The attention path uses
 // it so its bounded notes scan is one query for the whole effort instead of one
 // per task, and reads at most perTask rows per task.
 func (s *Store) RecentProgressByTask(ctx context.Context, effort int64, perTask int) (map[string][]string, error) {
@@ -179,6 +194,7 @@ func (s *Store) RecentProgressByTask(ctx context.Context, effort int64, perTask 
 			SELECT t.task_key, p.entry, ROW_NUMBER() OVER (PARTITION BY p.task ORDER BY p.id DESC) AS rn
 			FROM progress_log p JOIN tasks t ON t.id = p.task JOIN queues q ON q.id = t.queue
 			WHERE q.effort = ?
+			  AND (p.attempt IS NULL OR p.attempt > COALESCE((SELECT MAX(after_attempt_id) FROM task_resets WHERE task = p.task), 0))
 		) WHERE rn <= ? ORDER BY task_key, rn DESC`, effort, perTask)
 	if err != nil {
 		return nil, err
@@ -229,7 +245,10 @@ func taskInput(ctx context.Context, q querier, t model.Task) (model.TaskInput, e
 	if in.Resets, err = taskResets(ctx, q, t.ID); err != nil {
 		return in, err
 	}
-	in.InfraIDs, err = infraIDs(ctx, q, t.ID)
+	if in.InfraIDs, err = infraIDs(ctx, q, t.ID); err != nil {
+		return in, err
+	}
+	in.PeerWaiting, in.PeerIntegrated, err = peerTaskResult(ctx, q, t.ID)
 	return in, err
 }
 

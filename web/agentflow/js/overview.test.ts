@@ -181,6 +181,17 @@ test('F1: the overview polls while a project effort is running and stops once no
   stop();
 });
 
+test('an active release blockage is visible from the overview', async () => {
+  const active = proj('alpha').effort!;
+  const t = harness([proj('alpha', { effort: { ...active, release: { state: 'blocked', branch: 'release/test', reason: 'Branch moved' } } })]);
+  const stop = t.ov.mount();
+  await flush();
+  const card = findAll(t.host, (e) => e.getAttribute('data-role') === 'git-commands')[0];
+  ok(card.textContent.includes('Branch moved') && card.textContent.includes('release/test'), card.textContent);
+  eq(findAll(card, (e) => e.getAttribute('data-action') === 'copy-command').length, 0);
+  stop();
+});
+
 test('F3: a project whose newest effort is complete shows the Ready to merge card with copyable commands', async () => {
   const t = harness([proj('alpha', { effort: null, current: [], progress: {} })]);
   t.efforts.push({ ...proj('x').effort!, id: 3, title: 'Done thing', status: 'complete', integration_branch: 'agentflow/effort-3' });

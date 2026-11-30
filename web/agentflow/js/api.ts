@@ -10,7 +10,51 @@ import { alertDialog } from '@shared';
 export type RunState = 'stopped' | 'running' | 'pausing' | 'paused';
 export type RunOp = 'start' | 'pause' | 'stop' | 'run-one';
 
+export interface PeerBoardNode {
+  peer?: string;
+  name: string;
+  last_ok?: number;
+  stale: boolean;
+  issue?: string;
+  visibility?: {
+    platform: string;
+    architecture: string;
+    capabilities: string[];
+    host?: {
+      sampled_at: number;
+      cores: number;
+      load_1m: number | null;
+      memory_free_bytes: number | null;
+      memory_total_bytes: number | null;
+      memory_method?: string;
+      disk_free_bytes: number | null;
+      disk_total_bytes: number | null;
+      executing_stages: number | null;
+    };
+    capacity: Array<{ name: string; slots: number; running: number | null }>;
+    blocker?: string;
+    projects: Array<{
+      slug: string;
+      efforts: Array<{
+        id: number;
+        title: string;
+        status: string;
+        run_state: string;
+        progress: Record<string, number>;
+        result_state?: string;
+        blockers: Array<{ task?: string; kind: string }>;
+      }>;
+    }>;
+  };
+}
+
+export interface PeerBoardView {
+  local: PeerBoardNode;
+  peers: PeerBoardNode[];
+}
+
 export interface Effort {
+  release?: GitCommands['release'];
   id: number;
   project: string;
   title: string;
@@ -101,6 +145,7 @@ export interface ProjectView {
   verify_in_copy?: boolean;
   /** Branch a new effort starts from (AF-15); empty uses the clone HEAD. */
   base_branch?: string;
+  release_branch?: string;
   /** How many efforts of this project may run at once (AF-15). */
   max_running_efforts?: number;
   created: number;
@@ -147,6 +192,7 @@ export interface ProjectInput {
   worker_env?: Record<string, string>;
   verify_in_copy?: boolean;
   base_branch?: string;
+  release_branch?: string;
   max_running_efforts?: number;
 }
 
@@ -165,7 +211,7 @@ export interface LimitsView {
   effective: Record<string, string>;
 }
 
-/** AttentionItem is one thing that stopped on its own and needs the owner (GET /api/attention). */
+/** AttentionItem is an owner action or advisory returned by GET /api/attention. */
 export interface AttentionItem {
   project: string;
   effort: number;
@@ -173,7 +219,8 @@ export interface AttentionItem {
   task?: string;
   /** the backend a metered_cap item is about */
   backend?: string;
-  kind: 'stalled' | 'draft_failed' | 'plan_halted' | 'compile_halted' | 'task_halted' | 'task_needs_files' | 'task_resolved' | 'task_unassignable' | 'seat_question' | 'seat_silent' | 'service_hold' | 'metered_cap';
+  kind: 'stalled' | 'draft_failed' | 'plan_halted' | 'compile_halted' | 'task_halted' | 'task_needs_files' | 'task_resolved' | 'task_unassignable' | 'seat_question' | 'seat_silent' | 'service_hold' | 'metered_cap'
+    | 'conflicting_guidance' | 'conflicting_guidance_summary' | 'started_from_backlog';
   message: string;
   /** Unix ms, 0 when not known */
   since: number;
@@ -430,6 +477,17 @@ export interface CandidateInput {
   model: string;
 }
 
+export interface AppendCandidatesInput extends CandidateInput {
+  roles: string[];
+  paid_opt_in: boolean;
+}
+
+export interface AppendCandidatesResult {
+  added: string[];
+  present: string[];
+  skipped: string[];
+}
+
 /** GlobalSettings is GET /api/settings: the limits (numbers or Go durations), opencode_path, verify_slots, backend_cooldown. */
 export type Settings = Record<string, string | number | string[]>;
 
@@ -638,6 +696,12 @@ export interface PlanView {
 
 /** GET .../git-commands: what to run to merge a complete effort; commits, diffstat and files are optional extras. */
 export interface GitCommands {
+  release?: {
+    state: 'merged' | 'prepared' | 'blocked';
+    branch: string;
+    candidate?: { base: string; source: string; commit: string };
+    reason?: string;
+  };
   commands: string[];
   branch?: string;
   commits?: Array<{ sha: string; subject: string }>;
@@ -873,8 +937,7 @@ export async function apiFetch<T>(path: string, opts: FetchOptions = {}): Promis
     return fail(new ApiError(0, 'Network error contacting the server: ' + msg), opts.quiet);
   }
   if (resp.status === 401) {
-    window.location.reload();
-    throw new ApiError(401, 'unauthorized');
+    return fail(new ApiError(401, 'Authorization required. Check your sign-in and retry.'), opts.quiet);
   }
   if (!resp.ok) {
     let message = resp.statusText || `HTTP ${resp.status}`;
@@ -929,6 +992,7 @@ export interface PeersView {
 // ─── Typed endpoints ────────────────────────────────────────────────────────
 
 export const api = {
+  peerBoard: (opts?: FetchOptions) => apiFetch<PeerBoardView>('/api/peer-board', opts),
   // Health and opencode
   health: (o?: FetchOptions): Promise<Health> => get('/api/health', o),
   attention: (o?: FetchOptions): Promise<AttentionItem[]> => get('/api/attention', o),
@@ -1005,6 +1069,10 @@ export const api = {
   checkReviewers: (name: string, body: { layers?: string[]; repeats?: number } = {}): Promise<EvalView> => send('POST', `/api/backends/${enc(name)}/evals`, body),
   evalStatus: (name: string): Promise<EvalView> => get(`/api/backends/${enc(name)}/evals`, { quiet: true }),
   candidates: (): Promise<Candidate[]> => get('/api/candidates'),
+  appendCandidates: (body: AppendCandidatesInput, o?: FetchOptions): Promise<AppendCandidatesResult> =>
+    send('POST', '/api/candidates/append', body, o),
+  appendProjectCandidates: (slug: string, body: AppendCandidatesInput, o?: FetchOptions): Promise<AppendCandidatesResult> =>
+    send('POST', `${proj(slug)}/candidates/append`, body, o),
   putCandidates: (role: string, candidates: CandidateInput[], o?: FetchOptions): Promise<Candidate[]> =>
     send('PUT', `/api/candidates/${enc(role)}`, { candidates }, o),
   putProjectCandidates: (slug: string, role: string, candidates: CandidateInput[], o?: FetchOptions): Promise<Candidate[]> =>
@@ -1017,6 +1085,7 @@ export const api = {
   invitePeer: (name: string): Promise<{ code: string; a_url: string }> => send('POST', '/api/peers/invite', { name }),
   acceptPeer: (p: { a_url: string; code: string; name: string; b_url?: string; host_header?: string }): Promise<unknown> =>
     send('POST', '/api/peers/accept', p),
+  moveWork: (name: string, body: { request_id: string; project: string; effort?: number; preview: boolean; keep_local?: boolean; pull?: boolean }): Promise<{compatible: boolean} | Array<{effort?: number; status: string; blocker?: string}>> => send('POST', `/api/peers/${enc(name)}/delegate`, body),
   revokePeer: (name: string): Promise<unknown> => send('DELETE', `/api/peers/${enc(name)}`),
 
   modelStats: (project = ''): Promise<ModelStat[]> => get(`/api/stats/models${project ? `?project=${enc(project)}` : ''}`),

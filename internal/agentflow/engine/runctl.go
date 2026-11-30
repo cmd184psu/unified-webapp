@@ -56,6 +56,7 @@ type ProjectRun struct {
 }
 
 type runEntry struct {
+	effort  int64
 	state   string
 	oneShot bool
 	budget  int
@@ -213,10 +214,11 @@ func (r *RunControl) Start(ctx context.Context, actor, project string) error {
 	}
 	r.mu.Lock()
 	en := r.entry(project)
-	if en.state == model.RunRunning && !en.oneShot {
+	if en.effort == ef.ID && en.state == model.RunRunning && !en.oneShot {
 		r.mu.Unlock()
 		return nil
 	}
+	en.effort = ef.ID
 	en.state, en.oneShot, en.budget, en.reason = model.RunRunning, false, 0, ""
 	r.mu.Unlock()
 	err = r.record(ctx, actor, "run.start", project, ef.ID, model.RunRunning)
@@ -247,6 +249,7 @@ func (r *RunControl) RunOne(ctx context.Context, actor, project string) error {
 		r.mu.Unlock()
 		return fmt.Errorf("project %q is %s: %w", project, st, store.ErrConflict)
 	}
+	en.effort = ef.ID
 	en.state, en.oneShot, en.budget, en.reason = model.RunRunning, true, 1, ""
 	r.mu.Unlock()
 	err = r.record(ctx, actor, "run.one", project, ef.ID, model.RunRunning)
@@ -286,12 +289,15 @@ func (r *RunControl) effortID(ctx context.Context, project string) int64 {
 
 // Admit implements DispatchGate.
 func (r *RunControl) Admit(ctx context.Context, project string) (func(), bool) {
+	return r.admit(ctx, project, r.effortID(ctx, project))
+}
+func (r *RunControl) admit(ctx context.Context, project string, effort int64) (func(), bool) {
 	if _, err := r.approvedEffort(ctx, project); err != nil {
 		return nil, false
 	}
 	r.mu.Lock()
 	en := r.entry(project)
-	if en.state != model.RunRunning || (en.oneShot && en.budget <= 0) {
+	if en.effort != effort || en.state != model.RunRunning || (en.oneShot && en.budget <= 0) {
 		r.mu.Unlock()
 		return nil, false
 	}
@@ -511,5 +517,19 @@ func (r *RunControl) cancelInFlight(ctx context.Context, effort int64) error {
 func (r *RunControl) kick() {
 	if k := r.e.deps.Kick; k != nil {
 		k()
+	}
+}
+
+// RetireTransferred releases only the project controller that admitted this
+// effort. A concurrent Start for a different effort keeps its controller.
+func (r *RunControl) RetireTransferred(ctx context.Context, project string, effort int64, delegation string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if en := r.runs[project]; en != nil && en.effort == effort {
+		row, err := r.e.deps.Store.GetDelegation(ctx, delegation)
+		if err != nil || row.Direction != "out" || row.Effort != effort || row.Project != project || (row.Status != "sending" && row.Status != "running") {
+			return
+		}
+		delete(r.runs, project)
 	}
 }

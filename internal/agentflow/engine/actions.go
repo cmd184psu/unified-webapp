@@ -201,6 +201,11 @@ func (e *Engine) Override(ctx context.Context, actor string, task int64, reason 
 // the effort is marked abandoned, which frees the project for a new one.
 func (e *Engine) AbandonEffort(ctx context.Context, actor string, effort int64) error {
 	s := e.deps.Store
+	if fenced, err := s.TransferFenced(ctx, effort); err != nil {
+		return err
+	} else if fenced {
+		return store.ErrConflict
+	}
 	ef, err := s.GetEffort(ctx, effort)
 	if err != nil {
 		return err

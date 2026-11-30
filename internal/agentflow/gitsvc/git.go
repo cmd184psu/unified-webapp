@@ -93,6 +93,12 @@ func (s *Service) WorktreeRoot() string { return filepath.Join(s.dataDir, "workt
 // repo and any alias or linked worktree of it share one mutex. It returns the
 // unlock function.
 func (s *Service) lockRepo(ctx context.Context, repo string) func() {
+	m := s.repoMutex(ctx, repo)
+	m.Lock()
+	return m.Unlock
+}
+
+func (s *Service) repoMutex(ctx context.Context, repo string) *sync.Mutex {
 	key, err := s.raw(ctx, repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		key = repo
@@ -105,8 +111,7 @@ func (s *Service) lockRepo(ctx context.Context, repo string) func() {
 		s.repos[key] = m
 	}
 	s.mu.Unlock()
-	m.Lock()
-	return m.Unlock
+	return m
 }
 
 // gitEnv is the complete environment git sees: nothing is inherited except PATH.

@@ -12,7 +12,7 @@ import { api, type OpenCodeStatus, type PeersView, type RestartView, type Servic
 import { h, replace } from './dom.js';
 import { subscribe, type AgentflowEvent } from './events.js';
 import { pickDirectory } from './dirpicker.js';
-import { FormErrors, badge, button, checkbox, fieldRow, section, textInput } from './forms.js';
+import { FormErrors, badge, button, checkbox, fieldRow, section, selectInput, textInput } from './forms.js';
 
 export interface LimitField {
   key: string;
@@ -28,7 +28,6 @@ export const LIMIT_FIELDS: LimitField[] = [
   { key: 'plan_max_rounds', label: 'Plan max rounds', hint: 'ralplan rounds before the best plan is presented, 1 to 50' },
   { key: 'acceptance_rounds', label: 'Acceptance rounds', hint: 'How many times a finished effort is checked against its FRD, with gaps turned into follow-up tasks; 0 turns the check off, 2 by default' },
   { key: 'review_panel', label: 'Review panel', hint: 'How many different reviewer models must each pass a task before it merges; 1 to 3, 1 by default' },
-  { key: 'risky_review_panel', label: 'Risky review panel', hint: 'Distinct reviewer families that must each pass a risky task before it merges; 1 to 3, 2 by default' },
   { key: 'stall_minutes', label: 'Stall minutes', hint: 'Minutes a stage may say nothing, or a running effort sit idle, before it counts as stalled; 1 to 100, 10 by default' },
   { key: 'worker_timeout', label: 'Worker timeout', hint: 'A duration such as 30m or 1h' },
   { key: 'review_timeout', label: 'Review timeout', hint: 'A duration such as 15m' },
@@ -44,6 +43,8 @@ export const LIMIT_FIELDS: LimitField[] = [
 const BACKLOG_FIELDS: LimitField[] = [
   { key: 'min_running_efforts', label: 'Minimum running efforts', hint: 'Auto-start ready efforts until this many run across all projects; 0 turns auto-start off' },
   { key: 'plan_revise_limit', label: 'Plan revise limit', hint: 'After this many revise rounds on the same FRD, stop and ask a person; 3 by default' },
+  { key: 'stage_home_keep_days', label: 'Stage home keep days', hint: 'Days a finished stage home is kept before pruning; 0 deletes it at once' },
+  { key: 'min_free_space_gb', label: 'Minimum free space (GB)', hint: 'Below this, agentflow pauses new stages and asks for attention; 20 by default' },
 ];
 
 // COORDINATOR_FIELDS are AF-19's coordinator: how often it checks, how much it
@@ -62,11 +63,12 @@ const EXECUTION_FIELDS: LimitField[] = [
   { key: 'backend_cooldown', label: 'Backend cooldown', hint: 'How long an unreachable backend is skipped, such as 2m' },
 ];
 
-export type SettingsDeps = Pick<typeof api, 'settings' | 'putSettings' | 'opencodeVersion' | 'restartStatus' | 'restartService' | 'cancelRestart' | 'serviceHold' | 'holdService' | 'liftHold'> & {
+export type SettingsDeps = Pick<typeof api, 'settings' | 'putSettings' | 'opencodeVersion' | 'restartStatus' | 'restartService' | 'cancelRestart' | 'serviceHold' | 'holdService' | 'liftHold' | 'pruneStageHomes'> & {
   /** Peers (AF-24); optional so an embedded settings view can omit them. */
   peers?: (o?: { quiet?: boolean }) => Promise<PeersView>;
   invitePeer?: (name: string) => Promise<{ code: string; a_url: string }>;
   acceptPeer?: (p: { a_url: string; code: string; name: string; b_url?: string; host_header?: string }) => Promise<unknown>;
+  moveWork?: typeof api.moveWork;
   revokePeer?: (name: string) => Promise<unknown>;
   /** Opens the directory picker at start; the chosen path, or null when cancelled. */
   pickDir(start: string): Promise<string | null>;
@@ -82,12 +84,13 @@ export const defaultSettingsDeps = (): SettingsDeps => ({
   cancelRestart: api.cancelRestart,
   serviceHold: api.serviceHold,
   holdService: api.holdService,
-  liftHold: api.liftHold,
-  peers: (o) => api.peers(o),
-  invitePeer: api.invitePeer,
-  acceptPeer: api.acceptPeer,
-  revokePeer: api.revokePeer,
-  pickDir: (start) => pickDirectory(start),
+  liftHold: api.liftHold,	pruneStageHomes: api.pruneStageHomes,
+	peers: (o) => api.peers(o),
+	invitePeer: api.invitePeer,
+	acceptPeer: api.acceptPeer,
+	revokePeer: api.revokePeer,
+ moveWork: api.moveWork,
+	pickDir: (start) => pickDirectory(start),
   notify: (m) => void showToast(m, 'success'),
 });
 
@@ -130,13 +133,18 @@ export class SettingsView {
 
   async load(): Promise<void> {
     try {
-      const [settings, oc] = await Promise.all([this.deps.settings(), this.deps.opencodeVersion(false)]);
+      const [settings, oc, svc, hold] = await Promise.all([
+        this.deps.settings(), this.deps.opencodeVersion(false),
+        this.deps.restartStatus({ quiet: true }).catch(() => null),
+        this.deps.serviceHold({ quiet: true }).catch(() => null),
+      ]);
+      if (this.dirty) return;
       // Our own save echoes back as an update: nothing to redraw, and redrawing would drop what is being typed.
       const same = this.auto !== null && JSON.stringify(settings) === JSON.stringify(this.values);
       this.values = settings;
       this.oc = oc;
-      this.svc = await this.deps.restartStatus({ quiet: true }).catch(() => null);
-      this.hold = await this.deps.serviceHold({ quiet: true }).catch(() => null);
+      this.svc = svc;
+      this.hold = hold;
       if (same) return;
       this.roots = Array.isArray(settings.browse_roots) ? [...settings.browse_roots] : [];
     } catch {
@@ -237,7 +245,61 @@ export class SettingsView {
         button('Remove', () => edit(this.roots.filter((_, j) => j !== i)), { field: 'remove-root', icon: 'remove' }))),
       button('Add folder', () => void this.addRoot(edit), { field: 'add-root', icon: 'add' }));
   }	/** renderPeers lists paired nodes and offers invite/accept/revoke (AF-24). */
-	private async renderPeers(): Promise<void> {
+	private moveForm(peer: string): HTMLElement {
+    const project = textInput('transfer_project', '', { placeholder: 'Project slug' });
+    const direction = selectInput('transfer_direction', [['send', `Move to ${peer}`], ['pull', `Move from ${peer} to this node`]], 'send');
+    const effort = textInput('transfer_effort', '', { placeholder: 'Effort ID (blank for project)' });
+    const status = h('span', { attrs: { role: 'status' } });
+    const recovery = h('div');
+    let approved = '', id = '', busy = false;
+    const action = button('Check move', () => { void submit(); }, { field: 'peer-transfer' });
+    const submit = async (keep?: number): Promise<void> => {
+      const move = this.deps.moveWork;
+      if (busy || !move) return;
+      const slug = project.value.trim(), num = effort.value.trim();
+      if (!slug || (num && (!/^\d+$/.test(num) || !Number.isSafeInteger(Number(num)) || Number(num) < 1))) {
+        status.textContent = 'Enter a project and an optional positive effort ID.';
+        return;
+      }
+      const pull = direction.value === 'pull';
+      const target = pull ? 'this node' : peer;
+      const scope = JSON.stringify([slug, num, pull]);
+      const preview = approved !== scope;
+      if (preview) {
+        id = Array.from(crypto.getRandomValues(new Uint8Array(16)), v => v.toString(16).padStart(2, '0')).join('');
+      }
+      busy = true;
+      action.setAttribute('disabled','');
+      try {
+        const result = await move(peer, { project: slug, effort: keep ?? (num ? Number(num) : undefined),
+          request_id: id, preview, pull, keep_local: keep ? true : undefined });
+        if (Array.isArray(result)) {
+          status.textContent = result.map(r => `Effort ${r.effort}: ${r.blocker || r.status}`).join(' · ') || 'Future placement recorded.';
+          action.textContent = 'Refresh move';
+          replace(recovery, ...result.filter(r => r.status === 'draining' && r.effort)
+            .map(r => button(`Keep effort ${r.effort} at its source`, () => { void submit(r.effort); })));
+        } else if (result.compatible) {
+          approved = scope;
+          action.textContent = 'Confirm move';
+          status.textContent = num ? `Move effort ${num} to ${target}.` : `Move open and future efforts to ${target}.`;
+        }
+      } catch (error) {
+        status.textContent = error instanceof Error ? error.message : 'Move unavailable';
+      } finally {
+        busy = false;
+        action.removeAttribute('disabled');
+      }
+    };
+    for (const input of [project, effort, direction]) input.addEventListener('input', () => {
+      approved = '';
+      action.textContent = 'Check move';
+      status.textContent = '';
+      replace(recovery);
+    });
+    return h('div', { class: 'inline-row' }, direction, project, effort, action, status, recovery);
+  }
+
+  private async renderPeers(): Promise<void> {
 		const d = this.deps;
 		if (!d.peers) return;
 		let view: PeersView;
@@ -251,7 +313,8 @@ export class SettingsView {
 			h('code', { text: `${p.name} -> ${p.base_url}` }),
 			badge(p.enabled ? 'enabled' : 'off', p.enabled ? 'ok' : 'warn'),
 			h('span', { class: 'field-hint', text: p.last_error || (p.last_ok ? `last ok ${new Date(p.last_ok * 1000).toLocaleString()}` : 'never reached') }),
-			button('Revoke', () => { void (async () => {
+			this.moveForm(p.name),
+ button('Revoke', () => { void (async () => {
 				try { await d.revokePeer?.(p.name); } catch { return; }
 				reload();
 			})(); }, { field: 'peer-revoke', icon: 'remove' })));
@@ -300,6 +363,15 @@ export class SettingsView {
     return this.auto?.flush() ?? Promise.resolve();
   }
 
+  private async pruneStageHomes(): Promise<void> {
+    try {
+      const r = await this.deps.pruneStageHomes();
+      this.deps.notify(`Pruned ${r.pruned} stage homes`);
+    } catch (err) {
+      this.deps.notify(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   private body(): Settings {
     const body: Settings = {};
     for (const [key, input] of this.inputs) body[key] = input.value.trim();
@@ -345,6 +417,7 @@ export class SettingsView {
         section('BotChat', bcUrl, bcKey, bcMode.el),		section('Service', this.svcHost),
 		section('Peers', this.peersHost),
         section('Browse limit', this.rootsHost),
+        section('Stage homes', h('div', { class: 'row-actions' }, button('Prune stage homes now', () => void this.pruneStageHomes(), { field: 'prune-stage-homes', icon: 'remove', word: true }))),
         this.errors.general,
         h('div', { class: 'settings-actions' }, this.auto.status));		replace(this.host, root);
 		void this.renderPeers();

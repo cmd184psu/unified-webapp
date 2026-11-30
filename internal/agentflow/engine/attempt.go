@@ -155,8 +155,9 @@ func (e *Engine) Advance(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	changed, peerErr := e.advancePeerResults(ctx)
 	var errs []error
-	changed := false
+	errs = append(errs, peerErr)
 	for _, p := range projects {
 		ef, err := s.ActiveEffort(ctx, p.Slug)
 		if errors.Is(err, store.ErrNotFound) {
@@ -373,7 +374,7 @@ func (e *Engine) submitReview(ctx context.Context, c *chain, last model.Stage) (
 	// coordinator answer is needed.
 	if c.task.Phase == acceptancePhase {
 		if reason := c.noChangesReason(); reason != "" {
-			if none, err := e.atBase(ctx, c); err != nil {
+			if none, err := e.deps.Git.CleanAt(ctx, c.proj.RepoPath, c.att.Worktree, c.eff.IntegrationBranch); err != nil {
 				return false, err
 			} else if none {
 				return true, e.completeNoChanges(ctx, c, reason)
@@ -415,7 +416,7 @@ func (e *Engine) commitAndMerge(ctx context.Context, c *chain, last model.Stage)
 	case errors.Is(err, gitsvc.ErrNothingToCommit):
 		// Committed by an earlier pass that died before queueing the merge.
 		if reason := c.noChangesReason(); reason != "" {
-			if none, err := e.atBase(ctx, c); err != nil {
+			if none, err := e.deps.Git.CleanAt(ctx, c.proj.RepoPath, c.att.Worktree, c.eff.IntegrationBranch); err != nil {
 				return false, err
 			} else if none {
 				return true, e.completeNoChanges(ctx, c, reason)
@@ -427,20 +428,6 @@ func (e *Engine) commitAndMerge(ctx context.Context, c *chain, last model.Stage)
 		return false, err
 	}
 	return true, e.submitMerge(ctx, c, last)
-}
-
-// atBase reports whether the task worktree's HEAD is still the commit it was
-// forked from, so nothing of this attempt was ever committed.
-func (e *Engine) atBase(ctx context.Context, c *chain) (bool, error) {
-	b, err := os.ReadFile(e.baseCommitFile(c.task.ID))
-	if err != nil {
-		return false, fmt.Errorf("task base commit: %w", err)
-	}
-	h, err := e.deps.Git.Head(ctx, c.att.Worktree)
-	if err != nil {
-		return false, err
-	}
-	return h.Commit == strings.TrimSpace(string(b)), nil
 }
 
 // completeNoChanges ends an attempt whose worker declared nothing to change,
@@ -656,6 +643,13 @@ func (e *Engine) PushInstructions(ctx context.Context, effort int64) ([]string, 
 	proj, err := e.deps.Store.GetProject(ctx, ef.Project)
 	if err != nil {
 		return nil, err
+	}
+	release, err := e.ReleaseStatus(ctx, effort)
+	if err != nil {
+		return nil, err
+	}
+	if release != nil || proj.ReleaseBranch != "" {
+		return []string{}, nil
 	}
 	baseBranch := "main"
 	if h, err := e.deps.Git.Head(ctx, proj.RepoPath); err == nil && h.Branch != "" {

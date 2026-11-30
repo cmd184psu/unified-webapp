@@ -855,3 +855,35 @@ func TestResetTaskRestoresCheckpoint(t *testing.T) {
 		t.Fatal("reset outside the data dir accepted")
 	}
 }
+
+// The fast path must preserve pending files and decline a stale checkout even
+// when no worker changed its HEAD during the current attempt.
+func TestCleanAtIncludesPendingWorkAndCurrentTarget(t *testing.T) {
+	repo := newRepo(t)
+	s, _ := newSvc(t)
+	wt, err := s.AddTaskWorktree(bg, repo, "p", "e", "task", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want bool) {
+		t.Helper()
+		got, err := s.CleanAt(bg, repo, wt.Path, "main")
+		if err != nil || got != want {
+			t.Fatalf("CleanAt = %v, %v; want %v", got, err, want)
+		}
+	}
+	check(true)
+	write(t, wt.Path, "preview/test.js", "new check")
+	check(false)
+	tgit(t, wt.Path, "add", "preview/test.js")
+	check(false)
+	tgit(t, wt.Path, "rm", "-q", "-f", "preview/test.js")
+	check(true)
+	write(t, wt.Path, "a.txt", "page target")
+	check(false)
+	tgit(t, wt.Path, "restore", "a.txt")
+	// A concurrent integration changed the target while the task stayed clean.
+	tgit(t, repo, "add", "a.txt")
+	tgit(t, repo, "commit", "-qm", "advance integration")
+	check(false)
+}

@@ -369,6 +369,13 @@ test('a project tab disposed before the project list arrives mounts no sub-view'
 
 // ─── The stream panel ──────────────────────────────────────────────────────
 
+test('the page mounts the stream panel with its fixed-position drawer styles', () => {
+  const html = readFileSync('web/agentflow/index.html', 'utf8');
+  const panel = html.match(/<aside\b[^>]*\bid="stream-panel"[^>]*>/)?.[0] ?? '';
+  const classes = panel.match(/\bclass="([^"]*)"/)?.[1].split(/\s+/) ?? [];
+  ok(classes.includes('stream-panel'), 'the output drawer needs the stream-panel class');
+});
+
 test('UI3: Watch live opens /api/stages/{id}/stream and appends output lines as text; done closes it', async () => {
   const t = harness(mixed());
   const stop = t.board.mount();
@@ -476,6 +483,26 @@ test('F3: the Ready to merge card shows the branch, commits, file count, diffsta
   stop();
 });
 
+test('native release receipts show the branch, commit or blocker and omit manual commands', async () => {
+  for (const [state, heading] of [['merged', 'Merged locally'], ['prepared', 'Local merge prepared'], ['blocked', 'Local merge blocked']] as const) {
+    const w = mixed();
+    const release = { state, branch: 'release/test',
+      ...(state === 'blocked' ? { reason: 'Branch moved' } : { candidate: { base: 'old', source: 'effort', commit: 'abcdef123456' } }) };
+    w.effort = state === 'merged'
+      ? effort({ status: 'complete', run_state: 'stopped' })
+      : effort({ status: 'running', release });
+    const t = harness(w, { gitCommands: async () => ({ commands: ['manual command'], release }) });
+    const stop = t.board.mount();
+    await flush();
+    const card = byAttr(t.host, 'data-role', 'git-commands')[0];
+    ok(card.textContent.includes(heading) && card.textContent.includes('release/test'), 'release status');
+    ok(card.textContent.includes(state === 'blocked' ? 'Branch moved' : 'abcdef123456'), 'release detail');
+    eq(byAttr(card, 'data-action', 'copy-command').length, 0);
+    ok(!card.textContent.includes('manual command'), 'manual command hidden');
+    stop();
+  }
+});
+
 test('F3: a complete effort whose git commands cannot be fetched still shows the card with the branch', async () => {
   const w = mixed();
   w.effort = effort({ status: 'complete', run_state: 'stopped', integration_branch: '' });
@@ -506,6 +533,44 @@ test('F1: the board polls while the effort is running and refetches on project.u
   await flush();
   ok(tasksCalls > settled, 'event refetch');
   stop();
+});
+
+test('board leaves an open task and header controls mounted on an unchanged refresh', async () => {
+  const w = mixed();
+  const t = harness(w);
+  await t.board.load();
+  await t.board.select('T002');
+  const pane = byAttr(t.host, 'data-role', 'detail-pane')[0];
+  const selector = byField(t.host, 'effort');
+  await t.board.refresh();
+  ok(byField(t.host, 'effort') === selector, 'effort picker survives');
+  w.tasks[0] = {...w.tasks[0], title: 'Updated elsewhere'};
+  await t.board.refresh();
+  ok(byAttr(t.host, 'data-role', 'detail-pane')[0] === pane, 'unrelated task update preserves detail');
+  ok(t.host.textContent.includes('Updated elsewhere'), 'task list was updated');
+});
+
+test('the board refreshes a retried task while its running effort is queue-approved', async () => {
+  const w = mixed();
+  w.effort = effort({ status: 'queue_approved', run_state: 'running' });
+  const halted = task('T002', 'exhausted', { halted: true });
+  w.tasks = [halted];
+  w.detail = { T002: detailOf(halted) };
+  const t = harness(w);
+  const stop = t.board.mount();
+  try {
+    await flush();
+    byAttr(t.host, 'data-task', 'T002')[0].click();
+    await flush();
+    const running = task('T002', 'running', { attempts: 2 });
+    w.tasks = [running];
+    w.detail.T002 = detailOf(running);
+    await new Promise((r) => setTimeout(r, 120));
+    ok(byAttr(t.host, 'data-task', 'T002')[0].className.includes('status-in-progress'), 'task row refreshed without an event');
+    ok(byAttr(t.host, 'data-role', 'detail-pane')[0].textContent.includes('Attempts: 2'), 'open detail refreshed');
+  } finally {
+    stop();
+  }
 });
 
 void run('agentflow-board');

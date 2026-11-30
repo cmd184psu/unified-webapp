@@ -110,6 +110,10 @@ var migrations = []migration{
 	{60, migration60SQL},
 	{61, migration61SQL},
 	{62, migration62SQL},
+	{63, migration57PeerVisibilitySQL},
+	{64, `DROP TABLE IF EXISTS delegations;` + transferSchema()}, // retires the AF-25 table of migration 60: the native transfer design replaces it
+	{65, peerResultsSQL},
+	{66, `ALTER TABLE projects ADD COLUMN release_branch TEXT NOT NULL DEFAULT '';`},
 }
 
 // migration51SQL (AF-22) adds the decision_inbox table: pending ruling additions

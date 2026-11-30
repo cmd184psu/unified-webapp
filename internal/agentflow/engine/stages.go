@@ -154,6 +154,13 @@ func (e *Engine) execute(ctx context.Context, rc golane.RunContext, p StagePaylo
 	} else if stale {
 		return StageResult{Outcome: OutcomeDiscarded}
 	}
+	if isReleaseVerify(st) || isReleaseReview(st) {
+		defer func() {
+			if err := e.removeReleaseWorktree(context.WithoutCancel(ctx), st, p.Project); err != nil {
+				fmt.Fprintf(rc.Log(), "clean release checkout: %v\n", err)
+			}
+		}()
+	}
 	switch st.Role {
 	case "verify", "merge":
 		return e.engineStage(ctx, rc, st, p)
@@ -352,6 +359,9 @@ func (e *Engine) dodSection(ctx context.Context, role, project string, att model
 // an acceptance check reads the effort's merged result, in the integration
 // worktree.
 func (e *Engine) workdir(ctx context.Context, st model.Stage, project string) (string, error) {
+	if isReleaseReview(st) {
+		return e.releaseWorktreePath(project, st.ID), nil
+	}
 	if isAcceptance(st) && e.deps.Git != nil {
 		if dir, err := e.deps.Git.IntegrationPath(project, effortName(st.Effort)); err == nil {
 			if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
@@ -407,6 +417,10 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 	if err != nil {
 		return fail(err)
 	}
+	// An older process may have already queued a now-ineligible coordinator.
+	if isCoordinator(st) && !model.CoordinatorModelAllowed(b.APIType, st.Model) {
+		return StageResult{Outcome: OutcomeInfraRerouted, Raw: "Claude is ineligible for the coordinator role"}
+	}
 	set, err := d.Store.EffectiveSettings(ctx, p.Project)
 	if err != nil {
 		return fail(err)
@@ -415,7 +429,12 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 	if err != nil {
 		return fail(err)
 	}
-	workdir, err := e.workdir(ctx, st, p.Project)
+	var workdir string
+	if isReleaseReview(st) {
+		workdir, err = e.releaseCandidateWorktree(ctx, st, p.Project)
+	} else {
+		workdir, err = e.workdir(ctx, st, p.Project)
+	}
 	if err != nil {
 		return fail(err)
 	}
@@ -438,7 +457,7 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 		if purpose != "" {
 			return parseDraft(purpose, final)
 		}
-		if isAcceptance(st) {
+		if isAcceptance(st) || isReleaseReview(st) {
 			return parseAcceptance(final)
 		}
 		if isResolver(st) {

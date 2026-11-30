@@ -726,6 +726,13 @@ func (e *Engine) EffortPrompt(ctx context.Context, st model.Stage) (string, erro
 		}
 		return txt, nil
 	}
+	if isReleaseReview(st) {
+		txt, err := e.releaseReviewPrompt(ctx, st)
+		if err != nil {
+			return "", err
+		}
+		return txt + "\n\n" + rh(), nil
+	}
 	if isAcceptance(st) {
 		txt, err := e.acceptancePrompt(ctx, st)
 		if err != nil {

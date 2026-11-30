@@ -2,6 +2,10 @@ package engine
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+
+	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"strings"
 	"testing"
 
@@ -97,5 +101,70 @@ func TestAF13_ANoChangeGapTaskPassesOnVerify(t *testing.T) {
 	}
 	if p := c.fake.CallsFor("worker")[1].Prompt; !strings.Contains(p, "do not stop or ask for input because you cannot run those commands") {
 		t.Fatalf("the gap task's prompt does not say the engine runs the checks:\n%.600s", p)
+	}
+}
+
+// A preserved retry can inherit the entire patch from a blocked worker. A fresh
+// no_changes_reason describes that worker's turn, not the integration branch.
+func TestAcceptanceGapPreservedRetryMergesInheritedEdits(t *testing.T) {
+	ctx := context.Background()
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.frd()
+	c.script(1, reviewPass, nil)
+	c.fake.Script("reviewer", runner.Step{Reply: acceptRealGap}, runner.Step{Reply: reviewPass}, runner.Step{Reply: acceptOK})
+	const patch = "preserved correction\n"
+	blocked := func(edit func(runner.Request) error) runner.Step {
+		return runner.Step{Reply: `{"summary":"edited","files_changed":["T1.txt"],"learnings":[],"blocked":"browser preview unavailable"}`, Edit: edit}
+	}
+	c.fake.Script("worker", blocked(func(r runner.Request) error {
+		return os.WriteFile(filepath.Join(r.Workdir, "T1.txt"), []byte(patch), 0644)
+	}), blocked(nil), runner.Step{Reply: workerGapNoChanges})
+	c.run()
+	var gap model.Task
+	waitFor(t, "gap awaiting retry", func() bool {
+		tasks, _ := c.st.ListTasks(ctx, c.effort)
+		if len(tasks) != 2 {
+			return false
+		}
+		gap = tasks[1]
+		set, err := c.st.EffectiveSettings(ctx, c.slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		statuses, err := c.st.TaskStatuses(ctx, c.effort, c.eng.limitsFor(set))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return statuses[gap.Key] == model.StatusNeedsInput
+	})
+	if err := c.eng.Retry(ctx, "test", gap.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "gap passed", func() bool {
+		as, _ := c.st.ListAttempts(ctx, gap.ID)
+		return len(as) > 0 && as[len(as)-1].Outcome == model.OutcomePassed
+	})
+	ef, err := c.st.GetEffort(ctx, c.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := gitT(t, c.repo, "show", ef.IntegrationBranch+":T1.txt")
+	if strings.TrimSpace(got) != strings.TrimSpace(patch) {
+		t.Fatalf("gap passed but integration contains %q; want preserved correction", got)
+	}
+	as, err := c.st.ListAttempts(ctx, gap.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stages, err := c.st.ListAttemptStages(ctx, as[len(as)-1].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roles []string
+	for _, st := range stages {
+		roles = append(roles, st.Role)
+	}
+	if strings.Join(roles, ",") != "worker,verify,reviewer,merge" {
+		t.Fatalf("preserved retry stages = %v", roles)
 	}
 }

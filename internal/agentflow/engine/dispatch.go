@@ -312,6 +312,10 @@ func (e *Engine) dispatchOne(ctx context.Context, v *view, p store.Project) (boo
 	if err != nil {
 		return false, err
 	}
+	fenced, err := s.TransferFenced(ctx, ef.ID)
+	if err != nil || fenced {
+		return false, err
+	}
 	hash, err := s.ApprovedQueueHash(ctx, ef.ID)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
@@ -370,7 +374,7 @@ func (e *Engine) dispatchOne(ctx context.Context, v *view, p store.Project) (boo
 			errs = append(errs, e.setWaiting(ctx, t, reason))
 			continue
 		}
-		done, ok := e.runs.Admit(ctx, p.Slug)
+		done, ok := e.runs.admit(ctx, p.Slug, ef.ID)
 		if !ok {
 			return false, errors.Join(errs...)
 		}
@@ -667,6 +671,15 @@ func (e *Engine) stickyReviewer(ctx context.Context, t model.Task) (string, erro
 	return "", nil
 }
 
+func (v *view) candidateBackend(name string) *store.Backend {
+	for i := range v.snap.Backends {
+		if v.snap.Backends[i].Name == name {
+			return &v.snap.Backends[i]
+		}
+	}
+	return nil
+}
+
 // skipReason says why candidate c cannot be used, or "" when it can. A
 // candidate exists only because it was listed explicitly, so a paid model is
 // used only when named (MB5); this also guards a candidate whose backend
@@ -674,15 +687,12 @@ func (e *Engine) stickyReviewer(ctx context.Context, t model.Task) (string, erro
 // could ever serve, so a transient lack (no free slot, in its unreachable
 // cooldown) does not count against it.
 func skipReason(v *view, p store.Project, c store.Candidate, needSlot bool) string {
-	var b *store.Backend
-	for i := range v.snap.Backends {
-		if v.snap.Backends[i].Name == c.Backend {
-			b = &v.snap.Backends[i]
-		}
-	}
+	b := v.candidateBackend(c.Backend)
 	switch {
 	case b == nil || b.Retired:
 		return "backend " + c.Backend + " is unavailable"
+	case c.Role == "coordinator" && !model.CoordinatorModelAllowed(b.APIType, c.Model):
+		return "Claude is ineligible for the coordinator role"
 	case b.Hosted && p.ModelScope == "local":
 		return "hosted under local scope"
 	case v.panelAvoid[c.Model]:
@@ -769,15 +779,6 @@ func unratedTier(hosted bool) int {
 	return localDefaultTier
 }
 
-// planningRole is a role whose output every later stage builds on.
-func planningRole(role string) bool {
-	switch role {
-	case "planner", "architect", "critic", "compiler":
-		return true
-	}
-	return false
-}
-
 // effectiveTier is the tier of a model: of that backend's entry when backend
 // is given, else of the first backend that lists it.
 func effectiveTier(snap store.Snapshot, backend, mdl string) int {
@@ -807,7 +808,7 @@ func effectiveTier(snap store.Snapshot, backend, mdl string) int {
 
 // lightForRole reports whether c is rated light and its role is a planning one.
 func lightForRole(v *view, c store.Candidate) bool {
-	if !planningRole(c.Role) {
+	if !model.IsPlanningRole(c.Role) {
 		return false
 	}
 	// only a rating the owner set bars a model: the default tier of an unrated

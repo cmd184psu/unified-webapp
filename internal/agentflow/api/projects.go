@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 
+	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
@@ -95,17 +96,24 @@ type ProjectView struct {
 	DockerMounts  []string `json:"docker_mounts"`
 	DockerSELinux bool     `json:"docker_selinux"`
 	// BaseBranch is the branch a new effort starts from (AF-15); empty uses HEAD.
-	BaseBranch string `json:"base_branch"`
+	BaseBranch    string `json:"base_branch"`
+	ReleaseBranch string `json:"release_branch"`
 	// MaxRunningEfforts caps concurrently running efforts (AF-15).
-	MaxRunningEfforts int            `json:"max_running_efforts"`
-	Created           int64          `json:"created"`
-	Updated           int64          `json:"updated"`
-	RunState          string         `json:"run_state"`
-	Remembered        string         `json:"remembered_run_state"`
-	StopReason        string         `json:"stop_reason"`
-	Effort            *model.Effort  `json:"effort"`
-	Progress          map[string]int `json:"progress"`
-	Current           []WorkItem     `json:"current"`
+	MaxRunningEfforts int                  `json:"max_running_efforts"`
+	Created           int64                `json:"created"`
+	Updated           int64                `json:"updated"`
+	RunState          string               `json:"run_state"`
+	Remembered        string               `json:"remembered_run_state"`
+	StopReason        string               `json:"stop_reason"`
+	Effort            *ProjectActiveEffort `json:"effort"`
+	Progress          map[string]int       `json:"progress"`
+	Current           []WorkItem           `json:"current"`
+}
+
+// ProjectActiveEffort includes the current release receipt on the overview.
+type ProjectActiveEffort struct {
+	model.Effort
+	Release *engine.ReleaseView `json:"release,omitempty"`
 }
 
 // projectView assembles the overview of one project.
@@ -114,7 +122,7 @@ func (a *API) projectView(ctx context.Context, p store.Project) (ProjectView, er
 		Slug: p.Slug, RepoPath: p.RepoPath, ModelScope: p.ModelScope, FeedbackCmds: p.FeedbackCmds, DefinitionOfDone: p.DefinitionOfDone, Limits: p.Limits, Cleanup: p.CleanupEnabled,
 		Toolchains: p.Toolchains, FeedbackEnv: p.FeedbackEnv, WorkerEnv: p.WorkerEnv, VerifyInCopy: p.VerifyInCopy,
 		Sandbox: p.Sandbox, DockerImage: p.DockerImage, DockerNetwork: p.DockerNetwork, DockerMounts: p.DockerMounts, DockerSELinux: p.DockerSELinux,
-		BaseBranch: p.BaseBranch, MaxRunningEfforts: p.MaxRunningEfforts,
+		BaseBranch: p.BaseBranch, ReleaseBranch: p.ReleaseBranch, MaxRunningEfforts: p.MaxRunningEfforts,
 		Created: p.Created.UnixMilli(), Updated: p.Updated.UnixMilli(),
 		RunState: a.deps.Engine.Runs().State(p.Slug), Remembered: model.RunStopped,
 		StopReason: a.deps.Engine.Runs().StopReason(p.Slug),
@@ -158,7 +166,11 @@ func (a *API) projectView(ctx context.Context, p store.Project) (ProjectView, er
 	if err != nil {
 		return v, err
 	}
-	v.Effort, v.Remembered = &ef, ef.RunState
+	release, err := a.deps.Engine.ReleaseStatus(ctx, ef.ID)
+	if err != nil {
+		return v, err
+	}
+	v.Effort, v.Remembered = &ProjectActiveEffort{Effort: ef, Release: release}, ef.RunState
 	statuses, err := a.deps.Engine.TaskStatuses(ctx, p.Slug, ef.ID)
 	if errors.Is(err, store.ErrNotFound) {
 		return v, nil // no queue yet
@@ -263,6 +275,7 @@ type projectBody struct {
 	DockerMounts  *[]string          `json:"docker_mounts"`
 	DockerSELinux *bool              `json:"docker_selinux"`
 	BaseBranch    *string            `json:"base_branch"`
+	ReleaseBranch *string            `json:"release_branch"`
 	MaxRunning    *int               `json:"max_running_efforts"`
 	// DefinitionOfDone is a list, or null to go back to the derived one.
 	DefinitionOfDone json.RawMessage `json:"definition_of_done"`
@@ -316,6 +329,9 @@ func (b projectBody) apply(p *store.Project) error {
 	}
 	if b.BaseBranch != nil {
 		p.BaseBranch = strings.TrimSpace(*b.BaseBranch)
+	}
+	if b.ReleaseBranch != nil {
+		p.ReleaseBranch = *b.ReleaseBranch
 	}
 	if b.MaxRunning != nil {
 		p.MaxRunningEfforts = *b.MaxRunning

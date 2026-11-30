@@ -30,6 +30,7 @@ function harness(over: Partial<SettingsDeps> = {}) {
     serviceHold: async () => ({ active: false, open_stages: 0 }),
     holdService: async (reason) => { calls.push('hold:' + reason); return { active: true, reason, paused: [], open_stages: 1 }; },
     liftHold: async () => { calls.push('lift-hold'); return { active: false, open_stages: 0 }; },
+    pruneStageHomes: async () => ({ pruned: 0 }),
     pickDir: async (start) => { calls.push('pick:' + start); return picked.path; },
     notify: (m) => { calls.push('notify:' + m); },
     ...over,
@@ -111,7 +112,7 @@ test('save sends every field and confirms', async () => {
   await flush();
   eq(t.sent.length, 1);
   eq(t.sent[0].max_attempts, '7');
-  eq(Object.keys(t.sent[0]).length, LIMIT_FIELDS.length + 14); // + verify slots, context floor, backend cooldown, browse roots, BotChat address, key file, mode, minimum running efforts, plan revise limit and the five coordinator settings
+  eq(Object.keys(t.sent[0]).length, LIMIT_FIELDS.length + 16); // + verify slots, context floor, backend cooldown, browse roots, BotChat address, key file, mode, minimum running efforts, plan revise limit, stage home keep days, minimum free space, coordinator check minutes, runs per day, timeout, actions per run, runbook
   stop();
 });
 
@@ -208,4 +209,16 @@ test('H1: a cancelled picker adds nothing', async () => {
   stop();
 });
 
+test('moving a project previews placement and confirms the same request', async () => {
+ const requests: Array<{request_id:string;project:string;effort?:number;preview:boolean}> = [];
+ const t=harness({peers:async()=>({peers:[{name:'builder',base_url:'https://fixture',host_header:'',protocol:1,enabled:true}]}),
+ moveWork:async(peer,body)=>{eq(peer,'builder');requests.push(body);return body.preview?{compatible:true}:[{status:'draining'}];}});
+ const stop=t.view.mount();await flush();
+ byField(t.host,'transfer_project').value='game';
+ button(t.host,'Check move').click();await flush();
+ ok(t.host.textContent.includes('open and future efforts'),'placement scope shown before confirmation');
+ button(t.host,'Confirm move').click();await flush();
+ eq(requests.length,2);eq(requests[0].preview,true);eq(requests[1].preview,false);
+ eq(requests[0].request_id,requests[1].request_id);eq(requests[1].effort,undefined);stop();
+});
 void run('agentflow-settings');

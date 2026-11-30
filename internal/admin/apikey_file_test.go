@@ -223,3 +223,38 @@ func TestAddAPIKeyToConfigFile_StoresTheScope(t *testing.T) {
 		t.Fatalf("keys=%+v", k)
 	}
 }
+
+func TestPeerAndManualKeyPurposesRemainDistinct(t *testing.T) {
+	p := writeCfg(t, `{"api_keys":[]}`)
+	if _, err := AddAPIKeyToConfigFile(p, "peer:laptop-manual", "synthetic-operator", []string{"agentflow"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetPeerTransportAPIKey(p, "laptop-manual", "synthetic-native"); err != nil {
+		t.Fatal(err)
+	}
+	records := loadKeys(t, p)
+	if len(records) != 2 || records[0].Purpose != config.APIKeyOperator || records[1].Purpose != config.APIKeyPeerTransport {
+		t.Fatal("missing distinct purposes")
+	}
+	if err := DeletePeerTransportAPIKey(p, "laptop-manual"); err != nil {
+		t.Fatal(err)
+	}
+	records = loadKeys(t, p)
+	if len(records) != 1 || records[0].Name != "peer:laptop-manual" || records[0].Purpose != config.APIKeyOperator {
+		t.Fatal("native cleanup changed the manual operator")
+	}
+}
+
+func TestPeerMirrorDoesNotReplaceOrRemoveAnOperator(t *testing.T) {
+	p := writeCfg(t, `{"api_keys":[{"name":"peer-transport:example","purpose":"operator","modules":["agentflow"],"hash":"synthetic"}]}`)
+	if err := SetPeerTransportAPIKey(p, "example", "replacement"); err == nil {
+		t.Fatal("native mirror replaced operator credential")
+	}
+	if err := DeletePeerTransportAPIKey(p, "example"); err == nil {
+		t.Fatal("native cleanup removed operator credential")
+	}
+	keys := loadKeys(t, p)
+	if len(keys) != 1 || keys[0].Purpose != config.APIKeyOperator || keys[0].Hash != "synthetic" {
+		t.Fatal("operator record changed")
+	}
+}

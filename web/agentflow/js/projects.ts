@@ -9,14 +9,14 @@ import { autosave, type Autosave } from './autosave.js';
 import { confirmDialog, showToast } from '@shared';
 import { defaultUnregisterDeps, unregister, unregisterBlock, type UnregisterDeps } from './unregister.js';
 import { api, ApiError, type Backend, type Candidate, type PluginPin, type ProjectInput, type ProjectView } from './api.js';
-import { ROLES, buildRoleEditor, type CandRow } from './candidates.js';
+import { ROLES, buildBulkEditor, buildRoleEditor, type CandRow } from './candidates.js';
 import { h, replace } from './dom.js';
 import { pickDirectory } from './dirpicker.js';
 import { FormErrors, RowsEditor, button, checkbox, type ToggleEl, fieldRow, section, selectInput, textInput } from './forms.js';
 
 export type ProjectDeps = Pick<
   typeof api,
-  'createProject' | 'patchProject' | 'gitInit' | 'deleteProject' | 'backends' | 'candidates' | 'putProjectCandidates' | 'clearProjectCandidates' | 'definitionOfDone'
+  'createProject' | 'patchProject' | 'gitInit' | 'deleteProject' | 'backends' | 'candidates' | 'putProjectCandidates' | 'appendProjectCandidates' | 'clearProjectCandidates' | 'definitionOfDone'
 > & Partial<Pick<UnregisterDeps, 'showCommands'>> & {
   confirm(message: string, confirmLabel?: string): Promise<boolean>;
   /** Opens the directory picker at start; the chosen path, or null when cancelled. */
@@ -32,6 +32,7 @@ export const defaultProjectDeps = (): ProjectDeps => ({
   backends: api.backends,
   candidates: api.candidates,
   putProjectCandidates: api.putProjectCandidates,
+  appendProjectCandidates: api.appendProjectCandidates,
   clearProjectCandidates: api.clearProjectCandidates,
   definitionOfDone: api.definitionOfDone,
   confirm: (m, label = 'Confirm') => confirmDialog(m, { confirmLabel: label }),
@@ -86,6 +87,7 @@ export class ProjectForm {
   private repoPath: string;
   private repoBtn: HTMLElement;
   private scope: HTMLSelectElement;
+  private releaseBranch: HTMLInputElement;
   private baseBranch: HTMLInputElement;
   private maxRunning: HTMLInputElement;
   private cleanup: ToggleEl;
@@ -96,6 +98,7 @@ export class ProjectForm {
   private cands: Candidate[] = [];
   private drafts = new Map<string, CandRow[]>();
   private rolesHost = h('div');
+  private roleCards = new Map<string, HTMLElement>();
   /** Definition of done: the detected list, and the override rows once the project has or starts one. */
   private dodDetected: string[] = [];
   private dodRows: RowsEditor<string> | null = null;
@@ -117,6 +120,8 @@ export class ProjectForm {
     this.drawRepo();
     this.scope = selectInput('model_scope', SCOPES, p?.model_scope ?? 'local');
     this.baseBranch = textInput('base_branch', p?.base_branch ?? '', { placeholder: 'feature/diplomacy-screen' });
+    this.releaseBranch = textInput('release_branch', p?.release_branch ?? '');
+    this.releaseBranch.addEventListener('input', () => this.bump());
     this.baseBranch.addEventListener('input', () => this.bump());
     this.maxRunning = textInput('max_running_efforts', String(p?.max_running_efforts ?? 1), { type: 'number', placeholder: '1' });
     this.maxRunning.addEventListener('input', () => this.bump());
@@ -188,6 +193,7 @@ export class ProjectForm {
       repo_path: this.repoPath,
       model_scope: this.scope.value,
       base_branch: this.baseBranch.value.trim(),
+      release_branch: this.releaseBranch.value.trim(),
       max_running_efforts: Number(this.maxRunning.value) || 1,
       feedback_cmds: this.cmds.read().filter((c) => c !== ''),
       cleanup_enabled: this.cleanup.checked,
@@ -203,7 +209,7 @@ export class ProjectForm {
     this.errors.clear();
     const body = this.body();
     const attempt = (): Promise<ProjectView> => this.mode.project
-      ? this.deps.patchProject(this.mode.project.slug, { repo_path: body.repo_path, model_scope: body.model_scope, base_branch: body.base_branch, max_running_efforts: body.max_running_efforts, feedback_cmds: body.feedback_cmds, cleanup_enabled: body.cleanup_enabled, plugins: body.plugins, toolchains: body.toolchains, feedback_env: body.feedback_env, verify_in_copy: body.verify_in_copy, ...this.dodPatch() }, { quiet: true })
+      ? this.deps.patchProject(this.mode.project.slug, { repo_path: body.repo_path, model_scope: body.model_scope, base_branch: body.base_branch, release_branch: body.release_branch, max_running_efforts: body.max_running_efforts, feedback_cmds: body.feedback_cmds, cleanup_enabled: body.cleanup_enabled, plugins: body.plugins, toolchains: body.toolchains, feedback_env: body.feedback_env, verify_in_copy: body.verify_in_copy, ...this.dodPatch() }, { quiet: true })
       : this.deps.createProject(body, { quiet: true });
     let saved: ProjectView;
     try {
@@ -236,7 +242,7 @@ export class ProjectForm {
     this.errors.clear();
     const b = this.body();
     try {
-      await this.deps.patchProject(p.slug, { repo_path: b.repo_path, model_scope: b.model_scope, base_branch: b.base_branch, max_running_efforts: b.max_running_efforts, feedback_cmds: b.feedback_cmds, cleanup_enabled: b.cleanup_enabled, plugins: b.plugins, toolchains: b.toolchains, feedback_env: b.feedback_env, verify_in_copy: b.verify_in_copy, ...this.dodPatch() }, { quiet: true });
+      await this.deps.patchProject(p.slug, { repo_path: b.repo_path, model_scope: b.model_scope, base_branch: b.base_branch, release_branch: b.release_branch, max_running_efforts: b.max_running_efforts, feedback_cmds: b.feedback_cmds, cleanup_enabled: b.cleanup_enabled, plugins: b.plugins, toolchains: b.toolchains, feedback_env: b.feedback_env, verify_in_copy: b.verify_in_copy, ...this.dodPatch() }, { quiet: true });
     } catch (err) {
       this.errors.show(err);
       return false;
@@ -288,14 +294,19 @@ export class ProjectForm {
       .map((c) => ({ backend: c.backend, model: c.model, optIn: true }));
   }
 
-  private drawRoles(): void {
+  private drawRoles(roles: string[] = ROLES): void {
     const p = this.mode.project;
     if (!p) return;
-    replace(this.rolesHost, ...ROLES.map((role) => {
+    for (const role of roles) {
       const overridden = this.projectRows(role).length > 0;
       const global = this.cands.filter((c) => c.scope === 'global' && c.role === role).sort((a, b) => a.position - b.position);
-      return h('div', {},
-        buildRoleEditor({
+      let card = this.roleCards.get(role);
+      if (!card) {
+        card = h('div');
+        this.rolesHost.appendChild(card);
+        this.roleCards.set(role, card);
+      }
+      replace(card, buildRoleEditor({
           role,
           backends: this.backends,
           rows: () => this.drafts.get(role) ?? this.projectRows(role),
@@ -310,7 +321,7 @@ export class ProjectForm {
             : 'Uses the global list, which is empty.',
           extra: overridden ? [button('Use global list', () => void this.clearRole(role), { field: 'clear-override', icon: 'retry', word: true })] : [],
         }));
-    }));
+    }
   }
 
   private async clearRole(role: string): Promise<void> {
@@ -323,7 +334,7 @@ export class ProjectForm {
       return;
     }
     this.drafts.delete(role);
-    this.drawRoles();
+    this.drawRoles([role]);
   }
 
   private unregisterButton(p: ProjectView): HTMLElement {
@@ -359,6 +370,7 @@ export class ProjectForm {
             e.add('repo_path', fieldRow('Repository', this.repoBtn, 'A git repository on this machine; if the folder is not one you are offered git init')).el,
             e.add('model_scope', fieldRow('Model scope', this.scope, 'local keeps this project off hosted backends')).el,
             e.add('base_branch', fieldRow('Base branch', this.baseBranch, 'A new effort fetches and starts from this branch tip (AF-15); empty uses the clone HEAD')).el,
+            e.add('release_branch', fieldRow('Local release branch', this.releaseBranch, 'Leave blank to merge completed efforts manually.')).el,
             e.add('max_running_efforts', fieldRow('Max running efforts', this.maxRunning, 'How many efforts of this project may run at once; auto-start uses it as the per-project cap (AF-15)')).el,
             e.add('cleanup_enabled', fieldRow('Cleanup pass', this.cleanup,
               'After a task passes review, run a cleanup agent and verify again; if that breaks verification the cleanup is rolled back')).el),
@@ -383,6 +395,22 @@ export class ProjectForm {
               : button('Create project', () => void this.save(), { primary: true, field: 'save-project', icon: 'approve' }))),
         p ? section('Role preferences',
           h('p', { class: 'field-hint', text: 'Override the global candidate list for one role in this project; a role without an override uses the global list.' }),
+          buildBulkEditor({
+            backends: this.backends,
+            project: p.slug,
+            editors: this.rolesHost,
+            hasDraft: (role) => this.drafts.has(role),
+            append: (body) => this.deps.appendProjectCandidates(p.slug, body, { quiet: true }),
+            refresh: async (roles) => {
+              const next = await this.deps.candidates();
+              const lists = (rows: Candidate[], role: string) => rows.filter(c =>
+                c.role === role && (c.scope === 'global' || c.project === p.slug));
+              const changed = roles.filter(role =>
+                JSON.stringify(lists(this.cands, role)) !== JSON.stringify(lists(next, role)));
+              this.cands = next;
+              this.drawRoles(changed);
+            },
+          }),
           this.rolesHost) : h('p', { class: 'field-hint', text: 'Role preferences can be set once the project exists.' }));
     replace(this.host, root);
     this.auto?.watch(root);

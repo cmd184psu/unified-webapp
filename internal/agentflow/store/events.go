@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -97,4 +98,31 @@ func (s *Store) listEvents(ctx context.Context, subjectType, subjectID string, l
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// LatestEffortEvent returns the newest matching event, or a zero event.
+func (s *Store) LatestEffortEvent(ctx context.Context, effort int64, action string) (Event, error) {
+	return s.latestEffortEvent(ctx, effort, "action = ?", action)
+}
+
+// LatestReleaseEvent reads the latest release milestone, optionally by action.
+func (s *Store) LatestReleaseEvent(ctx context.Context, effort int64, action string) (Event, error) {
+	if action != "" {
+		return s.LatestEffortEvent(ctx, effort, action)
+	}
+	return s.latestEffortEvent(ctx, effort, "action IN ('release.prepared', 'release.blocked', 'release.merged', 'release.resumed')")
+}
+
+func (s *Store) latestEffortEvent(ctx context.Context, effort int64, actionFilter string, args ...any) (Event, error) {
+	var ev Event
+	var ts int64
+	err := s.db.QueryRowContext(ctx, `SELECT id, ts, actor, action, subject_type, subject_id, detail_json
+		FROM events WHERE subject_type = 'effort' AND subject_id = ? AND `+actionFilter+`
+		ORDER BY id DESC LIMIT 1`, append([]any{fmt.Sprint(effort)}, args...)...).
+		Scan(&ev.ID, &ts, &ev.Actor, &ev.Action, &ev.SubjectType, &ev.SubjectID, &ev.DetailJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Event{}, nil
+	}
+	ev.TS = time.UnixMilli(ts)
+	return ev, err
 }

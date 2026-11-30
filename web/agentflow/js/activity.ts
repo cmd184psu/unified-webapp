@@ -132,6 +132,7 @@ export class Activity {
       return; // apiFetch already told the user; keep what is shown
     }
     if (this.disposed || seq !== this.seq || slug !== this.slug) return;
+    if (JSON.stringify(this.line) === JSON.stringify(line)) return;
     this.line = line;
     this.render();
   }

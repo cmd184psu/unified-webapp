@@ -14,6 +14,9 @@ import (
 // JSON: stage artifacts and per-task bookkeeping markers under the data dir.
 // Everything else lives in SQLite (DBS1). Keys are "<slash path>:<function>".
 var stateWriters = map[string]string{
+	"api/peer_result.go:buildPeerResult":  "immutable reviewed evidence published beside the bounded result bundle",
+	"api/peer_result.go:importPeerResult": "verified incoming evidence archived with its quarantined result bundle",
+
 	"engine/stages.go:modelCall":                  "prompt.md and corrective.md of a stage",
 	"engine/review.go:RunReview":                  "prompt.md of a review",
 	"engine/review.go:reviewPrompt":               "the verify report embedded in the review prompt",
@@ -36,15 +39,13 @@ var stateWriters = map[string]string{
 	"runner/seat/queue.go:writeKeepingMode":        "the queue seat's queue file the owner configured: only the stage's marked block is added or removed",
 	"runner/seat/queue.go:runQueue":                "QUESTION.open in the stage dir: the queue seat's open question",
 	// AF-25 delegation bundles are stage artifacts written under the data dir.
-	"api/peers_delegation.go:peerDelegationAccept": "inbound delegation bundle (0600)",
-	"api/peers_delegation.go:delegationCollect":    "collected result bundle (0600)",
-	"runner/mux/tmux.go:Create":                    "<stage dir>/<session>.launch.sh: a command too long for tmux's command line",
-	"coord/feed.go:feed":                           "the hand-run seats' queue files (queues/<callsign>.md), which the seats read (AF-13)",
-	"coord/feed.go:queueText":                      "queues/review-TASK-n.md: a review verdict copied next to the queue for a reworking seat",
-	"coord/seatfeed.go:RenderSeatQueue":            "the hand-run seats' queue files rendered from the seat-task backlog (AF-21)",
-	"coord/git.go:union":                           "a union file (MANIFEST.md) resolved in the coordinator's scratch merge worktree",
-	"coord/state.go:Save":                          "coordinator.py's state.json, shared with the Python coordinator during the switch-over",
-	"coord/registry.go:Save":                       "owner seat registry and nudge log (AF-16)",
+	"runner/mux/tmux.go:Create":         "<stage dir>/<session>.launch.sh: a command too long for tmux's command line",
+	"coord/feed.go:feed":                "the hand-run seats' queue files (queues/<callsign>.md), which the seats read (AF-13)",
+	"coord/feed.go:queueText":           "queues/review-TASK-n.md: a review verdict copied next to the queue for a reworking seat",
+	"coord/seatfeed.go:RenderSeatQueue": "the hand-run seats' queue files rendered from the seat-task backlog (AF-21)",
+	"coord/git.go:union":                "a union file (MANIFEST.md) resolved in the coordinator's scratch merge worktree",
+	"coord/state.go:Save":               "coordinator.py's state.json, shared with the Python coordinator during the switch-over",
+	"coord/registry.go:Save":            "owner seat registry and nudge log (AF-16)",
 }
 
 // AC-DBS1: no file-based state. Every os.WriteFile, os.Create and

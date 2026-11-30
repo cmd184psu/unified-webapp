@@ -6,37 +6,44 @@
 package api
 
 import (
-	"encoding/binary"
+	"context"
+	"os/exec"
+	"strings"
 
 	"golang.org/x/sys/unix"
 )
 
-// struct loadavg on 64-bit darwin is three 32-bit fixpt_t values followed by
-// padding to long's 8-byte alignment, then fscale: 24 bytes in all.
-const (
-	darwinLoadavgSize  = 24
-	darwinFscaleOffset = 16
-)
-
-// load1m reports the host's one-minute load average, or 0 when unavailable.
-func load1m() float64 {
-	raw, err := unix.SysctlRaw("vm.loadavg")
+func hostLoad(ctx context.Context) *float64 {
+	cmd := exec.CommandContext(ctx, "/usr/bin/uptime")
+	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
+	data, err := cmd.Output()
 	if err != nil {
-		return 0
+		return nil
 	}
-	return parseLoadavg(raw)
+	_, load, ok := strings.Cut(string(data), "load averages:")
+	if !ok {
+		return nil
+	}
+	return parseHostLoad(load)
 }
 
-// parseLoadavg decodes struct loadavg. Sysctl("vm.loadavg") reads the binary
-// struct as text and always yields 0; the averages are fixed point, so the
-// first one must be divided by fscale.
-func parseLoadavg(raw []byte) float64 {
-	if len(raw) < darwinLoadavgSize {
-		return 0
+func hostMemory(ctx context.Context) (available, total *uint64, method string) {
+	if n, err := unix.SysctlUint64("hw.memsize"); err == nil && n > 0 {
+		total = &n
+	} else {
+		cmd := exec.CommandContext(ctx, "/usr/bin/hostinfo")
+		cmd.Env = append(cmd.Environ(), "LC_ALL=C")
+		if data, err := cmd.Output(); err == nil {
+			total = parseDarwinMemoryTotal(string(data))
+		}
 	}
-	scale := int64(binary.LittleEndian.Uint64(raw[darwinFscaleOffset:darwinLoadavgSize]))
-	if scale <= 0 {
-		return 0
+	data, err := exec.CommandContext(ctx, "/usr/bin/vm_stat").Output()
+	if err != nil {
+		return nil, total, ""
 	}
-	return float64(binary.LittleEndian.Uint32(raw[0:4])) / float64(scale)
+	available = parseDarwinMemory(string(data))
+	if available != nil {
+		method = "free and reclaimable pages estimate"
+	}
+	return available, total, method
 }

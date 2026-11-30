@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -39,6 +40,9 @@ func mergeResult(outcome, raw string, m mergeReport) (StageResult, error) {
 
 // Execute implements Executor.
 func (x mergeExecutor) Execute(ctx context.Context, rc golane.RunContext, st model.Stage, p StagePayload) (StageResult, error) {
+	if strings.HasPrefix(st.PromptRef, peerResultPrefix) {
+		return x.executePeerResult(ctx, st, p)
+	}
 	e := x.e
 	g := e.deps.Git
 	c, err := e.loadChain(ctx, p)
@@ -58,7 +62,7 @@ func (x mergeExecutor) Execute(ctx context.Context, rc golane.RunContext, st mod
 	if err != nil {
 		return StageResult{}, err
 	}
-	if err := e.recordPreMerge(st.ID, p, before.Commit); err != nil {
+	if err := e.recordPreMerge(st.ID, p, before.Commit, branch); err != nil {
 		return StageResult{}, err
 	}
 	merged, err := g.Merge(ctx, repo, intWT, branch, gitsvc.TaskBranch(name, taskName(c.task)))
@@ -95,14 +99,15 @@ type preMerge struct {
 	Project string `json:"project"`
 	Effort  int64  `json:"effort"`
 	Commit  string `json:"commit"`
+	Branch  string `json:"branch,omitempty"`
 }
 
 func (e *Engine) preMergeFile(stage int64) string {
 	return filepath.Join(e.StageDir(stage), "pre_merge.json")
 }
 
-func (e *Engine) recordPreMerge(stage int64, p StagePayload, commit string) error {
-	b, err := json.Marshal(preMerge{Project: p.Project, Effort: p.Effort, Commit: commit})
+func (e *Engine) recordPreMerge(stage int64, p StagePayload, commit, branch string) error {
+	b, err := json.Marshal(preMerge{Project: p.Project, Effort: p.Effort, Commit: commit, Branch: branch})
 	if err != nil {
 		return err
 	}
@@ -147,7 +152,11 @@ func (e *Engine) undoLostMerge(ctx context.Context, stage int64) error {
 	if _, err := os.Stat(intWT); err != nil {
 		return nil // effort already cleaned up
 	}
-	if err := g.ResetIntegration(ctx, proj.RepoPath, intWT, ef.IntegrationBranch, pm.Commit); err != nil {
+	branch := pm.Branch
+	if branch == "" {
+		branch = ef.IntegrationBranch
+	}
+	if err := g.ResetIntegration(ctx, proj.RepoPath, intWT, branch, pm.Commit); err != nil {
 		return fmt.Errorf("reset integration after lost merge stage %d: %w", stage, err)
 	}
 	return os.Remove(e.preMergeFile(stage))
@@ -209,8 +218,8 @@ func (e *Engine) completeAttempt(ctx context.Context, c *chain) error {
 }
 
 // completeEffort marks the effort complete when every task is passed or
-// overridden (AT8) and removes its integration worktree; the integration
-// branch stays for the human to merge and push (GIT4, PushInstructions).
+// overridden (AT8), the acceptance loop has finished and any configured
+// release has landed. The integration branch retains the effort's history.
 // Advance calls it for every active effort, so a restart between the last
 // task's finish and this point still completes the effort.
 func (e *Engine) completeEffort(ctx context.Context, proj store.Project, ef model.Effort) error {
@@ -225,8 +234,18 @@ func (e *Engine) completeEffort(ctx context.Context, proj store.Project, ef mode
 	if !model.AllDone(status) {
 		return e.resolvePass(ctx, proj, ef, status)
 	}
+	if proj.ReleaseBranch != "" {
+		if ok, err := e.releaseAllowed(ctx, proj.Slug); err != nil || !ok {
+			return err
+		}
+	}
 	if ok, err := e.acceptance(ctx, proj, ef); err != nil || !ok {
 		return err
+	}
+	if proj.ReleaseBranch != "" {
+		if ok, err := e.completeRelease(ctx, proj, ef, status); err != nil || !ok {
+			return err
+		}
 	}
 	intWT, err := e.deps.Git.IntegrationPath(proj.Slug, effortName(ef.ID))
 	if err != nil {

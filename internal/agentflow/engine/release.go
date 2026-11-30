@@ -1,0 +1,404 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
+	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/prompts"
+	"cmd184psu/unified-webapp/internal/agentflow/schema"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
+)
+
+const (
+	eventReleasePrepared = "release.prepared"
+	eventReleaseBlocked  = "release.blocked"
+	eventReleaseMerged   = "release.merged"
+	eventReleaseResumed  = "release.resumed"
+	releaseVerifyPrefix  = "release-verify:"
+	releaseReviewPrefix  = "release-review:"
+	releaseStrikes       = 2
+)
+
+// ReleaseView describes delivery to the project's local release branch.
+type ReleaseView struct {
+	State     string                   `json:"state"`
+	Branch    string                   `json:"branch"`
+	Candidate *gitsvc.ReleaseCandidate `json:"candidate,omitempty"`
+	Reason    string                   `json:"reason,omitempty"`
+}
+
+type releasePlan struct {
+	Branch        string                  `json:"branch"`
+	Repo          string                  `json:"repo"`
+	SourceBranch  string                  `json:"source_branch"`
+	Candidate     gitsvc.ReleaseCandidate `json:"candidate"`
+	QueueHash     string                  `json:"queue_hash"`
+	FRDRevision   int                     `json:"frd_revision"`
+	RunStart      int64                   `json:"run_start"`
+	ProjectUpdate int64                   `json:"project_update"`
+}
+
+func isReleaseVerify(st model.Stage) bool {
+	return st.Attempt == 0 && st.Role == "verify" && strings.HasPrefix(st.PromptRef, releaseVerifyPrefix)
+}
+
+func isReleaseReview(st model.Stage) bool {
+	return st.Attempt == 0 && st.Role == "reviewer" && strings.HasPrefix(st.PromptRef, releaseReviewPrefix)
+}
+
+// ReleaseStatus reads the latest durable release milestone.
+func (e *Engine) ReleaseStatus(ctx context.Context, effort int64) (*ReleaseView, error) {
+	ev, err := e.deps.Store.LatestReleaseEvent(ctx, effort, "")
+	if err != nil || ev.ID == 0 {
+		return nil, err
+	}
+	var out ReleaseView
+	if err := json.Unmarshal([]byte(ev.DetailJSON), &out); err != nil {
+		return nil, err
+	}
+	out.State = strings.TrimPrefix(ev.Action, "release.")
+	if ev.Action == eventReleaseResumed {
+		out.State = "prepared"
+	}
+	return &out, nil
+}
+
+func (e *Engine) releaseBlocked(ctx context.Context, effort int64, branch, reason string) (bool, error) {
+	status, err := e.ReleaseStatus(ctx, effort)
+	if err != nil {
+		return false, err
+	}
+	if status != nil && status.State == "blocked" && status.Branch == branch && status.Reason == reason {
+		return false, nil
+	}
+	err = e.noteEffort(ctx, SystemActor, eventReleaseBlocked, effort, ReleaseView{Branch: branch, Reason: reason})
+	if err == nil {
+		e.changed()
+	}
+	return false, err
+}
+
+func (e *Engine) releaseAllowed(ctx context.Context, project string) (bool, error) {
+	hold, err := e.deps.Store.ServiceHold(ctx)
+	return err == nil && !hold.Active && !e.DiskLow(ctx) && e.runs.State(project) == model.RunRunning, err
+}
+
+func (e *Engine) completeRelease(ctx context.Context, p store.Project, ef model.Effort, statuses map[string]model.Status) (bool, error) {
+	block := func(reason string) (bool, error) {
+		return e.releaseBlocked(ctx, ef.ID, p.ReleaseBranch, reason)
+	}
+	s, g := e.deps.Store, e.deps.Git
+	if ev, err := s.LatestReleaseEvent(ctx, ef.ID, eventReleaseMerged); err != nil || ev.ID != 0 {
+		return err == nil, err
+	}
+	if ok, err := e.releaseAllowed(ctx, p.Slug); err != nil || !ok {
+		return false, err
+	}
+	for _, st := range statuses {
+		if st == model.StatusOverridden {
+			return block("Release requires every task to pass verification and review, including overridden tasks.")
+		}
+	}
+	if ev, err := s.LatestEffortEvent(ctx, ef.ID, eventAcceptanceLeft); err != nil {
+		return false, err
+	} else if ev.ID != 0 {
+		return block("The effort has unresolved final acceptance findings.")
+	}
+	// A skipped or disabled effort check has no findings to carry forward.
+	// The exact release candidate still needs its own passing FRD review.
+	frd, err := s.ApprovedRevision(ctx, ef.ID, model.DocFRD)
+	if errors.Is(err, store.ErrNotFound) {
+		return block("Release requires an approved FRD.")
+	}
+	if err != nil {
+		return false, err
+	}
+	hash, err := s.ApprovedQueueHash(ctx, ef.ID)
+	if err != nil {
+		return false, err
+	}
+	run, err := s.LatestEffortEvent(ctx, ef.ID, "run.start")
+	if err != nil {
+		return false, err
+	}
+	plan := releasePlan{
+		Branch: p.ReleaseBranch, Repo: p.RepoPath, SourceBranch: ef.IntegrationBranch,
+		QueueHash: hash, FRDRevision: frd.Revision, RunStart: run.ID, ProjectUpdate: p.Updated.UnixMilli(),
+	}
+	if plan.SourceBranch == "" {
+		return block("The effort has no integration branch to release.")
+	}
+
+	prepared, err := s.LatestReleaseEvent(ctx, ef.ID, eventReleasePrepared)
+	if err != nil {
+		return false, err
+	}
+	base, err := g.HeadOfBranch(ctx, p.RepoPath, plan.Branch)
+	if err != nil {
+		return block("The configured local release branch is unavailable: " + plan.Branch)
+	}
+	source, err := g.HeadOfBranch(ctx, p.RepoPath, plan.SourceBranch)
+	if err != nil {
+		return block("The effort integration branch is unavailable: " + plan.SourceBranch)
+	}
+	if prepared.ID != 0 {
+		var previous releasePlan
+		if err := json.Unmarshal([]byte(prepared.DetailJSON), &previous); err != nil {
+			return false, err
+		}
+		plan.Candidate = previous.Candidate
+		if plan == previous && source == previous.Candidate.Source &&
+			(base == previous.Candidate.Base || base == previous.Candidate.Commit) {
+			return e.advancePreparedRelease(ctx, p, ef, plan, prepared.ID)
+		}
+	}
+
+	// Let a superseded stage finish and clean its checkout before scheduling
+	// against a new snapshot.
+	stages, err := s.ListEffortStages(ctx, ef.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, st := range stages {
+		if (isReleaseVerify(st) || isReleaseReview(st)) && st.State != model.StageDone {
+			return false, nil
+		}
+	}
+	plan.Candidate, err = g.PrepareRelease(ctx, p.RepoPath, plan.Branch, plan.SourceBranch)
+	switch {
+	case errors.Is(err, gitsvc.ErrReleaseConflict):
+		return block("The effort conflicts with the current release branch. Reconcile the two branches before release.")
+	case err != nil:
+		return block("Could not prepare a release candidate: " + clip(err.Error(), 400))
+	}
+	if err := e.noteEffort(ctx, SystemActor, eventReleasePrepared, ef.ID, plan); err != nil {
+		return false, err
+	}
+	e.changed()
+	prepared, err = s.LatestReleaseEvent(ctx, ef.ID, eventReleasePrepared)
+	if err != nil {
+		return false, err
+	}
+	return e.advancePreparedRelease(ctx, p, ef, plan, prepared.ID)
+}
+
+func (e *Engine) advancePreparedRelease(ctx context.Context, p store.Project, ef model.Effort, plan releasePlan, id int64) (bool, error) {
+	s := e.deps.Store
+	verifyRef := releaseVerifyPrefix + strconv.FormatInt(id, 10)
+	reviewRef := releaseReviewPrefix + strconv.FormatInt(id, 10)
+	stages, err := s.ListEffortStages(ctx, ef.ID)
+	if err != nil {
+		return false, err
+	}
+	var verifications, reviews []model.Stage
+	for _, st := range stages {
+		switch {
+		case isReleaseVerify(st) && st.PromptRef == verifyRef:
+			verifications = append(verifications, st)
+		case isReleaseReview(st) && st.PromptRef == reviewRef:
+			reviews = append(reviews, st)
+		}
+	}
+	block := func(reason string) (bool, error) {
+		return e.releaseBlocked(ctx, ef.ID, p.ReleaseBranch, reason)
+	}
+	for _, group := range [][]model.Stage{verifications, reviews} {
+		for _, st := range group {
+			if st.State != model.StageDone {
+				return false, nil
+			}
+		}
+	}
+	retry := func(stages []model.Stage) bool {
+		return len(stages) == 0 || IsInfra(stages[len(stages)-1].Outcome) && infraRun(stages) < releaseStrikes
+	}
+	if retry(verifications) {
+		_, _, err := e.Submit(ctx, VerifyLane, store.StageSpec{Effort: ef.ID, Role: "verify", Backend: "verify", PromptRef: verifyRef, QueueHash: plan.QueueHash},
+			StagePayload{Project: p.Slug, Effort: ef.ID, QueueHash: plan.QueueHash})
+		return false, err
+	}
+	verified := verifications[len(verifications)-1]
+	var check mergeReport
+	if verified.Outcome != OutcomePass || json.Unmarshal(verified.Parsed, &check) != nil ||
+		check.Kind != "release_verify" || check.Report == nil || !reportOK(*check.Report) {
+		return block("Release verification did not pass. See stage " + strconv.FormatInt(verified.ID, 10) + " for details.")
+	}
+	if retry(reviews) {
+		pick, availableLater, err := e.pickReleaseReviewer(ctx, p, ef.ID, avoidTried(reviews))
+		if err != nil {
+			return false, err
+		}
+		if pick.Model == "" {
+			if availableLater {
+				return false, nil
+			}
+			return block("Release needs an eligible reviewer who did not author its tasks.")
+		}
+		status, err := e.ReleaseStatus(ctx, ef.ID)
+		if err != nil {
+			return false, err
+		}
+		if status != nil && status.State == "blocked" {
+			if err := e.noteEffort(ctx, SystemActor, eventReleaseResumed, ef.ID, plan); err != nil {
+				return false, err
+			}
+			e.changed()
+		}
+		_, _, err = e.Submit(ctx, BackendLane(pick.Backend), store.StageSpec{
+			Effort: ef.ID, Role: "reviewer", Backend: pick.Backend, Model: pick.Model,
+			PromptRef: reviewRef, QueueHash: plan.QueueHash,
+		}, StagePayload{Project: p.Slug, Effort: ef.ID, QueueHash: plan.QueueHash})
+		return false, err
+	}
+	reviewed := reviews[len(reviews)-1]
+	out, parseErr := schema.Parse[schema.AcceptanceOut](reviewed.Parsed)
+	if reviewed.Outcome != OutcomePass || parseErr != nil || out.Verdict != "pass" || len(out.Gaps) != 0 {
+		return block("Release review did not pass. See stage " + strconv.FormatInt(reviewed.ID, 10) + " for details.")
+	}
+	// A configuration edit during a slow verification or review invalidates
+	// both verdicts. A change to either Git ref is caught atomically by Git.
+	fresh, err := s.GetProject(ctx, p.Slug)
+	if err != nil {
+		return false, err
+	}
+	if fresh.ReleaseBranch != plan.Branch || fresh.Updated.UnixMilli() != plan.ProjectUpdate {
+		return false, nil
+	}
+	if ok, err := e.releaseAllowed(ctx, p.Slug); err != nil || !ok {
+		return false, err
+	}
+	err = e.deps.Git.AdvanceRelease(ctx, p.RepoPath, plan.Branch, plan.SourceBranch, plan.Candidate)
+	switch {
+	case errors.Is(err, gitsvc.ErrReleaseCheckedOut):
+		return block("Release branch is checked out or busy: " + plan.Branch)
+	case errors.Is(err, gitsvc.ErrReleaseStale):
+		return block("Release branch or candidate moved. The current tips must be verified and reviewed.")
+	case err != nil:
+		return block("Could not advance the release branch: " + clip(err.Error(), 400))
+	}
+	return true, e.noteEffort(ctx, SystemActor, eventReleaseMerged, ef.ID, struct {
+		ReleaseView
+		Verification int64 `json:"verification_stage"`
+		Review       int64 `json:"review_stage"`
+	}{ReleaseView: ReleaseView{Branch: plan.Branch, Candidate: &plan.Candidate}, Verification: verified.ID, Review: reviewed.ID})
+}
+
+// Release review is a fresh session. Exclude models that performed work and
+// prefer a model from a family that did not participate in implementation.
+func (e *Engine) pickReleaseReviewer(ctx context.Context, p store.Project, effort int64, avoid string) (Pick, bool, error) {
+	v, err := e.newView(ctx)
+	if err != nil {
+		return Pick{}, false, err
+	}
+	names, err := e.deps.Store.EffortAuthorModels(ctx, effort)
+	if err != nil {
+		return Pick{}, false, err
+	}
+	authors, families := map[string]bool{}, map[string]bool{}
+	for _, name := range names {
+		authors[name] = true
+		families[model.ModelFamily(name)] = true
+	}
+	var sameFamily, tried Pick
+	availableLater := false
+	for _, c := range v.candidates("reviewer", p.Slug) {
+		if authors[c.Model] || skipReason(v, p, c, false) != "" {
+			continue
+		}
+		if skipReason(v, p, c, true) != "" {
+			availableLater = true
+			continue
+		}
+		pick := Pick{Backend: c.Backend, Model: c.Model}
+		if avoided(avoid, avoidKey(c.Backend, c.Model)) {
+			if tried.Model == "" {
+				tried = pick
+			}
+		} else if !families[model.ModelFamily(c.Model)] {
+			return pick, false, nil
+		} else if sameFamily.Model == "" {
+			sameFamily = pick
+		}
+	}
+	if sameFamily.Model != "" {
+		return sameFamily, false, nil
+	}
+	return tried, availableLater, nil
+}
+
+func (e *Engine) releasePlanForStage(ctx context.Context, st model.Stage) (releasePlan, error) {
+	var plan releasePlan
+	ev, err := e.deps.Store.LatestReleaseEvent(ctx, st.Effort, eventReleasePrepared)
+	if err != nil {
+		return plan, err
+	}
+	id := strconv.FormatInt(ev.ID, 10)
+	if ev.ID == 0 || st.PromptRef != releaseVerifyPrefix+id && st.PromptRef != releaseReviewPrefix+id {
+		return plan, fmt.Errorf("release stage %d has no current candidate", st.ID)
+	}
+	err = json.Unmarshal([]byte(ev.DetailJSON), &plan)
+	return plan, err
+}
+
+func releaseWorktreeName(stage int64) string {
+	return "release-" + strconv.FormatInt(stage, 10)
+}
+
+func (e *Engine) releaseWorktreePath(project string, stage int64) string {
+	return filepath.Join(e.deps.Git.WorktreeRoot(), project, "_reviews", releaseWorktreeName(stage))
+}
+
+func (e *Engine) releaseCandidateWorktree(ctx context.Context, st model.Stage, project string) (string, error) {
+	plan, err := e.releasePlanForStage(ctx, st)
+	if err != nil {
+		return "", err
+	}
+	p, err := e.deps.Store.GetProject(ctx, project)
+	if err != nil {
+		return "", err
+	}
+	if p.ReleaseBranch != plan.Branch || p.Updated.UnixMilli() != plan.ProjectUpdate {
+		return "", errors.New("release configuration changed")
+	}
+	wt, err := e.deps.Git.AddReleaseWorktree(ctx, plan.Repo, p.Slug, releaseWorktreeName(st.ID), plan.Candidate.Commit)
+	return wt.Path, err
+}
+
+func (e *Engine) removeReleaseWorktree(ctx context.Context, st model.Stage, project string) error {
+	plan, err := e.releasePlanForStage(ctx, st)
+	if err != nil {
+		return err
+	}
+	dir := e.releaseWorktreePath(project, st.ID)
+	err = e.deps.Git.RemoveWorktree(ctx, plan.Repo, dir)
+	if errors.Is(err, gitsvc.ErrNotRegistered) {
+		return nil
+	}
+	return err
+}
+
+func (e *Engine) releaseReviewPrompt(ctx context.Context, st model.Stage) (string, error) {
+	plan, err := e.releasePlanForStage(ctx, st)
+	if err != nil {
+		return "", err
+	}
+	doc, err := e.deps.Store.GetDoc(ctx, st.Effort, model.DocFRD, plan.FRDRevision)
+	if err != nil {
+		return "", err
+	}
+	text, err := prompts.Load(acceptanceRef)
+	if err != nil {
+		return "", err
+	}
+	checks := "The configured release verifications passed on the exact candidate. The release can proceed only when the FRD is met and the combined tree has no blocking regression."
+	text = strings.ReplaceAll(text, "{{ENGINE_CHECKS}}", checks)
+	text = strings.ReplaceAll(text, "{{FRD_JSON}}", compactJSON(doc.JSON))
+	return fmt.Sprintf("Review release candidate %s for local branch %s. The destination previously pointed to %s; the effort tip is %s. Check the combined tree for integration regressions.\n\n", plan.Candidate.Commit, plan.Branch, plan.Candidate.Base, plan.Candidate.Source) + text, nil
+}

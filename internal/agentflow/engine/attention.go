@@ -109,6 +109,14 @@ func (e *Engine) Attention(ctx context.Context) ([]AttentionItem, error) {
 	}
 	out = append(out, e.seatAttention(ctx)...)
 	out = append(out, e.peerAttention(ctx)...)
+	blockers, err := s.PeerResultBlockers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range blockers {
+		out = append(out, AttentionItem{Project: b.Project, Effort: b.Effort, Kind: "peer_result_blocked",
+			Message: peerResultBlockerMessage(b.Code), Since: b.At})
+	}
 	out = append(out, e.diskLowAttention(ctx)...)
 	out = append(out, e.coordinatorAttention(ctx)...)
 	out = append(out, e.unconfinedAttention(ctx)...)
@@ -146,7 +154,6 @@ func capConflictingGuidance(out []AttentionItem) []AttentionItem {
 	return append(kept, AttentionItem{
 		Kind:    attentionConflictSummaryKind,
 		Message: fmt.Sprintf("%d more conflicting-guidance items hidden", total-attentionMaxConflicts),
-		Since:   time.Now().UnixMilli(),
 	})
 }
 
@@ -187,8 +194,16 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 	}
 	later := func(a, b string) bool { return last[a].ID > last[b].ID } // a happened after b (b may never have)
 	var out []AttentionItem
+	var status map[string]model.Status
 	add := func(kind, task, msg string, at time.Time) {
-		out = append(out, AttentionItem{Project: project, Effort: ef.ID, Task: task, Kind: kind, Message: msg, Since: at.UnixMilli()})
+		var since int64
+		if !at.IsZero() {
+			since = at.UnixMilli()
+		}
+		out = append(out, AttentionItem{Project: project, Effort: ef.ID, Task: task, Kind: kind, Message: msg, Since: since})
+	}
+	if later(eventReleaseBlocked, eventReleasePrepared) && later(eventReleaseBlocked, eventReleaseMerged) && later(eventReleaseBlocked, eventReleaseResumed) {
+		add("release_blocked", "", reasonOf(last[eventReleaseBlocked]), last[eventReleaseBlocked].TS)
 	}
 	if ss, err := e.stallSettingsFor(ctx, project); err == nil {
 		if at, reasons, err := e.IdleStall(ctx, project, ef, ss); err == nil && !at.IsZero() {
@@ -221,7 +236,7 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 			add("compile_halted", "", "Compiling the task queue halted: "+reasonOf(last[eventCompileHalted]), last[eventCompileHalted].TS)
 		}
 	case model.EffortRunning, model.EffortPaused:
-		status, err := e.deps.Store.TaskStatuses(ctx, ef.ID, lim)
+		status, err = e.deps.Store.TaskStatuses(ctx, ef.ID, lim)
 		if err != nil {
 			return nil, err
 		}
@@ -235,22 +250,21 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 		}
 		for _, t := range tasks {
 			st := status[t.Key]
-			// AF-13 3b: every resolver decision on an unfinished task is listed, so the owner
-			// sees what was decided for them ("resolved by <model>: <decision>").
-			if rs := readResolved(resolved, t.Key); len(rs) > 0 && !st.Done() {
-				r := rs[len(rs)-1]
-				by := "the resolver"
-				if r.Model != "" {
-					by = r.Model + " on " + r.Backend
-				}
-				what := "resolved by"
-				if r.Advised && !r.Applied {
-					what = "has advice waiting to be applied from" // resolver_mode advise
-				}
-				add("task_resolved", t.Key, fmt.Sprintf("%s %q %s %s: %s: %s", t.Key, t.Title, what, by, r.Decision, r.Reason), time.Time{})
-			}
 			switch {
 			case st.Halted():
+				// Resolver history stays in task details when a retry clears the halt.
+				if rs := readResolved(resolved, t.Key); len(rs) > 0 {
+					r := rs[len(rs)-1]
+					by := "the resolver"
+					if r.Model != "" {
+						by = r.Model + " on " + r.Backend
+					}
+					what := "resolved by"
+					if r.Advised && !r.Applied {
+						what = "has advice waiting to be applied from" // resolver_mode advise
+					}
+					add("task_resolved", t.Key, fmt.Sprintf("%s %q %s %s: %s: %s", t.Key, t.Title, what, by, r.Decision, r.Reason), time.Time{})
+				}
 				if nf, err := e.PendingNeededFiles(ctx, t); err == nil && len(nf) > 0 {
 					add("task_needs_files", t.Key, fmt.Sprintf("%s %q %s", t.Key, t.Title, needsFilesReason(nf)), time.Time{})
 					out[len(out)-1].NeedsFiles = nf
@@ -278,7 +292,7 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 		// different tasks never conflict, even when they mention the same
 		// rule: pairing them is what spammed the banner with false positives.
 		// The pairwise scan is bounded: the newest attentionNotesPerTask
-		// entries of each task are compared within the task (at most 45 pairs
+		// current entries of each task are compared within the task (at most 45 pairs
 		// per task), so the work is linear in the task count, never quadratic
 		// across tasks or over the whole history. The global item budget is
 		// enforced in Attention via capConflictingGuidance.
@@ -308,7 +322,7 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 							ra := rulings.Issues{Issues: []rulings.SchemaIssue{{Description: entries[i]}}}
 							rb := rulings.Issues{Issues: []rulings.SchemaIssue{{Description: entries[j]}}}
 							if rulings.ContradictIssues(ra, rb) {
-								add("conflicting_guidance", t.Key, fmt.Sprintf("conflicting guidance between notes for %s", t.Key), time.Now())
+								add("conflicting_guidance", t.Key, fmt.Sprintf("conflicting guidance between notes for %s", t.Key), time.Time{})
 								break notePairs
 							}
 						}
@@ -326,6 +340,23 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 				Note string `json:"note"`
 			}
 			_ = json.Unmarshal([]byte(ev.DetailJSON), &d)
+			if d.Task != "" {
+				if status == nil {
+					status, err = e.deps.Store.TaskStatuses(ctx, ef.ID, lim)
+					if err != nil {
+						return nil, err
+					}
+				}
+				if st, current := status[d.Task]; !current || st.Done() {
+					return out, nil
+				}
+				for i, item := range out {
+					if item.Kind == "conflicting_guidance" && item.Task == d.Task {
+						out = append(out[:i], out[i+1:]...)
+						break
+					}
+				}
+			}
 			add("conflicting_guidance", d.Task, d.Note, ev.TS)
 		}
 	}
@@ -348,4 +379,17 @@ func (e *Engine) peerAttention(ctx context.Context) []AttentionItem {
 		}
 	}
 	return out
+}
+
+func peerResultBlockerMessage(code string) string {
+	switch code {
+	case store.PeerResultEvidence:
+		return "Peer result evidence is missing. Check the execution node's approved task and merge reports."
+	case store.PeerResultConflict:
+		return "Peer result conflicts with local integration. Resolve the conflicting changes, then retry the saved result."
+	case store.PeerResultVerify:
+		return "Local verification rejected the peer result. Check the native merge verification report before retrying."
+	default:
+		return "Project policy blocked the peer result. Check the project grant, approved queue and verification requirements."
+	}
 }

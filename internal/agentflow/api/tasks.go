@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -64,6 +65,10 @@ func (a *API) taskViews(r *http.Request, ef model.Effort) ([]TaskView, error) {
 	if err != nil {
 		return nil, err
 	}
+	pending, err := a.deps.Store.PendingPeerDependencies(ctx, ef.ID)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]TaskView, 0, len(tasks))
 	for _, t := range tasks {
 		atts, err := a.deps.Store.ListAttempts(ctx, t.ID)
@@ -71,6 +76,13 @@ func (a *API) taskViews(r *http.Request, ef model.Effort) ([]TaskView, error) {
 			return nil, err
 		}
 		v := TaskView{Task: t, Status: statuses[t.Key], Halted: statuses[t.Key].Halted(), Attempts: len(atts)}
+		if v.Status == model.StatusBlocked && len(pending[t.Key]) > 0 {
+			var deps []string
+			for _, d := range pending[t.Key] {
+				deps = append(deps, fmt.Sprintf("%s/%s effort %d", d.Peer, d.Project, d.Effort))
+			}
+			v.WaitingReason = strings.TrimSpace(v.WaitingReason + " Waiting for peer result from " + strings.Join(deps, ", ") + ".")
+		}
 		for i := range work {
 			if work[i].Task == t.Key {
 				v.Current = &work[i]
@@ -343,6 +355,15 @@ func (a *API) gitCommands(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	release, err := a.deps.Engine.ReleaseStatus(r.Context(), ef.ID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if release != nil && ef.Status != model.EffortComplete {
+		writeJSON(w, http.StatusOK, map[string]any{"commands": []string{}, "branch": ef.IntegrationBranch, "release": release})
+		return
+	}
 	cmds, err := a.deps.Engine.PushInstructions(r.Context(), ef.ID)
 	if err != nil {
 		writeErr(w, err)
@@ -352,11 +373,11 @@ func (a *API) gitCommands(w http.ResponseWriter, r *http.Request) {
 	// gone (merged and deleted) still gets its commands.
 	sum, err := a.deps.Engine.Completion(r.Context(), ef.ID)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"commands": cmds, "branch": ef.IntegrationBranch, "commits": []any{}, "diffstat": "", "files": 0})
+		writeJSON(w, http.StatusOK, map[string]any{"commands": cmds, "branch": ef.IntegrationBranch, "commits": []any{}, "diffstat": "", "files": 0, "release": release})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"commands": cmds, "branch": ef.IntegrationBranch, "base": sum.Base,
-		"commits": sum.Commits, "diffstat": sum.Diffstat, "files": sum.Files,
+		"commits": sum.Commits, "diffstat": sum.Diffstat, "files": sum.Files, "release": release,
 	})
 }

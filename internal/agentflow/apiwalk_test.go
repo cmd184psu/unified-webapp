@@ -145,6 +145,10 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("GET", "/api/fs/dirs", "", 200)
 	ok("GET", "/api/fs/dirs?path="+url.QueryEscape(repo), "", 200)
 	ok("GET", "/api/fs/dirs?path=/", "", 400) // outside the browse roots
+	const appendWorker = `{"backend":"gpu","model":"m1","roles":["worker"]}`
+	if out := ok("POST", "/api/candidates/append", appendWorker, 200); !strings.Contains(string(out), `"added":["worker"]`) {
+		t.Fatalf("append global worker: %s", out)
+	}
 	for role, m := range map[string]string{"planner": "m1", "architect": "m2", "critic": "m3", "compiler": "m1", "worker": "m1", "reviewer": "m2"} {
 		ok("PUT", "/api/candidates/"+role, `{"candidates":[{"backend":"gpu","model":"`+m+`"}]}`, 200)
 	}
@@ -213,6 +217,9 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("PATCH", "/api/projects/demo", `{"definition_of_done":null}`, 200)
 	ok("GET", "/api/projects/demo/limits", "", 200)
 	ok("PUT", "/api/projects/demo/limits", `{"limits":{"max_attempts":"4"}}`, 200)
+	if out := ok("POST", "/api/projects/demo/candidates/append", appendWorker, 200); !strings.Contains(string(out), `"present":["worker"]`) {
+		t.Fatalf("append inherited worker: %s", out)
+	}
 	ok("PUT", "/api/projects/demo/candidates/worker", `{"candidates":[{"backend":"gpu","model":"m1"}]}`, 200)
 	ok("DELETE", "/api/projects/demo/candidates/worker", "", 204)
 
@@ -421,8 +428,15 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("POST", "/api/projects/_all_", `{"confirm":true}`, 200)
 	ok("GET", "/api/projects/demo", "", 404)
 
+	for _, path := range []string{"/api/peers/foo/delegate", "/api/peer/delegate", "/api/peer/delegate/preflight", "/api/peer/delegate/placement", "/api/peer/delegate/request"} {
+		ok("POST", path, "{}", 403)
+	}
+	ok("PUT", "/api/peers/foo/projects/demo/transfer", "{}", 403)
 	// AF-24 peer routes (peers disabled by default -> 404, except unpair/status).
 	ok("GET", "/api/peers", "", 404)
+	ok("GET", "/api/peer-board", "", 404)
+	ok("GET", "/api/peers/foo/projects", "", 404)
+	ok("PUT", "/api/peers/foo/projects/demo", `{"allowed":true}`, 404)
 	ok("POST", "/api/peers/invite", `{"name":"x"}`, 404)
 	ok("POST", "/api/peers/accept", `{"a_url":"http://x","code":"y","name":"z"}`, 404)
 	ok("GET", "/api/peers/foo/status", "", 404)
@@ -432,18 +446,10 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("POST", "/api/peer/unpair", `{}`, 404)
 	ok("POST", "/api/peer/rotate", `{}`, 404)
 	ok("GET", "/api/peer/status", "", 401)
-
-	// Peer delegation (AF-25): owner-side rows are empty/peers-disabled,
-	// receiver-side rows need a peer key (401) without one.
-	ok("GET", "/api/delegations", "", 200)
-	ok("GET", "/api/delegations/walk-missing", "", 404)
-	ok("POST", "/api/delegations/walk-missing/collect", "", 404)
-	ok("POST", "/api/peers/foo/delegate", `{"project":"demo","effort":1}`, 404)
-	ok("POST", "/api/peers/foo/delegations/walk-missing/cancel", "", 404)
-	ok("GET", "/api/peer/delegations/walk-missing", "", 401)
-	ok("POST", "/api/peer/delegations/walk-missing/cancel", "", 401)
-	ok("GET", "/api/peer/result/walk-missing", "", 401)
-	ok("POST", "/api/peer/delegate", `{}`, 404)
+	ok("GET", "/api/peer/results/result/manifest", "", 404)
+	ok("GET", "/api/projects/gone/efforts/1/peer-result", "", 404)
+	ok("POST", "/api/projects/gone/efforts/1/peer-result/result/retry", "", 404)
+	ok("POST", "/api/projects/gone/efforts/1/peer-result/dependencies", "", 404)
 
 	var missing []string
 	for _, p := range api.Patterns() {

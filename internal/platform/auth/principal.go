@@ -9,15 +9,16 @@ package auth
 
 import "context"
 
+// MethodAgentflowHostGrant identifies a key authenticated for the grant route.
+const MethodAgentflowHostGrant = "agentflow-host-grant-key"
+
 // Principal identifies the actor a request was authorized as, once the gate
-// has already decided to let it through. Method is one of "apikey", "ldap",
-// "passkey", or "" (unset/anonymous -- never attached to the context in that
-// case, see WithPrincipal callers in gate.go). Subject is the API key's
-// configured name for "apikey", or the session's identity (claims.Subject)
-// for "ldap"/"passkey".
+// has already decided to let it through. Subject is the configured name for
+// an API key method, or the session identity for LDAP and passkeys.
 type Principal struct {
-	Method  string
-	Subject string
+	APIKeyPurpose string
+	Method        string
+	Subject       string
 }
 
 // principalCtxKey is the unexported context key under which a Principal is

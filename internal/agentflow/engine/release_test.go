@@ -1,0 +1,215 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
+	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
+	"cmd184psu/unified-webapp/internal/agentflow/verify"
+	"cmd184psu/unified-webapp/internal/taskmaster/golane"
+)
+
+const releaseTestBranch = "feature/release"
+
+func TestNativeReleaseFromApprovedFRD(t *testing.T) {
+	ctx := context.Background()
+	fastPoll(t)
+	repo := t.TempDir()
+	gitT(t, repo, "init", "-q", "-b", "main")
+	writeFile(t, filepath.Join(repo, "README"), "start\n")
+	gitT(t, repo, "add", ".")
+	gitT(t, repo, "commit", "-qm", "initial")
+	main := gitT(t, repo, "rev-parse", "HEAD")
+	gitT(t, repo, "switch", "-qc", releaseTestBranch)
+	writeFile(t, filepath.Join(repo, "target.txt"), "target-only\n")
+	gitT(t, repo, "add", ".")
+	gitT(t, repo, "commit", "-qm", "advance target")
+	base := gitT(t, repo, "rev-parse", "HEAD")
+	gitT(t, repo, "switch", "-q", "main")
+
+	h := newHarness(t)
+	data := t.TempDir()
+	g, err := gitsvc.New(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.tweak = func(d *Deps) { d.Git, d.DataDir = g, data }
+	h.start()
+	f := seedPlanFix(t, h, repo)
+	h.eng.deps.Verify = testReleaseExecutor{eng: h.eng}
+	if _, err := f.st.ApproveDoc(ctx, "owner", f.effort, model.DocFRD, 1); err != nil {
+		t.Fatal(err)
+	}
+	f.standardPool()
+	f.candidates("global", "", "worker", "gpu/m1")
+	f.candidates("global", "", "reviewer", "gpu/m1", "gpu/m2")
+	p, err := f.st.GetProject(ctx, f.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.ReleaseBranch = releaseTestBranch
+	p.FeedbackCmds = []string{"test -r README"}
+	if err := f.st.UpdateProject(ctx, "owner", p); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.Script("planner", runner.Step{Reply: planReply})
+	f.fake.Script("compiler", runner.Step{Reply: compileOne})
+	f.fake.Script("worker", runner.Step{Reply: workerOK, Edit: func(r runner.Request) error {
+		return os.WriteFile(filepath.Join(r.Workdir, "a.txt"), []byte("from effort\n"), 0o644)
+	}})
+	f.fake.Script("reviewer",
+		runner.Step{Reply: reviewPass},
+		runner.Step{Reply: acceptOK},
+		runner.Step{Reply: acceptOK, Edit: func(r runner.Request) error {
+			if r.Model != "m2" {
+				return fmt.Errorf("release reviewer model is %s", r.Model)
+			}
+			for _, name := range []string{"a.txt", "target.txt"} {
+				if _, err := os.Stat(filepath.Join(r.Workdir, name)); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
+	)
+	logReleaseFailure(t, f.st, f.eng, f.effort)
+	f.startEngine()
+	if err := f.eng.SetYOLO(ctx, "owner", f.effort, true, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.eng.GeneratePlan(ctx, "owner", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(model.EffortComplete)
+
+	receipt, err := f.eng.ReleaseStatus(ctx, f.effort)
+	if err != nil || receipt == nil || receipt.State != "merged" || receipt.Branch != releaseTestBranch || receipt.Candidate.Base != base {
+		t.Fatalf("release receipt = %+v, %v", receipt, err)
+	}
+	want := receipt.Candidate.Commit + " " + base + " " + receipt.Candidate.Source
+	if got := gitT(t, repo, "rev-list", "--parents", "-1", releaseTestBranch); got != want {
+		t.Fatalf("target commit and parents = %s, want %s", got, want)
+	}
+	if got := gitT(t, repo, "rev-parse", "HEAD"); got != main {
+		t.Fatalf("operator checkout HEAD = %s, want %s", got, main)
+	}
+	if got := gitT(t, repo, "status", "--porcelain"); got != "" {
+		t.Fatalf("operator checkout changed: %s", got)
+	}
+	calls := f.fake.CallsFor("reviewer")
+	last := calls[len(calls)-1]
+	if !strings.Contains(last.Prompt, receipt.Candidate.Commit) || !strings.Contains(last.Prompt, "FRD-T") {
+		t.Fatalf("release review prompt did not bind the exact commit and approved FRD: %.240q", last.Prompt)
+	}
+	if _, err := os.Stat(last.Request.Workdir); !os.IsNotExist(err) {
+		t.Fatalf("release review checkout was not removed: %v", err)
+	}
+	if commands, err := f.eng.PushInstructions(ctx, f.effort); err != nil || len(commands) != 0 {
+		t.Fatalf("completed native release showed legacy commands: %v, %v", commands, err)
+	}
+	if err := f.eng.Advance(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if events, err := f.eng.effortEvents(ctx, f.effort, eventReleaseMerged); err != nil || len(events) != 1 {
+		t.Fatalf("release receipt written %d times: %v", len(events), err)
+	}
+}
+
+func TestNativeReleaseBlocksOnReviewGap(t *testing.T) {
+	ctx := context.Background()
+	c := newChainRun(t, []string{"test -r README"}, chainDefs()[:1])
+	c.eng.deps.Verify = testReleaseExecutor{eng: c.eng}
+	c.frd()
+	if _, err := c.st.ApproveDoc(ctx, "owner", c.effort, model.DocFRD, 1); err != nil {
+		t.Fatal(err)
+	}
+	p, err := c.st.GetProject(ctx, c.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.ReleaseBranch = releaseTestBranch
+	if err := c.st.UpdateProject(ctx, "owner", p); err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, c.repo, "branch", releaseTestBranch)
+	before := gitT(t, c.repo, "rev-parse", releaseTestBranch)
+	c.script(1, reviewPass, nil)
+	c.fake.Script("reviewer", runner.Step{Reply: acceptOK}, runner.Step{Reply: acceptGap})
+	logReleaseFailure(t, c.st, c.eng, c.effort)
+	c.run()
+	waitFor(t, "release review gap", func() bool {
+		r, _ := c.eng.ReleaseStatus(ctx, c.effort)
+		return r != nil && r.State == "blocked" && strings.Contains(r.Reason, "Release review did not pass")
+	})
+	if got := gitT(t, c.repo, "rev-parse", releaseTestBranch); got != before {
+		t.Fatalf("failed review advanced release from %s to %s", before, got)
+	}
+	ef, err := c.st.GetEffort(ctx, c.effort)
+	if err != nil || ef.Status == model.EffortComplete {
+		t.Fatalf("release with gaps marked complete: %+v, %v", ef, err)
+	}
+	items, err := c.eng.Attention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		if item.Effort == c.effort && item.Kind == "release_blocked" {
+			return
+		}
+	}
+	t.Fatalf("release blocker missing from attention: %+v", items)
+}
+
+func logReleaseFailure(t *testing.T, s *store.Store, e *Engine, effort int64) {
+	t.Helper()
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		ctx := context.Background()
+		ef, _ := s.GetEffort(ctx, effort)
+		plan, _ := e.PlanView(ctx, effort)
+		r, _ := e.ReleaseStatus(ctx, effort)
+		t.Logf("effort status=%s run=%s wait=%q release=%+v", ef.Status, e.runs.State(ef.Project), plan.Waiting, r)
+		stages, _ := s.ListEffortStages(ctx, effort)
+		for _, st := range stages {
+			t.Logf("stage %d %s %s %s %.500q", st.ID, st.Role, st.PromptRef, st.Outcome, st.RawOutput)
+		}
+	})
+}
+
+// The lane and checkout are real. Stub the feedback executor for the release
+// because sandbox-exec cannot nest under the development sandbox on macOS.
+type testReleaseExecutor struct{ eng *Engine }
+
+func (x testReleaseExecutor) Execute(ctx context.Context, rc golane.RunContext, st model.Stage, p StagePayload) (StageResult, error) {
+	if !isReleaseVerify(st) {
+		return (verifyExecutor{e: x.eng}).Execute(ctx, rc, st, p)
+	}
+	dir, err := x.eng.releaseCandidateWorktree(ctx, st, p.Project)
+	if err != nil {
+		return StageResult{}, err
+	}
+	plan, err := x.eng.releasePlanForStage(ctx, st)
+	if err != nil {
+		return StageResult{}, err
+	}
+	head, err := x.eng.deps.Git.Head(ctx, dir)
+	if err != nil {
+		return StageResult{}, err
+	}
+	if head.Branch != "" || head.Commit != plan.Candidate.Commit {
+		return StageResult{}, fmt.Errorf("verification checkout %s at %s, want detached %s", head.Branch, head.Commit, plan.Candidate.Commit)
+	}
+	if _, err := os.ReadFile(filepath.Join(dir, "README")); err != nil {
+		return StageResult{}, err
+	}
+	return releaseVerificationResult(verify.VerifyReport{Pass: true, Checks: []verify.Check{{Name: "test candidate checkout", Pass: true}}})
+}

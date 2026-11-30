@@ -7,6 +7,7 @@
 // complete, the git commands for the human to run. Everything from the server
 // or the models is placed with h(), so it is text.
 
+import { withPeerVisibility } from './peer-visibility.js';
 import { autosave } from './autosave.js';
 import { confirmDialog, copyText, showToast } from '@shared';
 import { api, ApiError, type Attempt, type EffortView, type GitCommands, type Stage, type TaskDef, type TaskDetail, type TaskView } from './api.js';
@@ -105,6 +106,13 @@ export class Board {
   stopReason = '';
   git: GitCommands | null = null;
   private editing = false;
+  private readonly header = h('div');
+  private readonly left = h('div', { class: 'console-left' });
+  private readonly detailHost = h('div', { class: 'board-detail-slot' });
+  private readonly body = h('div', { class: 'console-body' }, this.left, this.detailHost);
+  private headerKey = '';
+  private taskKey = '';
+  private detailKey = '';
   private detailEl: HTMLElement | null = null;
   private reasonEl: HTMLTextAreaElement | null = null;
   private cleanEl: ToggleEl | null = null;
@@ -123,7 +131,8 @@ export class Board {
 
   mount(): () => void {
     this.off = subscribe((ev: AgentflowEvent) => this.handle(ev));
-    this.stopPoll = startPoll(() => isTransient(this.current?.status), () => this.refresh());
+    this.stopPoll = startPoll(() => isTransient(this.current?.status) ||
+      (this.runState === 'running' && this.current?.run_state === 'running'), () => this.refresh());
     void this.load();
     return () => {
       this.off?.();
@@ -183,8 +192,12 @@ export class Board {
       this.loaded = true;
       const ef = this.current;
       this.tasks = ef ? await this.deps.tasks(this.slug, ef.id) : [];
-      if (ef && this.selected && this.tasks.some((t) => t.key === this.selected)) this.detail = await this.deps.task(this.slug, ef.id, this.selected);
-      if (ef?.status === 'complete' && !this.git && this.gitFailed !== ef.id) {
+      const key = this.selected;
+      if (ef && key && this.tasks.some((t) => t.key === key)) {
+        const detail = await this.deps.task(this.slug, ef.id, key);
+        if (this.selected === key && this.current?.id === ef.id) this.detail = detail;
+      }
+      if (ef?.status === 'complete' && !ef.release && !this.git && this.gitFailed !== ef.id) {
         try {
           this.git = await this.deps.gitCommands(this.slug, ef.id, { quiet: true });
         } catch {
@@ -204,7 +217,9 @@ export class Board {
     this.editing = false;
     this.fresh = true;
     try {
-      this.detail = await this.deps.task(this.slug, ef.id, key);
+      const detail = await this.deps.task(this.slug, ef.id, key);
+      if (this.selected !== key || this.current?.id !== ef.id) return;
+      this.detail = detail;
     } catch {
       return;
     }
@@ -408,30 +423,40 @@ export class Board {
       replace(this.host, h('div', { class: 'plan-empty' }, h('h3', { text: 'No effort yet' }), h('p', { text: 'Create an effort on the FRD tab; its tasks appear here once the queue is approved.' })));
       return;
     }
+    if (this.body.parentNode !== this.host) replace(this.host, this.header, this.body);
     const { pct, text } = progressText(counts(this.tasks));
-    const bar = h('div', { class: 'progress-bar-wrap' }, h('div', { class: 'progress-bar', attrs: { style: `width: ${pct}%` } }));
     const typed = (this.reasonEl?.value ?? '') !== '' || this.cleanEl?.checked === true;
-    const keep = !this.fresh && this.detailEl !== null && (this.editing || typed);
+    const detailKey = JSON.stringify(this.detail);
+    const keep = !this.fresh && this.detailEl !== null && (this.editing || typed || detailKey === this.detailKey);
     if (!keep) {
       this.reasonEl = null;
       this.cleanEl = null;
       this.detailEl = this.detailPane();
+      replace(this.detailHost, this.detailEl);
+      this.detailKey = detailKey;
     }
     this.fresh = false;
-    const controls = buttonsFor(this.runState).map((b) =>
-      button(b.label, () => void this.control(b.op), { primary: b.primary, op: b.op, icon: b.icon, word: b.word }));
-    replace(this.host,
-      effortBar(this.slug, this.efforts, ef, (id) => { this.current = this.efforts.find((e) => e.id === id); void this.load(); }, { deps: this.yolo, onChanged: () => void this.refresh() }),
-      h('div', { class: 'console-header' },
-        h('span', { class: 'pane-title', text: 'Progress' }), bar, h('span', { class: 'progress-pct', text }), chip(this.runState), ef.run_state !== this.runState && ef.run_state === 'running'
-          ? h('span', { class: 'field-hint', text: 'was running before restart', attrs: { 'data-role': 'was-running' } }) : null, ...controls),
-      ef.status === 'complete' ? mergeCard(ef, this.git, this.deps.copy) : null,
-      ef.budget ? budgetBar(ef.budget) : null,
-      this.runState === 'stopped' && this.stopReason === 'budget'
-        ? h('div', { class: 'warn-box', attrs: { 'data-role': 'budget-stop' } },
-          h('p', { text: 'The run was stopped because the effort used up its budget. Nothing failed: raise the budget on the FRD tab and start the run again.' })) : null,
-      h('div', { class: 'console-body' },
-        h('div', { class: 'console-left' },
+    const headerKey = JSON.stringify([this.efforts, ef.id, this.runState, this.stopReason, this.git, pct, text]);
+    if (this.headerKey !== headerKey) {
+      this.headerKey = headerKey;
+      const bar = h('div', { class: 'progress-bar-wrap' }, h('div', { class: 'progress-bar', attrs: { style: `width: ${pct}%` } }));
+      const controls = buttonsFor(this.runState).map((b) =>
+        button(b.label, () => void this.control(b.op), { primary: b.primary, op: b.op, icon: b.icon, word: b.word }));
+      replace(this.header,
+        effortBar(this.slug, this.efforts, ef, (id) => { this.current = this.efforts.find((e) => e.id === id); void this.load(); }, { deps: this.yolo, onChanged: () => void this.refresh() }),
+        h('div', { class: 'console-header' },
+          h('span', { class: 'pane-title', text: 'Progress' }), bar, h('span', { class: 'progress-pct', text }), chip(this.runState), ef.run_state !== this.runState && ef.run_state === 'running'
+            ? h('span', { class: 'field-hint', text: 'was running before restart', attrs: { 'data-role': 'was-running' } }) : null, ...controls),
+        ef.status === 'complete' || ef.release ? mergeCard(ef, this.git, this.deps.copy) : null,
+        ef.budget ? budgetBar(ef.budget) : null,
+        this.runState === 'stopped' && this.stopReason === 'budget'
+          ? h('div', { class: 'warn-box', attrs: { 'data-role': 'budget-stop' } },
+            h('p', { text: 'The run was stopped because the effort used up its budget. Nothing failed: raise the budget on the FRD tab and start the run again.' })) : null);
+    }
+    const taskKey = JSON.stringify([this.tasks, this.selected, !!ef.queue]);
+    if (this.taskKey !== taskKey) {
+      this.taskKey = taskKey;
+      replace(this.left,
           h('h3', { class: 'pane-title', text: 'Tasks' }),
           this.tasks.length === 0
             ? h('p', { class: 'field-hint', text: ef.queue ? 'The queue has no tasks.' : 'No queue yet: plan, compile and approve the queue first.' })
@@ -442,8 +467,8 @@ export class Board {
                 h('div', { class: 'task-item-title', text: t.title }),
                 h('div', { class: 'task-item-meta' }, chip(t.status), h('span', { text: `${t.key} · attempts ${t.attempts}` })),
                 t.waiting_reason ? h('div', { class: 'task-item-meta', text: t.waiting_reason }) : null,
-                t.current ? h('div', { class: 'task-item-meta', text: `${t.current.role} · ${t.current.backend}/${t.current.model}` }) : null)))),
-        this.detailEl));
+                t.current ? h('div', { class: 'task-item-meta', text: `${t.current.role} · ${t.current.backend}/${t.current.model}` }) : null))));
+    }
   }
 }
 
@@ -451,5 +476,5 @@ export class Board {
 export function mountBoard(host: HTMLElement, slug: string): () => void {
   const panel = document.getElementById('stream-panel');
   if (!panel) throw new Error('board: #stream-panel is missing from the page');
-  return new Board(host, panel, slug, defaultBoardDeps(), defaultStreamDeps()).mount();
+  return withPeerVisibility(host, (local) => new Board(local, panel, slug, defaultBoardDeps(), defaultStreamDeps()).mount(), slug);
 }

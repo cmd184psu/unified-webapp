@@ -24,6 +24,17 @@ var validateConfigFile = func(path string) error {
 // byte is untouched. The file must already exist and keeps its mode. If the
 // result fails to load, the original bytes are restored atomically.
 func AddAPIKeyToConfigFile(configPath, name, hash string, modules []string) (replaced bool, err error) {
+	return addAPIKey(configPath, name, hash, modules, false)
+}
+
+// SetPeerTransportAPIKey writes a purpose-bound mirror in a separate namespace
+// from manually issued and historical peer: keys.
+func SetPeerTransportAPIKey(configPath, peerName, hash string) error {
+	_, err := addAPIKey(configPath, "peer-transport:"+peerName, hash, []string{"agentflow"}, true)
+	return err
+}
+
+func addAPIKey(configPath, name, hash string, modules []string, transport bool) (replaced bool, err error) {
 	if strings.TrimSpace(name) == "" {
 		return false, errors.New("admin: API key name must not be empty")
 	}
@@ -43,11 +54,18 @@ func AddAPIKeyToConfigFile(configPath, name, hash string, modules []string) (rep
 	auth := cfg.Auth
 	for _, e := range auth.APIKeys {
 		if e.Name == name {
+			if transport != (e.Purpose == config.APIKeyPeerTransport) {
+				return false, errors.New("admin: existing key has a different purpose")
+			}
 			replaced = true
 			break
 		}
 	}
-	auth.APIKeys = upsertKey(auth.APIKeys, name, hash, modules)
+	if transport {
+		auth.APIKeys = upsertKeyWithPurpose(auth.APIKeys, name, hash, modules, config.APIKeyPeerTransport)
+	} else {
+		auth.APIKeys = upsertKey(auth.APIKeys, name, hash, modules)
+	}
 
 	if err := spliceAuthConfig(configPath, auth); err != nil {
 		return false, err
@@ -71,6 +89,16 @@ func AddAPIKeyToConfigFile(configPath, name, hash string, modules []string) (rep
 // AddAPIKeyToConfigFile it rewrites only the top-level "auth" member and
 // restores the original bytes if the result does not load.
 func RemoveAPIKeyFromConfigFile(configPath, name string) (removed bool, err error) {
+	return removeAPIKey(configPath, name, false)
+}
+
+// DeletePeerTransportAPIKey removes only the explicitly native mirror.
+func DeletePeerTransportAPIKey(configPath, peerName string) error {
+	_, err := removeAPIKey(configPath, "peer-transport:"+peerName, true)
+	return err
+}
+
+func removeAPIKey(configPath, name string, transport bool) (removed bool, err error) {
 	if strings.TrimSpace(name) == "" {
 		return false, errors.New("admin: API key name must not be empty")
 	}
@@ -90,6 +118,9 @@ func RemoveAPIKeyFromConfigFile(configPath, name string) (removed bool, err erro
 	out := make([]config.NamedHash, 0, len(auth.APIKeys))
 	for _, e := range auth.APIKeys {
 		if e.Name == name {
+			if transport && e.Purpose != config.APIKeyPeerTransport {
+				return false, errors.New("admin: existing key has a different purpose")
+			}
 			removed = true
 			continue
 		}

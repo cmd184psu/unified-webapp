@@ -114,6 +114,7 @@ type Client struct {
 	Peer               string
 	Timeout            time.Duration
 	InsecureSkipVerify bool
+	StatusReadLimit    int64 // when set, reject redirects and cap a status response
 
 	local breaker
 }
@@ -174,7 +175,8 @@ type PeerStatus struct {
 	// RestUntil maps "backend\x00model" to the epoch millisecond the peer's
 	// last rate limit holds it until (AF-25). A node that uses the same
 	// account applies the later of the two rests.
-	RestUntil map[string]int64 `json:"rest_until,omitempty"`
+	RestUntil  map[string]int64 `json:"rest_until,omitempty"`
+	Visibility *Visibility      `json:"visibility,omitempty"`
 }
 
 func (c *Client) Do(ctx context.Context, method, url, key string, hostHeader string, body any, out any) error {
@@ -213,7 +215,10 @@ func (c *Client) doOnce(ctx context.Context, method, url, key string, hostHeader
 	var r *http.Request
 	var err error
 	if body != nil {
-		b, _ := json.Marshal(body)
+		b, marshalErr := json.Marshal(body)
+		if marshalErr != nil {
+			return marshalErr
+		}
 		r, err = http.NewRequestWithContext(ctx, method, url, bytes.NewReader(b))
 	} else {
 		r, err = http.NewRequestWithContext(ctx, method, url, nil)
@@ -229,6 +234,9 @@ func (c *Client) doOnce(ctx context.Context, method, url, key string, hostHeader
 	}
 	r.Header.Set("Content-Type", "application/json")
 	hc := &http.Client{Timeout: c.timeout()}
+	if c.StatusReadLimit > 0 {
+		hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
 	if c.InsecureSkipVerify {
 		hc.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 	}
@@ -237,18 +245,73 @@ func (c *Client) doOnce(ctx context.Context, method, url, key string, hostHeader
 		return err
 	}
 	defer resp.Body.Close()
+	if c.StatusReadLimit > 0 && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
+		return &HTTPError{StatusCode: resp.StatusCode}
+	}
+	var bodyReader io.Reader = resp.Body
+	if c.StatusReadLimit > 0 {
+		bodyReader = io.LimitReader(resp.Body, c.StatusReadLimit+1)
+	}
+	data, err := io.ReadAll(bodyReader)
+	if err != nil {
+		return err
+	}
+	if c.StatusReadLimit > 0 && int64(len(data)) > c.StatusReadLimit {
+		return errors.New("peer status response exceeds limit")
+	}
 	if resp.StatusCode >= 400 {
 		// Drain a bounded prefix so the connection can be reused, then drop
 		// it: the body is peer-supplied text and never becomes an error.
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 		return &HTTPError{StatusCode: resp.StatusCode, Code: peerErrorCode(resp.StatusCode)}
 	}
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return err
-	}
 	if out != nil {
 		return json.Unmarshal(data, out)
 	}
+	return nil
+}
+
+// GetBounded streams one authenticated peer response within a total deadline.
+// Redirects and arbitrary response bodies are excluded from the peer protocol.
+func (c *Client) GetBounded(ctx context.Context, url, key, host string, dst io.Writer, max int64) error {
+	if key == "" || max <= 0 {
+		return errors.New("peer result request is incomplete")
+	}
+	if c.circuitOpen() {
+		return errors.New("peer circuit is open")
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.timeout())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return errors.New("invalid peer endpoint")
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Host = host
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	if c.InsecureSkipVerify {
+		tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+		defer tr.CloseIdleConnections()
+		client.Transport = tr
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		c.recordFailure()
+		return errors.New("peer endpoint is unavailable")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return &HTTPError{StatusCode: resp.StatusCode}
+	}
+	if resp.ContentLength > max {
+		return errors.New("peer response exceeds its byte limit")
+	}
+	n, err := io.Copy(dst, io.LimitReader(resp.Body, max+1))
+	if err != nil || n > max {
+		return errors.New("peer response could not be read within its byte limit")
+	}
+	c.recordSuccess()
 	return nil
 }

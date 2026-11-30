@@ -21,10 +21,39 @@ delegable_json)`.
 Outbound keys live ONLY in `0600` files `<data_dir>/peers/<name>.key` (never
 in the DB, never in backups, never in any API/log/event). Inbound keys are
 stored as sha256 hashes in the `peer_inbound` table and mirrored into the
-config `auth.api_keys` as `peer:<name>` (scope `agentflow`). The mirror is
-written with the same admin writer `-gen-api-key` uses and the auth policy is
-swapped immediately, so the platform gate accepts the key on the next request
-with no restart.
+config `auth.api_keys` with name `peer-transport:<node>`, purpose
+`peer-transport`, and module scope `agentflow`. The platform gate limits this
+purpose to Agentflow's native peer routes. Each authenticated native operation
+also validates the currently registered inbound credential. Revocation clears
+the inbound verifier and peer grants together. A cleanup error is returned to
+the caller and local management can retry by node name.
+
+### Upgrading existing installations
+
+Previously, both native mirrors and some manually issued operator credentials
+used names beginning with `peer:`. Those records carry no reliable provenance.
+Before upgrading, use a trusted issuance record to identify each existing
+credential and edit only its metadata in the protected platform configuration.
+
+- For a confirmed manual operator credential such as `peer:laptop-manual`, keep
+  its name, hash, and existing modules and add `"purpose": "operator"`. This
+  retains the same credential and its existing permissions across the upgrade.
+- For a confirmed native mirror, keep its hash and scopes, rename
+  `peer:<node>` to `peer-transport:<node>`, and set
+  `"purpose": "peer-transport"`. Coordinate this edit with activation so the
+  old process cannot overwrite it. Future rotations and revocations then
+  manage that exact record.
+- An unclassified legacy `peer:` entry receives transport-only access. A
+  native peer can continue using its existing registration. If that old alias
+  is retained during upgrade, remove the old configuration entry after native
+  rotation or revocation. The native verifier rejects retired credentials.
+  Verify provenance before granting any such entry operator purpose.
+
+Load the updated configuration as part of activation. For a rollback, restore
+the matching pre-upgrade protected configuration with its corresponding binary.
+A failed rotation that the other node already accepted requires re-pairing
+both nodes. A failed mirrored write during local rotation attempts to restore
+the previous inbound and outbound credentials and reports the failure.
 
 ## Routes
 
@@ -155,3 +184,69 @@ Rotate requires the peer to be reachable: the management call is all-or-
 nothing, so an offline peer keeps the old pair until it is reachable again.
 The mirror write uses the admin config writer, which rewrites the `auth`
 member of the config file; every other byte of the file is preserved.
+
+## Scoped boards
+
+Pairing grants connectivity. To share a local project with a paired peer,
+the authenticated operator sets
+`PUT /api/peers/{name}/projects/{slug}` with `{"allowed":true}`.
+Use `{"allowed":false}` to revoke access. `GET /api/peers/{name}/projects`
+lists that peer's effective grants. The peer and project must both exist.
+Grants default to deny, apply in one direction, and are removed when their
+peer or project is deleted. Grant on both hosts for mutual visibility.
+
+The peer-key status response includes a versioned `visibility` summary of
+only the granted projects, their efforts, task progress, and bounded
+blocker codes.
+The host supplies platform, architecture and backend capacity. Effort IDs
+are local to the reporting node. Repository paths, configuration,
+documents, task prompts, output and free-form diagnostic details stay on
+the originating node. Native paired transport keys cannot use local
+operator APIs.
+
+Overview and the project Board both use `GET /api/peer-board` on their
+own host. The existing peer poller refreshes the server-side snapshots
+and emits an update hint. The browser updates its peer region separately
+from the local editor. Failed contact leaves the last authorized snapshot
+marked stale with its last successful contact. An authorization failure,
+revocation or a peer that lacks the scoped projection clears the snapshot.
+The browser never receives a peer bearer credential.
+
+The board shows a host-wide capacity sample in addition to the peer's last
+contact. The load is the one-minute load average divided by available
+logical cores, expressed as a percentage of core count. It is distinct
+from CPU utilization. The memory and data-disk headroom use GiB. Linux
+uses `MemAvailable`; macOS labels its estimate from free, inactive and
+speculative pages. Executing stages include running stages across the
+node's backends. Missing probes are JSON null and display as unknown,
+even when a real zero measurement would be meaningful. Both UI regions
+use the shared node sample. Peer polling remains one request per node
+at the configured interval.
+
+## Moving execution
+
+Grant project visibility on both nodes first. An operator can then opt each
+node into execution transfers for that peer and project with
+`PUT /api/peers/{name}/projects/{slug}/transfer` and `{"allowed":true}`.
+A visibility grant alone gives no execution authority. Removing visibility
+also removes the associated transfer grant.
+
+In Settings → Peers, choose the direction, enter the project slug, and
+optionally enter the source effort ID. Check the move to see the destination
+compatibility result, then confirm. Leaving the effort blank changes the
+placement of open and future efforts. The same authenticated agent API is
+`POST /api/peers/{name}/delegate`. For example:
+
+```json
+{"request_id":"69853d6aa74e4148aa11f3911d02bc67","project":"game","effort":21,"pull":true,"preview":true}
+```
+
+Use the same request ID with preview false to commit and refresh. Pull selects
+the paired node as the source. The receiving project needs the pinned base.
+Integration commits above it are sent with the checkpoint. Unmerged repair
+work and linked child efforts require disposition at the source. During
+draining, “Keep effort at its source” cancels that unsent effort. The API uses
+`keep_local:true` with the original request and source effort ID. After the
+checkpoint enters the outbox, retries use the frozen payload until the receiver
+acknowledges it. A subsequent move back preserves the original local effort
+and task identities.

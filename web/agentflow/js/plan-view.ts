@@ -325,7 +325,11 @@ export class PlanViewer {
         button('Close', () => { this.viewing = null; this.render(); }, { field: 'close-revision', icon: 'cancel' })) : null);
   }
 
+  private lastView = '';
   render(): void {
+    const next = JSON.stringify([this.loaded, this.efforts, this.current, this.state, this.rounds, this.round, this.tab, this.latestDoc, this.viewing, this.revisions, this.plannerDoc()]);
+    if (next === this.lastView) return;
+    this.lastView = next;
     if (this.disposed) return;
     if (!this.loaded) {
       replace(this.host, h('p', { class: 'field-hint', text: 'Loading efforts…' }));

@@ -52,6 +52,7 @@ export class StatsView {
   loaded = false;
   private disposed = false;
   private busy = false;
+  private lastData = '';
 
   constructor(private host: HTMLElement, private deps: StatsDeps) {}
 
@@ -69,6 +70,9 @@ export class StatsView {
     try {
       const [rows, projects, history] = await Promise.all([this.deps.stats(this.project), this.deps.projects(), this.deps.strikes(this.project)]);
       if (this.disposed) return;
+      const snapshot = JSON.stringify([this.project, rows, projects.map((p) => p.slug), history]);
+      if (snapshot === this.lastData) return;
+      this.lastData = snapshot;
       Object.assign(this, { rows, projects, history, loaded: true });
       this.render();
     } catch {

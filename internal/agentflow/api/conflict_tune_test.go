@@ -144,8 +144,8 @@ func TestConflictTuneShowsOneItemPerUnfinishedTask(t *testing.T) {
 	}
 	items := conflictTuneAttention(t, e)
 	for _, it := range items {
-		if it.Kind == "conflicting_guidance" && it.Task != "T-open" {
-			t.Fatalf("unexpected conflict for %s", it.Task)
+		if it.Kind == "conflicting_guidance" && (it.Task != "T-open" || it.Since != 0) {
+			t.Fatalf("unexpected conflict scope or synthesized timestamp: %+v", it)
 		}
 	}
 	if n := countKind(items, "conflicting_guidance"); n != 1 {
@@ -159,7 +159,11 @@ func TestConflictTuneNoteVsRuling(t *testing.T) {
 	e := newEnv(t, envOpt{})
 	ctx := context.Background()
 	tasks, efID := conflictTuneSetup(t, e, "ct-ruling", []string{"T1"})
-	_ = tasks
+	for _, progress := range conflictTunePair {
+		if err := e.st.AppendProgress(ctx, tasks[0].ID, 0, progress); err != nil {
+			t.Fatal(err)
+		}
+	}
 	note := "reviewer repair dropped: it contradicted an injected ruling (R-3); not a repair"
 	if err := e.st.WithTx(ctx, func(tx *sql.Tx) error {
 		_, err := store.AppendEvent(tx, "system", "guidance.conflict", "effort",
@@ -171,6 +175,17 @@ func TestConflictTuneNoteVsRuling(t *testing.T) {
 	items := conflictTuneAttention(t, e)
 	if n := countKind(items, "conflicting_guidance"); n != 1 {
 		t.Fatalf("note-vs-ruling raised %d conflicting_guidance items, want 1: %v", n, items)
+	}
+	for _, it := range items {
+		if it.Kind == "conflicting_guidance" && it.Message != note {
+			t.Fatalf("explicit ruling conflict lost to a progress-note conflict: %s", it.Message)
+		}
+	}
+	if err := e.st.OverrideTask(ctx, "owner", tasks[0].ID, "fixed and verified"); err != nil {
+		t.Fatal(err)
+	}
+	if n := countKind(conflictTuneAttention(t, e), "conflicting_guidance"); n != 0 {
+		t.Fatalf("resolved note-vs-ruling conflict returned %d items", n)
 	}
 }
 
@@ -204,6 +219,9 @@ func TestConflictTuneManyTasksCapped(t *testing.T) {
 	if len(summaries) != 1 {
 		t.Fatalf("want exactly 1 conflicting-guidance summary item, got %d: %v", len(summaries), items)
 	}
+	if summaries[0].Since != 0 {
+		t.Fatalf("overflow summary has a synthesized timestamp: %d", summaries[0].Since)
+	}
 	if !strings.Contains(summaries[0].Message, "50 more conflicting-guidance items hidden") {
 		t.Fatalf("summary message = %q, want it to name the 50 hidden items", summaries[0].Message)
 	}
@@ -232,5 +250,75 @@ func TestConflictTuneWindowIgnoresEvictedNotes(t *testing.T) {
 	items := conflictTuneAttention(t, e)
 	if n := countKind(items, "conflicting_guidance"); n != 0 {
 		t.Fatalf("evicted contradiction raised %d conflicting_guidance items, want 0: %v", n, items)
+	}
+}
+
+func TestConflictTuneTaskReset(t *testing.T) {
+	e := newEnv(t, envOpt{})
+	ctx := context.Background()
+	tasks, _ := conflictTuneSetup(t, e, "ct-reset", []string{"T011", "T012"})
+	start := func(task int64) int64 {
+		t.Helper()
+		a, err := e.st.StartAttempt(ctx, task, model.AttemptNormal, "", "worker")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.ID
+	}
+	note := func(task, attempt int64, text string) {
+		t.Helper()
+		if err := e.st.AppendProgress(ctx, task, attempt, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want int) {
+		t.Helper()
+		got := map[string]int{}
+		for _, item := range conflictTuneAttention(t, e) {
+			if item.Kind == "conflicting_guidance" {
+				got[item.Task]++
+			}
+		}
+		if got["T012"] != 1 || got["T011"] != want {
+			t.Fatalf("conflict counts %v, want T011=%d and T012=1", got, want)
+		}
+	}
+	task := tasks[0].ID
+	old := start(task)
+	for _, text := range conflictTunePair {
+		note(task, old, text)
+		note(tasks[1].ID, 0, text)
+	}
+	if err := e.st.FinishAttempt(ctx, old, model.OutcomeBlocked, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	if err := e.st.ResetTask(ctx, "owner", task, false, model.Limits{}); err != nil {
+		t.Fatal(err)
+	}
+	current := start(task)
+	note(task, current, conflictTunePair[0])
+	check(0)
+	// A delayed progress write still belongs to its originating attempt.
+	note(task, old, conflictTunePair[1])
+	check(0)
+	// A normal retry within the same epoch must still see the preceding note.
+	if err := e.st.FinishAttempt(ctx, current, model.OutcomeFailed, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	note(task, start(task), conflictTunePair[1])
+	check(1)
+	// Task-level guidance has no originating attempt to retire.
+	sibling := tasks[1].ID
+	if err := e.st.FinishAttempt(ctx, start(sibling), model.OutcomeBlocked, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.ResetTask(ctx, "owner", sibling, false, model.Limits{}); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	history, err := e.st.ListProgress(ctx, task, 10)
+	if err != nil || len(history) != 5 {
+		t.Fatalf("full progress history: %v, %v", history, err)
 	}
 }

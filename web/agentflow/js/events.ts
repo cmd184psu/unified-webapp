@@ -20,9 +20,11 @@ export type AgentflowEvent =
   | { type: 'effort.update'; project: string; effort: number }
   | { type: 'task.update'; project: string; effort: number; task: string }
   | { type: 'backend.update'; backend: string }
-  | { type: 'candidates.update'; role: string; project?: string }
+  | { type: 'candidates.update'; role?: string; roles?: string[]; project?: string }
   | { type: 'install.update'; id: number; backend: string; model: string; state: string; status: string; completed: number; total: number }
   | { type: 'strikes.update'; backend: string; model: string; role: string }
+  | { type: 'peer_visibility.update' }
+  | { type: 'seats.update'; seat: string }
   | { type: 'settings.update' }
   | { type: 'state.changed' };
 

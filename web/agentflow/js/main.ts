@@ -11,6 +11,7 @@ import { startEvents, startPoll } from './events.js';
 import { AttentionBanner } from './attention.js';
 import { SeatPanel } from './seats.js';
 import { HealthBanner } from './health.js';
+import { withPeerVisibility } from './peer-visibility.js';
 import { Overview, defaultDeps } from './overview.js';
 import { mountBackends } from './backends.js';
 import { mountProjectTab } from './projecttab.js';
@@ -35,7 +36,7 @@ const TABS: Tab[] = [
   {
     id: 'overview',
     label: 'Overview',
-    mount: (host) => new Overview(host, defaultDeps((slug) => showTab('project', slug))).mount(),
+    mount: (host) => withPeerVisibility(host, (local) => new Overview(local, defaultDeps((slug) => showTab('project', slug))).mount()),
   },	{ id: 'project', label: 'Project', mount: mountProjectTab },
 	{ id: 'backlog', label: 'Backlog', mount: (host) => new Backlog(host, defaultBacklogDeps((slug) => showTab('project', slug))).mount() },
   { id: 'backends', label: 'Backends', mount: mountBackends },
@@ -55,7 +56,7 @@ function renderTabs(): void {
       class: 'tab-btn' + (t.id === active ? ' active' : ''),
       text: t.label,
       attrs: { type: 'button', 'data-tab': t.id, role: 'tab' },
-      on: { click: () => showTab(t.id) },
+      on: { click: () => { if (active !== t.id) showTab(t.id); } },
     })));
 }
 
@@ -66,8 +67,10 @@ function showTab(id: TabId, arg = ''): void {
   if (typeof dispose === 'function') dispose();
   active = id;
   renderTabs();
-  replace(host);
-  dispose = tab.mount(host, arg);
+  // A late response from the previous tab can only paint its detached mount.
+  const mount = h('div', { class: 'view-mount' });
+  replace(host, mount);
+  dispose = tab.mount(mount, arg);
 }
 
 function initHamburger(): void {

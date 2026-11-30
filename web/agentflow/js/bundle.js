@@ -30,8 +30,7 @@ async function apiFetch(path2, opts = {}) {
     return fail(new ApiError(0, "Network error contacting the server: " + msg), opts.quiet);
   }
   if (resp.status === 401) {
-    window.location.reload();
-    throw new ApiError(401, "unauthorized");
+    return fail(new ApiError(401, "Authorization required. Check your sign-in and retry."), opts.quiet);
   }
   if (!resp.ok) {
     let message = resp.statusText || `HTTP ${resp.status}`;
@@ -53,6 +52,7 @@ var eff = (slug, id) => `${proj(slug)}/efforts/${id}`;
 var get = (path2, o) => apiFetch(path2, o);
 var send = (method, path2, body, o) => apiFetch(path2, { ...o, method, body });
 var api = {
+  peerBoard: (opts) => apiFetch("/api/peer-board", opts),
   // Health and opencode
   health: (o) => get("/api/health", o),
   attention: (o) => get("/api/attention", o),
@@ -117,6 +117,8 @@ var api = {
   checkReviewers: (name, body = {}) => send("POST", `/api/backends/${enc(name)}/evals`, body),
   evalStatus: (name) => get(`/api/backends/${enc(name)}/evals`, { quiet: true }),
   candidates: () => get("/api/candidates"),
+  appendCandidates: (body, o) => send("POST", "/api/candidates/append", body, o),
+  appendProjectCandidates: (slug, body, o) => send("POST", `${proj(slug)}/candidates/append`, body, o),
   putCandidates: (role, candidates, o) => send("PUT", `/api/candidates/${enc(role)}`, { candidates }, o),
   putProjectCandidates: (slug, role, candidates, o) => send("PUT", `${proj(slug)}/candidates/${enc(role)}`, { candidates }, o),
   clearProjectCandidates: (slug, role) => send("DELETE", `${proj(slug)}/candidates/${enc(role)}`),
@@ -125,6 +127,7 @@ var api = {
   peers: (o) => get("/api/peers", o),
   invitePeer: (name) => send("POST", "/api/peers/invite", { name }),
   acceptPeer: (p) => send("POST", "/api/peers/accept", p),
+  moveWork: (name, body) => send("POST", `/api/peers/${enc(name)}/delegate`, body),
   revokePeer: (name) => send("DELETE", `/api/peers/${enc(name)}`),
   modelStats: (project = "") => get(`/api/stats/models${project ? `?project=${enc(project)}` : ""}`),
   strikeHistory: (project = "", limit = 50) => get(`/api/strikes?limit=${limit}${project ? `&project=${enc(project)}` : ""}`),
@@ -426,13 +429,22 @@ function startPoll(active2, fn) {
 import { showToast } from "/shared/dist/shared.mjs";
 function toast(text, kind) {
   try {
-    void Promise.resolve(showToast(text, kind)).catch(() => {
-    });
+    return showToast(text, kind);
   } catch {
+    return void 0;
   }
 }
 function itemKey(i) {
-  return `${i.backend ?? i.project}/${i.effort}/${i.task ?? ""}/${i.kind}/${i.since}`;
+  const since = isAdvisory(i) ? 0 : i.since;
+  return `${i.backend ?? i.project}/${i.effort}/${i.task ?? ""}/${i.stage ?? ""}/${i.kind}/${since}`;
+}
+function isAdvisory(i) {
+  return i.kind === "conflicting_guidance" || i.kind === "conflicting_guidance_summary" || i.kind === "started_from_backlog";
+}
+function itemScope(i) {
+  if (i.backend) return `backend ${i.backend}`;
+  if (!i.project) return "";
+  return i.effort > 0 ? `${i.project}, effort ${i.effort}` : i.project;
 }
 function titleWith(base, count) {
   const bare = base.replace(/^\(\d+\) /, "");
@@ -447,6 +459,8 @@ var AttentionBanner = class {
     this.items = [];
     this.seen = null;
     // null until the first load: what was already there is not news
+    this.requested = 0;
+    this.applied = 0;
     this.off = null;
     this.stopPoll = null;
   }
@@ -460,11 +474,18 @@ var AttentionBanner = class {
       this.off?.();
       this.stopPoll?.();
       this.off = this.stopPoll = null;
+      this.announcement?.dismiss();
     };
   }
   async load() {
+    const request = ++this.requested;
     try {
-      this.items = await this.deps.attention({ quiet: true });
+      const items = await this.deps.attention({ quiet: true });
+      if (request < this.applied) return;
+      this.applied = request;
+      const next = [...new Map(items.map((item) => [itemKey(item), item])).values()];
+      if (this.seen && JSON.stringify(next) === JSON.stringify(this.items)) return;
+      this.items = next;
     } catch {
       return;
     }
@@ -472,44 +493,58 @@ var AttentionBanner = class {
     this.render();
   }
   announce() {
-    const keys = new Set(this.items.map(itemKey));
-    if (this.seen) {
-      for (const i of this.items) {
-        if (this.seen.has(itemKey(i))) continue;
-        const who = i.backend ? `backend ${i.backend}` : `${i.project}, effort ${i.effort}`;
-        const text = `${who}: ${i.message}`;
-        void showToast(text, "error");
-        try {
-          if (typeof Notification !== "undefined" && Notification.permission === "granted") new Notification("AgentFlow needs you", { body: text });
-        } catch {
-        }
+    const action = this.items.filter((item) => !isAdvisory(item));
+    const seen = this.seen;
+    this.seen = new Set(action.map(itemKey));
+    if (!seen) return;
+    const added = action.filter((item) => !seen.has(itemKey(item)));
+    if (!action.length) this.announcement?.dismiss();
+    if (!added.length) return;
+    const scope = itemScope(added[0]);
+    const text = added.length > 1 ? `${added.length} new items need attention` : [scope, added[0].message].filter(Boolean).join(": ");
+    this.announcement?.dismiss();
+    this.announcement = toast(text, "notice");
+    try {
+      if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+        new Notification("AgentFlow needs you", { body: text, tag: "agentflow-attention" });
       }
+    } catch {
     }
-    this.seen = keys;
   }
   render() {
-    if (typeof document.title === "string") document.title = titleWith(document.title, this.items.length);
+    const action = this.items.filter((item) => !isAdvisory(item));
+    const advisories = this.items.filter(isAdvisory);
+    if (typeof document.title === "string") document.title = titleWith(document.title, action.length);
     if (this.items.length === 0) {
       replace(this.host);
       this.host.setAttribute("hidden", "");
       return;
     }
-    replace(this.host, h(
-      "div",
-      { class: "warn-box attention-banner", attrs: { role: "alert", "data-role": "attention-banner" } },
-      h("p", { text: this.items.length === 1 ? "One thing has stopped and needs you:" : `${this.items.length} things have stopped and need you:` }),
-      h("ul", {}, ...this.items.map((i) => h(
-        "li",
-        {},
-        i.backend ? h("strong", { text: `backend ${i.backend}` }) : h("a", { text: `${i.project}, effort ${i.effort}`, attrs: { href: "#", "data-project": i.project }, on: { click: (e) => {
-          e.preventDefault();
-          this.open(i.project);
-        } } }),
-        h("span", { text: ` \u2014 ${i.message}` }),
-        ...this.needsFiles(i)
-      )))
+    const detailsOpen = this.host.querySelector?.("details")?.hasAttribute("open");
+    const banner2 = h("div", { class: "warn-box attention-banner", attrs: { "data-role": "attention-banner" } });
+    if (action.length) banner2.append(
+      h("p", { text: action.length === 1 ? "One item needs attention" : `${action.length} items need attention` }),
+      h("ul", {}, ...action.map((item) => this.row(item)))
+    );
+    if (advisories.length) banner2.append(h(
+      "details",
+      { attrs: detailsOpen ? { open: "" } : {} },
+      h("summary", { text: `Advisories (${advisories.length})` }),
+      h("ul", {}, ...advisories.map((item) => this.row(item)))
     ));
+    replace(this.host, banner2);
     this.host.removeAttribute("hidden");
+  }
+  row(i) {
+    const row = h("li", {});
+    const scope = itemScope(i);
+    if (i.backend) row.append(h("strong", { text: scope }));
+    else if (i.project) row.append(h("a", { text: scope, attrs: { href: "#", "data-project": i.project }, on: { click: (e) => {
+      e.preventDefault();
+      this.open(i.project);
+    } } }));
+    row.append(h("span", { text: scope ? ` \u2014 ${i.message}` : i.message }), ...this.needsFiles(i));
+    return row;
   }
   /** needsFiles is a task_needs_files item's file list and its Allow button (AF-13). */
   needsFiles(i) {
@@ -548,6 +583,12 @@ var SeatPanel = class {
     this.host = host;
     this.deps = deps;
     this.seats = [];
+    this.count = h("p");
+    this.list = h("ul");
+    this.panel = h("div", { class: "seat-panel", attrs: { "data-role": "seat-panel" } }, this.count, this.list);
+    this.rows = /* @__PURE__ */ new Map();
+    this.requested = 0;
+    this.applied = 0;
     this.armed = /* @__PURE__ */ new Set();
     // stages whose Cancel was pressed once
     this.off = null;
@@ -566,8 +607,12 @@ var SeatPanel = class {
     };
   }
   async load() {
+    const request = ++this.requested;
     try {
-      this.seats = await this.deps.seats({ quiet: true });
+      const next = await this.deps.seats({ quiet: true });
+      if (request < this.applied) return;
+      this.applied = request;
+      this.seats = next;
     } catch {
       return;
     }
@@ -580,48 +625,66 @@ var SeatPanel = class {
     input.value = "";
     await this.load();
   }
-  async cancel(stage) {
+  async cancel(stage, button2) {
     if (!this.armed.has(stage)) {
       this.armed.add(stage);
-      this.render();
+      button2.textContent = "Really cancel the stage";
       return;
     }
-    this.armed.delete(stage);
     await this.deps.cancelSeat(stage);
+    this.armed.delete(stage);
+    button2.textContent = "Cancel";
     await this.load();
   }
   render() {
-    if (this.seats.length === 0) {
-      replace(this.host);
+    const live = new Set(this.seats.map((s) => s.stage));
+    for (const [stage, row] of this.rows) {
+      if (live.has(stage)) continue;
+      this.list.removeChild(row.el);
+      this.rows.delete(stage);
+      this.armed.delete(stage);
+    }
+    if (!live.size) {
       this.host.setAttribute("hidden", "");
       return;
     }
-    replace(this.host, h(
-      "div",
-      { class: "seat-panel", attrs: { "data-role": "seat-panel" } },
-      h("p", { text: this.seats.length === 1 ? "One seat is working:" : `${this.seats.length} seats are working:` }),
-      h("ul", {}, ...this.seats.map((s) => {
+    if (this.panel.parentNode !== this.host) replace(this.host, this.panel);
+    const label = live.size === 1 ? "One seat is working:" : `${live.size} seats are working:`;
+    if (this.count.textContent !== label) this.count.textContent = label;
+    for (const s of this.seats) {
+      let row = this.rows.get(s.stage);
+      if (!row) {
         const input = h("input", { attrs: { type: "text", placeholder: "Answer the seat", "data-role": "seat-answer" } });
-        return h(
+        const cancel = h("button", { text: "Cancel", attrs: { type: "button", "data-role": "seat-cancel" } });
+        cancel.addEventListener("click", () => void this.cancel(s.stage, cancel));
+        const info = h("div");
+        const el = h(
           "li",
           { attrs: { "data-stage": String(s.stage) } },
-          h("span", { text: seatLabel(s) }),
-          s.attach ? h("code", { class: "seat-attach", text: s.attach, attrs: { "data-role": "seat-attach" } }) : h("span", { text: ` \u2014 ${s.model} on BotChat` }),
-          s.waiting ? h("div", { class: "warn-box", text: s.waiting.message }) : h("span", {}),
+          info,
           h(
             "div",
             { class: "seat-actions" },
             input,
-            h("button", { text: "Send", attrs: { type: "button", "data-role": "seat-send" }, on: { click: () => {
-              void this.answer(s.stage, input);
-            } } }),
-            h("button", { text: this.armed.has(s.stage) ? "Really cancel the stage" : "Cancel", attrs: { type: "button", "data-role": "seat-cancel" }, on: { click: () => {
-              void this.cancel(s.stage);
-            } } })
+            h("button", { text: "Send", attrs: { type: "button", "data-role": "seat-send" }, on: { click: () => void this.answer(s.stage, input) } }),
+            cancel
           )
         );
-      }))
-    ));
+        row = { el, info, signature: "" };
+        this.rows.set(s.stage, row);
+        this.list.appendChild(el);
+      }
+      const signature = JSON.stringify([seatLabel(s), s.attach, s.model, s.waiting?.message]);
+      if (row.signature !== signature) {
+        replace(
+          row.info,
+          h("span", { text: seatLabel(s) }),
+          s.attach ? h("code", { class: "seat-attach", text: s.attach, attrs: { "data-role": "seat-attach" } }) : h("span", { text: ` \u2014 ${s.model} on BotChat` }),
+          s.waiting ? h("div", { class: "warn-box", text: s.waiting.message }) : null
+        );
+        row.signature = signature;
+      }
+    }
     this.host.removeAttribute("hidden");
   }
 };
@@ -655,7 +718,10 @@ var HealthBanner = class {
   }
   async load() {
     try {
-      this.health = await this.deps.health({ quiet: true });
+      const next = await this.deps.health({ quiet: true });
+      const same = this.health && healthMessage(next) === healthMessage(this.health);
+      this.health = next;
+      if (same) return;
     } catch {
       return;
     }
@@ -672,6 +738,174 @@ var HealthBanner = class {
     }
   }
 };
+
+// web/agentflow/js/peer-visibility.ts
+var blockerText = {
+  draft: "Prepare the FRD on the execution host.",
+  plan_ready: "Review and approve the plan on the execution host.",
+  queue_draft: "Review and approve the queue on the execution host.",
+  paused: "Resume the effort on the execution host when ready.",
+  stuck: "Repeated failure. Review the task on its execution host.",
+  exhausted: "Attempts exhausted. Review the task on its execution host.",
+  needs_input: "Supply the missing input on the execution host.",
+  needs_attention: "Check the task on its execution host.",
+  waiting: "Check task admission on the execution host.",
+  awaiting_peer_result: "Waiting for the peer result to be verified and integrated.",
+  missing_evidence: "Supply the missing result evidence, then retry integration on the owning host.",
+  integration_conflict: "Resolve the integration conflict on the owning host, then retry integration.",
+  verification_rejected: "Review the failed result verification on the owning host before retrying.",
+  project_policy: "Review the project policy gate on the owning host."
+};
+var resultText = {
+  waiting: "Waiting for peer result",
+  finished: "Peer work finished",
+  reviewed: "Peer result reviewed",
+  received: "Peer result received",
+  integrated: "Peer result integrated",
+  blocked: "Peer result blocked"
+};
+function headroom(free, total) {
+  if (free == null) return "unknown";
+  const gib = (bytes) => (bytes / 2 ** 30).toFixed(1);
+  return `${gib(free)} GiB available${total == null ? "" : ` of ${gib(total)} GiB`}`;
+}
+function hostCapacity(node) {
+  const sample = node.visibility?.host;
+  if (!sample || !sample.sampled_at) {
+    return h("p", { class: "field-hint", text: "Host capacity unknown", attrs: { "data-role": "host-capacity" } });
+  }
+  const load = sample.load_1m;
+  const cpu = sample.cores > 0 ? `${sample.cores} logical cores` : "core count unknown";
+  const relative = load != null && sample.cores > 0 ? ` (${Math.round(load / sample.cores * 100)}% of core count)` : "";
+  return h(
+    "div",
+    { attrs: { "data-role": "host-capacity" } },
+    h("p", { class: "field-hint", text: `Capacity sampled ${new Date(sample.sampled_at).toLocaleString()}${node.stale ? " \xB7 stale" : ""}` }),
+    h("p", { text: `1-minute load ${load == null ? "unknown" : load.toFixed(2)} \xB7 ${cpu}${relative}` }),
+    h("p", { text: `Memory ${headroom(sample.memory_free_bytes, sample.memory_total_bytes)}${sample.memory_method ? ` \xB7 ${sample.memory_method}` : ""}` }),
+    h("p", { text: `Data disk ${headroom(sample.disk_free_bytes, sample.disk_total_bytes)}` }),
+    h("p", { text: `Executing stages ${sample.executing_stages ?? "unknown"}` })
+  );
+}
+function renderNode(node, project) {
+  const local = !node.peer;
+  const v = node.visibility;
+  const title = h("h4", { class: "pane-title", text: local ? `${node.name} \xB7 this host` : node.name });
+  const state = h("p", {
+    class: node.stale ? "field-error" : "field-hint",
+    text: node.stale ? `Stale \xB7 ${node.issue || "Connection interrupted"}` : local ? "Local execution host" : "Peer connected",
+    attrs: { "data-role": "peer-node-state" }
+  });
+  const contact = node.last_ok ? h("p", { class: "field-hint", text: `Last contact ${new Date(node.last_ok * 1e3).toLocaleString()}` }) : null;
+  const capabilities = v ? h("p", {
+    class: "field-hint",
+    text: [`${v.platform}/${v.architecture}`, ...v.capabilities].join(" \xB7 ")
+  }) : null;
+  const capacity = !v ? null : h("p", {
+    text: v.capacity.map((b) => `${b.name} ${b.running ?? "unknown"}/${b.slots} slots`).join(" \xB7 ") || "No execution backends"
+  });
+  const projects = v?.projects.filter((p) => !project || p.slug === project) ?? [];
+  const projectRows = projects.map((p) => h(
+    "div",
+    { attrs: { "data-peer-project": p.slug } },
+    h("strong", { text: p.slug }),
+    p.efforts.length ? h("ul", {}, ...p.efforts.map((e) => {
+      const done = (e.progress.passed ?? 0) + (e.progress.overridden ?? 0);
+      const progress = e.progress.total ? `${done}/${e.progress.total} tasks done \xB7 ${e.progress.running ?? 0} running` : "No task queue";
+      const running = e.status === e.run_state ? e.status : `${e.status} \xB7 ${e.run_state}`;
+      const result = resultText[e.result_state ?? ""];
+      return h(
+        "li",
+        { attrs: { "data-peer-effort": e.id } },
+        h("span", { text: `#${e.id} ${e.title} \xB7 ${running} \xB7 ${progress}` }),
+        result ? h("div", { class: "field-hint", text: result, attrs: { "data-role": "peer-result" } }) : null,
+        ...e.blockers.map((b) => h("div", {
+          class: b.kind === "awaiting_peer_result" ? "field-hint" : "field-error",
+          text: [b.task, blockerText[b.kind] || "Review this effort on its execution host."].filter(Boolean).join(" \xB7 ")
+        }))
+      );
+    })) : h("p", { class: "field-hint", text: "No efforts" })
+  ));
+  return h(
+    "div",
+    { class: "peer-node", attrs: { "data-peer-node": node.peer || "local" } },
+    title,
+    state,
+    contact,
+    capabilities,
+    hostCapacity(node),
+    capacity,
+    v?.blocker ? h("p", { class: "field-error", text: v.blocker }) : null,
+    ...projectRows,
+    !local && v && !projects.length ? h("p", { class: "field-hint", text: project ? "This project is not shared by the peer." : "No shared projects." }) : null
+  );
+}
+function mountPeerVisibility(host, project, load = () => api.peerBoard({ quiet: true })) {
+  let active2 = true;
+  let enabled = true;
+  let pending = false;
+  let again = false;
+  let previous = "";
+  async function refresh() {
+    if (!active2) return;
+    if (pending) {
+      again = true;
+      return;
+    }
+    pending = true;
+    try {
+      do {
+        again = false;
+        try {
+          const view = await load();
+          if (!active2) return;
+          enabled = true;
+          const key = JSON.stringify(view);
+          if (key !== previous) {
+            previous = key;
+            host.removeAttribute("hidden");
+            replace(
+              host,
+              h("h3", { class: "pane-title", text: "Execution hosts" }),
+              h("div", { class: "peer-node-list" }, renderNode(view.local), ...view.peers.map((p) => renderNode(p, project)))
+            );
+          }
+        } catch (err) {
+          if (!active2) return;
+          if (err instanceof ApiError && err.status === 404) {
+            previous = "";
+            enabled = false;
+            host.setAttribute("hidden", "");
+            replace(host);
+          }
+        }
+      } while (active2 && again);
+    } finally {
+      pending = false;
+    }
+  }
+  const off = subscribe((ev) => {
+    if (ev.type === "peer_visibility.update" || ev.type === "settings.update") void refresh();
+  });
+  const stop = startPoll(() => enabled, refresh);
+  void refresh();
+  return () => {
+    active2 = false;
+    off();
+    stop();
+  };
+}
+function withPeerVisibility(host, mount, project) {
+  const local = h("div");
+  const remote = h("section", { class: "peer-visibility", attrs: { hidden: "", "aria-label": "Execution hosts", "data-role": "peer-visibility" } });
+  replace(host, local, remote);
+  const dispose2 = mount(local);
+  const disposePeer = mountPeerVisibility(remote, project);
+  return () => {
+    disposePeer();
+    dispose2();
+  };
+}
 
 // web/agentflow/js/overview.ts
 import { confirmDialog as confirmDialog3, copyText as copyText2 } from "/shared/dist/shared.mjs";
@@ -989,6 +1223,20 @@ function mergeBranch(ef, git) {
   return git?.branch || ef.integration_branch || `agentflow/effort-${ef.id}`;
 }
 function mergeCard(ef, git, copy) {
+  const release = ef.release ?? git?.release;
+  if (release) {
+    const { state, branch: branch2, candidate, reason } = release;
+    const heading = { merged: "Merged locally", prepared: "Local merge prepared", blocked: "Local merge blocked" }[state];
+    return h(
+      "div",
+      { class: "merge-card", attrs: { "data-role": "git-commands" } },
+      h("h4", { text: heading }),
+      h("p", { text: ef.title }),
+      h("p", { text: `Release branch: ${branch2}` }),
+      candidate ? h("code", { text: candidate.commit }) : null,
+      reason ? h("p", { text: reason }) : null
+    );
+  }
   const branch = mergeBranch(ef, git);
   const files = git?.files;
   return h(
@@ -1132,6 +1380,7 @@ var Overview = class {
     this.again = false;
     this.off = null;
     this.stopPoll = null;
+    this.lastView = "";
   }
   /** mount fetches the rows and starts listening to the event stream; it returns the dispose. */
   mount() {
@@ -1180,7 +1429,7 @@ var Overview = class {
         const newest = (await efforts(p.slug)).reduce((m, e) => !m || e.id > m.id ? e : m, void 0);
         if (!newest || newest.status !== "complete") continue;
         this.done.set(p.slug, newest);
-        if (gitCommands && !this.git.has(newest.id)) this.git.set(newest.id, await gitCommands(p.slug, newest.id, { quiet: true }).catch(() => null));
+        if (gitCommands && !newest.release && !this.git.has(newest.id)) this.git.set(newest.id, await gitCommands(p.slug, newest.id, { quiet: true }).catch(() => null));
       } catch {
       }
     }
@@ -1231,6 +1480,9 @@ var Overview = class {
     }
   }
   render() {
+    const next = JSON.stringify([this.loaded, this.dropping, this.rows, [...this.done], [...this.git]]);
+    if (next === this.lastView) return;
+    this.lastView = next;
     if (!this.loaded) {
       replace(this.host, h("p", { class: "field-hint", text: "Loading projects\u2026" }));
       return;
@@ -1292,6 +1544,7 @@ var Overview = class {
   row(p) {
     const { pct: pct2, text } = progressText(p.progress ?? {});
     const ef = p.effort;
+    const releaseEffort = ef?.release ? ef : this.done.get(p.slug);
     const bar = h("div", { class: "progress-bar-wrap" }, h("div", { class: "progress-bar", attrs: { style: `width: ${pct2}%` } }));
     const work = (p.current ?? []).length > 0 ? (p.current ?? []).map((w) => h("div", { class: "task-item-meta", text: workLine(w) })) : [h("div", { class: "task-item-meta", text: ef ? "no stage running" : "no active effort" })];
     const runnable = p.run_state !== "stopped" || !!ef && ["queue_approved", "running", "paused"].includes(ef.status);
@@ -1319,7 +1572,7 @@ var Overview = class {
       h("div", { class: "progress-pct", text }),
       ...work,
       h("div", { class: "task-item-meta" }, ...buttons, trash),
-      this.done.has(p.slug) ? mergeCard(this.done.get(p.slug), this.git.get(this.done.get(p.slug).id) ?? null, (t) => this.deps.copy?.(t)) : null
+      releaseEffort ? mergeCard(releaseEffort, this.git.get(releaseEffort.id) ?? null, (t) => this.deps.copy?.(t)) : null
     );
   }
 };
@@ -1351,9 +1604,21 @@ var InstallPanel = class {
     this.el = h("div", { class: "install-panel", attrs: { "data-role": "install-panel" } });
     this.items = [];
     this.error = "";
-    this.model = "";
-    this.tier = "0";
+    this.model = textInput("install-model", "", { placeholder: "model to install, e.g. devstral-small-2" });
+    this.tier = selectInput("install-tier", TIERS, "0");
+    this.results = h("div");
+    this.lastResult = "";
     this.off = null;
+    this.el.append(
+      h(
+        "div",
+        { class: "install-form inline-row" },
+        this.model,
+        this.tier,
+        button("Install", () => void this.start(), { field: "install", primary: true, word: true, icon: "add" })
+      ),
+      this.results
+    );
   }
   mount() {
     this.off = subscribe((ev) => {
@@ -1378,11 +1643,12 @@ var InstallPanel = class {
     this.render();
   }
   async start() {
-    const model = this.model.trim();
+    const submitted = this.model.value;
+    const model = submitted.trim();
     this.error = "";
     try {
-      await this.deps.start(this.backend, model, Number(this.tier));
-      this.model = "";
+      await this.deps.start(this.backend, model, Number(this.tier.value));
+      if (this.model.value === submitted) this.model.value = "";
     } catch (e) {
       this.error = e instanceof Error ? e.message : String(e);
     }
@@ -1403,27 +1669,11 @@ var InstallPanel = class {
     );
   }
   render() {
-    const model = textInput("install-model", this.model, { placeholder: "model to install, e.g. devstral-small-2" });
-    model.addEventListener("input", () => {
-      this.model = model.value;
-    });
-    const tier = selectInput("install-tier", TIERS, this.tier);
-    tier.addEventListener("change", () => {
-      this.tier = tier.value;
-    });
+    const signature = JSON.stringify([this.error, this.items.slice(0, 5)]);
+    if (signature === this.lastResult) return;
+    this.lastResult = signature;
     replace(
-      this.el,
-      h(
-        "div",
-        { class: "install-form inline-row" },
-        model,
-        tier,
-        button("Install", () => {
-          this.model = model.value;
-          this.tier = tier.value;
-          void this.start();
-        }, { field: "install", primary: true, word: true, icon: "add" })
-      ),
+      this.results,
       this.error ? h("div", { class: "field-error", text: this.error, attrs: { "data-role": "install-error" } }) : null,
       ...this.items.slice(0, 5).map((i) => this.row(i))
     );
@@ -1495,15 +1745,15 @@ function buildRoleEditor(o) {
     draw();
     auto.touch();
   };
-  const active2 = o.backends.filter((b) => !b.retired);
+  let active2 = o.backends.filter((b) => !b.retired);
   const pickBackend = selectInput("backend", active2.map((b) => [b.name, b.name]), active2[0]?.name ?? "");
   const pickModel = selectInput("model", [], "");
-  const fillModels = () => {
+  const fillModels = (keep = "") => {
     const b = active2.find((x) => x.name === pickBackend.value);
     replace(pickModel, ...(b?.models ?? []).map((m) => h("option", { text: m.model + (m.paid ? " (paid)" : ""), attrs: { value: m.model } })));
-    pickModel.value = b?.models[0]?.model ?? "";
+    pickModel.value = b?.models.some((m) => m.model === keep) ? keep : b?.models[0]?.model ?? "";
   };
-  pickBackend.addEventListener("change", fillModels);
+  pickBackend.addEventListener("change", () => fillModels());
   fillModels();
   const save = async () => {
     errors.clear();
@@ -1517,24 +1767,27 @@ function buildRoleEditor(o) {
       errors.show(new Error(`Tick the paid opt-in for: ${missing.map((m) => `${m.backend}/${m.model}`).join(", ")}`));
       return false;
     }
+    const submitted = o.rows();
     try {
-      await o.save(o.rows().map((r) => ({ backend: r.backend, model: r.model })));
+      await o.save(submitted.map((r) => ({ backend: r.backend, model: r.model })));
     } catch (err) {
       errors.show(err);
       return false;
     }
-    o.setDraft(null);
+    if (JSON.stringify(o.rows()) === JSON.stringify(submitted)) o.setDraft(null);
     draw();
     return true;
   };
   const auto = autosave({ snapshot: () => JSON.stringify(o.rows()), save, startDirty: o.hasDraft() });
   if (o.hasDraft()) auto.touch();
   const handles = [];
+  const headerAndRows = h("div");
+  const actions = h("div", { class: "settings-actions" });
   const draw = () => {
     const list3 = o.rows();
     handles.length = 0;
     replace(
-      host,
+      headerAndRows,
       h("div", { class: "profile-header" }, h("strong", { text: role }), o.hasDraft() ? badge("unsaved", "warn") : null),
       h("div", { class: "wizard-list" }, ...list3.length === 0 ? [h("p", { class: "field-hint", text: o.emptyNote })] : list3.map((r, i) => {
         const paid = isPaid(o.backends, r.backend, r.model);
@@ -1571,36 +1824,157 @@ function buildRoleEditor(o) {
           button("Remove", () => edit((all) => all.filter((_, j) => j !== i)), { field: "remove", icon: "remove" })
         );
         return row;
-      })),
-      h(
-        "div",
-        { class: "inline-row" },
-        pickBackend,
-        pickModel,
-        button("Add candidate", () => {
-          if (pickBackend.value && pickModel.value) {
-            edit((all) => [...all, { backend: pickBackend.value, model: pickModel.value, optIn: !isPaid(o.backends, pickBackend.value, pickModel.value) }]);
-          }
-        }, { field: "add-candidate", icon: "add" })
-      ),
-      errors.general,
-      h(
-        "div",
-        { class: "settings-actions" },
-        ...o.extra ?? [],
-        auto.status,
-        o.hasDraft() ? button("Discard", () => {
-          auto.stop();
-          o.setDraft(null);
-          draw();
-        }, { field: "discard", icon: "cancel" }) : null
-      )
+      }))
+    );
+    replace(
+      actions,
+      ...o.extra ?? [],
+      auto.status,
+      o.hasDraft() ? button("Discard", () => {
+        auto.stop();
+        o.setDraft(null);
+        draw();
+      }, { field: "discard", icon: "cancel" }) : null
     );
     if (focusIdx >= 0) handles[focusIdx]?.focus();
     focusIdx = -1;
   };
+  replace(
+    host,
+    headerAndRows,
+    h(
+      "div",
+      { class: "inline-row" },
+      pickBackend,
+      pickModel,
+      button("Add candidate", () => {
+        if (pickBackend.value && pickModel.value) {
+          edit((all) => [...all, { backend: pickBackend.value, model: pickModel.value, optIn: !isPaid(o.backends, pickBackend.value, pickModel.value) }]);
+        }
+      }, { field: "add-candidate", icon: "add" })
+    ),
+    errors.general,
+    actions
+  );
+  o.onRefresh?.((backends, catalogChanged) => {
+    if (catalogChanged) {
+      o.backends = backends;
+      active2 = backends.filter((b) => !b.retired);
+      const previousBackend = pickBackend.value;
+      const previousModel = pickModel.value;
+      replace(pickBackend, ...active2.map((b) => h("option", { text: b.name, attrs: { value: b.name } })));
+      pickBackend.value = active2.some((b) => b.name === previousBackend) ? previousBackend : active2[0]?.name ?? "";
+      fillModels(pickBackend.value === previousBackend ? previousModel : "");
+    }
+    if (!o.hasDraft()) draw();
+  });
   draw();
   return host;
+}
+function buildBulkEditor(o) {
+  const choices = (backends) => backends.filter((b) => !b.retired).flatMap((b) => b.models.filter((m) => m.tools !== "no" && !m.too_big).map((m) => ({
+    backend: b.name,
+    model: m.model,
+    paid: b.paid || m.paid
+  })));
+  let models = choices(o.backends);
+  const modelOptions = () => [
+    ["", "Choose provider / model"],
+    ...models.map((m, i) => [String(i), `${m.backend} / ${m.model}${m.paid ? " (paid)" : ""}`])
+  ];
+  const picker = selectInput("bulk-model", modelOptions(), "");
+  picker.setAttribute("aria-label", "Provider and model for multiple roles");
+  const consent = checkbox("bulk-paid", false);
+  consent.appendChild(h("span", { text: "Allow paid use for these roles" }));
+  const paidLabel = h("span", { attrs: { hidden: true } }, consent);
+  const roleBoxes = ROLES.map((role) => ({ role, box: checkbox(`bulk-${role}`, true) }));
+  const options = h(
+    "details",
+    {},
+    h("summary", { text: "Choose roles" }),
+    h("div", { class: "inline-row" }, ...roleBoxes.map(({ role, box }) => {
+      box.appendChild(h("span", { text: role }));
+      return box;
+    }))
+  );
+  const status = h("span", { attrs: { role: "status", "aria-live": "polite" } });
+  const errors = new FormErrors();
+  let busy = false;
+  function update() {
+    const selected = models[Number(picker.value)];
+    const valid = picker.value !== "" && selected && (!selected.paid || consent.checked);
+    const count = roleBoxes.filter(({ box }) => box.checked).length;
+    add.textContent = count === ROLES.length ? "Add to all roles" : "Add to selected roles";
+    if (valid && count && !busy) add.removeAttribute("disabled");
+    else add.setAttribute("disabled", "");
+  }
+  const add = button("Add to all roles", () => void submit(), { field: "bulk-add", primary: true });
+  picker.addEventListener("change", () => {
+    consent.checked = false;
+    if (picker.value !== "" && models[Number(picker.value)]?.paid) paidLabel.removeAttribute("hidden");
+    else paidLabel.setAttribute("hidden", "");
+    errors.clear();
+    status.textContent = "";
+    update();
+  });
+  consent.addEventListener("change", update);
+  for (const { box } of roleBoxes) box.addEventListener("change", update);
+  update();
+  async function submit() {
+    const model = models[Number(picker.value)];
+    const roles = roleBoxes.filter(({ box }) => box.checked).map(({ role }) => role);
+    if (busy || picker.value === "" || !model || !roles.length || model.paid && !consent.checked) return;
+    status.textContent = "";
+    errors.clear();
+    if (roles.some((role) => o.hasDraft(role))) {
+      errors.show(new Error("Finish saving or discard the selected roles\u2019 pending edits first."));
+      return;
+    }
+    busy = true;
+    update();
+    o.editors.setAttribute("inert", "");
+    controls.setAttribute("disabled", "");
+    try {
+      const result = await o.append({ backend: model.backend, model: model.model, roles, paid_opt_in: model.paid && consent.checked });
+      const parts = [];
+      if (result.added.length) parts.push("Added to " + result.added.join(", ") + ".");
+      if (result.present.length) parts.push("Already listed for " + result.present.join(", ") + ".");
+      if (result.skipped.length) parts.push("Ineligible for " + result.skipped.join(", ") + ".");
+      status.textContent = parts.join(" ");
+      await o.refresh(roles);
+    } catch (err) {
+      errors.show(err);
+    } finally {
+      controls.removeAttribute("disabled");
+      o.editors.removeAttribute("inert");
+      busy = false;
+      update();
+    }
+  }
+  const controls = h(
+    "fieldset",
+    { class: "profile-card", attrs: { "data-role": "bulk-candidates" } },
+    h("legend", { text: "Add a fallback model to role lists" }),
+    o.project ? h("p", { class: "field-hint", text: `New overrides for ${o.project} start with the inherited order.` }) : null,
+    h("div", { class: "inline-row" }, picker, paidLabel, add),
+    options,
+    errors.general,
+    status
+  );
+  o.onCatalogUpdate?.((backends) => {
+    const next = choices(backends);
+    if (JSON.stringify(next) === JSON.stringify(models)) return;
+    const selected = picker.value === "" ? void 0 : models[Number(picker.value)];
+    models = next;
+    const index = models.findIndex((m) => m.backend === selected?.backend && m.model === selected.model);
+    replace(picker, ...modelOptions().map(([value, text]) => h("option", { text, attrs: { value } })));
+    picker.value = index < 0 ? "" : String(index);
+    if (index < 0 || selected?.paid !== models[index].paid) consent.checked = false;
+    if (index >= 0 && models[index].paid) paidLabel.removeAttribute("hidden");
+    else paidLabel.setAttribute("hidden", "");
+    update();
+  });
+  return controls;
 }
 
 // web/agentflow/js/configfile.ts
@@ -1795,7 +2169,6 @@ var LIMIT_FIELDS = [
   { key: "plan_max_rounds", label: "Plan max rounds", hint: "ralplan rounds before the best plan is presented, 1 to 50" },
   { key: "acceptance_rounds", label: "Acceptance rounds", hint: "How many times a finished effort is checked against its FRD, with gaps turned into follow-up tasks; 0 turns the check off, 2 by default" },
   { key: "review_panel", label: "Review panel", hint: "How many different reviewer models must each pass a task before it merges; 1 to 3, 1 by default" },
-  { key: "risky_review_panel", label: "Risky review panel", hint: "Distinct reviewer families that must each pass a risky task before it merges; 1 to 3, 2 by default" },
   { key: "stall_minutes", label: "Stall minutes", hint: "Minutes a stage may say nothing, or a running effort sit idle, before it counts as stalled; 1 to 100, 10 by default" },
   { key: "worker_timeout", label: "Worker timeout", hint: "A duration such as 30m or 1h" },
   { key: "review_timeout", label: "Review timeout", hint: "A duration such as 15m" },
@@ -1806,7 +2179,9 @@ var LIMIT_FIELDS = [
 ];
 var BACKLOG_FIELDS = [
   { key: "min_running_efforts", label: "Minimum running efforts", hint: "Auto-start ready efforts until this many run across all projects; 0 turns auto-start off" },
-  { key: "plan_revise_limit", label: "Plan revise limit", hint: "After this many revise rounds on the same FRD, stop and ask a person; 3 by default" }
+  { key: "plan_revise_limit", label: "Plan revise limit", hint: "After this many revise rounds on the same FRD, stop and ask a person; 3 by default" },
+  { key: "stage_home_keep_days", label: "Stage home keep days", hint: "Days a finished stage home is kept before pruning; 0 deletes it at once" },
+  { key: "min_free_space_gb", label: "Minimum free space (GB)", hint: "Below this, agentflow pauses new stages and asks for attention; 20 by default" }
 ];
 var COORDINATOR_FIELDS = [
   { key: "coordinator_check_minutes", label: "Coordinator check minutes", hint: "Minutes between coordinator checks; 0 turns the coordinator off" },
@@ -1830,10 +2205,12 @@ var defaultSettingsDeps = () => ({
   serviceHold: api.serviceHold,
   holdService: api.holdService,
   liftHold: api.liftHold,
+  pruneStageHomes: api.pruneStageHomes,
   peers: (o) => api.peers(o),
   invitePeer: api.invitePeer,
   acceptPeer: api.acceptPeer,
   revokePeer: api.revokePeer,
+  moveWork: api.moveWork,
   pickDir: (start) => pickDirectory(start),
   notify: (m) => void showToast4(m, "success")
 });
@@ -1876,12 +2253,18 @@ var SettingsView = class {
   }
   async load() {
     try {
-      const [settings, oc] = await Promise.all([this.deps.settings(), this.deps.opencodeVersion(false)]);
+      const [settings, oc, svc, hold] = await Promise.all([
+        this.deps.settings(),
+        this.deps.opencodeVersion(false),
+        this.deps.restartStatus({ quiet: true }).catch(() => null),
+        this.deps.serviceHold({ quiet: true }).catch(() => null)
+      ]);
+      if (this.dirty) return;
       const same = this.auto !== null && JSON.stringify(settings) === JSON.stringify(this.values);
       this.values = settings;
       this.oc = oc;
-      this.svc = await this.deps.restartStatus({ quiet: true }).catch(() => null);
-      this.hold = await this.deps.serviceHold({ quiet: true }).catch(() => null);
+      this.svc = svc;
+      this.hold = hold;
       if (same) return;
       this.roots = Array.isArray(settings.browse_roots) ? [...settings.browse_roots] : [];
     } catch {
@@ -2017,6 +2400,68 @@ var SettingsView = class {
     );
   }
   /** renderPeers lists paired nodes and offers invite/accept/revoke (AF-24). */
+  moveForm(peer) {
+    const project = textInput("transfer_project", "", { placeholder: "Project slug" });
+    const direction = selectInput("transfer_direction", [["send", `Move to ${peer}`], ["pull", `Move from ${peer} to this node`]], "send");
+    const effort = textInput("transfer_effort", "", { placeholder: "Effort ID (blank for project)" });
+    const status = h("span", { attrs: { role: "status" } });
+    const recovery = h("div");
+    let approved = "", id = "", busy = false;
+    const action = button("Check move", () => {
+      void submit();
+    }, { field: "peer-transfer" });
+    const submit = async (keep) => {
+      const move = this.deps.moveWork;
+      if (busy || !move) return;
+      const slug = project.value.trim(), num = effort.value.trim();
+      if (!slug || num && (!/^\d+$/.test(num) || !Number.isSafeInteger(Number(num)) || Number(num) < 1)) {
+        status.textContent = "Enter a project and an optional positive effort ID.";
+        return;
+      }
+      const pull = direction.value === "pull";
+      const target = pull ? "this node" : peer;
+      const scope = JSON.stringify([slug, num, pull]);
+      const preview = approved !== scope;
+      if (preview) {
+        id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (v) => v.toString(16).padStart(2, "0")).join("");
+      }
+      busy = true;
+      action.setAttribute("disabled", "");
+      try {
+        const result = await move(peer, {
+          project: slug,
+          effort: keep ?? (num ? Number(num) : void 0),
+          request_id: id,
+          preview,
+          pull,
+          keep_local: keep ? true : void 0
+        });
+        if (Array.isArray(result)) {
+          status.textContent = result.map((r) => `Effort ${r.effort}: ${r.blocker || r.status}`).join(" \xB7 ") || "Future placement recorded.";
+          action.textContent = "Refresh move";
+          replace(recovery, ...result.filter((r) => r.status === "draining" && r.effort).map((r) => button(`Keep effort ${r.effort} at its source`, () => {
+            void submit(r.effort);
+          })));
+        } else if (result.compatible) {
+          approved = scope;
+          action.textContent = "Confirm move";
+          status.textContent = num ? `Move effort ${num} to ${target}.` : `Move open and future efforts to ${target}.`;
+        }
+      } catch (error) {
+        status.textContent = error instanceof Error ? error.message : "Move unavailable";
+      } finally {
+        busy = false;
+        action.removeAttribute("disabled");
+      }
+    };
+    for (const input of [project, effort, direction]) input.addEventListener("input", () => {
+      approved = "";
+      action.textContent = "Check move";
+      status.textContent = "";
+      replace(recovery);
+    });
+    return h("div", { class: "inline-row" }, direction, project, effort, action, status, recovery);
+  }
   async renderPeers() {
     const d = this.deps;
     if (!d.peers) return;
@@ -2035,6 +2480,7 @@ var SettingsView = class {
       h("code", { text: `${p.name} -> ${p.base_url}` }),
       badge(p.enabled ? "enabled" : "off", p.enabled ? "ok" : "warn"),
       h("span", { class: "field-hint", text: p.last_error || (p.last_ok ? `last ok ${new Date(p.last_ok * 1e3).toLocaleString()}` : "never reached") }),
+      this.moveForm(p.name),
       button("Revoke", () => {
         void (async () => {
           try {
@@ -2108,6 +2554,14 @@ var SettingsView = class {
   saveNow() {
     return this.auto?.flush() ?? Promise.resolve();
   }
+  async pruneStageHomes() {
+    try {
+      const r = await this.deps.pruneStageHomes();
+      this.deps.notify(`Pruned ${r.pruned} stage homes`);
+    } catch (err) {
+      this.deps.notify(err instanceof Error ? err.message : String(err));
+    }
+  }
   body() {
     const body = {};
     for (const [key, input] of this.inputs) body[key] = input.value.trim();
@@ -2161,6 +2615,7 @@ var SettingsView = class {
       section("Service", this.svcHost),
       section("Peers", this.peersHost),
       section("Browse limit", this.rootsHost),
+      section("Stage homes", h("div", { class: "row-actions" }, button("Prune stage homes now", () => void this.pruneStageHomes(), { field: "prune-stage-homes", icon: "remove", word: true }))),
       this.errors.general,
       h("div", { class: "settings-actions" }, this.auto.status)
     );
@@ -2318,6 +2773,7 @@ var defaultBackendsDeps = () => ({
   extendWindows: api.extendWindows,
   candidates: api.candidates,
   putCandidates: api.putCandidates,
+  appendCandidates: api.appendCandidates,
   projects: api.projects,
   limits: api.limits,
   putLimits: api.putLimits,
@@ -2350,6 +2806,7 @@ var BackendsView = class {
     this.globals = {};
     this.warnings = [];
     this.loaded = false;
+    this.disposed = false;
     this.adding = false;
     this.editing = /* @__PURE__ */ new Set();
     this.retiring = /* @__PURE__ */ new Set();
@@ -2371,8 +2828,26 @@ var BackendsView = class {
     this.configPanel = null;
     /** One install panel per Ollama backend; each keeps its own list and event subscription. */
     this.panels = /* @__PURE__ */ new Map();
+    this.pending = /* @__PURE__ */ new Set();
+    this.refreshing = null;
     // ─── Per-project limits ──────────────────────────────────────────────────
     this.limitsAuto = null;
+    this.warningsHost = h("div");
+    this.backendHeader = h("div", { class: "section-header" });
+    this.addHost = h("div");
+    this.cardsHost = h("div", { class: "profile-list profile-grid" });
+    this.usageHost = h("div");
+    this.bulkHost = h("div");
+    this.rolesHost = h("div", { class: "profile-list" });
+    this.projectPicker = selectInput("project", [], "");
+    this.roleUpdates = /* @__PURE__ */ new Map();
+    this.deferredCards = /* @__PURE__ */ new WeakSet();
+    this.cards = /* @__PURE__ */ new Map();
+    this.signatures = /* @__PURE__ */ new Map();
+    this.limitValues = {};
+    this.limitRead = 0;
+    this.limitInputs = /* @__PURE__ */ new Map();
+    this.shellReady = false;
   }
   panelFor(name) {
     let p = this.panels.get(name);
@@ -2384,60 +2859,103 @@ var BackendsView = class {
     return p;
   }
   mount() {
+    this.disposed = false;
     this.off = subscribe((ev) => {
-      if (["backend.update", "candidates.update", "state.changed", "settings.update"].includes(ev.type) && this.idle()) void this.load();
+      switch (ev.type) {
+        case "backend.update":
+          void this.refresh("backends", "runtime", "holds", "checks:" + (ev.backend || "*"));
+          break;
+        case "candidates.update":
+          void this.refreshCandidates();
+          break;
+        case "state.changed":
+        case "strikes.update":
+          if (!this.runtimeTimer) this.runtimeTimer = setTimeout(() => {
+            this.runtimeTimer = void 0;
+            void this.refresh("backends", "runtime");
+          }, checkPollMs);
+          break;
+        case "settings.update":
+          void this.refresh("settings");
+          break;
+        case "snapshot":
+          void this.load();
+          break;
+        case "project.update":
+        case "project.delete":
+          void this.refresh("projects");
+          break;
+      }
     });
     void this.load();
     return () => {
       this.off?.();
       this.off = null;
+      this.disposed = true;
+      clearTimeout(this.runtimeTimer);
+      this.runtimeTimer = void 0;
+      this.pending.clear();
       this.panels.forEach((p) => p.unmount());
       this.panels.clear();
     };
   }
-  idle() {
-    return !this.adding && this.editing.size === 0 && this.retiring.size === 0 && this.drafts.size === 0;
-  }
   async load() {
-    try {
-      const [backends, candidates, projects, globals] = await Promise.all([
-        this.deps.backends(),
-        this.deps.candidates(),
-        this.deps.projects(),
-        this.deps.settings()
-      ]);
-      Object.assign(this, { backends, candidates, projects, globals, loaded: true });
+    await this.refresh("backends", "runtime", "holds", "checks:*", "candidates", "projects", "settings");
+  }
+  refreshCandidates() {
+    return this.refresh("candidates");
+  }
+  refresh(...resources) {
+    resources.forEach((r) => this.pending.add(r));
+    if (!this.refreshing) this.refreshing = Promise.resolve().then(async () => {
       try {
-        this.rests = new Map((await this.deps.rests()).map((r) => [r.backend + "\0" + r.model, r]));
+        while (this.pending.size) {
+          const wanted2 = this.pending;
+          this.pending = /* @__PURE__ */ new Set();
+          await this.fetchResources(wanted2);
+          if (!this.disposed) this.render();
+        }
+      } finally {
+        this.refreshing = null;
+      }
+    });
+    return this.refreshing;
+  }
+  async fetchResources(wanted2) {
+    if (wanted2.has("backends")) {
+      try {
+        this.backends = await this.deps.backends();
+        this.loaded = true;
       } catch {
       }
-      try {
-        this.holds = new Set((await this.deps.holds()).map((x) => x.backend + "\0" + x.model));
-      } catch {
-      }
-      this.usage = /* @__PURE__ */ new Map();
-      await Promise.all(backends.filter((b) => b.metered).map(async (b) => {
-        try {
-          this.usage.set(b.name, await this.deps.backendUsage(b.name));
-        } catch {
-        }
-      }));
-      await Promise.all(backends.map(async (b) => {
-        try {
-          this.checks.set(b.name, await this.deps.checkStatus(b.name));
-        } catch {
-        }
-        try {
-          this.evals.set(b.name, await this.deps.evalStatus(b.name));
-        } catch {
-        }
-      }));
-    } catch {
-      if (!this.loaded) return;
     }
-    if (!this.projects.some((p) => p.slug === this.limitsSlug)) this.limitsSlug = this.projects[0]?.slug ?? "";
-    this.render();
-    void this.drawLimits();
+    const reads = [];
+    if (wanted2.has("candidates")) reads.push(this.deps.candidates().then((v) => {
+      this.candidates = v;
+    }));
+    if (wanted2.has("settings")) reads.push(this.deps.settings().then((v) => {
+      this.globals = v;
+    }));
+    if (wanted2.has("projects")) reads.push(this.deps.projects().then((v) => {
+      this.projects = v;
+    }));
+    if (wanted2.has("holds")) reads.push(this.deps.holds().then((v) => {
+      this.holds = new Set(v.map((r) => r.backend + "\0" + r.model));
+    }));
+    if (wanted2.has("runtime")) {
+      reads.push(this.deps.rests().then((v) => {
+        this.rests = new Map(v.map((r) => [r.backend + "\0" + r.model, r]));
+      }));
+      const metered = this.backends.filter((b) => b.metered);
+      for (const name of this.usage.keys()) if (!metered.some((b) => b.name === name)) this.usage.delete(name);
+      for (const b of metered) reads.push(this.deps.backendUsage(b.name).then((v) => this.usage.set(b.name, v)));
+    }
+    for (const b of this.backends) {
+      if (!wanted2.has("checks:*") && !wanted2.has("checks:" + b.name)) continue;
+      reads.push(this.deps.checkStatus(b.name).then((v) => this.checks.set(b.name, v)));
+      reads.push(this.deps.evalStatus(b.name).then((v) => this.evals.set(b.name, v)));
+    }
+    await Promise.allSettled(reads);
   }
   // ─── Backend list ────────────────────────────────────────────────────────
   showResult(res, what) {
@@ -2657,7 +3175,7 @@ var BackendsView = class {
       }
       this.retiring.delete(b.name);
       this.showResult(res, `${b.name} is disabled`);
-      await this.load();
+      await this.refresh("backends", "runtime");
     };
     return h(
       "div",
@@ -2679,7 +3197,7 @@ var BackendsView = class {
     if (this.editing.has(b.name)) {
       return this.backendForm(b, () => {
         this.editing.delete(b.name);
-        void this.load();
+        void this.refresh("backends");
       });
     }
     const checked = new Map((this.checks.get(b.name)?.results ?? []).map((c) => [c.Model, c]));
@@ -2763,7 +3281,7 @@ var BackendsView = class {
           this.deps.notify(Number(sel.value) >= 100 ? `${b.name} runs at full speed` : `${b.name} is held to ${sel.value}% busy`);
         } catch {
         }
-        await this.load();
+        await this.refresh("backends");
       })();
     });
     return sel;
@@ -2804,15 +3322,17 @@ var BackendsView = class {
     } catch {
       return;
     }
-    this.render();
+    this.drawCards();
     while (this.evals.get(name)?.state === "running") {
       await new Promise((r) => setTimeout(r, checkPollMs));
+      if (this.disposed) return;
       try {
         this.evals.set(name, await this.deps.evalStatus(name));
       } catch {
         break;
       }
-      this.render();
+      if (this.disposed) return;
+      this.drawCards();
     }
     const weak = (this.evals.get(name)?.summary ?? []).filter((s) => s.caught < s.defects || s.false_alarms > 0);
     this.deps.notify(weak.length ? `${weak.length} model score${weak.length === 1 ? "" : "s"} on ${name} missed a defect or raised a false alarm` : `Every model on ${name} caught every planted defect`);
@@ -2824,15 +3344,17 @@ var BackendsView = class {
     } catch {
       return;
     }
-    this.render();
+    this.drawCards();
     while (this.checks.get(name)?.state === "running") {
       await new Promise((r) => setTimeout(r, checkPollMs));
+      if (this.disposed) return;
       try {
         this.checks.set(name, await this.deps.checkStatus(name));
       } catch {
         break;
       }
-      this.render();
+      if (this.disposed) return;
+      this.drawCards();
     }
     const bad = (this.checks.get(name)?.results ?? []).filter((c) => !c.OK);
     this.deps.notify(bad.length ? `${bad.length} model${bad.length === 1 ? "" : "s"} on ${name} did not answer: ${bad.map((c) => c.Model).join(", ")}` : `Every model on ${name} answered`);
@@ -2846,7 +3368,7 @@ var BackendsView = class {
     } catch {
       return;
     }
-    await this.load();
+    await this.refresh("backends");
   }
   /** Why a backend cannot be deleted yet, or '' when it can. The server enforces the same two rules. */
   whyNotDelete(b) {
@@ -2880,7 +3402,7 @@ var BackendsView = class {
     } catch {
       return;
     }
-    await this.load();
+    await this.refresh("holds");
   }
   async wake(backend, model) {
     try {
@@ -2889,7 +3411,7 @@ var BackendsView = class {
     } catch {
       return;
     }
-    await this.load();
+    await this.refresh("runtime");
   }
   async remove(b) {
     const sure = await this.deps.confirm(
@@ -2903,7 +3425,7 @@ var BackendsView = class {
     } catch {
       return;
     }
-    await this.load();
+    await this.refresh("backends", "runtime");
   }
   async enable(name) {
     try {
@@ -2911,7 +3433,7 @@ var BackendsView = class {
     } catch {
       return;
     }
-    await this.load();
+    await this.refresh("backends", "runtime");
   }
   /** meteredUsageSection is the dashboard card that shows where metered tokens go (AF-20). */
   meteredUsageSection() {
@@ -2928,38 +3450,26 @@ var BackendsView = class {
       )))
     );
   }
-  backendsSection() {
-    const addForm = this.adding ? this.backendForm(null, () => {
-      this.adding = false;
-      void this.load();
-    }) : null;
-    const addBtn = button("Add backend", () => {
-      this.adding = true;
-      this.render();
-    }, { primary: true, field: "add-backend", icon: "add" });
-    if (this.backends.length === 0) {
-      return h(
-        "div",
-        { class: "plan-empty", attrs: { "data-role": "no-backends" } },
-        h("h3", { text: "No backends configured" }),
-        h("p", { text: "Nothing is dispatched until you add a backend that serves at least one model." }),
-        this.adding ? addForm : addBtn
-      );
-    }
-    return section(
-      "Backends",
-      h("div", { class: "section-header" }, h("span", { class: "field-hint", text: `${this.backends.length} configured` }), this.adding ? null : addBtn),
-      addForm,
-      h("div", { class: "profile-list profile-grid" }, ...this.backends.map((b) => this.card(b)))
-    );
-  }
   // ─── Role candidates ─────────────────────────────────────────────────────
+  bulkEditor() {
+    return buildBulkEditor({
+      backends: this.backends,
+      editors: this.rolesHost,
+      onCatalogUpdate: (update) => {
+        this.bulkUpdate = update;
+      },
+      hasDraft: (role) => this.drafts.has(role),
+      append: (body) => this.deps.appendCandidates(body, { quiet: true }),
+      refresh: () => this.refreshCandidates()
+    });
+  }
   serverRows(role) {
     return this.candidates.filter((c) => c.scope === "global" && c.role === role).sort((a, b) => a.position - b.position).map((c) => ({ backend: c.backend, model: c.model, optIn: true }));
   }
   roleEditor(role) {
     return buildRoleEditor({
       role,
+      onRefresh: (fn) => this.roleUpdates.set(role, fn),
       backends: this.backends,
       rows: () => this.drafts.get(role) ?? this.serverRows(role),
       hasDraft: () => this.drafts.has(role),
@@ -2974,16 +3484,11 @@ var BackendsView = class {
       emptyNote: "No candidates: this role has no eligible backend and its stages wait."
     });
   }
-  candidatesSection() {
-    return section(
-      "Role candidates",
-      h("p", { class: "field-hint", text: "Tried in order; a paid model is used only when you list it here and opt in." }),
-      h("div", { class: "profile-list" }, ...ROLES.map((r) => this.roleEditor(r)))
-    );
-  }
   async drawLimits() {
     void this.limitsAuto?.flush();
     const slug = this.limitsSlug;
+    const seq = ++this.limitRead;
+    this.limitInputs = /* @__PURE__ */ new Map();
     if (!slug) {
       replace(this.limitsHost, h("p", { class: "field-hint", text: "No projects yet." }));
       return;
@@ -2994,8 +3499,11 @@ var BackendsView = class {
     } catch {
       return;
     }
+    if (this.disposed || seq !== this.limitRead) return;
+    this.limitValues = overrides;
     const errors = new FormErrors();
     const inputs = /* @__PURE__ */ new Map();
+    this.limitInputs = inputs;
     const rows = LIMIT_FIELDS.map((f) => {
       const input = textInput(f.key, overrides[f.key] ?? "", { placeholder: `inherit (${String(this.globals[f.key] ?? "")})` });
       inputs.set(f.key, input);
@@ -3009,7 +3517,8 @@ var BackendsView = class {
     const save = async () => {
       errors.clear();
       try {
-        await this.deps.putLimits(slug, read(), { quiet: true });
+        const saved = await this.deps.putLimits(slug, read(), { quiet: true });
+        if (seq === this.limitRead) this.limitValues = saved.limits ?? {};
       } catch (err) {
         errors.show(err);
         return false;
@@ -3022,14 +3531,6 @@ var BackendsView = class {
     replace(this.limitsHost, box, errors.general, h("div", { class: "settings-actions" }, auto.status));
     auto.watch(box);
   }
-  limitsSection() {
-    const pick = selectInput("project", this.projects.map((p) => [p.slug, p.slug]), this.limitsSlug);
-    pick.addEventListener("change", () => {
-      this.limitsSlug = pick.value;
-      void this.drawLimits();
-    });
-    return section("Project limits", fieldRow("Project", pick).el, this.limitsHost);
-  }
   // ─── Whole view ──────────────────────────────────────────────────────────
   /** The configuration file section: export, and a previewed import (H13). The panel keeps its state across renders. */
   configSection() {
@@ -3039,33 +3540,151 @@ var BackendsView = class {
     }
     return section("Configuration file", this.configPanel.el);
   }
-  render() {
-    if (!this.loaded) {
-      replace(this.host, h("p", { class: "field-hint", text: "Loading backends\u2026" }));
-      return;
+  changed(key, value) {
+    const signature = JSON.stringify(value);
+    if (this.signatures.get(key) === signature) return false;
+    this.signatures.set(key, signature);
+    return true;
+  }
+  drawCards() {
+    for (const [name, slot] of this.cards) {
+      if (this.backends.some((b) => b.name === name)) continue;
+      this.cardsHost.removeChild(slot);
+      this.cards.delete(name);
+      this.signatures.delete("card:" + name);
+      this.panels.get(name)?.unmount();
+      this.panels.delete(name);
     }
-    const warn = this.warnings.length === 0 ? null : h(
-      "div",
-      { class: "warn-box", attrs: { "data-role": "warnings" } },
-      ...this.warnings.map((w) => h("p", { text: w })),
-      button("Dismiss", () => {
-        this.warnings = [];
-        this.render();
-      }, { field: "dismiss", icon: "remove" })
-    );
-    replace(
-      this.host,
-      h(
+    for (const b of this.backends) {
+      let slot = this.cards.get(b.name);
+      if (!slot) {
+        slot = h("div");
+        this.cards.set(b.name, slot);
+        this.cardsHost.appendChild(slot);
+      }
+      const state = this.editing.has(b.name) ? "editing" : this.retiring.has(b.name) ? "retiring" : [
+        b,
+        this.checks.get(b.name),
+        this.evals.get(b.name),
+        this.whyNotDelete(b),
+        ...b.models.map((m) => {
+          const key = b.name + "\0" + m.model;
+          const rest = this.rests.get(key);
+          return [rest && rest.until > Date.now() ? rest : null, this.holds.has(key)];
+        })
+      ];
+      const active2 = document.activeElement;
+      if (Array.isArray(state) && active2 && ["INPUT", "SELECT", "TEXTAREA"].includes(active2.tagName) && slot.contains(active2)) {
+        if (!this.deferredCards.has(active2)) {
+          this.deferredCards.add(active2);
+          active2.addEventListener("blur", () => {
+            this.deferredCards.delete(active2);
+            queueMicrotask(() => {
+              if (!this.disposed) this.drawCards();
+            });
+          }, { once: true });
+        }
+        continue;
+      }
+      if (this.changed("card:" + b.name, state)) replace(slot, this.card(b));
+    }
+  }
+  render() {
+    if (!this.loaded) return;
+    if (!this.shellReady) {
+      this.projectPicker.addEventListener("change", () => {
+        this.limitsSlug = this.projectPicker.value;
+        void this.drawLimits();
+      });
+      replace(this.host, h(
         "div",
         { class: "settings-host" },
-        warn,
-        this.backendsSection(),
-        this.meteredUsageSection(),
-        this.backends.length > 0 ? this.candidatesSection() : null,
-        this.projects.length > 0 || this.backends.length > 0 ? this.limitsSection() : null,
+        this.warningsHost,
+        section("Backends", this.backendHeader, this.addHost, this.cardsHost),
+        this.usageHost,
+        section(
+          "Role candidates",
+          h("p", { class: "field-hint", text: "Tried in order; a paid model is used only when you list it here and opt in." }),
+          this.bulkHost,
+          this.rolesHost
+        ),
+        section("Project limits", fieldRow("Project", this.projectPicker).el, this.limitsHost),
         this.configSection()
-      )
+      ));
+      this.shellReady = true;
+    }
+    if (this.changed("warnings", this.warnings)) replace(
+      this.warningsHost,
+      this.warnings.length ? h(
+        "div",
+        { class: "warn-box", attrs: { "data-role": "warnings" } },
+        ...this.warnings.map((w) => h("p", { text: w })),
+        button("Dismiss", () => {
+          this.warnings = [];
+          this.render();
+        }, { field: "dismiss", icon: "remove" })
+      ) : null
     );
+    if (this.changed("header", [this.backends.length, this.adding])) {
+      replace(
+        this.backendHeader,
+        this.backends.length ? h("span", { class: "field-hint", text: `${this.backends.length} configured` }) : h(
+          "div",
+          { class: "plan-empty", attrs: { "data-role": "no-backends" } },
+          h("h3", { text: "No backends configured" }),
+          h("p", { text: "Nothing is dispatched until you add a backend that serves at least one model." })
+        ),
+        this.adding ? null : button(
+          "Add backend",
+          () => {
+            this.adding = true;
+            this.render();
+          },
+          { primary: true, field: "add-backend", icon: "add" }
+        )
+      );
+    }
+    if (this.changed("adding", this.adding)) replace(
+      this.addHost,
+      this.adding ? this.backendForm(null, () => {
+        this.adding = false;
+        void this.refresh("backends", "runtime", "checks:*");
+      }) : null
+    );
+    this.drawCards();
+    if (this.changed("usage", [...this.usage.values()])) replace(this.usageHost, this.meteredUsageSection());
+    const catalogChanged = this.changed("choices", this.backends.map((b) => [b.name, b.retired, b.paid, b.models.map((m) => [m.model, m.paid, m.tier, m.tools, m.too_big])]));
+    if (catalogChanged) {
+      if (this.bulkUpdate) this.bulkUpdate(this.backends);
+      else replace(this.bulkHost, this.bulkEditor());
+    }
+    for (const role of ROLES) {
+      const rowsChanged = this.changed("role:" + role, this.serverRows(role));
+      const update = this.roleUpdates.get(role);
+      if (!update) this.rolesHost.appendChild(this.roleEditor(role));
+      else if (rowsChanged || catalogChanged) update(this.backends, catalogChanged);
+    }
+    const slugs = this.projects.map((p) => p.slug);
+    if (this.changed("projects", slugs)) {
+      replace(this.projectPicker, ...slugs.map((slug2) => h("option", { text: slug2, attrs: { value: slug2 } })));
+      const slug = slugs.includes(this.limitsSlug) ? this.limitsSlug : slugs[0] ?? "";
+      this.projectPicker.value = slug;
+      if (slug !== this.limitsSlug || !slug) {
+        this.limitsSlug = slug;
+        void this.drawLimits();
+      }
+    }
+    const stored = this.projects.find((p) => p.slug === this.limitsSlug)?.limits ?? {};
+    if (this.changed("limits", [this.limitsSlug, stored]) && this.limitInputs.size) {
+      for (const [key, input] of this.limitInputs) {
+        if (input.value === (this.limitValues[key] ?? "")) input.value = stored[key] ?? "";
+      }
+      this.limitValues = stored;
+    }
+    for (const [key, input] of this.limitInputs) {
+      const hint = `inherit (${String(this.globals[key] ?? "")})`;
+      if (input.getAttribute("placeholder") !== hint) input.setAttribute("placeholder", hint);
+    }
   }
 };
 function mountBackends(host) {
@@ -3172,6 +3791,7 @@ var Activity = class {
       return;
     }
     if (this.disposed || seq !== this.seq || slug !== this.slug) return;
+    if (JSON.stringify(this.line) === JSON.stringify(line2)) return;
     this.line = line2;
     this.render();
   }
@@ -3373,6 +3993,13 @@ var Board = class {
     this.stopReason = "";
     this.git = null;
     this.editing = false;
+    this.header = h("div");
+    this.left = h("div", { class: "console-left" });
+    this.detailHost = h("div", { class: "board-detail-slot" });
+    this.body = h("div", { class: "console-body" }, this.left, this.detailHost);
+    this.headerKey = "";
+    this.taskKey = "";
+    this.detailKey = "";
     this.detailEl = null;
     this.reasonEl = null;
     this.cleanEl = null;
@@ -3390,7 +4017,7 @@ var Board = class {
   }
   mount() {
     this.off = subscribe((ev) => this.handle(ev));
-    this.stopPoll = startPoll(() => isTransient(this.current?.status), () => this.refresh());
+    this.stopPoll = startPoll(() => isTransient(this.current?.status) || this.runState === "running" && this.current?.run_state === "running", () => this.refresh());
     void this.load();
     return () => {
       this.off?.();
@@ -3446,8 +4073,12 @@ var Board = class {
       this.loaded = true;
       const ef = this.current;
       this.tasks = ef ? await this.deps.tasks(this.slug, ef.id) : [];
-      if (ef && this.selected && this.tasks.some((t) => t.key === this.selected)) this.detail = await this.deps.task(this.slug, ef.id, this.selected);
-      if (ef?.status === "complete" && !this.git && this.gitFailed !== ef.id) {
+      const key = this.selected;
+      if (ef && key && this.tasks.some((t) => t.key === key)) {
+        const detail = await this.deps.task(this.slug, ef.id, key);
+        if (this.selected === key && this.current?.id === ef.id) this.detail = detail;
+      }
+      if (ef?.status === "complete" && !ef.release && !this.git && this.gitFailed !== ef.id) {
         try {
           this.git = await this.deps.gitCommands(this.slug, ef.id, { quiet: true });
         } catch {
@@ -3465,7 +4096,9 @@ var Board = class {
     this.editing = false;
     this.fresh = true;
     try {
-      this.detail = await this.deps.task(this.slug, ef.id, key);
+      const detail = await this.deps.task(this.slug, ef.id, key);
+      if (this.selected !== key || this.current?.id !== ef.id) return;
+      this.detail = detail;
     } catch {
       return;
     }
@@ -3712,67 +4345,73 @@ var Board = class {
       replace(this.host, h("div", { class: "plan-empty" }, h("h3", { text: "No effort yet" }), h("p", { text: "Create an effort on the FRD tab; its tasks appear here once the queue is approved." })));
       return;
     }
+    if (this.body.parentNode !== this.host) replace(this.host, this.header, this.body);
     const { pct: pct2, text } = progressText(counts(this.tasks));
-    const bar = h("div", { class: "progress-bar-wrap" }, h("div", { class: "progress-bar", attrs: { style: `width: ${pct2}%` } }));
     const typed = (this.reasonEl?.value ?? "") !== "" || this.cleanEl?.checked === true;
-    const keep = !this.fresh && this.detailEl !== null && (this.editing || typed);
+    const detailKey = JSON.stringify(this.detail);
+    const keep = !this.fresh && this.detailEl !== null && (this.editing || typed || detailKey === this.detailKey);
     if (!keep) {
       this.reasonEl = null;
       this.cleanEl = null;
       this.detailEl = this.detailPane();
+      replace(this.detailHost, this.detailEl);
+      this.detailKey = detailKey;
     }
     this.fresh = false;
-    const controls = buttonsFor(this.runState).map((b) => button(b.label, () => void this.control(b.op), { primary: b.primary, op: b.op, icon: b.icon, word: b.word }));
-    replace(
-      this.host,
-      effortBar(this.slug, this.efforts, ef, (id) => {
-        this.current = this.efforts.find((e) => e.id === id);
-        void this.load();
-      }, { deps: this.yolo, onChanged: () => void this.refresh() }),
-      h(
-        "div",
-        { class: "console-header" },
-        h("span", { class: "pane-title", text: "Progress" }),
-        bar,
-        h("span", { class: "progress-pct", text }),
-        chip(this.runState),
-        ef.run_state !== this.runState && ef.run_state === "running" ? h("span", { class: "field-hint", text: "was running before restart", attrs: { "data-role": "was-running" } }) : null,
-        ...controls
-      ),
-      ef.status === "complete" ? mergeCard(ef, this.git, this.deps.copy) : null,
-      ef.budget ? budgetBar(ef.budget) : null,
-      this.runState === "stopped" && this.stopReason === "budget" ? h(
-        "div",
-        { class: "warn-box", attrs: { "data-role": "budget-stop" } },
-        h("p", { text: "The run was stopped because the effort used up its budget. Nothing failed: raise the budget on the FRD tab and start the run again." })
-      ) : null,
-      h(
-        "div",
-        { class: "console-body" },
+    const headerKey = JSON.stringify([this.efforts, ef.id, this.runState, this.stopReason, this.git, pct2, text]);
+    if (this.headerKey !== headerKey) {
+      this.headerKey = headerKey;
+      const bar = h("div", { class: "progress-bar-wrap" }, h("div", { class: "progress-bar", attrs: { style: `width: ${pct2}%` } }));
+      const controls = buttonsFor(this.runState).map((b) => button(b.label, () => void this.control(b.op), { primary: b.primary, op: b.op, icon: b.icon, word: b.word }));
+      replace(
+        this.header,
+        effortBar(this.slug, this.efforts, ef, (id) => {
+          this.current = this.efforts.find((e) => e.id === id);
+          void this.load();
+        }, { deps: this.yolo, onChanged: () => void this.refresh() }),
         h(
           "div",
-          { class: "console-left" },
-          h("h3", { class: "pane-title", text: "Tasks" }),
-          this.tasks.length === 0 ? h("p", { class: "field-hint", text: ef.queue ? "The queue has no tasks." : "No queue yet: plan, compile and approve the queue first." }) : h("ul", { class: "task-list" }, ...this.tasks.map((t) => h(
-            "li",
-            { class: `task-item status-${statusKey(t.status)}` + (t.key === this.selected ? " selected" : ""), attrs: { "data-task": t.key }, on: {
-              click: () => void this.select(t.key)
-            } },
-            h("div", { class: "task-item-title", text: t.title }),
-            h("div", { class: "task-item-meta" }, chip(t.status), h("span", { text: `${t.key} \xB7 attempts ${t.attempts}` })),
-            t.waiting_reason ? h("div", { class: "task-item-meta", text: t.waiting_reason }) : null,
-            t.current ? h("div", { class: "task-item-meta", text: `${t.current.role} \xB7 ${t.current.backend}/${t.current.model}` }) : null
-          )))
+          { class: "console-header" },
+          h("span", { class: "pane-title", text: "Progress" }),
+          bar,
+          h("span", { class: "progress-pct", text }),
+          chip(this.runState),
+          ef.run_state !== this.runState && ef.run_state === "running" ? h("span", { class: "field-hint", text: "was running before restart", attrs: { "data-role": "was-running" } }) : null,
+          ...controls
         ),
-        this.detailEl
-      )
-    );
+        ef.status === "complete" || ef.release ? mergeCard(ef, this.git, this.deps.copy) : null,
+        ef.budget ? budgetBar(ef.budget) : null,
+        this.runState === "stopped" && this.stopReason === "budget" ? h(
+          "div",
+          { class: "warn-box", attrs: { "data-role": "budget-stop" } },
+          h("p", { text: "The run was stopped because the effort used up its budget. Nothing failed: raise the budget on the FRD tab and start the run again." })
+        ) : null
+      );
+    }
+    const taskKey = JSON.stringify([this.tasks, this.selected, !!ef.queue]);
+    if (this.taskKey !== taskKey) {
+      this.taskKey = taskKey;
+      replace(
+        this.left,
+        h("h3", { class: "pane-title", text: "Tasks" }),
+        this.tasks.length === 0 ? h("p", { class: "field-hint", text: ef.queue ? "The queue has no tasks." : "No queue yet: plan, compile and approve the queue first." }) : h("ul", { class: "task-list" }, ...this.tasks.map((t) => h(
+          "li",
+          { class: `task-item status-${statusKey(t.status)}` + (t.key === this.selected ? " selected" : ""), attrs: { "data-task": t.key }, on: {
+            click: () => void this.select(t.key)
+          } },
+          h("div", { class: "task-item-title", text: t.title }),
+          h("div", { class: "task-item-meta" }, chip(t.status), h("span", { text: `${t.key} \xB7 attempts ${t.attempts}` })),
+          t.waiting_reason ? h("div", { class: "task-item-meta", text: t.waiting_reason }) : null,
+          t.current ? h("div", { class: "task-item-meta", text: `${t.current.role} \xB7 ${t.current.backend}/${t.current.model}` }) : null
+        )))
+      );
+    }
   }
 };
 function mountBoard(host, slug) {
   const panel = document.getElementById("stream-panel");
   if (!panel) throw new Error("board: #stream-panel is missing from the page");
-  return new Board(host, panel, slug, defaultBoardDeps(), defaultStreamDeps()).mount();
+  return withPeerVisibility(host, (local) => new Board(local, panel, slug, defaultBoardDeps(), defaultStreamDeps()).mount(), slug);
 }
 
 // web/agentflow/js/history.ts
@@ -3816,7 +4455,9 @@ var History = class {
   }
   async load() {
     try {
-      this.efforts = await this.deps.efforts(this.slug);
+      const efforts = await this.deps.efforts(this.slug);
+      if (this.loaded && JSON.stringify(efforts) === JSON.stringify(this.efforts)) return;
+      this.efforts = efforts;
     } catch {
       if (!this.loaded) return;
     }
@@ -4006,6 +4647,7 @@ var PlanViewer = class {
     this.ticker = null;
     this.elapsedEl = null;
     this.since = 0;
+    this.lastView = "";
   }
   mount() {
     this.off = subscribe((ev) => {
@@ -4245,6 +4887,9 @@ var PlanViewer = class {
     );
   }
   render() {
+    const next = JSON.stringify([this.loaded, this.efforts, this.current, this.state, this.rounds, this.round, this.tab, this.latestDoc, this.viewing, this.revisions, this.plannerDoc()]);
+    if (next === this.lastView) return;
+    this.lastView = next;
     if (this.disposed) return;
     if (!this.loaded) {
       replace(this.host, h("p", { class: "field-hint", text: "Loading efforts\u2026" }));
@@ -4440,6 +5085,8 @@ var FrdEditor = class {
     this.partErrors = /* @__PURE__ */ new Map();
     this.splitError = "";
     this.disposed = false;
+    this.docRequest = 0;
+    this.lastDocSnapshot = "";
     this.ticker = null;
     this.clocks = [];
     this.auto = null;
@@ -4449,9 +5096,9 @@ var FrdEditor = class {
   mount() {
     this.off = subscribe((ev) => {
       const mine = "project" in ev && ev.project === this.slug;
-      if (!this.dirty && (ev.type === "state.changed" || mine && (ev.type === "effort.update" || ev.type === "project.update"))) void this.load();
+      if (!this.editing && !this.dirty && (ev.type === "state.changed" || mine && (ev.type === "effort.update" || ev.type === "project.update"))) void this.load(true);
     });
-    this.stopPoll = startPoll(() => !this.dirty && (isTransient(this.current?.status) || this.draft?.state === "running"), () => this.load());
+    this.stopPoll = startPoll(() => !this.editing && !this.dirty && (isTransient(this.current?.status) || this.draft?.state === "running"), () => this.load(true));
     void this.load();
     return () => {
       this.disposed = true;
@@ -4463,26 +5110,27 @@ var FrdEditor = class {
       this.stopPoll = null;
     };
   }
-  async load() {
+  async load(background = false) {
     try {
-      this.efforts = await this.deps.efforts(this.slug);
+      const efforts = await this.deps.efforts(this.slug);
+      if (this.disposed || background && (this.editing || this.dirty)) return;
+      this.efforts = efforts;
     } catch {
       if (!this.loaded) return;
     }
     this.loaded = true;
     this.current = chooseEffort(this.slug, this.efforts);
-    await this.loadDoc();
+    await this.loadDoc(background);
   }
-  async loadDoc() {
-    this.latest = null;
-    this.viewing = null;
-    this.revisions = [];
-    this.dirty = false;
+  async loadDoc(background = false) {
+    const request = ++this.docRequest;
     const ef = this.current;
     if (ef) {
+      let latest = null;
+      let revisions = [];
       try {
-        this.latest = await this.deps.frd(this.slug, ef.id, { quiet: true });
-        this.revisions = await this.deps.frdRevisions(this.slug, ef.id);
+        latest = await this.deps.frd(this.slug, ef.id, { quiet: true });
+        revisions = await this.deps.frdRevisions(this.slug, ef.id);
       } catch (err) {
         if (!(err instanceof ApiError && err.status === 404)) void alertDialog2(err instanceof Error ? err.message : String(err));
       }
@@ -4491,10 +5139,17 @@ var FrdEditor = class {
       const [draft, dod, size2, parts] = await Promise.all([
         this.deps.draftState(this.slug, ef.id, q).catch(none),
         this.deps.definitionOfDone(this.slug, q).catch(none),
-        this.latest ? this.deps.frdSize(this.slug, ef.id, q).catch(none) : null,
+        latest ? this.deps.frdSize(this.slug, ef.id, q).catch(none) : null,
         this.deps.frdParts(this.slug, ef.id, q).catch(none)
       ]);
-      if (this.disposed) return;
+      if (this.disposed || request !== this.docRequest || background && (this.dirty || this.editing)) return;
+      const snapshot = JSON.stringify([this.efforts, ef.id, latest, revisions, draft, dod, size2, parts]);
+      if (background && snapshot === this.lastDocSnapshot) return;
+      this.lastDocSnapshot = snapshot;
+      this.latest = latest;
+      this.revisions = revisions;
+      if (!background) this.viewing = null;
+      this.dirty = false;
       if (this.draft?.state === "running" && draft?.state === "idle" && this.draft.purpose !== "split" && this.draft.purpose !== "polish" && this.desc.trim() === this.sentDesc) this.desc = "";
       this.draft = draft;
       this.draftError = "";
@@ -4507,6 +5162,11 @@ var FrdEditor = class {
       });
       this.armAuto();
     } else {
+      if (background && this.lastDocSnapshot === "empty") return;
+      this.lastDocSnapshot = "empty";
+      this.latest = this.viewing = null;
+      this.revisions = [];
+      this.dirty = false;
       this.form = null;
       this.auto?.stop();
     }
@@ -4975,6 +5635,7 @@ var QueueApproval = class {
     this.errors = new FormErrors();
     this.off = null;
     this.stopPoll = null;
+    this.lastView = "";
   }
   mount() {
     this.off = subscribe((ev) => {
@@ -5067,6 +5728,9 @@ var QueueApproval = class {
     );
   }
   render() {
+    const next = JSON.stringify([this.loaded, this.efforts, this.current?.id, this.queue]);
+    if (next === this.lastView) return;
+    this.lastView = next;
     if (!this.loaded) {
       replace(this.host, h("p", { class: "field-hint", text: "Loading efforts\u2026" }));
       return;
@@ -5134,6 +5798,7 @@ var defaultProjectDeps = () => ({
   backends: api.backends,
   candidates: api.candidates,
   putProjectCandidates: api.putProjectCandidates,
+  appendProjectCandidates: api.appendProjectCandidates,
   clearProjectCandidates: api.clearProjectCandidates,
   definitionOfDone: api.definitionOfDone,
   confirm: (m, label = "Confirm") => confirmDialog8(m, { confirmLabel: label }),
@@ -5168,6 +5833,7 @@ var ProjectForm = class {
     this.cands = [];
     this.drafts = /* @__PURE__ */ new Map();
     this.rolesHost = h("div");
+    this.roleCards = /* @__PURE__ */ new Map();
     /** Definition of done: the detected list, and the override rows once the project has or starts one. */
     this.dodDetected = [];
     this.dodRows = null;
@@ -5187,6 +5853,8 @@ var ProjectForm = class {
     this.drawRepo();
     this.scope = selectInput("model_scope", SCOPES, p?.model_scope ?? "local");
     this.baseBranch = textInput("base_branch", p?.base_branch ?? "", { placeholder: "feature/diplomacy-screen" });
+    this.releaseBranch = textInput("release_branch", p?.release_branch ?? "");
+    this.releaseBranch.addEventListener("input", () => this.bump());
     this.baseBranch.addEventListener("input", () => this.bump());
     this.maxRunning = textInput("max_running_efforts", String(p?.max_running_efforts ?? 1), { type: "number", placeholder: "1" });
     this.maxRunning.addEventListener("input", () => this.bump());
@@ -5252,6 +5920,7 @@ var ProjectForm = class {
       repo_path: this.repoPath,
       model_scope: this.scope.value,
       base_branch: this.baseBranch.value.trim(),
+      release_branch: this.releaseBranch.value.trim(),
       max_running_efforts: Number(this.maxRunning.value) || 1,
       feedback_cmds: this.cmds.read().filter((c) => c !== ""),
       cleanup_enabled: this.cleanup.checked,
@@ -5265,7 +5934,7 @@ var ProjectForm = class {
   async save() {
     this.errors.clear();
     const body = this.body();
-    const attempt = () => this.mode.project ? this.deps.patchProject(this.mode.project.slug, { repo_path: body.repo_path, model_scope: body.model_scope, base_branch: body.base_branch, max_running_efforts: body.max_running_efforts, feedback_cmds: body.feedback_cmds, cleanup_enabled: body.cleanup_enabled, plugins: body.plugins, toolchains: body.toolchains, feedback_env: body.feedback_env, verify_in_copy: body.verify_in_copy, ...this.dodPatch() }, { quiet: true }) : this.deps.createProject(body, { quiet: true });
+    const attempt = () => this.mode.project ? this.deps.patchProject(this.mode.project.slug, { repo_path: body.repo_path, model_scope: body.model_scope, base_branch: body.base_branch, release_branch: body.release_branch, max_running_efforts: body.max_running_efforts, feedback_cmds: body.feedback_cmds, cleanup_enabled: body.cleanup_enabled, plugins: body.plugins, toolchains: body.toolchains, feedback_env: body.feedback_env, verify_in_copy: body.verify_in_copy, ...this.dodPatch() }, { quiet: true }) : this.deps.createProject(body, { quiet: true });
     let saved;
     try {
       saved = await attempt();
@@ -5296,7 +5965,7 @@ var ProjectForm = class {
     this.errors.clear();
     const b = this.body();
     try {
-      await this.deps.patchProject(p.slug, { repo_path: b.repo_path, model_scope: b.model_scope, base_branch: b.base_branch, max_running_efforts: b.max_running_efforts, feedback_cmds: b.feedback_cmds, cleanup_enabled: b.cleanup_enabled, plugins: b.plugins, toolchains: b.toolchains, feedback_env: b.feedback_env, verify_in_copy: b.verify_in_copy, ...this.dodPatch() }, { quiet: true });
+      await this.deps.patchProject(p.slug, { repo_path: b.repo_path, model_scope: b.model_scope, base_branch: b.base_branch, release_branch: b.release_branch, max_running_efforts: b.max_running_efforts, feedback_cmds: b.feedback_cmds, cleanup_enabled: b.cleanup_enabled, plugins: b.plugins, toolchains: b.toolchains, feedback_env: b.feedback_env, verify_in_copy: b.verify_in_copy, ...this.dodPatch() }, { quiet: true });
     } catch (err) {
       this.errors.show(err);
       return false;
@@ -5349,33 +6018,35 @@ var ProjectForm = class {
     const slug = this.mode.project?.slug;
     return this.cands.filter((c) => c.scope === "project" && c.project === slug && c.role === role).sort((a, b) => a.position - b.position).map((c) => ({ backend: c.backend, model: c.model, optIn: true }));
   }
-  drawRoles() {
+  drawRoles(roles = ROLES) {
     const p = this.mode.project;
     if (!p) return;
-    replace(this.rolesHost, ...ROLES.map((role) => {
+    for (const role of roles) {
       const overridden = this.projectRows(role).length > 0;
       const global = this.cands.filter((c) => c.scope === "global" && c.role === role).sort((a, b) => a.position - b.position);
-      return h(
-        "div",
-        {},
-        buildRoleEditor({
-          role,
-          backends: this.backends,
-          rows: () => this.drafts.get(role) ?? this.projectRows(role),
-          hasDraft: () => this.drafts.has(role),
-          setDraft: (rows) => {
-            if (rows) this.drafts.set(role, rows);
-            else this.drafts.delete(role);
-          },
-          save: async (body) => {
-            this.cands = await this.deps.putProjectCandidates(p.slug, role, body, { quiet: true });
-            this.deps.notify(`Saved ${role} override for ${p.slug}`);
-          },
-          emptyNote: global.length ? `Uses the global list: ${global.map((c) => `${c.backend}/${c.model}`).join(", ")}` : "Uses the global list, which is empty.",
-          extra: overridden ? [button("Use global list", () => void this.clearRole(role), { field: "clear-override", icon: "retry", word: true })] : []
-        })
-      );
-    }));
+      let card = this.roleCards.get(role);
+      if (!card) {
+        card = h("div");
+        this.rolesHost.appendChild(card);
+        this.roleCards.set(role, card);
+      }
+      replace(card, buildRoleEditor({
+        role,
+        backends: this.backends,
+        rows: () => this.drafts.get(role) ?? this.projectRows(role),
+        hasDraft: () => this.drafts.has(role),
+        setDraft: (rows) => {
+          if (rows) this.drafts.set(role, rows);
+          else this.drafts.delete(role);
+        },
+        save: async (body) => {
+          this.cands = await this.deps.putProjectCandidates(p.slug, role, body, { quiet: true });
+          this.deps.notify(`Saved ${role} override for ${p.slug}`);
+        },
+        emptyNote: global.length ? `Uses the global list: ${global.map((c) => `${c.backend}/${c.model}`).join(", ")}` : "Uses the global list, which is empty.",
+        extra: overridden ? [button("Use global list", () => void this.clearRole(role), { field: "clear-override", icon: "retry", word: true })] : []
+      }));
+    }
   }
   async clearRole(role) {
     const p = this.mode.project;
@@ -5387,7 +6058,7 @@ var ProjectForm = class {
       return;
     }
     this.drafts.delete(role);
-    this.drawRoles();
+    this.drawRoles([role]);
   }
   unregisterButton(p) {
     const why = unregisterBlock(p);
@@ -5425,6 +6096,7 @@ var ProjectForm = class {
           e.add("repo_path", fieldRow("Repository", this.repoBtn, "A git repository on this machine; if the folder is not one you are offered git init")).el,
           e.add("model_scope", fieldRow("Model scope", this.scope, "local keeps this project off hosted backends")).el,
           e.add("base_branch", fieldRow("Base branch", this.baseBranch, "A new effort fetches and starts from this branch tip (AF-15); empty uses the clone HEAD")).el,
+          e.add("release_branch", fieldRow("Local release branch", this.releaseBranch, "Leave blank to merge completed efforts manually.")).el,
           e.add("max_running_efforts", fieldRow("Max running efforts", this.maxRunning, "How many efforts of this project may run at once; auto-start uses it as the per-project cap (AF-15)")).el,
           e.add("cleanup_enabled", fieldRow(
             "Cleanup pass",
@@ -5471,6 +6143,20 @@ var ProjectForm = class {
       p ? section(
         "Role preferences",
         h("p", { class: "field-hint", text: "Override the global candidate list for one role in this project; a role without an override uses the global list." }),
+        buildBulkEditor({
+          backends: this.backends,
+          project: p.slug,
+          editors: this.rolesHost,
+          hasDraft: (role) => this.drafts.has(role),
+          append: (body) => this.deps.appendProjectCandidates(p.slug, body, { quiet: true }),
+          refresh: async (roles) => {
+            const next = await this.deps.candidates();
+            const lists = (rows, role) => rows.filter((c) => c.role === role && (c.scope === "global" || c.project === p.slug));
+            const changed2 = roles.filter((role) => JSON.stringify(lists(this.cands, role)) !== JSON.stringify(lists(next, role)));
+            this.cands = next;
+            this.drawRoles(changed2);
+          }
+        }),
         this.rolesHost
       ) : h("p", { class: "field-hint", text: "Role preferences can be set once the project exists." })
     );
@@ -5534,24 +6220,30 @@ function mountProjectTab(host, wanted2) {
         text: t.label,
         attrs: { type: "button", "data-sub": t.id, disabled: why !== "", title: why || void 0, "aria-disabled": why !== "" ? "true" : void 0 },
         on: { click: () => {
-          if (blocked.has(t.id)) return;
+          if (blocked.has(t.id) || sub === t.id) return;
           sub = t.id;
           showSub();
         } }
       });
     }));
   };
+  let blockRequest = 0;
   const readBlocks = async () => {
+    const request = ++blockRequest;
     let efforts = [];
     if (slug) {
       try {
         efforts = await api.efforts(slug);
       } catch {
-        efforts = [];
+        return false;
       }
     }
+    if (disposed || request !== blockRequest) return false;
     const ef = chooseEffort(slug, efforts);
-    blocked = new Map(SUB_TABS.map((t) => [t.id, subTabBlock(t.id, ef)]).filter(([, why]) => why !== ""));
+    const next = new Map(SUB_TABS.map((t) => [t.id, subTabBlock(t.id, ef)]).filter(([, why]) => why !== ""));
+    if (blocked.size === next.size && [...next].every(([id, why]) => blocked.get(id) === why)) return false;
+    blocked = next;
+    return true;
   };
   const showSub = () => {
     closeSub();
@@ -5565,16 +6257,19 @@ function mountProjectTab(host, wanted2) {
       drawBar();
     }
     const tab = SUB_TABS.find((t) => t.id === sub) ?? SUB_TABS[0];
-    replace(body);
-    dispose2 = tab.mount(body, slug);
+    const mount = h("div", { class: "view-mount" });
+    replace(body, mount);
+    dispose2 = tab.mount(mount, slug);
   };
+  let navigation = 0;
   const reload = async () => {
+    const token = ++navigation;
     try {
       projects = await api.projects();
     } catch {
       projects = [];
     }
-    if (disposed) return;
+    if (disposed || token !== navigation) return;
     if (!projects.some((p) => p.slug === slug)) {
       slug = projects[0]?.slug ?? "";
       remember(slug);
@@ -5584,13 +6279,16 @@ function mountProjectTab(host, wanted2) {
     picker.value = slug;
     activity.setProject(slug);
     await readBlocks();
-    if (disposed) return;
+    if (disposed || token !== navigation) return;
     showSub();
   };
   const showForm = (project) => {
+    navigation++;
     closeSub();
     replace(bar);
-    showProjectForm(body, { project }, (saved) => {
+    const mount = h("div", { class: "view-mount" });
+    replace(body, mount);
+    showProjectForm(mount, { project }, (saved) => {
       if (saved) {
         slug = saved;
         remember(saved);
@@ -5599,11 +6297,12 @@ function mountProjectTab(host, wanted2) {
     });
   };
   picker.addEventListener("change", () => {
+    const token = ++navigation;
     slug = picker.value;
     remember(slug);
     activity.setProject(slug);
     void readBlocks().then(() => {
-      if (!disposed) showSub();
+      if (!disposed && token === navigation) showSub();
     });
   });
   replace(
@@ -5624,10 +6323,10 @@ function mountProjectTab(host, wanted2) {
     body
   );
   const off = subscribe((ev) => {
-    if (!slug || !["effort.update", "project.update", "state.changed", "task.update"].includes(ev.type)) return;
+    if (!slug || !bar.firstChild || !["effort.update", "project.update", "state.changed", "task.update"].includes(ev.type)) return;
     if ("project" in ev && ev.project !== slug) return;
-    void readBlocks().then(() => {
-      if (disposed || !bar.firstChild) return;
+    void readBlocks().then((changed2) => {
+      if (!changed2 || disposed || !bar.firstChild) return;
       if (blocked.has(sub)) showSub();
       else drawBar();
     });
@@ -5676,6 +6375,7 @@ var StatsView = class {
     this.loaded = false;
     this.disposed = false;
     this.busy = false;
+    this.lastData = "";
   }
   mount() {
     void this.load();
@@ -5693,6 +6393,9 @@ var StatsView = class {
     try {
       const [rows, projects, history] = await Promise.all([this.deps.stats(this.project), this.deps.projects(), this.deps.strikes(this.project)]);
       if (this.disposed) return;
+      const snapshot = JSON.stringify([this.project, rows, projects.map((p) => p.slug), history]);
+      if (snapshot === this.lastData) return;
+      this.lastData = snapshot;
       Object.assign(this, { rows, projects, history, loaded: true });
       this.render();
     } catch {
@@ -5807,225 +6510,335 @@ function mountStats(host) {
   return new StatsView(host, defaultStatsDeps()).mount();
 }
 
-// web/agentflow/js/seatbacklog.ts
-var STATES = ["ready", "fed", "done"];
-function seatsOf(tasks) {
-  return [...new Set(tasks.flatMap((t) => t.eligible_seats))].sort();
-}
-function nextState(state) {
-  if (state === "ready") return "fed";
-  if (state === "fed") return "done";
-  return "";
-}
-var SeatTaskBacklog = class {
-  constructor(host, deps) {
-    this.host = host;
-    this.deps = deps;
-    this.tasks = [];
-    /** the filters; empty means every state, every seat */
-    this.stateFilter = "";
-    this.seatFilter = "";
-    this.msg = "";
-    /** the seats the seat filter offers: every seat in the backlog, not just the filtered rows */
-    this.knownSeats = [];
-    this.seatsLoaded = false;
-    this.disposed = false;
-  }
-  mount() {
-    void this.load();
-    return () => {
-      this.disposed = true;
-    };
-  }
-  unmount() {
-    this.disposed = true;
-  }
-  async load() {
-    try {
-      if (!this.seatsLoaded) {
-        this.knownSeats = seatsOf(await this.deps.seatTasks("", "", { quiet: true }));
-        this.seatsLoaded = true;
-      }
-      this.tasks = await this.deps.seatTasks(this.stateFilter, this.seatFilter, { quiet: true });
-      this.knownSeats = [.../* @__PURE__ */ new Set([...this.knownSeats, ...seatsOf(this.tasks)])].sort();
-    } catch (err) {
-      this.msg = `The seat task backlog is unavailable: ${err instanceof Error ? err.message : String(err)}`;
-    }
-    if (this.disposed) return;
-    this.render();
-    if (this.seatFilter && !this.knownSeats.includes(this.seatFilter)) {
-      this.seatFilter = "";
-      await this.load();
-    }
-  }
-  render() {
-    replace(
-      this.host,
-      h("h3", { text: "Seat task backlog" }),
-      this.msg ? h("p", { class: "field-hint", attrs: { "data-role": "backlog-msg" }, text: this.msg }) : null,
-      this.filters(this.knownSeats),
-      this.tasks.length ? h("ul", { attrs: { "data-role": "seat-backlog" } }, ...this.tasks.map((t) => this.row(t))) : h("p", { class: "field-hint", text: "No seat tasks yet." }),
-      this.form()
-    );
-  }
-  filters(seats) {
-    const select = (field, values, any, pick, set) => {
-      const el = h("select", {
-        attrs: { "data-field": field },
-        on: { change: (ev) => pick(ev.target.value) }
-      }, ...["", ...values].map((v) => h("option", { attrs: { value: v }, text: v || any })));
-      el.value = set;
-      return el;
-    };
-    const refilter = (pick) => (v) => {
-      this.msg = "";
-      pick(v);
-      void this.load();
-    };
-    return h(
-      "div",
-      { class: "row-actions" },
-      select("backlog-state", STATES, "all states", refilter((v) => {
-        this.stateFilter = v;
-      }), this.stateFilter),
-      select("backlog-seat", seats, "any seat", refilter((v) => {
-        this.seatFilter = v;
-      }), this.seatFilter)
-    );
-  }
-  row(t) {
-    const next = nextState(t.state);
-    const facts = [t.state, t.eligible_seats.join(", ") || "any seat", t.priority ? `priority ${t.priority}` : ""];
-    return h(
-      "li",
-      { attrs: { "data-task": String(t.id) } },
-      h("span", { class: "mono", text: `#${t.id}` }),
-      " ",
-      h("strong", { text: t.title }),
-      h("span", { class: "field-hint", text: ` \u2014 ${facts.filter(Boolean).join(" \xB7 ")}` }),
-      next ? h("button", {
-        attrs: { type: "button", "data-role": "backlog-advance", "data-task": String(t.id) },
-        text: next === "fed" ? "Feed" : "Done",
-        on: { click: () => void this.advance(t, next) }
-      }) : null,
-      h("button", {
-        attrs: { type: "button", "data-role": "backlog-delete", "data-task": String(t.id) },
-        text: "Delete",
-        on: { click: () => {
-          if (typeof window === "undefined" || !window.confirm || window.confirm(`Delete #${t.id}?`)) void this.remove(t.id);
-        } }
-      })
-    );
-  }
-  form() {
-    const title = h("input", { attrs: { placeholder: "title", "data-field": "backlog-title" } });
-    const objective = h("input", { attrs: { placeholder: "objective (optional)", "data-field": "backlog-objective" } });
-    const seats = h("input", { attrs: { placeholder: "eligible seats, comma separated", "data-field": "backlog-seats" } });
-    const priority = h("input", { attrs: { type: "number", placeholder: "priority", "data-field": "backlog-priority" } });
-    return h(
-      "section",
-      { class: "seat-add" },
-      h("h3", { text: "Add a seat task" }),
-      title,
-      objective,
-      seats,
-      priority,
-      h("button", {
-        attrs: { type: "button", "data-role": "backlog-add" },
-        text: "Add task",
-        on: { click: () => void this.add(title, objective, seats, priority) }
-      })
-    );
-  }
-  async add(title, objective, seats, priority) {
-    const n = Number(priority.value.trim());
-    const input = {
-      title: title.value.trim(),
-      objective: objective.value.trim() || void 0,
-      eligible_seats: seats.value.split(",").map((s) => s.trim()).filter(Boolean),
-      // An empty or non-numeric priority is left out, so the server's default applies.
-      priority: priority.value.trim() && Number.isFinite(n) ? n : void 0
-    };
-    await this.run(() => this.deps.createSeatTask(input), (created) => `added #${created.id} ${created.title}`);
-  }
-  async advance(t, state) {
-    await this.run(() => this.deps.setSeatTaskState(t.id, state), (updated) => `#${updated.id} is ${updated.state}`);
-  }
-  async remove(id) {
-    await this.run(() => this.deps.deleteSeatTask(id), () => `deleted #${id}`);
-  }
-  /** run sends one change, keeps its outcome in msg, then re-reads the list. */
-  async run(send2, done) {
-    this.msg = "";
-    try {
-      this.msg = done(await send2());
-    } catch (err) {
-      this.msg = err instanceof Error ? err.message : String(err);
-    }
-    await this.load();
-  }
-};
-
 // web/agentflow/js/seatspage.ts
+async function copyText4(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = typeof document.execCommand === "function" && document.execCommand("copy");
+    ta.remove();
+    return !!ok;
+  } catch {
+    return false;
+  }
+}
+function policyLine(p) {
+  if (!p || !p.enabled) return "nudges off";
+  if (p.paused) return "nudges paused";
+  const parts = [`nudges on (${p.trigger || "idle"}`];
+  if (p.idle_minutes > 0) parts.push(`after ${p.idle_minutes}m idle`);
+  if (p.min_gap_minutes > 0) parts.push(`gap ${p.min_gap_minutes}m`);
+  if (p.max_per_hour > 0) parts.push(`max ${p.max_per_hour}/h`);
+  if (p.quiet_hours) parts.push(`quiet ${p.quiet_hours}`);
+  return parts.join(", ") + ")";
+}
 function seatState(s) {
+  if (s.kind === "gui") return "state unknown (no terminal)";
   if (!s.running) return "no session";
   if (s.dead) return "session ended";
   if (s.halt) return `waits for the owner: ${s.halt}`;
   return s.ready ? `at its input box since ${new Date(s.since).toLocaleTimeString()}` : "working";
 }
+function setText(node, value) {
+  if (node.textContent !== value) node.textContent = value;
+}
+function setHidden(node, hidden) {
+  if (node.hasAttribute("hidden") === hidden) return;
+  if (hidden) node.setAttribute("hidden", "");
+  else node.removeAttribute("hidden");
+}
 var SeatsPage = class {
   constructor(host, deps) {
     this.host = host;
     this.deps = deps;
+    this.seats = [];
+    this.report = null;
+    this.mode = "";
     this.msg = "";
-    this.backlogHost = h("div", { attrs: { "data-role": "seat-backlog-panel" } });
+    this.disposed = false;
+    this.viewReady = false;
+    this.loadVersion = 0;
+    this.statusVersion = 0;
+    this.queueVersion = 0;
+    this.queueSeat = "";
+    this.heading = h("h2");
+    this.notice = h("p", { class: "field-hint", attrs: { "data-role": "seats-msg", hidden: true } });
+    this.cardList = h("div", { class: "seat-cards" });
+    this.empty = h("p", { class: "field-hint", text: "No seats registered yet." });
+    this.cards = /* @__PURE__ */ new Map();
+    this.reportHost = h("div");
+    this.reportSignature = "";
+    this.queueView = h("pre", { class: "mono", attrs: { "data-role": "seat-queue-text", hidden: true } });
   }
   mount() {
-    const unmountBacklog = new SeatTaskBacklog(this.backlogHost, this.deps).mount();
     void this.load();
-    return unmountBacklog;
+    this.timer = setInterval(() => {
+      if (!this.disposed) void this.load(true);
+    }, 15e3);
+    const off = subscribe((ev) => {
+      if (ev.type === "seats.update") void this.load(true, true);
+      if (ev.type === "snapshot") void this.load(true);
+    });
+    return () => {
+      this.disposed = true;
+      if (this.timer) clearInterval(this.timer);
+      off();
+    };
   }
-  async load() {
-    let seats = [];
-    let report = null;
+  async load(quiet = false, seatsOnly = false) {
+    if (this.disposed) return;
+    const version = ++this.loadVersion;
+    const readStatus = !seatsOnly || !this.viewReady;
+    if (readStatus) this.statusVersion = version;
     try {
-      const st = await this.deps.coordStatus({ quiet: true });
-      report = st.last_run;
-      seats = await this.deps.externalSeats({ quiet: true });
-      this.render(seats, report, st.enabled ? st.dry_run ? "on, dry run" : "on" : "configured, not running");
+      const [st, seats] = await Promise.all([
+        readStatus ? this.deps.coordStatus({ quiet: true }) : null,
+        this.deps.externalSeats({ quiet: true })
+      ]);
+      if (this.disposed) return;
+      if (st && version === this.statusVersion) {
+        this.report = st.last_run;
+        this.mode = st.enabled ? st.dry_run ? "on, dry run" : "on" : "configured, not running";
+      }
+      if (version === this.loadVersion) this.seats = seats;
+      if (version === this.loadVersion || version === this.statusVersion) this.render();
     } catch (err) {
-      replace(this.host, h("p", { class: "field-hint", text: `The coordinator module is off: ${err instanceof Error ? err.message : String(err)}` }));
+      if (this.disposed || version !== this.loadVersion || quiet && this.viewReady) return;
+      const error = err instanceof Error ? err.message : String(err);
+      if (this.viewReady) this.showMessage(error);
+      else replace(this.host, h("p", { class: "field-hint", text: `The coordinator module is off: ${error}` }));
     }
   }
-  render(seats, report, mode) {
-    replace(
-      this.host,
-      h("h2", { text: `Hand-run seats (coordinator ${mode})` }),
-      this.msg ? h("p", { class: "field-hint", attrs: { "data-role": "seats-msg" }, text: this.msg }) : null,
-      h("ul", { class: "seat-list" }, ...seats.map((s) => h(
-        "li",
-        { attrs: { "data-seat": s.callsign } },
-        h("strong", { text: s.callsign }),
-        h("span", { text: ` (${s.session}) \u2014 ${seatState(s)}${s.current ? `; task ${s.current}` : ""}${s.last_action ? `; ${s.last_action}` : ""}` }),
-        h("button", { text: "Queue", attrs: { type: "button", "data-role": "seat-queue" }, on: { click: () => void this.showQueue(s.callsign) } }),
-        s.nudge ? h("button", { text: "Nudge", attrs: { type: "button", "data-role": "seat-nudge" }, on: { click: () => void this.nudge(s.callsign) } }) : null
-      ))),
-      this.backlogHost,
-      h("h3", { text: report ? `Last pass ${new Date(report.finished).toLocaleString()}${report.dry ? " (dry run)" : ""}` : "No pass yet" }),
-      report?.error ? h("p", { class: "warn-box", text: report.error }) : null,
-      h("ul", { attrs: { "data-role": "coord-decisions" } }, ...(report?.decisions ?? []).map((d) => h("li", { text: `${d.kind} ${d.task ?? ""} ${d.seat ?? ""}: ${d.detail}` }))),
-      h("button", { text: "Dry run now", attrs: { type: "button", "data-role": "coord-dry" }, on: { click: () => void this.dryRun() } })
+  showMessage(message) {
+    this.msg = message;
+    setText(this.notice, message);
+    setHidden(this.notice, !message);
+  }
+  render() {
+    if (!this.viewReady) {
+      replace(
+        this.host,
+        this.heading,
+        this.notice,
+        this.cardList,
+        this.empty,
+        this.addForm(),
+        this.reportHost,
+        h("button", { text: "Dry run now", attrs: { type: "button", "data-role": "coord-dry" }, on: { click: () => void this.dryRun() } }),
+        this.queueView
+      );
+      this.viewReady = true;
+    }
+    setText(this.heading, `Hand-run seats (coordinator ${this.mode})`);
+    this.showMessage(this.msg);
+    const present = new Set(this.seats.map((seat) => seat.callsign));
+    for (const [cs, card] of this.cards) {
+      if (!present.has(cs)) {
+        this.cardList.removeChild(card.el);
+        this.cards.delete(cs);
+      }
+    }
+    if (this.queueSeat && !present.has(this.queueSeat)) {
+      this.queueSeat = "";
+      this.queueVersion++;
+      setHidden(this.queueView, true);
+      this.queueView.textContent = "";
+    }
+    for (const [index, seat] of this.seats.entries()) {
+      let card = this.cards.get(seat.callsign);
+      if (!card) {
+        card = this.card(seat);
+        this.cards.set(seat.callsign, card);
+      }
+      card.update(seat);
+      const at = this.cardList.childNodes[index];
+      if (!at) this.cardList.appendChild(card.el);
+      else if (at !== card.el) this.cardList.insertBefore(card.el, at);
+    }
+    setHidden(this.empty, this.seats.length > 0);
+    const report = this.report;
+    const reportSignature = JSON.stringify([report?.finished, report?.dry, report?.decisions, report?.error]);
+    if (reportSignature !== this.reportSignature) {
+      this.reportSignature = reportSignature;
+      replace(
+        this.reportHost,
+        h("h3", { text: report ? `Last pass ${new Date(report.finished).toLocaleString()}${report.dry ? " (dry run)" : ""}` : "No pass yet" }),
+        report?.error ? h("p", { class: "warn-box", text: report.error }) : null,
+        h("ul", { attrs: { "data-role": "coord-decisions" } }, ...(report?.decisions ?? []).map((d) => h("li", { text: `${d.kind} ${d.task ?? ""} ${d.seat ?? ""}: ${d.detail}` })))
+      );
+    }
+  }
+  card(initial) {
+    let current = initial;
+    const cs = initial.callsign;
+    const heading = h("h3");
+    const state = h("p", { class: "field-hint" });
+    const policy = h("p", { class: "field-hint" });
+    const status = h("p");
+    const messageHost = h("div");
+    const copyHost = h("span");
+    const nudgeHost = h("span");
+    const log = h("div");
+    let logSignature = "";
+    const text = h("textarea", { class: "mono", attrs: { readonly: true, rows: 4, "data-role": "seat-message" } });
+    const empty = h("p", { class: "field-hint", attrs: { "data-role": "seat-empty" }, text: "nothing to send" });
+    const action = (name, label, run) => h("button", { text: label, attrs: { type: "button", "data-role": `seat-${name}`, "data-seat": cs }, on: { click: run } });
+    const copy = action("copy", "Copy", () => void this.copy(current.suggested?.message ?? "", copy));
+    const pause = action("pause", "", () => void this.pause(current));
+    const nudge = action("nudge", "Nudge", () => void this.nudge(cs));
+    const el = h(
+      "section",
+      { class: "seat-card", attrs: { "data-seat": cs } },
+      heading,
+      state,
+      policy,
+      status,
+      messageHost,
+      h(
+        "div",
+        { class: "row-actions" },
+        copyHost,
+        pause,
+        action("queue", "Queue", () => void this.showQueue(cs)),
+        nudgeHost,
+        action("remove", "Remove", () => void this.remove(cs))
+      ),
+      log
+    );
+    return { el, update: (s) => {
+      current = s;
+      setText(heading, `${cs} (${s.kind})`);
+      setText(state, `${s.where} \u2014 ${seatState(s)}; task ${s.current ?? "none"}`);
+      setText(policy, policyLine(s.policy));
+      setText(status, s.suggested?.status ? `status: ${s.suggested.status}` : "");
+      setHidden(status, !status.textContent);
+      setText(pause, s.policy?.paused ? "Resume nudges" : "Pause nudges");
+      const message = s.suggested?.message ?? "";
+      if (text.value !== message) {
+        text.value = message;
+        text.textContent = message;
+      }
+      const messageNode = message ? text : empty;
+      if (messageHost.firstChild !== messageNode) {
+        replace(messageHost, messageNode);
+        replace(copyHost, message ? copy : null);
+      }
+      if (s.nudge !== Boolean(nudgeHost.firstChild)) replace(nudgeHost, s.nudge ? nudge : null);
+      const entries = (s.nudge_log ?? []).slice(-3);
+      const signature = JSON.stringify(entries);
+      if (logSignature !== signature) {
+        logSignature = signature;
+        replace(log, ...entries.map((e) => h("p", {
+          class: "field-hint",
+          text: `nudged ${new Date(e.at).toLocaleString()}${e.typed ? "" : " (not typed)"}: ${e.message.slice(0, 80)}`
+        })));
+      }
+    } };
+  }
+  addForm() {
+    const callsign = h("input", { attrs: { placeholder: "callsign", "data-field": "callsign" } });
+    const kind = h(
+      "select",
+      { attrs: { "data-field": "kind" } },
+      ...["freebuff", "kilo", "opencode", "gui", "other"].map((k) => h("option", { attrs: { value: k }, text: k }))
+    );
+    const where = h("input", { attrs: { placeholder: "tmux session or GUI label", "data-field": "where" } });
+    const queue = h("input", { attrs: { placeholder: "queue file (optional)", "data-field": "queue_file" } });
+    const enabled = h("input", { attrs: { type: "checkbox", "data-field": "enabled" } });
+    return h(
+      "section",
+      { class: "seat-add" },
+      h("h3", { text: "Register a seat" }),
+      callsign,
+      kind,
+      where,
+      queue,
+      h("label", { class: "field-hint" }, enabled, " nudges on"),
+      h("button", {
+        text: "Add seat",
+        attrs: { type: "button", "data-role": "seat-add" },
+        on: { click: () => void this.add(callsign, kind, where, queue, enabled) }
+      })
     );
   }
+  async add(callsign, kind, where, queue, enabled) {
+    const seat = {
+      callsign: callsign.value.trim(),
+      kind: kind.value,
+      where: where.value.trim(),
+      queue_file: queue.value.trim() || void 0,
+      policy: {
+        enabled: enabled.checked,
+        trigger: "both",
+        idle_minutes: 60,
+        min_gap_minutes: 60,
+        max_per_hour: 1
+      }
+    };
+    try {
+      await this.deps.saveSeat(seat);
+      this.msg = `registered ${seat.callsign}`;
+      if (callsign.value.trim() === seat.callsign && kind.value === seat.kind && where.value.trim() === seat.where && queue.value.trim() === (seat.queue_file ?? "") && enabled.checked === seat.policy?.enabled) {
+        callsign.value = where.value = queue.value = "";
+        kind.value = "freebuff";
+        enabled.checked = false;
+      }
+    } catch (err) {
+      this.msg = err instanceof Error ? err.message : String(err);
+    }
+    await this.load(false, true);
+  }
+  async copy(message, b) {
+    const ok = await (this.deps.copy ?? copyText4)(message);
+    b.textContent = ok ? "Copied" : "Copy failed";
+    setTimeout(() => {
+      b.textContent = "Copy";
+    }, 1500);
+  }
+  async pause(s) {
+    try {
+      await this.deps.pauseSeat(s.callsign, !s.policy?.paused);
+      this.msg = `${s.callsign}: nudges ${s.policy?.paused ? "resumed" : "paused"}`;
+    } catch (err) {
+      this.msg = err instanceof Error ? err.message : String(err);
+    }
+    await this.load(false, true);
+  }
+  async remove(cs) {
+    try {
+      await this.deps.deleteSeat(cs);
+      this.msg = `removed ${cs}`;
+    } catch (err) {
+      this.msg = err instanceof Error ? err.message : String(err);
+    }
+    await this.load(false, true);
+  }
   async showQueue(cs) {
+    const version = ++this.queueVersion;
+    if (this.queueSeat !== cs) setHidden(this.queueView, true);
+    this.queueSeat = cs;
     try {
       const q = await this.deps.seatQueue(cs);
-      this.msg = "";
-      await this.load();
-      this.host.append(h("pre", { class: "mono", attrs: { "data-role": "seat-queue-text" }, text: q.text || "(empty)" }));
+      if (this.disposed || version !== this.queueVersion) return;
+      this.showMessage(`${cs} queue: ${q.text ? "read" : "(empty)"}`);
+      setText(this.queueView, q.text || "(empty)");
+      setHidden(this.queueView, false);
     } catch (err) {
-      this.msg = `${cs}: ${err instanceof Error ? err.message : String(err)}`;
-      await this.load();
+      if (this.disposed || version !== this.queueVersion) return;
+      setHidden(this.queueView, true);
+      this.showMessage(`${cs}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   async nudge(cs) {
@@ -6035,7 +6848,7 @@ var SeatsPage = class {
     } catch (err) {
       this.msg = `${cs}: ${err instanceof Error ? err.message : String(err)}`;
     }
-    await this.load();
+    await this.load(false, true);
   }
   async dryRun() {
     try {
@@ -6226,7 +7039,7 @@ var TABS = [
   {
     id: "overview",
     label: "Overview",
-    mount: (host) => new Overview(host, defaultDeps((slug) => showTab("project", slug))).mount()
+    mount: (host) => withPeerVisibility(host, (local) => new Overview(local, defaultDeps((slug) => showTab("project", slug))).mount())
   },
   { id: "project", label: "Project", mount: mountProjectTab },
   { id: "backlog", label: "Backlog", mount: (host) => new Backlog(host, defaultBacklogDeps((slug) => showTab("project", slug))).mount() },
@@ -6244,7 +7057,9 @@ function renderTabs() {
     class: "tab-btn" + (t.id === active ? " active" : ""),
     text: t.label,
     attrs: { type: "button", "data-tab": t.id, role: "tab" },
-    on: { click: () => showTab(t.id) }
+    on: { click: () => {
+      if (active !== t.id) showTab(t.id);
+    } }
   })));
 }
 function showTab(id, arg = "") {
@@ -6254,8 +7069,9 @@ function showTab(id, arg = "") {
   if (typeof dispose === "function") dispose();
   active = id;
   renderTabs();
-  replace(host);
-  dispose = tab.mount(host, arg);
+  const mount = h("div", { class: "view-mount" });
+  replace(host, mount);
+  dispose = tab.mount(mount, arg);
 }
 function initHamburger() {
   const trigger = document.getElementById("hamburger-trigger");

@@ -187,6 +187,13 @@ func (e *Engine) reconcile(ctx context.Context, fromPrevious bool) (ReconcileRep
 			continue
 		}
 		rep.Lost = append(rep.Lost, st.ID)
+		if isReleaseVerify(st) || isReleaseReview(st) {
+			project, err := e.deps.Store.GetEffortProject(ctx, st.Effort)
+			if err == nil {
+				err = e.removeReleaseWorktree(ctx, st, project)
+			}
+			errs = append(errs, err)
+		}
 		if fromPrevious && st.Role == "merge" {
 			if err := e.undoLostMerge(ctx, st.ID); err != nil {
 				errs = append(errs, err)
