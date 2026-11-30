@@ -1155,3 +1155,51 @@ func TestUnavailableCoordinatorModelIsAlsoSkippedByPlanner(t *testing.T) {
 		t.Fatalf("planner picked %+v after coordinator crash, reason %q, error %v", picked, reason, err)
 	}
 }
+
+// A replacement repair worker and its reviewer must both receive the current
+// task after historical findings, including when the task was edited between attempts.
+func TestRepairHonorsCurrentCoordinatorGuidance(t *testing.T) {
+	const old = "Restore revision old-111 for the panel."
+	const other = "Keep the independent decode regression covered."
+	const current = "COORDINATOR NOTE (for worker AND reviewer): Preserve revision new-222 and its scroll behavior."
+	defs := chainDefs()[:1]
+	defs[0].Prompt = "Implement the panel. " + old
+	c := newChainRun(t, nil, defs)
+	result, _ := json.Marshal(schema.ReviewOut{
+		Verdict: "repair", Summary: "panel needs repair", RepairPrompt: old,
+		Issues: []schema.Issue{{Severity: "major", Description: other, File: "T1.txt"}},
+	})
+	c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork}, runner.Step{Reply: workerOK, Edit: writeWork})
+	c.fake.Script("reviewer", runner.Step{Reply: string(result)}, runner.Step{Reply: reviewPass})
+	c.runAttempts(1)
+	defs[0].Prompt += "\n\n" + current
+	q, err := c.st.EditTask(context.Background(), "coordinator", c.effort, defs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.st.ApproveQueue(context.Background(), "coordinator", c.effort, q.Hash); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.eng.Runs().RunOne(context.Background(), "coordinator", c.slug); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "replacement repair complete", func() bool { return c.taskStatus() == model.StatusPassed })
+	for _, role := range []string{"worker", "reviewer"} {
+		calls := c.fake.CallsFor(role)
+		if len(calls) != 2 {
+			t.Fatalf("%s calls = %d", role, len(calls))
+		}
+		p := calls[1].Prompt
+		last := strings.LastIndex(p, current)
+		if last < 0 || !strings.Contains(p, "Apply the current task below") || last < strings.LastIndex(p, old) {
+			t.Errorf("%s did not receive the current ruling after superseded guidance", role)
+		}
+		t.Logf("%s prompt bytes=%d; previous scope at %d, latest coordinator edit at %d", role, len(p), strings.LastIndex(p, old), last)
+		if role == "worker" && (!strings.Contains(p, "> "+old) || !strings.Contains(p, other) || last < strings.Index(p, "### Changes so far")) {
+			t.Error("worker repair history, unrelated finding, or final precedence missing")
+		}
+		if strings.Contains(calls[0].Prompt, current) {
+			t.Errorf("first %s unexpectedly had later guidance", role)
+		}
+	}
+}
