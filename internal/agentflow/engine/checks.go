@@ -44,6 +44,16 @@ type checkState struct {
 // runner and config a stage uses, so a model that was withdrawn, a key that no
 // longer works and an exhausted quota all show before a stage depends on them.
 func (e *Engine) CheckModels(ctx context.Context, actor, backend string) error {
+	bg, finish, err := e.checkJobs.begin(ctx)
+	if err != nil {
+		return err
+	}
+	started := false
+	defer func() {
+		if !started {
+			finish()
+		}
+	}()
 	b, err := e.deps.Store.GetBackend(ctx, backend)
 	if err != nil {
 		return err
@@ -61,8 +71,9 @@ func (e *Engine) CheckModels(ctx context.Context, actor, backend string) error {
 	}
 	e.checks.running[backend] = ""
 	e.checks.mu.Unlock()
+	started = true
 	go func() {
-		bg := context.WithoutCancel(ctx)
+		defer finish()
 		defer func() {
 			e.checks.mu.Lock()
 			delete(e.checks.running, backend)
@@ -70,10 +81,16 @@ func (e *Engine) CheckModels(ctx context.Context, actor, backend string) error {
 		}()
 		var failed []string
 		for _, m := range b.Models {
+			if bg.Err() != nil {
+				return
+			}
 			e.checks.mu.Lock()
 			e.checks.running[backend] = m.Model
 			e.checks.mu.Unlock()
 			c := e.checkOne(bg, b, m.Model)
+			if bg.Err() != nil {
+				return
+			}
 			if err := e.deps.Store.SaveModelCheck(bg, c); err != nil {
 				return
 			}
@@ -125,8 +142,14 @@ func (e *Engine) checkOne(ctx context.Context, b store.Backend, mdl string) stor
 		c.Checked = d.Clock().UnixMilli()
 		return c
 	}
+	if err := ctx.Err(); err != nil {
+		return finish(false, "failing", err.Error())
+	}
 	dir := filepath.Join(d.DataDir, "checks", b.Name, strings.NewReplacer("/", "_", ":", "_").Replace(mdl))
 	_ = os.RemoveAll(dir)
+	if err := ctx.Err(); err != nil {
+		return finish(false, "failing", err.Error())
+	}
 	work := filepath.Join(dir, "work")
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		return finish(false, "failing", err.Error())
@@ -140,6 +163,9 @@ func (e *Engine) checkOne(ctx context.Context, b store.Backend, mdl string) stor
 		return finish(false, "failing", err.Error())
 	}
 	be := runner.Backend{Name: b.Name, Host: b.Host, APIType: b.APIType, CLIPath: b.CLIPath}
+	if err := ctx.Err(); err != nil {
+		return finish(false, "failing", err.Error())
+	}
 	if d.FreezeConfig != nil {
 		fb := FrozenBackend{Backend: be}
 		for _, m := range b.Models {

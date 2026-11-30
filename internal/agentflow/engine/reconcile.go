@@ -360,9 +360,11 @@ func (e *Engine) Start(ctx context.Context) error {
 	return nil
 }
 
-// Close stops the periodic reconcile. It does not close the taskmaster engine
-// or the store, which the composition root owns.
+// Close stops the periodic reconcile and cancels and drains backend checks.
+// The composition root owns the taskmaster engine and the store.
 func (e *Engine) Close() {
+	checksDone := e.checkJobs.stop()
+	defer waitForBackendChecks(checksDone, time.Now().Add(backendCheckShutdownTimeout))
 	e.mu.Lock()
 	ts := e.ticker
 	e.ticker = nil
