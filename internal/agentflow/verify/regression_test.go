@@ -1,0 +1,39 @@
+package verify
+
+import (
+	"strings"
+	"testing"
+
+	"cmd184psu/unified-webapp/internal/agentflow/model"
+)
+
+func TestGoRegressionEvidence(t *testing.T) {
+	const run = `{"Action":"run","Test":"TestBeakers"}` + "\n"
+	const base = run + `{"Action":"output","Test":"TestBeakers","Output":"    beakers_test.go:12: got 2, want 1\n"}` + "\n" + `{"Action":"fail","Test":"TestBeakers"}` + "\n" + `{"Action":"fail"}`
+	const head = run + `{"Action":"pass","Test":"TestBeakers"}` + "\n" + `{"Action":"pass"}`
+	proof := model.RegressionProof{File: "city/beakers_test.go", Test: "TestBeakers", Failure: "got 2, want 1"}
+	for _, tc := range []struct {
+		name, output string
+		exit         int
+		red, valid   bool
+	}{
+		{"assertion on base", base, 1, true, true},
+		{"passing on head", head, 0, false, true},
+		{"passing on base", head, 0, true, false},
+		{"assertion on head", base, 1, false, false},
+		{"head skip", strings.Replace(head, `"pass"`, `"skip"`, 1), 0, false, false},
+		{"head no tests", `{"Action":"pass"}`, 0, false, false},
+		{"base build failure", `{"Action":"build-fail"}`, 1, true, false},
+		{"base panic", strings.Replace(base, "    beakers_test.go:12: got 2", "panic: got 2", 1), 1, true, false},
+		{"base plain log", strings.Replace(base, "    beakers_test.go:12: ", "", 1), 1, true, false},
+		{"base wrong assertion", strings.Replace(base, "got 2", "got 3", 1), 1, true, false},
+		{"assertion outside selected test", strings.Replace(base, `"output","Test":"TestBeakers"`, `"output","Test":"TestOther"`, 1), 1, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := CheckGoRegression(CommandResult{Output: tc.output, ExitCode: tc.exit}, proof, tc.red)
+			if (err == nil) != tc.valid {
+				t.Fatalf("valid = %v, got %v", tc.valid, err)
+			}
+		})
+	}
+}
