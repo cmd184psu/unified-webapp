@@ -138,7 +138,11 @@ func (s *Store) CountEffortsByStatus(ctx context.Context, project, status string
 
 // ListEfforts returns a project's efforts, newest first.
 func (s *Store) ListEfforts(ctx context.Context, project string) ([]model.Effort, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+effortCols+` FROM efforts WHERE project = ? ORDER BY id DESC`, project)
+	return s.listEfforts(ctx, `WHERE project = ? ORDER BY id DESC`, project)
+}
+
+func (s *Store) listEfforts(ctx context.Context, where string, args ...any) ([]model.Effort, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+effortCols+` FROM efforts `+where, args...)
 	if err != nil {
 		return nil, err
 	}
