@@ -473,3 +473,21 @@ func TestCoordinatorEmptyListStartsNoStageAndShowsOneNotice(t *testing.T) {
 		t.Fatalf("got %d coordinator notices, want one", n)
 	}
 }
+
+func TestCoordinatorRetriesCredentialRejectionOnAnotherBackend(t *testing.T) {
+	c := newCoordinatorBlocked(t)
+	c.addBackend("reserve", 1, false, false, "other")
+	c.candidates("global", "", "coordinator", "gpu/m1", "gpu/m2", "reserve/other")
+	c.fake.Script("coordinator", runner.Step{ErrClass: runner.ErrCredentialRejected},
+		runner.Step{Reply: `{"summary":"nothing to move yet","actions":[]}`})
+	for n := 1; n <= 2; n++ {
+		if err := c.eng.CoordinatorTick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "coordinator completion", func() bool { return len(doneCoordinator(c)) == n })
+	}
+	st := doneCoordinator(c)
+	if st[0].Outcome != OutcomeInfraCredential || st[1].Outcome != OutcomePass || st[1].Backend != "reserve" {
+		t.Fatalf("coordinator outcomes %s then %s on %s", st[0].Outcome, st[1].Outcome, st[1].Backend)
+	}
+}

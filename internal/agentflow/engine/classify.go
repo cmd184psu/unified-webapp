@@ -27,6 +27,7 @@ const (
 	// may not touch (GIT5 layer 2); the change was reverted.
 	OutcomePolicyViolation = "policy_violation"
 
+	OutcomeInfraCredential  = "infra:credential_rejected"
 	OutcomeInfraRateLimit   = "infra:rate_limit"
 	OutcomeInfraUnreachable = "infra:unreachable"
 	OutcomeInfraCrash       = "infra:crash"
@@ -69,6 +70,8 @@ func classifyRun(parent context.Context, role string, err error) string {
 		class = runner.ErrTimeout
 	}
 	switch class {
+	case runner.ErrCredentialRejected:
+		return OutcomeInfraCredential
 	case runner.ErrRateLimit:
 		return OutcomeInfraRateLimit
 	case runner.ErrUnreachable:

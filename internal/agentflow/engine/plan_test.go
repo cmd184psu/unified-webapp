@@ -538,3 +538,26 @@ func TestP2_ApprovedPlanWithNoCompileYetIsResumedByTheNextTick(t *testing.T) {
 	}
 	f.waitStatus(model.EffortQueueDraft)
 }
+
+func TestPlannerCredentialFailoverRespectsApproval(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	f.addBackend("primary", 1, false, false, "first", "second")
+	f.candidates("global", "", "planner", "primary/first", "primary/second", "gpu/m1")
+	ctx := context.Background()
+	if err := f.st.UpdateSettings(ctx, "tester", map[string]string{"max_infra_retries": "1"}); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.Script("planner", runner.Step{ErrClass: runner.ErrCredentialRejected}, runner.Step{Reply: planReply})
+	f.fake.Script("architect", runner.Step{Reply: approveReply})
+	f.fake.Script("critic", runner.Step{Reply: approveReply})
+	f.startEngine()
+	if err := f.eng.GeneratePlan(ctx, "tester", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(model.EffortPlanReady)
+	stages := f.effortStages("planner")
+	if len(stages) != 2 || stages[0].Outcome != OutcomeInfraCredential || stages[1].Backend != "gpu" || stages[1].Outcome != OutcomePass {
+		t.Fatalf("unexpected planner stages: %+v", stages)
+	}
+}

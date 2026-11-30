@@ -44,6 +44,10 @@ type checkState struct {
 // runner and config a stage uses, so a model that was withdrawn, a key that no
 // longer works and an exhausted quota all show before a stage depends on them.
 func (e *Engine) CheckModels(ctx context.Context, actor, backend string) error {
+	return e.checkModels(ctx, actor, backend, true)
+}
+
+func (e *Engine) checkModels(ctx context.Context, actor, backend string, probeRejected bool) error {
 	bg, finish, err := e.checkJobs.begin(ctx)
 	if err != nil {
 		return err
@@ -87,7 +91,7 @@ func (e *Engine) CheckModels(ctx context.Context, actor, backend string) error {
 			e.checks.mu.Lock()
 			e.checks.running[backend] = m.Model
 			e.checks.mu.Unlock()
-			c := e.checkOne(bg, b, m.Model)
+			c := e.checkOne(bg, b, m.Model, probeRejected)
 			if bg.Err() != nil {
 				return
 			}
@@ -132,7 +136,7 @@ func (e *Engine) CheckStatus(ctx context.Context, backend string) (CheckView, er
 }
 
 // checkOne sends the one-word prompt to a model and classifies what comes back.
-func (e *Engine) checkOne(ctx context.Context, b store.Backend, mdl string) store.ModelCheck {
+func (e *Engine) checkOne(ctx context.Context, b store.Backend, mdl string, probeRejected bool) store.ModelCheck {
 	d := e.deps
 	c := store.ModelCheck{Backend: b.Name, Model: mdl}
 	start := d.Clock()
@@ -176,24 +180,15 @@ func (e *Engine) checkOne(ctx context.Context, b store.Backend, mdl string) stor
 		}
 	}
 	req := runner.Request{Role: "critic", Backend: be, Model: mdl, Workdir: work, StageDir: dir, PromptPath: promptPath, Message: promptMessage}
-	if d.KeyEnv != nil {
-		name := d.KeyEnv(b.Name)
-		key, err := d.Store.BackendKey(ctx, b.Name)
-		if err != nil {
-			return finish(false, "failing", err.Error())
-		}
-		if key == "" {
-			key = os.Getenv(name)
-		}
-		if key != "" {
-			req.Env = append(req.Env, name+"="+key)
-		}
-	}
+
 	cctx, cancel := context.WithTimeout(ctx, modelCheckTimeout)
 	defer cancel()
-	res, err := d.Runner.Run(cctx, req)
+	res, err := e.callBackend(cctx, req, probeRejected)
 	if err != nil {
 		var re *runner.Error
+		if errors.As(err, &re) && re.Class == runner.ErrCredentialRejected {
+			return finish(false, "credential_rejected", "backend credential rejected")
+		}
 		class := "failing"
 		switch {
 		case errors.As(err, &re) && re.Class == runner.ErrRateLimit:
@@ -220,7 +215,8 @@ func (e *Engine) failedChecks(ctx context.Context, now time.Time) (map[string]st
 	}
 	out := map[string]store.ModelCheck{}
 	for _, c := range all {
-		if !c.OK && now.Sub(time.UnixMilli(c.Checked)) < modelCheckStale {
+		// Backend health owns credential cooldowns for every model.
+		if !c.OK && c.Class != "credential_rejected" && now.Sub(time.UnixMilli(c.Checked)) < modelCheckStale {
 			out[modelKey(c.Backend, c.Model)] = c
 		}
 	}
@@ -246,12 +242,12 @@ func (e *Engine) recheckFailingBackends(ctx context.Context) {
 		}
 	}
 	for _, b := range bs {
-		if b.Retired {
+		if b.Retired || e.health.credentialDeadline(b.Name, b.CredentialRevision, b.CredentialRejectedUntil) > e.deps.Clock().UnixMilli() {
 			continue
 		}
 		if !failing[b.Name] {
 			continue
 		}
-		_ = e.CheckModels(ctx, "system", b.Name)
+		_ = e.checkModels(ctx, "system", b.Name, false)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 )
 
 func modelView(t *testing.T, e *env, backend, model string) BackendModelView {
@@ -90,5 +91,46 @@ func TestH20_DutyCapIsSetByAPatchAndShownBack(t *testing.T) {
 	a.ok("PATCH", "/api/backends/gpu", map[string]any{"duty_percent": 100}, http.StatusOK)
 	if got := duty(); got != 100 {
 		t.Fatalf("duty = %d after clearing, want 100", got)
+	}
+}
+
+// A cosmetic backend edit must not erase credential evidence. The actual key
+// update goes through the same write-only route operators use for recovery.
+func TestCredentialDeadlineOnBackendAPI(t *testing.T) {
+	e := newEnv(t, envOpt{})
+	b := backendReq("gpu")
+	b["api_type"] = "openai_compatible"
+	b["api_key"] = "synthetic-first"
+	e.ok("POST", "/api/backends", b, http.StatusCreated)
+	ctx := context.Background()
+	backend, err := e.st.GetBackend(ctx, "gpu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rev, _, err := e.st.BackendCredential(ctx, backend, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Minute).UnixMilli()
+	if err := e.st.RecordCredentialDeadline(ctx, "gpu", rev, deadline); err != nil {
+		t.Fatal(err)
+	}
+	read := func() BackendView {
+		t.Helper()
+		for _, b := range decode[[]BackendView](t, e.ok("GET", "/api/backends", nil, http.StatusOK)) {
+			if b.Name == "gpu" {
+				return b
+			}
+		}
+		t.Fatal("backend missing")
+		return BackendView{}
+	}
+	e.ok("PATCH", "/api/backends/gpu", map[string]any{"slots": 2}, http.StatusOK)
+	if v := read(); v.DownUntil != deadline || v.DownReason != "credential_rejected" || v.SuspendedSince != 0 {
+		t.Fatalf("active cooldown %+v", v)
+	}
+	e.ok("PATCH", "/api/backends/gpu", map[string]any{"api_key": "synthetic-next"}, http.StatusOK)
+	if v := read(); v.DownUntil != 0 || v.DownReason != "" {
+		t.Fatalf("after key correction %+v", v)
 	}
 }

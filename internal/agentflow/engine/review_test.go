@@ -1,11 +1,13 @@
 package engine
 
 import (
+	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
-	"encoding/json"
-
+	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 	"cmd184psu/unified-webapp/internal/agentflow/verify"
 )
@@ -68,5 +70,21 @@ func TestParseReviewReply(t *testing.T) {
 	verdict, findings, err = parseReviewReply(`{"verdict":"repair","summary":"bug","issues":[{"description":"off by one","file":"src/x.go","line":9}]}`)
 	if err != nil || verdict != "CHANGES-REQUESTED" || !strings.Contains(findings, "src/x.go:9") {
 		t.Fatalf("repair: %q %q %v", verdict, findings, err)
+	}
+}
+
+func TestStandaloneReviewCredentialFailover(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.addBackend("reserve", 1, false, false, "other")
+	c.candidates("global", "", "reviewer", "gpu/m1", "gpu/m2", "reserve/other")
+	c.fake.Script("reviewer", runner.Step{ErrClass: runner.ErrCredentialRejected}, runner.Step{Reply: `{"verdict":"pass","summary":"ok","issues":[]}`})
+	ctx := context.Background()
+	r, err := c.st.CreateReview(ctx, model.Review{Project: c.slug, Branch: "main", TaskID: "T1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.eng.RunReview(ctx, r.ID)
+	if err != nil || got.ReviewerBackend != "reserve" || got.Verdict != "PASS" {
+		t.Fatalf("review backend=%s verdict=%s err=%v", got.ReviewerBackend, got.Verdict, err)
 	}
 }

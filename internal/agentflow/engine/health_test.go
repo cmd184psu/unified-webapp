@@ -10,6 +10,7 @@ import (
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 func (c *chainRun) attemptStages(task int) []model.Stage {
@@ -52,7 +53,7 @@ func TestC8_ACMB1_UnreachableBackendIsSkippedForTheCooldown(t *testing.T) {
 	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
 	c.run()
 	ctx := context.Background()
-	waitFor(t, "alpha marked down", func() bool { _, down := c.eng.DownBackends()["alpha"]; return down })
+	waitFor(t, "alpha marked down", func() bool { _, down := c.eng.SuspendedBackends()["alpha"]; return down })
 
 	skew.Store(int64(11 * time.Second)) // past the infra backoff, inside the cooldown
 	if err := c.eng.Advance(ctx); err != nil {
@@ -75,12 +76,12 @@ func TestC8_ACMB1_UnreachableBackendIsSkippedForTheCooldown(t *testing.T) {
 	c.eng.deps.Reachable = func(context.Context, string) bool { return answers }
 	skew.Store(int64(3 * time.Minute))
 	c.eng.probeSuspended(ctx)
-	if _, down := c.eng.DownBackends()["alpha"]; !down {
+	if _, down := c.eng.SuspendedBackends()["alpha"]; !down {
 		t.Fatal("alpha came back although it does not answer")
 	}
 	answers = true
 	c.eng.probeSuspended(ctx)
-	if down := c.eng.DownBackends(); len(down) != 0 {
+	if down := c.eng.SuspendedBackends(); len(down) != 0 {
 		t.Fatalf("still down after it answered: %v", down)
 	}
 }
@@ -162,5 +163,150 @@ func TestC8_RetireCancelRunningAndLastBackendWarning(t *testing.T) {
 	})
 	if n := c.infraStrikes(0); n != 0 {
 		t.Fatalf("infra strikes = %d", n)
+	}
+}
+
+func TestCredentialCooldownSurvivesServiceRestart(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	now := time.Now().Truncate(time.Millisecond)
+	var offset atomic.Int64
+	h.tweak = func(d *Deps) {
+		d.Clock = func() time.Time { return now.Add(time.Duration(offset.Load())) }
+		d.Reachable = func(context.Context, string) bool { return true }
+	}
+	h.start()
+	h.addBackend("alpha", 1, false, false, "m1")
+	h.addBackend("beta", 1, false, false, "m2")
+	h.candidates("global", "", "coordinator", "alpha/m1", "beta/m2")
+	h.fake.Script("coordinator", runner.Step{ErrClass: runner.ErrCredentialRejected})
+	_, err := h.eng.runBackend(ctx, runner.Request{Backend: runner.Backend{Name: "alpha", Host: "http://127.0.0.1:11434", APIType: "ollama"}, Role: "coordinator"})
+	if classifyRun(ctx, "coordinator", err) != OutcomeInfraCredential {
+		t.Fatalf("rejection: %v", err)
+	}
+	h.eng.health.suspend("beta", now)
+	h.eng.probeSuspended(ctx)
+	if _, suspended := h.eng.SuspendedBackends()["beta"]; suspended {
+		t.Fatal("reachable beta remained suspended")
+	}
+	if err := h.st.SaveModelCheck(ctx, store.ModelCheck{Backend: "alpha", Model: "m1", Class: "credential_rejected", Checked: now.UnixMilli()}); err != nil {
+		t.Fatal(err)
+	}
+	offset.Store(int64(time.Minute))
+	h.restart()
+	if err := h.eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.eng.Close)
+	waitFor(t, "startup model check completion", func() bool {
+		status, err := h.eng.CheckStatus(ctx, "alpha")
+		return err == nil && status.State == "idle"
+	})
+	b, err := h.st.GetBackend(ctx, "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	until, reason := h.eng.BackendCooldown(b)
+	if !until.Equal(now.Add(15*time.Minute)) || reason != "credential_rejected" {
+		t.Fatalf("restored deadline %s (%s)", until, reason)
+	}
+	_, err = h.eng.runBackend(ctx, runner.Request{Backend: runner.Backend{Name: "alpha", Host: "http://127.0.0.1:11434", APIType: "ollama"}, Role: "worker"})
+	if classifyRun(ctx, "worker", err) != OutcomeInfraCredential || len(h.fake.CallsFor("worker")) != 0 || len(h.fake.CallsFor("critic")) != 0 {
+		t.Fatal("restarted work or automatic check reached the rejected provider")
+	}
+	project := store.Project{Slug: "p", ModelScope: "any"}
+	check := func(want string) {
+		t.Helper()
+		pk, why, err := h.eng.pickCoordinator(ctx, project)
+		if err != nil || why != "" || pk.Backend != want {
+			t.Fatalf("picked %s, want %s: %s %v", pk.Backend, want, why, err)
+		}
+	}
+	check("beta")
+	offset.Store(int64(15 * time.Minute))
+	check("alpha")
+}
+
+func TestCredentialCorrectionAndLateRejection(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.start()
+	h.addBackend("alpha", 1, false, false, "m1")
+	req := runner.Request{Backend: runner.Backend{Name: "alpha", Host: "http://127.0.0.1:11434", APIType: "ollama"}, Role: "worker"}
+	setKey := func(value string) {
+		t.Helper()
+		if err := h.st.SetBackendKey(ctx, "tester", "alpha", value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want bool) {
+		t.Helper()
+		b, err := h.st.GetBackend(ctx, "alpha")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, reason := h.eng.BackendCooldown(b)
+		if (reason == "credential_rejected") != want {
+			t.Fatalf("health reason %q, want rejection %t", reason, want)
+		}
+	}
+	reject := func(edit func(runner.Request) error) {
+		t.Helper()
+		h.fake.Script("worker", runner.Step{ErrClass: runner.ErrCredentialRejected, Edit: edit})
+		_, err := h.eng.runBackend(ctx, req)
+		if classifyRun(ctx, "worker", err) != OutcomeInfraCredential {
+			t.Fatalf("expected rejection, got %v", err)
+		}
+	}
+	setKey("synthetic-one")
+	reject(nil)
+	setKey("synthetic-one")
+	b, err := h.st.GetBackend(ctx, "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Slots++
+	if err = h.eng.UpdateBackend(ctx, "tester", b); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	setKey("synthetic-two")
+	check(false)
+	reject(func(runner.Request) error { setKey("synthetic-three"); return nil })
+	check(false)
+	reject(nil)
+	check(true)
+	h.fake.Script("worker", runner.Step{Reply: "ok"})
+	if _, err := h.eng.callBackend(ctx, req, true); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+}
+
+func TestCredentialRejectionStorageFailure(t *testing.T) {
+	h := newHarness(t)
+	h.start()
+	h.addBackend("alpha", 1, false, false, "m1")
+	ctx := context.Background()
+	_, err := h.st.DB().ExecContext(ctx, `CREATE TRIGGER reject_health BEFORE INSERT ON events WHEN NEW.subject_type='backend_credential' BEGIN SELECT RAISE(ABORT,'injected storage failure'); END`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.fake.Script("worker", runner.Step{ErrClass: runner.ErrCredentialRejected})
+	_, err = h.eng.runBackend(ctx, runner.Request{Backend: runner.Backend{Name: "alpha", Host: "http://127.0.0.1:11434", APIType: "ollama"}, Role: "worker"})
+	if classifyRun(ctx, "worker", err) != OutcomeInfraCredential || !strings.Contains(err.Error(), "persist backend credential rejection") {
+		t.Fatalf("write failure: %v", err)
+	}
+	b, err := h.st.GetBackend(ctx, "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if until, reason := h.eng.BackendCooldown(b); !until.After(h.eng.deps.Clock()) || reason != "credential_rejected" {
+		t.Fatalf("failed-write cooldown = %v, %q", until, reason)
+	}
+	before := len(h.fake.Calls())
+	_, err = h.eng.runBackend(ctx, runner.Request{Backend: runner.Backend{Name: b.Name, Host: b.Host, APIType: b.APIType}, Role: "worker"})
+	if err == nil || len(h.fake.Calls()) != before {
+		t.Fatalf("queued call ignored failed-write cooldown: %v", err)
 	}
 }

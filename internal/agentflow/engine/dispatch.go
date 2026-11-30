@@ -194,6 +194,9 @@ func (e *Engine) newView(ctx context.Context) (*view, error) {
 		v.down[b] = true
 	}
 	for _, b := range snap.Backends {
+		if e.health.credentialDeadline(b.Name, b.CredentialRevision, b.CredentialRejectedUntil) > now.UnixMilli() {
+			v.down[b.Name] = true
+		}
 		if !b.Retired {
 			v.free[b.Name] = b.Slots
 			if until, err := e.deps.Store.BackendRestUntil(ctx, b.Name, b.DutyPercent, now); err != nil {

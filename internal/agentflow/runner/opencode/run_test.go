@@ -476,3 +476,71 @@ func TestArgvForOpencode2(t *testing.T) {
 		t.Error("Argv must stay the 1.x form")
 	}
 }
+
+func TestCredentialRejectedOnStderr(t *testing.T) {
+	h := newHarness(t, "", 1, "echo 'Incorrect API key provided: synthetic-secret' >&2")
+	res, err := h.adapter().Run(runCtx(t), h.request([]byte("p")))
+	wantClass(t, err, runner.ErrCredentialRejected)
+	if res.ErrClass != runner.ErrCredentialRejected || strings.Contains(err.Error(), "synthetic-secret") {
+		t.Fatal("unsafe stderr credential failure")
+	}
+}
+
+func TestCredentialStderrRequiresAnUnambiguousProviderDiagnostic(t *testing.T) {
+	for _, tc := range []struct {
+		name, fixture, diagnostic string
+		class                     runner.ErrClass
+	}{
+		{"provider-401", "", "ProviderAuthError: 401 Unauthorized", runner.ErrCredentialRejected},
+		{"provider-invalid-key", "", "Incorrect API key provided: TEST_TOKEN", runner.ErrCredentialRejected},
+		{"masked-with-advice", "", "Invalid api key provided: TEST_TOKEN****. Please check your settings.", runner.ErrCrash},
+		{"file-key-with-link", "", "Invalid api key: TEST_TOKEN (see https://example.invalid/help)", runner.ErrCrash},
+		{"truncated-auth-prefix-lost", "", "Invalid api key provided: " + strings.Repeat(" ", stderrTail) + "TEST_TOKEN****. Please check your settings.", runner.ErrCrash},
+		{"quoted-command", "", "command failed: grep 'incorrect api key' TEST_TOKEN", runner.ErrCrash},
+		{"bare-401", "", "401 Unauthorized", runner.ErrCrash},
+		{"prompt", "", "prompt: summarize '401 unauthorized' TEST_TOKEN", runner.ErrCrash},
+		{"multi-line", "", "command output TEST_TOKEN\nIncorrect API key provided: TEST_TOKEN", runner.ErrCrash},
+		{"truncated-prefix", "", "command output " + strings.Repeat(" ", stderrTail) + "Incorrect API key provided: TEST_TOKEN", runner.ErrCrash},
+		{"after-output", "ok", "Incorrect API key provided: TEST_TOKEN", runner.ErrCrash},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, tc.fixture, 1, "cat >&2 <<'DIAGNOSTIC'\n"+tc.diagnostic+"\nDIAGNOSTIC")
+			_, err := h.adapter().Run(runCtx(t), h.request([]byte("p")))
+			wantClass(t, err, tc.class)
+			if strings.Contains(err.Error(), "TEST_TOKEN") {
+				t.Fatal("ambiguous diagnostic was not redacted")
+			}
+		})
+	}
+}
+
+func TestTypedProviderStatusSanitizesOpaqueDetails(t *testing.T) {
+	const marker = "opaque-fixture-detail"
+	for _, event := range []string{
+		`{"type":"error","error":{"status":401,"message":"opaque-fixture-detail"}}`,
+		`{"type":"error","error":{"data":{"statusCode":401,"message":"opaque-fixture-detail"}}}`,
+		`{"type":"error","error":{"status":401,"message":{"detail":"opaque-fixture-detail"}}}`,
+		`{"type":"error","error":{"status":401,"data":"opaque-fixture-detail"}}`,
+	} {
+		h := newHarness(t, "", 1, "echo '"+event+"'")
+		req := h.request([]byte("fixture"))
+		check := func(ev runner.Event) {
+			t.Helper()
+			if ev.Type != "error" || ev.Text != "backend credential rejected" || strings.Contains(string(ev.Raw), marker) {
+				t.Fatal("provider error event was not sanitized")
+			}
+		}
+		var calls int
+		req.OnEvent = func(ev runner.Event) { calls++; check(ev) }
+		res, err := h.adapter().Run(runCtx(t), req)
+		wantClass(t, err, runner.ErrCredentialRejected)
+		log, readErr := os.ReadFile(filepath.Join(h.stage, "events.jsonl"))
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if calls != 1 || len(res.Events) != 1 || res.ErrClass != runner.ErrCredentialRejected || strings.Contains(err.Error()+res.Final+string(log), marker) {
+			t.Fatal("unexpected result, callback count or persisted diagnostic")
+		}
+		check(res.Events[0])
+	}
+}

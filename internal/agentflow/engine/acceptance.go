@@ -227,7 +227,9 @@ func followUpTasks(round int, gaps []schema.Gap) []model.TaskDef {
 func infraRun(stages []model.Stage) int {
 	n := 0
 	for i := len(stages) - 1; i >= 0 && IsInfra(stages[i].Outcome); i-- {
-		n++
+		if stages[i].Outcome != OutcomeInfraCredential {
+			n++
+		}
 	}
 	return n
 }

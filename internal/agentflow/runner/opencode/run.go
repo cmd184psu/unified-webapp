@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,6 +50,10 @@ type Adapter struct {
 }
 
 var _ runner.Runner = (*Adapter)(nil)
+
+// Unstructured stderr may contain prompts or command output. Only a complete
+// standalone startup diagnostic identifies the provider without an error event.
+var startupCredentialError = regexp.MustCompile(`(?i)^(?:ProviderAuthError: (?:HTTP )?401 unauthorized|(?:Error: )?(?:(?:HTTP )?401 unauthorized: )?(?:incorrect api key provided|invalid (?:api key|x-api-key|credentials)|api key (?:is )?(?:invalid|rejected|expired))(?:[.:] ?[a-z0-9_.*+/=-]+)?[.]?)$`)
 
 const stderrTail = 4 << 10
 
@@ -264,6 +269,13 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	if err := cmd.Start(); err != nil {
 		return res, &runner.Error{Class: runner.ErrCrash, Msg: "start: " + err.Error(), Cause: err}
 	}
+	var keys []string
+	for _, kv := range env {
+		name, value, ok := strings.Cut(kv, "=")
+		if ok && strings.HasPrefix(name, "AGENTFLOW_KEY_") && value != "" {
+			keys = append(keys, value)
+		}
+	}
 	// A descendant can inherit either pipe. Stop local reads independently
 	// of the factory's process/container cancellation and join both readers.
 	readersDone := make(chan struct{})
@@ -302,7 +314,7 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 		if req.OnEvent != nil {
 			req.OnEvent(event)
 		}
-	})
+	}, keys...)
 	if parseErr != nil {
 		cancelRun(parseErr)
 	}
@@ -330,9 +342,17 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	case parseErr != nil:
 		return fail(runner.ErrCrash, "read events: "+parseErr.Error(), parseErr)
 	case out.hasError:
-		return fail(out.errorClass(), out.errMessage, waitErr)
+		return fail(out.errClass, out.errMessage, waitErr)
+	case waitErr != nil && len(out.events) == 0 && !tail.truncated && startupCredentialError.MatchString(strings.TrimSpace(tail.String())):
+		return fail(runner.ErrCredentialRejected, "backend credential rejected", nil)
 	case waitErr != nil:
-		return fail(runner.ErrCrash, exitMsg(waitErr, tail.String()), waitErr)
+		detail := tail.String()
+		// Truncation can discard the diagnostic prefix and leave only a
+		// partial credential from the provider's configuration.
+		if tail.truncated || credentialDiagnostic.MatchString(detail) || containsCredential(detail, keys) {
+			detail = "provider diagnostic redacted"
+		}
+		return fail(runner.ErrCrash, exitMsg(waitErr, detail), waitErr)
 	case out.lastReason == "length":
 		// The last step stopped because the context window was full: the model
 		// was cut off mid-task, so whatever it said last is not an answer.
@@ -360,13 +380,15 @@ func exitMsg(err error, stderr string) string {
 
 // tailBuffer keeps the last max bytes written to it.
 type tailBuffer struct {
-	max int
-	buf bytes.Buffer
+	truncated bool
+	max       int
+	buf       bytes.Buffer
 }
 
 func (t *tailBuffer) Write(p []byte) (int, error) {
 	t.buf.Write(p)
 	if over := t.buf.Len() - t.max; over > 0 {
+		t.truncated = true
 		t.buf.Next(over)
 	}
 	return len(p), nil

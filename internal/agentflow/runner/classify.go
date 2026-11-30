@@ -3,7 +3,7 @@ package runner
 import "regexp"
 
 var (
-	rateMsgRe  = regexp.MustCompile(`(?i)rate.?limit|usage limit|quota|too many requests|\b429\b|limit reached|out of (credits|usage)|try again (later|in)`)
+	rateMsgRe  = regexp.MustCompile(`(?i)rate.?limit|usage limit|quota|too many requests|\b402\s+payment required\b|\b429\b|limit reached|out of (credits|usage)|try again (later|in)`)
 	netMsgRe   = regexp.MustCompile(`(?i)connection (refused|reset)|dns|no such host|timed? ?out|network|unreachable|ECONN|\b50[234]\b`)
 	loginMsgRe = regexp.MustCompile(`(?i)not signed in|log ?in|unauthori[sz]ed|\b401\b`)
 )

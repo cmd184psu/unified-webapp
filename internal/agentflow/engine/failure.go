@@ -197,7 +197,7 @@ func (e *Engine) handleInfra(ctx context.Context, c *chain, last model.Stage) (b
 		// so the stage goes to another model, or waits for one, and no strike is spent.
 		return true, e.resubmit(ctx, c, last)
 	}
-	if last.Outcome == OutcomeInfraUnreachable {
+	if last.Outcome == OutcomeInfraUnreachable || last.Outcome == OutcomeInfraCredential {
 		// A host that does not answer is nobody's fault and not the task's:
 		// no strike, no backoff and no halt (H8). The backend is suspended
 		// until it answers, and the stage goes to another backend, or waits.
@@ -269,6 +269,14 @@ func (e *Engine) handleInfra(ctx context.Context, c *chain, last model.Stage) (b
 	}
 	if err := e.resubmit(ctx, c, last); err != nil {
 		return false, err
+	}
+	if last.Role == "reviewer" && last.Outcome == OutcomeInfraCrash {
+		// With every reviewer resting, resubmit only records the waiting
+		// reason. Charge this crash when a retry is actually queued.
+		stages, err := s.ListAttemptStages(ctx, c.att.ID)
+		if err != nil || len(stages) == 0 || stages[len(stages)-1].ID == last.ID {
+			return false, err
+		}
 	}
 	return true, s.RecordInfraRetry(ctx, c.task.ID, last.ID, last.Outcome)
 }

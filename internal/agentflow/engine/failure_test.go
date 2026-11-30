@@ -896,3 +896,217 @@ func TestRiskyReviewPanelWaitsOnSameFamilyPair(t *testing.T) {
 		t.Fatalf("risky task passed on a single family (gpt-4o and o3 are both openai)")
 	}
 }
+
+const (
+	unavailableReviewerBackend = "opencode-go"
+	unavailableReviewerModel   = "muse-spark-1.3-contributor"
+	alternateReviewerModel     = "kimi-test"
+)
+
+// unavailableReviewerCrash uses the CLI error text inside runner.Error.Msg.
+// The fake wraps it in the same "runner: crash: ..." error as the real adapter.
+func unavailableReviewerCrash(model string) runner.Step {
+	return runner.Step{
+		Match:    func(req runner.Request) bool { return req.Model == model },
+		ErrClass: runner.ErrCrash,
+		Err:      errors.New("Model unavailable: " + unavailableReviewerBackend + "/" + model),
+	}
+}
+
+func newUnavailableReviewerRun(t *testing.T, clock func() time.Time) *chainRun {
+	t.Helper()
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.eng.deps.Clock = clock
+	c.addBackend(unavailableReviewerBackend, 2, false, false, unavailableReviewerModel, alternateReviewerModel)
+	c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork})
+	return c
+}
+
+func TestUnavailableStickyReviewerRetriesOnIndependentModel(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().Add(time.Minute)
+	c := newUnavailableReviewerRun(t, func() time.Time { return now })
+	// Put the alternate first to prove the earlier attempt supplies stickiness.
+	c.candidates("global", "", "reviewer", unavailableReviewerBackend+"/"+alternateReviewerModel,
+		unavailableReviewerBackend+"/"+unavailableReviewerModel)
+	prior, err := c.st.StartAttempt(ctx, c.tasks[0].ID, model.AttemptNormal, "", "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.st.FinishAttempt(ctx, prior.ID, model.OutcomeAbandoned, "", unavailableReviewerModel); err != nil {
+		t.Fatal(err)
+	}
+	crash := unavailableReviewerCrash(unavailableReviewerModel)
+	// The second crash is available only to demonstrate the bad base pick.
+	c.fake.Script("reviewer", crash, crash, runner.Step{
+		Match: func(req runner.Request) bool { return req.Model == alternateReviewerModel },
+		Reply: reviewPass,
+	})
+	c.run()
+	waitFor(t, "second reviewer dispatched", func() bool { return len(c.fake.CallsFor("reviewer")) >= 2 })
+	calls := c.fake.CallsFor("reviewer")
+	if calls[0].Request.Model != unavailableReviewerModel || calls[1].Request.Model != alternateReviewerModel {
+		t.Fatalf("reviewer calls = %q, %q, want sticky model then independent same-backend alternate",
+			calls[0].Request.Model, calls[1].Request.Model)
+	}
+	waitFor(t, "task passed", func() bool { return c.taskStatus() == model.StatusPassed })
+	atts := c.attempts(0)
+	if len(atts) != 2 || atts[1].N != 2 || atts[1].Outcome != model.OutcomePassed ||
+		atts[1].ReviewerModel != alternateReviewerModel || atts[1].ReviewIndependence != model.IndependenceFamily {
+		t.Fatalf("attempts = %+v, want one new passing attempt with an independent reviewer", atts)
+	}
+	stages, err := c.st.ListAttemptStages(ctx, atts[1].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stages) != 5 || stages[0].Role != "worker" || stages[0].Outcome != OutcomePass ||
+		stages[1].Role != "verify" || !verifyPassed(stages[1]) ||
+		stages[2].Outcome != OutcomeInfraCrash ||
+		stages[2].RawOutput != "runner: crash: Model unavailable: opencode-go/muse-spark-1.3-contributor" ||
+		stages[3].Role != "reviewer" || stages[3].Outcome != OutcomePass {
+		t.Fatalf("stages = %+v, want one worker and verifier pass before the two reviews", stages)
+	}
+	if len(c.fake.CallsFor("reviewer")) != 2 {
+		t.Fatal("unexpected additional reviewer call")
+	}
+}
+
+func TestUnavailableReviewerPoolWaitsAndRespectsRetryLimit(t *testing.T) {
+	ctx := context.Background()
+	start := time.Now().Add(time.Minute)
+	var elapsed atomic.Int64
+	c := newUnavailableReviewerRun(t, func() time.Time { return start.Add(time.Duration(elapsed.Load())) })
+	c.setLimits(map[string]string{"max_infra_retries": "3"})
+	c.candidates("global", "", "reviewer", unavailableReviewerBackend+"/"+unavailableReviewerModel,
+		unavailableReviewerBackend+"/"+alternateReviewerModel)
+	crash := unavailableReviewerCrash(unavailableReviewerModel)
+	c.fake.Script("reviewer", crash, crash, unavailableReviewerCrash(alternateReviewerModel))
+	c.run()
+	waitFor(t, "pool waiting or retry limit reached", func() bool {
+		return strings.Contains(c.task0().WaitingReason, "is resting until") || c.taskStatus() == model.StatusNeedsAttention
+	})
+	for range 5 {
+		if err := c.eng.Advance(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := c.fake.CallsFor("reviewer")
+	if len(calls) != 2 || calls[0].Request.Model != unavailableReviewerModel || calls[1].Request.Model != alternateReviewerModel {
+		t.Fatalf("reviewer calls while pool is unavailable = %d, want each model tried once", len(calls))
+	}
+	atts := c.attempts(0)
+	if len(atts) != 1 || atts[0].Outcome != "" {
+		t.Fatalf("attempts while both reviewers are resting = %+v, want one open attempt", atts)
+	}
+	inputs, err := c.st.TaskInputs(ctx, c.effort)
+	if err != nil || len(inputs) != 1 || len(inputs[0].InfraIDs) != 1 {
+		t.Fatalf("infra counts while waiting = %+v, err = %v, want one retry charged", inputs, err)
+	}
+
+	// Advance the test clock rather than waiting for the model rest to expire.
+	rests, err := c.st.ModelRests(ctx)
+	if err != nil || len(rests) != 2 {
+		t.Fatalf("model rests = %+v, err = %v, want both reviewers resting", rests, err)
+	}
+	elapsed.Store(int64(time.UnixMilli(rests[0].Until).Sub(start)))
+	if err := c.eng.Advance(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "attempt abandoned at retry limit", func() bool {
+		return c.attempts(0)[0].Outcome == model.OutcomeAbandoned
+	})
+	calls = c.fake.CallsFor("reviewer")
+	if len(calls) != 3 || calls[2].Request.Model != unavailableReviewerModel || c.taskStatus() != model.StatusNeedsAttention {
+		t.Fatalf("after expiry: reviewer calls = %+v, status = %s", calls, c.taskStatus())
+	}
+	ins, err := c.st.TaskInputs(ctx, c.effort)
+	if err != nil || len(ins) != 1 || len(ins[0].InfraIDs) != 3 {
+		t.Fatalf("infra retries = %+v, err = %v, want one count per crash", ins, err)
+	}
+	if len(c.attempts(0)) != 1 || len(c.fake.CallsFor("worker")) != 1 {
+		t.Fatal("reviewer failures reran the worker or opened a new attempt")
+	}
+}
+
+func TestOrdinaryReviewerCrashStillRetriesSameModel(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().Add(time.Minute)
+	c := newUnavailableReviewerRun(t, func() time.Time { return now })
+	c.candidates("global", "", "reviewer", unavailableReviewerBackend+"/"+unavailableReviewerModel)
+	c.fake.Script("reviewer", runner.Step{ErrClass: runner.ErrCrash, Err: errors.New("exit 2")},
+		runner.Step{Reply: reviewPass})
+	c.run()
+	waitFor(t, "task passed after normal retry", func() bool { return c.taskStatus() == model.StatusPassed })
+	calls := c.fake.CallsFor("reviewer")
+	if len(calls) != 2 || calls[0].Request.Model != unavailableReviewerModel || calls[1].Request.Model != unavailableReviewerModel {
+		t.Fatalf("reviewer calls = %+v, want retry on the sole reviewer", calls)
+	}
+	rests, err := c.st.ModelRests(ctx)
+	if err != nil || len(rests) != 0 {
+		t.Fatalf("model rests after generic crash = %+v, err = %v", rests, err)
+	}
+}
+
+func TestCredentialRejectionAcrossRoles(t *testing.T) {
+	for _, role := range []string{"worker", "reviewer"} {
+		t.Run(role, func(t *testing.T) {
+			ctx := context.Background()
+			c := newChainRun(t, nil, chainDefs()[:1])
+			start := time.Now()
+			var elapsed atomic.Int64
+			c.eng.deps.Clock = func() time.Time { return start.Add(time.Duration(elapsed.Load())) }
+			c.addBackend("rejected", 2, false, false, "first", "sibling")
+			c.addBackend("alternate", 2, false, false, "reserve")
+			for _, r := range []string{role, "planner", "coordinator"} {
+				c.candidates("global", "", r, "rejected/first", "rejected/sibling", "alternate/reserve")
+			}
+			c.fake.Script(role, runner.Step{ErrClass: runner.ErrCredentialRejected, Err: errors.New("synthetic-secret"), Reply: "partial synthetic-secret"})
+			c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork})
+			c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+			c.run()
+			waitFor(t, "credential retry passed", func() bool { return c.taskStatus() == model.StatusPassed })
+			calls := c.fake.CallsFor(role)
+			if len(calls) != 2 || calls[0].Request.Backend.Name != "rejected" || calls[1].Request.Backend.Name != "alternate" {
+				t.Fatal("did not switch backends")
+			}
+			atts := c.attempts(0)
+			if len(atts) != 1 {
+				t.Fatal("opened another attempt")
+			}
+			stages, err := c.st.ListAttemptStages(ctx, atts[0].ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var found bool
+			for _, s := range stages {
+				if s.Backend == "rejected" {
+					found = true
+					if s.Outcome != "infra:credential_rejected" || strings.Contains(s.RawOutput, "synthetic-secret") {
+						t.Error("unsafe or incorrect durable stage")
+					}
+				}
+			}
+			if !found {
+				t.Fatal("missing rejected stage")
+			}
+			if role == "reviewer" && len(c.fake.CallsFor("worker")) != 1 {
+				t.Fatal("reran completed worker")
+			}
+			p, err := c.st.GetProject(ctx, c.slug)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{"alternate", "rejected"} {
+				pk, why, err := c.eng.pickCoordinator(ctx, p)
+				if err != nil || why != "" || pk.Backend != want {
+					t.Fatalf("coordinator pick=%v reason=%s err=%v want=%s", pk, why, err, want)
+				}
+				pk, _, why, err = c.eng.pickEffortStage(ctx, p, "planner", nil, "")
+				if err != nil || why != "" || pk.Backend != want {
+					t.Fatalf("planner pick=%v reason=%s err=%v want=%s", pk, why, err, want)
+				}
+				elapsed.Store(int64(time.Hour))
+			}
+		})
+	}
+}

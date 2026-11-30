@@ -272,9 +272,10 @@ test('SV3: retiring the last backend shows the warning up front and the server w
 });
 
 test('H8: a backend that stopped answering shows as suspended, not just unreachable', async () => {
-  const t = harness({ backends: [be('b1', { suspended_since: 1700000000000 }), be('b2', { down_until: 1700000000000 }), be('b3')] });
+  const t = harness({ backends: [be('b1', { suspended_since: 1700000000000 }), be('b2', { down_until: 1700000000000 }), be('b3'), be('b4', { down_until: 1700000000000, down_reason: 'credential_rejected' })] });
   const stop = t.view.mount();
   await flush();
+  ok(byAttr(t.host, 'data-backend', 'b4')[0].textContent.includes('credential rejected'), 'credential rejection shown');
   const cards = byAttr(t.host, 'data-backend', 'b1')[0].textContent + '|' + byAttr(t.host, 'data-backend', 'b2')[0].textContent + '|' + byAttr(t.host, 'data-backend', 'b3')[0].textContent;
   const [one, two, three] = cards.split('|');
   ok(one.includes('suspended') && !one.includes('unreachable'), 'b1: ' + one);

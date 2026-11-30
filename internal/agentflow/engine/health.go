@@ -7,15 +7,69 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 	"cmd184psu/unified-webapp/internal/taskmaster/golane"
 )
+
+// Credential rejection applies to all models on the backend. An HTTP
+// reachability probe cannot establish that the credential works again.
+const credentialCooldown = 15 * time.Minute
+
+// runBackend handles explicit provider rejection at the shared runner boundary,
+// before a stage, standalone review or health check can persist diagnostics.
+func (e *Engine) runBackend(ctx context.Context, req runner.Request) (runner.Result, error) {
+	return e.callBackend(ctx, req, false)
+}
+
+// Only a deliberate model check may probe a still-rejected credential.
+func (e *Engine) callBackend(ctx context.Context, req runner.Request, probe bool) (runner.Result, error) {
+	d := e.deps
+	// Bind the key read to the endpoint the request was prepared for.
+	b := store.Backend{Name: req.Backend.Name, Host: req.Backend.Host, APIType: req.Backend.APIType, CLIPath: req.Backend.CLIPath}
+	key, revision, until, err := d.Store.BackendCredential(ctx, b, d.KeyEnv != nil)
+	if err != nil {
+		return runner.Result{}, fmt.Errorf("read backend credential health: %w", err)
+	}
+	rejected := e.health.credentialDeadline(b.Name, revision, until) > d.Clock().UnixMilli()
+	if rejected && !probe {
+		return runner.Result{ErrClass: runner.ErrCredentialRejected}, &runner.Error{Class: runner.ErrCredentialRejected}
+	}
+	if d.KeyEnv != nil {
+		name := d.KeyEnv(req.Backend.Name)
+		if key == "" {
+			key = os.Getenv(name)
+		}
+		if key != "" {
+			req.Env = append(req.Env, name+"="+key)
+		}
+	}
+	res, err := d.Runner.Run(ctx, req)
+	var re *runner.Error
+	if errors.As(err, &re) && re.Class == runner.ErrCredentialRejected {
+		res = runner.Result{Usage: res.Usage, ErrClass: runner.ErrCredentialRejected}
+		err = &runner.Error{Class: runner.ErrCredentialRejected}
+		if ctx.Err() == nil {
+			deadline := d.Clock().Add(credentialCooldown)
+			if writeErr := d.Store.RecordCredentialDeadline(ctx, req.Backend.Name, revision, deadline.UnixMilli()); writeErr != nil {
+				e.health.rememberRejection(req.Backend.Name, revision, deadline.UnixMilli())
+				return res, fmt.Errorf("persist backend credential rejection: %w (%w)", writeErr, err)
+			}
+		}
+	} else if rejected && probe && ctx.Err() == nil && err == nil && strings.TrimSpace(res.Final) != "" {
+		if err := d.Store.RecordCredentialDeadline(ctx, req.Backend.Name, revision, 0); err != nil {
+			return runner.Result{}, fmt.Errorf("clear backend credential rejection: %w", err)
+		}
+	}
+	return res, err
+}
 
 // OutcomeInfraRerouted closes a queued stage whose backend was retired (BK4).
 // It counts nothing; the stage is submitted again on another backend.
@@ -30,6 +84,38 @@ type healthState struct {
 	// suspended are the backends that stay out of use until they answer again
 	// (H8), with when they were suspended. They have no end time.
 	suspended map[string]time.Time
+	// A failed evidence write can still protect this process until expiry or correction.
+	rejected map[string]credentialFallback
+}
+
+type credentialFallback struct {
+	revision, until int64
+}
+
+func (h *healthState) rememberRejection(name string, revision, until int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.rejected == nil {
+		h.rejected = make(map[string]credentialFallback)
+	}
+	prev := h.rejected[name]
+	if revision > prev.revision || (revision == prev.revision && until > prev.until) {
+		h.rejected[name] = credentialFallback{revision, until}
+	}
+}
+
+func (h *healthState) credentialDeadline(name string, revision, persisted int64) int64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if prev, ok := h.rejected[name]; ok {
+		if prev.revision == revision {
+			return max(prev.until, persisted)
+		}
+		if prev.revision < revision {
+			delete(h.rejected, name)
+		}
+	}
+	return persisted
 }
 
 func (h *healthState) suspend(backend string, since time.Time) {
@@ -55,7 +141,9 @@ func (h *healthState) mark(backend string, until time.Time) {
 	if h.until == nil {
 		h.until = map[string]time.Time{}
 	}
-	h.until[backend] = until
+	if until.After(h.until[backend]) {
+		h.until[backend] = until
+	}
 }
 
 func (h *healthState) clear(backend string) {
@@ -83,10 +171,21 @@ func (h *healthState) active(now time.Time) map[string]time.Time {
 	return out
 }
 
-// DownBackends lists the backends currently in cooldown, with when each is
-// tried again.
-func (e *Engine) DownBackends() map[string]time.Time {
-	return e.health.active(e.deps.Clock())
+// BackendCooldown reports the latest active deadline and its reason. A host
+// suspension has no deadline and is reported separately by SuspendedBackends.
+func (e *Engine) BackendCooldown(b store.Backend) (time.Time, string) {
+	now := e.deps.Clock()
+	e.health.mu.Lock()
+	network := e.health.until[b.Name]
+	e.health.mu.Unlock()
+	credential := time.UnixMilli(e.health.credentialDeadline(b.Name, b.CredentialRevision, b.CredentialRejectedUntil))
+	if credential.After(now) && !credential.Before(network) {
+		return credential, "credential_rejected"
+	}
+	if network.After(now) {
+		return network, "unreachable"
+	}
+	return time.Time{}, ""
 }
 
 // SuspendedBackends lists the backends suspended because they stopped
@@ -154,7 +253,10 @@ func (e *Engine) probeSuspended(ctx context.Context) {
 	for name := range e.health.suspendedSince() {
 		b, err := e.deps.Store.GetBackend(ctx, name)
 		if err != nil || b.Retired || e.reachable(ctx, b.Host) {
-			e.health.clear(name)
+			// A reachable host can still reject its credentials.
+			e.health.mu.Lock()
+			delete(e.health.suspended, name)
+			e.health.mu.Unlock()
 			back = true
 		}
 	}
