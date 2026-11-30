@@ -123,6 +123,11 @@ func (s *Store) ListReadyEfforts(ctx context.Context) ([]model.Effort, error) {
 	return out, rows.Err()
 }
 
+// ListRunningEfforts returns efforts marked running across projects.
+func (s *Store) ListRunningEfforts(ctx context.Context) ([]model.Effort, error) {
+	return s.listEfforts(ctx, `WHERE status = ?`, model.EffortRunning)
+}
+
 // CountEffortsByStatus counts efforts in one status; project is empty for all.
 func (s *Store) CountEffortsByStatus(ctx context.Context, project, status string) (int, error) {
 	q := `SELECT COUNT(*) FROM efforts WHERE execution_peer='' AND status = ?`
