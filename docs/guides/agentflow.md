@@ -328,6 +328,8 @@ Global settings are at `GET/PUT /api/settings`; a project overrides most of them
 | `max_infra_retries` | 5 | Infrastructure failures before `needs_attention`. 0 means unlimited. |
 | `plan_max_rounds` | 5 | Planner, architect, critic rounds. |
 | `review_panel` | 1 | Different reviewer models that must each pass a task before it merges, 1 to 3. The first dissent sends the task back. A panel is best effort: when no further reviewer model could serve, the reviews that passed stand. |
+| `api_read_timeout_ms` | 5000 | Deadline for a read (GET) API handler; past it the request answers 503 `{"error":"timed out","route":...}` with `X-AF-Timeout: 1`. 0 turns it off. Event and stage-log streams are exempt. |
+| `api_slow_log_ms` | 2000 | A request slower than this is logged once as `slow request: METHOD PATH took Ns`. 0 turns it off. |
 | `worker_timeout` | 30m | Per worker stage. |
 | `review_timeout` | 15m | Per review stage. |
 | `plan_timeout` | 30m | Per planning stage. |
