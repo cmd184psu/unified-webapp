@@ -32,7 +32,7 @@ go.work.sum
 # .vscode/
 data
 .DS_Store
-node_modules/
+node_modules
 .unified-webapp.json
 .zenflow/
 
