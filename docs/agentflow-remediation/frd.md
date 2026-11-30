@@ -14,10 +14,10 @@ A code review of the uncommitted agentflow module on the `agentflow` branch prod
 
 ## Constraints
 
-- Work lands on the existing `agentflow` git branch on top of the uncommitted agentflow files; no new branch, no stash. One commit per passing story; never push.
+- Work lands on the existing `agentflow` git branch on top of the uncommitted agentflow files; no new branch, no stash. One commit per passing story; stages never push (GIT4).
 - Execution reuses taskmaster via golane.Host exactly as utuber does; agentflow owns no worker loop, lock file or SSE broker of its own.
 - No task, plan or model output may contain executable content that agentflow runs; verification is engine-owned Go code with fixed argv commands.
-- Models never write git state (add, commit, branch, tag, stash, push, reset, checkout of other refs); the engine owns all git writes; agentflow never pushes.
+- Models never write git state (add, commit, branch, tag, stash, push, reset, checkout of other refs); the engine owns all git writes; only the engine pushes, and only the project's candidate branch (GIT4).
 - Agentflow writes no state into project repositories; all state lives in data_dir (SQLite + worktrees).
 - Users interact with agentflow state only through the UI/API, never by editing files.
 - Use modernc.org/sqlite and follow taskmaster's versioned-migration pattern.
@@ -228,12 +228,12 @@ _One schema-validated parser for every role's output._
 
 ### GIT — Controlled git
 
-_Engine-owned git service; models read-only; no push; no credentials._
+_Engine-owned git service; models read-only and never push; the engine publishes the candidate branch; no credentials in stages._
 
 - **GIT1** (Must) Only the engine changes git state, through an internal Go git service that runs fixed git argv, never a shell.
 - **GIT2** (Must) Agentflow never modifies the repository's main working tree or the user's checked-out branch. Work happens on agentflow/<effort> (integration; overridable per effort with a user-named branch) and agentflow/<effort>/<task> branches in agentflow worktrees. _(AC-PX1)_
 - **GIT3** (Must) At the end of each attempt the engine commits the worktree as `agentflow <noreply@agentflow.local>` with a message from the progress-log entry plus Agentflow-Task/Attempt trailers; passing tasks merge via PX3.
-- **GIT4** (Must) Agentflow never pushes. The UI shows the git commands to merge and push the integration branch for the human to run.
+- **GIT4** (Must) A passing task merges automatically into the project's candidate branch (the standing integration branch; PX3), and the candidate branch is the basis for the pull request into main. The human step is the PR: a person reviews and merges it. Agentflow never merges into main or merges a PR itself. Stages (models) never push; only the engine publishes the candidate branch and opens the PR. _(Revised by the owner 2026-11-29: the earlier text, "agentflow never pushes, the human merges and pushes the integration branch", was a mistaken assumption. Implementation is tracked in FRD-af-standing-integration-branch and FRD-af-main-promotion.)_
 - **GIT5** (Must) Models get read-only git only (status, diff, log, show, blame, grep, ls-files, ls-tree, rev-parse, cat-file, branch --list/--show-current), enforced by three layers: runner deny rules; engine detect-and-revert of any ref/HEAD/index/stash change after each stage (policy violation, counts as an attempt, flagged, audited); and no credentials (GIT6, WC2). _(AC-GIT1)_
 - **GIT6** (Must) Stage jobs run with no git or forge credentials reachable. _(AC-WC1)_
 
@@ -387,7 +387,7 @@ Task status is computed from tasks, task_deps, attempts, stages and overrides; i
 | D12 | Failure handling and planning emulate ralph and ralplan. | Proven loop: non-terminal rejection, stuck detection, progress log, blind critic, max 5 rounds. |
 | D13 | Limits are UI-configurable and persisted in the DB; config file is bootstrap-only. | UI-first; avoid the UI rewriting the user's config file. |
 | D14 | Repair attempts build on the previous attempt's worktree. | ralph's 'fix the issues' rather than redo. |
-| D15 | Models get read-only git; the engine owns all git writes; never push; no credentials in stages. | Pushing is irreversible; policy rules alone are bypassable from a shell. |
+| D15 | Models get read-only git; the engine owns all git writes; models never push and have no credentials in stages; only the engine publishes the candidate branch. | A push from a model stage is irreversible and policy rules alone are bypassable from a shell; the engine's push of the candidate branch is the designed hand-off to the PR. |
 | D16 | Sandbox with bwrap (installed at /usr/bin/bwrap). | Only reliable way to hide credentials from a shell-capable agent without a separate OS user. |
 | D17 | Replace oh-my-openagent; jobs never load the user's opencode plugins or config. | Agentflow is the orchestrator; reproducible runs; no private tools leaking into jobs. |
 | D18 | YOLO auto-approves human gates only. | Gates cost time; safety invariants protect against irreversible outcomes. |
@@ -439,7 +439,7 @@ Task status is computed from tasks, task_deps, attempts, stages and overrides; i
 - Native agent runner (AR4).
 - Automatic or in-app migration of legacy .agentflow state (MG1); an out-of-band script may be written separately if ever wanted.
 - Extracting taskmaster's SQLite open/migrate code into internal/platform/sqlitedb.
-- Pushing, creating merge requests, or any forge integration.
+- Merging a pull request into main or approving a review. That is the human step; the engine may publish the candidate branch and open the PR (GIT4).
 - Allowing projects inside the server's own directory (revisit after WC2/PX are proven).
 - Keeping oh-my-openagent or any plugin by default.
 
