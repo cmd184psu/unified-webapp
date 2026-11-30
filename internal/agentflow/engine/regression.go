@@ -100,7 +100,7 @@ func (e *Engine) runRegression(ctx context.Context, c *chain, stage int64, base 
 	}
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	if err := e.deps.Git.RemoveWorktree(cleanupCtx, c.proj.RepoPath, worktree.Path); err != nil {
+	if err := e.deps.Git.RemoveReviewWorktree(cleanupCtx, c.proj.RepoPath, worktree.Path); err != nil {
 		redErr = errors.Join(redErr, fmt.Errorf("remove regression worktree: %w", err))
 	}
 	if redErr != nil {
