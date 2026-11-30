@@ -1017,6 +1017,7 @@ export const api = {
   setSeatTaskState: (id: number, state: string): Promise<SeatTask> =>
     send('PATCH', `/api/seat-tasks/${id}`, { state }),
   /** deleteSeatTask removes one backlog task. */
+  pruneStageHomes: (): Promise<{ pruned: number }> => send('POST', '/api/stages/prune', {}),
   deleteSeatTask: (id: number): Promise<{ deleted: number }> =>
     send('DELETE', `/api/seat-tasks/${id}`),
   seats: (o?: FetchOptions): Promise<SeatStage[]> => get('/api/seats', o),

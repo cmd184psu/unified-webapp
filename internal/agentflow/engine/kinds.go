@@ -19,8 +19,9 @@ type StageResult struct {
 
 	// cause is the failure behind an infra or timeout outcome; skip marks a
 	// stage somebody else already closed, which is left alone.
-	cause error
-	skip  bool
+	cause            error
+	skip             bool
+	modelUnavailable bool
 }
 
 // Executor runs an engine-owned stage (verify, merge). The runtime around it

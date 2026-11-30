@@ -244,14 +244,17 @@ type Review struct {
 // Stage is one runner or engine step. It belongs to an attempt, or to an
 // effort (plan, review and compile stages), never both.
 type Stage struct {
-	ID        int64           `json:"id"`
-	Attempt   int64           `json:"attempt"` // 0 when the stage belongs to an effort
-	Effort    int64           `json:"effort"`  // 0 when the stage belongs to an attempt
-	Role      string          `json:"role"`
-	Backend   string          `json:"backend"`
-	Model     string          `json:"model"`
-	LaneJobID string          `json:"lane_job_id"`
-	QueueHash string          `json:"queue_hash"`
+	ID        int64  `json:"id"`
+	Attempt   int64  `json:"attempt"` // 0 when the stage belongs to an effort
+	Effort    int64  `json:"effort"`  // 0 when the stage belongs to an attempt
+	Role      string `json:"role"`
+	Backend   string `json:"backend"`
+	Model     string `json:"model"`
+	LaneJobID string `json:"lane_job_id"`
+	QueueHash string `json:"queue_hash"`
+	// InputHash scopes invalidation to the stage's own effective inputs. It is
+	// empty for legacy stages and effort stages, which keep the queue-hash rule.
+	InputHash string          `json:"input_hash,omitempty"`
 	State     string          `json:"state"`
 	Outcome   string          `json:"outcome"`
 	RawOutput string          `json:"raw_output"`

@@ -102,6 +102,13 @@ func (e *Engine) Submit(ctx context.Context, laneName string, sp store.StageSpec
 	if !ok {
 		return model.Stage{}, golane.Job{}, fmt.Errorf("no such lane %q", laneName)
 	}
+	if sp.InputHash == "" && sp.Attempt != 0 {
+		// Scope invalidation to this stage's own task and inputs. A failure here
+		// leaves the legacy queue-hash rule in place; it never blocks the stage.
+		if ih, herr := e.stageInputHash(ctx, p.Project, model.Stage{Attempt: sp.Attempt, Role: sp.Role, PromptRef: sp.PromptRef}); herr == nil {
+			sp.InputHash = ih
+		}
+	}
 	st, err := e.deps.Store.CreateStage(ctx, sp)
 	if err != nil {
 		return st, golane.Job{}, err

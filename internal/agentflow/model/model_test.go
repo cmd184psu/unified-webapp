@@ -69,6 +69,43 @@ func TestQueueHashStableAndSensitive(t *testing.T) {
 	}
 }
 
+func TestTaskHashScopesToTaskAndDependencies(t *testing.T) {
+	a := []TaskDef{def("A"), def("B", "A"), def("C")}
+	baseB := TaskHash(a, "B")
+	if baseB == "" {
+		t.Fatal("no hash for task B")
+	}
+
+	unrelated := []TaskDef{def("A"), def("B", "A"), def("C")}
+	unrelated[2].Prompt += " clarification for another task"
+	if got := TaskHash(unrelated, "B"); got != baseB {
+		t.Fatalf("unrelated task changed B's hash: %s vs %s", got, baseB)
+	}
+
+	dependent := []TaskDef{def("A"), def("B", "A"), def("C")}
+	dependent[0].Prompt += " changed dependency"
+	if got := TaskHash(dependent, "B"); got == baseB {
+		t.Fatal("a dependency edit did not change B's hash")
+	}
+
+	own := []TaskDef{def("A"), def("B", "A"), def("C")}
+	own[1].Acceptance = append(own[1].Acceptance, "new criterion")
+	if got := TaskHash(own, "B"); got == baseB {
+		t.Fatal("B's own edit did not change its hash")
+	}
+
+	reordered := []TaskDef{def("C"), def("B", "A"), def("A")}
+	if got := TaskHash(reordered, "B"); got != baseB {
+		t.Fatalf("hash changed under reordering: %s vs %s", got, baseB)
+	}
+	if TaskHash(a, "A") == baseB {
+		t.Fatal("different tasks share a hash")
+	}
+	if got := TaskHash(a, "missing"); got != "" {
+		t.Fatalf("unknown task hash = %q", got)
+	}
+}
+
 func TestFRDRoundTripsRealDocument(t *testing.T) {
 	raw, err := os.ReadFile("../../../docs/agentflow-remediation/frd.json")
 	if err != nil {

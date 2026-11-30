@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"cmd184psu/unified-webapp/internal/agentflow/modelref"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 )
 
@@ -44,33 +45,15 @@ func KeyEnv(backend string) string {
 	return "AGENTFLOW_KEY_" + strings.ToUpper(strings.NewReplacer("-", "_").Replace(backend))
 }
 
-// ModelRef is the --model value for a backend's model.
-func ModelRef(backend, model string) string { return backend + "/" + model }
+// ModelRef is the --model value for a configured provider.
+func ModelRef(backend, model string) string { return modelref.OpenCode("", backend, model) }
 
-// BuiltinProvider is the provider id of opencode's own models; a backend of
-// api type "opencode" is not rendered into the config, so its models are
-// addressed as opencode/<model>.
-const BuiltinProvider = "opencode"
+const BuiltinProvider = modelref.OpenCodeBuiltin
+const KiloAPIType = modelref.Kilo
 
-// KiloAPIType is the Kilo CLI, an opencode fork. Its models already carry the
-// kilo/ provider prefix and it reads its own login, so it uses the opencode
-// adapter but neither the generated config nor an opencode/ model prefix.
-const KiloAPIType = "kilo"
-
-// RefFor is ModelRef for a backend spec: the built-in provider is addressed by
-// its own id, whatever the backend is called.
+// RefFor returns the exact --model value for this backend.
 func RefFor(b runner.Backend, model string) string {
-	if b.APIType == "opencode" {
-		// A model id that already names its provider (opencode-go/<model>, the owner's paid plan) is used as given.
-		if strings.Contains(model, "/") {
-			return model
-		}
-		return BuiltinProvider + "/" + model
-	}
-	if b.APIType == KiloAPIType {
-		return model // Kilo model ids already name their provider (kilo/...)
-	}
-	return ModelRef(b.Name, model)
+	return modelref.OpenCode(b.APIType, b.Name, model)
 }
 
 type providerDef struct {

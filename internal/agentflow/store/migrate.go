@@ -114,6 +114,7 @@ var migrations = []migration{
 	{64, `DROP TABLE IF EXISTS delegations;` + transferSchema()}, // retires the AF-25 table of migration 60: the native transfer design replaces it
 	{65, peerResultsSQL},
 	{66, `ALTER TABLE projects ADD COLUMN release_branch TEXT NOT NULL DEFAULT '';`},
+	{67, migration67SQL},
 }
 
 // migration51SQL (AF-22) adds the decision_inbox table: pending ruling additions
@@ -1305,4 +1306,12 @@ ALTER TABLE delegations ADD COLUMN last_contact INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE delegations ADD COLUMN detail TEXT NOT NULL DEFAULT '';
 ALTER TABLE delegations ADD COLUMN base_commit TEXT NOT NULL DEFAULT '';
 ALTER TABLE efforts ADD COLUMN delegated_from TEXT NOT NULL DEFAULT '';
+`
+
+// migration67SQL (QA2) scopes stage invalidation to the stage's effective
+// inputs. Legacy rows keep an empty input_hash and the queue-hash rule; new
+// attempt stages record the task, dependency, policy, worktree and reviewer
+// inputs they actually depend on.
+const migration67SQL = `
+ALTER TABLE stages ADD COLUMN input_hash TEXT NOT NULL DEFAULT '';
 `

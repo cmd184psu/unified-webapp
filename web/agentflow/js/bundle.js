@@ -75,6 +75,7 @@ var api = {
   /** setSeatTaskState moves one backlog task: ready -> fed -> done. */
   setSeatTaskState: (id, state) => send("PATCH", `/api/seat-tasks/${id}`, { state }),
   /** deleteSeatTask removes one backlog task. */
+  pruneStageHomes: () => send("POST", "/api/stages/prune", {}),
   deleteSeatTask: (id) => send("DELETE", `/api/seat-tasks/${id}`),
   seats: (o) => get("/api/seats", o),
   answerSeat: (stage, text) => send("POST", `/api/seats/${stage}/answer`, { text }),
@@ -6510,335 +6511,225 @@ function mountStats(host) {
   return new StatsView(host, defaultStatsDeps()).mount();
 }
 
-// web/agentflow/js/seatspage.ts
-async function copyText4(text) {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
+// web/agentflow/js/seatbacklog.ts
+var STATES = ["ready", "fed", "done"];
+function seatsOf(tasks) {
+  return [...new Set(tasks.flatMap((t) => t.eligible_seats))].sort();
+}
+function nextState(state) {
+  if (state === "ready") return "fed";
+  if (state === "fed") return "done";
+  return "";
+}
+var SeatTaskBacklog = class {
+  constructor(host, deps) {
+    this.host = host;
+    this.deps = deps;
+    this.tasks = [];
+    /** the filters; empty means every state, every seat */
+    this.stateFilter = "";
+    this.seatFilter = "";
+    this.msg = "";
+    /** the seats the seat filter offers: every seat in the backlog, not just the filtered rows */
+    this.knownSeats = [];
+    this.seatsLoaded = false;
+    this.disposed = false;
+  }
+  mount() {
+    void this.load();
+    return () => {
+      this.disposed = true;
+    };
+  }
+  unmount() {
+    this.disposed = true;
+  }
+  async load() {
+    try {
+      if (!this.seatsLoaded) {
+        this.knownSeats = seatsOf(await this.deps.seatTasks("", "", { quiet: true }));
+        this.seatsLoaded = true;
+      }
+      this.tasks = await this.deps.seatTasks(this.stateFilter, this.seatFilter, { quiet: true });
+      this.knownSeats = [.../* @__PURE__ */ new Set([...this.knownSeats, ...seatsOf(this.tasks)])].sort();
+    } catch (err) {
+      this.msg = `The seat task backlog is unavailable: ${err instanceof Error ? err.message : String(err)}`;
     }
-  } catch {
+    if (this.disposed) return;
+    this.render();
+    if (this.seatFilter && !this.knownSeats.includes(this.seatFilter)) {
+      this.seatFilter = "";
+      await this.load();
+    }
   }
-  try {
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.setAttribute("readonly", "");
-    ta.style.position = "fixed";
-    ta.style.opacity = "0";
-    document.body.appendChild(ta);
-    ta.select();
-    const ok = typeof document.execCommand === "function" && document.execCommand("copy");
-    ta.remove();
-    return !!ok;
-  } catch {
-    return false;
+  render() {
+    replace(
+      this.host,
+      h("h3", { text: "Seat task backlog" }),
+      this.msg ? h("p", { class: "field-hint", attrs: { "data-role": "backlog-msg" }, text: this.msg }) : null,
+      this.filters(this.knownSeats),
+      this.tasks.length ? h("ul", { attrs: { "data-role": "seat-backlog" } }, ...this.tasks.map((t) => this.row(t))) : h("p", { class: "field-hint", text: "No seat tasks yet." }),
+      this.form()
+    );
   }
-}
-function policyLine(p) {
-  if (!p || !p.enabled) return "nudges off";
-  if (p.paused) return "nudges paused";
-  const parts = [`nudges on (${p.trigger || "idle"}`];
-  if (p.idle_minutes > 0) parts.push(`after ${p.idle_minutes}m idle`);
-  if (p.min_gap_minutes > 0) parts.push(`gap ${p.min_gap_minutes}m`);
-  if (p.max_per_hour > 0) parts.push(`max ${p.max_per_hour}/h`);
-  if (p.quiet_hours) parts.push(`quiet ${p.quiet_hours}`);
-  return parts.join(", ") + ")";
-}
+  filters(seats) {
+    const select = (field, values, any, pick, set) => {
+      const el = h("select", {
+        attrs: { "data-field": field },
+        on: { change: (ev) => pick(ev.target.value) }
+      }, ...["", ...values].map((v) => h("option", { attrs: { value: v }, text: v || any })));
+      el.value = set;
+      return el;
+    };
+    const refilter = (pick) => (v) => {
+      this.msg = "";
+      pick(v);
+      void this.load();
+    };
+    return h(
+      "div",
+      { class: "row-actions" },
+      select("backlog-state", STATES, "all states", refilter((v) => {
+        this.stateFilter = v;
+      }), this.stateFilter),
+      select("backlog-seat", seats, "any seat", refilter((v) => {
+        this.seatFilter = v;
+      }), this.seatFilter)
+    );
+  }
+  row(t) {
+    const next = nextState(t.state);
+    const facts = [t.state, t.eligible_seats.join(", ") || "any seat", t.priority ? `priority ${t.priority}` : ""];
+    return h(
+      "li",
+      { attrs: { "data-task": String(t.id) } },
+      h("span", { class: "mono", text: `#${t.id}` }),
+      " ",
+      h("strong", { text: t.title }),
+      h("span", { class: "field-hint", text: ` \u2014 ${facts.filter(Boolean).join(" \xB7 ")}` }),
+      next ? h("button", {
+        attrs: { type: "button", "data-role": "backlog-advance", "data-task": String(t.id) },
+        text: next === "fed" ? "Feed" : "Done",
+        on: { click: () => void this.advance(t, next) }
+      }) : null,
+      h("button", {
+        attrs: { type: "button", "data-role": "backlog-delete", "data-task": String(t.id) },
+        text: "Delete",
+        on: { click: () => {
+          if (typeof window === "undefined" || !window.confirm || window.confirm(`Delete #${t.id}?`)) void this.remove(t.id);
+        } }
+      })
+    );
+  }
+  form() {
+    const title = h("input", { attrs: { placeholder: "title", "data-field": "backlog-title" } });
+    const objective = h("input", { attrs: { placeholder: "objective (optional)", "data-field": "backlog-objective" } });
+    const seats = h("input", { attrs: { placeholder: "eligible seats, comma separated", "data-field": "backlog-seats" } });
+    const priority = h("input", { attrs: { type: "number", placeholder: "priority", "data-field": "backlog-priority" } });
+    return h(
+      "section",
+      { class: "seat-add" },
+      h("h3", { text: "Add a seat task" }),
+      title,
+      objective,
+      seats,
+      priority,
+      h("button", {
+        attrs: { type: "button", "data-role": "backlog-add" },
+        text: "Add task",
+        on: { click: () => void this.add(title, objective, seats, priority) }
+      })
+    );
+  }
+  async add(title, objective, seats, priority) {
+    const n = Number(priority.value.trim());
+    const input = {
+      title: title.value.trim(),
+      objective: objective.value.trim() || void 0,
+      eligible_seats: seats.value.split(",").map((s) => s.trim()).filter(Boolean),
+      // An empty or non-numeric priority is left out, so the server's default applies.
+      priority: priority.value.trim() && Number.isFinite(n) ? n : void 0
+    };
+    await this.run(() => this.deps.createSeatTask(input), (created) => `added #${created.id} ${created.title}`);
+  }
+  async advance(t, state) {
+    await this.run(() => this.deps.setSeatTaskState(t.id, state), (updated) => `#${updated.id} is ${updated.state}`);
+  }
+  async remove(id) {
+    await this.run(() => this.deps.deleteSeatTask(id), () => `deleted #${id}`);
+  }
+  /** run sends one change, keeps its outcome in msg, then re-reads the list. */
+  async run(send2, done) {
+    this.msg = "";
+    try {
+      this.msg = done(await send2());
+    } catch (err) {
+      this.msg = err instanceof Error ? err.message : String(err);
+    }
+    await this.load();
+  }
+};
+
+// web/agentflow/js/seatspage.ts
 function seatState(s) {
-  if (s.kind === "gui") return "state unknown (no terminal)";
   if (!s.running) return "no session";
   if (s.dead) return "session ended";
   if (s.halt) return `waits for the owner: ${s.halt}`;
   return s.ready ? `at its input box since ${new Date(s.since).toLocaleTimeString()}` : "working";
 }
-function setText(node, value) {
-  if (node.textContent !== value) node.textContent = value;
-}
-function setHidden(node, hidden) {
-  if (node.hasAttribute("hidden") === hidden) return;
-  if (hidden) node.setAttribute("hidden", "");
-  else node.removeAttribute("hidden");
-}
 var SeatsPage = class {
   constructor(host, deps) {
     this.host = host;
     this.deps = deps;
-    this.seats = [];
-    this.report = null;
-    this.mode = "";
     this.msg = "";
-    this.disposed = false;
-    this.viewReady = false;
-    this.loadVersion = 0;
-    this.statusVersion = 0;
-    this.queueVersion = 0;
-    this.queueSeat = "";
-    this.heading = h("h2");
-    this.notice = h("p", { class: "field-hint", attrs: { "data-role": "seats-msg", hidden: true } });
-    this.cardList = h("div", { class: "seat-cards" });
-    this.empty = h("p", { class: "field-hint", text: "No seats registered yet." });
-    this.cards = /* @__PURE__ */ new Map();
-    this.reportHost = h("div");
-    this.reportSignature = "";
-    this.queueView = h("pre", { class: "mono", attrs: { "data-role": "seat-queue-text", hidden: true } });
+    this.backlogHost = h("div", { attrs: { "data-role": "seat-backlog-panel" } });
   }
   mount() {
+    const unmountBacklog = new SeatTaskBacklog(this.backlogHost, this.deps).mount();
     void this.load();
-    this.timer = setInterval(() => {
-      if (!this.disposed) void this.load(true);
-    }, 15e3);
-    const off = subscribe((ev) => {
-      if (ev.type === "seats.update") void this.load(true, true);
-      if (ev.type === "snapshot") void this.load(true);
-    });
-    return () => {
-      this.disposed = true;
-      if (this.timer) clearInterval(this.timer);
-      off();
-    };
+    return unmountBacklog;
   }
-  async load(quiet = false, seatsOnly = false) {
-    if (this.disposed) return;
-    const version = ++this.loadVersion;
-    const readStatus = !seatsOnly || !this.viewReady;
-    if (readStatus) this.statusVersion = version;
+  async load() {
+    let seats = [];
+    let report = null;
     try {
-      const [st, seats] = await Promise.all([
-        readStatus ? this.deps.coordStatus({ quiet: true }) : null,
-        this.deps.externalSeats({ quiet: true })
-      ]);
-      if (this.disposed) return;
-      if (st && version === this.statusVersion) {
-        this.report = st.last_run;
-        this.mode = st.enabled ? st.dry_run ? "on, dry run" : "on" : "configured, not running";
-      }
-      if (version === this.loadVersion) this.seats = seats;
-      if (version === this.loadVersion || version === this.statusVersion) this.render();
+      const st = await this.deps.coordStatus({ quiet: true });
+      report = st.last_run;
+      seats = await this.deps.externalSeats({ quiet: true });
+      this.render(seats, report, st.enabled ? st.dry_run ? "on, dry run" : "on" : "configured, not running");
     } catch (err) {
-      if (this.disposed || version !== this.loadVersion || quiet && this.viewReady) return;
-      const error = err instanceof Error ? err.message : String(err);
-      if (this.viewReady) this.showMessage(error);
-      else replace(this.host, h("p", { class: "field-hint", text: `The coordinator module is off: ${error}` }));
+      replace(this.host, h("p", { class: "field-hint", text: `The coordinator module is off: ${err instanceof Error ? err.message : String(err)}` }));
     }
   }
-  showMessage(message) {
-    this.msg = message;
-    setText(this.notice, message);
-    setHidden(this.notice, !message);
-  }
-  render() {
-    if (!this.viewReady) {
-      replace(
-        this.host,
-        this.heading,
-        this.notice,
-        this.cardList,
-        this.empty,
-        this.addForm(),
-        this.reportHost,
-        h("button", { text: "Dry run now", attrs: { type: "button", "data-role": "coord-dry" }, on: { click: () => void this.dryRun() } }),
-        this.queueView
-      );
-      this.viewReady = true;
-    }
-    setText(this.heading, `Hand-run seats (coordinator ${this.mode})`);
-    this.showMessage(this.msg);
-    const present = new Set(this.seats.map((seat) => seat.callsign));
-    for (const [cs, card] of this.cards) {
-      if (!present.has(cs)) {
-        this.cardList.removeChild(card.el);
-        this.cards.delete(cs);
-      }
-    }
-    if (this.queueSeat && !present.has(this.queueSeat)) {
-      this.queueSeat = "";
-      this.queueVersion++;
-      setHidden(this.queueView, true);
-      this.queueView.textContent = "";
-    }
-    for (const [index, seat] of this.seats.entries()) {
-      let card = this.cards.get(seat.callsign);
-      if (!card) {
-        card = this.card(seat);
-        this.cards.set(seat.callsign, card);
-      }
-      card.update(seat);
-      const at = this.cardList.childNodes[index];
-      if (!at) this.cardList.appendChild(card.el);
-      else if (at !== card.el) this.cardList.insertBefore(card.el, at);
-    }
-    setHidden(this.empty, this.seats.length > 0);
-    const report = this.report;
-    const reportSignature = JSON.stringify([report?.finished, report?.dry, report?.decisions, report?.error]);
-    if (reportSignature !== this.reportSignature) {
-      this.reportSignature = reportSignature;
-      replace(
-        this.reportHost,
-        h("h3", { text: report ? `Last pass ${new Date(report.finished).toLocaleString()}${report.dry ? " (dry run)" : ""}` : "No pass yet" }),
-        report?.error ? h("p", { class: "warn-box", text: report.error }) : null,
-        h("ul", { attrs: { "data-role": "coord-decisions" } }, ...(report?.decisions ?? []).map((d) => h("li", { text: `${d.kind} ${d.task ?? ""} ${d.seat ?? ""}: ${d.detail}` })))
-      );
-    }
-  }
-  card(initial) {
-    let current = initial;
-    const cs = initial.callsign;
-    const heading = h("h3");
-    const state = h("p", { class: "field-hint" });
-    const policy = h("p", { class: "field-hint" });
-    const status = h("p");
-    const messageHost = h("div");
-    const copyHost = h("span");
-    const nudgeHost = h("span");
-    const log = h("div");
-    let logSignature = "";
-    const text = h("textarea", { class: "mono", attrs: { readonly: true, rows: 4, "data-role": "seat-message" } });
-    const empty = h("p", { class: "field-hint", attrs: { "data-role": "seat-empty" }, text: "nothing to send" });
-    const action = (name, label, run) => h("button", { text: label, attrs: { type: "button", "data-role": `seat-${name}`, "data-seat": cs }, on: { click: run } });
-    const copy = action("copy", "Copy", () => void this.copy(current.suggested?.message ?? "", copy));
-    const pause = action("pause", "", () => void this.pause(current));
-    const nudge = action("nudge", "Nudge", () => void this.nudge(cs));
-    const el = h(
-      "section",
-      { class: "seat-card", attrs: { "data-seat": cs } },
-      heading,
-      state,
-      policy,
-      status,
-      messageHost,
-      h(
-        "div",
-        { class: "row-actions" },
-        copyHost,
-        pause,
-        action("queue", "Queue", () => void this.showQueue(cs)),
-        nudgeHost,
-        action("remove", "Remove", () => void this.remove(cs))
-      ),
-      log
+  render(seats, report, mode) {
+    replace(
+      this.host,
+      h("h2", { text: `Hand-run seats (coordinator ${mode})` }),
+      this.msg ? h("p", { class: "field-hint", attrs: { "data-role": "seats-msg" }, text: this.msg }) : null,
+      h("ul", { class: "seat-list" }, ...seats.map((s) => h(
+        "li",
+        { attrs: { "data-seat": s.callsign } },
+        h("strong", { text: s.callsign }),
+        h("span", { text: ` (${s.session}) \u2014 ${seatState(s)}${s.current ? `; task ${s.current}` : ""}${s.last_action ? `; ${s.last_action}` : ""}` }),
+        h("button", { text: "Queue", attrs: { type: "button", "data-role": "seat-queue" }, on: { click: () => void this.showQueue(s.callsign) } }),
+        s.nudge ? h("button", { text: "Nudge", attrs: { type: "button", "data-role": "seat-nudge" }, on: { click: () => void this.nudge(s.callsign) } }) : null
+      ))),
+      this.backlogHost,
+      h("h3", { text: report ? `Last pass ${new Date(report.finished).toLocaleString()}${report.dry ? " (dry run)" : ""}` : "No pass yet" }),
+      report?.error ? h("p", { class: "warn-box", text: report.error }) : null,
+      h("ul", { attrs: { "data-role": "coord-decisions" } }, ...(report?.decisions ?? []).map((d) => h("li", { text: `${d.kind} ${d.task ?? ""} ${d.seat ?? ""}: ${d.detail}` }))),
+      h("button", { text: "Dry run now", attrs: { type: "button", "data-role": "coord-dry" }, on: { click: () => void this.dryRun() } })
     );
-    return { el, update: (s) => {
-      current = s;
-      setText(heading, `${cs} (${s.kind})`);
-      setText(state, `${s.where} \u2014 ${seatState(s)}; task ${s.current ?? "none"}`);
-      setText(policy, policyLine(s.policy));
-      setText(status, s.suggested?.status ? `status: ${s.suggested.status}` : "");
-      setHidden(status, !status.textContent);
-      setText(pause, s.policy?.paused ? "Resume nudges" : "Pause nudges");
-      const message = s.suggested?.message ?? "";
-      if (text.value !== message) {
-        text.value = message;
-        text.textContent = message;
-      }
-      const messageNode = message ? text : empty;
-      if (messageHost.firstChild !== messageNode) {
-        replace(messageHost, messageNode);
-        replace(copyHost, message ? copy : null);
-      }
-      if (s.nudge !== Boolean(nudgeHost.firstChild)) replace(nudgeHost, s.nudge ? nudge : null);
-      const entries = (s.nudge_log ?? []).slice(-3);
-      const signature = JSON.stringify(entries);
-      if (logSignature !== signature) {
-        logSignature = signature;
-        replace(log, ...entries.map((e) => h("p", {
-          class: "field-hint",
-          text: `nudged ${new Date(e.at).toLocaleString()}${e.typed ? "" : " (not typed)"}: ${e.message.slice(0, 80)}`
-        })));
-      }
-    } };
-  }
-  addForm() {
-    const callsign = h("input", { attrs: { placeholder: "callsign", "data-field": "callsign" } });
-    const kind = h(
-      "select",
-      { attrs: { "data-field": "kind" } },
-      ...["freebuff", "kilo", "opencode", "gui", "other"].map((k) => h("option", { attrs: { value: k }, text: k }))
-    );
-    const where = h("input", { attrs: { placeholder: "tmux session or GUI label", "data-field": "where" } });
-    const queue = h("input", { attrs: { placeholder: "queue file (optional)", "data-field": "queue_file" } });
-    const enabled = h("input", { attrs: { type: "checkbox", "data-field": "enabled" } });
-    return h(
-      "section",
-      { class: "seat-add" },
-      h("h3", { text: "Register a seat" }),
-      callsign,
-      kind,
-      where,
-      queue,
-      h("label", { class: "field-hint" }, enabled, " nudges on"),
-      h("button", {
-        text: "Add seat",
-        attrs: { type: "button", "data-role": "seat-add" },
-        on: { click: () => void this.add(callsign, kind, where, queue, enabled) }
-      })
-    );
-  }
-  async add(callsign, kind, where, queue, enabled) {
-    const seat = {
-      callsign: callsign.value.trim(),
-      kind: kind.value,
-      where: where.value.trim(),
-      queue_file: queue.value.trim() || void 0,
-      policy: {
-        enabled: enabled.checked,
-        trigger: "both",
-        idle_minutes: 60,
-        min_gap_minutes: 60,
-        max_per_hour: 1
-      }
-    };
-    try {
-      await this.deps.saveSeat(seat);
-      this.msg = `registered ${seat.callsign}`;
-      if (callsign.value.trim() === seat.callsign && kind.value === seat.kind && where.value.trim() === seat.where && queue.value.trim() === (seat.queue_file ?? "") && enabled.checked === seat.policy?.enabled) {
-        callsign.value = where.value = queue.value = "";
-        kind.value = "freebuff";
-        enabled.checked = false;
-      }
-    } catch (err) {
-      this.msg = err instanceof Error ? err.message : String(err);
-    }
-    await this.load(false, true);
-  }
-  async copy(message, b) {
-    const ok = await (this.deps.copy ?? copyText4)(message);
-    b.textContent = ok ? "Copied" : "Copy failed";
-    setTimeout(() => {
-      b.textContent = "Copy";
-    }, 1500);
-  }
-  async pause(s) {
-    try {
-      await this.deps.pauseSeat(s.callsign, !s.policy?.paused);
-      this.msg = `${s.callsign}: nudges ${s.policy?.paused ? "resumed" : "paused"}`;
-    } catch (err) {
-      this.msg = err instanceof Error ? err.message : String(err);
-    }
-    await this.load(false, true);
-  }
-  async remove(cs) {
-    try {
-      await this.deps.deleteSeat(cs);
-      this.msg = `removed ${cs}`;
-    } catch (err) {
-      this.msg = err instanceof Error ? err.message : String(err);
-    }
-    await this.load(false, true);
   }
   async showQueue(cs) {
-    const version = ++this.queueVersion;
-    if (this.queueSeat !== cs) setHidden(this.queueView, true);
-    this.queueSeat = cs;
     try {
       const q = await this.deps.seatQueue(cs);
-      if (this.disposed || version !== this.queueVersion) return;
-      this.showMessage(`${cs} queue: ${q.text ? "read" : "(empty)"}`);
-      setText(this.queueView, q.text || "(empty)");
-      setHidden(this.queueView, false);
+      this.msg = "";
+      await this.load();
+      this.host.append(h("pre", { class: "mono", attrs: { "data-role": "seat-queue-text" }, text: q.text || "(empty)" }));
     } catch (err) {
-      if (this.disposed || version !== this.queueVersion) return;
-      setHidden(this.queueView, true);
-      this.showMessage(`${cs}: ${err instanceof Error ? err.message : String(err)}`);
+      this.msg = `${cs}: ${err instanceof Error ? err.message : String(err)}`;
+      await this.load();
     }
   }
   async nudge(cs) {
@@ -6848,7 +6739,7 @@ var SeatsPage = class {
     } catch (err) {
       this.msg = `${cs}: ${err instanceof Error ? err.message : String(err)}`;
     }
-    await this.load(false, true);
+    await this.load();
   }
   async dryRun() {
     try {

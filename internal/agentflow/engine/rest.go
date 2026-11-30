@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/modelref"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
@@ -23,26 +24,23 @@ const (
 	stallRestMax      = 20 * time.Minute
 )
 
-// restUnavailableReviewer cools down the exact dispatched model when the
-// provider explicitly reports it unavailable. The stage still counts as a crash.
-func (e *Engine) restUnavailableReviewer(ctx context.Context, stage int64, cause error) error {
+// providerModelUnavailable checks the exact model reference sent by the adapter.
+// For example opencode-free dispatches an unqualified model as opencode/<id>.
+func providerModelUnavailable(req runner.Request, cause error) bool {
 	var re *runner.Error
-	if !errors.As(cause, &re) || re.Class != runner.ErrCrash {
-		return nil
+	if req.Model == "" || !errors.As(cause, &re) || re.Class != runner.ErrCrash {
+		return false
 	}
 	name, ok := strings.CutPrefix(strings.TrimSpace(re.Msg), "Model unavailable:")
-	if !ok || strings.TrimSpace(name) == "" {
-		return nil
+	if !ok {
+		return false
 	}
-	st, err := e.deps.Store.GetStage(ctx, stage)
-	if err != nil {
-		return err
+	name = strings.TrimSpace(name)
+	expected := req.Model
+	if !store.HostlessAPIType(req.Backend.APIType) || req.Backend.APIType == "opencode" {
+		expected = modelref.OpenCode(req.Backend.APIType, req.Backend.Name, req.Model)
 	}
-	if st.Role != "reviewer" || st.Backend == "" || st.Model == "" {
-		return nil
-	}
-	_, err = e.deps.Store.RestModel(ctx, st.Backend, st.Model, "model unavailable", stallRestBase, stallRestMax, e.deps.Clock())
-	return err
+	return name == expected
 }
 
 // noteRest rests or clears the model of a stage that just ended, by its outcome.
