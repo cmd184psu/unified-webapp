@@ -82,7 +82,8 @@ type ProjectView struct {
 	// Toolchains are the host toolchains the sandbox mounts (AF-6).
 	Toolchains []string `json:"toolchains"`
 	// FeedbackEnv is set for every feedback command.
-	FeedbackEnv map[string]string `json:"feedback_env"`
+	FeedbackEnv         map[string]string `json:"feedback_env"`
+	RequiredFeedbackEnv []string          `json:"required_feedback_env,omitempty"`
 	// WorkerEnv is set for every worker model stage (AF-14).
 	WorkerEnv map[string]string `json:"worker_env"`
 	// VerifyInCopy runs feedback commands on a copy of the worktree.
@@ -120,7 +121,7 @@ type ProjectActiveEffort struct {
 func (a *API) projectView(ctx context.Context, p store.Project) (ProjectView, error) {
 	v := ProjectView{
 		Slug: p.Slug, RepoPath: p.RepoPath, ModelScope: p.ModelScope, FeedbackCmds: p.FeedbackCmds, DefinitionOfDone: p.DefinitionOfDone, Limits: p.Limits, Cleanup: p.CleanupEnabled,
-		Toolchains: p.Toolchains, FeedbackEnv: p.FeedbackEnv, WorkerEnv: p.WorkerEnv, VerifyInCopy: p.VerifyInCopy,
+		Toolchains: p.Toolchains, FeedbackEnv: p.FeedbackEnv, RequiredFeedbackEnv: p.RequiredFeedbackEnv, WorkerEnv: p.WorkerEnv, VerifyInCopy: p.VerifyInCopy,
 		Sandbox: p.Sandbox, DockerImage: p.DockerImage, DockerNetwork: p.DockerNetwork, DockerMounts: p.DockerMounts, DockerSELinux: p.DockerSELinux,
 		BaseBranch: p.BaseBranch, ReleaseBranch: p.ReleaseBranch, MaxRunningEfforts: p.MaxRunningEfforts,
 		Created: p.Created.UnixMilli(), Updated: p.Updated.UnixMilli(),
@@ -279,6 +280,8 @@ type projectBody struct {
 	MaxRunning    *int               `json:"max_running_efforts"`
 	// DefinitionOfDone is a list, or null to go back to the derived one.
 	DefinitionOfDone json.RawMessage `json:"definition_of_done"`
+	// RequiredFeedbackEnv lists feedback variables that must point to readable paths.
+	RequiredFeedbackEnv *[]string `json:"required_feedback_env"`
 }
 
 func (b projectBody) apply(p *store.Project) error {
@@ -305,6 +308,9 @@ func (b projectBody) apply(p *store.Project) error {
 	}
 	if b.FeedbackEnv != nil {
 		p.FeedbackEnv = *b.FeedbackEnv
+	}
+	if b.RequiredFeedbackEnv != nil {
+		p.RequiredFeedbackEnv = *b.RequiredFeedbackEnv
 	}
 	if b.WorkerEnv != nil {
 		p.WorkerEnv = *b.WorkerEnv

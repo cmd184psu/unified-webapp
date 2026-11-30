@@ -2,6 +2,7 @@ package verify
 
 import (
 	"context"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -175,6 +176,23 @@ func TestRealTrueFalseAndReadOnlyWorktreeAndStageHomeCache(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(cfg.Spec.StageHome, ".cache", "go-build")); err != nil {
 		t.Fatalf("go cache must live in the stage home: %v", err)
+	}
+
+	hidden := filepath.Join(f.root, "hidden")
+	write(t, hidden, "fixture", "synthetic fixture")
+	cfg.Spec.HideDirs = []string{hidden}
+	cfg.Spec.Env["FIXTURE"] = "go.mod"
+	cfg.Spec.Env["FIXTURE_DIR"] = "."
+	ctx := context.Background()
+	if err := CheckFeedbackInputs(ctx, cfg, []string{"FIXTURE", "FIXTURE_DIR"}); err != nil {
+		t.Fatalf("readable verifier inputs: %v", err)
+	}
+	for _, path := range []string{"missing-synthetic-file", filepath.Join(hidden, "fixture")} {
+		cfg.Spec.Env["FIXTURE"] = path
+		err := CheckFeedbackInputs(ctx, cfg, []string{"FIXTURE"})
+		if !errors.Is(err, ErrFeedbackEnvironment) || !strings.Contains(err.Error(), "variable FIXTURE ") || strings.Contains(err.Error(), path) {
+			t.Fatalf("want redacted error naming the unavailable verifier input, got %v", err)
+		}
 	}
 }
 

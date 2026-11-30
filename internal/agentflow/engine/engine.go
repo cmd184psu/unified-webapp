@@ -126,7 +126,8 @@ type FrozenBackend struct {
 
 // Engine owns agentflow's lanes on the shared taskmaster engine.
 type Engine struct {
-	deps Deps
+	deps               Deps
+	feedbackInputCheck func(context.Context, verify.FeedbackConfig, []string) error
 
 	// Tests can exercise the proof with self-contained fixtures on hosts
 	// which cannot launch a nested sandbox. Production uses RunFeedback.
@@ -191,7 +192,7 @@ func New(d Deps) (*Engine, error) {
 	if d.Clock == nil {
 		d.Clock = time.Now
 	}
-	e := &Engine{deps: d, handles: map[string]golane.Lane{}, holding: true, retryTimers: map[int64]*time.Timer{}, planWaiting: map[int64]string{}}
+	e := &Engine{deps: d, feedbackInputCheck: verify.CheckFeedbackInputs, handles: map[string]golane.Lane{}, holding: true, retryTimers: map[int64]*time.Timer{}, planWaiting: map[int64]string{}}
 	e.runs = newRunControl(e)
 	e.tickHooks = append(e.tickHooks, func(ctx context.Context) { _ = e.AutoStartBacklog(ctx) })
 	e.tickHooks = append(e.tickHooks, func(ctx context.Context) { _ = e.AutoBudget(ctx) })

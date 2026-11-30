@@ -13,6 +13,7 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/rulings"
 	"cmd184psu/unified-webapp/internal/agentflow/schema"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
+	"cmd184psu/unified-webapp/internal/agentflow/verify"
 )
 
 // AttentionItem is one thing that has stopped on its own and needs the owner:
@@ -270,7 +271,11 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 					out[len(out)-1].NeedsFiles = nf
 					continue
 				}
-				add("task_halted", t.Key, fmt.Sprintf("%s %q is %s", t.Key, t.Title, st), time.Time{})
+				message := fmt.Sprintf("%s %q is %s", t.Key, t.Title, st)
+				if st == model.StatusNeedsAttention && strings.HasPrefix(t.WaitingReason, verify.ErrFeedbackEnvironment.Error()+": ") {
+					message += ": " + t.WaitingReason
+				}
+				add("task_halted", t.Key, message, time.Time{})
 			case !st.Done() && strings.HasPrefix(t.WaitingReason, "no eligible backend"):
 				add("task_unassignable", t.Key, fmt.Sprintf("%s %q is waiting: %s", t.Key, t.Title, t.WaitingReason), time.Time{})
 			}

@@ -218,6 +218,32 @@ func TestProjectsCRUDAndLimits(t *testing.T) {
 	e.ok("DELETE", "/api/projects/p1", nil, 404)
 }
 
+func TestProjectRequiredFeedbackEnv(t *testing.T) {
+	e := newEnv(t, envOpt{})
+	config := map[string]any{
+		"slug": "inputs", "repo_path": repo(t),
+		"feedback_env":          map[string]string{"FIXTURE": "fixtures/data", "MODE": "synthetic"},
+		"required_feedback_env": []string{"FIXTURE"},
+	}
+	const path = "/api/projects/inputs"
+	v := decode[ProjectView](t, e.ok("POST", "/api/projects", config, 201))
+	if len(v.RequiredFeedbackEnv) != 1 || v.RequiredFeedbackEnv[0] != "FIXTURE" {
+		t.Fatalf("missing required declaration: %v", v.RequiredFeedbackEnv)
+	}
+	e.field("PATCH", path, map[string]any{"required_feedback_env": []string{"UNKNOWN"}}, "required_feedback_env[0]")
+	e.field("PATCH", path, map[string]any{"required_feedback_env": []string{"FIXTURE", "FIXTURE"}}, "required_feedback_env[1]")
+	e.field("PATCH", path, map[string]any{"feedback_env": map[string]string{"MODE": "synthetic"}}, "required_feedback_env[0]")
+	e.ok("PATCH", path, map[string]any{"feedback_cmds": []string{"true"}}, 200)
+	v = decode[ProjectView](t, e.ok("GET", path, nil, 200))
+	if len(v.RequiredFeedbackEnv) != 1 || v.RequiredFeedbackEnv[0] != "FIXTURE" {
+		t.Fatalf("unrelated patch changed the declaration: %v", v.RequiredFeedbackEnv)
+	}
+	v = decode[ProjectView](t, e.ok("PATCH", path, map[string]any{"required_feedback_env": []string{}}, 200))
+	if len(v.RequiredFeedbackEnv) != 0 {
+		t.Fatalf("declaration was not cleared: %v", v.RequiredFeedbackEnv)
+	}
+}
+
 // PJ1: git init is offered for a directory that is not a repository yet, and
 // only after explicit confirmation.
 func TestPJ1_GitInit(t *testing.T) {

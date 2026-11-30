@@ -79,6 +79,10 @@ const (
 	OutcomeAbandoned       = "abandoned"        // closed without a verdict (stop, cancel, restart, reset); never counts as an attempt
 )
 
+// StageVerifyEnvironment is an infrastructure outcome that requires an owner
+// to correct a verifier input before the task can be retried.
+const StageVerifyEnvironment = "infra:verify_environment"
+
 // Stage states and roles.
 const (
 	StageQueued  = "queued"

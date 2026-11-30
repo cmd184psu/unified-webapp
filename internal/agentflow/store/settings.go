@@ -658,6 +658,9 @@ func (s *Store) UpdateSettings(ctx context.Context, actor string, patch map[stri
 			if strings.HasPrefix(k, unconfinedVerificationPrefix) {
 				return Invalid(k, "use the owner-authorized backend operation")
 			}
+			if strings.HasPrefix(k, requiredFeedbackEnvPrefix) {
+				return Invalid(k, "set required_feedback_env on the project")
+			}
 			if _, known := m[k]; !known {
 				return Invalid(k, "unknown setting")
 			}

@@ -238,6 +238,7 @@ Project settings (`PATCH /api/projects/{slug}`):
 |---|---|
 | `model_scope` | `local` (default) or `any`. |
 | `feedback_cmds` | Commands that verify each task, as strings split on whitespace. No quoting, no shell, no expansion: wrap anything fancy in a script in your repo. When empty, AgentFlow detects: `go build/vet/test ./...` for `go.mod`, `python -m pytest -q` for `pyproject.toml`, `npm test --silent` when `package.json` has a test script. |
+| `required_feedback_env` | Optional array of names already defined in `feedback_env`. Each declared value must point to a readable regular file or directory from the verifier's working directory and sandbox. Use an empty array to clear the declaration. |
 | `limits` | Per-project overrides of the global limits (below). Blank inherits. |
 | `definition_of_done` | Optional list of lines that replaces the [derived definition of done](#definition-of-done). `null` (or an empty list) goes back to the derived one. |
 | `cleanup_enabled` | Turn on the [cleanup pass](#cleanup). |
@@ -273,8 +274,20 @@ them. The worker and reviewer prompts carry the list, and the reviewer is told t
 Because the engine already enforces it, nobody writes "the tests pass" as an acceptance criterion
 and the drafter below never does.
 
-Feedback commands are the only commands run to verify work. They come from you, never from a
-model: compiled queues containing a `verify` field are rejected.
+You supply the feedback commands. Compiled queues containing a `verify` field are rejected.
+
+Declare verifier inputs with a project patch such as
+`{"feedback_env":{"FIXTURE":"fixtures/data"},"required_feedback_env":["FIXTURE"]}`.
+The inputs must be available at the baseline and before a worker starts. The probe runs inside the
+same host or container sandbox as the feedback commands, with the project's existing mounts.
+If a required input is unavailable, the task moves to **Needs attention** and the diagnostic names
+the variable. Restore the file or correct the project setting, then open the halted task and
+select **Retry** with **Clean worktree on retry** unchecked. The equivalent API action is
+`POST /api/projects/{slug}/efforts/{id}/tasks/{key}/retry` with body `{"clean":false}`.
+This resets the halt and runs preflight again. Project edits and external file changes leave the
+halt in place until this action because dispatch excludes halted tasks. The resolver handles task
+verdicts, while an unavailable verifier input is an environment failure. Existing projects opt in
+by adding a declaration.
 
 ### Resting models
 

@@ -80,8 +80,15 @@ func DeriveTaskStatus(in TaskInput, depStatuses []Status, lim Limits) Status {
 		}
 	}
 	var att []Attempt // ascending by N
+	var newest Attempt
 	for _, a := range in.Attempts {
-		if a.ID > cutA && a.Outcome != OutcomeAbandoned {
+		if a.ID <= cutA {
+			continue
+		}
+		if a.ID > newest.ID {
+			newest = a
+		}
+		if a.Outcome != OutcomeAbandoned {
 			att = append(att, a)
 		}
 	}
@@ -98,6 +105,13 @@ func DeriveTaskStatus(in TaskInput, depStatuses []Status, lim Limits) Status {
 	}
 	if last != nil && last.Outcome == OutcomePassed {
 		return StatusPassed
+	}
+	if newest.Outcome == OutcomeAbandoned {
+		for _, stage := range in.Stages {
+			if stage.Attempt == newest.ID && stage.Outcome == StageVerifyEnvironment {
+				return StatusNeedsAttention
+			}
+		}
 	}
 	if last != nil && last.Outcome == OutcomeBlocked {
 		return StatusNeedsInput

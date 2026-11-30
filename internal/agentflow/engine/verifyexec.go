@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -202,6 +204,9 @@ func (e *Engine) feedbackSpec(p store.Project, wt, admin, home string, toolchain
 		return sandbox.Spec{}, err
 	}
 	s := e.deps.Sandbox
+	s.Env = maps.Clone(s.Env)
+	s.PathDirs = slices.Clone(s.PathDirs)
+	s.ExtraROBinds = slices.Clone(s.ExtraROBinds)
 	s.Worktree, s.ReadOnlyWorktree = wt, true
 	s.WorktreeGitDir = admin
 	s.RepoGitDir = filepath.Dir(filepath.Dir(admin))
@@ -234,6 +239,55 @@ func verifyWorktree(p store.Project, wt, home string, forceCopy bool) (string, b
 	return dst, true, nil
 }
 
+func (e *Engine) checkFeedbackInputs(ctx context.Context, cfg verify.FeedbackConfig, p store.Project) error {
+	if len(p.RequiredFeedbackEnv) == 0 {
+		return nil
+	}
+	return e.feedbackInputCheck(ctx, cfg, p.RequiredFeedbackEnv)
+}
+
+// preflightWorker checks the task's verifier view even if the effort already
+// has a baseline. Use a disposable copy when task verification would do so.
+func (e *Engine) preflightWorker(ctx context.Context, p store.Project, att model.Attempt, stage StagePayload) error {
+	if len(p.RequiredFeedbackEnv) == 0 {
+		return nil
+	}
+	task, err := e.deps.Store.GetTask(ctx, att.Task)
+	if err != nil {
+		return err
+	}
+	set, err := e.deps.Store.EffectiveSettings(ctx, p.Slug)
+	if err != nil {
+		return err
+	}
+	admin, err := e.deps.Git.AdminGitDir(ctx, p.RepoPath, att.Worktree)
+	if err != nil {
+		return err
+	}
+	home := filepath.Join(e.StageDir(stage.Stage), "feedback-preflight")
+	defer os.RemoveAll(home)
+	dotnet := model.HasToolchain(task.TaskDef, model.ToolchainDotnet)
+	wt, writable, err := verifyWorktree(p, att.Worktree, home, dotnet)
+	if err != nil {
+		return err
+	}
+	toolchains := model.MergeToolchains(p.Toolchains, model.TaskToolchains(task.TaskDef))
+	spec, err := e.feedbackSpec(p, wt, admin, home, toolchains)
+	if err != nil {
+		return err
+	}
+	name := sandbox.ContainerName(p.Slug, stage.Effort, task.ID, fmt.Sprintf("%d-preflight", stage.Stage))
+	if err := e.dockerSpec(ctx, p, name, &spec); err != nil {
+		return err
+	}
+	if spec.Docker != nil {
+		defer e.deps.Containers.Release()
+	}
+	spec.LoopbackNet = dotnet && spec.Docker == nil
+	cfg := verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable}
+	return e.checkFeedbackInputs(ctx, cfg, p)
+}
+
 // feedback runs the project's feedback commands on wt and compares them with
 // the effort's baseline into rep (V5). It returns the raw results so a merge
 // can refresh the baseline from them.
@@ -247,7 +301,7 @@ func (e *Engine) feedback(ctx context.Context, c *chain, rep *verify.VerifyRepor
 		return nil, err
 	}
 	cmds = verify.ForToolchains(cmds, toolchains)
-	if len(cmds) == 0 {
+	if len(cmds) == 0 && len(c.proj.RequiredFeedbackEnv) == 0 {
 		return nil, nil
 	}
 	spec, err := e.feedbackSpec(c.proj, wt, admin, home, toolchains)
@@ -264,7 +318,14 @@ func (e *Engine) feedback(ctx context.Context, c *chain, rep *verify.VerifyRepor
 	// A container has its own loopback whatever its network mode, so LoopbackNet
 	// (a host-sandbox rule) applies only outside docker.
 	spec.LoopbackNet = loopback && spec.Docker == nil
-	results, err := verify.RunFeedback(ctx, verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable}, cmds)
+	cfg := verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable}
+	if err := e.checkFeedbackInputs(ctx, cfg, c.proj); err != nil {
+		return nil, err
+	}
+	if len(cmds) == 0 {
+		return nil, nil
+	}
+	results, err := verify.RunFeedback(ctx, cfg, cmds)
 	if err != nil {
 		return nil, err
 	}
@@ -328,7 +389,7 @@ func (e *Engine) ensureBaseline(ctx context.Context, proj store.Project, effort 
 		return err
 	}
 	base := verify.Baseline{Commit: head.Commit, Failures: []verify.Failure{}}
-	if len(cmds) > 0 {
+	if len(cmds) > 0 || len(proj.RequiredFeedbackEnv) > 0 {
 		admin, err := e.deps.Git.AdminGitDir(ctx, proj.RepoPath, intWT)
 		if err != nil {
 			return err
@@ -352,9 +413,13 @@ func (e *Engine) ensureBaseline(ctx context.Context, proj store.Project, effort 
 			defer e.deps.Containers.Release()
 		}
 		spec.ReadOnlyWorktree = !writable
+		cfg := verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable}
+		if err := e.checkFeedbackInputs(ctx, cfg, proj); err != nil {
+			return err
+		}
 		bctx, cancel := withTimeout(ctx, set.VerifyTimeout)
 		defer cancel()
-		if base, err = verify.RecordBaseline(bctx, verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable}, cmds, head.Commit); err != nil {
+		if base, err = verify.RecordBaseline(bctx, cfg, cmds, head.Commit); err != nil {
 			return fmt.Errorf("record baseline: %w", err)
 		}
 	}
