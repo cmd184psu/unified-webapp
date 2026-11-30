@@ -246,6 +246,21 @@ export interface SeatNotice {
   attach?: string;
 }
 
+/** SeatTerminalInfo is the metadata behind one terminal sub-tab. */
+export interface SeatTerminalInfo {
+  declared_provider?: string;
+  node: string;
+  callsign: string;
+  kind: string;
+  provider: string;
+  /** The registered tmux target on the owning node. */
+  session?: string;
+  /** The configured queue file, or the <queue_dir>/<seat ID>.md default. */
+  queue_file?: string;
+  /** False for a GUI-only seat: it keeps its existing controls and has no terminal. */
+  terminal: boolean;
+}
+
 /** SeatStage is one open stage worked by a seat (GET /api/seats). */
 export interface SeatStage {
   stage: number;
@@ -784,6 +799,7 @@ export interface TaskDetail extends TaskView {
 
 /** ExternalSeat is a seat the owner runs by hand, as the coordinator module sees it (AF-13). */
 export interface ExternalSeat {
+  declared_provider?: string;
   callsign: string;
   session: string;
   running: boolean;
@@ -816,6 +832,76 @@ export interface SeatTaskInput {
   objective?: string;
   eligible_seats?: string[];
   priority?: number;
+}
+
+/** SeatPolicy is the owner's nudge rule for one hand-run seat (AF-16). */
+export interface SeatPolicy {
+  enabled: boolean;
+  trigger: 'idle' | 'queued' | 'both' | string;
+  idle_minutes: number;
+  min_gap_minutes: number;
+  max_per_hour: number;
+  quiet_hours?: string;
+  templates?: string[];
+  paused?: boolean;
+}
+
+/** RemoteSeat is an owning node's sanitized seat view (GET /api/peers/{name}/seats). */
+export interface RemoteSeat {
+  declared_provider?: string;
+  node: string;
+  callsign: string;
+  kind: string;
+  running: boolean;
+  since?: string;
+  halt?: string;
+  dead?: boolean;
+  ready: boolean;
+  last_note?: string;
+  last_action?: string;
+  feed: boolean;
+  nudge: boolean;
+  current?: string;
+  policy: SeatPolicy;
+  /** Just the queue file's basename; the path stays on the owning node. */
+  queue_name?: string;
+  status: string;
+}
+
+/** RemoteSeatNudge is the owning node's delivery receipt. Retry a failed call with the same request_id. */
+export interface RemoteSeatNudge {
+  node: string;
+  callsign: string;
+  request_id: string;
+  status: 'delivered' | 'paused' | 'halted' | 'unavailable' | 'uncertain' | 'failed' | string;
+  delivered: boolean;
+  typed: boolean;
+  replayed?: boolean;
+  detail?: string;
+  at: string;
+}
+
+/** RemoteSeatStage is a seat stage on a peer; it carries no terminal attach command. */
+export interface RemoteSeatStage {
+  stage: number;
+  project: string;
+  effort: number;
+  task?: string;
+  role: string;
+  backend: string;
+  api_type: string;
+  model: string;
+  waiting?: { kind: string; message: string; since: string };
+}
+
+/** SeatInput is what the Seats page sends to register or edit a seat. */
+export interface SeatInput {
+  provider?: string;
+  callsign: string;
+  kind?: string;
+  where?: string;
+  queue_file?: string;
+  policy?: Partial<SeatPolicy>;
 }
 
 /** CoordDecision is one thing a coordinator pass decided. */
@@ -1020,7 +1106,34 @@ export const api = {
   pruneStageHomes: (): Promise<{ pruned: number }> => send('POST', '/api/stages/prune', {}),
   deleteSeatTask: (id: number): Promise<{ deleted: number }> =>
     send('DELETE', `/api/seat-tasks/${id}`),
+  // Peer seats (R6): every call runs on the owning node through its paired key.
+  peerSeats: (name: string, o?: FetchOptions): Promise<{ node: string; seats: RemoteSeat[]; provider_editable?: boolean }> =>
+    get(`/api/peers/${encodeURIComponent(name)}/seats`, o),
+  peerSeatSave: (name: string, seat: SeatInput): Promise<RemoteSeat> =>
+    send('PUT', `/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(seat.callsign)}`, seat),
+  peerSeatPatch: (name: string, callsign: string, patch: Partial<SeatInput>): Promise<RemoteSeat> =>
+    send('PATCH', `/api/peers/${enc(name)}/seats/${enc(callsign)}`, patch),
+  peerSeatPause: (name: string, callsign: string, paused: boolean): Promise<RemoteSeat> =>
+    send('POST', `/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/pause`, { paused }),
+  peerSeatQueue: (name: string, callsign: string): Promise<{ callsign: string; text: string }> =>
+    get(`/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/queue`),
+  peerSeatNudge: (name: string, callsign: string, requestID: string): Promise<RemoteSeatNudge> =>
+    send('POST', `/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/nudge`, { request_id: requestID }),
+  peerSeatDelete: (name: string, callsign: string): Promise<{ deleted: string }> =>
+    send('DELETE', `/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}`),
+  peerSeatStages: (name: string, o?: FetchOptions): Promise<{ node: string; stages: RemoteSeatStage[] }> =>
+    get(`/api/peers/${encodeURIComponent(name)}/seat-stages`, o),
+  peerSeatAnswer: (name: string, stage: number, text: string): Promise<{ stage: number; answered: boolean }> =>
+    send('POST', `/api/peers/${encodeURIComponent(name)}/seat-stages/${stage}/answer`, { text }),
+  peerSeatCancel: (name: string, stage: number): Promise<{ stage: number; cancelled: boolean }> =>
+    send('POST', `/api/peers/${encodeURIComponent(name)}/seat-stages/${stage}/cancel`),
   seats: (o?: FetchOptions): Promise<SeatStage[]> => get('/api/seats', o),
+  /** Metadata for the local terminal sub-tab; no terminal bytes are allocated. */
+  seatTerminalInfo: (callsign: string, o?: FetchOptions): Promise<SeatTerminalInfo> =>
+    get(`/api/seats/${encodeURIComponent(callsign)}/terminal/info`, o),
+  /** Metadata for a terminal on a paired owning node. */
+  peerSeatTerminalInfo: (name: string, callsign: string, o?: FetchOptions): Promise<SeatTerminalInfo> =>
+    get(`/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/terminal/info`, o),
   answerSeat: (stage: number, text: string): Promise<{ stage: number; answered: boolean }> => send('POST', `/api/seats/${stage}/answer`, { text }),
   cancelSeat: (stage: number): Promise<{ stage: number; cancelled: boolean }> => send('POST', `/api/seats/${stage}/cancel`),
   opencodeVersion: (refresh = false): Promise<OpenCodeStatus> =>
@@ -1084,6 +1197,13 @@ export const api = {
   settings: (): Promise<Settings> => get('/api/settings'),
   putSettings: (s: Settings, o?: FetchOptions): Promise<Settings> => send('PUT', '/api/settings', s, o),
   peers: (o?: FetchOptions): Promise<PeersView> => get('/api/peers', o),
+  /** newPeerRequestID makes the id a remote nudge retry must reuse. */
+  newPeerRequestID: (): string => {
+    const bytes = new Uint8Array(16);
+    if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
+    else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  },
   invitePeer: (name: string): Promise<{ code: string; a_url: string }> => send('POST', '/api/peers/invite', { name }),
   acceptPeer: (p: { a_url: string; code: string; name: string; b_url?: string; host_header?: string }): Promise<unknown> =>
     send('POST', '/api/peers/accept', p),
@@ -1178,6 +1298,18 @@ export const api = {
 export function exportURL(effort: number, format: 'json' | 'md', doc?: 'frd' | 'plan', revision?: number): string {
   const base = doc ? `/api/efforts/${effort}/${doc}/export` : `/api/efforts/${effort}/export`;
   return `${base}?format=${format}${revision ? `&revision=${revision}` : ''}`;
+}
+
+/** seatTerminalURL is the same-origin WebSocket for a local seat terminal. */
+export function seatTerminalURL(callsign: string): string {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${location.host}/api/seats/${encodeURIComponent(callsign)}/terminal`;
+}
+
+/** peerSeatTerminalURL is the Mac proxy WebSocket for a terminal on a paired node. */
+export function peerSeatTerminalURL(name: string, callsign: string): string {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${location.host}/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/terminal`;
 }
 
 /** stageStreamURL is the SSE proxy for one stage's live output. */

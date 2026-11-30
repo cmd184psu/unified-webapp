@@ -224,28 +224,37 @@ func QueueNudge(prof Profile, sent int) Profile {
 
 // nudge types the nudge text, Enter, waits, and presses Enter again, unless a halt text shows.
 func (a *Adapter) nudge(ctx context.Context, m mux.Multiplexer, session string, prof Profile) error {
+	_, err := a.nudgeResult(ctx, m, session, prof)
+	return err
+}
+
+// nudgeResult is nudge with the delivery boundary: after the first Enter the
+// submitted prompt has reached the session even if the later confirmation fails.
+func (a *Adapter) nudgeResult(ctx context.Context, m mux.Multiplexer, session string, prof Profile) (NudgeResult, error) {
 	if screen, err := m.Capture(ctx, session, 200); err != nil {
-		return err
+		return NudgeResult{}, err
 	} else if halted(prof, screen) != "" {
-		return errHalted
+		return NudgeResult{}, errHalted
 	}
 	text := prof.NudgeText
 	if text == "" {
 		text = DefaultNudgeText
 	}
 	if err := m.SendText(ctx, session, text); err != nil {
-		return err
+		return NudgeResult{}, err
 	}
+	result := NudgeResult{Typed: true}
 	time.Sleep(200 * time.Millisecond) // some TUIs drop a key pressed in the same burst as a paste
 	if err := m.SendKeys(ctx, session, "Enter"); err != nil {
-		return err
+		return result, err
 	}
+	result.Submitted = true
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
+		return result, ctx.Err()
 	case <-time.After(a.nudgeGap()):
 	}
-	return m.SendKeys(ctx, session, "Enter")
+	return result, m.SendKeys(ctx, session, "Enter")
 }
 
 // runQueue works a stage through a queue seat.

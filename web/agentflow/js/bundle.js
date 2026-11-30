@@ -77,7 +77,22 @@ var api = {
   /** deleteSeatTask removes one backlog task. */
   pruneStageHomes: () => send("POST", "/api/stages/prune", {}),
   deleteSeatTask: (id) => send("DELETE", `/api/seat-tasks/${id}`),
+  // Peer seats (R6): every call runs on the owning node through its paired key.
+  peerSeats: (name, o) => get(`/api/peers/${encodeURIComponent(name)}/seats`, o),
+  peerSeatSave: (name, seat) => send("PUT", `/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(seat.callsign)}`, seat),
+  peerSeatPatch: (name, callsign, patch) => send("PATCH", `/api/peers/${enc(name)}/seats/${enc(callsign)}`, patch),
+  peerSeatPause: (name, callsign, paused) => send("POST", `/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/pause`, { paused }),
+  peerSeatQueue: (name, callsign) => get(`/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/queue`),
+  peerSeatNudge: (name, callsign, requestID) => send("POST", `/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/nudge`, { request_id: requestID }),
+  peerSeatDelete: (name, callsign) => send("DELETE", `/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}`),
+  peerSeatStages: (name, o) => get(`/api/peers/${encodeURIComponent(name)}/seat-stages`, o),
+  peerSeatAnswer: (name, stage, text) => send("POST", `/api/peers/${encodeURIComponent(name)}/seat-stages/${stage}/answer`, { text }),
+  peerSeatCancel: (name, stage) => send("POST", `/api/peers/${encodeURIComponent(name)}/seat-stages/${stage}/cancel`),
   seats: (o) => get("/api/seats", o),
+  /** Metadata for the local terminal sub-tab; no terminal bytes are allocated. */
+  seatTerminalInfo: (callsign, o) => get(`/api/seats/${encodeURIComponent(callsign)}/terminal/info`, o),
+  /** Metadata for a terminal on a paired owning node. */
+  peerSeatTerminalInfo: (name, callsign, o) => get(`/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/terminal/info`, o),
   answerSeat: (stage, text) => send("POST", `/api/seats/${stage}/answer`, { text }),
   cancelSeat: (stage) => send("POST", `/api/seats/${stage}/cancel`),
   opencodeVersion: (refresh = false) => get(`/api/opencode/version${refresh ? "?refresh=1" : ""}`),
@@ -126,6 +141,13 @@ var api = {
   settings: () => get("/api/settings"),
   putSettings: (s, o) => send("PUT", "/api/settings", s, o),
   peers: (o) => get("/api/peers", o),
+  /** newPeerRequestID makes the id a remote nudge retry must reuse. */
+  newPeerRequestID: () => {
+    const bytes = new Uint8Array(16);
+    if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
+    else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  },
   invitePeer: (name) => send("POST", "/api/peers/invite", { name }),
   acceptPeer: (p) => send("POST", "/api/peers/accept", p),
   moveWork: (name, body) => send("POST", `/api/peers/${enc(name)}/delegate`, body),

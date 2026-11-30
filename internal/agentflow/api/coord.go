@@ -97,6 +97,7 @@ func (a *API) externalSeats(w http.ResponseWriter, r *http.Request) {
 // seatBody is the registry entry the Seats page edits. On PATCH every field left out keeps
 // its stored value, so the pause and policy buttons send only what they change.
 type seatBody struct {
+	Provider  *string            `json:"provider"`
 	Callsign  string             `json:"callsign"`
 	Kind      string             `json:"kind"`
 	Where     string             `json:"where"`
@@ -115,6 +116,8 @@ func (a *API) saveSeat(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &body, false) {
 		return
 	}
+	a.seatRegistryMu.Lock()
+	defer a.seatRegistryMu.Unlock()
 	patch := r.Method == http.MethodPatch
 	if patch {
 		cs := r.PathValue("callsign")
@@ -132,6 +135,9 @@ func (a *API) saveSeat(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, errorBody{Error: "no such seat"})
 			return
 		}
+		if body.Provider == nil {
+			body.Provider = &existing.Provider
+		}
 		if body.Kind == "" {
 			body.Kind = string(existing.Kind)
 		}
@@ -147,8 +153,24 @@ func (a *API) saveSeat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	seat := coord.RegistrySeat{Callsign: body.Callsign, Kind: coord.SeatKind(body.Kind), Where: body.Where, QueueFile: body.QueueFile}
+	if body.Provider != nil {
+		seat.Provider = *body.Provider
+	} else if !patch {
+		existing, found, err := s.Seat(body.Callsign)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		if found {
+			seat.Provider = existing.Provider
+		}
+	}
 	if body.Policy != nil {
 		seat.Policy = *body.Policy
+	}
+	if err := seat.Validate(); err != nil {
+		badRequest(w, "seat", err.Error())
+		return
 	}
 	saved, err := s.SaveSeat(seat)
 	if err != nil {
@@ -165,6 +187,8 @@ func (a *API) deleteSeat(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	a.seatRegistryMu.Lock()
+	defer a.seatRegistryMu.Unlock()
 	if err := s.DeleteSeat(r.PathValue("callsign")); err != nil {
 		if errors.Is(err, coord.ErrUnknownSeat) {
 			writeJSON(w, http.StatusNotFound, errorBody{Error: "no such seat"})
@@ -184,6 +208,8 @@ func (a *API) pauseSeat(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	a.seatRegistryMu.Lock()
+	defer a.seatRegistryMu.Unlock()
 	var body struct {
 		Paused bool `json:"paused"`
 	}

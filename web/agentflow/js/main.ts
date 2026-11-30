@@ -17,6 +17,7 @@ import { mountBackends } from './backends.js';
 import { mountProjectTab } from './projecttab.js';
 import { mountStats } from './stats.js';
 import { mountSeatsPage } from './seatspage.js';
+import { createSeatTerminal } from './seatterminal.js';
 import { mountReviewsPage } from './reviewpage.js';
 import { SettingsView, defaultSettingsDeps } from './settings.js';
 import { Backlog, defaultBacklogDeps } from './backlog.js';

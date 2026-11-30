@@ -175,12 +175,19 @@ func (w *Watcher) Pass(ctx context.Context, dry bool) []Decision {
 
 // NudgeNow nudges one seat at once (the API's button), unless a halt text shows.
 func (w *Watcher) NudgeNow(ctx context.Context, callsign string) error {
+	_, err := w.NudgeNowResult(ctx, callsign)
+	return err
+}
+
+// NudgeNowResult nudges one seat and reports the delivery boundary. The
+// terminal adapter can say whether the text was typed and whether Enter was
+// submitted; other Screens implementations fall back to success or failure.
+func (w *Watcher) NudgeNowResult(ctx context.Context, callsign string) (seat.NudgeResult, error) {
 	s, ok := w.Cfg.seat(callsign)
 	if !ok || s.Session == "" {
-		return ErrUnknownSeat
+		return seat.NudgeResult{}, ErrUnknownSeat
 	}
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.seats == nil {
 		w.seats = map[string]*SeatState{}
 	}
@@ -189,12 +196,31 @@ func (w *Watcher) NudgeNow(ctx context.Context, callsign string) error {
 		st = &SeatState{Callsign: callsign, Session: s.Session, Since: w.now()}
 		w.seats[callsign] = st
 	}
-	if err := w.Screens.Nudge(ctx, s.Session, seat.QueueNudge(w.profile(ctx, s), st.nudgesSent)); err != nil {
-		return err
+	sent := st.nudgesSent
+	w.mu.Unlock()
+	prof := seat.QueueNudge(w.profile(ctx, s), sent)
+	type detailedNudger interface {
+		NudgeResult(context.Context, string, seat.Profile) (seat.NudgeResult, error)
 	}
-	st.nudgesSent++
-	st.LastNote, st.LastAction = w.now(), "nudged by hand"
-	return nil
+	var result seat.NudgeResult
+	var err error
+	if d, ok := w.Screens.(detailedNudger); ok {
+		result, err = d.NudgeResult(ctx, s.Session, prof)
+	} else {
+		err = w.Screens.Nudge(ctx, s.Session, prof)
+		result.Submitted = err == nil
+		result.Typed = err == nil
+	}
+	if err != nil && !result.Typed {
+		return result, err
+	}
+	w.mu.Lock()
+	if st := w.seats[callsign]; st != nil {
+		st.nudgesSent++
+		st.LastNote, st.LastAction = w.now(), "nudged by hand"
+	}
+	w.mu.Unlock()
+	return result, err
 }
 
 // ErrUnknownSeat: no configured seat has that callsign (or it has no session).

@@ -24,6 +24,10 @@ import (
 type HTTPError struct {
 	StatusCode int
 	Code       string
+	// Body is a bounded prefix of the peer's answer, kept only so a caller that
+	// understands the peer protocol can read its structured refusal. It is peer
+	// text: Error() never includes it and callers sanitise it before showing it.
+	Body string
 }
 
 func (e *HTTPError) Error() string {
@@ -179,6 +183,23 @@ type PeerStatus struct {
 	Visibility *Visibility      `json:"visibility,omitempty"`
 }
 
+// DoOnce is Do without transport retries. A mutation whose first attempt may
+// already have run (a seat nudge, for example) must not be sent again just
+// because its reply was lost; the caller reconciles it with the same request
+// id instead.
+func (c *Client) DoOnce(ctx context.Context, method, url, key string, hostHeader string, body any, out any) error {
+	if c.circuitOpen() {
+		return fmt.Errorf("circuit open for peer %q", c.Peer)
+	}
+	err := c.doOnce(ctx, method, url, key, hostHeader, body, out)
+	if err == nil {
+		c.recordSuccess()
+		return nil
+	}
+	c.recordFailure()
+	return err
+}
+
 func (c *Client) Do(ctx context.Context, method, url, key string, hostHeader string, body any, out any) error {
 	if c.circuitOpen() {
 		return fmt.Errorf("circuit open for peer %q", c.Peer)
@@ -262,8 +283,8 @@ func (c *Client) doOnce(ctx context.Context, method, url, key string, hostHeader
 	if resp.StatusCode >= 400 {
 		// Drain a bounded prefix so the connection can be reused, then drop
 		// it: the body is peer-supplied text and never becomes an error.
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-		return &HTTPError{StatusCode: resp.StatusCode, Code: peerErrorCode(resp.StatusCode)}
+		prefix, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return &HTTPError{StatusCode: resp.StatusCode, Code: peerErrorCode(resp.StatusCode), Body: string(prefix)}
 	}
 	if out != nil {
 		return json.Unmarshal(data, out)

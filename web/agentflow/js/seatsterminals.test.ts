@@ -1,0 +1,162 @@
+import { test, run, eq, ok, installFakeDom, FakeEl, asEl, findAll, flush } from "./testkit";
+import { SeatTerminalWorkspace, type SeatTerminalTab } from "./seatsterminals";
+import type { SeatTerminalStatus, SeatTerminalView } from "./seatterminal";
+
+installFakeDom();
+
+class FakeView implements SeatTerminalView {
+  lines: string[] = [];
+  bytes: string[] = [];
+  resized = 0;
+  disconnected = 0;
+  disposed = 0;
+  constructor(readonly host: HTMLElement, readonly url: string, readonly status?: (s: SeatTerminalStatus, m?: string) => void) {}
+  sendBytes(data: string): void { this.bytes.push(data); }
+  sendLine(text: string): void { this.lines.push(text); }
+  resize(): void { this.resized++; }
+  disconnect(): void { this.disconnected++; }
+  dispose(): void { this.disposed++; }
+}
+
+const tab = (over: Partial<SeatTerminalTab> = {}): SeatTerminalTab => ({
+  key: "local:solar",
+  node: "local",
+  callsign: "solar",
+  kind: "freebuff",
+  provider: "freebuff",
+  session: "freebuff3",
+  queueFile: "/tmp/queue/solar.md",
+  terminal: true,
+  ...over,
+});
+
+function setup(metadata?: (t: SeatTerminalTab) => Partial<SeatTerminalTab> | Promise<Partial<SeatTerminalTab>>) {
+  const views: FakeView[] = [];
+  const urls: string[] = [];
+  const updates: string[] = [];
+  const factory = (host: HTMLElement, url: string, status?: (s: SeatTerminalStatus, m?: string) => void): SeatTerminalView => {
+    const view = new FakeView(host, url, status);
+    views.push(view);
+    urls.push(url);
+    status?.("connected");
+    return view;
+  };
+  const ws = new SeatTerminalWorkspace({
+    factory,
+    url: (t) => `ws://local/api/${t.node}/${t.callsign}`,
+    requestUpdate: (t) => { updates.push(t.key); return `asked ${t.callsign}`; },
+    metadata,
+  });
+  return { ws, views, urls, updates };
+}
+
+const els = (root: FakeEl, role: string): FakeEl[] => findAll(root, (e) => e.getAttribute("data-role") === role);
+
+test("matching callsigns show their node and become compact again when the duplicate leaves", () => {
+  const { ws } = setup();
+  const local = tab();
+  const remote = tab({ key: "peer:builder:solar", node: "builder" });
+  const unique = tab({ key: "peer:builder:unique", node: "builder", callsign: "unique" });
+  const buttons = () => els(ws.el as unknown as FakeEl, "seat-terminal-tab");
+  ws.sync([local, unique]);
+  const first = buttons()[0];
+  eq(first.textContent, "solar");
+  ws.sync([local, remote, unique]);
+  ok(buttons()[0] === first, "retains the existing tab button");
+  eq(buttons().map(b => b.textContent).join("|"), "solar (this node)|solar (builder)|unique");
+  ws.sync([local, unique]);
+  ok(buttons()[0] === first, "retains the existing tab button");
+  eq(first.textContent, "solar");
+});
+
+test("many metadata tabs allocate no renderer until a seat is selected", () => {
+  const { ws, views } = setup();
+  const many = Array.from({ length: 20 }, (_, i) => tab({
+    key: `peer:node-${i}:seat-${i}`,
+    node: `node-${i}`,
+    callsign: `seat-${i}`,
+    session: `seat-${i}`,
+    queueFile: `/q/seat-${i}.md`,
+  }));
+  ws.sync([
+    ...many,
+    tab(),
+    tab({ key: "local:opus-gui", callsign: "opus-gui", kind: "gui", session: "freemilk", terminal: false }),
+  ]);
+  eq(els(ws.el as unknown as FakeEl, "seat-terminal-tab").length, 22, "one tab per seat");
+  eq(views.length, 0, "opening Seats allocates no renderer");
+  ok((ws.el as unknown as FakeEl).textContent.includes("Select a seat"), (ws.el as unknown as FakeEl).textContent);
+
+  ws.select("local:solar");
+  eq(views.length, 1, "the selected seat gets one renderer");
+  ok(views[0].url.includes("/local/solar"), views[0].url);
+  ok((ws.el as unknown as FakeEl).textContent.includes("tmux freebuff3"), (ws.el as unknown as FakeEl).textContent);
+  ok((ws.el as unknown as FakeEl).textContent.includes("/tmp/queue/solar.md"), (ws.el as unknown as FakeEl).textContent);
+});
+
+test("switching tabs tears down the previous viewer and attaches the next on demand", () => {
+  const { ws, views } = setup();
+  ws.sync([tab(), tab({ key: "peer:builder:deepseek4", node: "builder", callsign: "deepseek4", session: "deepseek4", queueFile: "/q/deepseek4.md" })]);
+  ws.select("local:solar");
+  ws.select("peer:builder:deepseek4");
+  eq(views.length, 2, "only one new renderer per selected tab");
+  eq(views[0].disposed, 1, "the previous viewer was disposed");
+  ok(views[1].url.includes("/builder/deepseek4"), views[1].url);
+  ws.select("local:solar");
+  eq(views.length, 3, "switching back reattaches from tmux");
+  eq(views[1].disposed, 1, "the remote viewer was disposed");
+});
+
+test("Send submits text with Enter and Request update uses the delivery contract", async () => {
+  const { ws, views, updates } = setup();
+  ws.sync([tab()]);
+  ws.select("local:solar");
+  const input = els(ws.el as unknown as FakeEl, "seat-terminal-input")[0];
+  input.value = "status please";
+  els(ws.el as unknown as FakeEl, "seat-terminal-send")[0].click();
+  eq(views[0].lines, ["status please"], "Send typed the line; the renderer appends Enter");
+  eq(input.value, "", "Send clears the input");
+
+  els(ws.el as unknown as FakeEl, "seat-terminal-update")[0].click();
+  await flush();
+  eq(updates, ["local:solar"], "Request update went through B120's route");
+  ok((ws.el as unknown as FakeEl).textContent.includes("asked solar"), (ws.el as unknown as FakeEl).textContent);
+});
+
+test("Disconnect leaves the workspace reattachable and the GUI tab allocates nothing", () => {
+  const { ws, views } = setup();
+  ws.sync([tab(), tab({ key: "local:opus-gui", callsign: "opus-gui", kind: "gui", session: "freemilk", terminal: false })]);
+  ws.select("local:solar");
+  els(ws.el as unknown as FakeEl, "seat-terminal-disconnect")[0].click();
+  eq(views[0].disconnected, 1, "Disconnect closes the viewer");
+  els(ws.el as unknown as FakeEl, "seat-terminal-reattach")[0].click();
+  eq(views.length, 2, "Reattach makes a fresh viewer");
+  eq(views[0].disposed, 1, "the disconnected viewer was disposed before reattach");
+
+  ws.select("local:opus-gui");
+  eq(views.length, 2, "a GUI-only seat allocates no renderer");
+  ok((ws.el as unknown as FakeEl).textContent.includes("GUI-only seat"), (ws.el as unknown as FakeEl).textContent);
+});
+
+test("selecting a remote tab fills in its session and queue path without another renderer", async () => {
+  const { ws, views } = setup(async (t) => t.node === "builder"
+    ? { session: "deepseek4", queueFile: "/q/deepseek4.md", provider: "freebuff" }
+    : {});
+  ws.sync([tab({ key: "peer:builder:deepseek4", node: "builder", callsign: "deepseek4", session: undefined, queueFile: "deepseek4.md" })]);
+  ws.select("peer:builder:deepseek4");
+  await flush();
+  eq(views.length, 1, "metadata enrichment does not attach twice");
+  ok((ws.el as unknown as FakeEl).textContent.includes("tmux deepseek4"), (ws.el as unknown as FakeEl).textContent);
+  ok((ws.el as unknown as FakeEl).textContent.includes("/q/deepseek4.md"), (ws.el as unknown as FakeEl).textContent);
+});
+
+test("a seat removed from metadata disposes its viewer", () => {
+  const { ws, views } = setup();
+  ws.sync([tab()]);
+  ws.select("local:solar");
+  ws.sync([]);
+  eq(views[0].disposed, 1, "the removed active seat was disposed");
+  eq(ws.activeKey, "", "no stale active tab remains");
+});
+
+run("seatsterminals");

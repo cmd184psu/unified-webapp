@@ -63,8 +63,10 @@ type ReviewRunner interface {
 
 // API serves the agentflow routes.
 type API struct {
-	deps       Deps
-	transferOS string // optional host override for the two-node fixture
+	// Serialize owning-node registry edits, including read/modify/write partial updates.
+	seatRegistryMu sync.Mutex
+	deps           Deps
+	transferOS     string // optional host override for the two-node fixture
 	// bus carries the event stream (RC5, UI3).
 	bus *broker.Broker
 
@@ -82,6 +84,11 @@ type API struct {
 	restart      restartState
 	resultCursor [2]string
 	resultPollMu sync.Mutex
+
+	// peerSeatOnce and peerSeatJournal remember remote operator requests for idempotent
+	// retries. They are created lazily so tests and callers need no extra setup.
+	peerSeatOnce    sync.Once
+	peerSeatJournal *peerSeatJournal
 }
 
 // OpenCodeStatus is the result of the last opencode version probe.
@@ -183,11 +190,13 @@ func (a *API) Register(m muxer) {
 	a.registerStageHome(mux)
 	a.registerExport(mux)
 	a.registerSeats(mux)
+	a.registerSeatTerminals(mux)
 	a.registerCoord(mux)
 	a.registerReviews(mux)
 	a.registerPeers(mux)
 	a.registerPeerVisibility(mux)
 	a.registerPeerResults(mux)
+	a.registerPeerSeats(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 	})
@@ -232,3 +241,8 @@ func (a *API) PublishRun(ev engine.RunEvent) {
 // Notify tells event stream subscribers that engine-driven state (a stage
 // ended, an effort moved on) may have changed, so they refetch what they show.
 func (a *API) Notify() { a.emit("state.changed", nil) }
+
+func (a *API) peerSeatJournalFor() *peerSeatJournal {
+	a.peerSeatOnce.Do(func() { a.peerSeatJournal = newPeerSeatJournal(a.dataDir()) })
+	return a.peerSeatJournal
+}
