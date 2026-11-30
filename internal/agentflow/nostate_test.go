@@ -45,7 +45,6 @@ var stateWriters = map[string]string{
 	"coord/git.go:union":                           "a union file (MANIFEST.md) resolved in the coordinator's scratch merge worktree",
 	"coord/state.go:Save":                          "coordinator.py's state.json, shared with the Python coordinator during the switch-over",
 	"coord/registry.go:Save":                       "owner seat registry and nudge log (AF-16)",
-	"api/peers.go:writePeerKey":                    "peers/<name>.key: the outbound key for a paired node, 0600, never the database (AF-24)",
 }
 
 // AC-DBS1: no file-based state. Every os.WriteFile, os.Create and
