@@ -146,6 +146,16 @@ func proveQueueRecovery(t *testing.T, edited string) {
 		t.Fatalf("new approval was not pinned: status=%s err=%v", newQueue.Status, err)
 	}
 	release()
+	if edited == "T3" {
+		// Stage invalidation is scoped to effective inputs: an edit to a task the
+		// target neither is nor depends on leaves its in-flight review valid.
+		waitAttempt(1, 1, model.OutcomePassed)
+		waitPaused()
+		if workerCalls() != 1 {
+			t.Fatal("an unrelated edit repeated work")
+		}
+		return
+	}
 	discarded := waitAttempt(1, 1, model.OutcomeAbandoned)
 	waitPaused()
 	stages, err := c.st.ListAttemptStages(ctx, discarded.ID)

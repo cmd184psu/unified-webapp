@@ -61,7 +61,10 @@ func TestImportBoundary(t *testing.T) {
 		// testdata/smoke is the operator-run live smoke (scripts/agentflow-opencode-smoke.sh):
 		// never built by ./..., never part of the server.
 		allowed := rel == "internal/agentflow" || rel == "internal/agentflow/runner/opencode" ||
-			rel == "internal/agentflow/runner/opencode/testdata/smoke"
+			rel == "internal/agentflow/runner/opencode/testdata/smoke" ||
+			// Engine tests drive the real adapter against a stub CLI; production
+			// engine code still may not import it.
+			(rel == "internal/agentflow/engine" && strings.HasSuffix(path, "_test.go"))
 		for _, imp := range f.Imports {
 			if strings.Trim(imp.Path.Value, `"`) == adapterImport && !allowed {
 				t.Errorf("%s imports the opencode adapter outside the composition root", path)

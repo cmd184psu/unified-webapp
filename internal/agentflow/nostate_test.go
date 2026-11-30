@@ -14,6 +14,7 @@ import (
 // JSON: stage artifacts and per-task bookkeeping markers under the data dir.
 // Everything else lives in SQLite (DBS1). Keys are "<slash path>:<function>".
 var stateWriters = map[string]string{
+	"api/peer_seat_journal.go:saveLocked": "peer seat request journal (0600)",
 	"api/peer_result.go:buildPeerResult":  "immutable reviewed evidence published beside the bounded result bundle",
 	"api/peer_result.go:importPeerResult": "verified incoming evidence archived with its quarantined result bundle",
 
