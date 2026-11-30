@@ -202,7 +202,25 @@ func (s *Service) ReuseWorktree(ctx context.Context, repo, project, effort, task
 // RemoveWorktree removes an agentflow worktree (ST4), then prunes stale
 // administrative entries when that is safe. The path must lie under the
 // worktree root and be registered; the main worktree can never match.
+//
+// A worktree with uncommitted work (tracked edits or untracked files that are
+// not ignored) is left exactly as it is and the call returns ErrDirtyWorktree:
+// the worker commits finished work, so what is still uncommitted is usually
+// unfinished and belongs to the owner. Finishing flows treat that as "kept".
 func (s *Service) RemoveWorktree(ctx context.Context, repo, wt string) error {
+	return s.removeWorktree(ctx, repo, wt, false)
+}
+
+// RemoveReviewWorktree force-removes a review worktree. Reviews are detached,
+// read-only checkouts with no branch, so nothing in them is work worth keeping.
+func (s *Service) RemoveReviewWorktree(ctx context.Context, repo, wt string) error {
+	if !strings.Contains(filepath.ToSlash(wt), "/_reviews/") {
+		return fmt.Errorf("%w: %s is not a review worktree", ErrOutsideDataDir, wt)
+	}
+	return s.removeWorktree(ctx, repo, wt, true)
+}
+
+func (s *Service) removeWorktree(ctx context.Context, repo, wt string, force bool) error {
 	if !s.underRoot(wt) {
 		return fmt.Errorf("%w: %s", ErrOutsideDataDir, wt)
 	}
@@ -210,6 +228,11 @@ func (s *Service) RemoveWorktree(ctx context.Context, repo, wt string) error {
 	defer unlock()
 	if _, err := s.registered(ctx, repo, wt); err != nil {
 		return err
+	}
+	if !force {
+		if files := s.dirtyFiles(ctx, repo, wt); len(files) > 0 {
+			return fmt.Errorf("%w: %s (%d path(s), first: %s)", ErrDirtyWorktree, wt, len(files), files[0])
+		}
 	}
 	if _, err := s.run(ctx, repo, "worktree", "remove", "--force", "--force", "--end-of-options", wt); err != nil {
 		// git refuses when $WT/.git was tampered with. The path is already
@@ -223,6 +246,28 @@ func (s *Service) RemoveWorktree(ctx context.Context, repo, wt string) error {
 		}
 	}
 	return s.pruneLocked(ctx, repo)
+}
+
+// dirtyFiles lists uncommitted paths in a worktree: tracked changes and
+// untracked files that are not ignored. It returns nil when the worktree is
+// clean or when git cannot tell (a tampered .git), so a damaged worktree can
+// still be removed.
+func (s *Service) dirtyFiles(ctx context.Context, repo, wt string) []string {
+	pre, _, err := s.wtPre(ctx, repo, wt)
+	if err != nil {
+		return nil
+	}
+	out, err := s.runIn(ctx, repo, wt, pre, nil, "status", "--porcelain=v1", "--untracked-files=all")
+	if err != nil || strings.TrimSpace(out) == "" {
+		return nil
+	}
+	var files []string
+	for _, l := range strings.Split(out, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			files = append(files, l)
+		}
+	}
+	return files
 }
 
 // PruneWorktrees drops administrative entries of agentflow worktrees whose

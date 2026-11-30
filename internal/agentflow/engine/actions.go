@@ -247,7 +247,7 @@ func (e *Engine) AbandonEffort(ctx context.Context, actor string, effort int64) 
 func (e *Engine) removeTaskWork(ctx context.Context, proj store.Project, ef model.Effort, t model.Task) error {
 	if g := e.deps.Git; g != nil {
 		wt := e.taskWorktreePath(proj.Slug, ef.ID, t)
-		if err := g.RemoveWorktree(ctx, proj.RepoPath, wt); err != nil && !errors.Is(err, gitsvc.ErrNotRegistered) {
+		if err := g.RemoveWorktree(ctx, proj.RepoPath, wt); err != nil && !errors.Is(err, gitsvc.ErrNotRegistered) && !keptDirty(err) {
 			return fmt.Errorf("remove task worktree: %w", err)
 		}
 		// A branch that is gone or not ours is nothing to clean up.
@@ -265,7 +265,7 @@ func (e *Engine) removeEffortWork(ctx context.Context, proj store.Project, ef mo
 		if err != nil {
 			return err
 		}
-		if err := g.RemoveWorktree(ctx, proj.RepoPath, wt); err != nil && !errors.Is(err, gitsvc.ErrNotRegistered) {
+		if err := g.RemoveWorktree(ctx, proj.RepoPath, wt); err != nil && !errors.Is(err, gitsvc.ErrNotRegistered) && !keptDirty(err) {
 			return fmt.Errorf("remove integration worktree: %w", err)
 		}
 		if ef.IntegrationBranch != "" {

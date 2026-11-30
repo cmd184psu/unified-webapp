@@ -25,6 +25,7 @@ var (
 	ErrNotRepo          = errors.New("gitsvc: not a git repository")
 	ErrOutsideDataDir   = errors.New("gitsvc: path is outside the agentflow worktree root")
 	ErrNotRegistered    = errors.New("gitsvc: path is not a registered worktree of the repository")
+	ErrDirtyWorktree    = errors.New("gitsvc: worktree has uncommitted work")
 	ErrBranchExists     = errors.New("gitsvc: branch already exists")
 	ErrForbiddenRef     = errors.New("gitsvc: refusing to touch a branch agentflow does not own")
 	ErrNothingToCommit  = errors.New("gitsvc: nothing to commit")

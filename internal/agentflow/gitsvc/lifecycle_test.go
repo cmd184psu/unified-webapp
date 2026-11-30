@@ -161,28 +161,87 @@ func TestLifecycleReviewWorktreeIsDetachedAndRemovable(t *testing.T) {
 	}
 }
 
-// KNOWN GAP (intended design not yet implemented): removing a task worktree must
-// not silently destroy uncommitted work. RemoveWorktree runs `git worktree remove
-// --force --force`, so an attempt that stopped with edits on disk loses them.
-// The backlog audit on builder found uncommitted work in task worktrees; this
-// test records the invariant the owner wants. It is skipped until RemoveWorktree
-// refuses (or checkpoints) a dirty worktree; remove the Skip when that lands.
+// Removing a task worktree never destroys uncommitted work. The worker commits
+// finished work, so what is still uncommitted is usually unfinished: the
+// worktree is refused, left exactly as it was, and stays registered. Once the
+// work is committed (or discarded by the owner) the same call succeeds.
 func TestLifecycleRemoveKeepsUncommittedWork(t *testing.T) {
-	t.Skip("known gap: RemoveWorktree force-removes dirty worktrees (FRD worktree lifecycle); unskip with the fix")
 	repo := newRepo(t)
 	s, _ := newSvc(t)
 	head, _ := s.Head(bg, repo)
 	wt := engineTask(t, s, repo, "t1", head)
 	write(t, wt.Path, "wip.txt", "unsaved work\n")
+	write(t, wt.Path, "README.md", "edited tracked file\n")
+	tgit(t, wt.Path, "add", "README.md")
+
 	err := s.RemoveWorktree(bg, repo, wt.Path)
-	if err == nil {
-		// Acceptable only if the work was preserved somewhere.
-		if headOut := tgit(t, repo, "log", "--all", "--format=%H", "--", "wip.txt"); strings.TrimSpace(headOut) == "" {
-			t.Fatal("uncommitted work was destroyed by RemoveWorktree")
-		}
-		return
+	if !errors.Is(err, ErrDirtyWorktree) {
+		t.Fatalf("RemoveWorktree on a dirty worktree = %v, want ErrDirtyWorktree", err)
 	}
-	if b, rerr := os.ReadFile(filepath.Join(wt.Path, "wip.txt")); rerr != nil || string(b) != "unsaved work\n" {
-		t.Fatalf("RemoveWorktree refused (%v) but the work is gone: %v %q", err, rerr, b)
+	for f, want := range map[string]string{"wip.txt": "unsaved work\n", "README.md": "edited tracked file\n"} {
+		if b, rerr := os.ReadFile(filepath.Join(wt.Path, f)); rerr != nil || string(b) != want {
+			t.Fatalf("%s was disturbed by the refused removal: %v %q", f, rerr, b)
+		}
+	}
+	if !listed(t, repo, wt.Path) {
+		t.Fatal("a refused removal must leave the worktree registered")
+	}
+
+	// Committing the work makes the worktree removable, and nothing is lost.
+	if _, err := s.CommitAll(bg, repo, wt.Path, "finish", Trailers{Task: "t1", Attempt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveWorktree(bg, repo, wt.Path); err != nil {
+		t.Fatalf("clean worktree should be removable: %v", err)
+	}
+	headHas(t, repo, wt.Branch, "wip.txt", "unsaved work")
+}
+
+// Ignored files (build output, caches) are not work: a worktree that holds only
+// those is removed normally, so finished tasks do not pile up worktrees.
+func TestLifecycleIgnoredFilesDoNotBlockRemoval(t *testing.T) {
+	repo := newRepo(t)
+	s, _ := newSvc(t)
+	write(t, repo, ".gitignore", "out/\n")
+	tgit(t, repo, "add", ".gitignore")
+	tgit(t, repo, "commit", "-q", "-m", "ignore out")
+	head, _ := s.Head(bg, repo)
+	wt := engineTask(t, s, repo, "t1", head)
+	write(t, wt.Path, "out/build.bin", "artifact\n")
+	if err := s.RemoveWorktree(bg, repo, wt.Path); err != nil {
+		t.Fatalf("worktree with only ignored files was refused: %v", err)
+	}
+	if listed(t, repo, wt.Path) {
+		t.Fatal("worktree still registered")
+	}
+}
+
+// Review worktrees are disposable and always go, dirty or not; the force path
+// refuses anything that is not a review worktree.
+func TestLifecycleReviewWorktreeForceRemoved(t *testing.T) {
+	repo := newRepo(t)
+	s, _ := newSvc(t)
+	head, _ := s.Head(bg, repo)
+	rv, err := s.AddReviewWorktree(bg, repo, "p", "r1", head.Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, rv.Path, "scratch.txt", "left by a build\n")
+	if err := s.RemoveWorktree(bg, repo, rv.Path); !errors.Is(err, ErrDirtyWorktree) {
+		t.Fatalf("plain removal of a dirty review worktree = %v, want ErrDirtyWorktree", err)
+	}
+	if err := s.RemoveReviewWorktree(bg, repo, rv.Path); err != nil {
+		t.Fatal(err)
+	}
+	if listed(t, repo, rv.Path) {
+		t.Fatal("review worktree still registered")
+	}
+	task := engineTask(t, s, repo, "t2", head)
+	write(t, task.Path, "wip.txt", "keep\n")
+	if err := s.RemoveReviewWorktree(bg, repo, task.Path); err == nil {
+		t.Fatal("RemoveReviewWorktree accepted a task worktree")
+	}
+	if b, rerr := os.ReadFile(filepath.Join(task.Path, "wip.txt")); rerr != nil || string(b) != "keep\n" {
+		t.Fatalf("task worktree was disturbed: %v %q", rerr, b)
 	}
 }

@@ -400,3 +400,52 @@ func TestReviewerPromptCarriesTheDependencyFiles(t *testing.T) {
 		t.Fatalf("reviewer prompt for the dependent task lacks the dependency's file:\n%s", forB)
 	}
 }
+
+// Removing a task's work keeps a worktree that holds uncommitted files: the
+// call succeeds (a finishing or abandoning flow is not wedged), the files and the
+// worktree are left alone for the owner, and once the work is committed the same
+// call cleans everything up.
+func TestLifecycle_RemoveTaskWorkKeepsUncommittedFiles(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs())
+	ctx := context.Background()
+	proj, err := c.st.GetProject(ctx, c.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ef, err := c.st.GetEffort(ctx, c.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := c.tasks[0]
+	g := c.eng.deps.Git
+	head, err := g.Head(ctx, c.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt, err := g.AddTaskWorktree(ctx, c.repo, c.slug, effortName(c.effort), taskName(task), head.Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stray := filepath.Join(wt.Path, "unfinished.txt")
+	writeFile(t, stray, "half done\n")
+
+	if err := c.eng.removeTaskWork(ctx, proj, ef, task); err != nil {
+		t.Fatalf("removeTaskWork must not fail on uncommitted work: %v", err)
+	}
+	if b, err := os.ReadFile(stray); err != nil || string(b) != "half done\n" {
+		t.Fatalf("uncommitted file was destroyed: %v %q", err, b)
+	}
+	if !strings.Contains(gitT(t, c.repo, "worktree", "list", "--porcelain"), "agentflow-task") {
+		t.Fatal("the worktree should still be registered")
+	}
+
+	if _, err := g.CommitAll(ctx, c.repo, wt.Path, "finish", gitsvc.Trailers{Task: taskName(task), Attempt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.eng.removeTaskWork(ctx, proj, ef, task); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(wt.Path); !os.IsNotExist(err) {
+		t.Fatalf("a committed task's worktree should be gone: %v", err)
+	}
+}

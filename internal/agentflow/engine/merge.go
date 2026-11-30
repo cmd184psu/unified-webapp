@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -169,6 +170,17 @@ func (x mergeExecutor) verifyMerged(ctx context.Context, rc golane.RunContext, c
 	return rep, results, err
 }
 
+// keptDirty reports whether err is gitsvc refusing to remove a worktree that
+// still holds uncommitted work. That work is left in place for the owner, the
+// flow carries on, and the refusal is logged so it can be found.
+func keptDirty(err error) bool {
+	if !errors.Is(err, gitsvc.ErrDirtyWorktree) {
+		return false
+	}
+	log.Printf("agentflow: kept worktree with uncommitted work: %v", err)
+	return true
+}
+
 // completeAttempt runs once a merge stage passed: the attempt is passed, its
 // worktree and branch are removed (ST4), dependents become ready (derived) and
 // the effort completes when every task is passed or overridden (AT8). The
@@ -178,7 +190,7 @@ func (e *Engine) completeAttempt(ctx context.Context, c *chain) error {
 	g := e.deps.Git
 	name := effortName(c.eff.ID)
 	if err := g.RemoveWorktree(ctx, c.proj.RepoPath, c.att.Worktree); err != nil &&
-		!errors.Is(err, gitsvc.ErrNotRegistered) {
+		!errors.Is(err, gitsvc.ErrNotRegistered) && !keptDirty(err) {
 		return fmt.Errorf("remove task worktree: %w", err)
 	}
 	// Already merged, so the branch only clutters the user's repo. A re-run
@@ -220,7 +232,7 @@ func (e *Engine) completeEffort(ctx context.Context, proj store.Project, ef mode
 	if err != nil {
 		return err
 	}
-	if err := e.deps.Git.RemoveWorktree(ctx, proj.RepoPath, intWT); err != nil && !errors.Is(err, gitsvc.ErrNotRegistered) {
+	if err := e.deps.Git.RemoveWorktree(ctx, proj.RepoPath, intWT); err != nil && !errors.Is(err, gitsvc.ErrNotRegistered) && !keptDirty(err) {
 		return fmt.Errorf("remove integration worktree: %w", err)
 	}
 	if err := os.RemoveAll(filepath.Join(e.deps.DataDir, "baselines", strconv.FormatInt(ef.ID, 10))); err != nil {

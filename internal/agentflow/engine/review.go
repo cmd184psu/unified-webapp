@@ -60,7 +60,7 @@ func (e *Engine) RunReview(ctx context.Context, id int64) (model.Review, error) 
 	if err != nil {
 		return fail(fmt.Errorf("review checkout: %w", err))
 	}
-	defer func() { _ = e.deps.Git.RemoveWorktree(context.WithoutCancel(ctx), repo, wt.Path) }()
+	defer func() { _ = e.deps.Git.RemoveReviewWorktree(context.WithoutCancel(ctx), repo, wt.Path) }()
 	commit := wt.Commit
 	if rev, err = e.deps.Store.UpdateReview(ctx, id, store.ReviewPatch{Commit: &commit}); err != nil {
 		return fail(err)

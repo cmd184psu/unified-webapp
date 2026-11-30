@@ -731,6 +731,9 @@ func TestRemoveWorktreeTampered(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(wt.Path, ".git"), []byte("gitdir: /nonexistent\n"), 0o644)
+	// sub/ is ignored so it exercises the nested delete without counting as
+	// uncommitted work (dirty worktrees are kept, see lifecycle_test.go).
+	write(t, repo, ".git/info/exclude", "sub/\n")
 	write(t, wt.Path, "sub/x", "x")
 	before := treeState(t, repo)
 	if err := s.RemoveWorktree(bg, repo, wt.Path); err != nil {
