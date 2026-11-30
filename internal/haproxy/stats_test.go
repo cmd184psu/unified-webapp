@@ -168,9 +168,15 @@ func TestStatsQueryRefusesOtherCommands(t *testing.T) {
 }
 
 func TestStatsUnavailableMissingRefusedTimeout(t *testing.T) {
-	dir := t.TempDir()
+	// A unix socket path is limited to 104 bytes on macOS; t.TempDir() embeds the
+	// test name and overshoots it, so use a short directory like startFakeStats does.
+	dir, err := os.MkdirTemp("", "hs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
 	// Missing socket file.
-	_, _, err := FetchStats(context.Background(), filepath.Join(dir, "none.sock"), 200*time.Millisecond)
+	_, _, err = FetchStats(context.Background(), filepath.Join(dir, "none.sock"), 200*time.Millisecond)
 	var ue *ErrStatsUnavailable
 	if !errors.As(err, &ue) || ue.Error() == "" {
 		t.Errorf("missing socket: err = %v, want ErrStatsUnavailable", err)
