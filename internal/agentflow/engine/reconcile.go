@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -95,6 +96,9 @@ func kindForRole(role string) string {
 func (e *Engine) Submit(ctx context.Context, laneName string, sp store.StageSpec, p StagePayload) (model.Stage, golane.Job, error) {
 	if !e.LoadGateOK(ctx) {
 		return model.Stage{}, golane.Job{}, fmt.Errorf("load gate closed")
+	}
+	if err := e.checkStageDiskAdmission(ctx); err != nil {
+		return model.Stage{}, golane.Job{}, err
 	}
 	e.submitMu.RLock()
 	defer e.submitMu.RUnlock()
@@ -317,6 +321,10 @@ func (e *Engine) Start(ctx context.Context) error {
 	if _, err := e.reconcile(ctx, true); err != nil {
 		return fmt.Errorf("reconcile at start: %w", err)
 	}
+	if err := e.recoverStageHomeRetirement(ctx); err != nil {
+		log.Printf("agentflow: recover stage home retirement: %v", err)
+	}
+	e.maintainStageHomePressure(ctx)
 	if err := e.Resume(ctx); err != nil {
 		return err
 	}

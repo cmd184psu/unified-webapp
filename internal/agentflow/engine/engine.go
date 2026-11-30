@@ -34,10 +34,12 @@ const (
 // Deps are the engine's collaborators. Clock and DataDir are carried for the
 // stage runtime (C2 onwards).
 type Deps struct {
-	Store  *store.Store
-	Host   golane.Host
-	Runner runner.Runner
-	Clock  func() time.Time
+	// StageHomeFreeSpace optionally supplies the volume sample used for pruning.
+	StageHomeFreeSpace func() (int64, error)
+	Store              *store.Store
+	Host               golane.Host
+	Runner             runner.Runner
+	Clock              func() time.Time
 	// DataDir is the root of worktrees/ and stages/.
 	DataDir string
 	// Prompt builds the prompt a model stage sends. Nil uses the role prompt
@@ -151,6 +153,14 @@ type Engine struct {
 	tickHooks []func(context.Context)
 	ticker    *tickerState
 
+	// Batch cursors bound sweeps without letting an unremovable home block
+	// later candidates. The use lock coordinates deletion with stage execution.
+	stageHomeBatchMu sync.Mutex
+	stageHomeCursor  map[string]store.StageHomeCandidate
+	stageHomeUseMu   sync.Mutex
+	stageHomeUsers   map[int64]int
+	diskPressure     diskPressureStatus // under mu
+
 	runs *RunControl
 	disp *dispatcher
 
@@ -193,6 +203,7 @@ func New(d Deps) (*Engine, error) {
 		d.Clock = time.Now
 	}
 	e := &Engine{deps: d, feedbackInputCheck: verify.CheckFeedbackInputs, handles: map[string]golane.Lane{}, holding: true, retryTimers: map[int64]*time.Timer{}, planWaiting: map[int64]string{}}
+	e.tickHooks = append(e.tickHooks, e.maintainStageHomePressure)
 	e.runs = newRunControl(e)
 	e.tickHooks = append(e.tickHooks, func(ctx context.Context) { _ = e.AutoStartBacklog(ctx) })
 	e.tickHooks = append(e.tickHooks, func(ctx context.Context) { _ = e.AutoBudget(ctx) })

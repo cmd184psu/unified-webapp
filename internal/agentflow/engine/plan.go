@@ -993,6 +993,10 @@ func (e *Engine) startEffortStageRef(ctx context.Context, p store.Project, effor
 	_, _, err = e.Submit(ctx, BackendLane(pk.Backend),
 		store.StageSpec{Effort: effort, Role: role, Backend: pk.Backend, Model: pk.Model, PromptRef: ref},
 		StagePayload{Project: p.Slug, Effort: effort})
+	if errors.Is(err, errDiskPressureAdmission) {
+		e.setPlanWaiting(effort, err.Error())
+		return nil
+	}
 	return err
 }
 

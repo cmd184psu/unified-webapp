@@ -118,7 +118,7 @@ func (e *Engine) Attention(ctx context.Context) ([]AttentionItem, error) {
 		out = append(out, AttentionItem{Project: b.Project, Effort: b.Effort, Kind: "peer_result_blocked",
 			Message: peerResultBlockerMessage(b.Code), Since: b.At})
 	}
-	out = append(out, e.diskLowAttention(ctx)...)
+	out = append(out, e.diskLowAttention()...)
 	out = append(out, e.coordinatorAttention(ctx)...)
 	out = append(out, e.unconfinedAttention(ctx)...)
 	out = capConflictingGuidance(out)

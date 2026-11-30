@@ -5,6 +5,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,7 +15,6 @@ import (
 	"syscall"
 	"time"
 
-	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
@@ -36,79 +36,6 @@ func (e *Engine) FreeSpaceBytes() (int64, error) {
 	return int64(st.Bavail) * int64(st.Bsize), nil
 }
 
-// giB is 1024^3. min_free_space_gb and the pressure thresholds use this unit.
-const giB int64 = 1024 * 1024 * 1024
-
-const (
-	// Pressure pruning starts at or below this much free space.
-	diskPressurePruneGiB = 35
-	// Warning starts at or below this much free space.
-	diskPressureWarnGiB = 30
-	// Admission stops at or below this much free space while pruning is enabled.
-	diskPressureAdmitGiB = 25
-)
-
-// gbToBytes converts a gibibyte count the way MinFreeSpaceBytes does.
-func gbToBytes(gb int) int64 { return int64(gb) * giB }
-
-// DiskThresholds is the free-space policy for one settings snapshot.
-// Prune, Warn, and Admit are inclusive when Enabled: a free-byte count equal
-// to the boundary is already inside that band. When Enabled is false, Prune
-// and Warn are zero and Admit is the configured legacy minimum; admission
-// then pauses only while free bytes are strictly below Admit, which is the
-// existing dispatch guard.
-type DiskThresholds struct {
-	Enabled bool
-	Prune   int64
-	Warn    int64
-	Admit   int64
-}
-
-// DiskPressureThresholds computes the pressure policy from the configured
-// legacy minimum, in GiB, and whether pressure pruning is enabled.
-// A minimum above 25 GiB becomes the admission stop, and the warning and
-// prune lines rise by the same number of GiB so the 5 GiB gaps stay.
-func DiskPressureThresholds(minFreeGB int, enabled bool) DiskThresholds {
-	if !enabled {
-		return DiskThresholds{Admit: gbToBytes(minFreeGB)}
-	}
-	pruneGB := diskPressurePruneGiB
-	warnGB := diskPressureWarnGiB
-	admitGB := diskPressureAdmitGiB
-	if minFreeGB > diskPressureAdmitGiB {
-		margin := minFreeGB - diskPressureAdmitGiB
-		pruneGB += margin
-		warnGB += margin
-		admitGB += margin
-	}
-	return DiskThresholds{
-		Enabled: true,
-		Prune:   gbToBytes(pruneGB),
-		Warn:    gbToBytes(warnGB),
-		Admit:   gbToBytes(admitGB),
-	}
-}
-
-// Reclaiming reports whether free bytes are at or below the prune line.
-func (t DiskThresholds) Reclaiming(free int64) bool {
-	return t.Enabled && free <= t.Prune
-}
-
-// Warning reports whether free bytes are at or below the warning line.
-func (t DiskThresholds) Warning(free int64) bool {
-	return t.Enabled && free <= t.Warn
-}
-
-// AdmissionPaused reports whether a new stage must wait.
-// Enabled policy is inclusive. The disabled policy is the legacy guard:
-// free space strictly below the configured minimum.
-func (t DiskThresholds) AdmissionPaused(free int64) bool {
-	if !t.Enabled {
-		return free < t.Admit
-	}
-	return free <= t.Admit
-}
-
 // MinFreeSpaceBytes is the configured free-space threshold.
 func (e *Engine) MinFreeSpaceBytes(ctx context.Context) (int64, error) {
 	s, err := e.deps.Store.GetSettings(ctx)
@@ -118,17 +45,17 @@ func (e *Engine) MinFreeSpaceBytes(ctx context.Context) (int64, error) {
 	return gbToBytes(s.MinFreeSpaceGB), nil
 }
 
-// DiskLow reports whether free space is below the configured threshold.
+// DiskLow preserves the legacy floor when scheduled pressure is disabled.
 func (e *Engine) DiskLow(ctx context.Context) bool {
-	free, err := e.FreeSpaceBytes()
+	settings, err := e.deps.Store.GetSettings(ctx)
 	if err != nil {
 		return false
 	}
-	threshold, err := e.MinFreeSpaceBytes(ctx)
+	free, err := e.stageHomeFreeSpace()
 	if err != nil {
-		return false
+		return settings.StageHomePressureEnabled
 	}
-	return free < threshold
+	return DiskPressureThresholds(settings.MinFreeSpaceGB, settings.StageHomePressureEnabled).AdmissionPaused(free)
 }
 
 // LowDisk is an alias for DiskLow.
@@ -204,83 +131,169 @@ func PruneStageHomePath(dataDir, p string, isRunning func(int64) bool) error {
 	return nil
 }
 
-// PruneStageHome deletes a single stage's home directory, refusing running stages.
+const (
+	stageHomeBatchSize  = 16
+	stageHomePassBudget = 2 * time.Second
+)
+
+var errStageHomeProtected = errors.New("stage home still has a user or an unproven path")
+
+// PruneStageHome deletes one home using the same eligibility and claims as a sweep.
 func (e *Engine) PruneStageHome(ctx context.Context, stage int64) error {
+	ctx, cancel := context.WithTimeout(ctx, stageHomePassBudget)
+	defer cancel()
 	st, err := e.deps.Store.GetStage(ctx, stage)
-	if err == nil && (st.State == model.StageQueued || st.State == model.StageRunning) {
-		return fmt.Errorf("stage %d is %s", stage, st.State)
-	}
-	p := e.StageHomeDir(stage)
-	id, err := e.validateStageHomePath(p)
 	if err != nil {
 		return err
 	}
-	if id != stage {
-		return fmt.Errorf("stage home: id mismatch")
+	candidate := store.StageHomeCandidate{ID: stage, Finished: st.Finished}
+	removed, err := e.pruneStageHomeCandidate(ctx, candidate, e.deps.Clock().UnixMilli(), "manual")
+	if err == nil && !removed {
+		return fmt.Errorf("stage %d has no reclaimable home", stage)
 	}
-	return os.RemoveAll(p)
+	return err
 }
 
-// PruneStageHomeNow is an alias used by the UI/API.
+func (e *Engine) stageHomeFreeSpace() (int64, error) {
+	if probe := e.deps.StageHomeFreeSpace; probe != nil {
+		return probe()
+	}
+	return e.FreeSpaceBytes()
+}
+
 func (e *Engine) PruneStageHomesNow(ctx context.Context) (int, error) {
-	return e.PruneExpiredStageHomes(ctx, true)
+	return e.pruneStageHomesNow(ctx, e.stageHomeFreeSpace)
 }
 
-// PruneExpiredStageHomes deletes completed stage homes older than the keep
-// window. When force is true, every completed stage home is deleted.
+// PruneExpiredStageHomes performs one bounded pass. Force ignores the
+// retention window while still requiring a known, completed stage.
 func (e *Engine) PruneExpiredStageHomes(ctx context.Context, force bool) (int, error) {
+	if force {
+		return e.PruneStageHomesNow(ctx)
+	}
 	keepDays, err := e.stageHomeKeepDays(ctx)
 	if err != nil {
 		return 0, err
 	}
-	cutoff := time.Now().Add(-time.Duration(keepDays) * 24 * time.Hour)
-	if force {
-		cutoff = time.Now().Add(24 * time.Hour) // everything finished is eligible
-	}
-	stagesRoot := filepath.Join(e.deps.DataDir, "stages")
-	entries, err := os.ReadDir(stagesRoot)
+	cutoff := e.deps.Clock().Add(-time.Duration(keepDays) * 24 * time.Hour)
+	n, _, err := e.pruneStageHomeBatch(ctx, cutoff.UnixMilli(), "age", nil)
+	return n, err
+}
+
+func (e *Engine) pruneStageHomesNow(ctx context.Context, probe func() (int64, error)) (int, error) {
+	settings, err := e.deps.Store.GetSettings(ctx)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return 0, nil
-		}
 		return 0, err
 	}
-	count := 0
-	for _, ent := range entries {
-		if !ent.IsDir() {
-			continue
+	policy := DiskPressureThresholds(settings.MinFreeSpaceGB, true)
+	stillUnderPressure := func() (bool, error) {
+		free, err := probe()
+		return policy.Reclaiming(free), err
+	}
+	needed, err := stillUnderPressure()
+	if err != nil {
+		return 0, err
+	}
+	if !needed {
+		n, _, err := e.pruneStageHomeBatch(ctx, e.deps.Clock().UnixMilli(), "manual", nil)
+		return n, err
+	}
+	n, _, err := e.pruneStageHomeBatch(ctx, e.deps.Clock().UnixMilli(), "pressure", stillUnderPressure)
+	return n, err
+}
+
+func (e *Engine) pruneStageHomeBatch(ctx context.Context, cutoff int64, reason string,
+	continuePruning func() (bool, error)) (int, int, error) {
+	if !e.stageHomeBatchMu.TryLock() {
+		return 0, 0, nil
+	}
+	defer e.stageHomeBatchMu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, stageHomePassBudget)
+	defer cancel()
+	r, err := openStageHomeRetirement(e.deps.DataDir)
+	if err != nil || r == nil {
+		return 0, 0, err
+	}
+	defer r.close()
+	count, err := e.resumeStageHomeRetirement(ctx, r)
+	inspected := count
+	if err != nil {
+		return count, inspected, err
+	}
+	if count > 0 && continuePruning != nil {
+		keepGoing, err := continuePruning()
+		if err != nil || !keepGoing {
+			delete(e.stageHomeCursor, reason)
+			return count, inspected, err
 		}
-		id, err := strconv.ParseInt(ent.Name(), 10, 64)
-		if err != nil || id <= 0 {
-			continue
+	}
+	if e.stageHomeCursor == nil {
+		e.stageHomeCursor = make(map[string]store.StageHomeCandidate)
+	}
+	limit := stageHomeBatchSize - count
+	candidates, err := e.deps.Store.StageHomeCandidates(ctx, cutoff, e.stageHomeCursor[reason], limit)
+	if err != nil {
+		return count, inspected, err
+	}
+	for _, c := range candidates {
+		inspected++
+		if err := ctx.Err(); err != nil {
+			return count, inspected, err
 		}
-		st, err := e.deps.Store.GetStage(ctx, id)
-		if err != nil {
-			continue
+		removed, err := e.retireStageHomeCandidate(ctx, r, c, cutoff, reason)
+		if err != nil && !errors.Is(err, errStageHomeProtected) {
+			return count, inspected, err
 		}
-		if st.State == model.StageQueued || st.State == model.StageRunning {
-			continue
-		}
-		if st.Attempt != 0 {
-			attempt, err := e.deps.Store.GetAttempt(ctx, st.Attempt)
-			if err != nil || attempt.Outcome == "" || attempt.Finished == 0 {
-				continue
+		e.stageHomeCursor[reason] = c
+		if removed {
+			count++
+			if continuePruning != nil {
+				keepGoing, err := continuePruning()
+				if err != nil || !keepGoing {
+					// A new pressure incident starts at the oldest unretired home.
+					delete(e.stageHomeCursor, reason)
+					return count, inspected, err
+				}
 			}
 		}
-		// Respect the keep window unless forced.
-		if !force && st.Finished > 0 && time.UnixMilli(st.Finished).After(cutoff) {
-			continue
-		}
-		p := filepath.Join(stagesRoot, ent.Name(), "home")
-		if _, err := e.validateStageHomePath(p); err != nil {
-			continue
-		}
-		if err := os.RemoveAll(p); err != nil {
-			continue
-		}
-		count++
 	}
-	return count, nil
+	if len(candidates) < limit {
+		delete(e.stageHomeCursor, reason)
+	}
+	return count, inspected, nil
+}
+
+func (e *Engine) pruneStageHomeCandidate(ctx context.Context, c store.StageHomeCandidate, cutoff int64, reason string) (bool, error) {
+	r, err := openStageHomeRetirement(e.deps.DataDir)
+	if err != nil || r == nil {
+		return false, err
+	}
+	defer r.close()
+	active, err := e.deps.Store.StageHomeClaim(ctx)
+	if err != nil {
+		return false, err
+	}
+	count, err := e.resumeStageHomeRetirement(ctx, r)
+	if err != nil || (count != 0 && active.ID == c.ID) {
+		return count != 0, err
+	}
+	return e.retireStageHomeCandidate(ctx, r, c, cutoff, reason)
+}
+
+func (e *Engine) useStageHome(id int64) func() {
+	e.stageHomeUseMu.Lock()
+	if e.stageHomeUsers == nil {
+		e.stageHomeUsers = make(map[int64]int)
+	}
+	e.stageHomeUsers[id]++
+	e.stageHomeUseMu.Unlock()
+	return func() {
+		e.stageHomeUseMu.Lock()
+		if e.stageHomeUsers[id]--; e.stageHomeUsers[id] == 0 {
+			delete(e.stageHomeUsers, id)
+		}
+		e.stageHomeUseMu.Unlock()
+	}
 }
 
 func (e *Engine) stageHomeKeepDays(ctx context.Context) (int, error) {
@@ -305,30 +318,8 @@ func (e *Engine) pruneAfterStage(ctx context.Context, stage int64) {
 	if err != nil || set.StageHomeKeepDays != 0 {
 		return
 	}
-	st, err := e.deps.Store.GetStage(ctx, stage)
-	if err != nil || st.State == model.StageQueued || st.State == model.StageRunning {
-		return
-	}
-	p := e.StageHomeDir(stage)
-	if _, err := e.validateStageHomePath(p); err != nil {
-		return
-	}
-	_ = os.RemoveAll(p)
+	_ = e.PruneStageHome(ctx, stage)
 }
-
-// Attention: disk low item. Called by Attention() in attention.go? We'll add separate method.
-func (e *Engine) diskLowAttention(ctx context.Context) []AttentionItem {
-	if !e.DiskLow(ctx) {
-		return nil
-	}
-	free, _ := e.FreeSpaceBytes()
-	msg := fmt.Sprintf("Disk low: %.1f GB free, below the configured threshold", float64(free)/(1024*1024*1024))
-	return []AttentionItem{{Kind: "disk_low", Message: msg, Since: e.deps.Clock().UnixMilli()}}
-}
-
-var _ = store.Settings{}
-var _ = model.Stage{}
-var _ = time.Second
 
 // Compatibility aliases for AF-15b tests and callers.
 func (e *Engine) PruneStageHomes(ctx context.Context) (int, error) {
@@ -340,11 +331,10 @@ func (e *Engine) PruneStageHomeDir(ctx context.Context, dir string) error {
 	if err != nil {
 		return err
 	}
-	st, err := e.deps.Store.GetStage(ctx, id)
-	if err == nil && (st.State == model.StageQueued || st.State == model.StageRunning) {
-		return fmt.Errorf("stage %d is %s", id, st.State)
+	if filepath.Clean(dir) != e.StageHomeDir(id) {
+		return fmt.Errorf("stage home: noncanonical path")
 	}
-	return os.RemoveAll(dir)
+	return e.PruneStageHome(ctx, id)
 }
 
 func (e *Engine) PruneStageHomePath(ctx context.Context, path string) error {
