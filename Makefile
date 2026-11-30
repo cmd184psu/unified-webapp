@@ -23,7 +23,7 @@ build-rpi:
 	GOOS=linux GOARCH=arm64 go build -o taskmasterctl-arm64-linux ./cmd/taskmasterctl
 
 test:
-	go test -race ./...
+	go test -race ./cmd/... ./internal/...
 
 init-config:
 	go run $(CMD) -init-config -config $(CONFIG)

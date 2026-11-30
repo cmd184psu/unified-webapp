@@ -91,6 +91,9 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 	if cfg.DataDir == "" {
 		return nil, errors.New("agentflow: data_dir is not set")
 	}
+	if len(cfg.UnconfinedVerificationProfiles) != 0 && strings.TrimSpace(cfg.UnconfinedVerificationOwner) == "" {
+		return nil, errors.New("agentflow: unconfined verification profiles require an owner identity")
+	}
 	dataDir, err := filepath.Abs(cfg.DataDir)
 	if err != nil {
 		return nil, fmt.Errorf("agentflow: data_dir %s: %w", cfg.DataDir, err)
@@ -138,17 +141,18 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 	// pointer set once the API is built (D3). A notice before then is dropped.
 	var events atomic.Pointer[api.API]
 	eng, err := engine.New(engine.Deps{
-		Store:        st,
-		Host:         host,
-		Runner:       rn,
-		DataDir:      dataDir,
-		FreezeConfig: freezeConfig,
-		KeyEnv:       opencode.KeyEnv,
-		Git:          git,
-		Sandbox:      feedbackSandbox(),
-		Seats:        seatCtl,
-		Containers:   containers,
-		DockerProxy:  os.Getenv("AGENTFLOW_DOCKER_PROXY"),
+		Store:                          st,
+		Host:                           host,
+		Runner:                         rn,
+		DataDir:                        dataDir,
+		FreezeConfig:                   freezeConfig,
+		KeyEnv:                         opencode.KeyEnv,
+		Git:                            git,
+		Sandbox:                        feedbackSandbox(),
+		UnconfinedVerificationProfiles: cfg.UnconfinedVerificationProfiles,
+		Seats:                          seatCtl,
+		Containers:                     containers,
+		DockerProxy:                    os.Getenv("AGENTFLOW_DOCKER_PROXY"),
 		PublishRun: func(ev engine.RunEvent) {
 			if a := events.Load(); a != nil {
 				a.PublishRun(ev)
@@ -182,19 +186,20 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 
 	mux := http.NewServeMux()
 	a := api.New(api.Deps{
-		Coord:                coordSvc,
-		Store:                st,
-		Engine:               eng,
-		Git:                  git,
-		Version:              rn.Version,
-		BuiltinModels:        builtinModels(rn),
-		BuiltinModelsFor:     builtinModelsFor(rn),
-		BuiltinModelsForPath: builtinModelsForPath(rn),
-		Terminate:            terminateHook,
-		SSEMaxSubscribers:    cfg.SSEMaxSubscribers,
-		DataDir:              dataDir,
-		PeerKeySink:          peerKeySink(hooks),
-		PeerKeyDelete:        peerKeyDelete(hooks),
+		Coord:                       coordSvc,
+		Store:                       st,
+		Engine:                      eng,
+		Git:                         git,
+		Version:                     rn.Version,
+		BuiltinModels:               builtinModels(rn),
+		BuiltinModelsFor:            builtinModelsFor(rn),
+		BuiltinModelsForPath:        builtinModelsForPath(rn),
+		Terminate:                   terminateHook,
+		SSEMaxSubscribers:           cfg.SSEMaxSubscribers,
+		UnconfinedVerificationOwner: cfg.UnconfinedVerificationOwner,
+		DataDir:                     dataDir,
+		PeerKeySink:                 peerKeySink(hooks),
+		PeerKeyDelete:               peerKeyDelete(hooks),
 	})
 	a.Register(mux)
 	events.Store(a)

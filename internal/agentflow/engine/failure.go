@@ -354,7 +354,7 @@ func (e *Engine) resubmit(ctx context.Context, c *chain, last model.Stage) error
 			return pk, why, nil
 		}
 		e.needFor(v, c.proj, c.task)
-		pk, why := pickWorker(v, c.proj, sticky, nil, 0, dotnetTask(c.task))
+		pk, why := pickWorker(v, c.proj, sticky, nil, 0, e.workerRequirements(c.proj.Slug, c.eff.ID, c.task))
 		return pk, why, nil
 	}
 	pk, why, err := pick(last.Backend, true)

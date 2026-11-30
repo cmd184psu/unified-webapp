@@ -31,7 +31,7 @@ func TestSandboxedRunUsesWorktreeAsCwd(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	factory := SandboxCommand(func(runner.Request) (string, string, error) { return repo, wtGit, nil })
+	factory := SandboxCommand(func(runner.Request) (string, string, error) { return repo, wtGit, nil }, nil)
 	for role, readOnly := range map[string]bool{"worker": false, "reviewer": true} {
 		req := runner.Request{Role: role, Backend: runner.Backend{Name: "local"}, Model: "m", Workdir: wt, StageDir: stage, PromptPath: "p"}
 		cmd, err := factory(context.Background(), req, Argv(bin, req), IsolationEnv(stage, []string{"PATH=/usr/bin"}, nil))

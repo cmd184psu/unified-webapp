@@ -53,6 +53,15 @@ func AppendEvent(tx *sql.Tx, actor, action, subjectType, subjectID string, detai
 // ListEvents returns events oldest first. A non-empty subjectType filters on
 // it (and on subjectID too when that is non-empty); limit <= 0 means 100.
 func (s *Store) ListEvents(ctx context.Context, subjectType, subjectID string, limit int) ([]Event, error) {
+	return s.listEvents(ctx, subjectType, subjectID, limit, false)
+}
+
+// ListLatestEvents returns the newest matching audit records, newest first.
+func (s *Store) ListLatestEvents(ctx context.Context, subjectType, subjectID string, limit int) ([]Event, error) {
+	return s.listEvents(ctx, subjectType, subjectID, limit, true)
+}
+
+func (s *Store) listEvents(ctx context.Context, subjectType, subjectID string, limit int, latest bool) ([]Event, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -66,7 +75,11 @@ func (s *Store) ListEvents(ctx context.Context, subjectType, subjectID string, l
 			args = append(args, subjectID)
 		}
 	}
-	q += ` ORDER BY id ASC LIMIT ?`
+	if latest {
+		q += ` ORDER BY id DESC LIMIT ?`
+	} else {
+		q += ` ORDER BY id ASC LIMIT ?`
+	}
 	args = append(args, limit)
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {

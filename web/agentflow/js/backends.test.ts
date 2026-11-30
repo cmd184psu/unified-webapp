@@ -274,8 +274,9 @@ test('H8: a backend that stopped answering shows as suspended, not just unreacha
   const t = harness({ backends: [be('b1', { suspended_since: 1700000000000 }), be('b2', { down_until: 1700000000000 }), be('b3')] });
   const stop = t.view.mount();
   await flush();
-  const cards = byAttr(t.host, 'data-backend', 'b1')[0].textContent + '|' + byAttr(t.host, 'data-backend', 'b2')[0].textContent + '|' + byAttr(t.host, 'data-backend', 'b3')[0].textContent;
-  const [one, two, three] = cards.split('|');
+  const one = byAttr(t.host, 'data-backend', 'b1')[0].textContent;
+  const two = byAttr(t.host, 'data-backend', 'b2')[0].textContent;
+  const three = byAttr(t.host, 'data-backend', 'b3')[0].textContent;
   ok(one.includes('suspended') && !one.includes('unreachable'), 'b1: ' + one);
   ok(two.includes('unreachable') && !two.includes('suspended'), 'b2: ' + two);
   ok(!three.includes('suspended') && !three.includes('unreachable'), 'b3: ' + three);
@@ -354,7 +355,8 @@ test('F4: a backend flagged hosted on a private or loopback host gets a warning 
   await flush();
   const warn = (name: string): number => byAttr(byAttr(t.host, 'data-backend', name)[0], 'data-role', 'hosted-warning').length;
   eq([warn('ollama-m5'), warn('cloud'), warn('local')], [1, 0, 0]);
-  ok(byAttr(t.host, 'data-role', 'hosted-warning')[0].getAttribute('title')?.includes('mis-flagged'), 'tooltip explains');
+  const title = byAttr(t.host, 'data-role', 'hosted-warning')[0].getAttribute('title');
+  ok(title !== null && title.includes('mis-flagged'), 'tooltip explains');
   stop();
 });
 
@@ -389,14 +391,19 @@ test('H4: the reorder handle is a focusable labelled control; arrow keys move a 
   const row = (i: number): FakeEl => byAttr(ed(), 'data-candidate', 'critic:' + i)[0];
   const handle = (i: number): FakeEl => byAttr(row(i), 'data-action', 'reorder')[0];
   eq(handle(0).getAttribute('tabindex'), '0');
-  ok(handle(0).getAttribute('aria-label')?.includes('b1 / m1'), 'labelled with the candidate');
+  const label = handle(0).getAttribute('aria-label');
+  ok(label !== null && label.includes('b1 / m1'), 'labelled with the candidate');
   eq(findAll(ed(), (e) => e.tagName === 'BUTTON' && (e.textContent === 'Up' || e.textContent === 'Down')).length, 0);
   handle(0).fire('keydown', { key: 'ArrowUp' });
   ok(row(0).textContent.includes('b1 / m1'), 'first row cannot move up');
   handle(0).fire('keydown', { key: 'ArrowDown' });
   handle(1).fire('keydown', { key: 'ArrowDown' });
   handle(2).fire('keydown', { key: 'a' });
-  eq([0, 1, 2].map((i) => /b\d/.exec(row(i).textContent)?.[0]), ['b2', 'b3', 'b1']);
+  eq([0, 1, 2].map((i) => {
+    const match = /b\d/.exec(row(i).textContent);
+    if (match === null) throw new Error(`candidate ${i} has no backend name`);
+    return match[0];
+  }), ['b2', 'b3', 'b1']);
   await wait(60);
   await flush();
   eq(t.bodies.cands, [{ backend: 'b2', model: 'm1' }, { backend: 'b3', model: 'm1' }, { backend: 'b1', model: 'm1' }]);
@@ -568,7 +575,11 @@ test('H4a: Probe sends the typed key and the saved backend name so a host that w
 
 test('AF-14b: Kilo is a hostless backend with its own CLI path and full model ids', async () => {
   let probed: string[] = [];
-  const t = harness({}, { probeBackend: async (host, type, _key, _backend, path) => { probed = [host, type, path ?? '']; return { models: ['kilo/liquid/lfm-3-1.7b:free'] }; } });
+  const t = harness({}, { probeBackend: async (host, type, _key, _backend, path) => {
+    if (path === undefined) throw new Error('probe did not receive a CLI path');
+    probed = [host, type, path];
+    return { models: ['kilo/liquid/lfm-3-1.7b:free'] };
+  } });
   const stop = t.view.mount();
   await flush();
   button(t.host, 'Add backend').click();
@@ -588,8 +599,6 @@ test('AF-14b: Kilo is a hostless backend with its own CLI path and full model id
   eq([body.host, body.api_type, body.cli_path, body.models[0].model], ['', 'kilo', '/opt/homebrew/bin/kilo', 'kilo/liquid/lfm-3-1.7b:free']);
   stop();
 });
-
-void run('agentflow-backends');
 
 test('OB1: the opencode built-in type hides host and key, probes without a host, and saves an empty host', async () => {
   let probed: string[] = [];
@@ -726,10 +735,11 @@ test('BD1: the trash icon is greyed out, with the reason as its tooltip, while t
   const stop = t.view.mount();
   await flush();
   const on = trash(t.host, 'on'), listed = trash(t.host, 'listed'), free = trash(t.host, 'free');
-  ok(on.getAttribute('disabled') !== null && on.getAttribute('title')!.toLowerCase().includes('disable'), `enabled: ${on.getAttribute('title')}`);
+  const onTitle = on.getAttribute('title');
+  ok(on.getAttribute('disabled') !== null && onTitle !== null && onTitle.toLowerCase().includes('disable'), `enabled: ${onTitle}`);
   ok(listed.getAttribute('disabled') !== null, 'a listed backend is greyed out');
-  const why = listed.getAttribute('title')!;
-  ok(why.includes('global worker') && why.includes('project p1 reviewer'), `the tooltip names both lists: ${why}`);
+  const why = listed.getAttribute('title');
+  ok(why !== null && why.includes('global worker') && why.includes('project p1 reviewer'), `the tooltip names both lists: ${why}`);
   eq(free.getAttribute('disabled'), null, 'a disabled backend on no list can be deleted');
   stop();
 });
@@ -794,3 +804,5 @@ test('RS3: Hold keeps a hosted model\'s work waiting for it, Release undoes it, 
   eq(t.log.filter((l) => l.startsWith('hold:')), ['hold:hosted1:m1:true', 'hold:hosted1:m1:false']);
   stop();
 });
+
+void run('agentflow-backends');

@@ -126,6 +126,33 @@ func TestConflictTuneSameTaskContradiction(t *testing.T) {
 	}
 }
 
+func TestConflictTuneShowsOneItemPerUnfinishedTask(t *testing.T) {
+	e := newEnv(t, envOpt{})
+	ctx := context.Background()
+	tasks, _ := conflictTuneSetup(t, e, "ct-unfinished", []string{"T-open", "T-done"})
+	for _, task := range tasks {
+		for _, note := range []string{conflictTunePair[0], conflictTunePair[1], conflictTunePair[0], conflictTunePair[1]} {
+			if err := e.st.AppendProgress(ctx, task.ID, 0, note); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if task.Key == "T-done" {
+			if err := e.st.OverrideTask(ctx, "owner", task.ID, "fixed and verified"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	items := conflictTuneAttention(t, e)
+	for _, it := range items {
+		if it.Kind == "conflicting_guidance" && it.Task != "T-open" {
+			t.Fatalf("unexpected conflict for %s", it.Task)
+		}
+	}
+	if n := countKind(items, "conflicting_guidance"); n != 1 {
+		t.Fatalf("one unfinished task raised %d conflicting guidance items, want 1", n)
+	}
+}
+
 // A note contradicting a ruling (the guidance.conflict event path) raises one
 // item. The event is written exactly as the reviewer-repair path writes it.
 func TestConflictTuneNoteVsRuling(t *testing.T) {

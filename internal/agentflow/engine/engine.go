@@ -16,6 +16,7 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/sandbox"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
+	"cmd184psu/unified-webapp/internal/platform/config"
 	"cmd184psu/unified-webapp/internal/taskmaster/golane"
 )
 
@@ -61,7 +62,8 @@ type Deps struct {
 	// Sandbox is the template for feedback commands: extra read-only binds
 	// (a Go module cache), PATH dirs and environment. The engine fills in the
 	// worktree and git dirs; feedback commands never get a writable worktree.
-	Sandbox sandbox.Spec
+	Sandbox                        sandbox.Spec
+	UnconfinedVerificationProfiles []config.AgentflowVerificationProfile
 	// Containers is the container runtime a docker project needs (AF-12). Nil
 	// makes a docker project fail with a clear error instead of silently
 	// running on the host.
@@ -176,6 +178,9 @@ type Engine struct {
 func New(d Deps) (*Engine, error) {
 	if d.Store == nil || d.Host == nil || d.Runner == nil {
 		return nil, errors.New("engine: Store, Host and Runner are required")
+	}
+	if err := validateUnconfinedProfiles(d.UnconfinedVerificationProfiles); err != nil {
+		return nil, err
 	}
 	if d.Clock == nil {
 		d.Clock = time.Now

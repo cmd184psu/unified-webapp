@@ -111,6 +111,7 @@ func (e *Engine) Attention(ctx context.Context) ([]AttentionItem, error) {
 	out = append(out, e.peerAttention(ctx)...)
 	out = append(out, e.diskLowAttention(ctx)...)
 	out = append(out, e.coordinatorAttention(ctx)...)
+	out = append(out, e.unconfinedAttention(ctx)...)
 	out = capConflictingGuidance(out)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Since > out[j].Since })
 	return out, nil
@@ -291,18 +292,24 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 			recent, tverr := e.deps.Store.RecentProgressByTask(ctx, ef.ID, attentionNotesPerTask)
 			if tverr == nil {
 				for _, t := range tasks {
+					if status[t.Key].Done() {
+						continue
+					}
 					entries := recent[t.Key]
 					if len(entries) < 2 {
 						continue
 					}
 					// Every fetched entry (oldest first), so two notes on one
-					// task can clash with each other.
+					// task can clash with each other. One alert per task is
+					// enough: the first clash found stops the scan of that task.
+				notePairs:
 					for i := 0; i < len(entries); i++ {
 						for j := i + 1; j < len(entries); j++ {
 							ra := rulings.Issues{Issues: []rulings.SchemaIssue{{Description: entries[i]}}}
 							rb := rulings.Issues{Issues: []rulings.SchemaIssue{{Description: entries[j]}}}
 							if rulings.ContradictIssues(ra, rb) {
-								add("conflicting_guidance", t.Key, fmt.Sprintf("conflicting guidance between notes for %s and %s", t.Key, t.Key), time.Now())
+								add("conflicting_guidance", t.Key, fmt.Sprintf("conflicting guidance between notes for %s", t.Key), time.Now())
+								break notePairs
 							}
 						}
 					}

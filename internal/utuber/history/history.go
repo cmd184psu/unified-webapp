@@ -2,7 +2,9 @@ package history
 
 import (
 	"encoding/json"
+	"io"
 	"os"
+	"path/filepath"
 	"sync"
 )
 
@@ -14,13 +16,14 @@ type Entry struct {
 }
 
 type Log struct {
-	path  string
-	mu    sync.Mutex
-	byURL map[string]*Entry
+	path   string
+	mu     sync.Mutex
+	byURL  map[string]*Entry
+	rename func(string, string) error
 }
 
 func Open(path string) (*Log, error) {
-	l := &Log{path: path, byURL: make(map[string]*Entry)}
+	l := &Log{path: path, byURL: make(map[string]*Entry), rename: os.Rename}
 
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -52,10 +55,14 @@ func (l *Log) Record(e Entry) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	l.byURL[e.URL] = &e
+	candidate := make(map[string]*Entry, len(l.byURL)+1)
+	for url, entry := range l.byURL {
+		candidate[url] = entry
+	}
+	candidate[e.URL] = &e
 
-	entries := make([]Entry, 0, len(l.byURL))
-	for _, v := range l.byURL {
+	entries := make([]Entry, 0, len(candidate))
+	for _, v := range candidate {
 		entries = append(entries, *v)
 	}
 
@@ -63,5 +70,29 @@ func (l *Log) Record(e Entry) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(l.path, data, 0644)
+	f, err := os.CreateTemp(filepath.Dir(l.path), ".history-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if err := f.Chmod(0644); err != nil {
+		f.Close()
+		return err
+	}
+	n, writeErr := f.Write(data)
+	if writeErr == nil && n != len(data) {
+		writeErr = io.ErrShortWrite
+	}
+	closeErr := f.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if err := l.rename(f.Name(), l.path); err != nil {
+		return err
+	}
+	l.byURL = candidate
+	return nil
 }

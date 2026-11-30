@@ -1,5 +1,6 @@
 // @ts-nocheck
 import { ThemeManager, HamburgerMenu } from '@shared';
+import { createDragController } from './drag.ts';
 
 const themes = new ThemeManager({ module: 'grocery', default: 'dark' });
 themes.apply();
@@ -29,18 +30,17 @@ let listTitle           = 'Grocery List'; // configurable via ~/.grocery.json
 
 let recipes          = [];
 let activeTab        = 'grocery';
-// Deferred closures for mutations made while offline (syncEnabled === false).
-// Each closure reads its target object's CURRENT fields at replay time, not
-// at queue time, so a later edit to something still queued is what actually
-// reaches the server — "newest wins" falls out of that for free, with no
-// separate merge step. Drained in order on reconnect, before refreshAll().
+// The queue, ID map, and last confirmed data are saved as one transaction.
 let pendingOps = [];
+let idMap = {};
+let baseItems = [];
+let baseRecipes = [];
+const QUEUE_KEY = 'grocery.mutations.v1';
 // Temp ids need a sequence, not just a clock: two creates in the same
 // millisecond (routine when adding several things while offline) would
 // otherwise mint the SAME id, and every find-by-id after that hits whichever
 // twin comes first.
-let localSeq = 0;
-function newLocalId() { return 'local-' + (++localSeq) + '-' + Date.now(); }
+function newLocalId() { return 'local-' + crypto.randomUUID(); }
 // Card collapse state, deliberately NOT persisted — collapsedGroups is not
 // persisted either, and persisting one but not the other is new behavior
 // behind no acceptance criterion.
@@ -52,9 +52,10 @@ const TAB_KEY        = 'grocery.activeTab';
 let recipeDrafts  = {};    // recipeId -> { value, caret }
 let focusRecipeId = null;  // card whose input should hold focus after the next pass
 
-const drag = { active: false, id: null, srcGroup: null };
-
 const gc           = document.getElementById('groups-container');
+const { state: drag, attachDragToHandle } = createDragController({
+  container: gc, document, collapsedGroups, render, itemsForGroup, moveItem, reorderWithinGroup,
+});
 const emptyEl      = document.getElementById('empty-state');
 const addForm      = document.getElementById('add-form');
 const newInput     = document.getElementById('new-item-input');
@@ -342,6 +343,7 @@ async function api(method, path, body) {
   const opts = { method, headers: { 'Content-Type': 'application/json' } };
   if (body !== undefined) opts.body = JSON.stringify(body);
   const res = await fetch(path, opts);
+  if (!res.ok) throw new Error(`Grocery request failed (${res.status})`);
   if (res.status === 204) return null;
   return res.json();
 }
@@ -349,11 +351,19 @@ async function api(method, path, body) {
 // loadConfigData is the fetch and the field assignments only. loadConfig keeps
 // its exact current behavior so no existing call site changes.
 async function loadConfigData() {
-  const cfg = await api('GET', '/api/config').catch(() => null);
-  groups              = cfg?.groups                || [];
-  showProgress        = cfg?.progress              || false;
-  syncIntervalSeconds = cfg?.sync_interval_seconds ?? 1;
-  if (cfg?.title) {
+  let cfg;
+  try {
+    cfg = await api('GET', '/api/config');
+    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg) ||
+        !Array.isArray(cfg.groups) || !cfg.groups.every(g => typeof g === 'string') ||
+        typeof cfg.progress !== 'boolean' ||
+        typeof cfg.sync_interval_seconds !== 'number' || !Number.isFinite(cfg.sync_interval_seconds) ||
+        typeof cfg.title !== 'string') throw new Error('Invalid grocery config response');
+  } catch (error) { reportMutationFailure(error); return; }
+  groups              = cfg.groups;
+  showProgress        = cfg.progress;
+  syncIntervalSeconds = cfg.sync_interval_seconds;
+  if (cfg.title) {
     listTitle = cfg.title;
     document.title = listTitle;
     const btn = document.getElementById('edit-title-btn');
@@ -369,83 +379,157 @@ async function loadConfig() {
   renderProgressBar();
 }
 
-// A local-only entity (id still 'local-'-prefixed, never reached the
-// server) must survive a GET refresh. refreshAll() runs on every SSE tick —
-// any client's mutation, not just this one's — so an unlucky tick landing
-// between an optimistic create and its resolution used to wipe the
-// optimistic row outright. That is the same mechanism that, over a longer
-// gap, made a reconnect after offline edits look like the server "blowing
-// away" the recipe: refreshAll() replaced local state wholesale. Anything
-// already server-known is still fully replaced, since the server is
-// authoritative for it; only not-yet-synced local creates are preserved.
-function mergeServerItems(serverItems) {
-  const pendingLocal = items.filter(i => i.id.startsWith('local-') && !i._deleted);
-  items = [...serverItems, ...pendingLocal];
+function resolveId(id, map = idMap) { return map[id] || id; }
+function copy(value) { return JSON.parse(JSON.stringify(value)); }
+function saveQueue(ops = pendingOps, map = idMap, its = baseItems, recs = baseRecipes) {
+  localStorage.setItem(QUEUE_KEY, JSON.stringify({ ops, map, items: its, recipes: recs }));
 }
-
-function mergeServerRecipes(serverRecipes) {
-  const pendingLocal = recipes.filter(r => r.id.startsWith('local-') && !r._deleted);
-  recipes = [...serverRecipes, ...pendingLocal];
-}
-
-async function fetchItemsData() {
-  const data = await api('GET', '/api/items').catch(() => []);
-  mergeServerItems(data || []);
-}
-
-async function fetchItems() {
-  await fetchItemsData();
-  render();
-}
-
-// Deliberately has no render-and-fetch wrapper twin: every call site uses
-// this data-only form or refreshAll, so a wrapper would have no callers.
-async function fetchRecipesData() {
-  const data = await api('GET', '/api/recipes').catch(() => []);
-  mergeServerRecipes(data || []);
-}
-
-/**
- * refreshAll re-reads everything in one pass and renders once. It calls
- * loadConfigData + rebuildGroupSelect rather than loadConfig, because
- * loadConfig would run renderProgressBar a second time — once on its way out
- * and once during the render below. Letting the dispatcher own the bar keeps
- * the single-owner rule true on the SSE path too.
- */
-async function refreshAll() {
-  await Promise.all([fetchItemsData(), fetchRecipesData(), loadConfigData()]);
-  rebuildGroupSelect();
-  render();
-}
-
-// Drains pendingOps in the order edits were made while offline — a while
-// loop, not a for, so an op that defensively re-queues itself is still
-// caught in this same reconnect pass. Every op is written to never throw
-// (failures are swallowed the same way every other sync call in this file
-// already does), so the .catch here is a backstop, not the primary guard.
-// True only while the queue drains. Confirm-adoption is suppressed under it:
-// a mid-drain server reply reflects only the ops replayed SO FAR, so adopting
-// it would clobber a newer local edit a later op is about to read (a rename's
-// reply carries enabled:false and would erase a still-queued toggle). The
-// refreshAll() the reconnect handler runs after the drain is the one
-// reconciliation point, once every op has reached the server.
-let replayingOps = false;
-
-async function replayPendingOps() {
-  replayingOps = true;
+function restoreQueue() {
   try {
-    while (pendingOps.length) {
-      const op = pendingOps.shift();
-      await op().catch(() => null);
+    const saved = JSON.parse(localStorage.getItem(QUEUE_KEY) || 'null');
+    if (saved) {
+      pendingOps = saved.ops || []; idMap = saved.map || {};
+      baseItems = saved.items || []; baseRecipes = saved.recipes || [];
     }
-  } finally {
-    replayingOps = false;
+  } catch (error) { reportMutationFailure(error); }
+  applyPending();
+}
+function applyRecord(state, op, map) {
+  const id = resolveId(op.id, map);
+  const its = state.items, recs = state.recipes;
+  const item = its.find(x => x.id === id), recipe = recs.find(x => x.id === id);
+  switch (op.type) {
+    case 'addItem': case 'addIngredient':
+      if (!item) its.push({ ...op.row, id, ...(op.row.recipe_id ? { recipe_id: resolveId(op.row.recipe_id, map) } : {}) });
+      break;
+    case 'createRecipe': if (!recipe) recs.push({ ...op.row, id }); break;
+    case 'patchItem': if (item) Object.assign(item, op.fields); break;
+    case 'patchRecipe':
+      if (recipe) Object.assign(recipe, op.fields);
+      if ('enabled' in op.fields) state.items = applyRecipeToggle(its, id, op.fields.enabled);
+      break;
+    case 'deleteItem': case 'removeIngredient': state.items = its.filter(x => x.id !== id); break;
+    case 'deleteRecipe': state.recipes = recs.filter(x => x.id !== id); state.items = its.filter(x => x.recipe_id !== id); break;
+    case 'moveItem': if (item) item.group = op.group;
+    case 'reorderItems':
+      (op.ids || []).forEach((x, n) => { const i = its.find(y => y.id === resolveId(x, map)); if (i) i.order = n; }); break;
+    case 'reorderRecipes': op.ids.forEach((x, n) => { const r = recs.find(y => y.id === resolveId(x, map)); if (r) r.order = n; }); break;
+    case 'reset': its.forEach(i => { i.completed = false; i.state = 'check'; }); recs.forEach(r => { r.enabled = false; }); break;
   }
 }
-
-async function syncToServer() {
-  const data = await api('POST', '/api/sync', items).catch(() => null);
-  if (data) { items = data; render(); }
+function applyPending() {
+  const state = { items: copy(baseItems), recipes: copy(baseRecipes) };
+  pendingOps.forEach(op => applyRecord(state, op, idMap));
+  items = state.items; recipes = state.recipes;
+}
+function reconcileCreates(rows, types) {
+  const map = { ...idMap };
+  for (const op of pendingOps) {
+    if (!types.includes(op.type)) continue;
+    const row = rows.find(x => x.create_key === op.id);
+    if (row) map[op.id] = row.id;
+  }
+  if (JSON.stringify(map) !== JSON.stringify(idMap)) {
+    try { saveQueue(pendingOps, map); idMap = map; }
+    catch (error) { reportMutationFailure(error); return false; }
+  }
+  return true;
+}
+function mergeServerItems(data) {
+  if (!reconcileCreates(data, ['addItem', 'addIngredient'])) return;
+  baseItems = copy(data); applyPending();
+}
+function mergeServerRecipes(data) {
+  if (!reconcileCreates(data, ['createRecipe'])) return;
+  baseRecipes = copy(data); applyPending();
+}
+let confirmedVersion = 0;
+async function fetchItemsData() {
+  const version = confirmedVersion;
+  try {
+    const data = await api('GET', '/api/items');
+    if (!Array.isArray(data) || !data.every(item => item && typeof item === 'object' && !Array.isArray(item) &&
+      typeof item.id === 'string' && typeof item.name === 'string' && typeof item.group === 'string' &&
+      ['needed', 'check', 'not_needed'].includes(item.state) && typeof item.completed === 'boolean' &&
+      typeof item.order === 'number' && Number.isFinite(item.order) &&
+      (item.created_at === undefined || typeof item.created_at === 'string') &&
+      (item.create_key === undefined || typeof item.create_key === 'string') &&
+      (item.recipe_id === undefined || typeof item.recipe_id === 'string'))) throw new Error('Invalid grocery list response');
+    if (version === confirmedVersion) mergeServerItems(data);
+  }
+  catch (error) { reportMutationFailure(error); }
+}
+async function fetchItems() { await fetchItemsData(); render(); }
+async function fetchRecipesData() {
+  const version = confirmedVersion;
+  try { const data = await api('GET', '/api/recipes'); if (version === confirmedVersion) mergeServerRecipes(data || []); }
+  catch (error) { reportMutationFailure(error); }
+}
+async function refreshAll() {
+  await Promise.all([fetchItemsData(), fetchRecipesData(), loadConfigData()]);
+  try { saveQueue(); } catch (error) { reportMutationFailure(error); }
+  rebuildGroupSelect(); render();
+}
+let replayPromise = null;
+function reportMutationFailure(error) {
+  banner.textContent = `Changes could not sync: ${error.message || error}`;
+  banner.classList.remove('hidden');
+}
+async function deliverMutation(op) {
+  const id = encodeURIComponent(resolveId(op.id));
+  const parent = encodeURIComponent(resolveId(op.recipeId));
+  const ids = () => op.ids.map(x => resolveId(x));
+  switch (op.type) {
+    case 'addItem': return api('POST', '/api/items', { name: op.row.name, group: op.row.group, create_key: op.id });
+    case 'createRecipe': return api('POST', '/api/recipes', { name: op.row.name, create_key: op.id });
+    case 'addIngredient': return api('POST', `/api/recipes/${parent}/ingredients`, { name: op.row.name, create_key: op.id });
+    case 'patchItem': return api('PATCH', `/api/items/${id}`, op.fields);
+    case 'patchRecipe': return api('PATCH', `/api/recipes/${id}`, op.fields);
+    case 'deleteItem': return api('DELETE', `/api/items/${id}`);
+    case 'deleteRecipe': return api('DELETE', `/api/recipes/${id}`);
+    case 'removeIngredient': return api('DELETE', `/api/recipes/${parent}/ingredients/${id}`);
+    case 'moveItem': return api('POST', '/api/move', { id: resolveId(op.id), group: op.group, order_ids: ids() });
+    case 'reorderItems': return api('POST', '/api/reorder', { group: op.group, ids: ids() });
+    case 'reorderRecipes': return api('POST', '/api/recipes/reorder', { ids: ids() });
+    case 'reset': return api('POST', '/api/reset');
+    default: throw new Error('Unknown queued mutation');
+  }
+}
+async function replayPendingOps() {
+  if (replayPromise) return replayPromise;
+  replayPromise = (async () => {
+    while (pendingOps.length && syncEnabled) {
+      try {
+        // An earlier persistence failure must never let an unsaved operation out.
+        saveQueue();
+        const op = pendingOps[0];
+        const result = await deliverMutation(op);
+        const map = { ...idMap };
+        if (['addItem', 'addIngredient', 'createRecipe'].includes(op.type)) {
+          if (!result?.id) throw new Error('Create response did not include an ID');
+          map[op.id] = result.id;
+        }
+        const state = { items: copy(baseItems), recipes: copy(baseRecipes) };
+        applyRecord(state, op, map);
+        if (result?.id) {
+          const rows = op.type === 'createRecipe' ? state.recipes : state.items;
+          const row = rows.find(x => x.id === result.id);
+          if (row) Object.assign(row, result);
+        }
+        const remaining = pendingOps.slice(1);
+        saveQueue(remaining, map, state.items, state.recipes);
+        pendingOps = remaining; idMap = map; baseItems = state.items; baseRecipes = state.recipes;
+        confirmedVersion++;
+        applyPending(); render();
+      } catch (error) { reportMutationFailure(error); break; }
+    }
+  })();
+  try { await replayPromise; } finally { replayPromise = null; }
+}
+async function enqueueMutation(op) {
+  pendingOps.push(copy(op));
+  try { saveQueue(); } catch (error) { reportMutationFailure(error); return; }
+  if (syncEnabled) await replayPendingOps();
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -478,23 +562,8 @@ async function addItem(name, group) {
   };
   items.push(it);
   render();
-  const sync = () => syncAddItem(it);
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
-}
-
-async function syncAddItem(it) {
-  if (it._deleted) return; // deleted offline before it ever reached the server
-  const saved = await api('POST', '/api/items', { name: it.name, group: it.group }).catch(() => null);
-  // In-place, not array-replacement: keeps object identity so any later
-  // queued closure that still references `it` sees the resolved real id.
-  // Mid-drain, only the identity fields are adopted — the server row's
-  // state/completed reflect none of the still-queued patches, and a full
-  // assign here would feed a later patch the stale values.
-  if (saved) {
-    Object.assign(it, replayingOps ? { id: saved.id, created_at: saved.created_at } : saved);
-    render();
-  }
+  const sync = { type: 'addItem', id: it.id, row: it };
+  await enqueueMutation(sync);
 }
 
 async function toggleComplete(id) {
@@ -502,9 +571,8 @@ async function toggleComplete(id) {
   if (!item) return;
   item.completed = !item.completed;
   render();
-  const sync = () => syncPatchItem(item, { completed: item.completed });
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
+  const sync = { type: 'patchItem', id, fields: { completed: item.completed } };
+  await enqueueMutation(sync);
 }
 
 async function cycleState(id) {
@@ -512,19 +580,8 @@ async function cycleState(id) {
   if (!item) return;
   item.state = nextState(item.state);
   render();
-  const sync = () => syncPatchItem(item, { state: item.state });
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
-}
-
-// fields is read at CALL time (it's the deferred arrow's own expression),
-// so a queued toggleComplete followed by a queued cycleState replays with
-// whatever the item's current completed/state actually are, not whatever
-// they were when each was queued — the second call's PATCH is a redundant
-// but harmless resend of the same already-current values.
-async function syncPatchItem(item, fields) {
-  if (item.id.startsWith('local-')) return; // its own create-replay sends current fields already
-  await api('PATCH', `/api/items/${item.id}`, fields).catch(() => null);
+  const sync = { type: 'patchItem', id, fields: { state: item.state } };
+  await enqueueMutation(sync);
 }
 
 async function deleteItem(id) {
@@ -532,11 +589,8 @@ async function deleteItem(id) {
   if (!item) return;
   items = items.filter(i => i.id !== id);
   render();
-  item._deleted = true; // cancels a still-pending create for this same item
-  if (item.id.startsWith('local-')) return; // never reached the server
-  const sync = () => api('DELETE', `/api/items/${item.id}`).catch(() => null);
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
+  const sync = { type: 'deleteItem', id };
+  await enqueueMutation(sync);
 }
 
 async function moveItem(id, toGroup, orderIds) {
@@ -548,15 +602,8 @@ async function moveItem(id, toGroup, orderIds) {
     if (it) it.order = idx;
   });
   render();
-  // Ids re-derived at replay time: the queued snapshot could hold 'local-'
-  // ids that a queued create resolves earlier in the same drain, and the
-  // current sort already reflects every later reorder anyway.
-  const sync = () => api('POST', '/api/move', {
-    id: item.id, group: item.group,
-    order_ids: itemsForGroup(item.group).map(i => i.id).filter(x => !x.startsWith('local-'))
-  }).catch(() => null);
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
+  const sync = { type: 'moveItem', id, group: toGroup, ids: orderIds };
+  await enqueueMutation(sync);
 }
 
 async function reorderWithinGroup(group, orderIds) {
@@ -565,11 +612,8 @@ async function reorderWithinGroup(group, orderIds) {
     if (it) it.order = idx;
   });
   render();
-  const sync = () => api('POST', '/api/reorder', {
-    group, ids: itemsForGroup(group).map(i => i.id).filter(x => !x.startsWith('local-'))
-  }).catch(() => null);
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
+  const sync = { type: 'reorderItems', group, ids: orderIds };
+  await enqueueMutation(sync);
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -605,34 +649,9 @@ async function createRecipe(name) {
   };
   recipes.push(r);
   render();
-  const sync = () => syncCreateRecipe(r);
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
+  const sync = { type: 'createRecipe', id: r.id, row: r };
+  await enqueueMutation(sync);
   return true;
-}
-
-async function syncCreateRecipe(r) {
-  if (r._deleted) return; // created and deleted within the same offline stretch
-  // Attempt 1 is the name as typed. A null reply is a network failure and
-  // ends the attempts (matching every other swallowed sync error here); a
-  // parsed body WITHOUT an id is the server's error envelope — for a create
-  // that means the name clashed with a recipe some other client added while
-  // this one was offline. Newest-wins says the offline recipe still lands,
-  // so it lands under a disambiguated name rather than being dropped.
-  for (let attempt = 1; attempt <= 5; attempt++) {
-    const name = attempt === 1 ? r.name : `${r.name} (${attempt})`;
-    const saved = await api('POST', '/api/recipes', { name }).catch(() => null);
-    if (saved === null) return;
-    if (!saved.id) continue;
-    const tempId = r.id;
-    // In place, so queued closures still holding this object see the real id.
-    Object.assign(r, saved, { enabled: r.enabled });
-    // recipe_id is a plain string on each item, not an object reference, so
-    // the temp→real hop has to be patched by hand for offline ingredients.
-    items.forEach(i => { if (i.recipe_id === tempId) i.recipe_id = r.id; });
-    render();
-    return;
-  }
 }
 
 async function renameRecipe(id, name) {
@@ -644,19 +663,8 @@ async function renameRecipe(id, name) {
   if (recipeNameTaken(recipes, name, id)) return;
   r.name = name;
   render();
-  const sync = () => syncPatchRecipe(r, () => ({ name: r.name }));
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
-}
-
-// fields is a thunk so the payload is built from the recipe's CURRENT state
-// at replay time — the newest offline edit is what the server receives, even
-// when several queued patches target the same recipe.
-async function syncPatchRecipe(r, fields) {
-  if (r._deleted || r.id.startsWith('local-')) return; // create-replay already carries current state
-  const patched = await api('PATCH', '/api/recipes/' + encodeURIComponent(r.id),
-                            fields()).catch(() => null);
-  if (patched && patched.recipe && !replayingOps) { adoptRecipePatch(patched); render(); }
+  const sync = { type: 'patchRecipe', id, fields: { name } };
+  await enqueueMutation(sync);
 }
 
 async function toggleRecipe(id, enabled) {
@@ -666,9 +674,8 @@ async function toggleRecipe(id, enabled) {
   // AC-9.5: the grocery side flips in the same paint, with no manual reload.
   items = applyRecipeToggle(items, id, enabled);
   render();
-  const sync = () => syncPatchRecipe(r, () => ({ enabled: r.enabled }));
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
+  const sync = { type: 'patchRecipe', id, fields: { enabled } };
+  await enqueueMutation(sync);
 }
 
 async function deleteRecipe(id) {
@@ -685,17 +692,8 @@ async function deleteRecipe(id) {
   delete recipeDrafts[id];
   delete collapsedRecipes[id];
   render();
-  r._deleted = true; // cancels a still-pending create and any queued patches
-  if (r.id.startsWith('local-')) return; // never reached the server
-  const sync = async () => {
-    // D-1: the response is {items} only — there is no recipe key to adopt,
-    // which is why the recipe was removed client-side above.
-    const res = await api('DELETE', '/api/recipes/' + encodeURIComponent(r.id))
-                  .catch(() => null);
-    if (res && Array.isArray(res.items)) { mergeServerItems(res.items); render(); }
-  };
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
+  const sync = { type: 'deleteRecipe', id };
+  await enqueueMutation(sync);
 }
 
 async function addIngredient(recipeId, name) {
@@ -724,27 +722,8 @@ async function addIngredient(recipeId, name) {
   if (live) live.value = '';
   focusRecipeId = recipeId;
   render();
-  const sync = () => syncAddIngredient(it);
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
-}
-
-async function syncAddIngredient(it) {
-  if (it._deleted) return; // removed (or its recipe deleted) before syncing
-  // it.recipe_id is read here, at call time: an offline-created recipe's
-  // create-replay has already rewritten it from the temp id to the real one.
-  const saved = await api('POST',
-    '/api/recipes/' + encodeURIComponent(it.recipe_id) + '/ingredients',
-    { name: it.name }).catch(() => null);
-  if (saved && saved.id) {
-    // Identity-only under replay, for the same reason as syncAddItem.
-    Object.assign(it, replayingOps
-      ? { id: saved.id, created_at: saved.created_at, recipe_id: saved.recipe_id }
-      : saved);
-    // The confirm pass wipes the container too, so the claim is re-made.
-    focusRecipeId = it.recipe_id;
-    render();
-  }
+  const sync = { type: 'addIngredient', id: it.id, recipeId, row: it };
+  await enqueueMutation(sync);
 }
 
 async function removeIngredient(recipeId, itemId) {
@@ -752,19 +731,8 @@ async function removeIngredient(recipeId, itemId) {
   if (!it) return;
   items = items.filter(i => i.id !== itemId);
   render();
-  it._deleted = true; // cancels a still-pending create for this ingredient
-  if (it.id.startsWith('local-')) return; // never reached the server
-  const sync = async () => {
-    // 204 carries no body, so there is nothing to adopt; the only meaningful
-    // confirm is repairing an optimistic removal the server refused.
-    const ok = await api('DELETE',
-      '/api/recipes/' + encodeURIComponent(it.recipe_id) +
-      '/ingredients/' + encodeURIComponent(it.id))
-      .then(() => true).catch(() => false);
-    if (!ok) { await fetchItemsData(); render(); }
-  };
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
+  const sync = { type: 'removeIngredient', id: itemId, recipeId };
+  await enqueueMutation(sync);
 }
 
 async function moveRecipe(id, delta) {
@@ -777,16 +745,8 @@ async function moveRecipe(id, delta) {
   ordered.forEach((r, i) => { r.order = i; });
   recipes = ordered;
   render();
-  const sync = async () => {
-    // Ids re-derived at replay time, filtered of any still-local recipe the
-    // server has never heard of; the current sort reflects every later move.
-    const ids = recipesForRender(recipes)
-      .map(r => r.id).filter(x => !x.startsWith('local-'));
-    const saved = await api('POST', '/api/recipes/reorder', { ids }).catch(() => null);
-    if (Array.isArray(saved)) { mergeServerRecipes(saved); render(); }
-  };
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
+  const sync = { type: 'reorderRecipes', ids: ordered.map(r => r.id) };
+  await enqueueMutation(sync);
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -925,12 +885,8 @@ async function doReset() {
   // A-2: reset returns every item to Check, so no recipe is still "on".
   recipes.forEach(r => { r.enabled = false; });
   render();
-  const sync = async () => {
-    const data = await api('POST', '/api/reset').catch(() => null);
-    if (data) { mergeServerItems(data); render(); }
-  };
-  if (syncEnabled) await sync();
-  else pendingOps.push(sync);
+  const sync = { type: 'reset' };
+  await enqueueMutation(sync);
 }
 
 resetBtn.addEventListener('click',     openResetModal);
@@ -1528,126 +1484,6 @@ function buildRow(item) {
 }
 
 // ────────────────────────────────────────────────────────────────
-// Drag  (handle-only, mouse + touch)
-// ────────────────────────────────────────────────────────────────
-function attachDragToHandle(row, handle) {
-  function clearIndicators() {
-    gc.querySelectorAll('.drag-over-above,.drag-over-below')
-      .forEach(el => el.classList.remove('drag-over-above', 'drag-over-below'));
-    gc.querySelectorAll('.drag-target')
-      .forEach(el => el.classList.remove('drag-target'));
-  }
-
-  function pointerStart() {
-    drag.active   = true;
-    drag.id       = row.dataset.id;
-    drag.srcGroup = row.dataset.group;
-    row.classList.add('dragging');
-  }
-
-  function pointerMove(clientX, clientY) {
-    if (!drag.active) return;
-    clearIndicators();
-    const el = document.elementFromPoint(clientX, clientY);
-    if (!el) return;
-
-    const targetSection = el.closest('.group-section');
-    const targetGroup   = targetSection?.dataset?.group;
-
-    if (targetGroup && targetGroup !== drag.srcGroup) {
-      targetSection.classList.add('drag-target');
-      if (collapsedGroups[targetGroup]) {
-        collapsedGroups[targetGroup] = false;
-        render();
-        const reRendered = gc.querySelector(`[data-id="${drag.id}"]`);
-        if (reRendered) reRendered.classList.add('dragging');
-        const sec = gc.querySelector(
-          `.group-section[data-group="${CSS.escape(targetGroup)}"]`
-        );
-        if (sec) sec.classList.add('drag-target');
-      }
-      return;
-    }
-
-    const targetRow = el.closest('.item-row');
-    if (targetRow && targetRow.dataset.id !== drag.id) {
-      const rect = targetRow.getBoundingClientRect();
-      targetRow.classList.add(
-        clientY < rect.top + rect.height / 2 ? 'drag-over-above' : 'drag-over-below'
-      );
-    }
-  }
-
-  function pointerEnd(clientX, clientY) {
-    if (!drag.active) return;
-    drag.active = false;
-    const el = document.elementFromPoint(clientX, clientY);
-    clearIndicators();
-    gc.querySelectorAll('.item-row.dragging').forEach(r => r.classList.remove('dragging'));
-
-    if (!el) { drag.id = null; return; }
-
-    const targetSection = el.closest('.group-section');
-    const targetGroup   = targetSection?.dataset?.group;
-    const targetRow     = el.closest('.item-row');
-
-    if (targetGroup && targetGroup !== drag.srcGroup) {
-      const destIds = itemsForGroup(targetGroup).map(i => i.id);
-      destIds.push(drag.id);
-      moveItem(drag.id, targetGroup, destIds);
-    } else if (
-      targetRow &&
-      targetRow.dataset.id !== drag.id &&
-      targetRow.dataset.group === drag.srcGroup
-    ) {
-      const ids     = itemsForGroup(drag.srcGroup).map(i => i.id);
-      const fromIdx = ids.indexOf(drag.id);
-      const rect    = targetRow.getBoundingClientRect();
-      let   toIdx   = ids.indexOf(targetRow.dataset.id);
-      if (clientY >= rect.top + rect.height / 2) toIdx++;
-      ids.splice(fromIdx, 1);
-      ids.splice(Math.max(0, fromIdx < toIdx ? toIdx - 1 : toIdx), 0, drag.id);
-      reorderWithinGroup(drag.srcGroup, ids);
-    } else {
-      render();
-    }
-    drag.id = null; drag.srcGroup = null;
-  }
-
-  // Mouse
-  handle.addEventListener('mousedown', e => {
-    e.preventDefault();
-    pointerStart();
-    const onMove = e => pointerMove(e.clientX, e.clientY);
-    const onUp   = e => {
-      pointerEnd(e.clientX, e.clientY);
-      document.removeEventListener('mousemove', onMove);
-      document.removeEventListener('mouseup',   onUp);
-    };
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup',   onUp);
-  });
-
-  // Touch
-  handle.addEventListener('touchstart', e => {
-    pointerStart();
-    const onMove = e => {
-      const t = e.touches[0];
-      pointerMove(t.clientX, t.clientY);
-      e.preventDefault();
-    };
-    const onEnd = e => {
-      const t = e.changedTouches[0];
-      pointerEnd(t.clientX, t.clientY);
-      handle.removeEventListener('touchmove', onMove);
-      handle.removeEventListener('touchend',  onEnd);
-    };
-    handle.addEventListener('touchmove', onMove, { passive: false });
-    handle.addEventListener('touchend',  onEnd);
-  }, { passive: true });
-}
-
-// ────────────────────────────────────────────────────────────────
 // Move-to-group modal — a tap-driven alternative to the drag handle.
 // Dragging an item across a long list (e.g. up out of the bottom-most
 // Unallocated group) is fiddly on a touch screen, so every row also gets
@@ -1975,7 +1811,8 @@ function connectSSE() {
   });
 
   evtSource.addEventListener('open', () => {
-    banner.classList.add('hidden');
+    if (!pendingOps.length) banner.classList.add('hidden');
+    else replayPendingOps().then(() => refreshAll());
   });
 
   evtSource.onerror = () => {
@@ -1995,6 +1832,7 @@ function disconnectSSE() {
 (async () => {
   // Seeded FIRST: loadConfig calls renderProgressBar, which now reads
   // activeTab through progressBarVisible.
+  restoreQueue();
   activeTab = localStorage.getItem(TAB_KEY) === 'recipes' ? 'recipes' : 'grocery';
   await loadConfig();
   await fetchRecipesData();

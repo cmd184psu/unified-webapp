@@ -20,8 +20,9 @@ import (
 
 // Deps are the collaborators of the API.
 type Deps struct {
-	Store  *store.Store
-	Engine *engine.Engine
+	Store                       *store.Store
+	Engine                      *engine.Engine
+	UnconfinedVerificationOwner string
 	// Git offers git init for a directory that is not a repository (PJ1).
 	Git *gitsvc.Service
 	// Version reports the agent program's version (OC1). An error is not fatal:
