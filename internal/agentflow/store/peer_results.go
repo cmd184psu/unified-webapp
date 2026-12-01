@@ -437,7 +437,7 @@ func (s *Store) PeerResultAuthorized(ctx context.Context, b PeerResultBinding) (
 	if errors.Is(err, ErrNotFound) {
 		return false, nil
 	}
-	return d.Direction == "out" && d.Status == "running" && d.Peer == b.Peer && d.Project == b.Project &&
+	return d.Direction == "out" && (d.Status == "running" || d.Status == "returned") && d.Peer == b.Peer && d.Project == b.Project &&
 		d.Effort == b.Effort && d.SourceEffort == b.Effort && d.RemoteEffort == b.RemoteEffort && d.BaseCommit == b.BaseCommit, err
 }
 

@@ -46,7 +46,7 @@ func (a *API) scopedPeerResult(w http.ResponseWriter, r *http.Request, direction
 		return store.PeerResultDelegation{}, false
 	}
 	d, err := s.PeerResultDelegation(r.Context(), r.PathValue("id"))
-	if err != nil || d.Peer != peer || d.Direction != direction || d.Status != "running" {
+	if err != nil || d.Peer != peer || d.Direction != direction || (d.Status != "running" && !(d.Status == "returned" && direction == "out")) {
 		return missing()
 	}
 	allowed, err := s.PeerResultGrant(r.Context(), peer, d.Project)

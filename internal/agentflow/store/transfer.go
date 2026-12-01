@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -368,6 +369,36 @@ func (s *Store) SetPeerTransferAccess(ctx context.Context, actor, peer, project 
 			return ErrConflict
 		}
 		_, err := AppendEvent(tx, actor, "peer.transfer.access", "project", project, map[string]any{"peer": peer, "allowed": allow})
+		return err
+	})
+}
+
+// FinishMovedEffort closes the origin side of a move once the peer's result is
+// integrated: the delegation is released, the effort is taken back from the
+// peer and marked complete, so it can be viewed, archived and deleted like any
+// other finished effort. It does nothing until the result is integrated and is
+// safe to repeat.
+func (s *Store) FinishMovedEffort(ctx context.Context, delegation string) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		var effort int64
+		err := tx.QueryRowContext(ctx, `SELECT d.effort FROM delegations d JOIN peer_results r ON r.delegation=d.id
+			WHERE d.id=? AND d.direction='out' AND d.status='running' AND r.state='integrated'
+			AND NOT EXISTS(SELECT 1 FROM peer_results o WHERE o.effort=d.effort AND o.state<>'integrated')
+			AND NOT EXISTS(SELECT 1 FROM tasks t JOIN queues q ON q.id=t.queue WHERE q.effort=d.effort
+				AND t.id NOT IN (SELECT task FROM peer_result_tasks WHERE delegation=d.id AND delegated=1))`, delegation).Scan(&effort)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE delegations SET status='returned' WHERE id=?", delegation); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE efforts SET execution_peer='', status='complete', run_state='stopped', updated=? WHERE id=?", nowMS(), effort); err != nil {
+			return err
+		}
+		_, err = AppendEvent(tx, "system", "peer.move.finished", "effort", fmt.Sprint(effort), map[string]string{"delegation": delegation})
 		return err
 	})
 }

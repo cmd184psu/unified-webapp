@@ -73,7 +73,10 @@ func (e *Engine) advancePeerResult(ctx context.Context, r store.PeerResult, canS
 			if err := e.deps.Git.PeerResultIntegrated(ctx, p.RepoPath, merged.Commit, head); err != nil {
 				return true, s.BlockPeerResult(ctx, r.Delegation, store.PeerResultConflict, e.deps.Clock())
 			}
-			return true, s.CompletePeerResult(ctx, r.Delegation, merged.Commit, e.deps.Clock())
+			if err := s.CompletePeerResult(ctx, r.Delegation, merged.Commit, e.deps.Clock()); err != nil {
+				return true, err
+			}
+			return true, s.FinishMovedEffort(ctx, r.Delegation)
 		}
 		if stage.Outcome == OutcomeDiscarded {
 			if err := e.undoLostMerge(ctx, stage.ID); err != nil {

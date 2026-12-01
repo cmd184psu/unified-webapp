@@ -271,8 +271,13 @@ func TestPeerTransferResultAutomaticRecovery(t *testing.T) {
 		owner.count("SELECT count(*) FROM attempts WHERE task=?", dependent.ID) != 1 {
 		t.Fatalf("replayed receipt changed a completed workflow: source=%+v mirror=%+v", accepted, mirror)
 	}
-	if fenced, err := s.TransferFenced(ctx, source.ID); err != nil || !fenced {
-		t.Fatalf("result integration changed source ownership: fenced=%v err=%v", fenced, err)
+	// An integrated result releases the origin: the source effort completes
+	// and is no longer fenced, so the project can be closed and deleted.
+	if fenced, err := s.TransferFenced(ctx, source.ID); err != nil || fenced {
+		t.Fatalf("integrated result left the source effort fenced: fenced=%v err=%v", fenced, err)
+	}
+	if got, err := s.GetEffort(ctx, source.ID); err != nil || got.Status != model.EffortComplete {
+		t.Fatalf("source effort after integrated result: %+v err=%v", got, err)
 	}
 }
 
