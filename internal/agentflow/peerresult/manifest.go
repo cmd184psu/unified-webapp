@@ -61,7 +61,9 @@ const EmptyBundleSHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca4959
 
 var ErrEvidence = errors.New("peer result evidence is missing or invalid")
 
-func (m Manifest) Validate(b store.PeerResultBinding, assigned []string) (store.PeerResultEvidenceID, error) {
+// allowSame admits a reviewer that is the worker's own model: the owner's project has the
+// same-family review override on.
+func (m Manifest) Validate(b store.PeerResultBinding, assigned []string, allowSame bool) (store.PeerResultEvidenceID, error) {
 	if m.Protocol != Protocol || m.Identity != FromBinding(b) {
 		return store.PeerResultEvidenceID{}, ErrEvidence
 	}
@@ -83,7 +85,7 @@ func (m Manifest) Validate(b store.PeerResultBinding, assigned []string) (store.
 			(m.Commit == b.BaseCommit && proof.Commit != b.BaseCommit) ||
 			proof.Verify <= 0 || proof.Review <= proof.Verify || proof.Merge <= proof.Review ||
 			strings.TrimSpace(proof.WorkerModel) == "" || strings.TrimSpace(proof.ReviewerModel) == "" ||
-			proof.WorkerModel == proof.ReviewerModel || model.ReviewIndependence(proof.WorkerModel, proof.ReviewerModel) == "" {
+			(proof.WorkerModel == proof.ReviewerModel && !allowSame) || model.ReviewIndependence(proof.WorkerModel, proof.ReviewerModel) == "" {
 			return store.PeerResultEvidenceID{}, ErrEvidence
 		}
 	}

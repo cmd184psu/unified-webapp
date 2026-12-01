@@ -495,13 +495,17 @@ func (a *API) pullPeerResult(ctx context.Context, d store.PeerResultDelegation) 
 	if err != nil {
 		return err
 	}
+	proj, err := s.GetProject(ctx, b.Project)
+	if err != nil {
+		return err
+	}
 	received := filepath.Join(a.dataDir(), "peer-results", "received-"+d.ID)
 	if cached, err := readPeerResultManifest(received); err == nil {
 		var m peerresult.Manifest
 		if json.Unmarshal(cached, &m) != nil {
 			return peerresult.ErrEvidence
 		}
-		ev, err := m.Validate(b, assigned)
+		ev, err := m.Validate(b, assigned, proj.AllowSameFamilyReview)
 		if err != nil || m.State != store.PeerResultReviewed {
 			return peerresult.ErrEvidence
 		}
@@ -522,7 +526,7 @@ func (a *API) pullPeerResult(ctx context.Context, d store.PeerResultDelegation) 
 	if err := json.Unmarshal(data.Bytes(), &m); err != nil {
 		return peerresult.ErrEvidence
 	}
-	ev, err := m.Validate(b, assigned)
+	ev, err := m.Validate(b, assigned, proj.AllowSameFamilyReview)
 	if err != nil {
 		// Only the currently authorized peer can report a terminal but
 		// incomplete result. Do not record untrusted identity or details.

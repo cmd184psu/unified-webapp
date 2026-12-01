@@ -1,0 +1,31 @@
+{
+  "title": "Hello, name",
+  "summary": "A tiny shell program that asks for a name and greets it, plus its usage note.",
+  "efforts": [
+    {
+      "key": "A",
+      "title": "greeter script (stays on the Mac)",
+      "tasks": [
+        {
+          "key": "T001", "phase": "P1", "title": "hello.sh",
+          "prompt": "Create the file hello.sh in the repository root: a POSIX sh script that prints 'What is your name?', reads one line into a variable, and prints 'Hello world, <name>!' using that name. Make it executable. Change nothing else.",
+          "acceptance": ["hello.sh exists and is executable", "running it with the name Steve prints: Hello world, Steve!"],
+          "files_touched": ["hello.sh"]
+        }
+      ]
+    },
+    {
+      "key": "B",
+      "title": "usage note (runs on the builder)",
+      "tasks": [
+        {
+          "key": "T001", "phase": "P1", "title": "USAGE.md",
+          "prompt": "Create the file USAGE.md in the repository root: a short note (under 10 lines) saying that ./hello.sh asks for a name and prints 'Hello world, <name>!'. Change nothing else.",
+          "acceptance": ["USAGE.md exists and mentions hello.sh"],
+          "files_touched": ["USAGE.md"]
+        }
+      ]
+    }
+  ],
+  "expect": { "hello.sh": "Hello world", "USAGE.md": "hello.sh" }
+}
