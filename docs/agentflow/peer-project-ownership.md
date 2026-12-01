@@ -8,8 +8,8 @@ and result return exist (native transfer); nothing below the "Today" section is 
   project done or abandoned.
 - When the owner declares done/abandoned, every peer that holds a portion
   (moved efforts, delegated tasks, clones, worktrees) receives a **ruling** to
-  remove its portion when it is appropriate (nothing uncommitted, result already
-  returned or no longer wanted). The peer does not decide for itself.
+  remove its portion when the owner's own done/merged test says deleting is safe. The peer
+  honors the order and does not decide for itself.
 - **Chown**: the owner may hand the whole project to a peer. From then on the
   receiver is treated exactly as if it had initiated the project: it owns
   done/abandoned/delete, even though the other node created it. The previous
@@ -46,6 +46,8 @@ A node cannot magically bring its peer back; it can only work around the problem
   suggest a default, never force one, and only choose claw back deliberately,
   since it cannot be undone.
 
-## Open questions for the build
-- What "appropriate" means when the peer still has unreturned or dirty work
-  (proposal: peer keeps it and reports, owner may force after backup).
+## What "appropriate" means
+There is no special peer case. The owner applies the normal workflow: once the
+work is done, validated and merged, deleting the working copy is safe. A portion
+held by a peer does not change that. The owner issues a delete order to the peer
+and the peer honors it. The peer does not second-guess it.
