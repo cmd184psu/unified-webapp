@@ -600,14 +600,8 @@ func (a *API) moveOperator(r *http.Request) (string, bool) {
 	}
 	p, ok := auth.PrincipalFromContext(r.Context())
 	if !ok {
-		// An open module (no auth gate, a trusted LAN) passes every request without a principal;
-		// the operator is then anonymous, as for every other operator action. A request that
-		// carries a valid peer key is still a peer, never an operator.
-		if token := extractBearer(r); token != "" {
-			if _, peer := a.deps.Store.ValidateInboundKey(r.Context(), token); peer {
-				return "", false
-			}
-		}
+		// An open module (no auth gate, a trusted LAN) passes every request without a principal:
+		// the operator is anonymous, as for every other operator action.
 		return anonymousActor, true
 	}
 	switch p.Method {
