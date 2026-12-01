@@ -46,6 +46,11 @@ func TestImportBoundary(t *testing.T) {
 			if n := d.Name(); path != root && (n == "node_modules" || n == "vendor" || strings.HasPrefix(n, ".")) {
 				return filepath.SkipDir
 			}
+			// Runtime state (stage homes hold downloaded module caches with
+			// deliberately broken fixtures), not source.
+			if path == filepath.Join(root, "data") {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if !strings.HasSuffix(path, ".go") {
