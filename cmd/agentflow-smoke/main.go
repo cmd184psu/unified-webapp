@@ -187,6 +187,9 @@ func (s *smoke) do(method, path string, body, out any) error {
 	if s.host != "" {
 		req.Host = s.host
 	}
+	if k := os.Getenv("AF_API_KEY"); k != "" {
+		req.Header.Set("Authorization", "Bearer "+k)
+	}
 	resp, err := s.client.Do(req)
 	if err != nil {
 		return err
