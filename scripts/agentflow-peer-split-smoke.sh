@@ -11,6 +11,8 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AFS_BACKEND="$AFS_BACKEND-$(date +%H%M%S)"   # a retired backend name cannot be registered again
 FRD="${AFS_FRD:-$here/peer-split/frd.json}"
 KEEP=0; [ "${1:-}" = "--keep" ] && KEEP=1
+WIPE_ONLY=0; [ "${1:-}" = "--wipe" ] && WIPE_ONLY=1
+ADD_B=0; [ "${1:-}" = "--add-b" ] && ADD_B=1
 MKEY="${AFS_MAC_KEY:-$(cat "$AFS_MAC_KEYFILE" 2>/dev/null)}"
 BKEY="${AFS_BLD_KEY:-$(cat "$AFS_BLD_KEYFILE" 2>/dev/null)}"
 T0=$(date +%s); fails=0
@@ -34,7 +36,7 @@ wipe_node() { # wipe_node mac|bld : stop, abandon open efforts, delete the proje
     else ssh "$AFS_BLD_SSH" "[ -d '$repo' ] || { mkdir -p '$repo' && git init -q -b main '$repo' && git -C '$repo' -c user.name=afs -c user.email=afs@localhost commit -q --allow-empty -m stub; }"; fi
   fi
   "$f" POST /api/projects/$s/run/stop -d '{}' >/dev/null 2>&1
-  ids=$("$f" GET /api/projects/$s/efforts 2>/dev/null | jq -r '(.efforts // .)[]? | select(.status!="complete" and .status!="abandoned") | .id' 2>/dev/null)
+  ids=$("$f" GET /api/projects/$s/efforts 2>/dev/null | jq -r '(if type=="array" then . else .efforts end)[]? | select(.status!="complete" and .status!="abandoned") | .id' 2>/dev/null)
   for id in $ids; do "$f" POST /api/projects/$s/efforts/$id/abandon -d '{}' >/dev/null 2>&1; done
   "$f" DELETE /api/projects/$s >/dev/null 2>&1
 }
@@ -55,6 +57,16 @@ finish() {
 }
 trap 'say interrupted; finish' INT TERM
 
+[ $WIPE_ONLY = 1 ] && { say "wiping the test project from both nodes"; wipe; exit 0; }
+mkeffort() { # mkeffort <key> : create on the Mac, seed its approved queue, print the id
+  local k=$1 title tasks id
+  title=$(jq -r --arg k "$k" '.efforts[]|select(.key==$k)|.title' "$FRD")
+  id=$(mac POST /api/projects/$AFS_SLUG/efforts -d "$(jq -n --arg t "$title" '{title:$t}')" | jq -r .id)
+  tasks=$(jq -c --arg k "$k" '[.efforts[]|select(.key==$k)|.tasks[]|{key,phase,title,prompt,acceptance,files_touched}]' "$FRD")
+  mac POST /api/projects/$AFS_SLUG/efforts/$id/queue/seed -d "{\"tasks\":$tasks}" -o /dev/null
+  echo "$id"
+}
+[ $ADD_B = 1 ] && { EB=$(mkeffort B); say "effort B=$EB created on the Mac (A must already be moved)"; exit 0; }
 say "start; model $AFS_MODEL on $AFS_BACKEND; budget ${AFS_BUDGET}s"
 wipe
 
@@ -96,15 +108,17 @@ done
 ok "projects on both nodes, same-family override on, grants set"
 
 # --- precanned FRD -> effort A, moved to the builder; effort B stays on the Mac -----------------
-mkeffort() { # mkeffort <key> : create on the Mac, seed its approved queue, print the id
-  local k=$1 title tasks id
-  title=$(jq -r --arg k "$k" '.efforts[]|select(.key==$k)|.title' "$FRD")
-  id=$(mac POST /api/projects/$AFS_SLUG/efforts -d "$(jq -n --arg t "$title" '{title:$t}')" | jq -r .id)
-  tasks=$(jq -c --arg k "$k" '[.efforts[]|select(.key==$k)|.tasks[]|{key,phase,title,prompt,acceptance,files_touched}]' "$FRD")
-  mac POST /api/projects/$AFS_SLUG/efforts/$id/queue/seed -d "{\"tasks\":$tasks}" -o /dev/null
-  echo "$id"
-}
 EA=$(mkeffort A); say "effort A=$EA created on the Mac"
+if [ "${AFS_STOP_AFTER:-}" = setup ]; then
+  KEEP=1
+  say "SETUP READY for a hand test. On the Mac ($AFS_MAC_HOST) project $AFS_SLUG has effort A=$EA (hello.sh). Effort B (USAGE.md) is added after A is moved: only one effort per project can be active."
+  say "  1. Move A to the builder: in the UI, effort A -> move to peer '$AFS_PEER_BLD'  (API: POST /api/peers/$AFS_PEER_BLD/delegate)."
+  say "  2. Add B on the Mac:  scripts/agentflow-peer-split-smoke.sh --add-b"
+  say "  3. Start the project run on both nodes. B runs here, A runs on the builder."
+  say "  4. When A is complete on the builder its result returns; start the Mac run once more to integrate it."
+  say "  5. Clean up with: scripts/agentflow-peer-split-smoke.sh --wipe"
+  finish
+fi
 REQ=$(printf '%032x' "$(date +%s)")
 out=$(mac POST /api/peers/$AFS_PEER_BLD/delegate -d "$(jq -n --arg r "$REQ" --arg p "$AFS_SLUG" --argjson e "$EA" '{request_id:$r,project:$p,effort:$e}')" -w ' [%{http_code}]')
 say "move A -> builder: $out"
