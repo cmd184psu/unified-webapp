@@ -439,10 +439,11 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("POST", "/api/projects/_all_", `{"confirm":true}`, 200)
 	ok("GET", "/api/projects/demo", "", 404)
 
-	for _, path := range []string{"/api/peers/foo/delegate", "/api/peer/delegate", "/api/peer/delegate/preflight", "/api/peer/delegate/placement", "/api/peer/delegate/request"} {
+	for _, path := range []string{"/api/peers/foo/delegate", "/api/peer/delegate", "/api/peer/delegate/preflight", "/api/peer/delegate/placement", "/api/peer/delegate/request", "/api/peer/cancel"} {
 		ok("POST", path, "{}", 403)
 	}
 	ok("PUT", "/api/peers/foo/projects/demo/transfer", "{}", 403)
+	ok("POST", "/api/projects/demo/efforts/1/cancel-move", "{}", 403) // peers are off: no operator may move or cancel
 	// AF-24 peer routes (peers disabled by default -> 404, except unpair/status).
 	ok("GET", "/api/peers", "", 404)
 	ok("GET", "/api/peer-board", "", 404)
