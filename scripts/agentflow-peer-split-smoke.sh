@@ -39,7 +39,8 @@ wipe_node() { # wipe_node mac|bld : stop, abandon open efforts, delete the proje
   fi
   "$f" POST /api/projects/$s/run/stop -d '{}' >/dev/null 2>&1
   ids=$("$f" GET /api/projects/$s/efforts 2>/dev/null | jq -r '(if type=="array" then . else .efforts end)[]? | select(.status!="complete" and .status!="abandoned") | .id' 2>/dev/null)
-  for id in $ids; do "$f" POST /api/projects/$s/efforts/$id/abandon -d '{}' >/dev/null 2>&1; done
+  # an effort moved to a peer is taken back first (the owner decides); that also tells the peer to drop its copy
+  for id in $ids; do "$f" POST /api/projects/$s/efforts/$id/cancel-move -d '{}' >/dev/null 2>&1; "$f" POST /api/projects/$s/efforts/$id/abandon -d '{}' >/dev/null 2>&1; done
   "$f" DELETE /api/projects/$s >/dev/null 2>&1
 }
 wipe() {
@@ -54,7 +55,7 @@ finish() {
   [ $KEEP = 1 ] || stop_fake
   if [ $KEEP = 1 ]; then say "kept (--keep): $AFS_MAC_DIR here, $AFS_BLD_DIR on the builder, project $AFS_SLUG on both"; else wipe
     if [ "$(code mac GET /api/projects/$AFS_SLUG)" = 200 ]; then
-      say "WARN the Mac still has project $AFS_SLUG: an effort moved to a peer cannot be abandoned afterwards (tasks are locked: 'effort assigned to peer'), so it cannot be deleted. Needs a product fix; clear it by hand."
+      say "WARN the Mac still has project $AFS_SLUG after cleanup (cancel-move and abandon both failed); scripts/peer-split/clear-stuck.sh clears it"
       fails=$((fails+1))
     else say "cleaned both sides"; fi
   fi
@@ -173,6 +174,18 @@ bld POST /api/projects/$AFS_SLUG/run/start -d '{}' -o /dev/null
 ok "both nodes started"
 
 BA=$(bld GET /api/projects/$AFS_SLUG/efforts | jq -r '.[0].id')
+if [ "$AFS_SCENARIO" = cancel ]; then
+  # the owner changes its mind: take A back from the builder and drop it; the builder's copy must go too
+  sleep 3
+  c=$(code mac POST /api/projects/$AFS_SLUG/efforts/$EA/cancel-move -d '{"abandon":true}')
+  [ "$c" = 200 ] && ok "cancel-move on effort A accepted" || bad "cancel-move returned $c"
+  [ "$(estat mac $EA | cut -d'|' -f1)" = abandoned ] && ok "A is abandoned on the Mac" || bad "A not abandoned on the Mac"
+  n=0; while [ $n -lt 20 ] && [ "$(estat bld $BA | cut -d'|' -f1)" != abandoned ]; do sleep 2; n=$((n+1)); done
+  [ "$(estat bld $BA | cut -d'|' -f1)" = abandoned ] && ok "the builder's copy of A was abandoned" || bad "the builder's copy of A is still $(estat bld $BA)"
+  sb=$(waitdone mac "$EB"); [ "$sb" = complete ] && ok "effort B completed on the Mac" || bad "effort B did not complete ($sb)"
+  if [ -n "$(git -C "$AFS_MAC_REPO" branch --list "agentflow/effort-$EA")" ] && git -C "$AFS_MAC_REPO" log --format=%s "agentflow/effort-$EA" | grep -q "merge peer result"; then bad "a cancelled effort's result was merged"; else ok "nothing from the cancelled effort was merged"; fi
+  finish
+fi
 mrem=""
 while ! over; do
   sb=$(estat mac $EB); sa=$(estat bld $BA)

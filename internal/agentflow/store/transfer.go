@@ -402,3 +402,84 @@ func (s *Store) FinishMovedEffort(ctx context.Context, delegation string) error 
 		return err
 	})
 }
+
+// A cancelled move keeps this detail until the peer has been told, so the
+// notice survives a restart and an offline peer.
+const cancelNotice = "cancel-notice"
+
+// CancelMove takes a moved-out effort back from its peer. The owner decides: the
+// delegation is cancelled, the peer lock is released and the effort is an
+// ordinary local effort again (it can run, complete or be abandoned). The peer
+// is told afterwards (CancelNotices); an offline peer is told when it returns.
+func (s *Store) CancelMove(ctx context.Context, actor string, effort int64) (Delegation, error) {
+	var d Delegation
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		d, err = readDelegation(tx.QueryRowContext(ctx, "SELECT "+transferCols+
+			" FROM delegations WHERE effort=? AND direction='out' AND status IN ('draining','sending','running')", effort))
+		if errors.Is(err, ErrNotFound) {
+			return ErrConflict
+		}
+		if err != nil {
+			return err
+		}
+		detail := ""
+		if d.Status != "draining" {
+			detail = cancelNotice // the peer may already hold it
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE delegations SET status='cancelled',detail=? WHERE id=?", detail, d.ID); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE efforts SET execution_peer='',updated=? WHERE id=?", nowMS(), effort); err != nil {
+			return err
+		}
+		d.Status, d.Detail = "cancelled", detail
+		_, err = AppendEvent(tx, actor, "peer.move.cancelled", "effort", fmt.Sprint(effort), map[string]string{"delegation": d.ID, "peer": d.Peer})
+		return err
+	})
+	return d, err
+}
+
+// CancelNotices lists cancelled moves whose peer has not yet been told.
+func (s *Store) CancelNotices(ctx context.Context) ([]Delegation, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+transferCols+" FROM delegations WHERE direction='out' AND status='cancelled' AND detail=? ORDER BY created LIMIT 50", cancelNotice)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Delegation
+	for rows.Next() {
+		d, err := readDelegation(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// CancelNoticeSent records that the peer has been told.
+func (s *Store) CancelNoticeSent(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE delegations SET detail='' WHERE id=? AND status='cancelled'", id)
+	return err
+}
+
+// CancelIncoming is the peer side: the owner cancelled a move this node holds.
+// It marks the incoming delegation cancelled and returns the local effort to
+// abandon (0 when this node never had it). Repeating it is harmless.
+func (s *Store) CancelIncoming(ctx context.Context, peer, id string) (int64, error) {
+	var effort int64
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		err := tx.QueryRowContext(ctx, "SELECT effort FROM delegations WHERE id=? AND direction='in' AND peer=?", id, peer).Scan(&effort)
+		if errors.Is(err, sql.ErrNoRows) {
+			effort = 0
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE delegations SET status='cancelled' WHERE id=? AND status<>'cancelled'", id)
+		return err
+	})
+	return effort, err
+}

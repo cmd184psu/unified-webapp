@@ -76,6 +76,7 @@ func (a *API) registerPeers(mux muxer) {
 	mux.HandleFunc("POST /api/peer/delegate/request", a.requestedMove)
 	mux.HandleFunc("POST /api/peers/{name}/delegate", a.moveWork)
 	mux.HandleFunc("POST /api/peer/delegate", a.receiveMove)
+	a.registerPeerCancel(mux)
 	mux.HandleFunc("POST /api/peer/delegate/placement", a.receivePlacement)
 	mux.HandleFunc("POST /api/peer/delegate/preflight", a.transferPreflight)
 	mux.HandleFunc("GET /api/peers", a.peersList)
@@ -829,6 +830,7 @@ func (a *API) RunPeerPoller(ctx context.Context) {
 			last = time.Now()
 			a.PollPeersOnce(ctx)
 			a.PollPeerResults(ctx)
+			a.retryCancelNotices(ctx)
 		}
 	}
 }
