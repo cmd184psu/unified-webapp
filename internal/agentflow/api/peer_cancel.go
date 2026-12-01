@@ -33,14 +33,14 @@ func (a *API) cancelMove(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &body, true) {
 		return
 	}
-	d, err := a.deps.Store.CancelMove(r.Context(), actor, ef.ID)
+	d, err := a.deps.Store.CancelMove(r.Context(), actor, ef.ID, body.Abandon)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	a.sendCancelNotice(r.Context(), d)
 	if body.Abandon {
-		if err := a.deps.Engine.AbandonEffort(r.Context(), actor, ef.ID); err != nil {
+		if err := a.deps.Engine.CleanAbandonedEffort(r.Context(), ef.ID); err != nil {
 			writeErr(w, err)
 			return
 		}

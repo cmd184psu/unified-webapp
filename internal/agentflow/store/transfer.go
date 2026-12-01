@@ -411,7 +411,7 @@ const cancelNotice = "cancel-notice"
 // delegation is cancelled, the peer lock is released and the effort is an
 // ordinary local effort again (it can run, complete or be abandoned). The peer
 // is told afterwards (CancelNotices); an offline peer is told when it returns.
-func (s *Store) CancelMove(ctx context.Context, actor string, effort int64) (Delegation, error) {
+func (s *Store) CancelMove(ctx context.Context, actor string, effort int64, abandon bool) (Delegation, error) {
 	var d Delegation
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
 		var err error
@@ -430,7 +430,16 @@ func (s *Store) CancelMove(ctx context.Context, actor string, effort int64) (Del
 		if _, err = tx.ExecContext(ctx, "UPDATE delegations SET status='cancelled',detail=? WHERE id=?", detail, d.ID); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, "UPDATE efforts SET execution_peer='',updated=? WHERE id=?", nowMS(), effort); err != nil {
+		// Releasing and abandoning in one statement keeps the project's one-active-effort rule:
+		// an effort that is released but still active would clash with another local effort.
+		q := "UPDATE efforts SET execution_peer='',updated=? WHERE id=?"
+		if abandon {
+			q = "UPDATE efforts SET execution_peer='',status='abandoned',run_state='stopped',updated=? WHERE id=?"
+		}
+		if _, err = tx.ExecContext(ctx, q, nowMS(), effort); err != nil {
+			if strings.Contains(err.Error(), "UNIQUE constraint failed: efforts.project") {
+				return fmt.Errorf("the project already has an active effort here; cancel with abandon, or finish that one first: %w", ErrConflict)
+			}
 			return err
 		}
 		d.Status, d.Detail = "cancelled", detail

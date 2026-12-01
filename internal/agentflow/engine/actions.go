@@ -247,6 +247,31 @@ func (e *Engine) AbandonEffort(ctx context.Context, actor string, effort int64) 
 	return err
 }
 
+// CleanAbandonedEffort removes the local leftovers (worktrees, branches, baselines) of an effort
+// that was abandoned without stopping the project's run, as when an owner cancels a move while
+// another effort of the project is running. Each step tolerates having already happened.
+func (e *Engine) CleanAbandonedEffort(ctx context.Context, effort int64) error {
+	s := e.deps.Store
+	ef, err := s.GetEffort(ctx, effort)
+	if err != nil {
+		return err
+	}
+	proj, err := s.GetProject(ctx, ef.Project)
+	if err != nil {
+		return err
+	}
+	tasks, err := s.ListTasks(ctx, effort)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	for _, t := range tasks {
+		if err := e.removeTaskWork(ctx, proj, ef, t); err != nil {
+			return err
+		}
+	}
+	return e.removeEffortWork(ctx, proj, ef)
+}
+
 // removeTaskWork deletes a task's worktree, branch and recorded base commit
 // (ST4). Each step tolerates having already happened.
 func (e *Engine) removeTaskWork(ctx context.Context, proj store.Project, ef model.Effort, t model.Task) error {

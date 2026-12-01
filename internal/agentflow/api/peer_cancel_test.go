@@ -132,3 +132,30 @@ func TestCancelMoveQueuesTheNoticeForAnOfflinePeer(t *testing.T) {
 		t.Fatal("peer copy not abandoned after the retry")
 	}
 }
+
+// Another effort of the project is active here: a plain cancel would leave two, so it is refused,
+// and cancelling with abandon leaves the other effort and the project's run alone.
+func TestCancelMoveLeavesTheProjectsOtherEffortAlone(t *testing.T) {
+	a, _, effort, _ := movedPair(t, nil)
+	other, err := a.api.deps.Store.CreateEffort(t.Context(), "fixture", "game", "other", false)
+	moveMust(t, err)
+	runBefore := a.api.deps.Engine.Runs().State("game")
+	if code, _ := cancelMoveCall(t, a, effort, false); code != 409 {
+		t.Fatalf("cancel without abandon next to another active effort = %d, want 409", code)
+	}
+	if fenced, _ := a.api.deps.Store.TransferFenced(t.Context(), effort); !fenced {
+		t.Fatal("a refused cancel changed the move")
+	}
+	if code, body := cancelMoveCall(t, a, effort, true); code != 200 {
+		t.Fatalf("cancel with abandon = %d %s", code, body)
+	}
+	if n := a.count("SELECT count(*) FROM efforts WHERE id=? AND status='abandoned'", effort); n != 1 {
+		t.Fatal("moved effort not abandoned")
+	}
+	if n := a.count("SELECT count(*) FROM efforts WHERE id=? AND status NOT IN ('abandoned','complete')", other.ID); n != 1 {
+		t.Fatal("the other effort was touched")
+	}
+	if got := a.api.deps.Engine.Runs().State("game"); got != runBefore {
+		t.Fatalf("cancelling changed the project's run from %s to %s", runBefore, got)
+	}
+}
