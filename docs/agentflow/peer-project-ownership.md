@@ -49,4 +49,3 @@ A node cannot magically bring its peer back; it can only work around the problem
 ## Open questions for the build
 - What "appropriate" means when the peer still has unreturned or dirty work
   (proposal: peer keeps it and reports, owner may force after backup).
-- Chown while efforts are running (proposal: refuse until stopped or drained).
