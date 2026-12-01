@@ -10,10 +10,18 @@ export type HealthDeps = Pick<typeof api, 'health'>;
 
 /** healthMessage is the banner text for a health response, or '' when all is well. */
 export function healthMessage(hl: Health | null): string {
-  if (!hl || hl.status === 'ok') return '';
-  const oc = hl.opencode;
-  const why = oc?.error ? `: ${oc.error}` : '';
-  return `AgentFlow is degraded. opencode is ${oc?.status ?? 'unavailable'}${why}. Planning and running tasks will fail until it is fixed.`;
+  if (!hl) return '';
+  const parts: string[] = [];
+  if (hl.status !== 'ok') {
+    const oc = hl.opencode;
+    const why = oc?.error ? `: ${oc.error}` : '';
+    parts.push(`AgentFlow is degraded. opencode is ${oc?.status ?? 'unavailable'}${why}. Planning and running tasks will fail until it is fixed.`);
+  }
+  const loose = hl.same_family_review ?? [];
+  if (loose.length > 0) {
+    parts.push(`Warning: same-family review is allowed for ${loose.join(', ')}. The worker's own model family, or its own model, may review its work there. This is a much weaker check; turn it off for real work.`);
+  }
+  return parts.join(' ');
 }
 
 export class HealthBanner {
@@ -24,7 +32,7 @@ export class HealthBanner {
   constructor(private host: HTMLElement, private deps: HealthDeps) {}
 
   mount(): () => void {
-    this.off = subscribe((ev) => { if (ev.type === 'settings.update' || ev.type === 'state.changed') void this.load(); });
+    this.off = subscribe((ev) => { if (ev.type === 'settings.update' || ev.type === 'state.changed' || ev.type === 'project.update') void this.load(); });
     this.stopPoll = startPoll(() => healthMessage(this.health) !== '', () => this.load());
     void this.load();
     return () => {

@@ -597,13 +597,13 @@ func (e *Engine) pickBackend(ctx context.Context, role string, t model.Task, p s
 //
 // The check is only as good as the reviewer is independent of the worker (H2):
 // a reviewer from another model family is preferred, a different model of the
-// worker's family is the fallback, and the worker's own model is never used.
+// worker's family is the fallback, and the worker's own model is used only by a project with allow_same_family_review.
 // When a different-family reviewer exists but has no free slot, the stage
 // waits for it rather than settling for the weaker check.
 //
 // A reviewer no weaker than the worker is wanted, but when the pool has none
 // the task would wait for ever for a model that is never coming: a weaker
-// one reviews instead (H28), never the worker's own model.
+// one reviews instead (H28).
 func reviewerFor(v *view, p store.Project, sticky, workerModel string, needSlot bool) (Pick, string) {
 	pk, why := reviewerPick(v, p, sticky, workerModel, needSlot, true)
 	if why != "" && strings.Contains(why, "is weaker than the worker") {
@@ -616,13 +616,19 @@ func reviewerFor(v *view, p store.Project, sticky, workerModel string, needSlot 
 
 func reviewerPick(v *view, p store.Project, sticky, workerModel string, needSlot, notWeaker bool) (Pick, string) {
 	cands := v.candidates("reviewer", p.Slug)
+	// Levels: 0 another family, 1 another model of the worker's family, 2 the
+	// worker's own model, which only a project with allow_same_family_review
+	// may use, and then only when nothing better can serve.
 	level := func(c store.Candidate) int {
+		if c.Model == workerModel {
+			return 2
+		}
 		if model.ModelFamily(c.Model) != model.ModelFamily(workerModel) {
 			return 0
 		}
 		return 1
 	}
-	best := 2
+	best := 3
 	for _, c := range cands {
 		if skipReviewer(v, p, c, workerModel, false, notWeaker) == "" && level(c) < best {
 			best = level(c)
@@ -637,7 +643,7 @@ func reviewerPick(v *view, p store.Project, sticky, workerModel string, needSlot
 	}
 	var reasons []string
 	for _, c := range cands {
-		if best < 2 && level(c) != best && c.Model != workerModel {
+		if best < 3 && level(c) != best && (p.AllowSameFamilyReview || c.Model != workerModel) {
 			continue
 		}
 		if why := skipReviewer(v, p, c, workerModel, needSlot, notWeaker); why != "" {
@@ -650,7 +656,7 @@ func reviewerPick(v *view, p store.Project, sticky, workerModel string, needSlot
 }
 
 func skipReviewer(v *view, p store.Project, c store.Candidate, workerModel string, needSlot, notWeaker bool) string {
-	if c.Model == workerModel {
+	if c.Model == workerModel && !p.AllowSameFamilyReview {
 		return "reviewer model equals worker model"
 	}
 	if wt := effectiveTier(v.snap, "", workerModel); notWeaker && effectiveTier(v.snap, c.Backend, c.Model) > wt {

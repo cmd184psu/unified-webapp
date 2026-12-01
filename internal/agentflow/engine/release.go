@@ -309,7 +309,7 @@ func (e *Engine) pickReleaseReviewer(ctx context.Context, p store.Project, effor
 	var sameFamily, tried Pick
 	availableLater := false
 	for _, c := range v.candidates("reviewer", p.Slug) {
-		if authors[c.Model] || skipReason(v, p, c, false) != "" {
+		if (authors[c.Model] && !p.AllowSameFamilyReview) || skipReason(v, p, c, false) != "" {
 			continue
 		}
 		if skipReason(v, p, c, true) != "" {

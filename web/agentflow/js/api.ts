@@ -143,6 +143,8 @@ export interface ProjectView {
   worker_env?: Record<string, string>;
   /** Run feedback commands on a copy of the worktree (AF-6). */
   verify_in_copy?: boolean;
+  /** Test projects only: the worker's own family or model may review (the UI warns). */
+  allow_same_family_review?: boolean;
   /** Branch a new effort starts from (AF-15); empty uses the clone HEAD. */
   base_branch?: string;
   release_branch?: string;
@@ -191,6 +193,7 @@ export interface ProjectInput {
   feedback_env?: Record<string, string>;
   worker_env?: Record<string, string>;
   verify_in_copy?: boolean;
+  allow_same_family_review?: boolean;
   base_branch?: string;
   release_branch?: string;
   max_running_efforts?: number;
@@ -279,6 +282,8 @@ export interface SeatStage {
 export interface Health {
   status: 'ok' | 'degraded';
   opencode: OpenCodeStatus;
+  /** Slugs of projects that let the worker's own family or model review. */
+  same_family_review?: string[];
 }
 
 export interface OpenCodeStatus {

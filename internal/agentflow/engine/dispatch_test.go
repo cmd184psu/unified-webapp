@@ -272,6 +272,40 @@ func TestMB3_ReviewerNeverEqualsWorker(t *testing.T) {
 	}
 }
 
+// A project that allows same-family review may use the worker's own model when
+// it is the only one, and still prefers any other model when there is one.
+func TestAllowSameFamilyReviewUsesTheOnlyModelButPrefersAnother(t *testing.T) {
+	ctx := context.Background()
+	solo := newDispHarness(t)
+	solo.addBackend("gpu", 5, false, false, "m1")
+	solo.candidates("global", "", "worker", "gpu/m1")
+	solo.candidates("global", "", "reviewer", "gpu/m1")
+	f := solo.dispProject("solo", "any", indep(1))
+	tk, _ := solo.st.GetTask(ctx, f.tasks[0].ID)
+	strict := store.Project{Slug: "solo", ModelScope: "any"}
+	if _, why, err := solo.eng.pickBackend(ctx, "reviewer", tk, strict, "m1"); err != nil || why == "" {
+		t.Fatalf("strict project must not pick the worker's model: why=%q err=%v", why, err)
+	}
+	loose := strict
+	loose.AllowSameFamilyReview = true
+	pk, why, err := solo.eng.pickBackend(ctx, "reviewer", tk, loose, "m1")
+	if err != nil || why != "" || pk.Model != "m1" {
+		t.Fatalf("override: pick %+v why=%q err=%v, want the worker's own model m1", pk, why, err)
+	}
+
+	two := newDispHarness(t)
+	two.addBackend("gpu", 5, false, false, "m1", "m2")
+	two.candidates("global", "", "worker", "gpu/m1")
+	two.candidates("global", "", "reviewer", "gpu/m1", "gpu/m2")
+	g := two.dispProject("duo", "any", indep(1))
+	tk2, _ := two.st.GetTask(ctx, g.tasks[0].ID)
+	loose.Slug = "duo"
+	pk, why, err = two.eng.pickBackend(ctx, "reviewer", tk2, loose, "m1")
+	if err != nil || why != "" || pk.Model != "m2" {
+		t.Fatalf("with another model available the override still prefers it: pick %+v why=%q err=%v", pk, why, err)
+	}
+}
+
 // Reviewer is sticky per task (AT3) while it stays eligible.
 func TestAT3_ReviewerSticky(t *testing.T) {
 	h := newDispHarness(t)

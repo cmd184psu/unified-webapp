@@ -18,18 +18,24 @@ func TestChooseReviewerAvoidsTheAuthorsFamily(t *testing.T) {
 		{Backend: "b", Model: "deepseek-v4"},
 		{Backend: "c", Model: "gpt-5"},
 	}
-	got, err := chooseReviewer(cands, "claude-opus", "")
+	got, err := chooseReviewer(cands, "claude-opus", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.Model != "deepseek-v4" {
 		t.Fatalf("chose %s, want a different family", got.Model)
 	}
-	if _, err := chooseReviewer(cands[:1], "claude-opus", ""); err == nil || !strings.Contains(err.Error(), "no independent reviewer") {
+	if _, err := chooseReviewer(cands[:1], "claude-opus", "", false); err == nil || !strings.Contains(err.Error(), "no independent reviewer") {
 		t.Fatalf("one-family pool: %v", err)
 	}
-	if _, err := chooseReviewer(cands, "", "gpt"); err != nil || got.Model == "" {
+	if _, err := chooseReviewer(cands, "", "gpt", false); err != nil || got.Model == "" {
 		t.Fatalf("explicit family: %v", err)
+	}
+	if c, err := chooseReviewer(cands[:1], "claude-opus", "", true); err != nil || c.Model != "claude-sonnet" {
+		t.Fatalf("override, same family only: %+v %v", c, err)
+	}
+	if c, err := chooseReviewer([]store.Candidate{{Backend: "a", Model: "claude-opus"}}, "claude-opus", "", true); err != nil || c.Model != "claude-opus" {
+		t.Fatalf("override, own model only: %+v %v", c, err)
 	}
 }
 

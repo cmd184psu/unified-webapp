@@ -94,6 +94,7 @@ export class ProjectForm {
   private toolchains = new Map<string, ToggleEl>();
   private env: RowsEditor<EnvRow>;
   private verifyInCopy: ToggleEl;
+  private sameFamilyReview: ToggleEl;
   private backends: Backend[] = [];
   private cands: Candidate[] = [];
   private drafts = new Map<string, CandRow[]>();
@@ -128,6 +129,7 @@ export class ProjectForm {
     this.cleanup = checkbox('cleanup_enabled', p?.cleanup_enabled ?? false);
     for (const [name] of TOOLCHAINS) this.toolchains.set(name, checkbox(`toolchain_${name}`, (p?.toolchains ?? []).includes(name)));
     this.verifyInCopy = checkbox('verify_in_copy', p?.verify_in_copy ?? false);
+    this.sameFamilyReview = checkbox('allow_same_family_review', p?.allow_same_family_review ?? false);
     this.cmds = new RowsEditor<string>((c) => {
       const input = textInput('feedback_cmd', c, { placeholder: 'go test ./...' });
       const preview = h('code', { class: 'field-hint', attrs: { 'data-role': 'argv' } });
@@ -201,6 +203,7 @@ export class ProjectForm {
       toolchains: TOOLCHAINS.map(([name]) => name).filter((name) => this.toolchains.get(name)?.checked),
       feedback_env: Object.fromEntries(this.env.read().filter((r) => r.key !== '').map((r) => [r.key, r.value])),
       verify_in_copy: this.verifyInCopy.checked,
+      allow_same_family_review: this.sameFamilyReview.checked,
     };
   }
 
@@ -209,7 +212,7 @@ export class ProjectForm {
     this.errors.clear();
     const body = this.body();
     const attempt = (): Promise<ProjectView> => this.mode.project
-      ? this.deps.patchProject(this.mode.project.slug, { repo_path: body.repo_path, model_scope: body.model_scope, base_branch: body.base_branch, release_branch: body.release_branch, max_running_efforts: body.max_running_efforts, feedback_cmds: body.feedback_cmds, cleanup_enabled: body.cleanup_enabled, plugins: body.plugins, toolchains: body.toolchains, feedback_env: body.feedback_env, verify_in_copy: body.verify_in_copy, ...this.dodPatch() }, { quiet: true })
+      ? this.deps.patchProject(this.mode.project.slug, { repo_path: body.repo_path, model_scope: body.model_scope, base_branch: body.base_branch, release_branch: body.release_branch, max_running_efforts: body.max_running_efforts, feedback_cmds: body.feedback_cmds, cleanup_enabled: body.cleanup_enabled, plugins: body.plugins, toolchains: body.toolchains, feedback_env: body.feedback_env, verify_in_copy: body.verify_in_copy, allow_same_family_review: body.allow_same_family_review, ...this.dodPatch() }, { quiet: true })
       : this.deps.createProject(body, { quiet: true });
     let saved: ProjectView;
     try {
@@ -242,7 +245,7 @@ export class ProjectForm {
     this.errors.clear();
     const b = this.body();
     try {
-      await this.deps.patchProject(p.slug, { repo_path: b.repo_path, model_scope: b.model_scope, base_branch: b.base_branch, release_branch: b.release_branch, max_running_efforts: b.max_running_efforts, feedback_cmds: b.feedback_cmds, cleanup_enabled: b.cleanup_enabled, plugins: b.plugins, toolchains: b.toolchains, feedback_env: b.feedback_env, verify_in_copy: b.verify_in_copy, ...this.dodPatch() }, { quiet: true });
+      await this.deps.patchProject(p.slug, { repo_path: b.repo_path, model_scope: b.model_scope, base_branch: b.base_branch, release_branch: b.release_branch, max_running_efforts: b.max_running_efforts, feedback_cmds: b.feedback_cmds, cleanup_enabled: b.cleanup_enabled, plugins: b.plugins, toolchains: b.toolchains, feedback_env: b.feedback_env, verify_in_copy: b.verify_in_copy, allow_same_family_review: b.allow_same_family_review, ...this.dodPatch() }, { quiet: true });
     } catch (err) {
       this.errors.show(err);
       return false;
@@ -380,6 +383,8 @@ export class ProjectForm {
             'Mounted read-only in every sandbox for this project; dotnet brings the SDK and the host NuGet cache, so build and test run offline')).el,
           e.add('verify_in_copy', fieldRow('Verify in a copy', this.verifyInCopy,
             'Run feedback commands on a throwaway copy of the worktree, without .git, bin or obj; needed when the toolchain writes build output')).el,
+          e.add('allow_same_family_review', fieldRow('Allow same-family review', this.sameFamilyReview,
+            'TEST PROJECTS ONLY. Lets a reviewer from the worker\'s own model family, or the worker\'s own model, review its work. This is a much weaker check; leave it off for real work')).el,
           e.add('feedback_cmds', fieldRow('Feedback commands', this.cmds.el,
             'Run in the sandbox to verify each task, as a program and arguments, never through a shell. Blank: detected from go.mod, pyproject.toml or package.json')).el,
           p ? e.add('definition_of_done', fieldRow('Definition of done', this.dodHost, 'Applies to every task; need not be written as acceptance criteria')).el : null,

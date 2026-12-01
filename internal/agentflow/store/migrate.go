@@ -115,6 +115,7 @@ var migrations = []migration{
 	{65, peerResultsSQL},
 	{66, `ALTER TABLE projects ADD COLUMN release_branch TEXT NOT NULL DEFAULT '';`},
 	{67, migration67SQL},
+	{68, `ALTER TABLE projects ADD COLUMN allow_same_family_review INTEGER NOT NULL DEFAULT 0 CHECK (allow_same_family_review IN (0, 1));`},
 }
 
 // migration51SQL (AF-22) adds the decision_inbox table: pending ruling additions

@@ -208,7 +208,21 @@ func (a *API) health(w http.ResponseWriter, r *http.Request) {
 	if oc.Status != "ok" {
 		status = "degraded"
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": status, "opencode": oc})
+	body := map[string]any{"status": status, "opencode": oc}
+	// Projects whose reviews may come from the worker's own family or model:
+	// the UI shows a warning banner for as long as any exists.
+	if ps, err := a.deps.Store.ListProjects(r.Context()); err == nil {
+		var slugs []string
+		for _, p := range ps {
+			if p.AllowSameFamilyReview {
+				slugs = append(slugs, p.Slug)
+			}
+		}
+		if len(slugs) > 0 {
+			body["same_family_review"] = slugs
+		}
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

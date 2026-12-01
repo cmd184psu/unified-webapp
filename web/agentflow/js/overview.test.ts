@@ -220,6 +220,13 @@ test('F4: the health banner is hidden when ok and shows the server message when 
   stop();
 });
 
+test('the health banner warns while a project allows same-family review', () => {
+  const hl: Health = { status: 'ok', opencode: { status: 'ok' }, same_family_review: ['smoke-hello'] };
+  ok(healthMessage(hl).includes('same-family review is allowed for smoke-hello'), healthMessage(hl));
+  eq(healthMessage({ status: 'ok', opencode: { status: 'ok' }, same_family_review: [] }), '');
+  ok(healthMessage({ ...hl, status: 'degraded' }).includes('degraded') && healthMessage({ ...hl, status: 'degraded' }).includes('same-family'), 'both messages');
+});
+
 
 test('a row offers Unregister only when its run is stopped with no active effort', async () => {
   const t = harness([proj('busy'), proj('idle', { effort: null, current: [] })]);

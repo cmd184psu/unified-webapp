@@ -225,7 +225,7 @@ func (e *Engine) pickReviewer(ctx context.Context, p store.Project, authorModel,
 			available = append(available, c)
 		}
 	}
-	c, err := chooseReviewer(available, authorModel, authorFamily)
+	c, err := chooseReviewer(available, authorModel, authorFamily, p.AllowSameFamilyReview)
 	if err != nil {
 		return store.Backend{}, "", err
 	}
@@ -242,7 +242,7 @@ func (e *Engine) pickReviewer(ctx context.Context, p store.Project, authorModel,
 // chooseReviewer picks the first candidate that is neither the author's model
 // nor in the author's family. Retired backends are filtered by the caller's
 // snapshot; this function keeps the family rule pure and testable.
-func chooseReviewer(cands []store.Candidate, authorModel, authorFamily string) (store.Candidate, error) {
+func chooseReviewer(cands []store.Candidate, authorModel, authorFamily string, allowSame bool) (store.Candidate, error) {
 	if authorFamily == "" {
 		authorFamily = model.ModelFamily(authorModel)
 	}
@@ -257,6 +257,18 @@ func chooseReviewer(cands []store.Candidate, authorModel, authorFamily string) (
 			continue
 		}
 		return c, nil
+	}
+	if allowSame {
+		// The project accepts a weaker check: another model of the author's
+		// family first, then the author's own model.
+		for _, c := range cands {
+			if c.Model != authorModel {
+				return c, nil
+			}
+		}
+		if len(cands) > 0 {
+			return cands[0], nil
+		}
 	}
 	if len(reasons) == 0 {
 		return store.Candidate{}, errors.New("review: the project has no reviewer candidates")
