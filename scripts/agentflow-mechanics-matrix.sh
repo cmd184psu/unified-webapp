@@ -5,9 +5,10 @@
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TOPOLOGIES=${TOPOLOGIES:-"single dual"}
-SCENARIOS=${SCENARIOS:-"happy exhausted garbage"}
+SCENARIOS=${SCENARIOS:-"happy exhausted garbage cancel"}   # cancel is dual-node only
 rows=(); bad=0; t0=$(date +%s)
 for t in $TOPOLOGIES; do for s in $SCENARIOS; do
+  [ "$t" = single ] && [ "$s" = cancel ] && continue
   a=$(date +%s)
   out=$(AFS_MODE=fake AFS_TOPOLOGY=$t AFS_SCENARIO=$s "$here/agentflow-peer-split-smoke.sh" 2>&1); rc=$?
   n=$(date +%s)
