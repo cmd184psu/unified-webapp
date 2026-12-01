@@ -803,8 +803,11 @@ func (a *API) PollPeersOnce(ctx context.Context) {
 	}
 }
 
-// RunPeerPoller polls peers at the configured interval until ctx ends.
+// RunPeerPoller polls peers at the configured interval until ctx ends. It
+// re-reads the interval every few seconds, so a changed setting applies at once
+// instead of after the old interval has run out.
 func (a *API) RunPeerPoller(ctx context.Context) {
+	last := time.Now()
 	for {
 		secs := 60
 		if a.deps.Store != nil {
@@ -812,10 +815,18 @@ func (a *API) RunPeerPoller(ctx context.Context) {
 				secs = s.PeerPollSeconds
 			}
 		}
+		wait := time.Duration(secs) * time.Second
+		if wait > 5*time.Second {
+			wait = 5 * time.Second
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(time.Duration(secs) * time.Second):
+		case <-time.After(wait):
+			if time.Since(last) < time.Duration(secs)*time.Second {
+				continue
+			}
+			last = time.Now()
 			a.PollPeersOnce(ctx)
 			a.PollPeerResults(ctx)
 		}

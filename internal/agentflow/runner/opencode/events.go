@@ -151,6 +151,9 @@ func containsCredential(text string, keys []string) bool {
 // Match provider diagnostics, never assistant text or tool output.
 var credentialDiagnostic = regexp.MustCompile(`(?i)\b(?:invalid[ _-]api[ _-]key|incorrect api key|invalid x-api-key|authentication failed|invalid authentication|invalid credentials|401 unauthorized|(?:authentication )?credentials (?:were )?rejected|api key (?:is )?(?:invalid|not valid|rejected|expired))\b`)
 
+// A provider that is out of credit says so with 402 or a quota message rather than 429.
+var quotaMessage = regexp.MustCompile(`(?i)insufficient[ _-]quota|exceeded your current quota|out of (credits|usage)|usage limit`)
+
 // failureClass uses provider status and error text before redaction.
 func (re rawEvent) failureClass(status int, message string) runner.ErrClass {
 	if status == 0 {
@@ -159,7 +162,7 @@ func (re rawEvent) failureClass(status int, message string) runner.ErrClass {
 	switch {
 	case status == 401 || re.Error.Name == "ProviderAuthError" || re.Error.Type == "provider.auth" || re.Error.Type == "authentication_error" || credentialDiagnostic.MatchString(message):
 		return runner.ErrCredentialRejected
-	case status == 429 || (status == 0 && re.Error.Type == "provider.rate-limit"):
+	case status == 429 || status == 402 || (status == 0 && re.Error.Type == "provider.rate-limit") || quotaMessage.MatchString(message):
 		return runner.ErrRateLimit
 	case status == 0 && strings.Contains(message, "Cannot connect"):
 		return runner.ErrUnreachable

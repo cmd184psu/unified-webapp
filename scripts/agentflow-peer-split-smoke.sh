@@ -4,6 +4,8 @@
 # Everything it needs comes from scripts/peer-split/spec.env and frd.json.
 #
 #   scripts/agentflow-peer-split-smoke.sh [--keep]     # --keep: leave repos and projects
+#   AFS_MODE=live scripts/...                          # real model instead of the scripted fake
+#   --wipe removes a kept project and stops the fake;  --add-b adds effort B after A is moved
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=peer-split/spec.env
@@ -46,7 +48,10 @@ wipe() {
   rm -rf "$AFS_MAC_DIR"
   ssh "$AFS_BLD_SSH" "rm -rf '$AFS_BLD_DIR'" 2>/dev/null
 }
+setpoll() { for f in mac bld; do "$f" PUT /api/settings -d "{\"peer_poll_seconds\":\"$1\"}" -o /dev/null; done; }
 finish() {
+  [ "$AFS_POLL" != "$AFS_POLL_DEFAULT" ] && [ $WIPE_ONLY = 0 ] && setpoll "$AFS_POLL_DEFAULT"
+  [ $KEEP = 1 ] || stop_fake
   if [ $KEEP = 1 ]; then say "kept (--keep): $AFS_MAC_DIR here, $AFS_BLD_DIR on the builder, project $AFS_SLUG on both"; else wipe
     if [ "$(code mac GET /api/projects/$AFS_SLUG)" = 200 ]; then
       say "WARN the Mac still has project $AFS_SLUG: an effort moved to a peer cannot be abandoned afterwards (tasks are locked: 'effort assigned to peer'), so it cannot be deleted. Needs a product fix; clear it by hand."
@@ -57,7 +62,7 @@ finish() {
 }
 trap 'say interrupted; finish' INT TERM
 
-[ $WIPE_ONLY = 1 ] && { say "wiping the test project from both nodes"; wipe; exit 0; }
+[ $WIPE_ONLY = 1 ] && { say "wiping the test project from both nodes"; wipe; [ -f /tmp/afs-fake.pid ] && kill "$(cat /tmp/afs-fake.pid)" 2>/dev/null; rm -f /tmp/afs-fake.pid; exit 0; }
 mkeffort() { # mkeffort <key> : create on the Mac, seed its approved queue, print the id
   local k=$1 title tasks id
   title=$(jq -r --arg k "$k" '.efforts[]|select(.key==$k)|.title' "$FRD")
@@ -67,7 +72,25 @@ mkeffort() { # mkeffort <key> : create on the Mac, seed its approved queue, prin
   echo "$id"
 }
 [ $ADD_B = 1 ] && { EB=$(mkeffort B); say "effort B=$EB created on the Mac (A must already be moved)"; exit 0; }
-say "start; model $AFS_MODEL on $AFS_BACKEND; budget ${AFS_BUDGET}s"
+if [ "$AFS_MODE" = fake ]; then
+  WORKER_MODELS=$(jq -c --arg m "$AFS_MODEL" '.worker_models // [$m]' "$AFS_FAKE_SCRIPT")
+  REVIEWER_MODELS=$(jq -c --arg m "$AFS_MODEL" '.reviewer_models // [$m]' "$AFS_FAKE_SCRIPT")
+  ALL_MODELS=$(jq -c --arg m "$AFS_MODEL" '.models // [$m]' "$AFS_FAKE_SCRIPT")
+else
+  [ "$AFS_SCENARIO" = happy ] || { echo "scenario $AFS_SCENARIO needs the fake model (AFS_MODE=fake)"; exit 1; }
+  WORKER_MODELS=$(jq -nc --arg m "$AFS_MODEL" '[$m]'); REVIEWER_MODELS=$WORKER_MODELS; ALL_MODELS=$WORKER_MODELS
+fi
+FAKE_PID=/tmp/afs-fake.pid
+stop_fake() { [ -f $FAKE_PID ] && kill "$(cat $FAKE_PID)" 2>/dev/null; rm -f $FAKE_PID; }
+if [ "$AFS_MODE" = fake ]; then
+  stop_fake
+  ( cd "$here/.." && go build -o "$AFS_FAKE_BIN" ./cmd/afmodel ) || { echo "cannot build the fake model"; exit 1; }
+  "$AFS_FAKE_BIN" replay -listen ":$AFS_FAKE_PORT" -dir /tmp -script "$AFS_FAKE_SCRIPT" >/tmp/afs-fake.log 2>&1 &
+  echo $! > $FAKE_PID; sleep 1
+  AFS_OLLAMA_URL="http://$AFS_FAKE_HOST:$AFS_FAKE_PORT"
+fi
+[ "$AFS_POLL" != "$AFS_POLL_DEFAULT" ] && setpoll "$AFS_POLL"
+say "start; mode $AFS_MODE, model $AFS_MODEL on $AFS_BACKEND ($AFS_OLLAMA_URL); budget ${AFS_BUDGET}s"
 wipe
 
 # --- repos: local git on the Mac, bare origin and a clone on the builder -----------------------
@@ -83,8 +106,8 @@ ok "repos: Mac working repo, builder bare origin and clone"
 
 # --- the local model backend, on both nodes ------------------------------------------------------
 for f in mac bld; do
-  c=$(code $f POST /api/backends -d "$(jq -n --arg n "$AFS_BACKEND" --arg h "$AFS_OLLAMA_URL" --arg m "$AFS_MODEL" \
-    '{name:$n,host:$h,api_type:"ollama",slots:1,hosted:false,paid:false,models:[{model:$m,paid:false,context_tokens:32768}]}')")
+  c=$(code $f POST /api/backends -d "$(jq -n --arg n "$AFS_BACKEND" --arg h "$AFS_OLLAMA_URL" --argjson ms "$ALL_MODELS" \
+    '{name:$n,host:$h,api_type:"ollama",slots:1,hosted:false,paid:false,models:[$ms[]|{model:.,paid:false,context_tokens:32768}]}')")
   [ "$c" = 201 ] || [ "$c" = 200 ] || { bad "register backend $AFS_BACKEND on $f: $c"; finish; }
 done
 ok "backend $AFS_BACKEND ($AFS_OLLAMA_URL) on both nodes"
@@ -95,8 +118,9 @@ mkproj() { # mkproj <fn> <repo>
   c=$(code "$f" POST /api/projects -d "$(jq -n --arg s "$AFS_SLUG" --arg r "$repo" '{slug:$s,repo_path:$r,model_scope:"any",allow_same_family_review:true}')")
   [ "$c" = 201 ] || [ "$c" = 200 ] || { bad "create project on $f: $c"; return 1; }
   for role in worker reviewer; do
+    local list=$WORKER_MODELS; [ $role = reviewer ] && list=$REVIEWER_MODELS
     "$f" PUT /api/projects/$AFS_SLUG/candidates/$role \
-      -d "$(jq -n --arg b "$AFS_BACKEND" --arg m "$AFS_MODEL" '{candidates:[{backend:$b,model:$m}]}')" -f -o /dev/null || { bad "candidates $role on $f"; return 1; }
+      -d "$(jq -n --arg b "$AFS_BACKEND" --argjson ms "$list" '{candidates:[$ms[]|{backend:$b,model:.}]}')" -f -o /dev/null || { bad "candidates $role on $f"; return 1; }
   done
 }
 mkproj mac "$AFS_MAC_REPO" && mkproj bld "$AFS_BLD_REPO" || finish
@@ -119,6 +143,24 @@ if [ "${AFS_STOP_AFTER:-}" = setup ]; then
   say "  5. Clean up with: scripts/agentflow-peer-split-smoke.sh --wipe"
   finish
 fi
+estat() { "$1" GET /api/projects/$AFS_SLUG/efforts/$2 | jq -r '.status+"|"+.integration_branch'; }
+# waitdone <node> <effort> : poll until the effort is complete (or failed / over budget); prints its status
+waitdone() {
+  local st
+  while ! over; do
+    st=$(estat "$1" "$2"); case "$st" in complete*|*failed*|abandoned*) break;; esac; sleep 3
+  done
+  echo "${st%%|*}"
+}
+
+if [ "$AFS_TOPOLOGY" = single ]; then
+  # the Mac alone: A, then B (a project has one active effort at a time)
+  mac POST /api/projects/$AFS_SLUG/run/start -d '{}' -o /dev/null
+  sa=$(waitdone mac "$EA"); [ "$sa" = complete ] && ok "effort A completed on the Mac" || bad "effort A did not complete ($sa)"
+  EB=$(mkeffort B); say "effort B=$EB created on the Mac"
+  mac POST /api/projects/$AFS_SLUG/run/start -d '{}' -o /dev/null
+  sb=$(waitdone mac "$EB"); [ "$sb" = complete ] && ok "effort B completed on the Mac" || bad "effort B did not complete ($sb)"
+else
 REQ=$(printf '%032x' "$(date +%s)")
 out=$(mac POST /api/peers/$AFS_PEER_BLD/delegate -d "$(jq -n --arg r "$REQ" --arg p "$AFS_SLUG" --argjson e "$EA" '{request_id:$r,project:$p,effort:$e}')" -w ' [%{http_code}]')
 say "move A -> builder: $out"
@@ -130,15 +172,14 @@ mac POST /api/projects/$AFS_SLUG/run/start -d '{}' -o /dev/null
 bld POST /api/projects/$AFS_SLUG/run/start -d '{}' -o /dev/null
 ok "both nodes started"
 
-estat() { "$1" GET /api/projects/$AFS_SLUG/efforts/$2 | jq -r '.status+"|"+.integration_branch'; }
 BA=$(bld GET /api/projects/$AFS_SLUG/efforts | jq -r '.[0].id')
-mrem=""; brem=""
+mrem=""
 while ! over; do
   sb=$(estat mac $EB); sa=$(estat bld $BA)
   [ "$sb|$sa" != "$mrem" ] && say "B(mac) ${sb%%|*}   A(builder) ${sa%%|*}"; mrem="$sb|$sa"
   case "$sb$sa" in *failed*|*abandoned*) bad "an effort failed: $sb / $sa"; break;; esac
   [ "${sb%%|*}" = complete ] && [ "${sa%%|*}" = complete ] && break
-  sleep 5
+  sleep 3
 done
 [ "${sb%%|*}" = complete ] && ok "effort B completed on the Mac" || bad "effort B did not complete ($sb)"
 [ "${sa%%|*}" = complete ] && ok "effort A completed on the builder" || bad "effort A did not complete ($sa)"
@@ -148,9 +189,10 @@ mac POST /api/projects/$AFS_SLUG/run/start -d '{}' -o /dev/null   # the Mac's ow
 pr=""
 while ! over; do
   pr=$(mac GET /api/projects/$AFS_SLUG/efforts/$EA/peer-result | jq -r '.state+" "+(.blocker//"")')
-  case "$pr" in integrated*) break;; esac; sleep 4
+  case "$pr" in integrated*) break;; esac; sleep 2
 done
 case "$pr" in integrated*) ok "A's result is back on the Mac and integrated";; *) bad "A's result did not come back ($pr)";; esac
+fi
 
 # --- merge both efforts into the agreed feature branch and check the program ---------------------
 R="$AFS_MAC_REPO"; G="git -C $R -c user.name=afs -c user.email=afs@localhost"
@@ -163,5 +205,21 @@ while IFS=$'\t' read -r f needle; do
 done < <(jq -r '.expect|to_entries[]|[.key,.value]|@tsv' "$FRD")
 got=$(cd "$R" && printf 'Steve\n' | sh ./hello.sh 2>&1 | tail -1)
 [ "$got" = "Hello world, Steve!" ] && ok "hello.sh prints: $got" || bad "hello.sh printed: $got"
+# --- scenario checks against what the fake model was asked --------------------------------------
+if [ "$AFS_MODE" = fake ]; then
+  FLOG=$(curl -s "http://127.0.0.1:$AFS_FAKE_PORT/_afm/log")
+  nlog() { echo "$FLOG" | jq "[.[]|select($1)]|length"; }
+  exp=$(jq -c '.expect // {}' "$AFS_FAKE_SCRIPT")
+  for m in $(echo "$exp" | jq -r '.fail_models[]?'); do
+    n=$(nlog ".model==\"$m\" and .kind==\"fail\""); [ "$n" -ge 1 ] && ok "$m refused work ($n times), as scripted" || bad "$m was never asked or never failed"
+  done
+  for m in $(echo "$exp" | jq -r '.served_models[]?'); do
+    n=$(nlog ".model==\"$m\" and .kind!=\"fail\""); [ "$n" -ge 1 ] && ok "work moved to $m ($n replies)" || bad "work never moved to $m"
+  done
+  for k in $(echo "$exp" | jq -r '.min_conversations // {} | keys[]'); do
+    want=$(echo "$exp" | jq -r --arg k "$k" '.min_conversations[$k]'); n=$(nlog ".scenario==\"$k\" and .step==0")
+    [ "$n" -ge "$want" ] && ok "scenario $k ran ($n conversation(s))" || bad "scenario $k never ran"
+  done
+fi
 if over; then bad "over the ${AFS_BUDGET}s budget"; fi
 finish

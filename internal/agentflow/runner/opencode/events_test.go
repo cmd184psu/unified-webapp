@@ -53,6 +53,8 @@ func TestCredentialClassificationPreservesOtherFailures(t *testing.T) {
 		{`{"type":"error","error":{"status":403,"message":"model unavailable: private model"}}`, runner.ErrCrash},
 		{`{"type":"error","error":{"status":500,"message":"internal server error"}}`, runner.ErrCrash},
 		{`{"type":"error","error":{"status":429,"message":"quota exceeded"}}`, runner.ErrRateLimit},
+		{`{"type":"error","error":{"status":402,"message":"payment required"}}`, runner.ErrRateLimit},
+		{`{"type":"error","error":{"status":400,"message":"You exceeded your current quota, please check your plan"}}`, runner.ErrRateLimit},
 	} {
 		var o outcome
 		o.add([]byte(tc.line))
