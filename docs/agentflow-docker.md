@@ -118,14 +118,14 @@ all — do not need the runner.
 
 ## Rebuilding the image
 
-The image lives outside this repository, at `~/work/agentflow-image`:
+The image's Dockerfile is `docker/agentflow-worker/Dockerfile` in this repository:
 
 ```sh
 docker buildx build --load \
   --platform linux/arm64,linux/amd64 \
   -t agentflow-worker:0.1 \
   --build-arg GHIDRA_URL=<Ghidra 12.2 zip URL> \
-  ~/work/agentflow-image
+  docker/agentflow-worker
 ```
 
 The Dockerfile installs Ubuntu 24.04, Go, .NET 8, OpenJDK 25, Ghidra 12.2 and
