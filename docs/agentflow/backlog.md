@@ -31,10 +31,10 @@ Ghidra work is expected once the FreeSociety3/Civ3 extraction work is done, and 
 - Decide whether the builder gets Docker (needs `sudo`; would also test the Linux native-daemon path).
 
 ## Operations
-- **Upgrade opencode on the builder** (1.19.6 against 2.4.0 on the Mac). The 1.x client retries a 429 and the stage hangs.
 - **Builder coordinator/kilo failure** (`kilo auth.json missing`). Global and unrelated to the work above.
-- **Remove the temporary `smoke-op` operator keys** from both nodes' `~/.unified-webapp.json` once hand testing is done (the smoke
-  scripts need them until then).
+- **Smoke operator keys.** The smoke scripts need an operator key on each node (the move routes require one). The `smoke-op` entries stay
+  in both nodes' `~/.unified-webapp.json`, but their plaintext keys lived in `/tmp/afk*` and were removed on 2026-12-01. Before the next smoke run,
+  mint new keys and point `AFS_MAC_KEYFILE`/`AFS_BLD_KEYFILE` (`scripts/peer-split/spec.env`) at a stable path outside `/tmp`.
 - **Reset agentflow and drop all project shards** on both nodes together, after a fresh DB backup and a check of what lives in the
   shards (peer pairing and grants, model and seat config) against the main DB and the JSON config.
 
