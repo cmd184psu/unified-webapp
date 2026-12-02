@@ -102,7 +102,7 @@ export function ProjectsPage() {
           <input
             placeholder="PREFIX"
             value={key}
-            maxLength={4}
+            maxLength={8}
             onChange={(e) => setKey(e.target.value.toUpperCase())}
             onKeyDown={(e) => e.key === "Enter" && add()}
             style={{ width: 110, textTransform: "uppercase" }}
@@ -215,7 +215,7 @@ function ProjectEditRow({
       />
       <input
         value={key}
-        maxLength={4}
+        maxLength={8}
         onChange={(e) => setKey(e.target.value.toUpperCase())}
         style={{ width: 110, textTransform: "uppercase" }}
       />

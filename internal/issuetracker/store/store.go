@@ -120,15 +120,20 @@ func (s *Store) ListTeams() ([]models.Team, error) {
 	return out, rows.Err()
 }
 
-// validKey enforces a 3-4 character all-caps project prefix (e.g. ENG, PLAT).
+// validKey enforces a 3-8 character all-caps project prefix (e.g. ENG, PLAT,
+// FS3, UNIFIED). Letters and digits are allowed; the first character must be a
+// letter so the TEAM-123 identifier stays unambiguous. The identifier lookup
+// splits on the first "-", which neither letters nor digits can contain.
 func validKey(key string) (string, error) {
 	k := strings.ToUpper(strings.TrimSpace(key))
-	if len(k) < 3 || len(k) > 4 {
-		return "", fmt.Errorf("prefix must be 3-4 characters")
+	if len(k) < 3 || len(k) > 8 {
+		return "", fmt.Errorf("prefix must be 3-8 characters")
 	}
-	for _, c := range k {
-		if c < 'A' || c > 'Z' {
-			return "", fmt.Errorf("prefix must contain only letters")
+	for i, c := range k {
+		isLetter := c >= 'A' && c <= 'Z'
+		isDigit := c >= '0' && c <= '9'
+		if !isLetter && !(isDigit && i > 0) {
+			return "", fmt.Errorf("prefix must be letters and digits, starting with a letter")
 		}
 	}
 	return k, nil

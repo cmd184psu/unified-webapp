@@ -14,10 +14,10 @@ CREATE TABLE IF NOT EXISTS users (
 -- One account per LDAP username (demo users keep an empty username).
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username) WHERE username != '';
 
--- A team owns a 3-letter prefix and an incrementing counter for issue numbers.
+-- A team owns a 3-8 character prefix and an incrementing counter for issue numbers.
 CREATE TABLE IF NOT EXISTS teams (
     id          TEXT PRIMARY KEY,
-    key         TEXT NOT NULL UNIQUE,            -- 3 letter prefix, e.g. ENG
+    key         TEXT NOT NULL UNIQUE,            -- 3-8 char prefix (letters/digits, starts with a letter), e.g. ENG, FS3
     name        TEXT NOT NULL,
     color       TEXT NOT NULL DEFAULT '#6e79d6',
     counter     INTEGER NOT NULL DEFAULT 0,      -- last used issue number
