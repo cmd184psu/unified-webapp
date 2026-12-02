@@ -32,9 +32,8 @@ Ghidra work is expected once the FreeSociety3/Civ3 extraction work is done, and 
 
 ## Operations
 - **Builder coordinator/kilo failure** (`kilo auth.json missing`). Global and unrelated to the work above.
-- **Smoke operator keys.** The smoke scripts need an operator key on each node (the move routes require one). The `smoke-op` entries stay
-  in both nodes' `~/.unified-webapp.json`, but their plaintext keys lived in `/tmp/afk*` and were removed on 2026-12-01. Before the next smoke run,
-  mint new keys and point `AFS_MAC_KEYFILE`/`AFS_BLD_KEYFILE` (`scripts/peer-split/spec.env`) at a stable path outside `/tmp`.
+- **Smoke operator key.** One semi-permanent key, `smoke-op`, is registered on both nodes (only its hash is in `~/.unified-webapp.json`).
+  The plaintext is in `~/.agentflow_api_key` on the Mac (mode 0400), which the smoke scripts read by default. It is not rotated.
 - **Reset agentflow and drop all project shards** on both nodes together, after a fresh DB backup and a check of what lives in the
   shards (peer pairing and grants, model and seat config) against the main DB and the JSON config.
 
