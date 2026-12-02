@@ -555,13 +555,20 @@ func TestNoPushAndNoShell(t *testing.T) {
 
 	files, _ := filepath.Glob("*.go")
 	bad := regexp.MustCompile(`"push"|"sh"|"bash"|"-c"[^,]|"-c",\s*"[^"=]*"`)
+	// publish.go is the one file allowed to name "push" (owner decision, GIT4 as revised 2026-11-29); it still may not
+	// shell out. Everything it pushes is covered by publish_test.go.
+	badInPublish := regexp.MustCompile(`"sh"|"bash"|"-c"[^,]|"-c",\s*"[^"=]*"`)
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
 			continue
 		}
+		re := bad
+		if f == "publish.go" {
+			re = badInPublish
+		}
 		b, _ := os.ReadFile(f)
 		for n, line := range strings.Split(string(b), "\n") {
-			if bad.MatchString(line) && !strings.Contains(line, `"-c", "filter."`) {
+			if re.MatchString(line) && !strings.Contains(line, `"-c", "filter."`) {
 				t.Errorf("%s:%d forbidden literal: %s", f, n+1, line)
 			}
 		}

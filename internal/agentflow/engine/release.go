@@ -28,6 +28,8 @@ const (
 
 // ReleaseView describes delivery to the project's local release branch.
 type ReleaseView struct {
+	// Published is true once the release branch has been pushed to the project's publish remote.
+	Published bool                     `json:"published,omitempty"`
 	State     string                   `json:"state"`
 	Branch    string                   `json:"branch"`
 	Candidate *gitsvc.ReleaseCandidate `json:"candidate,omitempty"`
@@ -67,6 +69,9 @@ func (e *Engine) ReleaseStatus(ctx context.Context, effort int64) (*ReleaseView,
 	if ev.Action == eventReleaseResumed {
 		out.State = "prepared"
 	}
+	if pub, err := e.deps.Store.LatestEffortEvent(ctx, effort, eventReleasePublished); err == nil && pub.ID != 0 {
+		out.Published = true
+	}
 	return &out, nil
 }
 
@@ -96,7 +101,10 @@ func (e *Engine) completeRelease(ctx context.Context, p store.Project, ef model.
 	}
 	s, g := e.deps.Store, e.deps.Git
 	if ev, err := s.LatestReleaseEvent(ctx, ef.ID, eventReleaseMerged); err != nil || ev.ID != 0 {
-		return err == nil, err
+		if err != nil {
+			return false, err
+		}
+		return e.finishRelease(ctx, p, ef)
 	}
 	if ok, err := e.releaseAllowed(ctx, p.Slug); err != nil || !ok {
 		return false, err
@@ -136,6 +144,9 @@ func (e *Engine) completeRelease(ctx context.Context, p store.Project, ef model.
 		return block("The effort has no integration branch to release.")
 	}
 
+	if ok, _, err := e.syncRelease(ctx, p, ef.ID, false); err != nil || !ok {
+		return false, err
+	}
 	prepared, err := s.LatestReleaseEvent(ctx, ef.ID, eventReleasePrepared)
 	if err != nil {
 		return false, err
@@ -274,6 +285,11 @@ func (e *Engine) advancePreparedRelease(ctx context.Context, p store.Project, ef
 	if ok, err := e.releaseAllowed(ctx, p.Slug); err != nil || !ok {
 		return false, err
 	}
+	// The remote may have moved while the candidate was verified and reviewed. If syncing changed the release branch, the
+	// candidate is stale: the next pass prepares it again against the new tip.
+	if ok, moved, err := e.syncRelease(ctx, p, ef.ID, true); err != nil || !ok || moved {
+		return false, err
+	}
 	err = e.deps.Git.AdvanceRelease(ctx, p.RepoPath, plan.Branch, plan.SourceBranch, plan.Candidate)
 	switch {
 	case errors.Is(err, gitsvc.ErrReleaseCheckedOut):
@@ -283,11 +299,14 @@ func (e *Engine) advancePreparedRelease(ctx context.Context, p store.Project, ef
 	case err != nil:
 		return block("Could not advance the release branch: " + clip(err.Error(), 400))
 	}
-	return true, e.noteEffort(ctx, SystemActor, eventReleaseMerged, ef.ID, struct {
+	if err := e.noteEffort(ctx, SystemActor, eventReleaseMerged, ef.ID, struct {
 		ReleaseView
 		Verification int64 `json:"verification_stage"`
 		Review       int64 `json:"review_stage"`
-	}{ReleaseView: ReleaseView{Branch: plan.Branch, Candidate: &plan.Candidate}, Verification: verified.ID, Review: reviewed.ID})
+	}{ReleaseView: ReleaseView{Branch: plan.Branch, Candidate: &plan.Candidate}, Verification: verified.ID, Review: reviewed.ID}); err != nil {
+		return false, err
+	}
+	return e.finishRelease(ctx, p, ef)
 }
 
 // Release review is a fresh session. Exclude models that performed work and

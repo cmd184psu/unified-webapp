@@ -370,6 +370,9 @@ func TestPushInstructions(t *testing.T) {
 // The one exception is the coordinator module for the hand-run seats (AF-13):
 // like coordinator.py it pushes a merge that passed its gates to the repository's
 // base branch, and only when coord.json sets push for that repository.
+// The second exception is gitsvc/publish.go (owner decision, GIT4 as revised 2026-11-29: the engine publishes the project's
+// release branch). It pushes only the validated release branch without force, and deletes remote copies of merged branches
+// agentflow itself created or adopted; main, master and agentflow's own namespaces are refused (publish_test.go).
 func TestPushOnlyInInstructions(t *testing.T) {
 	root := filepath.Join("..")
 	fset := token.NewFileSet()
@@ -386,7 +389,7 @@ func TestPushOnlyInInstructions(t *testing.T) {
 			if !ok || lit.Kind != token.STRING {
 				return true
 			}
-			if lit.Value == `"push"` && filepath.ToSlash(p) != "../coord/git.go" {
+			if lit.Value == `"push"` && filepath.ToSlash(p) != "../coord/git.go" && filepath.ToSlash(p) != "../gitsvc/publish.go" {
 				t.Errorf("%s: push literal: %s", fset.Position(lit.Pos()), lit.Value)
 			}
 			return true

@@ -99,6 +99,10 @@ type ProjectView struct {
 	// BaseBranch is the branch a new effort starts from (AF-15); empty uses HEAD.
 	BaseBranch    string `json:"base_branch"`
 	ReleaseBranch string `json:"release_branch"`
+	// PublishRemote is the git remote the release branch is synced from and published to; empty keeps delivery local.
+	PublishRemote string `json:"publish_remote"`
+	// KeepMergedBranches stops the retirement of an effort's branches once the release branch contains them.
+	KeepMergedBranches bool `json:"keep_merged_branches"`
 	// AllowSameFamilyReview lets the worker's own model family, or the worker's own model, review (test projects only; the UI warns).
 	AllowSameFamilyReview bool `json:"allow_same_family_review"`
 	// MaxRunningEfforts caps concurrently running efforts (AF-15).
@@ -125,7 +129,7 @@ func (a *API) projectView(ctx context.Context, p store.Project) (ProjectView, er
 		Slug: p.Slug, RepoPath: p.RepoPath, ModelScope: p.ModelScope, FeedbackCmds: p.FeedbackCmds, DefinitionOfDone: p.DefinitionOfDone, Limits: p.Limits, Cleanup: p.CleanupEnabled,
 		Toolchains: p.Toolchains, FeedbackEnv: p.FeedbackEnv, RequiredFeedbackEnv: p.RequiredFeedbackEnv, WorkerEnv: p.WorkerEnv, VerifyInCopy: p.VerifyInCopy,
 		Sandbox: p.Sandbox, DockerImage: p.DockerImage, DockerNetwork: p.DockerNetwork, DockerMounts: p.DockerMounts, DockerSELinux: p.DockerSELinux,
-		BaseBranch: p.BaseBranch, ReleaseBranch: p.ReleaseBranch, AllowSameFamilyReview: p.AllowSameFamilyReview, MaxRunningEfforts: p.MaxRunningEfforts,
+		BaseBranch: p.BaseBranch, ReleaseBranch: p.ReleaseBranch, PublishRemote: p.PublishRemote, KeepMergedBranches: p.KeepMergedBranches, AllowSameFamilyReview: p.AllowSameFamilyReview, MaxRunningEfforts: p.MaxRunningEfforts,
 		Created: p.Created.UnixMilli(), Updated: p.Updated.UnixMilli(),
 		RunState: a.deps.Engine.Runs().State(p.Slug), Remembered: model.RunStopped,
 		StopReason: a.deps.Engine.Runs().StopReason(p.Slug),
@@ -279,6 +283,8 @@ type projectBody struct {
 	DockerSELinux         *bool              `json:"docker_selinux"`
 	BaseBranch            *string            `json:"base_branch"`
 	ReleaseBranch         *string            `json:"release_branch"`
+	PublishRemote         *string            `json:"publish_remote"`
+	KeepMergedBranches    *bool              `json:"keep_merged_branches"`
 	AllowSameFamilyReview *bool              `json:"allow_same_family_review"`
 	MaxRunning            *int               `json:"max_running_efforts"`
 	// DefinitionOfDone is a list, or null to go back to the derived one.
@@ -341,6 +347,12 @@ func (b projectBody) apply(p *store.Project) error {
 	}
 	if b.ReleaseBranch != nil {
 		p.ReleaseBranch = *b.ReleaseBranch
+	}
+	if b.PublishRemote != nil {
+		p.PublishRemote = strings.TrimSpace(*b.PublishRemote)
+	}
+	if b.KeepMergedBranches != nil {
+		p.KeepMergedBranches = *b.KeepMergedBranches
 	}
 	if b.AllowSameFamilyReview != nil {
 		p.AllowSameFamilyReview = *b.AllowSameFamilyReview

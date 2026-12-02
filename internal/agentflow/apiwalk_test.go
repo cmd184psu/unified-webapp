@@ -330,7 +330,8 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 		t.Fatalf("queue: %v", err)
 	}
 	ok("POST", base+"/yolo", `{"on":false}`, 0)
-	ok("POST", base+"/queue/seed", `{"tasks":[]}`, 403) // not a smoke-* project
+	ok("POST", base+"/adopt-branch", `{"branch":"feature/none"}`, 400) // the walk project has no release branch to merge into
+	ok("POST", base+"/queue/seed", `{"tasks":[]}`, 403)                // not a smoke-* project
 	ok("POST", base+"/queue/approve", `{"hash":`+strconv.Quote(q.Hash)+`}`, 200)
 
 	// AF-15: park the prepared effort, list the backlog, and return it.

@@ -20,6 +20,7 @@ func (a *API) registerTasks(mux muxer) {
 	mux.HandleFunc("POST "+e+"/tasks/{key}/resolution/apply", a.applyResolution)
 	mux.HandleFunc("POST "+e+"/tasks/{key}/override", a.overrideTask)
 	mux.HandleFunc("POST "+e+"/abandon", a.abandonEffort)
+	mux.HandleFunc("POST "+e+"/adopt-branch", a.adoptBranch)
 	mux.HandleFunc("GET "+e+"/git-commands", a.gitCommands)
 	mux.HandleFunc("POST "+e+"/yolo", a.setYOLO)
 	mux.HandleFunc("GET /api/yolo/invariants", a.yoloInvariants)
@@ -305,6 +306,32 @@ func (a *API) overrideTask(w http.ResponseWriter, r *http.Request) {
 func (a *API) taskChanged(w http.ResponseWriter, r *http.Request, ef model.Effort, key string) {
 	a.emit("task.update", map[string]any{"project": ef.Project, "effort": ef.ID, "task": key})
 	a.getTask(w, r)
+}
+
+// adoptBranch makes an existing feature branch the effort's own, so agentflow resumes it instead of starting a new branch.
+func (a *API) adoptBranch(w http.ResponseWriter, r *http.Request) {
+	ef, ok := a.loadEffort(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Branch string `json:"branch"`
+		Remote string `json:"remote"`
+	}
+	if !decodeBody(w, r, &body, false) {
+		return
+	}
+	branch := strings.TrimSpace(body.Branch)
+	if branch == "" {
+		badRequest(w, "branch", "required")
+		return
+	}
+	if _, err := a.deps.Engine.AdoptBranch(r.Context(), actorOf(r), ef.ID, branch, strings.TrimSpace(body.Remote)); err != nil {
+		writeErr(w, err)
+		return
+	}
+	a.emit("effort.update", map[string]any{"project": ef.Project, "effort": ef.ID})
+	a.respondEffort(w, r, ef.ID, http.StatusOK)
 }
 
 func (a *API) abandonEffort(w http.ResponseWriter, r *http.Request) {

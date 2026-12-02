@@ -16,6 +16,14 @@ Design: `peer-project-ownership.md`. Built so far: a moved effort completes when
   working copy. Same flow as the owner's own cleanup, no special case.
 - **Move single efforts when the laptop is hot, and an emergency "move all".**
 
+## Consolidation branch
+Built: `consolidation-branch.md`. Still to do:
+- **UI fields** for `publish_remote` and `keep_merged_branches` on the project form (they are API-only today).
+- **Remote health.** Show whether the publish remote answers (`CheckRemote` exists) in project health, and run it as the pilot's preflight.
+- **Create a missing release branch** from the base branch instead of blocking the release.
+- **Retire adopted branches that were merged by hand** (the sweep only covers efforts that completed through a release).
+- **Abandoned efforts' branches.** Abandoning cleans the effort's own branches; it does not look for older leftovers.
+
 ## Docker sandbox (AF-12)
 Built and reviewed, not exercised: no project uses it, Colima is stopped on the Mac, the builder has no Docker. Keep it, because
 Ghidra work is expected once the FreeSociety3/Civ3 extraction work is done, and C# may follow. Before that work starts:

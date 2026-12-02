@@ -66,6 +66,12 @@ type Project struct {
 	BaseBranch string
 	// ReleaseBranch is the local branch that receives explicitly requested release merges.
 	ReleaseBranch string
+	// PublishRemote names the git remote the release branch is synced from and published to after a release merge. Empty keeps
+	// delivery local. Only the release branch is ever pushed, fast-forward only; never main or master.
+	PublishRemote string
+	// KeepMergedBranches turns off the retirement of an effort's branches (local and, when published, remote) once the release
+	// branch contains them. The zero value retires them.
+	KeepMergedBranches bool
 	// AllowSameFamilyReview lets a reviewer from the worker's own model family, or the worker's own model, review a task when no
 	// independent reviewer exists. It exists for tests on a single local model and is shown as a warning in the UI.
 	AllowSameFamilyReview bool
@@ -128,6 +134,14 @@ func (s *Store) validateProject(p Project) (resolved string, err error) {
 	if p.ReleaseBranch != "" {
 		if err := gitsvc.ValidateReleaseBranch(p.ReleaseBranch); err != nil {
 			return "", Invalid("release_branch", err.Error())
+		}
+	}
+	if p.PublishRemote != "" {
+		if p.ReleaseBranch == "" {
+			return "", Invalid("publish_remote", "needs a release_branch to publish")
+		}
+		if err := gitsvc.ValidateRemoteName(p.PublishRemote); err != nil {
+			return "", Invalid("publish_remote", err.Error())
 		}
 	}
 	for i, c := range p.FeedbackCmds {
@@ -477,8 +491,8 @@ func (s *Store) CreateProject(ctx context.Context, actor string, p Project) erro
 		}
 		now := time.Now().UnixMilli()
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO projects (slug, repo_path, model_scope, feedback_cmds_json, definition_of_done_json, cleanup_enabled, toolchains_json, feedback_env_json, worker_env_json, verify_in_copy, sandbox, docker_image, docker_network, docker_mounts_json, docker_selinux, base_branch, release_branch, allow_same_family_review, max_running_efforts, created, updated)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, p.Slug, repo, p.ModelScope, fb, dod, b2i(p.CleanupEnabled), tl, env, wenv, b2i(p.VerifyInCopy), sandboxMode(p), p.DockerImage, dockerNetwork(p), dm, b2i(p.DockerSELinux), p.BaseBranch, p.ReleaseBranch, b2i(p.AllowSameFamilyReview), maxRunning(p.MaxRunningEfforts), now, now); err != nil {
+			INSERT INTO projects (slug, repo_path, model_scope, feedback_cmds_json, definition_of_done_json, cleanup_enabled, toolchains_json, feedback_env_json, worker_env_json, verify_in_copy, sandbox, docker_image, docker_network, docker_mounts_json, docker_selinux, base_branch, release_branch, publish_remote, keep_merged_branches, allow_same_family_review, max_running_efforts, created, updated)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, p.Slug, repo, p.ModelScope, fb, dod, b2i(p.CleanupEnabled), tl, env, wenv, b2i(p.VerifyInCopy), sandboxMode(p), p.DockerImage, dockerNetwork(p), dm, b2i(p.DockerSELinux), p.BaseBranch, p.ReleaseBranch, p.PublishRemote, b2i(p.KeepMergedBranches), b2i(p.AllowSameFamilyReview), maxRunning(p.MaxRunningEfforts), now, now); err != nil {
 			return err
 		}
 		if err := writeProjectBody(ctx, tx, p); err != nil {
@@ -537,8 +551,8 @@ func (s *Store) UpdateProject(ctx context.Context, actor string, p Project) erro
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `
-			UPDATE projects SET repo_path = ?, model_scope = ?, feedback_cmds_json = ?, definition_of_done_json = ?, cleanup_enabled = ?, toolchains_json = ?, feedback_env_json = ?, worker_env_json = ?, verify_in_copy = ?, sandbox = ?, docker_image = ?, docker_network = ?, docker_mounts_json = ?, docker_selinux = ?, base_branch = ?, release_branch = ?, allow_same_family_review = ?, max_running_efforts = ?, updated = ?
-			WHERE slug = ?`, repo, p.ModelScope, fb, dod, b2i(p.CleanupEnabled), tl, env, wenv, b2i(p.VerifyInCopy), sandboxMode(p), p.DockerImage, dockerNetwork(p), dm, b2i(p.DockerSELinux), p.BaseBranch, p.ReleaseBranch, b2i(p.AllowSameFamilyReview), maxRunning(p.MaxRunningEfforts), time.Now().UnixMilli(), p.Slug); err != nil {
+			UPDATE projects SET repo_path = ?, model_scope = ?, feedback_cmds_json = ?, definition_of_done_json = ?, cleanup_enabled = ?, toolchains_json = ?, feedback_env_json = ?, worker_env_json = ?, verify_in_copy = ?, sandbox = ?, docker_image = ?, docker_network = ?, docker_mounts_json = ?, docker_selinux = ?, base_branch = ?, release_branch = ?, publish_remote = ?, keep_merged_branches = ?, allow_same_family_review = ?, max_running_efforts = ?, updated = ?
+			WHERE slug = ?`, repo, p.ModelScope, fb, dod, b2i(p.CleanupEnabled), tl, env, wenv, b2i(p.VerifyInCopy), sandboxMode(p), p.DockerImage, dockerNetwork(p), dm, b2i(p.DockerSELinux), p.BaseBranch, p.ReleaseBranch, p.PublishRemote, b2i(p.KeepMergedBranches), b2i(p.AllowSameFamilyReview), maxRunning(p.MaxRunningEfforts), time.Now().UnixMilli(), p.Slug); err != nil {
 			return err
 		}
 		if err := writeProjectBody(ctx, tx, p); err != nil {
@@ -553,7 +567,7 @@ func loadProjects(ctx context.Context, q querier, slug string) ([]Project, error
 	query := `SELECT p.slug, p.repo_path, p.model_scope, p.feedback_cmds_json, p.definition_of_done_json,
 		p.cleanup_enabled, p.toolchains_json, p.feedback_env_json, COALESCE(cfg.value, '[]'),
 		p.worker_env_json, p.verify_in_copy, p.sandbox, p.docker_image, p.docker_network,
-		p.docker_mounts_json, p.docker_selinux, p.base_branch, p.release_branch, p.allow_same_family_review, p.max_running_efforts, p.created, p.updated
+		p.docker_mounts_json, p.docker_selinux, p.base_branch, p.release_branch, p.publish_remote, p.keep_merged_branches, p.allow_same_family_review, p.max_running_efforts, p.created, p.updated
 		FROM projects p LEFT JOIN settings cfg ON cfg.key = ? || p.slug`
 	args := []any{requiredFeedbackEnvPrefix}
 	if slug != "" {
@@ -568,9 +582,9 @@ func loadProjects(ctx context.Context, q querier, slug string) ([]Project, error
 	for rows.Next() {
 		var p Project
 		var fb, dod, tl, env, required, wenv, dm string
-		var cleanup, inCopy, selinux, sameFam int
+		var cleanup, inCopy, selinux, sameFam, keepMerged int
 		var created, updated int64
-		if err := rows.Scan(&p.Slug, &p.RepoPath, &p.ModelScope, &fb, &dod, &cleanup, &tl, &env, &required, &wenv, &inCopy, &p.Sandbox, &p.DockerImage, &p.DockerNetwork, &dm, &selinux, &p.BaseBranch, &p.ReleaseBranch, &sameFam, &p.MaxRunningEfforts, &created, &updated); err != nil {
+		if err := rows.Scan(&p.Slug, &p.RepoPath, &p.ModelScope, &fb, &dod, &cleanup, &tl, &env, &required, &wenv, &inCopy, &p.Sandbox, &p.DockerImage, &p.DockerNetwork, &dm, &selinux, &p.BaseBranch, &p.ReleaseBranch, &p.PublishRemote, &keepMerged, &sameFam, &p.MaxRunningEfforts, &created, &updated); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -607,6 +621,7 @@ func loadProjects(ctx context.Context, q querier, slug string) ([]Project, error
 		p.CleanupEnabled = cleanup != 0
 		p.VerifyInCopy = inCopy != 0
 		p.AllowSameFamilyReview = sameFam != 0
+		p.KeepMergedBranches = keepMerged != 0
 		p.DockerSELinux = selinux != 0
 		p.Created, p.Updated = time.UnixMilli(created), time.UnixMilli(updated)
 		out = append(out, p)

@@ -463,6 +463,11 @@ func (s *Service) DeleteBranch(ctx context.Context, repo, branch string) error {
 	if _, err := s.run(ctx, repo, "branch", "-D", "--end-of-options", branch); err != nil {
 		return err
 	}
+	if s.refExists(ctx, repo, adoptedRef(branch)) {
+		if _, err := s.run(ctx, repo, "update-ref", "-d", adoptedRef(branch)); err != nil {
+			return err
+		}
+	}
 	if s.refExists(ctx, repo, ownerRef(branch)) {
 		_, err := s.run(ctx, repo, "update-ref", "-d", ownerRef(branch))
 		return err

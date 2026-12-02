@@ -1,0 +1,230 @@
+package engine
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
+	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
+)
+
+// consolidation runs one effort end to end against a project whose release branch has a bare remote. Another clone pushes
+// to the release branch before the run, so the release has to take it in.
+func consolidation(t *testing.T, mutate func(*store.Project), adopt func(repo string) string) (f *planFix, repo, remote, mainCommit string) {
+	t.Helper()
+	ctx := context.Background()
+	fastPoll(t)
+	repo = t.TempDir()
+	gitT(t, repo, "init", "-q", "-b", "main")
+	writeFile(t, filepath.Join(repo, "README"), "start\n")
+	gitT(t, repo, "add", ".")
+	gitT(t, repo, "commit", "-qm", "initial")
+	mainCommit = gitT(t, repo, "rev-parse", "HEAD")
+	gitT(t, repo, "branch", releaseTestBranch, "main")
+	remote = filepath.Join(t.TempDir(), "origin.git")
+	gitT(t, filepath.Dir(remote), "init", "-q", "--bare", "-b", "main", remote)
+	gitT(t, repo, "remote", "add", "origin", remote)
+	gitT(t, repo, "push", "-q", "origin", "main", releaseTestBranch)
+	other := filepath.Join(t.TempDir(), "other")
+	gitT(t, filepath.Dir(other), "clone", "-q", remote, other)
+	gitT(t, other, "checkout", "-q", releaseTestBranch)
+	writeFile(t, filepath.Join(other, "elsewhere.txt"), "pushed by the other node\n")
+	gitT(t, other, "add", ".")
+	gitT(t, other, "commit", "-qm", "other node")
+	gitT(t, other, "push", "-q", "origin", releaseTestBranch)
+
+	h := newHarness(t)
+	data := t.TempDir()
+	g, err := gitsvc.New(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.tweak = func(d *Deps) { d.Git, d.DataDir = g, data }
+	h.start()
+	f = seedPlanFix(t, h, repo)
+	h.eng.netEvery = -1
+	h.eng.deps.Verify = testReleaseExecutor{eng: h.eng}
+	if _, err := f.st.ApproveDoc(ctx, "owner", f.effort, model.DocFRD, 1); err != nil {
+		t.Fatal(err)
+	}
+	f.standardPool()
+	f.candidates("global", "", "worker", "gpu/m1")
+	f.candidates("global", "", "reviewer", "gpu/m1", "gpu/m2")
+	p, err := f.st.GetProject(ctx, f.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.ReleaseBranch = releaseTestBranch
+	p.PublishRemote = "origin"
+	p.FeedbackCmds = []string{"test -r README"}
+	if mutate != nil {
+		mutate(&p)
+	}
+	if err := f.st.UpdateProject(ctx, "owner", p); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.Script("planner", runner.Step{Reply: planReply})
+	f.fake.Script("compiler", runner.Step{Reply: compileOne})
+	f.fake.Script("worker", runner.Step{Reply: workerOK, Edit: func(r runner.Request) error {
+		return os.WriteFile(filepath.Join(r.Workdir, "a.txt"), []byte("from effort\n"), 0o644)
+	}})
+	f.fake.Script("reviewer", runner.Step{Reply: reviewPass}, runner.Step{Reply: acceptOK}, runner.Step{Reply: acceptOK})
+	logReleaseFailure(t, f.st, f.eng, f.effort)
+	f.startEngine()
+	if adopt != nil {
+		branch := adopt(repo)
+		if _, err := f.eng.AdoptBranch(ctx, "owner", f.effort, branch, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.eng.SetYOLO(ctx, "owner", f.effort, true, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.eng.GeneratePlan(ctx, "owner", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(model.EffortComplete)
+	return f, repo, remote, mainCommit
+}
+
+func TestConsolidationSyncsPublishesAndRetiresTheEffortBranches(t *testing.T) {
+	ctx := context.Background()
+	f, repo, remote, mainCommit := consolidation(t, nil, nil)
+
+	tip := gitT(t, repo, "rev-parse", releaseTestBranch)
+	if got := gitT(t, remote, "rev-parse", releaseTestBranch); got != tip {
+		t.Fatalf("remote %s = %s, local = %s: the release was not published", releaseTestBranch, got, tip)
+	}
+	for _, file := range []string{"a.txt", "elsewhere.txt", "README"} {
+		if gitT(t, repo, "cat-file", "-t", releaseTestBranch+":"+file) != "blob" {
+			t.Fatalf("%s is missing from the published release branch: the effort or the other node's commit was lost", file)
+		}
+	}
+	if got := gitT(t, remote, "rev-parse", "main"); got != mainCommit {
+		t.Fatalf("main moved on the remote: %s", got)
+	}
+	if got := gitT(t, repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/agentflow", "refs/heads/agentflow-task"); got != "" {
+		t.Fatalf("effort branches were not retired: %s", got)
+	}
+	receipt, err := f.eng.ReleaseStatus(ctx, f.effort)
+	if err != nil || receipt == nil || receipt.State != "merged" || !receipt.Published {
+		t.Fatalf("release receipt = %+v, %v", receipt, err)
+	}
+	ev, err := f.st.LatestEffortEvent(ctx, f.effort, eventBranchesRetired)
+	if err != nil || ev.ID == 0 || !strings.Contains(ev.DetailJSON, `"local"`) {
+		t.Fatalf("retirement receipt = %+v, %v", ev, err)
+	}
+	if got := gitT(t, repo, "symbolic-ref", "--short", "HEAD"); got != "main" {
+		t.Fatalf("operator checkout moved to %s", got)
+	}
+}
+
+func TestConsolidationKeepsBranchesWhenAsked(t *testing.T) {
+	_, repo, remote, _ := consolidation(t, func(p *store.Project) { p.KeepMergedBranches = true }, nil)
+	if got := gitT(t, repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/agentflow"); !strings.Contains(got, "agentflow/effort-") {
+		t.Fatalf("keep_merged_branches=true must leave the integration branch, got %q", got)
+	}
+	if gitT(t, remote, "rev-parse", releaseTestBranch) != gitT(t, repo, "rev-parse", releaseTestBranch) {
+		t.Fatal("the release must still be published")
+	}
+}
+
+func TestConsolidationWithoutARemoteStaysLocal(t *testing.T) {
+	_, repo, remote, _ := consolidation(t, func(p *store.Project) { p.PublishRemote = "" }, nil)
+	if gitT(t, remote, "rev-parse", releaseTestBranch) == gitT(t, repo, "rev-parse", releaseTestBranch) {
+		t.Fatal("no publish_remote: nothing may be pushed")
+	}
+	if got := gitT(t, repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/agentflow", "refs/heads/agentflow-task"); got != "" {
+		t.Fatalf("local retirement still applies without a remote: %s", got)
+	}
+}
+
+// featureBranch is somebody's own branch with work on it, made before agentflow is asked to pick it up.
+func featureBranch(repo string, t *testing.T) string {
+	t.Helper()
+	gitT(t, repo, "switch", "-qc", "feature/audio")
+	writeFile(t, filepath.Join(repo, "music.txt"), "title theme\n")
+	gitT(t, repo, "add", ".")
+	gitT(t, repo, "commit", "-qm", "start the music")
+	gitT(t, repo, "switch", "-q", "main")
+	return "feature/audio"
+}
+
+func TestAdoptedFeatureBranchIsResumedMergedAndRetired(t *testing.T) {
+	f, repo, remote, _ := consolidation(t, nil, func(repo string) string { return featureBranch(repo, t) })
+	for _, file := range []string{"music.txt", "a.txt", "elsewhere.txt"} {
+		if gitT(t, repo, "cat-file", "-t", releaseTestBranch+":"+file) != "blob" {
+			t.Fatalf("%s did not reach the release branch: the adopted work or the effort's own was lost", file)
+		}
+	}
+	if got := gitT(t, repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/feature/audio", "refs/agentflow"); got != "" {
+		t.Fatalf("the adopted branch and its markers should be retired once merged, got %q", got)
+	}
+	if gitT(t, remote, "rev-parse", releaseTestBranch) != gitT(t, repo, "rev-parse", releaseTestBranch) {
+		t.Fatal("the release was not published")
+	}
+	ef, err := f.st.GetEffort(context.Background(), f.effort)
+	if err != nil || ef.Status != model.EffortComplete {
+		t.Fatalf("effort = %+v, %v", ef, err)
+	}
+}
+
+func TestAbandoningGivesAnAdoptedBranchBackUntouched(t *testing.T) {
+	ctx := context.Background()
+	fastPoll(t)
+	repo := t.TempDir()
+	gitT(t, repo, "init", "-q", "-b", "main")
+	writeFile(t, filepath.Join(repo, "README"), "start\n")
+	gitT(t, repo, "add", ".")
+	gitT(t, repo, "commit", "-qm", "initial")
+	gitT(t, repo, "branch", releaseTestBranch, "main")
+	branch := featureBranch(repo, t)
+	tip := gitT(t, repo, "rev-parse", branch)
+
+	h := newHarness(t)
+	data := t.TempDir()
+	g, err := gitsvc.New(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.tweak = func(d *Deps) { d.Git, d.DataDir = g, data }
+	h.start()
+	f := seedPlanFix(t, h, repo)
+	p, err := f.st.GetProject(ctx, f.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.eng.AdoptBranch(ctx, "owner", f.effort, branch, ""); err == nil {
+		t.Fatal("adopting needs a release branch to merge into")
+	}
+	p.ReleaseBranch = releaseTestBranch
+	if err := f.st.UpdateProject(ctx, "owner", p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.eng.AdoptBranch(ctx, "owner", f.effort, "main", ""); err == nil {
+		t.Fatal("main must not be adoptable")
+	}
+	if _, err := f.eng.AdoptBranch(ctx, "owner", f.effort, releaseTestBranch, ""); err == nil {
+		t.Fatal("the release branch must not be adoptable")
+	}
+	if _, err := f.eng.AdoptBranch(ctx, "owner", f.effort, branch, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !g.IsAdopted(ctx, repo, branch) {
+		t.Fatal("the branch should be marked adopted")
+	}
+	if err := f.eng.AbandonEffort(ctx, "owner", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitT(t, repo, "rev-parse", branch); got != tip {
+		t.Fatalf("the abandoned effort changed or lost the adopted branch: %s", got)
+	}
+	if g.IsAdopted(ctx, repo, branch) {
+		t.Fatal("agentflow should have let go of the branch")
+	}
+}

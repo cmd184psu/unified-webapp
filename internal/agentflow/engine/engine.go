@@ -149,6 +149,10 @@ type Engine struct {
 	// submitMu makes "create stage row, submit lane job" atomic against a
 	// reconcile scan (reconcile.go).
 	submitMu sync.RWMutex
+	// netEvery spaces the consolidation branch's network steps (default 45s; negative turns the spacing off).
+	netEvery time.Duration
+	netMu    sync.Mutex
+	netAt    map[string]time.Time
 	// tickHooks run after every periodic reconcile.
 	tickHooks []func(context.Context)
 	ticker    *tickerState
@@ -223,6 +227,7 @@ func New(d Deps) (*Engine, error) {
 	// The coordinator check rides the same tick: no cron of its own (AF-19).
 	e.tickHooks = append(e.tickHooks, func(ctx context.Context) { _ = e.CoordinatorTick(ctx) })
 	e.tickHooks = append(e.tickHooks, e.watchStalls)
+	e.tickHooks = append(e.tickHooks, e.retrySweep)
 	if d.Git != nil {
 		if e.deps.Verify == nil {
 			e.deps.Verify = verifyExecutor{e}

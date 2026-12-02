@@ -299,7 +299,12 @@ func (e *Engine) removeEffortWork(ctx context.Context, proj store.Project, ef mo
 			return fmt.Errorf("remove integration worktree: %w", err)
 		}
 		if ef.IntegrationBranch != "" {
-			_ = g.DeleteBranch(ctx, proj.RepoPath, ef.IntegrationBranch)
+			if g.IsAdopted(ctx, proj.RepoPath, ef.IntegrationBranch) {
+				// Somebody's own branch: hand it back with its commits, never delete it.
+				_ = g.ReleaseAdoption(ctx, proj.RepoPath, ef.IntegrationBranch)
+			} else {
+				_ = g.DeleteBranch(ctx, proj.RepoPath, ef.IntegrationBranch)
+			}
 		}
 	}
 	return os.RemoveAll(filepath.Join(e.deps.DataDir, "baselines", strconv.FormatInt(ef.ID, 10)))
