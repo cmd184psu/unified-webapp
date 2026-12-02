@@ -1,0 +1,44 @@
+# Agentflow feature backlog
+
+Features that are wanted but not built. Newest decisions first. Each entry says why it waits and what has to happen first.
+Nothing here is scheduled. Last updated 2026-12-01.
+
+## Peer projects and moves
+Design: `peer-project-ownership.md`. Built so far: a moved effort completes when its result integrates, and the owner can cancel a move.
+
+- **Offline-peer retry window and stuck flag.** A peer that stays offline for a configurable window (default 10 minutes, set in
+  the JSON config file) turns the move into a "stuck project" that needs a human choice: claw the task back and redo it locally
+  (the peer is told to abandon; claw back is final), run what can run and suspend, or abandon. Today the cancel notice is retried
+  forever and nothing flags the stuck project.
+- **chown.** Hand ownership of a project to a peer at any time. Ownership means who shepherds the work, not who runs it. The
+  receiving node treats the project as if it had initiated it.
+- **Owner "done" ruling.** When the owner finishes a project (validated, merged), it sends the peer a delete ruling for the peer's
+  working copy. Same flow as the owner's own cleanup, no special case.
+- **Move single efforts when the laptop is hot, and an emergency "move all".**
+
+## Docker sandbox (AF-12)
+Built and reviewed, not exercised: no project uses it, Colima is stopped on the Mac, the builder has no Docker. Keep it, because
+Ghidra work is expected once the FreeSociety3/Civ3 extraction work is done, and C# may follow. Before that work starts:
+
+- **Docker doctor.** One command (and a read-only status endpoint for the UI) that checks Docker CLI and Colima are installed and
+  at a compatible version, the VM runs or can start, the daemon is reachable, the VM shares the data directory and repositories,
+  and the worker image exists and is not older than its Dockerfile. It prints the fix commands and only runs them with `--fix`.
+- **Image build script** with the Ghidra, .NET and Java versions pinned in one place and the Ghidra download checked by SHA256.
+- **Hello-world smokes through agentflow.** A project with `sandbox: docker` runs a task with the scripted fake model, and its
+  feedback command runs in the container: `dotnet run` printing hello, and Ghidra `analyzeHeadless` importing a tiny binary.
+  Skip cleanly when the doctor says Docker is not ready.
+- Run the existing container tests once for a baseline: `AGENTFLOW_DOCKER_IT=1 go test ./internal/agentflow/sandbox -run Integration -v`.
+- Decide whether the builder gets Docker (needs `sudo`; would also test the Linux native-daemon path).
+
+## Operations
+- **Upgrade opencode on the builder** (1.19.6 against 2.4.0 on the Mac). The 1.x client retries a 429 and the stage hangs.
+- **Builder coordinator/kilo failure** (`kilo auth.json missing`). Global and unrelated to the work above.
+- **Remove the temporary `smoke-op` operator keys** from both nodes' `~/.unified-webapp.json` once hand testing is done (the smoke
+  scripts need them until then).
+- **Reset agentflow and drop all project shards** on both nodes together, after a fresh DB backup and a check of what lives in the
+  shards (peer pairing and grants, model and seat config) against the main DB and the JSON config.
+
+## UI
+- **Seats page and UI redesign.** The UI has not been aligned with the API since the merge. The Mac served a stale Nov 29 build
+  until 2026-12-01 (now served from `web/agentflow`); check how it renders against the current API.
+- Peer-seat UI is not wired (cross-node seat management backend is merged).
