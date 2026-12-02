@@ -61,3 +61,18 @@ Owner idea, 2026-12-02. Replace "attach AF to an external tmux session" with a t
 - **Secondary source (owner's own code): `tmuxim`** ("tmux improved", Go, no CGO): ring buffer, PTY handling, session server, wire protocol. Standalone at `/opt/tmuxim` (63 uncommitted files, phase 2 in git log) and as a module in `/opt/cli-tools` (`internal/module/tmuxim`). Owner thinks tmuxim may be too weak on its own; use as a starting point for the session registry and ring buffer, not the whole design.
 - **Emulator choice (for the FRD):** evaluate existing Go vt/terminal-state libraries before writing one; the fallback is a ring buffer with ANSI stripped, which cannot show cursor-addressed screens.
 - Not started. Needs an FRD (session lifecycle, auth on the websocket, reconnect/detach semantics, capture API, nudge policy hooks). Related: seat nudge hardening (vary text, rate limit) in the Seats item under UI/Operations.
+
+## Issue tracker as the source of work and archive of FRDs
+
+Owner idea, 2026-12-02 (the issue tracker module exists in this binary and was activated on the Mac the same day; the coordinator board was imported into it as team `FS3`, see `~/work/backlog-cleanup/inventory/scripts/import_coordinator.py`).
+
+- **Direction:** new work is created as an issue in the tracker. AF pulls issues/FRDs from it (a connector, or an in-process call since both are modules of one binary) instead of the owner pasting FRDs into AF. The tracker then doubles as the **archive of FRDs and their status**, in addition to being an issue tracker.
+- **Shape to design (needs an FRD):**
+  - Issue -> AF: an issue (or an issue carrying an FRD) becomes an AF effort/project task; the effort stores the issue id, the issue stores the effort id (two-way link).
+  - Status back: effort states map to issue states (`backlog`, `todo`, `in_progress`, `blocked`, `in_review`, `completed`), e.g. plan approved -> `todo`, running -> `in_progress`, needs attention -> `blocked`, release candidate awaiting the owner's smoke test -> `in_review`, merged to the release branch -> stays `in_review` until the owner closes it (AF never marks `completed` on its own).
+  - FRD storage: keep the structured FRD (the JSON AF already consumes) on the issue (description or attachment) so the archive is complete; keep revisions as comments or versions.
+  - Idempotent and safe: re-pulling must not create duplicate efforts; a deleted/edited issue must not silently change a running effort.
+  - Teams map to AF projects (FS3 -> the FS3 project, UNIFIED -> unified-webapp), so the issue identifier (`FS3-12`) is the stable reference in branch names and commit trailers.
+- **Conventions already in the data:** imported coordinator items use `[ID] title` titles, tags `coordinator-frd` / `coordinator-task` / `folder-*`, and `in_review` + tag `dev-mentions-id` where origin/dev commit messages mention the id (probably done, owner to confirm). The importer never sets `completed`.
+- **Open questions:** who writes the FRD (owner by hand, FRD-writer agent from a one-line issue); whether AF may create issues itself (follow-ups, review findings, "unresolved backlog" items) and under which team; auth between the modules (same process, so likely none); how the 292 imported backlog items get triaged against dev before anything is fed to AF.
+- **Related:** the AF "redundant entries / unresolved backlog" misfire the owner saw on 2026-11-24 (screenshot) is exactly what a single tracker with dedup-by-id should prevent.
