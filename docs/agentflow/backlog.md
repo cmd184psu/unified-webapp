@@ -49,3 +49,14 @@ Ghidra work is expected once the FreeSociety3/Civ3 extraction work is done, and 
 - **Seats page and UI redesign.** The UI has not been aligned with the API since the merge. The Mac served a stale Nov 29 build
   until 2026-12-01 (now served from `web/agentflow`); check how it renders against the current API.
 - Peer-seat UI is not wired (cross-node seat management backend is merged).
+
+## Internal terminal (browser seats on our own tmux)
+
+Owner idea, 2026-12-02. Replace "attach AF to an external tmux session" with a terminal AF owns:
+
+- The owner opens agentflow in a browser and creates a **seat** by opening a websocket-backed terminal inside agentflow (like multissh does). That session starts inside an AF-internal tmux-like session manager, so it survives a browser close or a crash and can be reattached.
+- AF drives it over the same websocket: send keys, capture the screen. This takes the host terminal out of the equation and gives AF direct control over Freebuff-style seats (nudging cadence, wording variance, screen reads).
+- **Why:** capturing a pane on the Linux builder crashes tmux (known; see memory "No tmux capture on builder"). An internal session layer removes that failure mode.
+- **Code to reuse (owner's own):** `tmuxim` ("tmux improved", Go, CGO_ENABLED=0). Standalone at `/opt/tmuxim` (daemon, session server, ring buffer, PTY, wire protocol, e2e; 63 uncommitted files, phase 2 in git log) and as a module inside `/opt/cli-tools` (`internal/module/tmuxim`, FRD §5.7, docs/modules/tmuxim.md). Decide which is canonical before copying.
+- **Known gap:** tmuxim deliberately has no internal screen emulator (ring buffer of raw output only). AF needs "what is on screen now" for seats, so add a terminal-state layer (vt emulation) or capture from the ring buffer with ANSI stripped; decide in the FRD.
+- Not started. Needs an FRD (session lifecycle, auth on the websocket, reconnect/detach semantics, capture API, nudge policy hooks). Related: seat nudge hardening (vary text, rate limit) in the Seats item under UI/Operations.
