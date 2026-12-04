@@ -58,6 +58,8 @@ func newSeats(dataDir string, git *gitsvc.Service, st *store.Store) *seats {
 			NudgeMinGap:    30 * time.Second,
 			NudgeHourlyMax: 12,
 			EngagedStall:   5 * time.Minute,
+			// What was typed and when survives a restart, so a restart can never repeat a nudge or reset the limits.
+			NudgeStateFile: filepath.Join(dataDir, "seat-nudges.json"),
 		},
 		chat: &botchatseat.Adapter{
 			Settings: func(ctx context.Context) (string, string) {
