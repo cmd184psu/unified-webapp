@@ -293,7 +293,7 @@ func (e *Engine) advancePreparedRelease(ctx context.Context, p store.Project, ef
 	err = e.deps.Git.AdvanceRelease(ctx, p.RepoPath, plan.Branch, plan.SourceBranch, plan.Candidate)
 	switch {
 	case errors.Is(err, gitsvc.ErrReleaseCheckedOut):
-		return block("Release branch is checked out or busy: " + plan.Branch)
+		return block("Release branch is checked out or busy: " + plan.Branch + releaseWhy(err))
 	case errors.Is(err, gitsvc.ErrReleaseStale):
 		return block("Release branch or candidate moved. The current tips must be verified and reviewed.")
 	case err != nil:
@@ -420,4 +420,12 @@ func (e *Engine) releaseReviewPrompt(ctx context.Context, st model.Stage) (strin
 	text = strings.ReplaceAll(text, "{{ENGINE_CHECKS}}", checks)
 	text = strings.ReplaceAll(text, "{{FRD_JSON}}", compactJSON(doc.JSON))
 	return fmt.Sprintf("Review release candidate %s for local branch %s. The destination previously pointed to %s; the effort tip is %s. Check the combined tree for integration regressions.\n\n", plan.Candidate.Commit, plan.Branch, plan.Candidate.Base, plan.Candidate.Source) + text, nil
+}
+
+// releaseWhy adds the reason a release checkout was refused, when there is one a person can act on.
+func releaseWhy(err error) string {
+	if errors.Is(err, gitsvc.ErrReleaseCheckoutUnclean) {
+		return " (" + clip(strings.TrimPrefix(err.Error(), gitsvc.ErrReleaseCheckedOut.Error()+": "), 300) + "). Commit or stash the changes; the release resumes by itself."
+	}
+	return ""
 }

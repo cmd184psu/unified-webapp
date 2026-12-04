@@ -73,7 +73,7 @@ func (e *Engine) syncRelease(ctx context.Context, p store.Project, effort int64,
 	case errors.Is(err, gitsvc.ErrRemoteUnreachable):
 		return block("Cannot reach " + p.PublishRemote + " to sync " + p.ReleaseBranch + ": " + clip(err.Error(), 300))
 	case errors.Is(err, gitsvc.ErrReleaseCheckedOut):
-		return block("Release branch is checked out or busy: " + p.ReleaseBranch)
+		return block("Release branch is checked out or busy: " + p.ReleaseBranch + releaseWhy(err))
 	case err != nil:
 		return block("Could not sync " + p.ReleaseBranch + " from " + p.PublishRemote + ": " + clip(err.Error(), 300))
 	}
