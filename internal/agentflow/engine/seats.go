@@ -124,6 +124,11 @@ func (e *Engine) seatResultWaits(ctx context.Context, last model.Stage) bool {
 	return last.Outcome != "" && last.Outcome != OutcomeDiscarded && !IsInfra(last.Outcome)
 }
 
+// SetSeats injects the seat control after engine creation (used by tests).
+func (e *Engine) SetSeats(seats SeatControl) {
+	e.deps.Seats = seats
+}
+
 // sweepSeats ends the seat sessions whose stage is closed.
 func (e *Engine) sweepSeats(ctx context.Context) {
 	if e.deps.Seats == nil {
