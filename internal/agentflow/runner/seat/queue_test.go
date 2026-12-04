@@ -397,3 +397,54 @@ func TestSilentSeatRaisesAttentionAfterTheLastNudge(t *testing.T) {
 	cancel()
 	get(t, ch)
 }
+
+// The engine answers a rejected reply with a corrective follow-up: the same stage, a new prompt. A queue seat must get
+// a fresh block and nudge for it, not be treated as an adopted stage that has nothing left to do.
+func TestCorrectiveFollowUpStartsAFreshQueueRound(t *testing.T) {
+	a, fm, queue := queueSeat(t, "react")
+	req := queueReq(t, "worker")
+	if _, err := a.Run(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	second := req
+	second.PromptPath = filepath.Join(req.StageDir, "corrective.md")
+	if err := os.WriteFile(second.PromptPath, []byte("Your previous reply could not be accepted: unknown field. Reply again."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := a.Run(ctx, second); err != nil {
+		t.Fatalf("the corrective round never ran: %v", err)
+	}
+	typed := strings.Join(fm.TypedInto(ownerSession), "|")
+	if strings.Count(typed, "check your queue") != 2 {
+		t.Fatalf("each round is nudged once, typed %q", typed)
+	}
+	if got := readFile(t, queue); strings.Contains(got, "agentflow stage") {
+		t.Fatalf("the corrective block must be gone when the round ends: %q", got)
+	}
+}
+
+func TestRestartWithTheSamePromptStillAdopts(t *testing.T) {
+	a, _, queue := queueSeat(t, "deaf")
+	req := queueReq(t, "worker")
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := runAsync(a, ctx, req)
+	waitFor(t, "the block", func() bool { return strings.Contains(readFile(t, queue), "agentflow stage 42 begin") })
+	cancel()
+	get(t, ch)
+	events := []string{}
+	req.OnEvent = func(e runner.Event) { events = append(events, e.Type) }
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	ch2 := runAsync(a, ctx2, req)
+	waitFor(t, "adoption", func() bool {
+		for _, e := range events {
+			if e == "seat.adopted" {
+				return true
+			}
+		}
+		return false
+	})
+	cancel2()
+	get(t, ch2)
+}
