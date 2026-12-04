@@ -362,7 +362,9 @@ func (a *API) peerSeatNudge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	journal := a.peerSeatJournalFor()
-	receipt, replay, err := journal.begin(peer, body.RequestID, cs, "nudge")
+	inboundHash, _ := a.deps.Store.InboundKeyHash(r.Context(), peer)
+	ref := peerSeatRequestRef{direction: "incoming", peer: peer, id: body.RequestID, pairingID: sha256Hex(inboundHash)}
+	receipt, replay, err := journal.begin(ref, cs, "nudge")
 	if errors.Is(err, errPeerSeatRequestConflict) {
 		writeJSON(w, http.StatusConflict, errorBody{Error: "that request id belongs to another seat or node"})
 		return
@@ -402,7 +404,7 @@ func (a *API) peerSeatNudge(w http.ResponseWriter, r *http.Request) {
 			result.Status, result.Detail = "failed", "the nudge could not be typed"
 		}
 	}
-	_ = journal.finish(peer, body.RequestID, result)
+	_ = journal.finish(ref, result)
 	writeJSON(w, http.StatusOK, peerSeatResultFromReceipt(a.nodeName(), result))
 }
 
@@ -708,7 +710,8 @@ func (a *API) peerSeatProxyNudge(w http.ResponseWriter, r *http.Request) {
 	}
 	cs := r.PathValue("callsign")
 	journal := a.peerSeatJournalFor()
-	receipt, replay, err := journal.begin(p.Name, body.RequestID, cs, "nudge")
+	ref := peerSeatRequestRef{direction: "outgoing", peer: p.Name, id: body.RequestID, pairingID: sha256Hex(sha256Hex(key))}
+	receipt, replay, err := journal.begin(ref, cs, "nudge")
 	if errors.Is(err, errPeerSeatRequestConflict) {
 		writeJSON(w, http.StatusConflict, errorBody{Error: "that request id belongs to another seat or node"})
 		return
@@ -740,13 +743,13 @@ func (a *API) peerSeatProxyNudge(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			receipt.Status, receipt.Detail = status, detail
-			_ = journal.finish(p.Name, body.RequestID, receipt)
+			_ = journal.finish(ref, receipt)
 			writeJSON(w, he.StatusCode, map[string]any{"error": detail, "status": status, "request_id": body.RequestID})
 			return
 		}
 		receipt.Status = "uncertain"
 		receipt.Detail = "the peer did not answer; delivery is uncertain"
-		_ = journal.finish(p.Name, body.RequestID, receipt)
+		_ = journal.finish(ref, receipt)
 		writeJSON(w, http.StatusBadGateway, map[string]any{
 			"error":  "the peer did not answer; delivery is uncertain; retry the same request_id to reconcile",
 			"status": "uncertain", "request_id": body.RequestID,
@@ -755,7 +758,7 @@ func (a *API) peerSeatProxyNudge(w http.ResponseWriter, r *http.Request) {
 	}
 	out.Node = p.Name
 	receipt.Status, receipt.Delivered, receipt.Typed, receipt.Detail, receipt.At = out.Status, out.Delivered, out.Typed, out.Detail, out.At
-	_ = journal.finish(p.Name, body.RequestID, receipt)
+	_ = journal.finish(ref, receipt)
 	writeJSON(w, http.StatusOK, out)
 }
 

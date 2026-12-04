@@ -77,8 +77,6 @@ func newPeerSeatJournal(dir string) *peerSeatJournal {
 	return j
 }
 
-func peerSeatKey(peer, id string) string { return peer + "|" + id }
-
 // peerSeatRefKey is the journal key for a ref. Direction and pairing id are part of the
 // key, so an incoming and an outgoing request with the same id never overwrite each other.
 func peerSeatRefKey(ref peerSeatRequestRef) string {
@@ -97,7 +95,7 @@ func (j *peerSeatJournal) refConflictLocked(ref peerSeatRequestRef) bool {
 			continue
 		}
 		// Legacy peer|id entry: never migrated or replayed.
-		if key == peerSeatKey(cur.Peer, cur.ID) {
+		if key == cur.Peer+"|"+cur.ID {
 			return true
 		}
 		// Another direction: a separate request, not a conflict.
@@ -112,18 +110,11 @@ func (j *peerSeatJournal) refConflictLocked(ref peerSeatRequestRef) bool {
 	return false
 }
 
-// begin reserves a request id. The first call returns replay=false; a repeat returns the
-// recorded receipt with replay=true. An in-flight receipt is reported as uncertain, never as
-// permission to run the action again.
-func (j *peerSeatJournal) begin(peer, id, callsign, action string) (peerSeatReceipt, bool, error) {
-	return j.beginRef(peerSeatRequestRef{peer: peer, id: id}, callsign, action)
-}
-
-// beginRef reserves a request ref. The first call returns replay=false; a repeat returns the
+// begin reserves a request ref. The first call returns replay=false; a repeat returns the
 // recorded receipt with replay=true. An in-flight receipt is reported as uncertain, never as
 // permission to run the action again. A receipt from another pairing, or a legacy peer|id
 // entry, is a conflict.
-func (j *peerSeatJournal) beginRef(ref peerSeatRequestRef, callsign, action string) (peerSeatReceipt, bool, error) {
+func (j *peerSeatJournal) begin(ref peerSeatRequestRef, callsign, action string) (peerSeatReceipt, bool, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.loadErr != nil {
@@ -154,14 +145,9 @@ func (j *peerSeatJournal) beginRef(ref peerSeatRequestRef, callsign, action stri
 	return cur, false, nil
 }
 
-// finish records the terminal answer. A later duplicate returns it unchanged.
-func (j *peerSeatJournal) finish(peer, id string, result peerSeatReceipt) error {
-	return j.finishRef(peerSeatRequestRef{peer: peer, id: id}, result)
-}
-
-// finishRef records the terminal answer for a ref. A later duplicate for the same ref returns
+// finish records the terminal answer for a ref. A later duplicate for the same ref returns
 // it unchanged; another pairing or a legacy peer|id entry is a conflict.
-func (j *peerSeatJournal) finishRef(ref peerSeatRequestRef, result peerSeatReceipt) error {
+func (j *peerSeatJournal) finish(ref peerSeatRequestRef, result peerSeatReceipt) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.loadErr != nil {
