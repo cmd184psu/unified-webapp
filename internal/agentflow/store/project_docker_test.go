@@ -89,3 +89,33 @@ func TestProjectDefaultSandboxIsHost(t *testing.T) {
 		t.Fatalf("sandbox = %q, want host", got.Sandbox)
 	}
 }
+
+// A project can run its feedback commands unsandboxed; the flag defaults to off and survives an update and a reopen.
+func TestProjectUnsandboxedRoundTrips(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agentflow.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := mkRepo(t)
+	if err := s.CreateProject(ctx, "t", Project{Slug: "plain", RepoPath: repo, ModelScope: "local"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetProject(ctx, "plain")
+	if err != nil || got.Unsandboxed {
+		t.Fatalf("default must be sandboxed: %+v %v", got, err)
+	}
+	got.Unsandboxed = true
+	if err := s.UpdateProject(ctx, "t", got); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got, err = s.GetProject(ctx, "plain"); err != nil || !got.Unsandboxed || got.Sandbox != "host" {
+		t.Fatalf("after update and reopen: %+v %v", got, err)
+	}
+}

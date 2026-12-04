@@ -209,7 +209,7 @@ func (e *Engine) feedbackSpec(p store.Project, wt, admin, home string, toolchain
 	s.ExtraROBinds = slices.Clone(s.ExtraROBinds)
 	s.Worktree, s.ReadOnlyWorktree = wt, true
 	s.WorktreeGitDir = admin
-	s.Unsandboxed = p.Sandbox == "none"
+	s.Unsandboxed = p.Unsandboxed
 	s.RepoGitDir = filepath.Dir(filepath.Dir(admin))
 	s.StageHome = home
 	if err := sandbox.ApplyToolchains(&s, toolchains); err != nil {
