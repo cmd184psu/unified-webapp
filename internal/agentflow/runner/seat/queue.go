@@ -437,7 +437,23 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 					clearOwn("shown nothing new")
 				}
 			}
+			// A screen change after a nudge only suggests the seat took the task: it may as well be an error
+			// ("your session ended") or a puzzled reply. A seat that took it keeps changing its screen while it
+			// works, so an engaged stage whose screen has stood still for the stall time with no result is
+			// nudged again, within the same limits as any nudge.
+			if st.Engaged && !questionOpen && a.EngagedStall > 0 && st.Nudges < maxNudges &&
+				a.now().Sub(lastChange) >= a.EngagedStall && a.now().Sub(st.LastNudge) >= nudgeWait(prof) {
+				st.Engaged = false
+				_ = saveQueueState(req.StageDir, &st)
+				if req.OnEvent != nil {
+					req.OnEvent(runner.Event{Type: "seat.stalled", Text: fmt.Sprintf("%s showed nothing new for %s after a nudge and wrote no result; nudging again", st.Session, a.EngagedStall.Round(time.Second))})
+				}
+			}
 			if st.Engaged || questionOpen {
+				if st.Engaged && !questionOpen && a.EngagedStall > 0 && st.Nudges >= maxNudges && !silent && a.now().Sub(lastChange) >= a.EngagedStall {
+					silent = true
+					notice(runner.SeatSilent, fmt.Sprintf("The seat was nudged %d times, took the task, then showed nothing new for %s and wrote no result; attach with `%s`", st.Nudges, a.EngagedStall.Round(time.Second), attach))
+				}
 				if req.Budget > 0 && !silent && a.now().Sub(lastChange) >= req.Budget {
 					silent = true
 					if _, ok := board.Get(stage); !ok {

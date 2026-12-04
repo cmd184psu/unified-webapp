@@ -57,6 +57,7 @@ func newSeats(dataDir string, git *gitsvc.Service, st *store.Store) *seats {
 			// and at most twelve an hour to one session.
 			NudgeMinGap:    30 * time.Second,
 			NudgeHourlyMax: 12,
+			EngagedStall:   5 * time.Minute,
 		},
 		chat: &botchatseat.Adapter{
 			Settings: func(ctx context.Context) (string, string) {
