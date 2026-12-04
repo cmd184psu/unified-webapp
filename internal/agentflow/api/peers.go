@@ -252,6 +252,10 @@ func (a *API) peersList(w http.ResponseWriter, r *http.Request) {
 	// Never key material.
 	out := []map[string]any{}
 	for _, p := range peers {
+		pairingID := ""
+		if h, err := a.deps.Store.InboundKeyHash(r.Context(), p.Name); err == nil {
+			pairingID = seatPairingID(h)
+		}
 		out = append(out, map[string]any{
 			"name":                 p.Name,
 			"base_url":             p.BaseURL,
@@ -265,6 +269,7 @@ func (a *API) peersList(w http.ResponseWriter, r *http.Request) {
 			"last_error":           p.LastError,
 			"insecure_skip_verify": p.InsecureSkipVerify,
 			"delegable":            p.Delegable,
+			"seat_pairing_id":      pairingID,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"peers": out})
@@ -1006,4 +1011,9 @@ func schemaVersion(s *store.Store) int {
 func sha256Hex(s string) string {
 	h := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(h[:])
+}
+
+// seatPairingID derives a stable, one-way id from a pairing's key hash.
+func seatPairingID(keyHash string) string {
+	return sha256Hex(keyHash)
 }
