@@ -1,6 +1,6 @@
 # Mini-FRD: peer seat grants, project-confined seat stages, directional receipts
 
-Status: **DRAFT for owner review (2026-12-04). Nothing is built until this is approved.**
+Status: **APPROVED by the owner 2026-12-04 (decisions D1-D7 as proposed).**
 Story: UNIFIED-4. Acceptance test: `internal/agentflow/api/peer_seats_test.go` on branch `feature/af-seat-grants-rescue` (recovered from the 2026-11-26 bundles; it is the RED test and does not compile on `dev`).
 Scope: `internal/agentflow/api`, `internal/agentflow/coord`, `internal/agentflow/store`.
 
