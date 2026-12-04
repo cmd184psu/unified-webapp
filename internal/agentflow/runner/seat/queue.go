@@ -239,8 +239,81 @@ func QueueNudge(prof Profile, sent int) Profile {
 	return prof
 }
 
+// seatBusy reports whether the seat's screen, in its last thirty non-blank lines, shows one of the profile's busy texts.
+func seatBusy(prof Profile, screen string) bool {
+	if len(prof.BusyTexts) == 0 {
+		return false
+	}
+	var lines []string
+	for _, l := range strings.Split(screen, "\n") {
+		if strings.TrimSpace(l) != "" {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) > 30 {
+		lines = lines[len(lines)-30:]
+	}
+	tail := strings.Join(lines, "\n")
+	for _, b := range prof.BusyTexts {
+		if b != "" && strings.Contains(tail, b) {
+			return true
+		}
+	}
+	return false
+}
+
+// nudgeMemory is what the adapter remembers of its nudges: the recent texts typed into each session, when each session
+// was last nudged (within the hour), and when any session was. With NudgeLoad and NudgeSave it is kept across restarts.
+type nudgeMemory struct {
+	Loaded bool                   `json:"-"`
+	Texts  map[string][]string    `json:"texts"`
+	At     map[string][]time.Time `json:"at"`
+	Any    time.Time              `json:"any"`
+}
+
+const nudgeTextsKept = 8
+
+// nudgeLoad reads the saved memory once. It is called with nudgeMu held.
+func (a *Adapter) nudgeLoad() {
+	if a.nudgeState.Loaded {
+		return
+	}
+	a.nudgeState.Loaded = true
+	if a.nudgeState.Texts == nil {
+		a.nudgeState.Texts = map[string][]string{}
+	}
+	if a.nudgeState.At == nil {
+		a.nudgeState.At = map[string][]time.Time{}
+	}
+	if a.NudgeLoad == nil {
+		return
+	}
+	if b, err := a.NudgeLoad(); err == nil && len(b) > 0 {
+		var m nudgeMemory
+		if json.Unmarshal(b, &m) == nil {
+			if m.Texts != nil {
+				a.nudgeState.Texts = m.Texts
+			}
+			if m.At != nil {
+				a.nudgeState.At = m.At
+			}
+			a.nudgeState.Any = m.Any
+		}
+	}
+}
+
+// nudgeSave writes the memory. It is called with nudgeMu held; a failure is not worth stopping a stage for.
+func (a *Adapter) nudgeSave() {
+	if a.NudgeSave == nil {
+		return
+	}
+	if b, err := json.Marshal(a.nudgeState); err == nil {
+		_ = a.NudgeSave(b)
+	}
+}
+
 // queueNudge is the nudge for one stage: a wording chosen from the profile's alternatives by stage and
-// attempt, with the queue file and stage id filled in, and never the exact text last typed into the session.
+// attempt, with the queue file and stage id filled in, and never a text recently typed into the session.
 func (a *Adapter) queueNudge(prof Profile, stage int64, sent int, session string) Profile {
 	text := QueueNudge(prof, sent).NudgeText
 	if n := len(prof.NudgeTexts); n > 0 {
@@ -249,13 +322,28 @@ func (a *Adapter) queueNudge(prof Profile, stage int64, sent int, session string
 	text = strings.NewReplacer("{queue}", prof.QueueFile, "{stage}", fmt.Sprint(stage)).Replace(text)
 	a.nudgeMu.Lock()
 	defer a.nudgeMu.Unlock()
-	if a.nudgeLast == nil {
-		a.nudgeLast = map[string]string{}
+	a.nudgeLoad()
+	recent := a.nudgeState.Texts[session]
+	seen := func(t string) bool {
+		for _, r := range recent {
+			if r == t {
+				return true
+			}
+		}
+		return false
 	}
-	for i := 1; a.nudgeLast[session] == text; i++ {
-		text = fmt.Sprintf("%s (reminder %d)", strings.TrimSpace(text), i)
+	// Every nudge carries the time of day, so no two can ever read alike, whatever the state file held.
+	text = strings.TrimSpace(text) + " (" + a.now().Format("15:04:05") + ")"
+	base := text
+	for i := 1; seen(text); i++ {
+		text = fmt.Sprintf("%s (reminder %d)", base, i)
 	}
-	a.nudgeLast[session] = text
+	recent = append(recent, text)
+	if len(recent) > nudgeTextsKept {
+		recent = recent[len(recent)-nudgeTextsKept:]
+	}
+	a.nudgeState.Texts[session] = recent
+	a.nudgeSave()
 	prof.NudgeText = text
 	return prof
 }
@@ -265,13 +353,14 @@ func (a *Adapter) queueNudge(prof Profile, stage int64, sent int, session string
 func (a *Adapter) nudgeAllowed(session string) bool {
 	a.nudgeMu.Lock()
 	defer a.nudgeMu.Unlock()
+	a.nudgeLoad()
 	now := a.now()
-	if a.NudgeMinGap > 0 && !a.nudgeAny.IsZero() && now.Sub(a.nudgeAny) < a.NudgeMinGap {
+	if a.NudgeMinGap > 0 && !a.nudgeState.Any.IsZero() && now.Sub(a.nudgeState.Any) < a.NudgeMinGap {
 		return false
 	}
 	if a.NudgeHourlyMax > 0 {
 		recent := 0
-		for _, t := range a.nudgeAt[session] {
+		for _, t := range a.nudgeState.At[session] {
 			if now.Sub(t) < time.Hour {
 				recent++
 			}
@@ -287,18 +376,17 @@ func (a *Adapter) nudgeAllowed(session string) bool {
 func (a *Adapter) noteNudge(session string) {
 	a.nudgeMu.Lock()
 	defer a.nudgeMu.Unlock()
+	a.nudgeLoad()
 	now := a.now()
-	a.nudgeAny = now
-	if a.nudgeAt == nil {
-		a.nudgeAt = map[string][]time.Time{}
-	}
-	keep := a.nudgeAt[session][:0]
-	for _, t := range a.nudgeAt[session] {
+	a.nudgeState.Any = now
+	keep := a.nudgeState.At[session][:0]
+	for _, t := range a.nudgeState.At[session] {
 		if now.Sub(t) < time.Hour {
 			keep = append(keep, t)
 		}
 	}
-	a.nudgeAt[session] = append(keep, now)
+	a.nudgeState.At[session] = append(keep, now)
+	a.nudgeSave()
 }
 
 // nudge types the nudge text, Enter, waits, and presses Enter again, unless a halt text shows.
@@ -492,6 +580,9 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			if st.Nudges >= maxNudges {
 				notice(runner.SeatSilent, fmt.Sprintf("The seat was nudged %d times and its screen never changed; attach with `%s`", st.Nudges, attach))
 				break
+			}
+			if seatBusy(prof, screen) {
+				break // working on something, whoever gave it: wait until it is idle
 			}
 			if !a.nudgeAllowed(st.Session) {
 				break // rate limited: the next poll tries again

@@ -55,3 +55,22 @@ func TestUnsandboxedCommandNeedsAWorktreeAndAHome(t *testing.T) {
 		}
 	}
 }
+
+func TestUnsandboxedPathHasTheUsualToolDirectories(t *testing.T) {
+	root := t.TempDir()
+	wt, home := filepath.Join(root, "wt"), filepath.Join(root, "home")
+	for _, d := range []string{wt, home} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", "/usr/bin:/bin")
+	cmd, err := Command(context.Background(), Spec{Worktree: wt, StageHome: home, Unsandboxed: true, Argv: []string{"/bin/sh", "-c", "echo $PATH"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "/opt/homebrew/bin") || strings.Count(string(out), "/usr/bin") != 1 {
+		t.Fatalf("PATH = %q (%v)", out, err)
+	}
+}

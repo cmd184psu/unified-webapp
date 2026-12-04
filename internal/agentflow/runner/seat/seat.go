@@ -124,6 +124,9 @@ type Profile struct {
 	// attempt so no two nudges read alike; "{queue}" becomes the queue file and "{stage}" the stage id.
 	// Without them NudgeText (or the built-in reminder) is used.
 	NudgeTexts []string `json:"nudge_texts,omitempty"`
+	// BusyTexts are texts that, near the bottom of a queue seat's screen, mean it is working on something (freebuff
+	// shows "working..."). A seat that looks busy is not nudged: agentflow waits until it is idle, whoever it is busy for.
+	BusyTexts []string `json:"busy_texts,omitempty"`
 }
 
 // Freebuff is the built-in profile: freebuff in the worktree, given the network.
@@ -252,10 +255,14 @@ type Adapter struct {
 	// seat is nudged again (0 = never; a seat that is working keeps changing its screen).
 	EngagedStall time.Duration
 
-	nudgeMu   sync.Mutex
-	nudgeLast map[string]string      // session -> exact text last typed
-	nudgeAt   map[string][]time.Time // session -> nudge times within the last hour
-	nudgeAny  time.Time
+	// NudgeLoad and NudgeSave, when set, keep what has been typed into each session (recent texts and times) across
+	// restarts, so a restart cannot make the adapter repeat itself or forget its rate limits. The service stores it in
+	// its database; agentflow keeps no state files.
+	NudgeLoad func() ([]byte, error)
+	NudgeSave func([]byte) error
+
+	nudgeMu    sync.Mutex
+	nudgeState nudgeMemory
 }
 
 var _ runner.Runner = (*Adapter)(nil)
