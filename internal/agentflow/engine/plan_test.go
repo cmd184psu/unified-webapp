@@ -561,3 +561,205 @@ func TestPlannerCredentialFailoverRespectsApproval(t *testing.T) {
 		t.Fatalf("unexpected planner stages: %+v", stages)
 	}
 }
+
+func TestRevisedFRDPlannerRetainsOnlyCurrentRequirementPointers(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	ctx := context.Background()
+	if err := f.st.UpdateSettings(ctx, "test", map[string]string{"plan_max_rounds": "1"}); err != nil {
+		t.Fatal(err)
+	}
+	save := func(desc string) int {
+		t.Helper()
+		doc, err := f.st.SaveDoc(ctx, "owner", f.effort, model.DocFRD, []byte(`{"id":"TEST","title":"routes","objective":"verify","requirements":[{"id":"R1","description":"Verify the saved route."},{"id":"R10","description":"`+desc+`"}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = f.st.ApproveDoc(ctx, "owner", f.effort, model.DocFRD, doc.Revision); err != nil {
+			t.Fatal(err)
+		}
+		return doc.Revision
+	}
+	run := func() {
+		t.Helper()
+		f.fake.Script("planner", runner.Step{Reply: planReply})
+		f.fake.Script("architect", runner.Step{Reply: approveReply})
+		f.fake.Script("critic", runner.Step{Reply: `{"verdict":"revise","issues":[{"description":"R1 check /private/secret/path","severity":"major"},{"description":"R10 require the old slot","severity":"major"}]}`})
+		for i := 0; i < 2; i++ {
+			if err := f.eng.GeneratePlan(ctx, "owner", f.effort); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.waitStatus(model.EffortPlanReady)
+	}
+	f.startEngine()
+	save("Use the old slot.")
+	run()
+	oldStage := f.effortStages("planner")[0]
+	revision := save("Use the new slot.")
+	run()
+	calls := f.fake.CallsFor("planner")
+	if len(calls) != 2 {
+		t.Fatalf("planner runs %d", len(calls))
+	}
+	if _, err := f.eng.EffortPrompt(ctx, oldStage); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("obsolete planner can execute: %v", err)
+	}
+	prompt := calls[1].Prompt
+	if !strings.Contains(prompt, "Previously reviewed requirement") || !strings.Contains(prompt, "critic R1: Verify the saved route.") {
+		t.Fatal("revised FRD planner lost its still-current review pointer")
+	}
+	if strings.Contains(prompt, "critic R10:") || strings.Contains(prompt, "old slot") || strings.Contains(prompt, "/private/secret/path") {
+		t.Fatal("superseded or private feedback escaped")
+	}
+	doc, err := f.st.GetDoc(ctx, f.effort, model.DocPlan, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored struct {
+		FRDRevision int `json:"frd_revision"`
+	}
+	if err = json.Unmarshal(doc.JSON, &stored); err != nil || stored.FRDRevision != revision {
+		t.Fatalf("candidate lost revision: %v %v", stored, err)
+	}
+	run()
+	calls = f.fake.CallsFor("planner")
+	if len(calls) != 3 || strings.Contains(calls[2].Prompt, "Previously reviewed requirement") {
+		t.Fatal("same-FRD regeneration replayed old feedback")
+	}
+}
+
+func TestSameFRDRevisionRetainsEarlierReviewFindings(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	ctx := context.Background()
+	const sourceCheck = "R2 verify both adopted callers use the only job-cost formula"
+	const coldCheck = "R4 assert exact cold-reloaded progress after both owner passes"
+	const newerFinding = "R3 require the Gone guard before processing a worker"
+	const repeatedFinding = `{"description":"R5 pin both HTTP refusal bodies","severity":"major"}`
+	firstArchitect := `{"verdict":"revise","issues":[{"description":"` + sourceCheck + `","severity":"major"}]}`
+	const oversizedFinding = "oversized historical finding"
+	firstCritic := `{"verdict":"revise","issues":[{"description":"` + oversizedFinding +
+		strings.Repeat("x", 13*1024) + `","severity":"major"},{"description":"` + coldCheck + `","severity":"major"},` + repeatedFinding + `]}`
+	secondCritic := `{"verdict":"revise","issues":[{"description":"` + newerFinding + `","severity":"major"},` + repeatedFinding + `]}`
+	const phaseText = "Implement shared JobCost and inspect both callers in the adopted rules"
+	secondPlan := strings.Replace(planReply, `"tasks_description":"t"`, `"tasks_description":"`+phaseText+`"`, 1)
+	f.fake.Script("planner", runner.Step{Reply: planReply}, runner.Step{Reply: secondPlan}, runner.Step{Reply: planReply})
+	f.fake.Script("architect", runner.Step{Reply: firstArchitect}, runner.Step{Reply: approveReply}, runner.Step{Reply: approveReply})
+	f.fake.Script("critic", runner.Step{Reply: firstCritic}, runner.Step{Reply: secondCritic}, runner.Step{Reply: approveReply})
+	f.startEngine()
+	if err := f.eng.GeneratePlan(ctx, "owner", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(model.EffortPlanReady)
+	calls := f.fake.CallsFor("planner")
+	if len(calls) != 3 {
+		t.Fatalf("planner ran %d times, want 3", len(calls))
+	}
+	if prompt := calls[1].Prompt; strings.Count(prompt, sourceCheck) != 1 ||
+		strings.Count(prompt, coldCheck) != 1 || !strings.Contains(prompt, oversizedFinding) {
+		t.Fatal("the second planner should receive both immediate reviews in full")
+	}
+	prompt := calls[2].Prompt
+	for _, want := range []string{"Previous plan:", phaseText, "Architect review:", "Critic review:", newerFinding} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("third planner lost immediate revision input %q", want)
+		}
+	}
+	for _, want := range []string{sourceCheck, coldCheck} {
+		if strings.Count(prompt, want) != 1 {
+			t.Errorf("third planner lost earlier same-FRD finding %q", want)
+		}
+	}
+	if strings.Contains(prompt, oversizedFinding) || strings.Count(prompt, repeatedFinding) != 1 {
+		t.Error("earlier findings must fit the history budget and must not duplicate the latest reviews")
+	}
+	for _, role := range []string{"architect", "critic"} {
+		for _, call := range f.fake.CallsFor(role) {
+			for _, finding := range []string{sourceCheck, coldCheck, newerFinding} {
+				if strings.Contains(call.Prompt, finding) {
+					t.Errorf("%s received prior review finding %q", role, finding)
+				}
+			}
+		}
+	}
+	f.fake.Script("planner", runner.Step{Reply: planReply})
+	f.fake.Script("architect", runner.Step{Reply: approveReply})
+	f.fake.Script("critic", runner.Step{Reply: approveReply})
+	if err := f.eng.GeneratePlan(ctx, "owner", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(model.EffortPlanReady)
+	calls = f.fake.CallsFor("planner")
+	if len(calls) != 4 || strings.Contains(calls[3].Prompt, sourceCheck) || strings.Contains(calls[3].Prompt, coldCheck) {
+		t.Fatal("a fresh planning session should start without same-FRD review history")
+	}
+}
+
+func TestCompilerUsesFRDOfApprovedNativePlan(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	f.fake.Script("planner", runner.Step{Reply: planReply})
+	f.fake.Script("architect", runner.Step{Reply: approveReply})
+	f.fake.Script("critic", runner.Step{Reply: approveReply})
+	f.startEngine()
+	ctx := context.Background()
+	if err := f.eng.GeneratePlan(ctx, "owner", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(model.EffortPlanReady)
+	p, err := f.st.GetDoc(ctx, f.effort, model.DocPlan, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.st.ApproveDoc(ctx, "owner", f.effort, model.DocPlan, p.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.st.SaveDoc(ctx, "owner", f.effort, model.DocFRD, []byte(`{"id":"FRD-T","title":"t","objective":"new objective","requirements":[{"id":"R567","description":"new draft only"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	text, err := f.eng.EffortPrompt(ctx, model.Stage{Role: "compiler", Effort: f.effort})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "- R1: d") || strings.Contains(text, "R567") {
+		t.Fatal("compiler replaced the approved plan's input FRD with a later edit")
+	}
+	f.fake.Script("compiler", runner.Step{Reply: compileClean})
+	if err = f.eng.ApprovePlan(ctx, "owner", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(model.EffortQueueDraft)
+	queue, err := f.st.GetQueue(ctx, f.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(queue.Tasks)
+	if err != nil || strings.Contains(string(raw), "R567") || len(f.fake.CallsFor("compiler")) != 1 {
+		t.Fatalf("queue lost approved plan scope: %s %v", raw, err)
+	}
+}
+
+func TestImportedCompilerPlanPinsLocalFRD(t *testing.T) {
+	f := newPlanFix(t, true)
+	ctx := context.Background()
+	f.approvedPlan()
+	raw := strings.Replace(planReply, "{", `{"stage":987654321,"frd_revision":99,`, 1)
+	doc, err := f.st.SaveDoc(ctx, "import", f.effort, model.DocPlan, []byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.st.ApproveDoc(ctx, "owner", f.effort, model.DocPlan, doc.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.eng.Compile(ctx, "owner", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.st.SaveDoc(ctx, "owner", f.effort, model.DocFRD, []byte(strings.ReplaceAll(frdJSON, "R1", "R567"))); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.eng.loadCompileStart(ctx, f.effort)
+	if err != nil || got.FRDRevision != 1 || got.PlanRevision != doc.Revision {
+		t.Fatalf("imported revision used instead of immutable local inputs: %+v %v", got, err)
+	}
+}

@@ -107,6 +107,27 @@ func RunFeedback(ctx context.Context, cfg FeedbackConfig, cmds []Argv) ([]Comman
 			return nil, fmt.Errorf("verify: feedback command %q: %w", cmds[i], err)
 		}
 	}
+	// A host sandbox can start its launcher yet fail before the payload runs.
+	// Establish that this same sandbox can execute a known-successful command
+	// before treating any failing feedback as evidence about the project.
+	if cfg.Spec.Docker == nil {
+		for _, result := range results {
+			if !result.Failed() {
+				continue
+			}
+			probe, err := runOne(ctx, cfg.Spec, Argv{"/usr/bin/true"}, min(timeout, 5*time.Second), cfg.WritableWorktree)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if err != nil {
+				return nil, fmt.Errorf("verify: host sandbox readiness: %w", err)
+			}
+			if probe.Failed() {
+				return nil, fmt.Errorf("verify: host sandbox could not execute readiness check (exit %d, timeout %t)", probe.ExitCode, probe.TimedOut)
+			}
+			break
+		}
+	}
 	return results, nil
 }
 

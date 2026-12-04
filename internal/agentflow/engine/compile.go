@@ -181,6 +181,69 @@ func unorderedSharedFiles(defs []model.TaskDef) error {
 	return nil
 }
 
+// compileStart keeps validation, retry prompts and initial prompts on the
+// same pair of immutable documents, even if an owner edits the effort later.
+type compileStart struct {
+	After        int64 `json:"after_stage"`
+	PlanRevision int   `json:"plan_revision,omitempty"`
+	FRDRevision  int   `json:"frd_revision,omitempty"`
+}
+
+func (e *Engine) approvedCompileInput(ctx context.Context, effort int64) (compileStart, error) {
+	var start compileStart
+	s := e.deps.Store
+	approval, err := s.ApprovedRevision(ctx, effort, model.DocPlan)
+	if err != nil {
+		return start, err
+	}
+	start.PlanRevision = approval.Revision
+	doc, err := s.GetDoc(ctx, effort, model.DocPlan, approval.Revision)
+	if err != nil {
+		return start, err
+	}
+	var pd planDoc
+	if err = json.Unmarshal(doc.JSON, &pd); err != nil {
+		return start, err
+	}
+	if pd.FRDRevision > 0 && pd.Stage > 0 {
+		// Exported plan metadata may refer to a different node's stage/revision.
+		st, err := s.GetStage(ctx, pd.Stage)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return start, err
+		}
+		if err == nil && st.Effort == effort && st.Role == "planner" {
+			start.FRDRevision = pd.FRDRevision
+			return start, nil
+		}
+	}
+	frd, err := s.GetDoc(ctx, effort, model.DocFRD, 0)
+	if errors.Is(err, store.ErrNotFound) {
+		return start, nil
+	}
+	start.FRDRevision = frd.Revision
+	return start, err
+}
+
+func (e *Engine) loadCompileStart(ctx context.Context, effort int64) (compileStart, error) {
+	var start compileStart
+	evs, err := e.effortEvents(ctx, effort, eventCompileStart)
+	if err != nil {
+		return start, err
+	}
+	if len(evs) > 0 {
+		if err = json.Unmarshal([]byte(evs[len(evs)-1].DetailJSON), &start); err != nil {
+			return start, err
+		}
+		if start.PlanRevision > 0 {
+			return start, nil
+		}
+	}
+	// An already-running legacy session has its historical floor but no pins.
+	legacy, err := e.approvedCompileInput(ctx, effort)
+	legacy.After = start.After
+	return legacy, err
+}
+
 // Compile starts compilation of the effort's approved plan: the effort moves
 // to compiling and the compiler stage is submitted. It is ErrConflict unless
 // the plan is approved (or a draft queue is being recompiled). On an effort
@@ -208,7 +271,8 @@ func (e *Engine) startCompileLocked(ctx context.Context, actor string, effort in
 	default:
 		return fmt.Errorf("effort %d is %s, the plan is not approved: %w", effort, ef.Status, store.ErrConflict)
 	}
-	if _, err := s.ApprovedRevision(ctx, effort, model.DocPlan); errors.Is(err, store.ErrNotFound) {
+	start, err := e.approvedCompileInput(ctx, effort)
+	if errors.Is(err, store.ErrNotFound) {
 		return fmt.Errorf("effort %d has no approved plan: %w", effort, store.ErrConflict)
 	} else if err != nil {
 		return err
@@ -217,7 +281,8 @@ func (e *Engine) startCompileLocked(ctx context.Context, actor string, effort in
 	if err != nil {
 		return err
 	}
-	if err := e.noteEffort(ctx, actor, eventCompileStart, effort, map[string]any{"after_stage": floor}); err != nil {
+	start.After = floor
+	if err := e.noteEffort(ctx, actor, eventCompileStart, effort, start); err != nil {
 		return err
 	}
 	compiling := model.EffortCompiling
@@ -229,7 +294,7 @@ func (e *Engine) startCompileLocked(ctx context.Context, actor string, effort in
 
 // advanceCompile takes the next step of a compiling effort. planMu is held.
 func (e *Engine) advanceCompile(ctx context.Context, p store.Project, ef model.Effort) error {
-	floor, err := e.eventFloor(ctx, ef.ID, eventCompileStart)
+	start, err := e.loadCompileStart(ctx, ef.ID)
 	if err != nil {
 		return err
 	}
@@ -239,7 +304,7 @@ func (e *Engine) advanceCompile(ctx context.Context, p store.Project, ef model.E
 	}
 	var stages []model.Stage
 	for _, st := range all {
-		if st.Role == "compiler" && st.ID > floor {
+		if st.Role == "compiler" && st.ID > start.After {
 			stages = append(stages, st)
 		}
 	}
@@ -273,7 +338,12 @@ func (e *Engine) advanceCompile(ctx context.Context, p store.Project, ef model.E
 	if err != nil {
 		return e.haltCompile(ctx, ef, last, err.Error())
 	}
-	if f, ok, err := e.effortFRD(ctx, ef.ID); err != nil {
+	var f model.FRD
+	var ok bool
+	if start.FRDRevision > 0 {
+		f, ok, err = e.effortFRDRevision(ctx, ef.ID, start.FRDRevision)
+	}
+	if err != nil {
 		return err
 	} else if ok {
 		var added []string
@@ -283,15 +353,13 @@ func (e *Engine) advanceCompile(ctx context.Context, p store.Project, ef model.E
 			}
 		}
 	}
-	if miss, err := e.queueMissingLiterals(ctx, ef.ID, defs); err != nil {
-		return err
-	} else if len(miss) > 0 {
+	if miss := queueMissingLiterals(f, defs); ok && len(miss) > 0 {
 		if repliesRead(stages) < 3 { // two more tries, each on another model; the prompt names the strings that must appear
 			return e.startEffortStage(ctx, p, ef.ID, "compiler", nil, avoidTried(stages))
 		}
 		return e.haltCompile(ctx, ef, last, (&literalsError{missing: miss, from: "the task queue"}).Error())
 	}
-	if probs, err := e.queueProblems(ctx, ef.ID, defs); err != nil {
+	if probs, err := e.queueProblems(ctx, ef.ID, f, ok, defs); err != nil {
 		return err
 	} else if len(probs) > 0 {
 		if repliesRead(stages) < 3 { // two more tries, each on another model; the prompt names the problems
@@ -328,26 +396,15 @@ func (e *Engine) advanceCompile(ctx context.Context, p store.Project, ef model.E
 
 // queueMissingLiterals lists the exact strings of the effort's FRD that no
 // task of a compiled queue carries (H1).
-func (e *Engine) queueMissingLiterals(ctx context.Context, effort int64, defs []model.TaskDef) ([]string, error) {
-	d, err := e.deps.Store.GetDoc(ctx, effort, model.DocFRD, 0)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, nil
-	} else if err != nil {
-		return nil, err
-	}
-	var f model.FRD
-	if json.Unmarshal(d.JSON, &f) != nil {
-		return nil, nil
-	}
-	return model.MissingLiterals(model.ExtractLiterals(model.FRDText(f)), model.TasksText(defs)), nil
+func queueMissingLiterals(f model.FRD, defs []model.TaskDef) []string {
+	return model.MissingLiterals(model.ExtractLiterals(model.FRDText(f)), model.TasksText(defs))
 }
 
 // queueProblems checks a compiled queue against the effort's FRD (H14): foreign
 // criterion labels, requirements no task cites, tests in a tests/ directory.
-func (e *Engine) queueProblems(ctx context.Context, effort int64, defs []model.TaskDef) ([]string, error) {
-	f, ok, err := e.effortFRD(ctx, effort)
-	if err != nil || !ok {
-		return nil, err
+func (e *Engine) queueProblems(ctx context.Context, effort int64, f model.FRD, ok bool, defs []model.TaskDef) ([]string, error) {
+	if !ok {
+		return nil, nil
 	}
 	probs := append(model.QueueCoverageProblems(f, defs), model.QueueTestShapeProblems(defs)...)
 	probs = append(probs, model.QueueFileNameProblems(defs)...)
@@ -377,9 +434,13 @@ func (e *Engine) queueContextProblems(ctx context.Context, effort int64, defs []
 }
 
 func (e *Engine) effortFRD(ctx context.Context, effort int64) (model.FRD, bool, error) {
+	return e.effortFRDRevision(ctx, effort, 0)
+}
+
+func (e *Engine) effortFRDRevision(ctx context.Context, effort int64, revision int) (model.FRD, bool, error) {
 	var f model.FRD
-	d, err := e.deps.Store.GetDoc(ctx, effort, model.DocFRD, 0)
-	if errors.Is(err, store.ErrNotFound) {
+	d, err := e.deps.Store.GetDoc(ctx, effort, model.DocFRD, revision)
+	if revision == 0 && errors.Is(err, store.ErrNotFound) {
 		return f, false, nil
 	} else if err != nil {
 		return f, false, err

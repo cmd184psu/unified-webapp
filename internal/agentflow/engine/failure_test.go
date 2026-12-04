@@ -509,8 +509,8 @@ func TestH21_AfterAWorkerTimeoutTheNextAttemptUsesAnotherModel(t *testing.T) {
 	c.candidates("global", "", "worker", "gpu/m1", "gpu/m2")
 	c.candidates("global", "", "reviewer", "gpu2/m4")
 	c.fake.Script("worker",
-		runner.Step{ErrClass: runner.ErrTimeout, Err: context.DeadlineExceeded},
-		runner.Step{Reply: workerOK, Edit: writeWork})
+		runner.Step{Edit: writeWork, ErrClass: runner.ErrTimeout, Err: context.DeadlineExceeded},
+		runner.Step{Reply: workerOK})
 	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
 	c.run()
 	waitFor(t, "task passed", func() bool { return c.taskStatus() == model.StatusPassed })
@@ -525,6 +525,16 @@ func TestH21_AfterAWorkerTimeoutTheNextAttemptUsesAnotherModel(t *testing.T) {
 	if ss[0].Model != "m1" || ss[0].Outcome != OutcomeInfraTimeout || ss[1].Role != "worker" || ss[1].Model != "m2" {
 		t.Fatalf("stages = %+v: want an infra timeout on m1 and then m2", ss)
 	}
+	calls := c.fake.CallsFor("worker")
+	if len(calls) != 2 || calls[0].Request.Workdir == "" || calls[0].Request.Workdir != calls[1].Request.Workdir {
+		t.Fatal("expected fallback in the original task worktree")
+	}
+	hint := "## Interrupted worker in this attempt"
+	if strings.Contains(calls[0].Prompt, hint) || !strings.Contains(calls[1].Prompt, hint) ||
+		!strings.Contains(calls[1].Prompt, "git status --short") {
+		t.Fatal("only the replacement worker should be told to inspect its preserved work")
+	}
+
 }
 
 // H30: a stage whose model says nothing for the stall time ends as an infrastructure
@@ -729,6 +739,12 @@ func TestRateLimitedModelRestsAndWorkMovesOn(t *testing.T) {
 	if ins, err := c.st.TaskInputs(ctx, c.effort); err != nil || len(ins[0].InfraIDs) != 0 {
 		t.Fatalf("a rate limit spent infra retries %v (%v)", ins[0].InfraIDs, err)
 	}
+	for _, call := range c.fake.CallsFor("worker") {
+		if strings.Contains(call.Prompt, "## Interrupted worker in this attempt") {
+			t.Fatal("rate limiting alone must not imply partially completed work")
+		}
+	}
+
 }
 
 // When every worker candidate is resting the task waits and says until when; waking

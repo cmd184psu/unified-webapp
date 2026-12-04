@@ -40,6 +40,10 @@ const (
 	eventCoordinatorStart       = "coordinator.start"
 	eventCoordinatorRun         = "coordinator.run"
 	eventCoordinatorUnavailable = "coordinator.unavailable"
+	// eventCoordinatorQuestionAck is the owner's receipt for one question of one
+	// run (detail: run_event, index, question). It hides that question until a
+	// later run asks again.
+	eventCoordinatorQuestionAck = "coordinator.question_ack"
 	coordinatorService          = "service"
 	coordinatorEventWindow      = 10000
 	coordinatorRunbookLimit     = 64 * 1024
@@ -163,16 +167,18 @@ func (e *Engine) coordinatorWork(ctx context.Context) ([]map[string]any, error) 
 	return out, nil
 }
 
-// coordinatorEvents reads the service's coordinator events, oldest first.
+// coordinatorEvents reads the newest window of the service's coordinator
+// events, returned oldest first, so a long-lived service never loses its latest
+// run to the window.
 func (e *Engine) coordinatorEvents(ctx context.Context) ([]store.Event, error) {
-	evs, err := e.deps.Store.ListEvents(ctx, coordinatorService, "", coordinatorEventWindow)
+	evs, err := e.deps.Store.ListLatestEvents(ctx, coordinatorService, "", coordinatorEventWindow)
 	if err != nil {
 		return nil, err
 	}
 	out := []store.Event{}
-	for _, ev := range evs {
-		switch ev.Action {
-		case eventCoordinatorStart, eventCoordinatorRun, eventCoordinatorUnavailable:
+	for i := len(evs) - 1; i >= 0; i-- {
+		switch ev := evs[i]; ev.Action {
+		case eventCoordinatorStart, eventCoordinatorRun, eventCoordinatorUnavailable, eventCoordinatorQuestionAck:
 			out = append(out, ev)
 		}
 	}
@@ -604,6 +610,11 @@ func (e *Engine) coordinatorAttention(ctx context.Context) []AttentionItem {
 	}
 	out := []AttentionItem{}
 	var lastRun, lastUnavailable *store.Event
+	type questionKey struct {
+		run   int64
+		index int
+	}
+	acked := map[questionKey]string{}
 	for i := range evs {
 		ev := evs[i]
 		switch ev.Action {
@@ -611,13 +622,25 @@ func (e *Engine) coordinatorAttention(ctx context.Context) []AttentionItem {
 			lastRun = &evs[i]
 		case eventCoordinatorUnavailable:
 			lastUnavailable = &evs[i]
+		case eventCoordinatorQuestionAck:
+			var a struct {
+				RunEvent int64  `json:"run_event"`
+				Index    int    `json:"index"`
+				Question string `json:"question"`
+			}
+			if json.Unmarshal([]byte(ev.DetailJSON), &a) == nil {
+				acked[questionKey{a.RunEvent, a.Index}] = a.Question
+			}
 		}
 	}
 	if lastRun != nil {
 		var d coordinatorRunEvent
 		if json.Unmarshal([]byte(lastRun.DetailJSON), &d) == nil && len(d.Questions) > 0 {
 			var asked []string
-			for _, q := range d.Questions {
+			for i, q := range d.Questions {
+				if text, ok := acked[questionKey{lastRun.ID, i}]; ok && text == q.Question {
+					continue
+				}
 				if e.coordinatorQuestionResolved(ctx, q) {
 					continue
 				}
