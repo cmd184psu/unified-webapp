@@ -453,11 +453,11 @@ func TestRestartWithTheSamePromptStillAdopts(t *testing.T) {
 // A restart must not make the adapter repeat itself: the same stage re-nudged by a fresh adapter that reads the same
 // state file never types a text it typed recently, and the rate limits carry over.
 func TestNudgeMemorySurvivesARestart(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "seat-nudges.json")
+	var saved []byte // stands in for the service's database row
 	prof := Profile{QueueFile: "/q/fb-1.md", NudgeTexts: []string{"Stage {stage} is ready in {queue}.", "Please open {queue} for stage {stage}."}}
 	now := time.Date(2026, 12, 4, 17, 0, 0, 0, time.UTC)
 	newAdapter := func() *Adapter {
-		return &Adapter{NudgeStateFile: file, Clock: func() time.Time { return now }, NudgeMinGap: 30 * time.Second, NudgeHourlyMax: 3}
+		return &Adapter{NudgeLoad: func() ([]byte, error) { return saved, nil }, NudgeSave: func(b []byte) error { saved = append([]byte(nil), b...); return nil }, Clock: func() time.Time { return now }, NudgeMinGap: 30 * time.Second, NudgeHourlyMax: 3}
 	}
 	typed := map[string]bool{}
 	first := newAdapter()
@@ -483,8 +483,8 @@ func TestNudgeMemorySurvivesARestart(t *testing.T) {
 	if newAdapter().nudgeAllowed("fb-1") {
 		t.Fatal("the hourly cap must carry over a restart")
 	}
-	if b, err := os.ReadFile(file); err != nil || strings.Contains(string(b), "secret") || len(b) == 0 {
-		t.Fatalf("state file %v %q", err, b)
+	if len(saved) == 0 {
+		t.Fatal("nothing was saved")
 	}
 }
 

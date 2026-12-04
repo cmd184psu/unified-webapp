@@ -263,7 +263,7 @@ func seatBusy(prof Profile, screen string) bool {
 }
 
 // nudgeMemory is what the adapter remembers of its nudges: the recent texts typed into each session, when each session
-// was last nudged (within the hour), and when any session was. With NudgeStateFile it is kept on disk.
+// was last nudged (within the hour), and when any session was. With NudgeLoad and NudgeSave it is kept across restarts.
 type nudgeMemory struct {
 	Loaded bool                   `json:"-"`
 	Texts  map[string][]string    `json:"texts"`
@@ -273,7 +273,7 @@ type nudgeMemory struct {
 
 const nudgeTextsKept = 8
 
-// nudgeLoad reads the state file once. It is called with nudgeMu held.
+// nudgeLoad reads the saved memory once. It is called with nudgeMu held.
 func (a *Adapter) nudgeLoad() {
 	if a.nudgeState.Loaded {
 		return
@@ -285,10 +285,10 @@ func (a *Adapter) nudgeLoad() {
 	if a.nudgeState.At == nil {
 		a.nudgeState.At = map[string][]time.Time{}
 	}
-	if a.NudgeStateFile == "" {
+	if a.NudgeLoad == nil {
 		return
 	}
-	if b, err := os.ReadFile(a.NudgeStateFile); err == nil {
+	if b, err := a.NudgeLoad(); err == nil && len(b) > 0 {
 		var m nudgeMemory
 		if json.Unmarshal(b, &m) == nil {
 			if m.Texts != nil {
@@ -302,18 +302,13 @@ func (a *Adapter) nudgeLoad() {
 	}
 }
 
-// nudgeSave writes the state file. It is called with nudgeMu held; a failure is not worth stopping a stage for.
+// nudgeSave writes the memory. It is called with nudgeMu held; a failure is not worth stopping a stage for.
 func (a *Adapter) nudgeSave() {
-	if a.NudgeStateFile == "" {
+	if a.NudgeSave == nil {
 		return
 	}
-	b, err := json.Marshal(a.nudgeState)
-	if err != nil {
-		return
-	}
-	tmp := a.NudgeStateFile + ".tmp"
-	if os.WriteFile(tmp, b, 0o600) == nil {
-		_ = os.Rename(tmp, a.NudgeStateFile)
+	if b, err := json.Marshal(a.nudgeState); err == nil {
+		_ = a.NudgeSave(b)
 	}
 }
 

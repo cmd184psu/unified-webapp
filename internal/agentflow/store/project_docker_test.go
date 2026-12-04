@@ -119,3 +119,22 @@ func TestProjectUnsandboxedRoundTrips(t *testing.T) {
 		t.Fatalf("after update and reopen: %+v %v", got, err)
 	}
 }
+
+func TestRawSettingRoundTrips(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "agentflow.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, ok, err := s.RawSetting(ctx, "k"); err != nil || ok {
+		t.Fatalf("missing key: %v %v", ok, err)
+	}
+	for _, v := range []string{"one", "two"} {
+		if err := s.SetRawSetting(ctx, "k", v); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok, err := s.RawSetting(ctx, "k"); err != nil || !ok || got != v {
+			t.Fatalf("got %q %v %v, want %q", got, ok, err, v)
+		}
+	}
+}

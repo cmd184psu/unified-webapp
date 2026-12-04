@@ -255,9 +255,11 @@ type Adapter struct {
 	// seat is nudged again (0 = never; a seat that is working keeps changing its screen).
 	EngagedStall time.Duration
 
-	// NudgeStateFile, when set, keeps what has been typed into each session (recent texts and times) across restarts,
-	// so a restart cannot make the adapter repeat itself or forget its rate limits.
-	NudgeStateFile string
+	// NudgeLoad and NudgeSave, when set, keep what has been typed into each session (recent texts and times) across
+	// restarts, so a restart cannot make the adapter repeat itself or forget its rate limits. The service stores it in
+	// its database; agentflow keeps no state files.
+	NudgeLoad func() ([]byte, error)
+	NudgeSave func([]byte) error
 
 	nudgeMu    sync.Mutex
 	nudgeState nudgeMemory

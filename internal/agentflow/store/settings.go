@@ -639,6 +639,22 @@ func loadEffective(ctx context.Context, q querier, slug string) (Settings, error
 }
 
 // GetSettings returns the global settings.
+// RawSetting reads one dedicated settings row that is not part of Settings, such as a component's own memory.
+func (s *Store) RawSetting(ctx context.Context, key string) (string, bool, error) {
+	var v string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return v, err == nil, err
+}
+
+// SetRawSetting writes one dedicated settings row.
+func (s *Store) SetRawSetting(ctx context.Context, key, value string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
+	return err
+}
+
 func (s *Store) GetSettings(ctx context.Context) (Settings, error) {
 	return loadSettings(ctx, s.db)
 }
