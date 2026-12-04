@@ -354,3 +354,46 @@ func TestQueueSeatUsesProfileNudgeTexts(t *testing.T) {
 		t.Fatalf("typed %q, want %q", got, want)
 	}
 }
+
+// A nudge that only made the screen change (an error, a puzzled reply) must not leave the stage waiting forever:
+// once the screen has stood still, the seat is nudged again, and this time it understands.
+func TestEngagedButSilentSeatIsNudgedAgain(t *testing.T) {
+	a, fm, queue := queueSeat(t, "react")
+	a.EngagedStall = 100 * time.Millisecond
+	a.Profiles = func(context.Context) map[string]Profile {
+		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+			// The fake seat answers "got: ..." (a screen change, no work) to the first and acts on the second.
+			NudgeTexts: []string{"please look at {queue}", "check your queue {queue}"}}}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	res, err := a.Run(ctx, queueReq(t, "worker"))
+	if err != nil {
+		t.Fatalf("the stage never finished: %v", err)
+	}
+	if !strings.Contains(res.Final, "queue task done") {
+		t.Fatalf("final %s", res.Final)
+	}
+	typed := strings.Join(fm.TypedInto(ownerSession), "|")
+	if !strings.Contains(typed, "please look at") || !strings.Contains(typed, "check your queue") {
+		t.Fatalf("expected a confusing nudge and then a second one, typed %q", typed)
+	}
+}
+
+func TestSilentSeatRaisesAttentionAfterTheLastNudge(t *testing.T) {
+	a, _, queue := queueSeat(t, "react")
+	a.EngagedStall = 100 * time.Millisecond
+	a.Profiles = func(context.Context) map[string]Profile {
+		// Every wording confuses the fake seat: it changes its screen and never acts.
+		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(120 * time.Millisecond),
+			NudgeTexts: []string{"look at {queue}", "see {queue}", "open {queue}"}}}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := runAsync(a, ctx, queueReq(t, "worker"))
+	waitFor(t, "the attention notice", func() bool {
+		n, ok := a.Board.Get(42)
+		return ok && n.Kind == runner.SeatSilent && strings.Contains(n.Message, "nudged 3 times")
+	})
+	cancel()
+	get(t, ch)
+}

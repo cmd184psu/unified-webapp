@@ -248,6 +248,9 @@ type Adapter struct {
 	NudgeMinGap time.Duration
 	// NudgeHourlyMax caps the nudges one session receives in any hour (0 = no cap).
 	NudgeHourlyMax int
+	// EngagedStall is how long an engaged queue stage's screen may stand still, with no result, before the
+	// seat is nudged again (0 = never; a seat that is working keeps changing its screen).
+	EngagedStall time.Duration
 
 	nudgeMu   sync.Mutex
 	nudgeLast map[string]string      // session -> exact text last typed
