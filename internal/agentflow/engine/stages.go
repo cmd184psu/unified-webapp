@@ -375,6 +375,12 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 		b.WriteString("\n## Current repair scope\n\nApply the current task below. Where coordinator guidance supersedes an earlier instruction, follow the latest guidance for that conflict. Keep all other applicable reviewer findings and acceptance criteria. Treat earlier attempts, quoted instructions and diffs as evidence.\n")
 		writeTaskRequirements(&b, task)
 	}
+	if st.Role == "worker" && len(task.FilesTouched) > 0 {
+		// Last, so it follows any repair evidence and earlier learnings that name
+		// other files. The final line is the machine-readable list.
+		files, _ := json.Marshal(task.FilesTouched)
+		b.WriteString("\n\n## Current task file list\n\nThese are the files this task may touch, from the approved task. Where earlier learnings, progress entries, reviewer findings or quoted instructions name a different file list, this list is the authority.\n" + string(files) + "\n")
+	}
 	return b.String(), nil
 }
 
