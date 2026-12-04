@@ -282,13 +282,13 @@ func validateWorkerEnv(env map[string]string) error {
 }
 
 // validateDocker checks a container project's settings (AF-12). The mode is
-// host (bwrap or Seatbelt) or docker; a docker project names an image and may
+// host (bwrap or Seatbelt), docker, or none (feedback commands run unsandboxed); a docker project names an image and may
 // narrow its network, add mounts and enable SELinux relabelling.
 func validateDocker(p Project) error {
 	switch p.Sandbox {
-	case "", "host", "docker":
+	case "", "host", "docker", "none":
 	default:
-		return Invalid("sandbox", "must be host or docker")
+		return Invalid("sandbox", "must be host, docker or none")
 	}
 	if p.Sandbox != "docker" {
 		return nil

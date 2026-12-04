@@ -16,5 +16,8 @@ func Command(ctx context.Context, spec Spec) (*exec.Cmd, error) {
 	if spec.Docker != nil {
 		return dockerCommand(ctx, spec)
 	}
+	if spec.Unsandboxed {
+		return unsandboxedCommand(ctx, spec)
+	}
 	return hostCommand(ctx, spec)
 }
