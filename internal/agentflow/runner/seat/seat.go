@@ -120,6 +120,10 @@ type Profile struct {
 	// NudgeWait is how long a nudged screen may stand still before the next nudge (60s);
 	// after three nudges the stage needs attention.
 	NudgeWait Duration `json:"nudge_wait,omitempty"`
+	// NudgeTexts are alternative wordings for a queue seat's nudge. One is chosen by stage and
+	// attempt so no two nudges read alike; "{queue}" becomes the queue file and "{stage}" the stage id.
+	// Without them NudgeText (or the built-in reminder) is used.
+	NudgeTexts []string `json:"nudge_texts,omitempty"`
 }
 
 // Freebuff is the built-in profile: freebuff in the worktree, given the network.
@@ -240,6 +244,15 @@ type Adapter struct {
 	Clock func() time.Time
 	// NudgeGap is the pause between a queue seat nudge's two Enters (default 2s).
 	NudgeGap time.Duration
+	// NudgeMinGap is the least time between any two queue-seat nudges, across all seats (0 = no limit).
+	NudgeMinGap time.Duration
+	// NudgeHourlyMax caps the nudges one session receives in any hour (0 = no cap).
+	NudgeHourlyMax int
+
+	nudgeMu   sync.Mutex
+	nudgeLast map[string]string      // session -> exact text last typed
+	nudgeAt   map[string][]time.Time // session -> nudge times within the last hour
+	nudgeAny  time.Time
 }
 
 var _ runner.Runner = (*Adapter)(nil)
