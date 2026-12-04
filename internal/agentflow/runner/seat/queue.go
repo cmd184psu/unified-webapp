@@ -12,6 +12,8 @@ package seat
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -48,6 +50,21 @@ type queueState struct {
 	Questions int  `json:"questions"`
 	// Cancelled: the stage was cancelled; its block is gone from the queue file.
 	Cancelled bool `json:"cancelled"`
+	// Round identifies the prompt this round of the stage was started for. A corrective follow-up reuses the stage
+	// directory with a new prompt and so starts a fresh round; a restart brings the same prompt and adopts the stage.
+	Round string `json:"round,omitempty"`
+}
+
+// promptRound is a short digest of the prompt a queue stage is run for.
+func promptRound(req runner.Request) string {
+	text := req.Message
+	if req.PromptPath != "" {
+		if b, err := os.ReadFile(req.PromptPath); err == nil {
+			text = string(b)
+		}
+	}
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:8])
 }
 
 func readQueueState(stageDir string) (queueState, bool) {
@@ -326,6 +343,13 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 	if have && st.Cancelled {
 		return runner.Result{Incomplete: true}, context.Canceled
 	}
+	round := promptRound(req)
+	if have && st.Round != "" && st.Round != round {
+		// The engine is sending this stage a corrective follow-up: drop the old block and start a fresh round,
+		// instead of adopting a stage that has already given its answer.
+		_ = dropBlock(st.QueueFile, stage)
+		have = false
+	}
 	if !have {
 		file, err := expandPath(prof.QueueFile)
 		if err != nil {
@@ -338,7 +362,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return failed(runner.ErrCrash, "seat: stage dir", err)
 		}
-		st = queueState{Session: prof.TmuxSession, QueueFile: file, Result: filepath.Join(dir, ResultFile), Profile: profName}
+		st = queueState{Session: prof.TmuxSession, QueueFile: file, Result: filepath.Join(dir, ResultFile), Profile: profName, Round: round}
 		_ = os.Remove(st.Result)
 		body, err := queueTask(req, st.Result)
 		if err != nil {
