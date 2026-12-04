@@ -189,6 +189,8 @@ func (a *Applier) ViewBackup(ctx context.Context, name string) ([]byte, error) {
 func (a *Applier) Restore(ctx context.Context, name string) (ApplyResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	ctx, cancel := detach(ctx)
+	defer cancel()
 
 	if err := validateBackupName(name); err != nil {
 		return ApplyResult{}, err
