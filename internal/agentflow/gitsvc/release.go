@@ -14,6 +14,9 @@ var (
 	ErrReleaseConflict   = ErrConflict
 	ErrReleaseStale      = errors.New("gitsvc: release candidate or branch changed")
 	ErrReleaseCheckedOut = errors.New("gitsvc: release branch is checked out or busy")
+	// ErrReleaseCheckoutUnclean is ErrReleaseCheckedOut with a reason: the release branch is checked out in a
+	// working copy that cannot be fast-forwarded without risking someone's work.
+	ErrReleaseCheckoutUnclean = fmt.Errorf("%w: its checkout is not clean", ErrReleaseCheckedOut)
 )
 
 // ReleaseCandidate pins the two branch tips and the exact resulting commit.
@@ -208,6 +211,15 @@ func (s *Service) AdvanceRelease(ctx context.Context, repo, branch, sourceBranch
 	target := "refs/heads/" + branch
 	update := "verify " + target + " " + c.Commit
 	moving := live.Base != c.Commit
+	if moving {
+		// The release branch may be the one the humans have checked out. Advance it in that working copy, as a
+		// pull would, rather than refusing.
+		if path, err := s.humanCheckout(ctx, repo, branch); err != nil {
+			return err
+		} else if path != "" {
+			return s.advanceCheckedOut(ctx, repo, path, branch, sourceBranch, c)
+		}
+	}
 	finish, err := s.reserveRelease(ctx, repo, branch, moving)
 	if err != nil {
 		return err

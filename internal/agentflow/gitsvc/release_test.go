@@ -93,6 +93,7 @@ func TestReleaseProtectedAndMoved(t *testing.T) {
 				wt := filepath.Join(t.TempDir(), "other")
 				tgit(t, repo, "worktree", "add", wt, target)
 				write(t, wt, "a.txt", "owner edits")
+				tgit(t, wt, "add", "a.txt")
 				want = ErrReleaseCheckedOut
 			case "reservation":
 				attempted := false
