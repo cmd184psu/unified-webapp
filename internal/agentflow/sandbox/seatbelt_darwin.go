@@ -207,6 +207,10 @@ func seatbeltProfile(spec Spec, wt, home, repoGit, wtGit string, binds []string)
 	// (and the git dirs, which a worktree under it needs).
 	if dd := dataDirOf(home); dd != "" {
 		b.WriteString("(deny file-read* file-write* (subpath " + q(dd) + "))\n")
+		// Path lookups through the hidden data dir need metadata: SQLite (and mkdir -p, and realpath) lstat every
+		// component of a path, and without this a database under the stage home cannot be opened ("unable to open
+		// database file"). Listing and reading stay denied, so other stages' files remain unreadable.
+		b.WriteString("(allow file-read-metadata (subpath " + q(dd) + "))\n")
 		b.WriteString("(allow file-read* (subpath " + q(home) + ") (subpath " + q(wt) + ") (subpath " + q(repoGit) + ") (subpath " + q(wtGit) + "))\n")
 		b.WriteString("(allow file-write* (subpath " + q(home) + ")")
 		if !spec.ReadOnlyWorktree {
