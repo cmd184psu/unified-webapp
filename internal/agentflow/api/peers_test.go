@@ -748,3 +748,14 @@ func readAll(r *http.Response) []byte {
 	}
 	return b
 }
+
+// pairPeersWithReceiver runs the same handshake as pairPeers, then applies opt to
+// the receiving (owning) node so a recording seat control can be injected.
+func pairPeersWithReceiver(t *testing.T, opt envOpt) (ea, eb *env, srvA, srvB *httptest.Server, keyAtoB, keyBtoA string) {
+	t.Helper()
+	ea, eb, srvA, srvB, keyAtoB, keyBtoA = pairPeers(t)
+	if eb.eng != nil {
+		eb.setEngineSeats(opt.seats)
+	}
+	return
+}
