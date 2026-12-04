@@ -103,6 +103,8 @@ type ProjectView struct {
 	PublishRemote string `json:"publish_remote"`
 	// KeepMergedBranches stops the retirement of an effort's branches once the release branch contains them.
 	KeepMergedBranches bool `json:"keep_merged_branches"`
+	// Unsandboxed runs the project's feedback commands directly on the host, without the host sandbox.
+	Unsandboxed bool `json:"unsandboxed"`
 	// AllowSameFamilyReview lets the worker's own model family, or the worker's own model, review (test projects only; the UI warns).
 	AllowSameFamilyReview bool `json:"allow_same_family_review"`
 	// MaxRunningEfforts caps concurrently running efforts (AF-15).
@@ -129,7 +131,7 @@ func (a *API) projectView(ctx context.Context, p store.Project) (ProjectView, er
 		Slug: p.Slug, RepoPath: p.RepoPath, ModelScope: p.ModelScope, FeedbackCmds: p.FeedbackCmds, DefinitionOfDone: p.DefinitionOfDone, Limits: p.Limits, Cleanup: p.CleanupEnabled,
 		Toolchains: p.Toolchains, FeedbackEnv: p.FeedbackEnv, RequiredFeedbackEnv: p.RequiredFeedbackEnv, WorkerEnv: p.WorkerEnv, VerifyInCopy: p.VerifyInCopy,
 		Sandbox: p.Sandbox, DockerImage: p.DockerImage, DockerNetwork: p.DockerNetwork, DockerMounts: p.DockerMounts, DockerSELinux: p.DockerSELinux,
-		BaseBranch: p.BaseBranch, ReleaseBranch: p.ReleaseBranch, PublishRemote: p.PublishRemote, KeepMergedBranches: p.KeepMergedBranches, AllowSameFamilyReview: p.AllowSameFamilyReview, MaxRunningEfforts: p.MaxRunningEfforts,
+		BaseBranch: p.BaseBranch, ReleaseBranch: p.ReleaseBranch, PublishRemote: p.PublishRemote, KeepMergedBranches: p.KeepMergedBranches, Unsandboxed: p.Unsandboxed, AllowSameFamilyReview: p.AllowSameFamilyReview, MaxRunningEfforts: p.MaxRunningEfforts,
 		Created: p.Created.UnixMilli(), Updated: p.Updated.UnixMilli(),
 		RunState: a.deps.Engine.Runs().State(p.Slug), Remembered: model.RunStopped,
 		StopReason: a.deps.Engine.Runs().StopReason(p.Slug),
@@ -285,6 +287,7 @@ type projectBody struct {
 	ReleaseBranch         *string            `json:"release_branch"`
 	PublishRemote         *string            `json:"publish_remote"`
 	KeepMergedBranches    *bool              `json:"keep_merged_branches"`
+	Unsandboxed           *bool              `json:"unsandboxed"`
 	AllowSameFamilyReview *bool              `json:"allow_same_family_review"`
 	MaxRunning            *int               `json:"max_running_efforts"`
 	// DefinitionOfDone is a list, or null to go back to the derived one.
@@ -353,6 +356,9 @@ func (b projectBody) apply(p *store.Project) error {
 	}
 	if b.KeepMergedBranches != nil {
 		p.KeepMergedBranches = *b.KeepMergedBranches
+	}
+	if b.Unsandboxed != nil {
+		p.Unsandboxed = *b.Unsandboxed
 	}
 	if b.AllowSameFamilyReview != nil {
 		p.AllowSameFamilyReview = *b.AllowSameFamilyReview

@@ -41,8 +41,8 @@ type Spec struct {
 	// PathDirs are sandbox directories appended to PATH.
 	PathDirs []string
 	// Unsandboxed runs Argv directly on the host in the worktree, with the same allowlisted environment and
-	// stage home but no Seatbelt, bwrap or container. It is the owner's per-project choice (project sandbox
-	// "none") for builds and tests that the sandbox cannot run.
+	// stage home but no Seatbelt, bwrap or container. It is the owner's per-project choice (the project
+	// setting "unsandboxed") for builds and tests that the sandbox cannot run.
 	Unsandboxed bool
 	// Docker, when set, runs the stage as a container instead of the host
 	// sandbox (AF-12). The worktree, git dirs and stage home are mounted; the
