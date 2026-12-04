@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -276,5 +277,80 @@ func TestQueueNudgeKeepsProfileInstructions(t *testing.T) {
 		if got := QueueNudge(prof, sent).NudgeText; got != prof.NudgeText {
 			t.Fatalf("custom reminder changed to %q", got)
 		}
+	}
+}
+
+func TestQueueNudgeVariesAndNeverRepeatsTheSameText(t *testing.T) {
+	a := &Adapter{}
+	prof := Profile{QueueFile: "/q/fb-1.md", NudgeTexts: []string{"Stage {stage}: read {queue}.", "Please open {queue} (task {stage}).", "Work is waiting in {queue} for stage {stage}."}}
+	seen := map[string]bool{}
+	for stage := int64(10); stage < 16; stage++ {
+		got := a.queueNudge(prof, stage, 0, "fb-1").NudgeText
+		if strings.Contains(got, "{") || !strings.Contains(got, "/q/fb-1.md") || !strings.Contains(got, fmt.Sprint(stage)) {
+			t.Fatalf("placeholders not filled: %q", got)
+		}
+		if seen[got] {
+			t.Fatalf("stage %d repeated an earlier nudge: %q", stage, got)
+		}
+		seen[got] = true
+	}
+	// A single wording asked for twice in a row still comes out different the second time.
+	one := Profile{NudgeText: "check the file"}
+	first := a.queueNudge(one, 1, 0, "fb-2").NudgeText
+	second := a.queueNudge(one, 1, 0, "fb-2").NudgeText
+	if first == second {
+		t.Fatalf("the same exact text was typed twice: %q", first)
+	}
+	// Another session may use the same text as the first one did.
+	if other := a.queueNudge(one, 1, 0, "fb-3").NudgeText; other != first {
+		t.Fatalf("sessions are independent: %q vs %q", other, first)
+	}
+}
+
+func TestQueueNudgeRateLimits(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	a := &Adapter{Clock: func() time.Time { return now }, NudgeMinGap: 30 * time.Second, NudgeHourlyMax: 3}
+	if !a.nudgeAllowed("fb-1") {
+		t.Fatal("the first nudge is allowed")
+	}
+	a.noteNudge("fb-1")
+	if a.nudgeAllowed("fb-2") {
+		t.Fatal("no nudge to any seat within the minimum gap")
+	}
+	now = now.Add(31 * time.Second)
+	if !a.nudgeAllowed("fb-2") {
+		t.Fatal("allowed after the gap")
+	}
+	a.noteNudge("fb-1")
+	now = now.Add(31 * time.Second)
+	a.noteNudge("fb-1")
+	now = now.Add(31 * time.Second)
+	if a.nudgeAllowed("fb-1") {
+		t.Fatal("a fourth nudge to one session within the hour is refused")
+	}
+	if !a.nudgeAllowed("fb-3") {
+		t.Fatal("the cap is per session")
+	}
+	now = now.Add(time.Hour)
+	if !a.nudgeAllowed("fb-1") {
+		t.Fatal("the cap frees up after an hour")
+	}
+	if !(&Adapter{}).nudgeAllowed("x") {
+		t.Fatal("no limits configured means no limit")
+	}
+}
+
+func TestQueueSeatUsesProfileNudgeTexts(t *testing.T) {
+	a, fm, queue := queueSeat(t, "react")
+	a.Profiles = func(context.Context) map[string]Profile {
+		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+			NudgeTexts: []string{"check your queue {queue}: stage {stage} is waiting."}}}
+	}
+	if _, err := a.Run(context.Background(), queueReq(t, "worker")); err != nil {
+		t.Fatal(err)
+	}
+	want := "check your queue " + queue + ": stage 42 is waiting.|<Enter>|<Enter>"
+	if got := strings.Join(fm.TypedInto(ownerSession), "|"); got != want {
+		t.Fatalf("typed %q, want %q", got, want)
 	}
 }

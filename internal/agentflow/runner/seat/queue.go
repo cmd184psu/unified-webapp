@@ -222,6 +222,68 @@ func QueueNudge(prof Profile, sent int) Profile {
 	return prof
 }
 
+// queueNudge is the nudge for one stage: a wording chosen from the profile's alternatives by stage and
+// attempt, with the queue file and stage id filled in, and never the exact text last typed into the session.
+func (a *Adapter) queueNudge(prof Profile, stage int64, sent int, session string) Profile {
+	text := QueueNudge(prof, sent).NudgeText
+	if n := len(prof.NudgeTexts); n > 0 {
+		text = prof.NudgeTexts[(int(stage%int64(n))+sent)%n]
+	}
+	text = strings.NewReplacer("{queue}", prof.QueueFile, "{stage}", fmt.Sprint(stage)).Replace(text)
+	a.nudgeMu.Lock()
+	defer a.nudgeMu.Unlock()
+	if a.nudgeLast == nil {
+		a.nudgeLast = map[string]string{}
+	}
+	for i := 1; a.nudgeLast[session] == text; i++ {
+		text = fmt.Sprintf("%s (reminder %d)", strings.TrimSpace(text), i)
+	}
+	a.nudgeLast[session] = text
+	prof.NudgeText = text
+	return prof
+}
+
+// nudgeAllowed says whether a nudge to session may go now: not sooner than NudgeMinGap after the last nudge to any
+// session, and not more than NudgeHourlyMax in an hour to this one. Both limits are off at zero.
+func (a *Adapter) nudgeAllowed(session string) bool {
+	a.nudgeMu.Lock()
+	defer a.nudgeMu.Unlock()
+	now := a.now()
+	if a.NudgeMinGap > 0 && !a.nudgeAny.IsZero() && now.Sub(a.nudgeAny) < a.NudgeMinGap {
+		return false
+	}
+	if a.NudgeHourlyMax > 0 {
+		recent := 0
+		for _, t := range a.nudgeAt[session] {
+			if now.Sub(t) < time.Hour {
+				recent++
+			}
+		}
+		if recent >= a.NudgeHourlyMax {
+			return false
+		}
+	}
+	return true
+}
+
+// noteNudge records a nudge that was typed.
+func (a *Adapter) noteNudge(session string) {
+	a.nudgeMu.Lock()
+	defer a.nudgeMu.Unlock()
+	now := a.now()
+	a.nudgeAny = now
+	if a.nudgeAt == nil {
+		a.nudgeAt = map[string][]time.Time{}
+	}
+	keep := a.nudgeAt[session][:0]
+	for _, t := range a.nudgeAt[session] {
+		if now.Sub(t) < time.Hour {
+			keep = append(keep, t)
+		}
+	}
+	a.nudgeAt[session] = append(keep, now)
+}
+
 // nudge types the nudge text, Enter, waits, and presses Enter again, unless a halt text shows.
 func (a *Adapter) nudge(ctx context.Context, m mux.Multiplexer, session string, prof Profile) error {
 	_, err := a.nudgeResult(ctx, m, session, prof)
@@ -391,12 +453,16 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				notice(runner.SeatSilent, fmt.Sprintf("The seat was nudged %d times and its screen never changed; attach with `%s`", st.Nudges, attach))
 				break
 			}
-			if err := a.nudge(ctx, m, st.Session, QueueNudge(prof, st.Nudges)); err != nil {
+			if !a.nudgeAllowed(st.Session) {
+				break // rate limited: the next poll tries again
+			}
+			if err := a.nudge(ctx, m, st.Session, a.queueNudge(prof, stage, st.Nudges, st.Session)); err != nil {
 				if ctx.Err() != nil {
 					return a.queueStopped(ctx, req.StageDir)
 				}
 				break
 			}
+			a.noteNudge(st.Session)
 			st.Nudges++
 			st.LastNudge = a.now()
 			_ = saveQueueState(req.StageDir, &st)

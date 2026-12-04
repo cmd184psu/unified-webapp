@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
@@ -52,6 +53,10 @@ func newSeats(dataDir string, git *gitsvc.Service, st *store.Store) *seats {
 			Sandbox:  seatSandbox(gitDirs(git, st)),
 			Instance: seat.InstanceID(dataDir),
 			Board:    board,
+			// Typing into an owner's session is rationed: no two nudges within half a minute of each other,
+			// and at most twelve an hour to one session.
+			NudgeMinGap:    30 * time.Second,
+			NudgeHourlyMax: 12,
 		},
 		chat: &botchatseat.Adapter{
 			Settings: func(ctx context.Context) (string, string) {
