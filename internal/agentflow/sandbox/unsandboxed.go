@@ -32,9 +32,13 @@ func unsandboxedCommand(ctx context.Context, spec Spec) (*exec.Cmd, error) {
 		}
 		pairs = append(pairs, [2]string{b.Dst, src})
 	}
+	// The server often runs under launchd or systemd with a minimal PATH; tools such as tmux, git and go live in
+	// the usual package-manager directories, as the host sandbox's own PATH already assumes.
 	path := os.Getenv("PATH")
-	for _, d := range spec.PathDirs {
-		path += ":" + d
+	for _, d := range append([]string{"/opt/homebrew/bin", "/usr/local/bin", "/usr/local/go/bin"}, spec.PathDirs...) {
+		if !pathHas(path, d) {
+			path += ":" + d
+		}
 	}
 	env := baseEnv(path)
 	env["TMPDIR"] = tmp
@@ -73,4 +77,14 @@ func rewritePaths(v string, pairs [][2]string) string {
 		}
 	}
 	return strings.Join(parts, ":")
+}
+
+// pathHas reports whether dir is an element of the colon-separated path.
+func pathHas(path, dir string) bool {
+	for _, p := range strings.Split(path, ":") {
+		if p == dir {
+			return true
+		}
+	}
+	return false
 }
