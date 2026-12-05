@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -207,6 +208,7 @@ func (a *API) peerSeatSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, errorBody{Error: "no such seat"})
 		return
 	}
+	policyTemplatesProvided := body.Policy != nil && len(body.Policy.Templates) > 0
 	if found {
 		if body.Provider == nil {
 			body.Provider = &existing.Provider
@@ -224,6 +226,14 @@ func (a *API) peerSeatSave(w http.ResponseWriter, r *http.Request) {
 			p := existing.Policy
 			body.Policy = &p
 		}
+	}
+	if policyTemplatesProvided {
+		badRequest(w, "policy", "custom nudge templates are not allowed")
+		return
+	}
+	if body.QueueFile != "" && !queueFileInside(peerSeatQueueDir(s.Cfg), body.QueueFile) {
+		badRequest(w, "queue_file", "queue_file must resolve inside the queue directory")
+		return
 	}
 	entry := coord.RegistrySeat{Callsign: cs, Kind: coord.SeatKind(body.Kind), Where: body.Where, QueueFile: body.QueueFile}
 	if body.Provider != nil {
@@ -321,14 +331,41 @@ func (a *API) peerSeatQueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cs := r.PathValue("callsign")
-	text, err := s.QueueFile(cs)
-	if errors.Is(err, coord.ErrUnknownSeat) {
+	registered, found, err := s.Seat(cs)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorBody{Error: "the seat registry could not be read"})
+		return
+	}
+	if !found {
 		writeJSON(w, http.StatusNotFound, errorBody{Error: "no such seat"})
 		return
 	}
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, errorBody{Error: "the seat queue could not be read"})
+	queueDir := peerSeatQueueDir(s.Cfg)
+	qPath := registered.QueueFile
+	if strings.TrimSpace(qPath) == "" {
+		if s.Cfg != nil {
+			qPath = filepath.Join(strings.TrimRight(s.Cfg.QueueDir, "/"), cs+".md")
+		}
+	}
+	candidate := qPath
+	if !filepath.IsAbs(candidate) {
+		candidate = filepath.Join(queueDir, candidate)
+	}
+	candidate = filepath.Clean(candidate)
+	if queueDir != "" && !queueFileInside(queueDir, candidate) {
+		writeJSON(w, http.StatusForbidden, errorBody{Error: "the seat queue is outside the queue directory"})
 		return
+	}
+	text := ""
+	if candidate != "" {
+		b, err := os.ReadFile(candidate)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			writeJSON(w, http.StatusInternalServerError, errorBody{Error: "the seat queue could not be read"})
+			return
+		}
+		if err == nil {
+			text = string(b)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"callsign": cs, "text": text})
 }
@@ -433,11 +470,15 @@ func (a *API) peerSeatStages(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]peerSeatStageView, 0, len(list))
 	for _, st := range list {
-		allowed, err := a.deps.Store.PeerProjectAllowed(r.Context(), peer, st.Project)
+		project := st.Project
+		if strings.TrimSpace(project) == "" {
+			project = a.peerSeatStageProject(r.Context(), st.Stage)
+		}
+		allowed, err := a.deps.Store.PeerProjectAllowed(r.Context(), peer, project)
 		if err != nil || !allowed {
 			continue
 		}
-		v := peerSeatStageView{Stage: st.Stage, Project: st.Project, Effort: st.Effort, Task: st.Task,
+		v := peerSeatStageView{Stage: st.Stage, Project: project, Effort: st.Effort, Task: st.Task,
 			Role: st.Role, Backend: st.Backend, APIType: st.APIType, Model: st.Model}
 		if st.Waiting != nil {
 			v.Waiting = &peerSeatNotice{Kind: st.Waiting.Kind, Message: peerSafeText(st.Waiting.Message), Since: st.Waiting.Since}
@@ -812,6 +853,13 @@ func (a *API) peerSeatProxyNudge(w http.ResponseWriter, r *http.Request) {
 		map[string]string{"request_id": body.RequestID}, &out)
 	if err != nil {
 		if he, isHTTP := err.(*peerclient.HTTPError); isHTTP {
+			if he.StatusCode == http.StatusForbidden {
+				receipt.Status = "failed"
+				receipt.Detail = "seat-management access"
+				_ = journal.finish(ref, receipt)
+				writeJSON(w, http.StatusForbidden, errorBody{Error: "seat-management access"})
+				return
+			}
 			status, detail := "failed", "the peer refused the nudge"
 			var remote map[string]any
 			if json.Unmarshal([]byte(he.Body), &remote) == nil {
@@ -869,6 +917,11 @@ func (a *API) peerSeatProxyStageAnswer(w http.ResponseWriter, r *http.Request) {
 	suffix := "/api/peer/seat-stages/" + url.PathEscape(r.PathValue("stage")) + "/answer"
 	var out map[string]any
 	if err := client.Do(r.Context(), http.MethodPost, peerURL(p, suffix), key, p.HostHeader, json.RawMessage(raw), &out); err != nil {
+		var he *peerclient.HTTPError
+		if errors.As(err, &he) && he.StatusCode == http.StatusNotFound {
+			writeJSON(w, http.StatusNotFound, errorBody{Error: "no such stage"})
+			return
+		}
 		writePeerSeatProxyErr(w, err)
 		return
 	}
@@ -883,6 +936,11 @@ func (a *API) peerSeatProxyStageCancel(w http.ResponseWriter, r *http.Request) {
 	suffix := "/api/peer/seat-stages/" + url.PathEscape(r.PathValue("stage")) + "/cancel"
 	var out map[string]any
 	if err := client.Do(r.Context(), http.MethodPost, peerURL(p, suffix), key, p.HostHeader, map[string]any{}, &out); err != nil {
+		var he *peerclient.HTTPError
+		if errors.As(err, &he) && he.StatusCode == http.StatusNotFound {
+			writeJSON(w, http.StatusNotFound, errorBody{Error: "no such stage"})
+			return
+		}
 		writePeerSeatProxyErr(w, err)
 		return
 	}
@@ -923,3 +981,93 @@ func writePeerSeatProxyErr(w http.ResponseWriter, err error) {
 	}
 	writeJSON(w, http.StatusBadGateway, errorBody{Error: "the peer is offline or did not answer"})
 }
+
+func (a *API) peerSeatStageProject(ctx context.Context, id int64) string {
+	if a.deps.Store == nil {
+		return ""
+	}
+	st, err := a.deps.Store.GetStage(ctx, id)
+	if err != nil {
+		return ""
+	}
+	if st.Effort != 0 {
+		if p, err := a.deps.Store.GetEffortProject(ctx, st.Effort); err == nil {
+			return p
+		}
+		return ""
+	}
+	if st.Attempt != 0 {
+		if att, err := a.deps.Store.GetAttempt(ctx, st.Attempt); err == nil {
+			if task, err := a.deps.Store.GetTask(ctx, att.Task); err == nil {
+				var effort int64
+				if err := a.deps.Store.DB().QueryRowContext(ctx, `SELECT effort FROM queues WHERE id = ?`, task.Queue).Scan(&effort); err == nil && effort != 0 {
+					if p, err := a.deps.Store.GetEffortProject(ctx, effort); err == nil {
+						return p
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func cleanQueueDir(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	return filepath.Clean(dir)
+}
+
+func peerSeatQueueDir(cfg *coord.Config) string {
+	if cfg == nil {
+		return ""
+	}
+	return cleanQueueDir(cfg.QueueDir)
+}
+
+func queueFileCandidate(queueDir, queueFile string) string {
+	if strings.TrimSpace(queueFile) == "" {
+		return ""
+	}
+	if filepath.IsAbs(queueFile) {
+		return filepath.Clean(queueFile)
+	}
+	if queueDir == "" {
+		if abs, err := filepath.Abs(queueFile); err == nil {
+			return filepath.Clean(abs)
+		}
+		return filepath.Clean(queueFile)
+	}
+	return filepath.Clean(filepath.Join(queueDir, queueFile))
+}
+
+func queueFileInside(queueDir, queueFile string) bool {
+	if strings.TrimSpace(queueFile) == "" {
+		return true
+	}
+	if queueDir == "" {
+		return false
+	}
+	cleanDir := cleanQueueDir(queueDir)
+	candidate := queueFileCandidate(cleanDir, queueFile)
+	rel, err := filepath.Rel(cleanDir, candidate)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	if resolved, err := filepath.EvalSymlinks(candidate); err == nil {
+		resolvedDir := cleanDir
+		if r, err := filepath.EvalSymlinks(cleanDir); err == nil {
+			resolvedDir = r
+		}
+		rel2, err := filepath.Rel(resolvedDir, resolved)
+		if err != nil || rel2 == ".." || strings.HasPrefix(rel2, ".."+string(filepath.Separator)) {
+			return false
+		}
+	}
+	return true
+}
+
+
