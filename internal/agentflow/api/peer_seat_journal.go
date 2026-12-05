@@ -18,10 +18,13 @@ var errPeerSeatRequestConflict = errors.New("the request id belongs to a differe
 
 // peerSeatReceipt is the durable answer to one remote operator request. in_flight is written
 // before the action runs. If the process stops between that write and the final answer, a
-// retry reports uncertain and must not repeat the action.
+// retry reports uncertain and must not repeat the action. Direction and PairingID make the
+// receipt belong to one direction of one request under one pairing.
 type peerSeatReceipt struct {
 	Peer      string    `json:"peer"`
 	ID        string    `json:"id"`
+	Direction string    `json:"direction"`
+	PairingID string    `json:"pairing_id"`
 	Callsign  string    `json:"callsign"`
 	Action    string    `json:"action"`
 	Status    string    `json:"status"`
@@ -30,6 +33,16 @@ type peerSeatReceipt struct {
 	Replayed  bool      `json:"replayed,omitempty"`
 	Detail    string    `json:"detail,omitempty"`
 	At        time.Time `json:"at"`
+}
+
+// peerSeatRequestRef is the identity of one operator request: the direction it travels,
+// the peer, the request id and the pairing it was granted under. Two requests with the same
+// id but opposite directions are different requests and never share a receipt.
+type peerSeatRequestRef struct {
+	direction string
+	peer      string
+	id        string
+	pairingID string
 }
 
 type peerSeatJournal struct {
@@ -64,20 +77,52 @@ func newPeerSeatJournal(dir string) *peerSeatJournal {
 	return j
 }
 
-func peerSeatKey(peer, id string) string { return peer + "|" + id }
+// peerSeatRefKey is the journal key for a ref. Direction and pairing id are part of the
+// key, so an incoming and an outgoing request with the same id never overwrite each other.
+func peerSeatRefKey(ref peerSeatRequestRef) string {
+	return ref.direction + "|" + ref.peer + "|" + ref.id
+}
 
-// begin reserves a request id. The first call returns replay=false; a repeat returns the
+// refConflictLocked reports whether a stored entry already claims this peer and id for an
+// identity that cannot answer ref. A legacy peer|id entry (the old key format) is never
+// migrated or replayed. An entry under another direction is a separate request and does not
+// conflict. An entry for the same direction under another pairing id is an old pairing and
+// conflicts. Only equality of both identities rules out a conflict.
+func (j *peerSeatJournal) refConflictLocked(ref peerSeatRequestRef) bool {
+	want := peerSeatRefKey(ref)
+	for key, cur := range j.entries {
+		if cur.Peer != ref.peer || cur.ID != ref.id {
+			continue
+		}
+		// Legacy peer|id entry: never migrated or replayed.
+		if key == cur.Peer+"|"+cur.ID {
+			return true
+		}
+		// Another direction: a separate request, not a conflict.
+		if key != want {
+			continue
+		}
+		// Same direction as ref: an old pairing never answers a new one.
+		if cur.PairingID != ref.pairingID {
+			return true
+		}
+	}
+	return false
+}
+
+// begin reserves a request ref. The first call returns replay=false; a repeat returns the
 // recorded receipt with replay=true. An in-flight receipt is reported as uncertain, never as
-// permission to run the action again.
-func (j *peerSeatJournal) begin(peer, id, callsign, action string) (peerSeatReceipt, bool, error) {
+// permission to run the action again. A receipt from another pairing, or a legacy peer|id
+// entry, is a conflict.
+func (j *peerSeatJournal) begin(ref peerSeatRequestRef, callsign, action string) (peerSeatReceipt, bool, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.loadErr != nil {
 		return peerSeatReceipt{}, false, j.loadErr
 	}
-	key := peerSeatKey(peer, id)
+	key := peerSeatRefKey(ref)
 	if cur, ok := j.entries[key]; ok {
-		if cur.Peer != peer || cur.Callsign != callsign || cur.Action != action {
+		if cur.Peer != ref.peer || cur.Callsign != callsign || cur.Action != action || cur.PairingID != ref.pairingID {
 			return peerSeatReceipt{}, false, errPeerSeatRequestConflict
 		}
 		cur.Replayed = true
@@ -87,8 +132,11 @@ func (j *peerSeatJournal) begin(peer, id, callsign, action string) (peerSeatRece
 		}
 		return cur, true, nil
 	}
+	if j.refConflictLocked(ref) {
+		return peerSeatReceipt{}, false, errPeerSeatRequestConflict
+	}
 	now := time.Now().UTC()
-	cur := peerSeatReceipt{Peer: peer, ID: id, Callsign: callsign, Action: action, Status: "in_flight", At: now}
+	cur := peerSeatReceipt{Peer: ref.peer, ID: ref.id, Direction: ref.direction, PairingID: ref.pairingID, Callsign: callsign, Action: action, Status: "in_flight", At: now}
 	j.entries[key] = cur
 	if err := j.saveLocked(); err != nil {
 		delete(j.entries, key)
@@ -97,15 +145,20 @@ func (j *peerSeatJournal) begin(peer, id, callsign, action string) (peerSeatRece
 	return cur, false, nil
 }
 
-// finish records the terminal answer. A later duplicate returns it unchanged.
-func (j *peerSeatJournal) finish(peer, id string, result peerSeatReceipt) error {
+// finish records the terminal answer for a ref. A later duplicate for the same ref returns
+// it unchanged; another pairing or a legacy peer|id entry is a conflict.
+func (j *peerSeatJournal) finish(ref peerSeatRequestRef, result peerSeatReceipt) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.loadErr != nil {
 		return j.loadErr
 	}
-	key := peerSeatKey(peer, id)
-	result.Peer, result.ID = peer, id
+	key := peerSeatRefKey(ref)
+	if j.refConflictLocked(ref) {
+		return errPeerSeatRequestConflict
+	}
+	result.Peer, result.ID = ref.peer, ref.id
+	result.Direction, result.PairingID = ref.direction, ref.pairingID
 	result.Replayed = false
 	result.At = time.Now().UTC()
 	j.entries[key] = result
