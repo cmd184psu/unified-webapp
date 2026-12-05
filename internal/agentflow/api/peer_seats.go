@@ -118,7 +118,7 @@ func peerSafePolicy(p coord.NudgePolicy) coord.NudgePolicy {
 }
 
 func (a *API) peerSeatList(w http.ResponseWriter, r *http.Request) {
-	if _, ok := a.peerSeatAuth(w, r); !ok {
+	if _, ok := a.peerSeatManagerAuth(w, r); !ok {
 		return
 	}
 	s, ok := a.coordOn(w)
@@ -169,7 +169,7 @@ func peerSeatStatus(e coord.ExternalSeat) string {
 }
 
 func (a *API) peerSeatSave(w http.ResponseWriter, r *http.Request) {
-	peer, ok := a.peerSeatAuth(w, r)
+	peer, ok := a.peerSeatManagerAuth(w, r)
 	if !ok {
 		return
 	}
@@ -257,7 +257,7 @@ func (a *API) peerSeatFor(s *coord.Service, cs string, fallback coord.RegistrySe
 }
 
 func (a *API) peerSeatDelete(w http.ResponseWriter, r *http.Request) {
-	peer, ok := a.peerSeatAuth(w, r)
+	peer, ok := a.peerSeatManagerAuth(w, r)
 	if !ok {
 		return
 	}
@@ -281,7 +281,7 @@ func (a *API) peerSeatDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) peerSeatPause(w http.ResponseWriter, r *http.Request) {
-	peer, ok := a.peerSeatAuth(w, r)
+	peer, ok := a.peerSeatManagerAuth(w, r)
 	if !ok {
 		return
 	}
@@ -312,7 +312,7 @@ func (a *API) peerSeatPause(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) peerSeatQueue(w http.ResponseWriter, r *http.Request) {
-	if _, ok := a.peerSeatAuth(w, r); !ok {
+	if _, ok := a.peerSeatManagerAuth(w, r); !ok {
 		return
 	}
 	s, ok := a.coordOn(w)
@@ -333,7 +333,7 @@ func (a *API) peerSeatQueue(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) peerSeatNudge(w http.ResponseWriter, r *http.Request) {
-	peer, ok := a.peerSeatAuth(w, r)
+	peer, ok := a.peerSeatManagerAuth(w, r)
 	if !ok {
 		return
 	}
@@ -521,6 +521,41 @@ func (a *API) peerSeatAuth(w http.ResponseWriter, r *http.Request) (string, bool
 	peer, ok := a.deps.Store.ValidateInboundKey(r.Context(), extractBearer(r))
 	if !ok {
 		writeJSON(w, http.StatusUnauthorized, errorBody{Error: "unauthorized"})
+		return "", false
+	}
+	return peer, true
+}
+
+func (a *API) peerSeatManagerAuth(w http.ResponseWriter, r *http.Request) (string, bool) {
+	peer, ok := a.peerSeatAuth(w, r)
+	if !ok {
+		return "", false
+	}
+	deny := func() {
+		writeJSON(w, http.StatusForbidden, errorBody{Error: "seat-management access"})
+	}
+	// A disabled pairing stays forbidden.
+	if a.deps.Store != nil {
+		if p, err := a.deps.Store.GetPeer(r.Context(), peer); err == nil && !p.Enabled {
+			deny()
+			return "", false
+		}
+	}
+	inboundHash, err := a.deps.Store.InboundKeyHash(r.Context(), peer)
+	if err != nil {
+		deny()
+		return "", false
+	}
+	granted := false
+	if a.deps.Coord != nil && a.deps.Coord.Cfg != nil {
+		if a.deps.Coord.Cfg.PeerSeatManagers != nil {
+			if a.deps.Coord.Cfg.PeerSeatManagers[peer] == seatPairingID(inboundHash) {
+				granted = true
+			}
+		}
+	}
+	if !granted {
+		deny()
 		return "", false
 	}
 	return peer, true
@@ -826,6 +861,10 @@ func readPeerSeatBody(r *http.Request) ([]byte, error) {
 func writePeerSeatProxyErr(w http.ResponseWriter, err error) {
 	var he *peerclient.HTTPError
 	if errors.As(err, &he) {
+		if he.StatusCode == http.StatusForbidden {
+			writeJSON(w, http.StatusForbidden, errorBody{Error: "seat-management access"})
+			return
+		}
 		var body map[string]any
 		if json.Unmarshal([]byte(he.Body), &body) == nil && body != nil {
 			if e, ok := body["error"].(string); ok {

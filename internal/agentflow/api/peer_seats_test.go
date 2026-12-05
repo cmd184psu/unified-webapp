@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -59,6 +60,12 @@ func newPeerSeatFixtureWithMux(t *testing.T, mx mux.Multiplexer) *peerSeatFixtur
 		QueueDir:  queueDir,
 		StateFile: filepath.Join(dataDir, "state.json"),
 		Seats:     []coord.Seat{{Callsign: "builder-seat", Session: "builder-seat", Nudge: true}},
+	}
+	if peers, err := eb.api.deps.Store.ListInboundPeers(t.Context()); err == nil && len(peers) > 0 {
+		cfg.PeerSeatManagers = map[string]string{}
+		for name, hash := range peers {
+			cfg.PeerSeatManagers[name] = seatPairingID(hash)
+		}
 	}
 	adapter := &seat.Adapter{
 		Mux:      func(context.Context) (mux.Multiplexer, error) { return mx, nil },
@@ -437,5 +444,105 @@ func TestLegacyPeerCannotSilentlyDiscardProvider(t *testing.T) {
 	code, _ := peerSeatRequest(t, f.srvA, "PATCH", "/api/peers/builder/seats/shared", "", map[string]string{"provider": "new"})
 	if code != 409 || writes.Load() != 0 {
 		t.Fatalf("legacy status %d, writes %d", code, writes.Load())
+	}
+}
+
+func TestPeerNudgeReceiptsSeparateDirectionAndPairingAfterReopen(t *testing.T) {
+	dir := t.TempDir()
+	j := newPeerSeatJournal(dir)
+	peer := "laptop"
+	id := strings.Repeat("a", 32)
+	incomingPairing := seatPairingID("incoming-hash")
+	outgoingPairing := seatPairingID("outgoing-hash")
+	inRef := peerSeatRequestRef{direction: "incoming", peer: peer, id: id, pairingID: incomingPairing}
+	outRef := peerSeatRequestRef{direction: "outgoing", peer: peer, id: id, pairingID: outgoingPairing}
+
+	cur, replay, err := j.begin(inRef, "builder-seat", "nudge")
+	if err != nil || replay {
+		t.Fatalf("begin incoming: %v replay=%v", err, replay)
+	}
+	res := peerSeatReceipt{Peer: peer, ID: id, Callsign: "builder-seat", Action: "nudge", Status: "delivered", Delivered: true, Typed: true, At: time.Now().UTC()}
+	if err := j.finish(inRef, res); err != nil {
+		t.Fatal(err)
+	}
+	cur2, replay2, err := j.begin(outRef, "builder-seat", "nudge")
+	if err != nil || replay2 {
+		t.Fatalf("begin outgoing: %v replay=%v", err, replay2)
+	}
+	_ = cur
+	_ = cur2
+	res2 := peerSeatReceipt{Peer: peer, ID: id, Callsign: "builder-seat", Action: "nudge", Status: "delivered", Delivered: true, Typed: true, At: time.Now().UTC()}
+	if err := j.finish(outRef, res2); err != nil {
+		t.Fatal(err)
+	}
+
+	j2 := newPeerSeatJournal(dir)
+	rIn, replayIn, err := j2.begin(inRef, "builder-seat", "nudge")
+	if err != nil || !replayIn {
+		t.Fatalf("reopen incoming: %v replay=%v", err, replayIn)
+	}
+	if rIn.Direction != "incoming" || rIn.PairingID != incomingPairing {
+		t.Fatalf("incoming receipt = %+v", rIn)
+	}
+	rOut, replayOut, err := j2.begin(outRef, "builder-seat", "nudge")
+	if err != nil || !replayOut {
+		t.Fatalf("reopen outgoing: %v replay=%v", err, replayOut)
+	}
+	if rOut.Direction != "outgoing" || rOut.PairingID != outgoingPairing {
+		t.Fatalf("outgoing receipt = %+v", rOut)
+	}
+	if rIn.Direction == rOut.Direction {
+		t.Fatal("directions not separate")
+	}
+
+	// ambiguous legacy entry becomes a conflict
+	legacy := map[string]peerSeatReceipt{
+		peer + "|" + id: {Peer: peer, ID: id, Callsign: "builder-seat", Action: "nudge", Status: "delivered", At: time.Now().UTC()},
+	}
+	b, _ := json.MarshalIndent(legacy, "", " ")
+	if err := os.WriteFile(filepath.Join(dir, peerSeatReceiptFile), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	j3 := newPeerSeatJournal(dir)
+	if _, _, err := j3.begin(inRef, "builder-seat", "nudge"); !errors.Is(err, errPeerSeatRequestConflict) {
+		t.Fatalf("legacy err = %v, want conflict", err)
+	}
+}
+
+func TestPeerSeatManagementRequiresExplicitAccess(t *testing.T) {
+	f := newPeerSeatFixture(t)
+	if f.eb.api.deps.Coord != nil && f.eb.api.deps.Coord.Cfg != nil {
+		f.eb.api.deps.Coord.Cfg.PeerSeatManagers = nil
+	}
+	code, body := peerSeatRequest(t, f.srvB, http.MethodGet, "/api/peer/seats", f.keyAtoB, nil)
+	if code != http.StatusForbidden || !strings.Contains(string(body), "seat-management access") {
+		t.Fatalf("list = %d: %s", code, body)
+	}
+	before := len(f.fake.TypedInto(f.session))
+	code, body = peerSeatRequest(t, f.srvB, http.MethodPost, "/api/peer/seats/"+f.seatCallsign+"/nudge", f.keyAtoB, map[string]string{"request_id": strings.Repeat("e", 32)})
+	if code != http.StatusForbidden || !strings.Contains(string(body), "seat-management access") {
+		t.Fatalf("nudge = %d: %s", code, body)
+	}
+	if got := len(f.fake.TypedInto(f.session)); got != before {
+		t.Fatalf("denied nudge typed %d, want %d", got, before)
+	}
+	code, body = peerSeatRequest(t, f.srvA, http.MethodGet, "/api/peers/builder/seats", "", nil)
+	if code != http.StatusForbidden {
+		t.Fatalf("proxy list = %d: %s", code, body)
+	}
+}
+
+func TestPeerSeatGrantDoesNotFollowReusedName(t *testing.T) {
+	f := newPeerSeatFixture(t)
+	code, body := peerSeatRequest(t, f.srvB, http.MethodGet, "/api/peer/seats", f.keyAtoB, nil)
+	if code != http.StatusOK {
+		t.Fatalf("granted list = %d: %s", code, body)
+	}
+	if f.eb.api.deps.Coord != nil && f.eb.api.deps.Coord.Cfg != nil {
+		f.eb.api.deps.Coord.Cfg.PeerSeatManagers["laptop"] = seatPairingID("stale-pairing-id")
+	}
+	code, body = peerSeatRequest(t, f.srvB, http.MethodGet, "/api/peer/seats", f.keyAtoB, nil)
+	if code != http.StatusForbidden || !strings.Contains(string(body), "seat-management access") {
+		t.Fatalf("stale grant list = %d: %s", code, body)
 	}
 }
