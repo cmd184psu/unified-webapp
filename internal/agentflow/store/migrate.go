@@ -119,6 +119,7 @@ var migrations = []migration{
 	{69, `ALTER TABLE projects ADD COLUMN publish_remote TEXT NOT NULL DEFAULT ''; ALTER TABLE projects ADD COLUMN keep_merged_branches INTEGER NOT NULL DEFAULT 0 CHECK (keep_merged_branches IN (0, 1));`},
 	{70, `ALTER TABLE projects ADD COLUMN unsandboxed INTEGER NOT NULL DEFAULT 0 CHECK (unsandboxed IN (0, 1));`},
 	{71, `INSERT OR IGNORE INTO settings (key, value) VALUES ('cleanup_after_merge', 'on'); INSERT OR IGNORE INTO settings (key, value) VALUES ('cleaner_mode', 'script'); ALTER TABLE efforts ADD COLUMN cleanup_after_merge TEXT NOT NULL DEFAULT '';`},
+	{72, migration72SQL},
 }
 
 // migration51SQL (AF-22) adds the decision_inbox table: pending ruling additions
@@ -1318,4 +1319,19 @@ ALTER TABLE efforts ADD COLUMN delegated_from TEXT NOT NULL DEFAULT '';
 // inputs they actually depend on.
 const migration67SQL = `
 ALTER TABLE stages ADD COLUMN input_hash TEXT NOT NULL DEFAULT '';
+`
+
+// migration72SQL (FR-9) links an effort to its tracker issue and queues a
+// single comment for an unreachable tracker, so the summary survives.
+const migration72SQL = `
+ALTER TABLE efforts ADD COLUMN issue TEXT NOT NULL DEFAULT '';
+CREATE TABLE tracker_outbox (
+  effort INTEGER NOT NULL,
+  issue TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT '',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX idx_tracker_outbox_state ON tracker_outbox(state);
 `
