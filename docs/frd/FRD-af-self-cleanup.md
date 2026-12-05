@@ -25,6 +25,7 @@ When an effort's code is merged, nothing it produced is kept. The owner never de
 | D12 | **The database stays small.** After D10 succeeds and the D3 pass finishes, the rows are deleted. A rollup table keeps one row per month and project (efforts merged, tasks, attempts, tokens, cost, wall time) so the stats page still works. An effort that is not obsolete (D5) keeps its rows until it is. Old rows of any effort that never merged are removed when the owner abandons it. |
 | D13 | **The cleaner is a plan, and dry run writes it as a script.** For each obsolete effort the cleaner builds a **plan**: an ordered list of actions (remove path, remove worktree, delete branch, delete queue file, delete rows, post summary), each with its guard. `cleaner_mode` is `script` (default) or `live`. In `script` mode AF deletes nothing: it writes `cleanup-effort-N.sh` containing exactly that plan, posts the path and the plan to the issue (D10, marked "NOT RUN"), and stops. The owner reads it and runs `bash cleanup-effort-N.sh && rm cleanup-effort-N.sh`. In `live` mode AF executes the same plan itself, with the same guards. One plan, two renderers, so what the owner reviewed is what AF later does. |
 | D14 | **The script is safe to run late.** It is plain `sh`, no secrets, `set -eu`. Every destructive step re-checks its guard when it runs (release commit reachable from the release branch via `git merge-base --is-ancestor`, no stage of the effort running via the AF API, path inside the AF data dir or the project clone) and skips with a message if the guard fails. Paths are quoted, absolute and listed, never globbed. Database rows are removed by one call to AF (`POST /api/efforts/N/clean`, idempotent, applies D5 itself), never by editing the SQLite file under a running service. The script prints bytes freed and removes itself only when the owner adds the `rm`. |
+| D15 | **Cleanup is an optional last step, not a hard-wired one.** It is the final step of an effort after `release_merged`, and a setting decides whether it runs: `cleanup_after_merge` (`on` default) as a global setting, overridable per project and per effort. When `off`, the effort's artifacts and rows are kept exactly as they are (the issue comment and release notes of D10 and D11 are still written), and the owner can run the step later for that effort with `POST /api/efforts/N/clean` (FR-8). The D6 orphan sweep and the age and disk-pressure backstops stay on regardless, since they only touch folders that no merged-or-kept effort owns. `cleaner_mode` (`script` or `live`, D13) decides how the step runs when it is on. |
 | D9 | **`retry clean` rebuilds or refuses.** It recreates the task worktree from the current integration head (base commit recorded, no merge/rebase markers, clean tree) and verifies that state. If the check fails the task goes to `needs repair` with the reason; no seat is run against a half state. |
 
 ## 3. Requirements
@@ -40,6 +41,7 @@ When an effort's code is merged, nothing it produced is kept. The owner never de
 - **FR-9** Effort-to-issue link, tracker comment with outbox and retry, issue state update (D10).
 - **FR-10** Release-notes file written into the effort branch before release review and kept by the merge (D11).
 - **FR-11** Row deletion for a cleaned effort and the monthly rollup, with a migration that builds the rollup from existing rows first (D12).
+- **FR-12** `cleanup_after_merge` setting with global, project and effort levels; the step is skipped and recorded as skipped when off (D15).
 - **FR-8** `POST /api/efforts/{id}/clean` forces the same pass for a merged effort (idempotent), for efforts merged before this FRD.
 
 ## 4. Out of scope
@@ -52,6 +54,7 @@ A global tracker integration for anything besides the effort summary; settings c
 - An effort with a failed task, or whose commit is not on the release branch, loses nothing.
 - A stage folder with no database row is removed on the next pass; a running one is not.
 - `go list ./...` at the repo root lists nothing under the data dir.
+- With `cleanup_after_merge` off at any level (effort over project over global) nothing of the effort is removed, the issue comment is still posted, and `POST /api/efforts/N/clean` later produces the same plan.
 - Script mode: nothing is deleted; the script exists, passes `sh -n`, lists every path, and each destructive line has its guard; running it on a merged fixture removes exactly the planned items, and running it on an unmerged or running effort removes nothing. Live mode executes the same plan and ends in the same state.
 - After a merged effort is cleaned, its rows are gone, the rollup counts it, the stats page still shows totals, and the issue holds the summary; the merge contains the release-notes file.
 - `retry clean` after other tasks merged yields a worktree at the current head with the base recorded, or `needs repair`.
@@ -68,7 +71,7 @@ A global tracker integration for anything besides the effort summary; settings c
 | T5 | FR-5 branch naming and read-only checkout | T2 |
 | T6 | FR-6 `retry clean` state check | none |
 | T7 | FR-7 effort page figures | T2, T3 |
-| T8 | FR-0 plan type, script renderer, executor, mode setting | T1 |
+| T8 | FR-12 setting at three levels, FR-0 plan type, script renderer, executor, mode setting | T1 |
 | T9 | FR-9 effort-to-issue link, tracker comment, outbox | T1 |
 | T10 | FR-10 release-notes file in the effort branch | none |
 | T11 | FR-11 row deletion and monthly rollup | T2, T9 |
