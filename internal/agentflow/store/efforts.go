@@ -14,12 +14,12 @@ import (
 
 func nowMS() int64 { return time.Now().UnixMilli() }
 
-const effortCols = `id, project, title, status, run_state, integration_branch, base_commit, yolo, deliberate, budget_tokens, budget_seconds, priority, start_condition, created, updated`
+const effortCols = `id, project, title, status, run_state, integration_branch, base_commit, yolo, deliberate, budget_tokens, budget_seconds, priority, start_condition, created, updated, cleanup_after_merge`
 
 func scanEffort(r interface{ Scan(...any) error }) (model.Effort, error) {
 	var e model.Effort
 	var yolo, delib int
-	err := r.Scan(&e.ID, &e.Project, &e.Title, &e.Status, &e.RunState, &e.IntegrationBranch, &e.BaseCommit, &yolo, &delib, &e.BudgetTokens, &e.BudgetSeconds, &e.Priority, &e.StartCondition, &e.Created, &e.Updated)
+	err := r.Scan(&e.ID, &e.Project, &e.Title, &e.Status, &e.RunState, &e.IntegrationBranch, &e.BaseCommit, &yolo, &delib, &e.BudgetTokens, &e.BudgetSeconds, &e.Priority, &e.StartCondition, &e.Created, &e.Updated, &e.CleanupAfterMerge)
 	e.YOLO, e.Deliberate = yolo == 1, delib == 1
 	return e, err
 }
