@@ -11,13 +11,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/coord"
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/seat"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 type peerSeatFixture struct {
@@ -285,23 +288,6 @@ func TestPeerSeatPauseQueueAndDelete(t *testing.T) {
 	}
 }
 
-func TestPeerSeatStagesRoutes(t *testing.T) {
-	f := newPeerSeatFixture(t)
-	code, body := peerSeatRequest(t, f.srvB, http.MethodGet, "/api/peer/seat-stages", f.keyAtoB, nil)
-	if code != http.StatusOK {
-		t.Fatalf("owning stage list = %d: %s", code, body)
-	}
-	code, body = peerSeatRequest(t, f.srvA, http.MethodGet, "/api/peers/builder/seat-stages", "", nil)
-	if code != http.StatusOK {
-		t.Fatalf("Mac stage list = %d: %s", code, body)
-	}
-	code, body = peerSeatRequest(t, f.srvA, http.MethodPost, "/api/peers/builder/seat-stages/999/answer",
-		"", map[string]string{"text": "go on"})
-	if code != http.StatusNotFound {
-		t.Fatalf("Mac stage answer = %d: %s", code, body)
-	}
-}
-
 func TestPeerSeatLostNudgeReplyStaysUncertainUntilRetried(t *testing.T) {
 	f := newPeerSeatFixture(t)
 	var drop atomic.Bool
@@ -544,5 +530,194 @@ func TestPeerSeatGrantDoesNotFollowReusedName(t *testing.T) {
 	code, body = peerSeatRequest(t, f.srvB, http.MethodGet, "/api/peer/seats", f.keyAtoB, nil)
 	if code != http.StatusForbidden || !strings.Contains(string(body), "seat-management access") {
 		t.Fatalf("stale grant list = %d: %s", code, body)
+	}
+}
+
+// recordingSeatControl is a fake engine.SeatControl that records Answer and
+// Cancel calls so a test can assert a denied stage never reaches the seat.
+type recordingSeatControl struct {
+	mu        sync.Mutex
+	isSeat    map[string]bool
+	answered  []int64
+	cancelled []int64
+}
+
+func newRecordingSeatControl() *recordingSeatControl {
+	return &recordingSeatControl{isSeat: map[string]bool{"freebuff_seat": true, "botchat_seat": true}}
+}
+
+func (r *recordingSeatControl) IsSeat(apiType string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.isSeat == nil {
+		return apiType == "freebuff_seat" || apiType == "botchat_seat"
+	}
+	return r.isSeat[apiType]
+}
+
+func (r *recordingSeatControl) Alive(context.Context, string, int64, string) bool { return true }
+
+func (r *recordingSeatControl) Cancel(_ context.Context, _ string, stage int64, _ string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cancelled = append(r.cancelled, stage)
+	return nil
+}
+
+func (r *recordingSeatControl) Answer(_ context.Context, _ string, stage int64, _ string, _ string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.answered = append(r.answered, stage)
+	return nil
+}
+
+func (r *recordingSeatControl) Attach(context.Context, string, int64, string) string { return "" }
+
+func (r *recordingSeatControl) Sweep(context.Context, func(int64) bool) error { return nil }
+
+func (r *recordingSeatControl) Notices() []runner.SeatNotice { return nil }
+
+func (r *recordingSeatControl) answeredStages() []int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]int64, len(r.answered))
+	copy(out, r.answered)
+	return out
+}
+
+func (r *recordingSeatControl) cancelledStages() []int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]int64, len(r.cancelled))
+	copy(out, r.cancelled)
+	return out
+}
+
+func TestPeerSeatStagesConfinedToGrantedProject(t *testing.T) {
+	rec := newRecordingSeatControl()
+	_, eb, srvA, srvB, keyAtoB, _ := pairPeersWithReceiver(t, envOpt{seats: rec})
+
+	ctx := t.Context()
+	// owning node backend that counts as a seat
+	if err := eb.st.CreateBackend(ctx, "fixture", store.Backend{Name: "seat", Host: "", APIType: "freebuff_seat", Slots: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := eb.st.CreateProject(ctx, "fixture", store.Project{Slug: "granted", RepoPath: repo(t), ModelScope: "any"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := eb.st.CreateProject(ctx, "fixture", store.Project{Slug: "denied", RepoPath: repo(t), ModelScope: "any"}); err != nil {
+		t.Fatal(err)
+	}
+	eg, err := eb.st.CreateEffort(ctx, "fixture", "granted", "e", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ed, err := eb.st.CreateEffort(ctx, "fixture", "denied", "e", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grantedStage, err := eb.st.CreateStage(ctx, store.StageSpec{Effort: eg.ID, Role: "worker", Backend: "seat", Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deniedStage, err := eb.st.CreateStage(ctx, store.StageSpec{Effort: ed.ID, Role: "worker", Backend: "seat", Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	grant := any(eb.st).(interface {
+		SetPeerProjectAccess(context.Context, string, string, string, bool) error
+	})
+	if err := grant.SetPeerProjectAccess(ctx, "fixture", "laptop", "granted", true); err != nil {
+		t.Fatal(err)
+	}
+
+	// list on owning node
+	code, body := peerSeatRequest(t, srvB, http.MethodGet, "/api/peer/seat-stages", keyAtoB, nil)
+	if code != http.StatusOK {
+		t.Fatalf("owning list = %d: %s", code, body)
+	}
+	if !strings.Contains(string(body), fmt.Sprintf("%d", grantedStage.ID)) {
+		t.Fatalf("granted stage missing: %s", body)
+	}
+	if strings.Contains(string(body), fmt.Sprintf("%d", deniedStage.ID)) {
+		t.Fatalf("denied stage listed: %s", body)
+	}
+
+	// list on operator proxy
+	code, body = peerSeatRequest(t, srvA, http.MethodGet, "/api/peers/builder/seat-stages", "", nil)
+	if code != http.StatusOK {
+		t.Fatalf("proxy list = %d: %s", code, body)
+	}
+	if !strings.Contains(string(body), fmt.Sprintf("%d", grantedStage.ID)) {
+		t.Fatalf("proxy granted stage missing: %s", body)
+	}
+	if strings.Contains(string(body), fmt.Sprintf("%d", deniedStage.ID)) {
+		t.Fatalf("proxy denied stage listed: %s", body)
+	}
+
+	// denied stage answer/cancel -> 404 no such stage, never reaches seat
+	for _, tc := range []struct {
+		path string
+	}{
+		{path: fmt.Sprintf("/api/peer/seat-stages/%d/answer", deniedStage.ID)},
+		{path: fmt.Sprintf("/api/peer/seat-stages/%d/cancel", deniedStage.ID)},
+	} {
+		method := http.MethodPost
+		var body any = map[string]string{"text": "go on"}
+		if strings.HasSuffix(tc.path, "cancel") {
+			body = map[string]any{}
+		}
+		c, b := peerSeatRequest(t, srvB, method, tc.path, keyAtoB, body)
+		if c != http.StatusNotFound || !strings.Contains(string(b), "no such stage") {
+			t.Fatalf("%s = %d: %s", tc.path, c, b)
+		}
+	}
+	// nonexistent stage
+	c, b := peerSeatRequest(t, srvB, http.MethodPost, "/api/peer/seat-stages/999999/answer", keyAtoB, map[string]string{"text": "go on"})
+	if c != http.StatusNotFound || !strings.Contains(string(b), "no such stage") {
+		t.Fatalf("nonexistent answer = %d: %s", c, b)
+	}
+
+	if len(rec.answeredStages()) != 0 {
+		t.Fatalf("denied answer reached seat: %v", rec.answeredStages())
+	}
+	if len(rec.cancelledStages()) != 0 {
+		t.Fatalf("denied cancel reached seat: %v", rec.cancelledStages())
+	}
+
+	// granted stage can be answered and reaches the seat
+	c, b = peerSeatRequest(t, srvB, http.MethodPost, fmt.Sprintf("/api/peer/seat-stages/%d/answer", grantedStage.ID), keyAtoB, map[string]string{"text": "go on"})
+	if c != http.StatusOK {
+		t.Fatalf("granted answer = %d: %s", c, b)
+	}
+	if len(rec.answeredStages()) != 1 || rec.answeredStages()[0] != grantedStage.ID {
+		t.Fatalf("granted answer did not reach seat: %v", rec.answeredStages())
+	}
+
+	// proxy denied path also 404 without reaching seat (via owning node)
+	c, b = peerSeatRequest(t, srvA, http.MethodPost, fmt.Sprintf("/api/peers/builder/seat-stages/%d/cancel", deniedStage.ID), "", map[string]any{})
+	if c != http.StatusNotFound {
+		t.Fatalf("proxy denied cancel = %d: %s", c, b)
+	}
+}
+
+func TestPeerSeatStagesRoutes(t *testing.T) {
+	f := newPeerSeatFixture(t)
+	code, body := peerSeatRequest(t, f.srvB, http.MethodGet, "/api/peer/seat-stages", f.keyAtoB, nil)
+	if code != http.StatusOK {
+		t.Fatalf("owning stage list = %d: %s", code, body)
+	}
+	code, body = peerSeatRequest(t, f.srvA, http.MethodGet, "/api/peers/builder/seat-stages", "", nil)
+	if code != http.StatusOK {
+		t.Fatalf("Mac stage list = %d: %s", code, body)
+	}
+	code, body = peerSeatRequest(t, f.srvA, http.MethodPost, "/api/peers/builder/seat-stages/999/answer", "", map[string]string{"text": "go on"})
+	if code != http.StatusNotFound {
+		t.Fatalf("Mac stage answer = %d: %s", code, body)
+	}
+	code, body = peerSeatRequest(t, f.srvB, http.MethodPost, "/api/peer/seat-stages/999/cancel", f.keyAtoB, map[string]any{})
+	if code != http.StatusNotFound {
+		t.Fatalf("owning stage cancel = %d: %s", code, body)
 	}
 }

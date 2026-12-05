@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -417,7 +418,8 @@ func peerSeatResultFromReceipt(node string, receipt peerSeatReceipt) peerSeatNud
 }
 
 func (a *API) peerSeatStages(w http.ResponseWriter, r *http.Request) {
-	if _, ok := a.peerSeatAuth(w, r); !ok {
+	peer, ok := a.peerSeatAuth(w, r)
+	if !ok {
 		return
 	}
 	if a.deps.Engine == nil {
@@ -431,6 +433,10 @@ func (a *API) peerSeatStages(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]peerSeatStageView, 0, len(list))
 	for _, st := range list {
+		allowed, err := a.deps.Store.PeerProjectAllowed(r.Context(), peer, st.Project)
+		if err != nil || !allowed {
+			continue
+		}
 		v := peerSeatStageView{Stage: st.Stage, Project: st.Project, Effort: st.Effort, Task: st.Task,
 			Role: st.Role, Backend: st.Backend, APIType: st.APIType, Model: st.Model}
 		if st.Waiting != nil {
@@ -439,6 +445,37 @@ func (a *API) peerSeatStages(w http.ResponseWriter, r *http.Request) {
 		out = append(out, v)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"node": a.nodeName(), "stages": out})
+}
+
+func (a *API) peerSeatStageShared(ctx context.Context, peer string, id int64) bool {
+	if a.deps.Store == nil {
+		return false
+	}
+	st, err := a.deps.Store.GetStage(ctx, id)
+	if err != nil {
+		return false
+	}
+	project := ""
+	if st.Effort != 0 {
+		p, err := a.deps.Store.GetEffortProject(ctx, st.Effort)
+		if err != nil {
+			return false
+		}
+		project = p
+	} else if st.Attempt != 0 {
+		if att, err := a.deps.Store.GetAttempt(ctx, st.Attempt); err == nil {
+			if task, err := a.deps.Store.GetTask(ctx, att.Task); err == nil {
+				var effort int64
+				if err := a.deps.Store.DB().QueryRowContext(ctx, `SELECT effort FROM queues WHERE id = ?`, task.Queue).Scan(&effort); err == nil && effort != 0 {
+					if p, err := a.deps.Store.GetEffortProject(ctx, effort); err == nil {
+						project = p
+					}
+				}
+			}
+		}
+	}
+	allowed, err := a.deps.Store.PeerProjectAllowed(ctx, peer, project)
+	return err == nil && allowed
 }
 
 func peerStageID(w http.ResponseWriter, r *http.Request) (int64, bool) {
@@ -461,6 +498,10 @@ func (a *API) peerSeatStageAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	id, ok := peerStageID(w, r)
 	if !ok {
+		return
+	}
+	if !a.peerSeatStageShared(r.Context(), peer, id) {
+		writeJSON(w, http.StatusNotFound, errorBody{Error: "no such stage"})
 		return
 	}
 	var body struct {
@@ -491,6 +532,10 @@ func (a *API) peerSeatStageCancel(w http.ResponseWriter, r *http.Request) {
 	}
 	id, ok := peerStageID(w, r)
 	if !ok {
+		return
+	}
+	if !a.peerSeatStageShared(r.Context(), peer, id) {
+		writeJSON(w, http.StatusNotFound, errorBody{Error: "no such stage"})
 		return
 	}
 	if err := a.deps.Engine.CancelSeat(r.Context(), "peer:"+peer, id); err != nil {
