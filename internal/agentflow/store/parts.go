@@ -82,6 +82,32 @@ func (s *Store) GetFRDPart(ctx context.Context, effort int64, n int) (FRDPart, e
 	return p, err
 }
 
+// StartedChildEfforts returns the efforts started from this effort's stored
+// FRD parts (the child efforts that depend on it). Parts that have not been
+// started are skipped; the result is ordered by part number.
+func (s *Store) StartedChildEfforts(ctx context.Context, effort int64) ([]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT started_effort FROM frd_parts WHERE effort = ? AND started_effort <> 0 ORDER BY n`, effort)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if out == nil {
+		out = []int64{}
+	}
+	return out, nil
+}
+
 // MarkFRDPartStarted records the effort a part was started as.
 func (s *Store) MarkFRDPartStarted(ctx context.Context, actor string, effort int64, n int, started int64) error {
 	return s.WithTx(ctx, func(tx *sql.Tx) error {

@@ -18,12 +18,40 @@ import (
 //
 // It returns true with an empty reason when the effort may be cleaned. A false
 // result carries the reason nothing may be removed.
+// effortObsolete is the public gate; it delegates to a cycle-safe helper so a
+// chain of split efforts cannot recurse forever.
 func (e *Engine) effortObsolete(ctx context.Context, effort int64) (bool, string, error) {
+	return e.effortObsoleteSeen(ctx, effort, map[int64]bool{})
+}
+
+func (e *Engine) effortObsoleteSeen(ctx context.Context, effort int64, visiting map[int64]bool) (bool, string, error) {
 	s := e.deps.Store
+
+	if visiting[effort] {
+		return false, fmt.Sprintf("cyclic dependency among efforts at %d", effort), nil
+	}
+	visiting[effort] = true
+	defer delete(visiting, effort)
 
 	ef, err := s.GetEffort(ctx, effort)
 	if err != nil {
 		return false, "", err
+	}
+
+	// An effort another effort depends on (one of its started child efforts is
+	// not yet obsolete) cannot be cleaned; the cleaner retries later.
+	children, err := s.StartedChildEfforts(ctx, effort)
+	if err != nil {
+		return false, "", err
+	}
+	for _, child := range children {
+		obsolete, reason, err := e.effortObsoleteSeen(ctx, child, visiting)
+		if err != nil {
+			return false, "", err
+		}
+		if !obsolete {
+			return false, fmt.Sprintf("effort %d depends on child effort %d that is not obsolete: %s", effort, child, reason), nil
+		}
 	}
 
 	// An abandoned effort becomes obsolete the moment its abandon event is
