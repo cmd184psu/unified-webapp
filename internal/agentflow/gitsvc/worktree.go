@@ -26,14 +26,18 @@ type worktreeEntry struct {
 }
 
 func (s *Service) listWorktrees(ctx context.Context, repo string) ([]worktreeEntry, error) {
-	out, err := s.run(ctx, repo, "worktree", "list", "--porcelain")
+	out, err := s.run(ctx, repo, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
 		return nil, err
 	}
 	var list []worktreeEntry
 	var cur *worktreeEntry
-	for _, line := range strings.Split(out, "\n") {
-		key, val, _ := strings.Cut(line, " ")
+	for _, field := range strings.Split(out, "\x00") {
+		if strings.TrimSpace(field) == "" {
+			cur = nil
+			continue
+		}
+		key, val, _ := strings.Cut(field, " ")
 		switch key {
 		case "worktree":
 			list = append(list, worktreeEntry{Path: val})
@@ -105,6 +109,9 @@ func (s *Service) AddTaskWorktree(ctx context.Context, repo, project, effort, ta
 		return Worktree{}, err
 	}
 	branch := TaskBranch(effort, task)
+	if !s.underRoot(path) {
+		return Worktree{}, ErrOutsideDataDir
+	}
 	unlock := s.lockRepo(ctx, repo)
 	defer unlock()
 	if s.branchExists(ctx, repo, branch) {
@@ -130,6 +137,15 @@ func (s *Service) AddIntegrationWorktree(ctx context.Context, repo, project, eff
 	path, err := s.IntegrationPath(project, effort)
 	if err != nil {
 		return Worktree{}, err
+	}
+	if !s.underRoot(path) {
+		return Worktree{}, ErrOutsideDataDir
+	}
+	if err := validateIntegrationBranch(effort, branch); err != nil {
+		return Worktree{}, err
+	}
+	if !isCanonicalIntegrationBranch(effort, branch) && !s.owned(ctx, repo, branch) {
+		return Worktree{}, fmt.Errorf("gitsvc: integration branch %q is not this effort's integration branch nor agentflow-owned", branch)
 	}
 	unlock := s.lockRepo(ctx, repo)
 	defer unlock()
@@ -332,6 +348,29 @@ func (s *Service) pruneLocked(ctx context.Context, repo string) error {
 	}
 	_, err = s.run(ctx, repo, "worktree", "prune", "--expire", "now")
 	return err
+}
+
+// isCanonicalIntegrationBranch reports whether branch is this effort's canonical
+// integration branch (current or legacy naming).
+func isCanonicalIntegrationBranch(effort, branch string) bool {
+	return branch == "af/effort-"+effort || branch == "agentflow/effort-"+effort
+}
+
+// validateIntegrationBranch rejects task branches and integration branches that
+// belong to another effort, while allowing a configured override branch.
+func validateIntegrationBranch(effort, branch string) error {
+	if strings.HasPrefix(branch, "af-task/") || strings.HasPrefix(branch, "agentflow-task/") {
+		return fmt.Errorf("gitsvc: integration branch %q is a task branch", branch)
+	}
+	for _, prefix := range []string{"af/effort-", "agentflow/effort-"} {
+		if strings.HasPrefix(branch, prefix) {
+			if strings.TrimPrefix(branch, prefix) != effort {
+				return fmt.Errorf("gitsvc: integration branch %q belongs to another effort", branch)
+			}
+			return nil
+		}
+	}
+	return nil
 }
 
 // AttachReturnedBranch switches only an existing, clean, managed integration
