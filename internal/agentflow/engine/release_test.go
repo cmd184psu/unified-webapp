@@ -76,6 +76,10 @@ func TestNativeReleaseFromApprovedFRD(t *testing.T) {
 					return err
 				}
 			}
+			matches, err := filepath.Glob(filepath.Join(r.Workdir, "docs", "releases", "*.md"))
+			if err != nil || len(matches) == 0 {
+				return fmt.Errorf("release notes missing from review checkout: %v", err)
+			}
 			return nil
 		}},
 	)
@@ -92,6 +96,11 @@ func TestNativeReleaseFromApprovedFRD(t *testing.T) {
 	receipt, err := f.eng.ReleaseStatus(ctx, f.effort)
 	if err != nil || receipt == nil || receipt.State != "merged" || receipt.Branch != releaseTestBranch || receipt.Candidate.Base != base {
 		t.Fatalf("release receipt = %+v, %v", receipt, err)
+	}
+	// AC1: the merge keeps the release-notes file written before review.
+	lsTree := gitT(t, repo, "ls-tree", "-r", "--name-only", releaseTestBranch)
+	if !strings.Contains(lsTree, "docs/releases/") {
+		t.Fatalf("release branch missing release notes after merge:\n%s", lsTree)
 	}
 	want := receipt.Candidate.Commit + " " + base + " " + receipt.Candidate.Source
 	if got := gitT(t, repo, "rev-list", "--parents", "-1", releaseTestBranch); got != want {
@@ -110,6 +119,17 @@ func TestNativeReleaseFromApprovedFRD(t *testing.T) {
 	}
 	if _, err := os.Stat(last.Request.Workdir); !os.IsNotExist(err) {
 		t.Fatalf("release review checkout was not removed: %v", err)
+	}
+	mergedEvents, err := f.eng.effortEvents(ctx, f.effort, eventReleaseMerged)
+	if err != nil || len(mergedEvents) != 1 {
+		t.Fatalf("release_merged events = %d, %v", len(mergedEvents), err)
+	}
+	cleanupEvents, err := f.eng.effortEvents(ctx, f.effort, eventBranchesRetired)
+	if err != nil || len(cleanupEvents) == 0 {
+		t.Fatalf("cleanup events = %d, %v", len(cleanupEvents), err)
+	}
+	if !(mergedEvents[0].ID < cleanupEvents[0].ID) {
+		t.Fatalf("release_merged (id %d) did not precede cleanup (id %d)", mergedEvents[0].ID, cleanupEvents[0].ID)
 	}
 	if commands, err := f.eng.PushInstructions(ctx, f.effort); err != nil || len(commands) != 0 {
 		t.Fatalf("completed native release showed legacy commands: %v, %v", commands, err)
