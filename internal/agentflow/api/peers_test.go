@@ -314,8 +314,15 @@ func TestAcceptRefusesAnOldInviterAnswer(t *testing.T) {
 // the keys each side uses to call the other.
 func pairPeers(t *testing.T) (ea, eb *env, srvA, srvB *httptest.Server, keyAtoB, keyBtoA string) {
 	t.Helper()
+	return pairPeersWithReceiver(t, envOpt{})
+}
+
+// pairPeersWithReceiver is pairPeers with opt applied to the receiving (owning) node, so a test can give it, for
+// example, a recording seat control.
+func pairPeersWithReceiver(t *testing.T, opt envOpt) (ea, eb *env, srvA, srvB *httptest.Server, keyAtoB, keyBtoA string) {
+	t.Helper()
 	ea = newEnv(t, envOpt{})
-	eb = newEnv(t, envOpt{})
+	eb = newEnv(t, opt)
 	enablePeers(t, ea)
 	enablePeers(t, eb)
 	srvA = httptest.NewServer(ea.mux)
@@ -747,4 +754,46 @@ func readAll(r *http.Response) []byte {
 		}
 	}
 	return b
+}
+
+func TestSeatPairingIDProperties(t *testing.T) {
+	key := "pairing-key-hash-abc"
+	id1 := seatPairingID(key)
+	id2 := seatPairingID(key)
+	if id1 != id2 {
+		t.Fatalf("not stable: %s vs %s", id1, id2)
+	}
+	if id1 == seatPairingID("different-key-hash") {
+		t.Fatal("same id for different keys")
+	}
+	if strings.Contains(id1, key) {
+		t.Fatalf("id contains key: %s", id1)
+	}
+	if id1 == "" {
+		t.Fatal("empty id")
+	}
+}
+
+func TestPeersListSeatPairingID(t *testing.T) {
+	_, _, srvA, _, _, _ := pairPeers(t)
+	resp, err := http.Get(srvA.URL + "/api/peers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Peers []map[string]any `json:"peers"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Peers) == 0 {
+		t.Fatal("no peers")
+	}
+	for _, p := range out.Peers {
+		v, _ := p["seat_pairing_id"].(string)
+		if v == "" {
+			t.Fatalf("peer %v has empty seat_pairing_id", p["name"])
+		}
+	}
 }

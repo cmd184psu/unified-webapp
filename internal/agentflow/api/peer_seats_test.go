@@ -15,8 +15,11 @@ import (
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/coord"
+
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/seat"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 type peerSeatFixture struct {
@@ -56,9 +59,10 @@ func newPeerSeatFixtureWithMux(t *testing.T, mx mux.Multiplexer) *peerSeatFixtur
 		t.Fatal(err)
 	}
 	cfg := &coord.Config{
-		QueueDir:  queueDir,
-		StateFile: filepath.Join(dataDir, "state.json"),
-		Seats:     []coord.Seat{{Callsign: "builder-seat", Session: "builder-seat", Nudge: true}},
+		PeerSeatManagers: map[string]string{"laptop": seatPairingID(sha256Hex(keyAtoB))},
+		QueueDir:         queueDir,
+		StateFile:        filepath.Join(dataDir, "state.json"),
+		Seats:            []coord.Seat{{Callsign: "builder-seat", Session: "builder-seat", Nudge: true}},
 	}
 	adapter := &seat.Adapter{
 		Mux:      func(context.Context) (mux.Multiplexer, error) { return mx, nil },
@@ -366,6 +370,275 @@ func TestPeerSafeTextRemovesTerminalAccess(t *testing.T) {
 	}
 }
 
+func TestPeerSeatManagementRequiresExplicitAccess(t *testing.T) {
+	f := newPeerSeatFixture(t)
+	f.eb.api.deps.Coord.Cfg.PeerSeatManagers = nil
+	for _, op := range []struct {
+		method, path string
+		body         any
+	}{
+		{"GET", "", nil}, {"GET", "/builder-seat/queue", nil}, {"PUT", "/extra", map[string]string{"kind": "freebuff", "where": "unused"}},
+		{"PATCH", "/builder-seat", map[string]string{"where": "unused"}}, {"POST", "/builder-seat/pause", map[string]bool{"paused": true}},
+		{"POST", "/builder-seat/nudge", map[string]string{"request_id": strings.Repeat("a", 32)}}, {"DELETE", "/builder-seat", nil},
+	} {
+		code, body := peerSeatRequest(t, f.srvA, op.method, "/api/peers/builder/seats"+op.path, "", op.body)
+		if code != 403 || !strings.Contains(string(body), "seat-management access") {
+			t.Fatalf("%s %s = %d %s", op.method, op.path, code, body)
+		}
+	}
+	seat, found, err := f.eb.api.deps.Coord.Seat("builder-seat")
+	if err != nil || !found || seat.Where != "builder-seat" || seat.Policy.Paused || len(f.fake.TypedInto(f.session)) != 0 {
+		t.Fatal("denied operations changed the fake seat")
+	}
+}
+
+type recordingSeatControl struct {
+	answers, cancellations []int64
+}
+
+func (*recordingSeatControl) Sweep(context.Context, func(int64) bool) error        { return nil }
+func (*recordingSeatControl) Alive(context.Context, string, int64, string) bool    { return true }
+func (*recordingSeatControl) IsSeat(s string) bool                                 { return s == "freebuff_seat" }
+func (*recordingSeatControl) Attach(context.Context, string, int64, string) string { return "" }
+func (*recordingSeatControl) Notices() []runner.SeatNotice                         { return nil }
+func (f *recordingSeatControl) Answer(_ context.Context, _ string, id int64, _, _ string) error {
+	f.answers = append(f.answers, id)
+	return nil
+}
+func (f *recordingSeatControl) Cancel(_ context.Context, _ string, id int64, _ string) error {
+	f.cancellations = append(f.cancellations, id)
+	return nil
+}
+
+func TestPeerSeatStagesConfinedToGrantedProject(t *testing.T) {
+	ctl := &recordingSeatControl{}
+	_, e, srvA, _, keyAtoB, _ := pairPeersWithReceiver(t, envOpt{seats: ctl})
+	e.api.deps.Coord = &coord.Service{Cfg: &coord.Config{PeerSeatManagers: map[string]string{"laptop": seatPairingID(sha256Hex(keyAtoB))}}}
+	ctx := t.Context()
+	if err := e.st.CreateBackend(ctx, "fixture", store.Backend{Name: "fixture-seat", APIType: "freebuff_seat", Slots: 1}); err != nil {
+		t.Fatal(err)
+	}
+	stage := func(project string) int64 {
+		effort := seedVisibilityProject(t, e, project, "fixture")
+		spec := store.StageSpec{Effort: effort, Role: "planner", Backend: "fixture-seat", Model: "fixture"}
+		if project == "shared" {
+			tasks, err := e.st.ListTasks(ctx, effort)
+			if err != nil || len(tasks) != 1 {
+				t.Fatal("missing fixture task", err)
+			}
+			attempt, err := e.st.StartAttempt(ctx, tasks[0].ID, "normal", t.TempDir(), "fixture")
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec.Effort = 0
+			spec.Attempt = attempt.ID
+			spec.Role = "worker"
+		}
+		st, err := e.st.CreateStage(ctx, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = e.st.StartStage(ctx, st.ID, "fixture"); err != nil {
+			t.Fatal(err)
+		}
+		return st.ID
+	}
+	shared := stage("shared")
+	private := stage("private")
+	grant := func(allow bool) {
+		if err := e.st.SetPeerProjectAccess(ctx, "fixture", "laptop", "shared", allow); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := func(want int) {
+		code, body := peerSeatRequest(t, srvA, "GET", "/api/peers/builder/seat-stages", "", nil)
+		var out struct{ Stages []peerSeatStageView }
+		if code != 200 || json.Unmarshal(body, &out) != nil || len(out.Stages) != want || want == 1 && out.Stages[0].Stage != shared {
+			t.Fatalf("stage list %d %s", code, body)
+		}
+	}
+	act := func(id int64, action string, want int) {
+		path := fmt.Sprintf("/api/peers/builder/seat-stages/%d/%s", id, action)
+		code, body := peerSeatRequest(t, srvA, "POST", path, "", map[string]string{"text": "fixture answer"})
+		if code != want || want == 404 && !strings.Contains(string(body), "no such stage") {
+			t.Fatalf("%s = %d %s", path, code, body)
+		}
+	}
+	list(0)
+	grant(true)
+	list(1)
+	for _, id := range []int64{private, 99999} {
+		act(id, "answer", 404)
+		act(id, "cancel", 404)
+	}
+	if len(ctl.answers)+len(ctl.cancellations) != 0 {
+		t.Fatal("denied request reached a seat")
+	}
+	e.api.deps.Coord.Cfg.PeerSeatManagers = nil
+	act(shared, "answer", 200)
+	grant(false)
+	list(0)
+	act(shared, "cancel", 404)
+	grant(true)
+	act(shared, "cancel", 200)
+	list(0)
+	if len(ctl.answers) != 1 || ctl.answers[0] != shared || len(ctl.cancellations) != 1 || ctl.cancellations[0] != shared {
+		t.Fatal("unexpected fake seat actions")
+	}
+}
+
+func TestPeerSeatSharesOnlyOwnerQueueFiles(t *testing.T) {
+	f := newPeerSeatFixture(t)
+	update := func(queue string, want int) {
+		code, body := peerSeatRequest(t, f.srvA, "PATCH", "/api/peers/builder/seats/builder-seat", "", map[string]string{"queue_file": queue})
+		if code != want {
+			t.Fatalf("remote queue registration %d: %s", code, body)
+		}
+	}
+	update("other.md", 200)
+	target := filepath.Join(f.dataDir, "unshared.md")
+	if err := os.WriteFile(target, []byte("fixture private note"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(f.queueDir, "other.md")); err != nil {
+		t.Fatal(err)
+	}
+	update(target, 400)
+	code, body := peerSeatRequest(t, f.srvA, "GET", "/api/peers/builder/seats/builder-seat/queue", "", nil)
+	if code != 403 || strings.Contains(string(body), "fixture private note") {
+		t.Fatalf("queue boundary %d", code)
+	}
+	code, _ = peerSeatRequest(t, f.srvA, "PATCH", "/api/peers/builder/seats/builder-seat", "", map[string]any{"policy": map[string]any{"templates": []string{"fixture"}}})
+	if code != 400 || len(f.fake.TypedInto(f.session)) != 0 {
+		t.Fatal("custom remote nudge template was accepted")
+	}
+}
+
+// With no queue directory configured there is no boundary to check a path against, so reading a seat's queue is refused,
+// never allowed through: a seat registered by the owner with a queue file elsewhere must not be readable by a peer.
+func TestPeerSeatQueueReadFailsClosedWithoutAQueueDir(t *testing.T) {
+	f := newPeerSeatFixture(t)
+	outside := filepath.Join(f.dataDir, "outside-queue.md")
+	if err := os.WriteFile(outside, []byte("fixture private note"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// The owner's own registry entry points outside the directory (an operator edit, not a peer request).
+	seat, found, err := f.eb.api.deps.Coord.Seat("builder-seat")
+	if err != nil || !found {
+		t.Fatalf("seat: %v %v", found, err)
+	}
+	if _, err := f.eb.api.deps.Coord.SaveSeat(coord.RegistrySeat{Provider: seat.Provider, Callsign: seat.Callsign, Kind: seat.Kind,
+		Where: seat.Where, QueueFile: outside, Policy: seat.Policy}); err != nil {
+		t.Fatal(err)
+	}
+	f.eb.api.deps.Coord.Cfg.QueueDir = ""
+	code, body := peerSeatRequest(t, f.srvA, "GET", "/api/peers/builder/seats/builder-seat/queue", "", nil)
+	if code != 403 || strings.Contains(string(body), "fixture private note") {
+		t.Fatalf("queue read without a queue dir = %d: %s", code, body)
+	}
+}
+
+func TestPeerSeatGrantDoesNotFollowReusedName(t *testing.T) {
+	f := newPeerSeatFixture(t)
+	ctx := t.Context()
+	original := f.eb.api.deps.Coord.Cfg.PeerSeatManagers["laptop"]
+	access := func(key string, want int) {
+		code, _ := peerSeatRequest(t, f.srvB, "POST", "/api/peer/seats/builder-seat/nudge", key, map[string]string{"request_id": strings.Repeat("f", 32)})
+		if code != want {
+			t.Fatalf("pairing access status %d, want %d", code, want)
+		}
+	}
+	peer, err := f.eb.st.GetPeer(ctx, "laptop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer.Enabled = false
+	if err := f.eb.st.UpsertPeer(ctx, peer); err != nil {
+		t.Fatal(err)
+	}
+	access(f.keyAtoB, 403)
+	if err := f.eb.st.RevokePeer(ctx, peer.Name); err != nil {
+		t.Fatal(err)
+	}
+	access(f.keyAtoB, 401)
+	// Pair a different fixture node at the same local name using the ordinary API.
+	replacement := newEnv(t, envOpt{})
+	enablePeers(t, replacement)
+	host := httptest.NewServer(replacement.mux)
+	t.Cleanup(host.Close)
+	code, b := peerSeatRequest(t, host, "POST", "/api/peers/invite", "", map[string]string{"name": "owner"})
+	var inv struct{ Code string }
+	if code != 200 || json.Unmarshal(b, &inv) != nil {
+		t.Fatalf("fixture invite %d", code)
+	}
+	code, _ = peerSeatRequest(t, f.srvB, "POST", "/api/peers/accept", "", map[string]string{"a_url": host.URL, "code": inv.Code, "name": "laptop", "b_url": f.srvB.URL, "host_header": "owner.example"})
+	if code != 200 {
+		t.Fatalf("fixture re-pair %d", code)
+	}
+	key, err := replacement.api.readPeerKey("owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	access(key, 403)
+	access(f.keyAtoB, 401)
+	code, b = peerSeatRequest(t, f.srvB, "GET", "/api/peers", "", nil)
+	var ls struct {
+		Peers []struct {
+			ID string `json:"seat_pairing_id"`
+		}
+	}
+	if code != 200 || json.Unmarshal(b, &ls) != nil || len(ls.Peers) != 1 || ls.Peers[0].ID == "" || ls.Peers[0].ID == original {
+		t.Fatal("replacement pairing needs its own public identifier")
+	}
+	if len(f.fake.TypedInto(f.session)) != 0 {
+		t.Fatal("an unauthorized pairing delivered seat input")
+	}
+}
+
+func TestPeerNudgeReceiptsSeparateDirectionAndPairingAfterReopen(t *testing.T) {
+	dir := t.TempDir()
+	j := newPeerSeatJournal(dir)
+	outgoing := peerSeatRequestRef{direction: "outgoing", peer: "fixture", id: strings.Repeat("0", 32), pairingID: "first"}
+	incoming := outgoing
+	incoming.direction = "incoming"
+	for _, ref := range []peerSeatRequestRef{outgoing, incoming} {
+		receipt, replay, err := j.begin(ref, "fixture-seat", "nudge")
+		if err != nil || replay {
+			t.Fatal("distinct direction could not begin its own delivery", err)
+		}
+		receipt.Status = "delivered"
+		receipt.Delivered = true
+		if err := j.finish(ref, receipt); err != nil {
+			t.Fatal(err)
+		}
+		j = newPeerSeatJournal(dir)
+	}
+	for _, ref := range []peerSeatRequestRef{outgoing, incoming} {
+		receipt, replay, err := j.begin(ref, "fixture-seat", "nudge")
+		if err != nil || !replay || !receipt.Delivered {
+			t.Fatal("direction did not recover its own durable receipt", err)
+		}
+		ref.pairingID = "replacement"
+		if _, _, err := j.begin(ref, "fixture-seat", "nudge"); err != errPeerSeatRequestConflict {
+			t.Fatal("reused peer name claimed prior delivery")
+		}
+	}
+	// A file created by the undirected journal has no evidence of its direction.
+	key := outgoing.peer + "|" + outgoing.id
+	b, err := json.Marshal(map[string]peerSeatReceipt{key: {Peer: outgoing.peer, ID: outgoing.id, Callsign: "fixture-seat", Action: "nudge", Status: "delivered", Delivered: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(j.path, b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	j = newPeerSeatJournal(dir)
+	for _, ref := range []peerSeatRequestRef{outgoing, incoming} {
+		if _, _, err := j.begin(ref, "fixture-seat", "nudge"); err != errPeerSeatRequestConflict {
+			t.Fatal("ambiguous old receipt caused a replay or another delivery")
+		}
+	}
+}
 func TestDeclaredSeatProviderRegistrationAndClear(t *testing.T) {
 	f := newPeerSeatFixture(t)
 	cfg := &coord.Config{QueueDir: t.TempDir(), StateFile: filepath.Join(t.TempDir(), "state.json")}

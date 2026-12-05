@@ -44,6 +44,8 @@ type envOpt struct {
 	fastPoll bool
 	// engineGit hands the engine the git service (tests of commands that call git).
 	engineGit bool
+	// seats is the seat control handed to the engine.
+	seats engine.SeatControl
 }
 
 func newEnv(t *testing.T, opt envOpt) *env {
@@ -75,6 +77,7 @@ func newEnv(t *testing.T, opt envOpt) *env {
 	}
 	if e.eng, err = engine.New(engine.Deps{
 		Git:   engGit,
+		Seats: opt.seats,
 		Store: e.st, Host: e.tm, Runner: e.fake, DataDir: e.dataDir, TestWidthZero: opt.widthZero,
 		// The start gate is tested on its own; a busy laptop must not decide these.
 		LoadGate: func(context.Context) bool { return true },

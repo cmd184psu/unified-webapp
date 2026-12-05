@@ -111,6 +111,9 @@ type Config struct {
 	// Authors are the callsigns whose finished tasks are taken (others are ignored).
 	Authors []string `json:"authors"`
 
+	// PeerSeatManagers maps a peer name to its seat pairing id.
+	PeerSeatManagers map[string]string `json:"peer_seat_managers,omitempty"`
+
 	Base      string `json:"base"`
 	Repos     []Repo `json:"repos"`
 	MaxMerges int    `json:"max_merges,omitempty"`
