@@ -179,6 +179,7 @@ func (a *API) Register(m muxer) {
 	a.registerFS(mux)
 	a.registerStats(mux)
 	a.registerEfforts(mux)
+	a.registerClean(mux)
 	a.registerDocs(mux)
 	a.registerFRDTools(mux)
 	a.registerQueue(mux)
