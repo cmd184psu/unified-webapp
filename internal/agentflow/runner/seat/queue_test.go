@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -80,8 +82,8 @@ func TestQueueSeatIsNudgedAndReports(t *testing.T) {
 		t.Fatalf("final %s: %v", res.Final, err)
 	}
 	typed := strings.Join(fm.TypedInto(ownerSession), "|")
-	if typed != "check your queue|<Enter>|<Enter>" {
-		t.Fatalf("typed %q, want the nudge text, Enter, Enter", typed)
+	if !regexp.MustCompile(`^check your queue \(\d\d:\d\d:\d\d\)\|<Enter>\|<Enter>$`).MatchString(typed) {
+		t.Fatalf("typed %q, want the nudge text with a time marker, Enter, Enter", typed)
 	}
 	if got := readFile(t, queue); got != "# The owner's brief\n\nKeep this.\n" {
 		t.Fatalf("queue file after the stage = %q: the block must go and the owner's text stay", got)
@@ -126,7 +128,7 @@ func TestADeafQueueSeatIsNudgedThreeTimesThenNeedsAttention(t *testing.T) {
 		return ok && n.Kind == runner.SeatSilent && strings.Contains(n.Message, "nudged 3 times")
 	})
 	time.Sleep(300 * time.Millisecond) // more than one nudge wait: no fourth nudge
-	if got := strings.Join(fm.TypedInto(ownerSession), "|"); got != "check your queue|<Enter>|<Enter>|please take a look at your queue|<Enter>|<Enter>|please check your queue for work|<Enter>|<Enter>" {
+	if got := strings.Join(fm.TypedInto(ownerSession), "|"); !regexp.MustCompile(`^check your queue \(\d\d:\d\d:\d\d\)\|<Enter>\|<Enter>\|please take a look at your queue \(\d\d:\d\d:\d\d\)\|<Enter>\|<Enter>\|please check your queue for work \(\d\d:\d\d:\d\d\)\|<Enter>\|<Enter>$`).MatchString(got) {
 		t.Fatalf("unexpected nudge sequence: %q", got)
 	}
 	cancel()
@@ -277,4 +279,243 @@ func TestQueueNudgeKeepsProfileInstructions(t *testing.T) {
 			t.Fatalf("custom reminder changed to %q", got)
 		}
 	}
+}
+
+func TestQueueNudgeVariesAndNeverRepeatsTheSameText(t *testing.T) {
+	a := &Adapter{}
+	prof := Profile{QueueFile: "/q/fb-1.md", NudgeTexts: []string{"Stage {stage}: read {queue}.", "Please open {queue} (task {stage}).", "Work is waiting in {queue} for stage {stage}."}}
+	seen := map[string]bool{}
+	for stage := int64(10); stage < 16; stage++ {
+		got := a.queueNudge(prof, stage, 0, "fb-1").NudgeText
+		if strings.Contains(got, "{") || !strings.Contains(got, "/q/fb-1.md") || !strings.Contains(got, fmt.Sprint(stage)) {
+			t.Fatalf("placeholders not filled: %q", got)
+		}
+		if seen[got] {
+			t.Fatalf("stage %d repeated an earlier nudge: %q", stage, got)
+		}
+		seen[got] = true
+	}
+	// A single wording asked for twice in a row still comes out different the second time.
+	one := Profile{NudgeText: "check the file"}
+	first := a.queueNudge(one, 1, 0, "fb-2").NudgeText
+	second := a.queueNudge(one, 1, 0, "fb-2").NudgeText
+	if first == second {
+		t.Fatalf("the same exact text was typed twice: %q", first)
+	}
+	// Another session may use the same text as the first one did.
+	if other := a.queueNudge(one, 1, 0, "fb-3").NudgeText; other != first {
+		t.Fatalf("sessions are independent: %q vs %q", other, first)
+	}
+}
+
+func TestQueueNudgeRateLimits(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	a := &Adapter{Clock: func() time.Time { return now }, NudgeMinGap: 30 * time.Second, NudgeHourlyMax: 3}
+	if !a.nudgeAllowed("fb-1") {
+		t.Fatal("the first nudge is allowed")
+	}
+	a.noteNudge("fb-1")
+	if a.nudgeAllowed("fb-2") {
+		t.Fatal("no nudge to any seat within the minimum gap")
+	}
+	now = now.Add(31 * time.Second)
+	if !a.nudgeAllowed("fb-2") {
+		t.Fatal("allowed after the gap")
+	}
+	a.noteNudge("fb-1")
+	now = now.Add(31 * time.Second)
+	a.noteNudge("fb-1")
+	now = now.Add(31 * time.Second)
+	if a.nudgeAllowed("fb-1") {
+		t.Fatal("a fourth nudge to one session within the hour is refused")
+	}
+	if !a.nudgeAllowed("fb-3") {
+		t.Fatal("the cap is per session")
+	}
+	now = now.Add(time.Hour)
+	if !a.nudgeAllowed("fb-1") {
+		t.Fatal("the cap frees up after an hour")
+	}
+	if !(&Adapter{}).nudgeAllowed("x") {
+		t.Fatal("no limits configured means no limit")
+	}
+}
+
+func TestQueueSeatUsesProfileNudgeTexts(t *testing.T) {
+	a, fm, queue := queueSeat(t, "react")
+	a.Profiles = func(context.Context) map[string]Profile {
+		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+			NudgeTexts: []string{"check your queue {queue}: stage {stage} is waiting."}}}
+	}
+	if _, err := a.Run(context.Background(), queueReq(t, "worker")); err != nil {
+		t.Fatal(err)
+	}
+	want := regexp.MustCompile(`^check your queue ` + regexp.QuoteMeta(queue) + `: stage 42 is waiting\. \(\d\d:\d\d:\d\d\)\|<Enter>\|<Enter>$`)
+	if got := strings.Join(fm.TypedInto(ownerSession), "|"); !want.MatchString(got) {
+		t.Fatalf("typed %q, want %v", got, want)
+	}
+}
+
+// A nudge that only made the screen change (an error, a puzzled reply) must not leave the stage waiting forever:
+// once the screen has stood still, the seat is nudged again, and this time it understands.
+func TestEngagedButSilentSeatIsNudgedAgain(t *testing.T) {
+	a, fm, queue := queueSeat(t, "react")
+	a.EngagedStall = 100 * time.Millisecond
+	a.Profiles = func(context.Context) map[string]Profile {
+		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+			// The fake seat answers "got: ..." (a screen change, no work) to the first and acts on the second.
+			NudgeTexts: []string{"please look at {queue}", "check your queue {queue}"}}}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	res, err := a.Run(ctx, queueReq(t, "worker"))
+	if err != nil {
+		t.Fatalf("the stage never finished: %v", err)
+	}
+	if !strings.Contains(res.Final, "queue task done") {
+		t.Fatalf("final %s", res.Final)
+	}
+	typed := strings.Join(fm.TypedInto(ownerSession), "|")
+	if !strings.Contains(typed, "please look at") || !strings.Contains(typed, "check your queue") {
+		t.Fatalf("expected a confusing nudge and then a second one, typed %q", typed)
+	}
+}
+
+func TestSilentSeatRaisesAttentionAfterTheLastNudge(t *testing.T) {
+	a, _, queue := queueSeat(t, "react")
+	a.EngagedStall = 100 * time.Millisecond
+	a.Profiles = func(context.Context) map[string]Profile {
+		// Every wording confuses the fake seat: it changes its screen and never acts.
+		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(120 * time.Millisecond),
+			NudgeTexts: []string{"look at {queue}", "see {queue}", "open {queue}"}}}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := runAsync(a, ctx, queueReq(t, "worker"))
+	waitFor(t, "the attention notice", func() bool {
+		n, ok := a.Board.Get(42)
+		return ok && n.Kind == runner.SeatSilent && strings.Contains(n.Message, "nudged 3 times")
+	})
+	cancel()
+	get(t, ch)
+}
+
+// The engine answers a rejected reply with a corrective follow-up: the same stage, a new prompt. A queue seat must get
+// a fresh block and nudge for it, not be treated as an adopted stage that has nothing left to do.
+func TestCorrectiveFollowUpStartsAFreshQueueRound(t *testing.T) {
+	a, fm, queue := queueSeat(t, "react")
+	req := queueReq(t, "worker")
+	if _, err := a.Run(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	second := req
+	second.PromptPath = filepath.Join(req.StageDir, "corrective.md")
+	if err := os.WriteFile(second.PromptPath, []byte("Your previous reply could not be accepted: unknown field. Reply again."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := a.Run(ctx, second); err != nil {
+		t.Fatalf("the corrective round never ran: %v", err)
+	}
+	typed := strings.Join(fm.TypedInto(ownerSession), "|")
+	if strings.Count(typed, "check your queue") != 2 {
+		t.Fatalf("each round is nudged once, typed %q", typed)
+	}
+	if got := readFile(t, queue); strings.Contains(got, "agentflow stage") {
+		t.Fatalf("the corrective block must be gone when the round ends: %q", got)
+	}
+}
+
+func TestRestartWithTheSamePromptStillAdopts(t *testing.T) {
+	a, _, queue := queueSeat(t, "deaf")
+	req := queueReq(t, "worker")
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := runAsync(a, ctx, req)
+	waitFor(t, "the block", func() bool { return strings.Contains(readFile(t, queue), "agentflow stage 42 begin") })
+	cancel()
+	get(t, ch)
+	events := []string{}
+	req.OnEvent = func(e runner.Event) { events = append(events, e.Type) }
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	ch2 := runAsync(a, ctx2, req)
+	waitFor(t, "adoption", func() bool {
+		for _, e := range events {
+			if e == "seat.adopted" {
+				return true
+			}
+		}
+		return false
+	})
+	cancel2()
+	get(t, ch2)
+}
+
+// A restart must not make the adapter repeat itself: the same stage re-nudged by a fresh adapter that reads the same
+// state file never types a text it typed recently, and the rate limits carry over.
+func TestNudgeMemorySurvivesARestart(t *testing.T) {
+	var saved []byte // stands in for the service's database row
+	prof := Profile{QueueFile: "/q/fb-1.md", NudgeTexts: []string{"Stage {stage} is ready in {queue}.", "Please open {queue} for stage {stage}."}}
+	now := time.Date(2026, 12, 4, 17, 0, 0, 0, time.UTC)
+	newAdapter := func() *Adapter {
+		return &Adapter{NudgeLoad: func() ([]byte, error) { return saved, nil }, NudgeSave: func(b []byte) error { saved = append([]byte(nil), b...); return nil }, Clock: func() time.Time { return now }, NudgeMinGap: 30 * time.Second, NudgeHourlyMax: 3}
+	}
+	typed := map[string]bool{}
+	first := newAdapter()
+	for i := 0; i < 3; i++ {
+		// a fresh adapter each time, as after each restart, asking again for the very same stage and attempt
+		a := newAdapter()
+		got := a.queueNudge(prof, 6077, 0, "fb-1").NudgeText
+		if typed[got] {
+			t.Fatalf("restart %d repeated a text: %q", i, got)
+		}
+		typed[got] = true
+	}
+	first.noteNudge("fb-1")
+	restarted := newAdapter()
+	if restarted.nudgeAllowed("fb-1") || restarted.nudgeAllowed("fb-2") {
+		t.Fatal("the minimum gap must carry over a restart")
+	}
+	now = now.Add(31 * time.Second)
+	restarted.noteNudge("fb-1")
+	now = now.Add(31 * time.Second)
+	restarted.noteNudge("fb-1")
+	now = now.Add(31 * time.Second)
+	if newAdapter().nudgeAllowed("fb-1") {
+		t.Fatal("the hourly cap must carry over a restart")
+	}
+	if len(saved) == 0 {
+		t.Fatal("nothing was saved")
+	}
+}
+
+func TestSeatBusyLooksOnlyAtTheBottomOfTheScreen(t *testing.T) {
+	prof := Profile{BusyTexts: []string{"working..."}}
+	history := strings.Repeat("old output line\n", 5) + " working...   12s   Esc\n" + strings.Repeat("later output line\n", 40)
+	if seatBusy(prof, history) {
+		t.Fatal("a working line far up in the history is not the seat's state")
+	}
+	if !seatBusy(prof, "x\n\n working...  3s\n\n\n  > Add to the current task\n\n") {
+		t.Fatal("a working line near the bottom means the seat is busy")
+	}
+	if seatBusy(Profile{}, " working... ") {
+		t.Fatal("no busy texts configured: never busy")
+	}
+}
+
+// A seat that shows it is busy is not nudged; once it is idle it is.
+func TestBusySeatIsNotNudgedUntilItIsIdle(t *testing.T) {
+	a, fm, queue := queueSeat(t, "react")
+	a.Profiles = func(context.Context) map[string]Profile {
+		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(100 * time.Millisecond),
+			BusyTexts: []string{"owner seat idle"}}} // the fake shows this line from the start
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := runAsync(a, ctx, queueReq(t, "worker"))
+	waitFor(t, "the block", func() bool { return strings.Contains(readFile(t, queue), "agentflow stage 42 begin") })
+	time.Sleep(600 * time.Millisecond)
+	if typed := fm.TypedInto(ownerSession); len(typed) != 0 {
+		t.Fatalf("a busy seat was nudged: %q", typed)
+	}
+	cancel()
+	get(t, ch)
 }

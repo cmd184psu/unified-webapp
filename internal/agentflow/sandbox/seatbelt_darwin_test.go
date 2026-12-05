@@ -351,3 +351,21 @@ func TestSeatbeltLoopbackOnly(t *testing.T) {
 		t.Errorf("credential readable in a loopback-relaxed stage: %q", out)
 	}
 }
+
+// Tools that resolve a path (SQLite lstats every component, mkdir -p walks the parents) must work for a stage
+// home that lives under the hidden server data dir. Only metadata is open: nothing there can be listed or read.
+func TestSeatbeltStageHomeUnderDataDirIsUsableForSQLite(t *testing.T) {
+	f := newSBFixture(t)
+	db := filepath.Join(f.stageHome, "tmp", "x.db")
+	script := "mkdir -p " + filepath.Join(f.stageHome, "tmp", "a", "b") + " && /usr/bin/sqlite3 " + db +
+		` "create table t(i int); insert into t values (7); select i from t"`
+	out, err := sbRun(t, f.sh(script))
+	if err != nil || !strings.Contains(out, "7") {
+		t.Fatalf("a database under the stage home could not be opened: %v %q", err, out)
+	}
+	for _, p := range []string{filepath.Join(f.root, "data"), filepath.Join(f.root, "data", "stages", "s2")} {
+		if out, err := sbRun(t, f.sh("ls "+p)); err == nil {
+			t.Errorf("%s could be listed: %q", p, out)
+		}
+	}
+}

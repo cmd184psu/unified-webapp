@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Verifier decides whether HAProxy is healthy after a reload. The default
@@ -437,11 +438,24 @@ func (a *Applier) probeHosts() ([]string, error) {
 	return hosts, nil
 }
 
+// operationTimeout bounds an operation that must run to the end once it has started.
+const operationTimeout = 3 * time.Minute
+
+// detach returns a context that outlives the caller's. Reloading or restarting HAProxy drops the very
+// connection the editor is served through, which cancels the request's context; an apply, rollback or
+// service action that observed that cancellation would kill its own reload and its own rollback and
+// report a failure for a change that had gone in. Once such an operation holds the lock it finishes.
+func detach(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), operationTimeout)
+}
+
 // Apply runs the full pipeline (FR-H21, §7). It serializes with other Apply and
 // Restore calls. When nothing changed it does nothing and says so (D4).
 func (a *Applier) Apply(ctx context.Context) (ApplyResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	ctx, cancel := detach(ctx)
+	defer cancel()
 
 	if msg, err := a.certsGap(ctx); err != nil {
 		return ApplyResult{}, err
@@ -640,6 +654,8 @@ func (a *Applier) WithLock(fn func() error) error {
 func (a *Applier) Reload(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	ctx, cancel := detach(ctx)
+	defer cancel()
 	a.log.Add("reload requested")
 	if err := a.driver.Reload(ctx); err != nil {
 		a.log.Addf("reload failed: %v", err)
@@ -654,6 +670,8 @@ func (a *Applier) Reload(ctx context.Context) error {
 func (a *Applier) Restart(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	ctx, cancel := detach(ctx)
+	defer cancel()
 	a.log.Add("restart requested")
 	if err := a.driver.Restart(ctx); err != nil {
 		a.log.Addf("restart failed: %v", err)
@@ -668,6 +686,8 @@ func (a *Applier) Restart(ctx context.Context) error {
 func (a *Applier) Start(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	ctx, cancel := detach(ctx)
+	defer cancel()
 	a.log.Add("start requested")
 	if err := a.driver.Start(ctx); err != nil {
 		a.log.Addf("start failed: %v", err)
