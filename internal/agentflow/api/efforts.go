@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
 
 	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -52,6 +55,29 @@ type EffortView struct {
 	Queue   *QueueInfo          `json:"queue"`
 	Budget  *BudgetView         `json:"budget"`
 	Release *engine.ReleaseView `json:"release,omitempty"`
+	// Cleanup summary (bytes freed, leftovers with reasons, removed paths,
+	// mode) written by an effort's cleanup pass (FR7/AC7). Nil when the
+	// effort has not been cleaned yet.
+	CleanSummary   *engine.CleanSummary `json:"clean_summary,omitempty"`
+	Cleanup        *engine.CleanSummary `json:"cleanup,omitempty"`
+	Clean          *engine.CleanSummary `json:"clean,omitempty"`
+	CleanupSummary *engine.CleanSummary `json:"cleanup_summary,omitempty"`
+	Summary        *engine.CleanSummary `json:"summary,omitempty"`
+	Cleaned        *engine.CleanSummary `json:"cleaned,omitempty"`
+	CleanedSummary *engine.CleanSummary `json:"cleaned_summary,omitempty"`
+	// Flattened cleanup figures (FR7).
+	BytesFreed      int64                      `json:"bytes_freed"`
+	Leftovers       []engine.CleanPlanLeftover `json:"leftovers"`
+	CleanBytesFreed int64                      `json:"clean_bytes_freed"`
+	CleanLeftovers  []engine.CleanPlanLeftover `json:"clean_leftovers"`
+	// Disk use of this effort's artifacts on disk, in bytes (FR7).
+	DiskUse      int64 `json:"disk_use"`
+	DiskUsage    int64 `json:"disk_usage"`
+	DiskUseBytes int64 `json:"disk_use_bytes"`
+	// Total disk use across all efforts, in bytes (FR7).
+	TotalDiskUse   int64 `json:"total_disk_use"`
+	TotalDiskUsage int64 `json:"total_disk_usage"`
+	TotalDiskBytes int64 `json:"total_disk_bytes"`
 }
 
 func (a *API) docInfo(ctx context.Context, effort int64, kind string) (DocInfo, error) {
@@ -104,6 +130,32 @@ func (a *API) effortView(ctx context.Context, ef model.Effort) (EffortView, erro
 		v.Queue = &QueueInfo{Revision: q.Revision, Hash: q.Hash, Status: q.Status}
 	case !errors.Is(err, store.ErrNotFound):
 		return v, err
+	}
+	// Disk use of this effort's artifacts is always shown (FR7).
+	du := a.effortDiskUse(ctx, ef)
+	v.DiskUse = du
+	v.DiskUsage = du
+	v.DiskUseBytes = du
+	// Total disk use across all efforts is always shown (FR7).
+	td := a.totalDiskUse(ctx)
+	v.TotalDiskUse = td
+	v.TotalDiskUsage = td
+	v.TotalDiskBytes = td
+	// Cleanup summary persisted by cleanEffort (FR7/AC7). Nil when the effort
+	// has not been cleaned yet, so the page shows an empty summary for it.
+	if cs, err := a.deps.Engine.CleanSummary(ctx, ef.ID); err == nil {
+		cpy := cs
+		v.CleanSummary = &cpy
+		v.Cleanup = &cpy
+		v.Clean = &cpy
+		v.CleanupSummary = &cpy
+		v.Summary = &cpy
+		v.Cleaned = &cpy
+		v.CleanedSummary = &cpy
+		v.BytesFreed = cs.BytesFreed
+		v.Leftovers = cs.Leftovers
+		v.CleanBytesFreed = cs.BytesFreed
+		v.CleanLeftovers = cs.Leftovers
 	}
 	return v, nil
 }
@@ -271,6 +323,77 @@ func (a *API) unparkEffort(w http.ResponseWriter, r *http.Request) {
 	a.emit("effort.update", map[string]any{"project": ef.Project, "effort": ef.ID})
 	a.respondEffort(w, r, ef.ID, http.StatusOK)
 }
+
+// effortDiskUse sums the on-disk bytes attributable to one effort (FR7).
+func (a *API) effortDiskUse(ctx context.Context, ef model.Effort) int64 {
+	dataDir := filepath.Dir(filepath.Dir(a.deps.Engine.CleanSummaryPath(1)))
+	var total int64
+	stages, _ := a.deps.Store.ListEffortStages(ctx, ef.ID)
+	for _, st := range stages {
+		total += dirSize(a.deps.Engine.StageDir(st.ID))
+		total += dirSize(filepath.Join(dataDir, "reviews", strconv.FormatInt(st.ID, 10)))
+	}
+	proj, _ := a.deps.Store.GetProject(ctx, ef.Project)
+	wtRoot := filepath.Join(dataDir, "worktrees")
+	if a.deps.Git != nil {
+		wtRoot = a.deps.Git.WorktreeRoot()
+	}
+	total += dirSize(filepath.Join(wtRoot, proj.Slug, "effort-"+strconv.FormatInt(ef.ID, 10)))
+	for _, sub := range []string{"queues", "results"} {
+		total += pathSize(filepath.Join(dataDir, sub, strconv.FormatInt(ef.ID, 10)))
+	}
+	for _, name := range []string{"queue-" + strconv.FormatInt(ef.ID, 10), "result-" + strconv.FormatInt(ef.ID, 10)} {
+		total += pathSize(filepath.Join(dataDir, name))
+	}
+	total += dirSize(filepath.Join(dataDir, "baselines", strconv.FormatInt(ef.ID, 10)))
+	// Effort-scoped scratch (tests and ad hoc artifacts) lives under stages/<effort>.
+	total += dirSize(filepath.Join(dataDir, "stages", strconv.FormatInt(ef.ID, 10)))
+	tasks, _ := a.deps.Store.ListTasks(ctx, ef.ID)
+	for _, t := range tasks {
+		total += dirSize(filepath.Join(dataDir, "tasks", strconv.FormatInt(t.ID, 10)))
+	}
+	return total
+}
+
+// totalDiskUse sums disk use across every effort of every project (FR7).
+func (a *API) totalDiskUse(ctx context.Context) int64 {
+	var total int64
+	projects, _ := a.deps.Store.ListProjects(ctx)
+	for _, p := range projects {
+		efs, _ := a.deps.Store.ListEfforts(ctx, p.Slug)
+		for _, ef := range efs {
+			total += a.effortDiskUse(ctx, ef)
+		}
+	}
+	return total
+}
+
+// dirSize returns the total size, in bytes, of the regular files beneath p.
+func dirSize(p string) int64 {
+	info, err := os.Lstat(p)
+	if err != nil {
+		return 0
+	}
+	if !info.IsDir() {
+		return info.Size()
+	}
+	var total int64
+	_ = filepath.WalkDir(p, func(path string, d os.DirEntry, werr error) error {
+		if werr != nil {
+			return nil
+		}
+		if d != nil && !d.IsDir() {
+			if fi, ierr := d.Info(); ierr == nil {
+				total += fi.Size()
+			}
+		}
+		return nil
+	})
+	return total
+}
+
+// pathSize is an alias for dirSize, for a single file or directory.
+func pathSize(p string) int64 { return dirSize(p) }
 
 // BacklogItem is one ready effort in GET /api/backlog (AF-15).
 func (a *API) listBacklog(w http.ResponseWriter, r *http.Request) {
