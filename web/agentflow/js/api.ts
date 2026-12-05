@@ -106,11 +106,58 @@ export interface QueueInfo {
   status: string;
 }
 
+/** One path the cleanup pass could not remove, with the reason (FR7). */
+export interface CleanPlanLeftover {
+  path: string;
+  reason: string;
+}
+
+/** Alias matching the Go type name. */
+export type Leftover = CleanPlanLeftover;
+
+/** What a cleanup pass removed for one effort (FR7/AC7). */
+export interface CleanSummary {
+  effort_id?: number;
+  bytes_freed: number;
+  bytes?: number;
+  freed?: number;
+  leftovers?: CleanPlanLeftover[];
+  removed?: string[];
+  removed_paths?: string[];
+  paths?: string[];
+  mode?: string;
+  cleaner_mode?: string;
+}
+
+/** Alias matching the Go type name. */
+export type CleanupSummary = CleanSummary;
+
 export interface EffortView extends Effort {
   frd: DocInfo;
   plan: DocInfo;
   queue: QueueInfo | null;
   budget?: BudgetView | null;
+  /** Cleanup summary (bytes freed, leftovers with reasons, removed paths, mode) written by an effort's cleanup pass (FR7/AC7). Nil when not cleaned. */
+  clean_summary?: CleanSummary | null;
+  cleanup?: CleanSummary | null;
+  clean?: CleanSummary | null;
+  cleanup_summary?: CleanSummary | null;
+  summary?: CleanSummary | null;
+  cleaned?: CleanSummary | null;
+  cleaned_summary?: CleanSummary | null;
+  /** Flattened cleanup figures (FR7). */
+  bytes_freed?: number;
+  leftovers?: CleanPlanLeftover[];
+  clean_bytes_freed?: number;
+  clean_leftovers?: CleanPlanLeftover[];
+  /** Disk use of this effort's artifacts on disk, in bytes (FR7). */
+  disk_use?: number;
+  disk_usage?: number;
+  disk_use_bytes?: number;
+  /** Total disk use across all efforts, in bytes (FR7). */
+  total_disk_use?: number;
+  total_disk_usage?: number;
+  total_disk_bytes?: number;
 }
 
 /** The stage a running task is in right now (PJ5). */
