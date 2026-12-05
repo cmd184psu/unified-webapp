@@ -393,17 +393,4 @@ func (e *Engine) TrackerCommentPending(ctx context.Context, effort int64) bool {
 	return e.trackerCommentPending(ctx, effort)
 }
 
-// cleanEffort refuses to run while the tracker comment is queued. The full
-// deletion pass is wired by later tasks; this keeps the contract that nothing
-// is deleted before the record is posted.
-func (e *Engine) cleanEffort(ctx context.Context, effort int64) error {
-	if e.trackerCommentPending(ctx, effort) {
-		return errors.New("tracker comment is queued; keeping effort")
-	}
-	return nil
-}
-
-// CleanEffort is the exported alias.
-func (e *Engine) CleanEffort(ctx context.Context, effort int64) error {
-	return e.cleanEffort(ctx, effort)
-}
+// CleanEffort is implemented in clean.go.
