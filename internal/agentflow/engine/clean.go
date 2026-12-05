@@ -404,16 +404,16 @@ func (e *Engine) CleanEffort(ctx context.Context, effort int64) error {
 // so the effort page can show bytes freed, a leftovers line (path + reason),
 // the removed paths and the mode the pass ran in.
 type CleanSummary struct {
-	EffortID     int64                `json:"effort_id"`
-	BytesFreed   int64                `json:"bytes_freed"`
-	Bytes        int64                `json:"bytes,omitempty"`
-	Freed        int64                `json:"freed,omitempty"`
-	Leftovers    []CleanPlanLeftover  `json:"leftovers"`
-	Removed      []string             `json:"removed"`
-	RemovedPaths []string             `json:"removed_paths"`
-	Paths        []string             `json:"paths,omitempty"`
-	Mode         string               `json:"mode"`
-	CleanerMode  string               `json:"cleaner_mode,omitempty"`
+	EffortID     int64               `json:"effort_id"`
+	BytesFreed   int64               `json:"bytes_freed"`
+	Bytes        int64               `json:"bytes,omitempty"`
+	Freed        int64               `json:"freed,omitempty"`
+	Leftovers    []CleanPlanLeftover `json:"leftovers"`
+	Removed      []string            `json:"removed"`
+	RemovedPaths []string            `json:"removed_paths"`
+	Paths        []string            `json:"paths,omitempty"`
+	Mode         string              `json:"mode"`
+	CleanerMode  string              `json:"cleaner_mode,omitempty"`
 }
 
 // CleanSummaryPath returns the file storing an effort's CleanSummary.
@@ -422,34 +422,35 @@ func (e *Engine) CleanSummaryPath(effort int64) string {
 }
 
 // Alias for callers that prefer the file naming.
-func (e *Engine) CleanSummaryFile(effort int64) string { return e.CleanSummaryPath(effort) }
+func (e *Engine) CleanSummaryFile(effort int64) string     { return e.CleanSummaryPath(effort) }
 func (e *Engine) CleanSummaryFilename(effort int64) string { return e.CleanSummaryPath(effort) }
 
-// storeCleanSummary persists a CleanSummary for an effort.
-func (e *Engine) storeCleanSummary(ctx context.Context, effort int64, cs CleanSummary) error {
-	cs.EffortID = effort
-	if cs.Bytes != 0 {
+// StoreCleanSummary persists a CleanSummary for an effort.
+func (e *Engine) StoreCleanSummary(ctx context.Context, effort int64, cs CleanSummary) error {
+	var c = cs
+	c.EffortID = effort
+	if c.Bytes != 0 {
 	} else {
-		cs.Bytes = cs.BytesFreed
+		c.Bytes = c.BytesFreed
 	}
-	if cs.Freed != 0 {
+	if c.Freed != 0 {
 	} else {
-		cs.Freed = cs.BytesFreed
+		c.Freed = c.BytesFreed
 	}
-	if len(cs.RemovedPaths) == 0 {
-		cs.RemovedPaths = cs.Removed
+	if len(c.RemovedPaths) == 0 {
+		c.RemovedPaths = c.Removed
 	}
-	if len(cs.Removed) == 0 {
-		cs.Removed = cs.RemovedPaths
+	if len(c.Removed) == 0 {
+		c.Removed = c.RemovedPaths
 	}
-	if len(cs.Paths) == 0 {
-		cs.Paths = cs.Removed
+	if len(c.Paths) == 0 {
+		c.Paths = c.Removed
 	}
-	if cs.CleanerMode == "" {
-		cs.CleanerMode = cs.Mode
+	if c.CleanerMode == "" {
+		c.CleanerMode = c.Mode
 	}
-	if cs.Mode == "" {
-		cs.Mode = cs.CleanerMode
+	if c.Mode == "" {
+		c.Mode = c.CleanerMode
 	}
 	primary := e.CleanSummaryPath(effort)
 	paths := []string{
@@ -467,10 +468,15 @@ func (e *Engine) storeCleanSummary(ctx context.Context, effort int64, cs CleanSu
 			continue
 		}
 		enc := json.NewEncoder(f)
-		_ = enc.Encode(cs)
+		_ = enc.Encode(c)
 		f.Close()
 	}
 	return nil
+}
+
+// storeCleanSummary persists a CleanSummary for an effort.
+func (e *Engine) storeCleanSummary(ctx context.Context, effort int64, cs CleanSummary) error {
+	return e.StoreCleanSummary(ctx, effort, cs)
 }
 
 // CleanSummary reads an effort's stored CleanSummary.
@@ -647,4 +653,3 @@ func (e *Engine) effortHasRunningStage(ctx context.Context, effort int64) (bool,
 	}
 	return false, nil
 }
-
