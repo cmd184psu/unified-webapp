@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -99,6 +100,12 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		return nil, fmt.Errorf("agentflow: data_dir %s: %w", cfg.DataDir, err)
 	}
 	if err := os.MkdirAll(dataDir, 0o750); err != nil {
+		return nil, fmt.Errorf("agentflow: data_dir %s: %w", dataDir, err)
+	}
+	// Bound the data directory off from the host Go module: its own go.mod makes
+	// the Go toolchain treat it as a separate module, and a .gitignore keeps
+	// its contents out of project history. Created only when missing.
+	if err := ensureDataDirModuleBoundary(dataDir); err != nil {
 		return nil, fmt.Errorf("agentflow: data_dir %s: %w", dataDir, err)
 	}
 	st, err := store.Open(filepath.Join(dataDir, "agentflow.db"))
@@ -517,6 +524,37 @@ func builtinModels(rn runner.Runner) func(context.Context) ([]string, error) {
 		BuiltinModels(context.Context) ([]string, error)
 	}); ok {
 		return b.BuiltinModels
+	}
+	return nil
+}
+
+// ensureDataDirModuleBoundary creates, if missing, the files that separate the
+// data directory from the host Go module: a go.mod declaring its own module
+// (so `go list ./...` at the repo root does not descend into it) and a
+// .gitignore that keeps its contents out of project history.
+func ensureDataDirModuleBoundary(dataDir string) error {
+	goMod := filepath.Join(dataDir, "go.mod")
+	if _, err := os.Stat(goMod); err != nil {
+		if !os.IsNotExist(err) {
+			return err
+		}
+		goLine := "go 1.26.2"
+		if bi, ok := debug.ReadBuildInfo(); ok && bi.GoVersion != "" {
+			goLine = "go " + strings.TrimPrefix(bi.GoVersion, "go")
+		}
+		content := "module agentflow-data\n\n" + goLine + "\n"
+		if err := os.WriteFile(goMod, []byte(content), 0o644); err != nil {
+			return err
+		}
+	}
+	gitignore := filepath.Join(dataDir, ".gitignore")
+	if _, err := os.Stat(gitignore); err != nil {
+		if !os.IsNotExist(err) {
+			return err
+		}
+		if err := os.WriteFile(gitignore, []byte("*\n"), 0o644); err != nil {
+			return err
+		}
 	}
 	return nil
 }
