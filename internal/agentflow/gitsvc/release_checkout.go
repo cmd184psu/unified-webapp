@@ -9,6 +9,87 @@ import (
 	"strings"
 )
 
+// ErrCandidateMoved reports that creating a read-only candidate checkout would have
+// changed a branch; the checkout is abandoned instead.
+var ErrCandidateMoved = errors.New("gitsvc: read-only candidate checkout moved a branch")
+
+// ReadOnlyCandidate is a detached working copy of a release candidate. It has no
+// branch of its own, so reading the candidate can never advance the release.
+type ReadOnlyCandidate struct {
+	Path   string
+	Commit string
+}
+
+// branchTips snapshots every local branch tip, sorted by refname, for a before and
+// after comparison around a read-only operation.
+func (s *Service) branchTips(ctx context.Context, repo string) (string, error) {
+	return s.releaseGit(ctx, repo, nil, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/")
+}
+
+// CheckoutCandidate checks the candidate's exact commit out detached under
+// <worktree_root>/<project>/_candidates/<name>, reusing an existing clean checkout of
+// the same commit. Nothing is written back: no branch is created, attached or moved,
+// and the call refuses the work if a branch tip differs afterwards. The commit is
+// resolved with releaseGit, so replacement refs and implicit fetches cannot change
+// what is checked out.
+func (s *Service) CheckoutCandidate(ctx context.Context, repo, project, name string, c ReleaseCandidate) (ReadOnlyCandidate, error) {
+	if !peerObjectID(c.Base) || !peerObjectID(c.Source) || !peerObjectID(c.Commit) {
+		return ReadOnlyCandidate{}, ErrInvalidName
+	}
+	if err := validName("project", project); err != nil {
+		return ReadOnlyCandidate{}, err
+	}
+	if err := validName("candidate", name); err != nil {
+		return ReadOnlyCandidate{}, err
+	}
+	path := filepath.Join(s.WorktreeRoot(), project, "_candidates", name)
+	unlock := s.lockRepo(ctx, repo)
+	defer unlock()
+	if resolve(path) != path || !s.underRoot(path) {
+		return ReadOnlyCandidate{}, ErrOutsideDataDir
+	}
+	before, err := s.branchTips(ctx, repo)
+	if err != nil {
+		return ReadOnlyCandidate{}, err
+	}
+	commit, err := s.releaseGit(ctx, repo, nil, "rev-parse", "--verify", "--end-of-options", c.Commit+"^{commit}")
+	if err != nil {
+		return ReadOnlyCandidate{}, err
+	}
+	if commit != c.Commit {
+		return ReadOnlyCandidate{}, ErrReleaseStale
+	}
+	if _, err := os.Lstat(path); err == nil {
+		if _, err := s.reuseReleaseCheckout(ctx, repo, path, commit); err != nil {
+			return ReadOnlyCandidate{}, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return ReadOnlyCandidate{}, err
+	} else {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return ReadOnlyCandidate{}, err
+		}
+		if _, err := s.releaseGit(ctx, repo, nil, "worktree", "add", "--detach", "--end-of-options", path, commit); err != nil {
+			return ReadOnlyCandidate{}, err
+		}
+	}
+	head, err := s.releaseGitIn(ctx, repo, path, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return ReadOnlyCandidate{}, err
+	}
+	if head != commit {
+		return ReadOnlyCandidate{}, ErrReleaseStale
+	}
+	after, err := s.branchTips(ctx, repo)
+	if err != nil {
+		return ReadOnlyCandidate{}, err
+	}
+	if before != after {
+		return ReadOnlyCandidate{}, ErrCandidateMoved
+	}
+	return ReadOnlyCandidate{Path: path, Commit: commit}, nil
+}
+
 // humanCheckout returns the working copy that has branch checked out when it is not one of Agentflow's own
 // worktrees, or "" when there is none. Agentflow's worktrees live under WorktreeRoot; a release reservation there
 // is busy, not a person's checkout, and keeps its own handling.
