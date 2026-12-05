@@ -68,7 +68,7 @@ func overrideCheck(branch string) error {
 // aborts the merge, leaving the integration worktree clean, and returns a
 // *ConflictError (errors.Is ErrConflict) naming the files.
 func (s *Service) Merge(ctx context.Context, repo, integrationWT, integrationBranch, taskBranch string) (string, error) {
-	if !strings.HasPrefix(taskBranch, "agentflow-task/") {
+	if !strings.HasPrefix(taskBranch, "agentflow-task/") && !strings.HasPrefix(taskBranch, "af-task/") {
 		return "", fmt.Errorf("%w: %q is not a task branch", ErrForbiddenRef, taskBranch)
 	}
 	unlock := s.lockRepo(ctx, repo)

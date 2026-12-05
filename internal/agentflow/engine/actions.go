@@ -207,8 +207,16 @@ func (e *Engine) AbandonEffort(ctx context.Context, actor string, effort int64) 
 		return store.ErrConflict
 	}
 	ef, err := s.GetEffort(ctx, effort)
+	if errors.Is(err, store.ErrNotFound) {
+		// Already abandoned and cleaned: nothing to do.
+		return e.cleanEffort(ctx, effort)
+	}
 	if err != nil {
 		return err
+	}
+	if ef.Status == model.EffortAbandoned {
+		// A second abandon changes nothing but re-runs the idempotent pass.
+		return e.cleanEffort(ctx, effort)
 	}
 	if !model.IsActiveEffortStatus(ef.Status) {
 		return fmt.Errorf("effort %d is %s: %w", effort, ef.Status, store.ErrConflict)
@@ -243,8 +251,16 @@ func (e *Engine) AbandonEffort(ctx context.Context, actor string, effort int64) 
 			map[string]any{"project": proj.Slug, "was": ef.Status})
 		return err
 	})
+	if err != nil {
+		e.runs.kick()
+		return err
+	}
+	if err := e.cleanEffort(ctx, effort); err != nil {
+		e.runs.kick()
+		return err
+	}
 	e.runs.kick()
-	return err
+	return nil
 }
 
 // CleanAbandonedEffort removes the local leftovers (worktrees, branches, baselines) of an effort
@@ -253,8 +269,16 @@ func (e *Engine) AbandonEffort(ctx context.Context, actor string, effort int64) 
 func (e *Engine) CleanAbandonedEffort(ctx context.Context, effort int64) error {
 	s := e.deps.Store
 	ef, err := s.GetEffort(ctx, effort)
+	if errors.Is(err, store.ErrNotFound) {
+		// Already cleaned: nothing to do.
+		return nil
+	}
 	if err != nil {
 		return err
+	}
+	if ef.Status != model.EffortAbandoned {
+		// Failed, blocked or active efforts are never touched.
+		return nil
 	}
 	proj, err := s.GetProject(ctx, ef.Project)
 	if err != nil {
@@ -269,7 +293,24 @@ func (e *Engine) CleanAbandonedEffort(ctx context.Context, effort int64) error {
 			return err
 		}
 	}
-	return e.removeEffortWork(ctx, proj, ef)
+	if err := e.removeEffortWork(ctx, proj, ef); err != nil {
+		return err
+	}
+	// Ensure the abandon event that makes the effort obsolete is recorded, so
+	// the cleanup pass can run even when the abandon happened out of band
+	// (e.g. a cancelled move).
+	if ev, err := s.LatestEffortEvent(ctx, effort, "effort.abandon"); err != nil {
+		return err
+	} else if ev.ID == 0 {
+		if err := s.WithTx(ctx, func(tx *sql.Tx) error {
+			_, err := store.AppendEvent(tx, SystemActor, "effort.abandon", "effort", strconv.FormatInt(effort, 10),
+				map[string]any{"project": proj.Slug, "was": ef.Status})
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	return e.cleanEffort(ctx, effort)
 }
 
 // removeTaskWork deletes a task's worktree, branch and recorded base commit

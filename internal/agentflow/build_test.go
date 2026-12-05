@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -210,5 +211,62 @@ func TestCF1_SettingsSurviveRebuild(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(body), &s); err != nil || code != http.StatusOK || s.MaxAttempts != 9 {
 		t.Fatalf("GET after rebuild = %d %s", code, body)
+	}
+}
+
+// FR4: the data dir carries its own module boundary, so `go list ./...` at the
+// repo root never descends into it.
+func TestFR4_DataDirModuleBoundary(t *testing.T) {
+	dataDir := t.TempDir()
+	cfg := config.AgentflowConfig{StaticDir: t.TempDir(), DataDir: dataDir, SSEMaxSubscribers: 4}
+	h, err := buildWith(cfg, openHost(t), runner.NewFake())
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	defer h.(io.Closer).Close()
+
+	if _, err := os.Stat(filepath.Join(dataDir, "go.mod")); err != nil {
+		t.Fatalf("boundary go.mod missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, ".gitignore")); err != nil {
+		t.Fatalf("boundary .gitignore missing: %v", err)
+	}
+	// A Go file under the data dir must stay inside its own module.
+	if err := os.WriteFile(filepath.Join(dataDir, "probe.go"), []byte("package main\nfunc main(){}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, thisFile, _, _ := runtime.Caller(0)
+	repoRoot := filepath.Dir(filepath.Dir(filepath.Dir(thisFile)))
+
+	modBytes, _ := os.ReadFile(filepath.Join(repoRoot, "go.mod"))
+	modulePath := "cmd184psu/unified-webapp"
+	if fields := strings.Fields(string(modBytes)); len(fields) >= 2 {
+		modulePath = fields[1]
+	}
+	forbiddenPrefix := ""
+	if rel, err := filepath.Rel(repoRoot, dataDir); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+		forbiddenPrefix = modulePath + "/" + filepath.ToSlash(rel)
+	}
+
+	listCmd := exec.Command("go", "list", "./...")
+	listCmd.Dir = repoRoot
+	out, err := listCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go list ./...: %v\n%s", err, out)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if line == "" {
+			continue
+		}
+		if forbiddenPrefix != "" && (line == forbiddenPrefix || strings.HasPrefix(line, forbiddenPrefix+"/")) {
+			t.Errorf("go list includes data-dir package: %s", line)
+		}
+	}
+
+	buildCmd := exec.Command("go", "build", "./...")
+	buildCmd.Dir = repoRoot
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build ./...: %v\n%s", err, out)
 	}
 }

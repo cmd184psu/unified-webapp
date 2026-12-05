@@ -96,7 +96,7 @@ func (s *Service) releaseBranches(ctx context.Context, repo, target, source stri
 	if err != nil {
 		return c, err
 	}
-	if strings.EqualFold(target, source) || targetOwned || strings.HasPrefix(source, "agentflow-task/") || !sourceOwned {
+	if strings.EqualFold(target, source) || targetOwned || strings.HasPrefix(source, "agentflow-task/") || strings.HasPrefix(source, "af-task/") || !sourceOwned {
 		return c, ErrForbiddenRef
 	}
 	for _, br := range []string{target, source} {

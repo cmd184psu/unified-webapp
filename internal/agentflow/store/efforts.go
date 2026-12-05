@@ -14,12 +14,12 @@ import (
 
 func nowMS() int64 { return time.Now().UnixMilli() }
 
-const effortCols = `id, project, title, status, run_state, integration_branch, base_commit, yolo, deliberate, budget_tokens, budget_seconds, priority, start_condition, created, updated`
+const effortCols = `id, project, title, status, run_state, integration_branch, base_commit, yolo, deliberate, budget_tokens, budget_seconds, priority, start_condition, created, updated, cleanup_after_merge`
 
 func scanEffort(r interface{ Scan(...any) error }) (model.Effort, error) {
 	var e model.Effort
 	var yolo, delib int
-	err := r.Scan(&e.ID, &e.Project, &e.Title, &e.Status, &e.RunState, &e.IntegrationBranch, &e.BaseCommit, &yolo, &delib, &e.BudgetTokens, &e.BudgetSeconds, &e.Priority, &e.StartCondition, &e.Created, &e.Updated)
+	err := r.Scan(&e.ID, &e.Project, &e.Title, &e.Status, &e.RunState, &e.IntegrationBranch, &e.BaseCommit, &yolo, &delib, &e.BudgetTokens, &e.BudgetSeconds, &e.Priority, &e.StartCondition, &e.Created, &e.Updated, &e.CleanupAfterMerge)
 	e.YOLO, e.Deliberate = yolo == 1, delib == 1
 	return e, err
 }
@@ -175,6 +175,9 @@ type EffortPatch struct {
 	BudgetSeconds     *int64
 	Priority          *int64
 	StartCondition    *string
+	// CleanupAfterMerge sets the effort's cleanup_after_merge column (on/off/empty).
+	// An empty string clears it so the effort inherits the project or global value.
+	CleanupAfterMerge *string
 }
 
 // UpdateEffort applies patch. Status and run state must be known values, and a
@@ -192,11 +195,25 @@ func (s *Store) UpdateEffort(ctx context.Context, actor string, id int64, p Effo
 	if p.BudgetSeconds != nil && *p.BudgetSeconds < 0 {
 		return model.Effort{}, Invalid("budget_seconds", "must be 0 (no limit) or more")
 	}
+	if p.CleanupAfterMerge != nil {
+		switch strings.ToLower(strings.TrimSpace(*p.CleanupAfterMerge)) {
+		case "", "on", "true", "1", "yes", "off", "false", "0", "no":
+		default:
+			return model.Effort{}, Invalid("cleanup_after_merge", "must be on or off")
+		}
+	}
 	var out model.Effort
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
 		e, err := requireEffort(ctx, tx, id)
 		if err != nil {
 			return err
+		}
+		var cleanupAfterMerge string
+		if err := tx.QueryRowContext(ctx, `SELECT cleanup_after_merge FROM efforts WHERE id = ?`, id).Scan(&cleanupAfterMerge); err != nil {
+			return err
+		}
+		if p.CleanupAfterMerge != nil {
+			cleanupAfterMerge = strings.ToLower(strings.TrimSpace(*p.CleanupAfterMerge))
 		}
 		if p.Status != nil && *p.Status != e.Status {
 			if !model.IsActiveEffortStatus(e.Status) {
@@ -232,8 +249,8 @@ func (s *Store) UpdateEffort(ctx context.Context, actor string, id int64, p Effo
 			e.StartCondition = strings.TrimSpace(*p.StartCondition)
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE efforts SET status = ?, run_state = ?, integration_branch = ?,
-			base_commit = ?, yolo = ?, deliberate = ?, budget_tokens = ?, budget_seconds = ?, priority = ?, start_condition = ?, updated = ? WHERE id = ?`,
-			e.Status, e.RunState, e.IntegrationBranch, e.BaseCommit, b2i(e.YOLO), b2i(e.Deliberate), e.BudgetTokens, e.BudgetSeconds, e.Priority, e.StartCondition, nowMS(), id); err != nil {
+			base_commit = ?, yolo = ?, deliberate = ?, budget_tokens = ?, budget_seconds = ?, priority = ?, start_condition = ?, cleanup_after_merge = ?, updated = ? WHERE id = ?`,
+			e.Status, e.RunState, e.IntegrationBranch, e.BaseCommit, b2i(e.YOLO), b2i(e.Deliberate), e.BudgetTokens, e.BudgetSeconds, e.Priority, e.StartCondition, cleanupAfterMerge, nowMS(), id); err != nil {
 			return err
 		}
 		if _, err := AppendEvent(tx, actor, "effort.update", "effort", fmt.Sprint(id), map[string]any{"status": e.Status, "run_state": e.RunState, "yolo": e.YOLO,
