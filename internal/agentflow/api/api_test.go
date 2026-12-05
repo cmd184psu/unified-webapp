@@ -197,3 +197,36 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+
+// TestCleanRouteRegistered asserts both cleanup patterns are registered and
+// reach the cleanup handler rather than the /api/ catch-all (FR-8).
+func TestCleanRouteRegistered(t *testing.T) {
+	mux := http.NewServeMux()
+	New(Deps{}).Register(mux)
+	for _, tc := range []struct{ method, path string }{
+		{"POST", "/api/efforts/123/clean"},
+		{"GET", "/api/efforts/123/clean"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		_, pattern := mux.Handler(req)
+		if pattern == "" || pattern == "/api/" {
+			t.Fatalf("%s %s reached %q, want a registered cleanup route", tc.method, tc.path, pattern)
+		}
+	}
+}
+
+// TestCleanRouteUnknownID404 asserts the endpoint answers for an unknown id
+// with 404 through the registered route (AC-5).
+func TestCleanRouteUnknownID404(t *testing.T) {
+	e := newEnv(t, envOpt{})
+	code, _ := e.call(nil, "POST", "/api/efforts/999999/clean", nil)
+	if code != http.StatusNotFound {
+		t.Fatalf("POST /api/efforts/999999/clean = %d, want %d", code, http.StatusNotFound)
+	}
+	req := httptest.NewRequest("POST", "/api/efforts/999999/clean", nil)
+	_, pattern := e.mux.Handler(req)
+	if pattern == "" || pattern == "/api/" {
+		t.Fatalf("cleanup route reached %q, want registered route", pattern)
+	}
+}
