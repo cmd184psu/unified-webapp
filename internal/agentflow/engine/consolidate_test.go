@@ -108,7 +108,7 @@ func TestConsolidationSyncsPublishesAndRetiresTheEffortBranches(t *testing.T) {
 	if got := gitT(t, remote, "rev-parse", "main"); got != mainCommit {
 		t.Fatalf("main moved on the remote: %s", got)
 	}
-	if got := gitT(t, repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/agentflow", "refs/heads/agentflow-task"); got != "" {
+	if got := gitT(t, repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/agentflow", "refs/heads/agentflow-task", "refs/heads/af", "refs/heads/af-task"); got != "" {
 		t.Fatalf("effort branches were not retired: %s", got)
 	}
 	receipt, err := f.eng.ReleaseStatus(ctx, f.effort)
@@ -126,7 +126,7 @@ func TestConsolidationSyncsPublishesAndRetiresTheEffortBranches(t *testing.T) {
 
 func TestConsolidationKeepsBranchesWhenAsked(t *testing.T) {
 	_, repo, remote, _ := consolidation(t, func(p *store.Project) { p.KeepMergedBranches = true }, nil)
-	if got := gitT(t, repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/agentflow"); !strings.Contains(got, "agentflow/effort-") {
+	if got := gitT(t, repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/af"); !strings.Contains(got, "af/effort-") {
 		t.Fatalf("keep_merged_branches=true must leave the integration branch, got %q", got)
 	}
 	if gitT(t, remote, "rev-parse", releaseTestBranch) != gitT(t, repo, "rev-parse", releaseTestBranch) {
@@ -139,7 +139,7 @@ func TestConsolidationWithoutARemoteStaysLocal(t *testing.T) {
 	if gitT(t, remote, "rev-parse", releaseTestBranch) == gitT(t, repo, "rev-parse", releaseTestBranch) {
 		t.Fatal("no publish_remote: nothing may be pushed")
 	}
-	if got := gitT(t, repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/agentflow", "refs/heads/agentflow-task"); got != "" {
+	if got := gitT(t, repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/agentflow", "refs/heads/agentflow-task", "refs/heads/af", "refs/heads/af-task"); got != "" {
 		t.Fatalf("local retirement still applies without a remote: %s", got)
 	}
 }
@@ -226,5 +226,56 @@ func TestAbandoningGivesAnAdoptedBranchBackUntouched(t *testing.T) {
 	}
 	if g.IsAdopted(ctx, repo, branch) {
 		t.Fatal("agentflow should have let go of the branch")
+	}
+}
+
+// effortBranchNames must discover task branches under both the new (af-task/)
+// and the legacy (agentflow-task/) prefixes.
+func TestEffortBranchNamesFindsNewAndOldTaskBranches(t *testing.T) {
+	ctx := context.Background()
+	repo := t.TempDir()
+	gitT(t, repo, "init", "-q", "-b", "main")
+	gitT(t, repo, "commit", "--allow-empty", "-q", "-m", "initial")
+
+	h := newHarness(t)
+	data := t.TempDir()
+	g, err := gitsvc.New(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.tweak = func(d *Deps) { d.Git, d.DataDir = g, data }
+	h.start()
+
+	p := store.Project{Slug: "p", RepoPath: repo, ModelScope: "any"}
+	if err := h.st.CreateProject(ctx, "t", p); err != nil {
+		t.Fatal(err)
+	}
+	ef, err := h.st.CreateEffort(ctx, "t", "p", "e", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gitT(t, repo, "branch", "af/"+effortName(ef.ID))
+	gitT(t, repo, "branch", "agentflow/"+effortName(ef.ID))
+	gitT(t, repo, "branch", "af-task/"+effortName(ef.ID)+"/T1")
+	gitT(t, repo, "branch", "agentflow-task/"+effortName(ef.ID)+"/T2")
+
+	got, err := h.eng.effortBranchNames(ctx, p, ef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	have := map[string]bool{}
+	for _, b := range got {
+		have[b] = true
+	}
+	for _, want := range []string{
+		"af/" + effortName(ef.ID),
+		"agentflow/" + effortName(ef.ID),
+		"af-task/" + effortName(ef.ID) + "/T1",
+		"agentflow-task/" + effortName(ef.ID) + "/T2",
+	} {
+		if !have[want] {
+			t.Fatalf("effortBranchNames = %v, missing %s", got, want)
+		}
 	}
 }
