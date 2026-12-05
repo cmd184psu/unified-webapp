@@ -103,6 +103,7 @@ func (s *Service) BundleFetch(ctx context.Context, repo, path string, refspecs .
 		}
 		dest = strings.TrimPrefix(dest, "+")
 		if !strings.HasPrefix(dest, "refs/heads/agentflow/") && !strings.HasPrefix(dest, "refs/heads/agentflow-task/") &&
+			!strings.HasPrefix(dest, "refs/heads/af/") && !strings.HasPrefix(dest, "refs/heads/af-task/") &&
 			!strings.HasPrefix(dest, "refs/agentflow-delegated/") {
 			return fmt.Errorf("%w: %q", ErrForbiddenRef, spec)
 		}

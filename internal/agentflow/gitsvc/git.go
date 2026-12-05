@@ -240,26 +240,32 @@ func validName(kind, v string) error {
 	return nil
 }
 
-// IntegrationBranch is the effort's integration branch: agentflow/<effort>, or
-// the user-named override (GIT2).
+// IntegrationBranch is the effort's integration branch: af/effort-<effort>, or
+// the user-named override (GIT2). The legacy agentflow/<effort> name is still
+// recognised by ownedBranch for efforts created before this rename.
 func IntegrationBranch(effort, override string) string {
 	if override != "" {
 		return override
 	}
-	return "agentflow/" + effort
+	return "af/effort-" + effort
 }
 
-// TaskBranch is the branch of one task. It is agentflow-task/<effort>/<task>
-// rather than agentflow/<effort>/<task> because git cannot hold both
-// refs/heads/agentflow/<effort> and refs/heads/agentflow/<effort>/<task>
+// TaskBranch is the branch of one task. It is af-task/effort-<effort>/<task>
+// rather than af/effort-<effort>/<task> because git cannot hold both
+// refs/heads/af/effort-<effort> and refs/heads/af/effort-<effort>/<task>
 // (a ref cannot be both a file and a directory).
 func TaskBranch(effort, task string) string {
-	return "agentflow-task/" + effort + "/" + task
+	return "af-task/effort-" + effort + "/" + task
 }
 
 // ownedBranch reports whether name is a branch agentflow created by convention.
+// Both the current (af/, af-task/) and legacy (agentflow/, agentflow-task/)
+// prefixes are recognised so old branches remain deletable.
 func ownedBranch(name string) bool {
-	return strings.HasPrefix(name, "agentflow/") || strings.HasPrefix(name, "agentflow-task/")
+	return strings.HasPrefix(name, "af/") ||
+		strings.HasPrefix(name, "af-task/") ||
+		strings.HasPrefix(name, "agentflow/") ||
+		strings.HasPrefix(name, "agentflow-task/")
 }
 
 // IsRepo reports whether path is the top of, or inside, a git work tree or repo.
@@ -392,8 +398,8 @@ func (s *Service) branchExists(ctx context.Context, repo, branch string) bool {
 var overrideRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`)
 
 // ownerRef is the marker ref recording that agentflow created a user-named
-// integration branch. Convention-named branches (agentflow/, agentflow-task/)
-// need no marker.
+// integration branch. Convention-named branches (af/, af-task/ and the legacy
+// agentflow/, agentflow-task/) need no marker.
 func ownerRef(branch string) string { return "refs/agentflow/owned/" + branch }
 
 func (s *Service) refExists(ctx context.Context, repo, ref string) bool {
