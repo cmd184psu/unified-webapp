@@ -180,6 +180,7 @@ func (a *API) Register(m muxer) {
 	a.registerStats(mux)
 	a.registerEfforts(mux)
 	a.registerClean(mux)
+	mux.HandleFunc("/api/efforts/{id}/clean", a.cleanEffort)
 	a.registerDocs(mux)
 	a.registerFRDTools(mux)
 	a.registerQueue(mux)
