@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -83,6 +84,79 @@ func TestReleaseRefusesUncleanHumanCheckout(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// CheckoutCandidate reads the candidate without writing anything back: no branch is
+// created, attached or moved, and the checkout stays at the recorded commit (FR5).
+func TestCandidateCheckoutIsReadOnly(t *testing.T) {
+	s, repo, target, source := releaseFixture(t)
+	state := treeState(t, repo)
+	c, err := s.PrepareRelease(bg, repo, target, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tips := tgit(t, repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/")
+	rc, err := s.CheckoutCandidate(bg, repo, "proj", "candidate", c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tgit(t, rc.Path, "rev-parse", "HEAD"); got != c.Commit {
+		t.Fatalf("candidate checkout at %s, want %s", got, c.Commit)
+	}
+	if got := tgit(t, rc.Path, "show", "HEAD:game.txt"); got != "game" {
+		t.Fatalf("candidate content %q", got)
+	}
+	if got := tgit(t, rc.Path, "status", "--branch", "--porcelain"); !strings.HasPrefix(got, "## HEAD (no branch)") {
+		t.Fatalf("candidate checkout is not detached: %q", got)
+	}
+	// Preparing a candidate writes only objects; reading it must not advance the release.
+	if got := tgit(t, repo, "rev-parse", target); got != c.Base {
+		t.Fatalf("release branch moved to %s, want %s", got, c.Base)
+	}
+	if got := tgit(t, repo, "rev-parse", source); got != c.Source {
+		t.Fatalf("source branch moved to %s, want %s", got, c.Source)
+	}
+	if got := tgit(t, repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/"); got != tips {
+		t.Fatalf("branches changed:\n%s\nwant\n%s", got, tips)
+	}
+	// Reusing the same checkout changes nothing either.
+	again, err := s.CheckoutCandidate(bg, repo, "proj", "candidate", c)
+	if err != nil || again != rc {
+		t.Fatalf("reuse %+v %v", again, err)
+	}
+	if got := tgit(t, repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/"); got != tips {
+		t.Fatalf("branches changed on reuse:\n%s", got)
+	}
+	if treeState(t, repo) != state {
+		t.Fatal("main working tree changed")
+	}
+}
+
+// AC1: after release_merged, reading the candidate still leaves every branch as the
+// merge left it and the checkout at the candidate's recorded commit.
+func TestCandidateCheckoutAfterReleaseMerged(t *testing.T) {
+	s, repo, target, source := releaseFixture(t)
+	c, err := s.PrepareRelease(bg, repo, target, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AdvanceRelease(bg, repo, target, source, c); err != nil {
+		t.Fatal(err)
+	}
+	tips := tgit(t, repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/")
+	rc, err := s.CheckoutCandidate(bg, repo, "proj", "merged", c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tgit(t, rc.Path, "rev-parse", "HEAD"); got != c.Commit {
+		t.Fatalf("candidate checkout at %s, want %s", got, c.Commit)
+	}
+	if got := tgit(t, repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/"); got != tips {
+		t.Fatalf("branches changed after release_merged:\n%s\nwant\n%s", got, tips)
+	}
+	if got := tgit(t, repo, "rev-parse", target); got != c.Commit {
+		t.Fatalf("release branch at %s, want %s", got, c.Commit)
 	}
 }
 
