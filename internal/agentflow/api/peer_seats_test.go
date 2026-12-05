@@ -118,7 +118,7 @@ func TestPeerSeatNudgeOnRealTmux(t *testing.T) {
 	}
 	waitFor(t, "the submitted nudge line", func() bool {
 		s, _ := tm.Capture(ctx, "builder-seat", 0)
-		return strings.Contains(s, "read:read from your queue")
+		return strings.Contains(s, "read:"+seat.DefaultNudgeText)
 	})
 }
 
@@ -511,6 +511,30 @@ func TestPeerSeatSharesOnlyOwnerQueueFiles(t *testing.T) {
 	code, _ = peerSeatRequest(t, f.srvA, "PATCH", "/api/peers/builder/seats/builder-seat", "", map[string]any{"policy": map[string]any{"templates": []string{"fixture"}}})
 	if code != 400 || len(f.fake.TypedInto(f.session)) != 0 {
 		t.Fatal("custom remote nudge template was accepted")
+	}
+}
+
+// With no queue directory configured there is no boundary to check a path against, so reading a seat's queue is refused,
+// never allowed through: a seat registered by the owner with a queue file elsewhere must not be readable by a peer.
+func TestPeerSeatQueueReadFailsClosedWithoutAQueueDir(t *testing.T) {
+	f := newPeerSeatFixture(t)
+	outside := filepath.Join(f.dataDir, "outside-queue.md")
+	if err := os.WriteFile(outside, []byte("fixture private note"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// The owner's own registry entry points outside the directory (an operator edit, not a peer request).
+	seat, found, err := f.eb.api.deps.Coord.Seat("builder-seat")
+	if err != nil || !found {
+		t.Fatalf("seat: %v %v", found, err)
+	}
+	if _, err := f.eb.api.deps.Coord.SaveSeat(coord.RegistrySeat{Provider: seat.Provider, Callsign: seat.Callsign, Kind: seat.Kind,
+		Where: seat.Where, QueueFile: outside, Policy: seat.Policy}); err != nil {
+		t.Fatal(err)
+	}
+	f.eb.api.deps.Coord.Cfg.QueueDir = ""
+	code, body := peerSeatRequest(t, f.srvA, "GET", "/api/peers/builder/seats/builder-seat/queue", "", nil)
+	if code != 403 || strings.Contains(string(body), "fixture private note") {
+		t.Fatalf("queue read without a queue dir = %d: %s", code, body)
 	}
 }
 

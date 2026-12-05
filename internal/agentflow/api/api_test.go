@@ -112,12 +112,6 @@ func newEnv(t *testing.T, opt envOpt) *env {
 
 // call sends a JSON request as principal p (nil: no principal) and returns the
 // status and body.
-func (e *env) setEngineSeats(seats engine.SeatControl) {
-	if e.eng != nil {
-		e.eng.SetSeats(seats)
-	}
-}
-
 func (e *env) call(p *auth.Principal, method, path string, body any) (int, []byte) {
 	e.t.Helper()
 	var rd *bytes.Reader

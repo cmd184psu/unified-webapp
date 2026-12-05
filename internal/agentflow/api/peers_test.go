@@ -314,8 +314,15 @@ func TestAcceptRefusesAnOldInviterAnswer(t *testing.T) {
 // the keys each side uses to call the other.
 func pairPeers(t *testing.T) (ea, eb *env, srvA, srvB *httptest.Server, keyAtoB, keyBtoA string) {
 	t.Helper()
+	return pairPeersWithReceiver(t, envOpt{})
+}
+
+// pairPeersWithReceiver is pairPeers with opt applied to the receiving (owning) node, so a test can give it, for
+// example, a recording seat control.
+func pairPeersWithReceiver(t *testing.T, opt envOpt) (ea, eb *env, srvA, srvB *httptest.Server, keyAtoB, keyBtoA string) {
+	t.Helper()
 	ea = newEnv(t, envOpt{})
-	eb = newEnv(t, envOpt{})
+	eb = newEnv(t, opt)
 	enablePeers(t, ea)
 	enablePeers(t, eb)
 	srvA = httptest.NewServer(ea.mux)
@@ -789,15 +796,4 @@ func TestPeersListSeatPairingID(t *testing.T) {
 			t.Fatalf("peer %v has empty seat_pairing_id", p["name"])
 		}
 	}
-}
-
-// pairPeersWithReceiver runs the same handshake as pairPeers, then applies opt to
-// the receiving (owning) node so a recording seat control can be injected.
-func pairPeersWithReceiver(t *testing.T, opt envOpt) (ea, eb *env, srvA, srvB *httptest.Server, keyAtoB, keyBtoA string) {
-	t.Helper()
-	ea, eb, srvA, srvB, keyAtoB, keyBtoA = pairPeers(t)
-	if eb.eng != nil {
-		eb.setEngineSeats(opt.seats)
-	}
-	return
 }

@@ -352,7 +352,7 @@ func (a *API) peerSeatQueue(w http.ResponseWriter, r *http.Request) {
 		candidate = filepath.Join(queueDir, candidate)
 	}
 	candidate = filepath.Clean(candidate)
-	if queueDir != "" && !queueFileInside(queueDir, candidate) {
+	if queueDir == "" || !queueFileInside(queueDir, candidate) {
 		writeJSON(w, http.StatusForbidden, errorBody{Error: "the seat queue is outside the queue directory"})
 		return
 	}
@@ -400,8 +400,12 @@ func (a *API) peerSeatNudge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	journal := a.peerSeatJournalFor()
-	inboundHash, _ := a.deps.Store.InboundKeyHash(r.Context(), peer)
-	ref := peerSeatRequestRef{direction: "incoming", peer: peer, id: body.RequestID, pairingID: sha256Hex(inboundHash)}
+	inboundHash, err := a.deps.Store.InboundKeyHash(r.Context(), peer)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, errorBody{Error: "seat-management access"})
+		return
+	}
+	ref := peerSeatRequestRef{direction: "incoming", peer: peer, id: body.RequestID, pairingID: seatPairingID(inboundHash)}
 	receipt, replay, err := journal.begin(ref, cs, "nudge")
 	if errors.Is(err, errPeerSeatRequestConflict) {
 		writeJSON(w, http.StatusConflict, errorBody{Error: "that request id belongs to another seat or node"})
@@ -492,28 +496,9 @@ func (a *API) peerSeatStageShared(ctx context.Context, peer string, id int64) bo
 	if a.deps.Store == nil {
 		return false
 	}
-	st, err := a.deps.Store.GetStage(ctx, id)
+	project, err := a.deps.Store.StageProject(ctx, id)
 	if err != nil {
 		return false
-	}
-	project := ""
-	if st.Effort != 0 {
-		p, err := a.deps.Store.GetEffortProject(ctx, st.Effort)
-		if err != nil {
-			return false
-		}
-		project = p
-	} else if st.Attempt != 0 {
-		if att, err := a.deps.Store.GetAttempt(ctx, st.Attempt); err == nil {
-			if task, err := a.deps.Store.GetTask(ctx, att.Task); err == nil {
-				var effort int64
-				if err := a.deps.Store.DB().QueryRowContext(ctx, `SELECT effort FROM queues WHERE id = ?`, task.Queue).Scan(&effort); err == nil && effort != 0 {
-					if p, err := a.deps.Store.GetEffortProject(ctx, effort); err == nil {
-						project = p
-					}
-				}
-			}
-		}
 	}
 	allowed, err := a.deps.Store.PeerProjectAllowed(ctx, peer, project)
 	return err == nil && allowed
@@ -831,7 +816,7 @@ func (a *API) peerSeatProxyNudge(w http.ResponseWriter, r *http.Request) {
 	}
 	cs := r.PathValue("callsign")
 	journal := a.peerSeatJournalFor()
-	ref := peerSeatRequestRef{direction: "outgoing", peer: p.Name, id: body.RequestID, pairingID: sha256Hex(sha256Hex(key))}
+	ref := peerSeatRequestRef{direction: "outgoing", peer: p.Name, id: body.RequestID, pairingID: seatPairingID(sha256Hex(key))}
 	receipt, replay, err := journal.begin(ref, cs, "nudge")
 	if errors.Is(err, errPeerSeatRequestConflict) {
 		writeJSON(w, http.StatusConflict, errorBody{Error: "that request id belongs to another seat or node"})
@@ -986,29 +971,11 @@ func (a *API) peerSeatStageProject(ctx context.Context, id int64) string {
 	if a.deps.Store == nil {
 		return ""
 	}
-	st, err := a.deps.Store.GetStage(ctx, id)
+	project, err := a.deps.Store.StageProject(ctx, id)
 	if err != nil {
 		return ""
 	}
-	if st.Effort != 0 {
-		if p, err := a.deps.Store.GetEffortProject(ctx, st.Effort); err == nil {
-			return p
-		}
-		return ""
-	}
-	if st.Attempt != 0 {
-		if att, err := a.deps.Store.GetAttempt(ctx, st.Attempt); err == nil {
-			if task, err := a.deps.Store.GetTask(ctx, att.Task); err == nil {
-				var effort int64
-				if err := a.deps.Store.DB().QueryRowContext(ctx, `SELECT effort FROM queues WHERE id = ?`, task.Queue).Scan(&effort); err == nil && effort != 0 {
-					if p, err := a.deps.Store.GetEffortProject(ctx, effort); err == nil {
-						return p
-					}
-				}
-			}
-		}
-	}
-	return ""
+	return project
 }
 
 func cleanQueueDir(dir string) string {
@@ -1069,5 +1036,3 @@ func queueFileInside(queueDir, queueFile string) bool {
 	}
 	return true
 }
-
-

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 cmd184psu
+// SPDX-License-Identifier: MIT
+
 package coord
 
 import (
