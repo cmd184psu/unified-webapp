@@ -66,6 +66,7 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64) error {
 	if err != nil {
 		return err
 	}
+	abandoned := ef.Status == model.EffortAbandoned
 	proj, err := s.GetProject(ctx, ef.Project)
 	if err != nil {
 		return err
@@ -114,13 +115,25 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64) error {
 		}
 		return true
 	}
+	resolve := func(p string) string {
+		p = filepath.Clean(p)
+		if rp, err := filepath.EvalSymlinks(p); err == nil {
+			return rp
+		}
+		parent := filepath.Dir(p)
+		if rp, err := filepath.EvalSymlinks(parent); err == nil {
+			return filepath.Join(rp, filepath.Base(p))
+		}
+		return p
+	}
 	allowedPath := func(p string) bool {
-		clean := filepath.Clean(p)
+		clean := resolve(p)
 		for _, root := range []string{e.deps.DataDir, proj.RepoPath} {
 			if strings.TrimSpace(root) == "" {
 				continue
 			}
-			rel, err := filepath.Rel(filepath.Clean(root), clean)
+			rootClean := resolve(root)
+			rel, err := filepath.Rel(rootClean, clean)
 			if err != nil {
 				continue
 			}
@@ -143,6 +156,11 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64) error {
 		return func(ctx context.Context) bool {
 			if !guardBase(ctx) {
 				return false
+			}
+			// An abandoned effort's branches were never merged, so the
+			// release-ancestry guard does not apply; delete them anyway.
+			if abandoned {
+				return true
 			}
 			if g == nil {
 				return true
@@ -337,6 +355,13 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64) error {
 			return !e.trackerCommentPending(ctx, effort)
 		},
 		Do: func(ctx context.Context) error {
+			// An abandoned effort keeps its row as live API state; only its
+			// artifacts are removed by the plan.
+			if ef, err := s.GetEffort(ctx, effort); err == nil && ef.Status == model.EffortAbandoned {
+				return nil
+			} else if errors.Is(err, store.ErrNotFound) {
+				return nil
+			}
 			row, _ := loadTrackerOutbox(ctx, s, effort)
 			if err := s.DeleteEffortRows(ctx, effort); err != nil {
 				return err
