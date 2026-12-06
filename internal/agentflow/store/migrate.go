@@ -121,6 +121,7 @@ var migrations = []migration{
 	{71, `INSERT OR IGNORE INTO settings (key, value) VALUES ('cleanup_after_merge', 'on'); INSERT OR IGNORE INTO settings (key, value) VALUES ('cleaner_mode', 'script'); ALTER TABLE efforts ADD COLUMN cleanup_after_merge TEXT NOT NULL DEFAULT '';`},
 	{72, migration72SQL},
 	{73, migration73SQL},
+	{74, migration74SQL},
 }
 
 // migration51SQL (AF-22) adds the decision_inbox table: pending ruling additions
@@ -1355,4 +1356,11 @@ CREATE TABLE effort_rollups (
   seconds INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX idx_effort_rollups_month_project ON effort_rollups(month, project);
+`
+
+// migration74SQL (FR-6) stores the reason a task is in the needs-repair state
+// (D9). It stays on the task until the owner resets the task or a later retry
+// clean succeeds.
+const migration74SQL = `
+ALTER TABLE tasks ADD COLUMN needs_repair_reason TEXT NOT NULL DEFAULT '';
 `
