@@ -120,6 +120,7 @@ var migrations = []migration{
 	{70, `ALTER TABLE projects ADD COLUMN unsandboxed INTEGER NOT NULL DEFAULT 0 CHECK (unsandboxed IN (0, 1));`},
 	{71, `INSERT OR IGNORE INTO settings (key, value) VALUES ('cleanup_after_merge', 'on'); INSERT OR IGNORE INTO settings (key, value) VALUES ('cleaner_mode', 'script'); ALTER TABLE efforts ADD COLUMN cleanup_after_merge TEXT NOT NULL DEFAULT '';`},
 	{72, migration72SQL},
+	{73, migration73SQL},
 }
 
 // migration51SQL (AF-22) adds the decision_inbox table: pending ruling additions
@@ -1334,4 +1335,24 @@ CREATE TABLE tracker_outbox (
   created INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX idx_tracker_outbox_state ON tracker_outbox(state);
+`
+
+// migration73SQL adds the monthly effort rollup. DeleteEffortRows adds an
+// effort's counts to its row in the same transaction that deletes the effort,
+// so a cleaned effort is counted once. The table starts empty on purpose:
+// efforts that still have rows are read live, and backfilling them here would
+// count them twice when they are cleaned later.
+const migration73SQL = `
+CREATE TABLE effort_rollups (
+  month TEXT NOT NULL,
+  month_int INTEGER NOT NULL DEFAULT 0,
+  project TEXT NOT NULL,
+  efforts INTEGER NOT NULL DEFAULT 0,
+  tasks INTEGER NOT NULL DEFAULT 0,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  tokens INTEGER NOT NULL DEFAULT 0,
+  cost REAL NOT NULL DEFAULT 0,
+  seconds INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX idx_effort_rollups_month_project ON effort_rollups(month, project);
 `
