@@ -47,11 +47,8 @@ func TestDeleteEffortRows_CleansAndRollsUp(t *testing.T) {
 		t.Fatalf("rollup rows = %d, want 1", n)
 	}
 	var efforts int
-	if err := s.db.QueryRow(`SELECT efforts_merged FROM effort_rollups`).Scan(&efforts); err != nil {
-		// fallback column name
-		if err2 := s.db.QueryRow(`SELECT efforts FROM effort_rollups`).Scan(&efforts); err2 != nil {
-			t.Fatalf("read rollup: %v / %v", err, err2)
-		}
+	if err := s.db.QueryRow(`SELECT efforts FROM effort_rollups`).Scan(&efforts); err != nil {
+		t.Fatalf("read rollup: %v", err)
 	}
 	if efforts != 1 {
 		t.Fatalf("rollup efforts = %d, want 1", efforts)

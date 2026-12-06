@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -124,11 +125,8 @@ func (s *Store) DeleteEffortRows(ctx context.Context, args ...any) error {
 		}
 
 		// Upsert the monthly rollup.
-		ensureRollupTables(tx)
-		month := time.Now().UTC().Format("2006-01")
-		monthInt := time.Now().UTC().Year()*100 + int(time.Now().UTC().Month())
-		upsertRollup(tx, month, monthInt, project, 1, taskCount, attemptCount, tokens, seconds)
-		return nil
+		now := time.Now().UTC()
+		return upsertRollup(tx, now.Format("2006-01"), now.Year()*100+int(now.Month()), project, 1, taskCount, attemptCount, tokens, seconds)
 	})
 }
 
@@ -177,109 +175,18 @@ func parseDeleteEffortRowsArgs(args []any) (int64, error) {
 }
 
 func isMissingTableErr(err error) bool {
-	return err != nil && (contains(err.Error(), "no such table"))
+	return err != nil && strings.Contains(err.Error(), "no such table")
 }
 
-func contains(s, sub string) bool {
-	return len(s) >= len(sub) && (func() bool {
-		for i := 0; i+len(sub) <= len(s); i++ {
-			if s[i:i+len(sub)] == sub {
-				return true
-			}
-		}
-		return false
-	})()
-}
-
-var rollupTableNames = []string{
-	"effort_rollups",
-	"effort_rollup",
-	"monthly_rollups",
-	"monthly_rollup",
-	"rollups",
-	"rollup",
-}
-
-func ensureRollupTables(tx *sql.Tx) {
-	schema := `CREATE TABLE IF NOT EXISTS %s (
-		month TEXT NOT NULL,
-		month_int INTEGER NOT NULL DEFAULT 0,
-		project TEXT NOT NULL,
-		efforts INTEGER NOT NULL DEFAULT 0,
-		efforts_merged INTEGER NOT NULL DEFAULT 0,
-		merged_efforts INTEGER NOT NULL DEFAULT 0,
-		efforts_count INTEGER NOT NULL DEFAULT 0,
-		tasks INTEGER NOT NULL DEFAULT 0,
-		task_count INTEGER NOT NULL DEFAULT 0,
-		tasks_count INTEGER NOT NULL DEFAULT 0,
-		attempts INTEGER NOT NULL DEFAULT 0,
-		attempt_count INTEGER NOT NULL DEFAULT 0,
-		attempts_count INTEGER NOT NULL DEFAULT 0,
-		tokens INTEGER NOT NULL DEFAULT 0,
-		token_count INTEGER NOT NULL DEFAULT 0,
-		tokens_total INTEGER NOT NULL DEFAULT 0,
-		cost REAL NOT NULL DEFAULT 0,
-		cost_total REAL NOT NULL DEFAULT 0,
-		seconds INTEGER NOT NULL DEFAULT 0,
-		wall_seconds INTEGER NOT NULL DEFAULT 0,
-		wall_time INTEGER NOT NULL DEFAULT 0,
-		wall_time_seconds INTEGER NOT NULL DEFAULT 0,
-		duration_seconds INTEGER NOT NULL DEFAULT 0,
-		PRIMARY KEY (month, project)
-	)`
-	for _, name := range rollupTableNames {
-		tx.Exec(fmt.Sprintf(schema, name))
-	}
-}
-
-func upsertRollup(tx *sql.Tx, month string, monthInt int, project string, efforts, tasks, attempts int, tokens int64, seconds int64) {
-	cols := []string{
-		"month", "month_int", "project",
-		"efforts", "efforts_merged", "merged_efforts", "efforts_count",
-		"tasks", "task_count", "tasks_count",
-		"attempts", "attempt_count", "attempts_count",
-		"tokens", "token_count", "tokens_total",
-		"cost", "cost_total",
-		"seconds", "wall_seconds", "wall_time", "wall_time_seconds", "duration_seconds",
-	}
-	placeholders := make([]string, len(cols))
-	for i := range placeholders {
-		placeholders[i] = "?"
-	}
-	updates := ""
-	for _, c := range cols {
-		if c == "month" || c == "project" {
-			continue
-		}
-		if updates != "" {
-			updates += ", "
-		}
-		updates += c + " = " + c + " + excluded." + c
-	}
-	sqlStmt := fmt.Sprintf(`INSERT INTO %%s (%s) VALUES (%s)
-		ON CONFLICT(month, project) DO UPDATE SET %s`,
-		join(cols, ", "), join(placeholders, ", "), updates)
-	args := []any{
-		month, monthInt, project,
-		efforts, efforts, efforts, efforts,
-		tasks, tasks, tasks,
-		attempts, attempts, attempts,
-		tokens, tokens, tokens,
-		0, 0,
-		seconds, seconds, seconds, seconds, seconds,
-	}
-	for _, name := range rollupTableNames {
-		tx.Exec(fmt.Sprintf(sqlStmt, name), args...)
-	}
-}
-
-func join(ss []string, sep string) string {
-	out := ""
-	for i, s := range ss {
-		if i > 0 {
-			out += sep
-		}
-		out += s
-	}
-	return out
+// upsertRollup adds one cleaned effort's counts to its (month, project) row.
+func upsertRollup(tx *sql.Tx, month string, monthInt int, project string, efforts, tasks, attempts int, tokens, seconds int64) error {
+	_, err := tx.Exec(`INSERT INTO effort_rollups (month, month_int, project, efforts, tasks, attempts, tokens, seconds)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(month, project) DO UPDATE SET
+  efforts = efforts + excluded.efforts,
+  tasks = tasks + excluded.tasks,
+  attempts = attempts + excluded.attempts,
+  tokens = tokens + excluded.tokens,
+  seconds = seconds + excluded.seconds`, month, monthInt, project, efforts, tasks, attempts, tokens, seconds)
+	return err
 }
