@@ -63,6 +63,13 @@ func removeStageHomeDir(ctx context.Context, parent *os.Root, name string, volum
 	if expected != nil && !os.SameFile(expected, info) {
 		return errStageHomeProtected
 	}
+	// Go makes its module cache read-only (dirs 0555); entries cannot be
+	// removed from such a directory until the owner may write to it.
+	if info.Mode().Perm()&0o200 == 0 {
+		if err := parent.Chmod(name, info.Mode().Perm()|0o700); err != nil {
+			return err
+		}
+	}
 	files, err := dir.Open(".")
 	if err != nil {
 		return err
