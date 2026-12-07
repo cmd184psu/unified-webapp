@@ -1,0 +1,81 @@
+package seatkit
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestParseReport_BareRoleObject(t *testing.T) {
+	const bare = `{"summary":"fixed","files_changed":[]}`
+	r, err := ParseReport([]byte(bare))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if r.Status != StatusDone {
+		t.Fatalf("want status %q, got %q", StatusDone, r.Status)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(r.Output, &out); err != nil {
+		t.Fatalf("output is not JSON: %v", err)
+	}
+	if out["summary"] != "fixed" {
+		t.Fatalf("output.summary = %v, want %q", out["summary"], "fixed")
+	}
+	if _, ok := out["files_changed"]; !ok {
+		t.Fatalf("output missing files_changed")
+	}
+}
+
+func TestParseReport_StatusDoneReport(t *testing.T) {
+	const done = `{"status":"done","summary":"fixed"}`
+	r, err := ParseReport([]byte(done))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if r.Status != StatusDone {
+		t.Fatalf("want status %q, got %q", StatusDone, r.Status)
+	}
+	if r.Summary != "fixed" {
+		t.Fatalf("summary = %q, want %q", r.Summary, "fixed")
+	}
+}
+
+func TestParseReport_StatusDoneReportKeepsOutput(t *testing.T) {
+	const done = `{"status":"done","summary":"fixed","output":{"role":"reviewer"}}`
+	r, err := ParseReport([]byte(done))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if r.Status != StatusDone {
+		t.Fatalf("want status %q, got %q", StatusDone, r.Status)
+	}
+	if string(r.Output) != `{"role":"reviewer"}` {
+		t.Fatalf("output = %v, want %q", string(r.Output), `{"role":"reviewer"}`)
+	}
+}
+
+func TestParseReport_MalformedReportInvalidJSON(t *testing.T) {
+	_, err := ParseReport([]byte("not json"))
+	if err == nil {
+		t.Fatalf("expected error for non-JSON input, got nil")
+	}
+	if !strings.Contains(err.Error(), "not JSON") {
+		t.Fatalf("expected non-JSON error, got %v", err)
+	}
+}
+
+func TestParseReport_MalformedReportBadStatus(t *testing.T) {
+	const bad = `{"status":"bogus"}`
+	_, err := ParseReport([]byte(bad))
+	if err == nil {
+		t.Fatalf("expected error for malformed status, got nil")
+	}
+	act := err.Error()
+	if !strings.Contains(act, "status") {
+		t.Fatalf("malformed error should name the expected key: %v", err)
+	}
+	if !strings.Contains(act, "done") || !strings.Contains(act, "question") || !strings.Contains(act, "blocked") {
+		t.Fatalf("malformed error should list allowed statuses: %v", err)
+	}
+}
