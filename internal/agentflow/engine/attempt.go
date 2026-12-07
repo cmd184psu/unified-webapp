@@ -290,6 +290,9 @@ func (e *Engine) advanceAttempt(ctx context.Context, c *chain) (bool, error) {
 				}
 			}
 		}
+		if e.regressionProofMissing(c, last) {
+			return true, e.reaskRegression(ctx, c, last)
+		}
 		return true, e.submitVerify(ctx, c, last)
 	case "cleanup":
 		return e.afterCleanup(ctx, c, last)

@@ -225,7 +225,7 @@ func TestVerificationContractLegacyHandoffProvesBaseAndHead(t *testing.T) {
 			}
 			gitT(t, c.repo, "add", "-A")
 			gitT(t, c.repo, "commit", "-qm", "finance base")
-			c.fake.Script("worker", runner.Step{
+			workerStep := runner.Step{
 				Match: func(req runner.Request) bool {
 					b, _ := os.ReadFile(req.PromptPath)
 					return strings.Contains(string(b), "## Stage ownership (engine contract)")
@@ -238,7 +238,13 @@ func TestVerificationContractLegacyHandoffProvesBaseAndHead(t *testing.T) {
 					}
 					return nil
 				},
-			}, runner.Step{Reply: `{"summary":"cannot execute the task check","blocked":"runner cannot run go test"}`})
+			}
+			steps := []runner.Step{workerStep}
+			if tc.name == "missing selector" {
+				// The engine re-asks a worker that left the proof out before it fails verify.
+				steps = append(steps, workerStep, workerStep)
+			}
+			c.fake.Script("worker", append(steps, runner.Step{Reply: `{"summary":"cannot execute the task check","blocked":"runner cannot run go test"}`})...)
 			c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
 			defer func() {
 				if t.Failed() {
@@ -278,8 +284,12 @@ func TestVerificationContractLegacyHandoffProvesBaseAndHead(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(stages) < 2 || stages[0].Outcome != OutcomePass || stages[1].Role != "verify" ||
-				stages[1].Outcome != tc.expected || !strings.Contains(string(stages[1].Parsed), tc.evidence) {
+			vi := 1
+			if tc.name == "missing selector" {
+				vi = 1 + maxRegressionReasks // each re-ask is a worker stage before verify
+			}
+			if len(stages) <= vi || stages[0].Outcome != OutcomePass || stages[vi].Role != "verify" ||
+				stages[vi].Outcome != tc.expected || !strings.Contains(string(stages[vi].Parsed), tc.evidence) {
 				t.Fatalf("stages = %+v, want worker pass and verify %s with %q", stages, tc.expected, tc.evidence)
 			}
 			if got := runs.Load(); got != tc.executions {
@@ -298,5 +308,55 @@ func TestVerificationContractLegacyHandoffProvesBaseAndHead(t *testing.T) {
 				t.Fatalf("incomplete proof passed the verifier gate: attempts=%+v reviewer calls=%d", atts, len(reviews))
 			}
 		})
+	}
+}
+
+// A worker that leaves the regression proof out is asked to resend it on the
+// same attempt; the proof then passes without a failed attempt.
+func TestVerificationContractMissingProofIsReaskedNotFailed(t *testing.T) {
+	c := newChainRun(t, nil, []model.TaskDef{{
+		Key: "T001", Phase: "P1", Title: "Fix beakers", Prompt: financeProofPrompt,
+		Acceptance: []string{"R7: entering disorder reduces beakers"}, FilesTouched: []string{"commerce.go", "commerce_test.go"},
+	}})
+	c.eng.regressionFeedback = func(ctx context.Context, cfg verify.FeedbackConfig, args []verify.Argv) ([]verify.CommandResult, error) {
+		cmd := exec.CommandContext(ctx, args[0][0], args[0][1:]...)
+		cmd.Dir = cfg.Spec.Worktree
+		cmd.Env = append(os.Environ(), "GOPROXY=off", "GOWORK=off", "GOFLAGS=")
+		output, err := cmd.CombinedOutput()
+		result := verify.CommandResult{Argv: args[0], Output: string(output)}
+		if err != nil {
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) {
+				return nil, err
+			}
+			result.ExitCode = exit.ExitCode()
+		}
+		return []verify.CommandResult{result}, nil
+	}
+	writeFile(t, filepath.Join(c.repo, "go.mod"), "module example.com/finance\n\ngo 1.26.2\n")
+	writeFile(t, filepath.Join(c.repo, "commerce.go"), "package finance\nfunc beakers() int { return 2 }\n")
+	gitT(t, c.repo, "add", "-A")
+	gitT(t, c.repo, "commit", "-qm", "finance base")
+	edit := func(req runner.Request) error {
+		writeFile(t, filepath.Join(req.Workdir, "commerce.go"), "package finance\nfunc beakers() int { return 1 }\n")
+		writeFile(t, filepath.Join(req.Workdir, "commerce_test.go"), financeTestSource)
+		return nil
+	}
+	c.fake.Script("worker",
+		runner.Step{Reply: `{"summary":"wrote regression","files_changed":["commerce.go","commerce_test.go"],"learnings":[]}`, Edit: edit},
+		runner.Step{Reply: financeProofReply, Edit: edit})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	c.run()
+	waitFor(t, "task to pass", func() bool { return c.taskStatus() == model.StatusPassed })
+	atts := c.attempts(0)
+	if len(atts) != 1 {
+		t.Fatalf("attempts = %d, want 1 (the re-ask is not a failed attempt)", len(atts))
+	}
+	calls := c.fake.CallsFor("worker")
+	if len(calls) != 2 {
+		t.Fatalf("worker calls = %d, want 2", len(calls))
+	}
+	if !strings.Contains(calls[1].Prompt, "left out the regression proof") {
+		t.Fatalf("second worker prompt lacks the correction")
 	}
 }

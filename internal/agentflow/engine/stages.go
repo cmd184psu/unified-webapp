@@ -348,6 +348,9 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 				if prior.ID >= st.ID || prior.Role != "worker" {
 					continue
 				}
+				if prior.Outcome == OutcomePass && regressionMissingIn(task, prior) {
+					fmt.Fprintf(&b, "\n## Your report left out the regression proof\n\nWorker stage %d finished without the regression field. Do not redo the work: this attempt reuses its worktree. Send the final report again with regression set to {file, test, failure}: the relative _test.go file listed in files_touched, the exact top-level test name you added or changed, and the exact assertion text expected on base (omit failure only when the tree was already correct and you give no_changes_reason).\n", prior.ID)
+				}
 				switch prior.Outcome {
 				case OutcomeInfraRateLimit:
 					// A refused dispatch can intervene between work and its replacement.
