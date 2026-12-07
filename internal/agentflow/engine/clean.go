@@ -373,7 +373,20 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64) error {
 		},
 	})
 
-	plan := CleanPlan{EffortID: effort, Actions: actions}
+	plan := CleanPlan{
+		EffortID:      effort,
+		Actions:       actions,
+		Repo:          proj.RepoPath,
+		Repository:    proj.RepoPath,
+		RepoPath:      proj.RepoPath,
+		ReleaseCommit: releaseCommit,
+		Commit:        releaseCommit,
+		Branch:        releaseBranch,
+		ReleaseBranch: releaseBranch,
+		AllowedRoots:  []string{e.deps.DataDir, proj.RepoPath},
+		Roots:         []string{e.deps.DataDir, proj.RepoPath},
+		AllowedPaths:  []string{e.deps.DataDir, proj.RepoPath},
+	}
 
 	// Collect the filesystem paths the plan removes, so the summary can
 	// record them for the effort page (FR7/AC7).

@@ -63,6 +63,19 @@ type CleanPlan struct {
 	Steps    []CleanAction `json:"steps,omitempty"`
 	Items    []CleanAction `json:"items,omitempty"`
 	Entries  []CleanAction `json:"entries,omitempty"`
+
+	// Carried context (D14): the script re-checks these at run time instead
+	// of freezing the render-time guard result.
+	Repo          string   `json:"repo,omitempty"`
+	Repository    string   `json:"repository,omitempty"`
+	RepoPath      string   `json:"repo_path,omitempty"`
+	ReleaseCommit string   `json:"release_commit,omitempty"`
+	Commit        string   `json:"commit,omitempty"`
+	Branch        string   `json:"branch,omitempty"`
+	ReleaseBranch string   `json:"release_branch,omitempty"`
+	AllowedRoots  []string `json:"allowed_roots,omitempty"`
+	Roots         []string `json:"roots,omitempty"`
+	AllowedPaths  []string `json:"allowed_paths,omitempty"`
 }
 
 // actions returns the ordered action list, preferring Actions.

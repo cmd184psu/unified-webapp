@@ -171,8 +171,8 @@ func TestCleanScriptUnmergedEffortRemovesNothing(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 	script := tempScriptAt(t, data, CleanPlan{EffortID: 8, Actions: []CleanAction{
-		{Kind: CleanRemovePath, Path: p, Guard: guard("effort is obsolete")},
-	}})
+		{Kind: CleanRemovePath, Path: p},
+	}, Repo: "/no/such/repo", ReleaseCommit: "deadbeef", Branch: "release"})
 	if err := exec.Command("bash", script).Run(); err != nil {
 		t.Fatalf("bash %s: %v", script, err)
 	}
@@ -188,8 +188,14 @@ func TestCleanScriptRunningEffortRemovesNothing(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 	script := tempScriptAt(t, data, CleanPlan{EffortID: 9, Actions: []CleanAction{
-		{Kind: CleanRemovePath, Path: p, Guard: guard("no stage is running")},
-	}})
+		{Kind: CleanRemovePath, Path: p},
+	}, AllowedRoots: []string{data}})
+	// Make a stage running after rendering: create the AF database with a
+	// non-done stage for this effort.
+	dbPath := filepath.Join(data, "agentflow.db")
+	if out, err := exec.Command("sqlite3", dbPath, "CREATE TABLE stages (id INTEGER PRIMARY KEY, effort INTEGER, attempt INTEGER, state TEXT); INSERT INTO stages (effort, attempt, state) VALUES (9, NULL, 'running');").CombinedOutput(); err != nil {
+		t.Fatalf("sqlite3: %v\n%s", err, out)
+	}
 	if err := exec.Command("bash", script).Run(); err != nil {
 		t.Fatalf("bash %s: %v", script, err)
 	}
@@ -230,8 +236,8 @@ func TestCleanScriptLiveModeEndsInSameStateWithGuard(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 	plan := CleanPlan{EffortID: 8, Actions: []CleanAction{
-		{Kind: CleanRemovePath, Path: p, Guard: func() bool { return false }},
-	}}
+		{Kind: CleanRemovePath, Path: p},
+	}, AllowedRoots: []string{t.TempDir()}}
 	script := tempScriptAt(t, data, plan)
 	if err := exec.Command("bash", script).Run(); err != nil {
 		t.Fatalf("bash %s: %v", script, err)
@@ -274,5 +280,39 @@ func TestCleanEffortScriptModeWritesScriptAndStops(t *testing.T) {
 	}
 	if _, err := st.GetEffort(ctx, effort); err != nil {
 		t.Fatalf("effort row removed in script mode: %v", err)
+	}
+}
+
+func TestCleanScriptEligibilityChangedAfterRenderingPreservesFiles(t *testing.T) {
+	data := t.TempDir()
+	repo := t.TempDir()
+	gitT(t, repo, "init", "-q", "-b", "main")
+	writeFile(t, filepath.Join(repo, "README"), "start\n")
+	gitT(t, repo, "add", ".")
+	gitT(t, repo, "commit", "-qm", "initial")
+	gitT(t, repo, "branch", "release", "main")
+	gitT(t, repo, "switch", "-q", "release")
+	writeFile(t, filepath.Join(repo, "merged.txt"), "merged\n")
+	gitT(t, repo, "add", ".")
+	gitT(t, repo, "commit", "-qm", "release commit")
+	commit := gitT(t, repo, "rev-parse", "HEAD")
+	gitT(t, repo, "switch", "-q", "main")
+
+	p := filepath.Join(data, "keep")
+	if err := os.MkdirAll(p, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	script := tempScriptAt(t, data, CleanPlan{EffortID: 11, Actions: []CleanAction{
+		{Kind: CleanRemovePath, Path: p},
+	}, Repo: repo, ReleaseCommit: commit, Branch: "release", AllowedRoots: []string{data, repo}})
+
+	// Make the release commit unreachable after rendering.
+	gitT(t, repo, "update-ref", "refs/heads/release", "main")
+
+	if err := exec.Command("bash", script).Run(); err != nil {
+		t.Fatalf("bash %s: %v", script, err)
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatalf("eligibility change did not preserve file: %v", err)
 	}
 }
