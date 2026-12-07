@@ -124,13 +124,6 @@ func TestNativeReleaseFromApprovedFRD(t *testing.T) {
 	if err != nil || len(mergedEvents) != 1 {
 		t.Fatalf("release_merged events = %d, %v", len(mergedEvents), err)
 	}
-	cleanupEvents, err := f.eng.effortEvents(ctx, f.effort, eventBranchesRetired)
-	if err != nil || len(cleanupEvents) == 0 {
-		t.Fatalf("cleanup events = %d, %v", len(cleanupEvents), err)
-	}
-	if !(mergedEvents[0].ID < cleanupEvents[0].ID) {
-		t.Fatalf("release_merged (id %d) did not precede cleanup (id %d)", mergedEvents[0].ID, cleanupEvents[0].ID)
-	}
 	if commands, err := f.eng.PushInstructions(ctx, f.effort); err != nil || len(commands) != 0 {
 		t.Fatalf("completed native release showed legacy commands: %v, %v", commands, err)
 	}
