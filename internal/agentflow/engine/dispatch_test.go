@@ -984,3 +984,41 @@ func TestDispatchOpensNoAttemptUnderDiskPressure(t *testing.T) {
 		t.Fatalf("attempts = %d under disk pressure, want 0", len(atts))
 	}
 }
+
+// FR-2: the view built by newView carries one cached *model.Families snapshot
+// loaded from the store, and it reflects a family rename on the next pass.
+func TestDispatchViewCarriesFamilyLabels(t *testing.T) {
+	ctx := context.Background()
+	h := newDispHarness(t)
+	if err := h.st.AddFamily(ctx, "t", "fam"); err != nil {
+		t.Fatal(err)
+	}
+	b := store.Backend{Name: "gpu", Host: "http://127.0.0.1:11434", APIType: "ollama", Slots: 1,
+		Models: []store.BackendModel{{Model: "m1", Family: "fam"}}}
+	if err := h.eng.AddBackend(ctx, "t", b); err != nil {
+		t.Fatal(err)
+	}
+	v, err := h.eng.newView(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.families == nil || v.Families == nil {
+		t.Fatal("view has no cached families snapshot")
+	}
+	if got := v.families.Of("gpu", "m1"); got != "fam" {
+		t.Fatalf("label = %q, want fam", got)
+	}
+	if got := v.Families.Of("gpu", "m1"); got != "fam" {
+		t.Fatalf("exported alias label = %q, want fam", got)
+	}
+	if err := h.st.RenameFamily(ctx, "t", "fam", "fam2"); err != nil {
+		t.Fatal(err)
+	}
+	v2, err := h.eng.newView(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v2.families.Of("gpu", "m1"); got != "fam2" {
+		t.Fatalf("after rename label = %q, want fam2", got)
+	}
+}

@@ -117,6 +117,11 @@ func (e *Engine) DispatchOnce(ctx context.Context) error {
 // of every backend, reduced as the pass places stages.
 type view struct {
 	snap store.Snapshot
+	// families is the cached *model.Families snapshot loaded once per
+	// scheduling pass (FR-2); every independence decision reads it.
+	families *model.Families
+	// Families is an exported alias of families for callers and tests.
+	Families *model.Families
 	free map[string]int
 	// down are the backends in their unreachable cooldown (MB7).
 	down map[string]bool
@@ -168,7 +173,12 @@ func (e *Engine) newView(ctx context.Context) (*view, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := &view{snap: snap, free: map[string]int{}, down: map[string]bool{}, resting: map[string]time.Time{}, restModel: map[string]store.ModelRest{}, metered: map[string]time.Time{}, modelFree: map[string]int{}, strikes: strikes, hold: hold.Active, avoid: map[string]bool{}, panelAvoid: map[string]bool{}}
+	familiesMap, err := e.deps.Store.LoadFamilies(ctx)
+	if err != nil {
+		return nil, err
+	}
+	families := model.NewFamilies(familiesMap)
+	v := &view{snap: snap, families: &families, Families: &families, free: map[string]int{}, down: map[string]bool{}, resting: map[string]time.Time{}, restModel: map[string]store.ModelRest{}, metered: map[string]time.Time{}, modelFree: map[string]int{}, strikes: strikes, hold: hold.Active, avoid: map[string]bool{}, panelAvoid: map[string]bool{}}
 	now := e.deps.Clock()
 	if v.failing, err = e.failedChecks(ctx, now); err != nil {
 		return nil, err
@@ -628,7 +638,12 @@ func reviewerPick(v *view, p store.Project, sticky, workerModel string, needSlot
 		if c.Model == workerModel {
 			return 2
 		}
-		if model.ModelFamily(c.Model) != model.ModelFamily(workerModel) {
+		fams := v.families
+		if fams == nil {
+			empty := model.Families{}
+			fams = &empty
+		}
+		if fams.Of(c.Backend, c.Model) != fams.Of("", workerModel) {
 			return 0
 		}
 		return 1
