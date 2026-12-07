@@ -48,6 +48,7 @@ function harness(o: Opts = {}) {
     planRevision: async (_s, _id, n): Promise<DocView<PlanDoc>> => ({ revision: n, created_by: 'planner', created: 0, approved: o.approvedRevision === n, json: doc(n === 1 ? 'one' : 'two') }),
     generatePlan: async () => { log.push('generate'); return effort(); },
     approvePlan: async () => { log.push('approve'); return effort(); },
+    reopenPlan: async () => { log.push('reopen'); return effort(); },
     confirm: async (m) => { log.push('confirm:' + m); return o.confirm ?? true; },
     notify: (m) => { log.push('notify:' + m); },
   };
@@ -263,6 +264,18 @@ test('F2: stageName and elapsedText', () => {
   eq(stageName('planning', [{ round: 1, reviews: [rv('architect', 1), rv('critic', 1)] }], 1), 'Planner: revising the plan after round 1');
   eq(stageName('planning', [{ round: 1, reviews: [rv('architect', 1), rv('critic', 1)] }], 2), 'Architect: reviewing plan revision 2');
   eq([0, 59000, 65000, 3725000].map(elapsedText), ['0s', '59s', '1m 05s', '62m 05s']);
+});
+
+test('a halted plan offers Reopen, which calls plan/reopen', async () => {
+  const t = harness({ state: { waiting: 'plan halted: reopen the plan to retry' } });
+  const stop = t.v.mount();
+  await flush();
+  const btn = byAttr(t.host, 'data-action', 'reopen-plan')[0];
+  ok(btn !== undefined, 'Reopen plan button is shown while the plan waits');
+  btn.click();
+  await flush();
+  ok(t.log.includes('reopen'), 'plan/reopen was called');
+  stop();
 });
 
 void run('agentflow-plan');

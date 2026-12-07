@@ -152,6 +152,19 @@ test('a new actionable item raises a browser notification with a short sound', a
   });
 });
 
+test('a seat_blocked item sounds like the other seat items', async () => {
+  await withSound(async (_body, notifications, sounds) => {
+    const host = new FakeEl('DIV');
+    let rows = [item()];
+    const b = new AttentionBanner(asEl(host), { attention: async () => rows });
+    await b.load();
+    rows = [...rows, item({ kind: 'seat_blocked', task: 'T2' })];
+    await b.load();
+    eq(notifications.length, 1);
+    eq(sounds.length, 1);
+  });
+});
+
 test('the mute toggle persists in localStorage and keeps the notification but silences the sound', async () => {
   await withSound(async (body, notifications, sounds) => {
     const host = new FakeEl('DIV');

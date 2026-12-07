@@ -599,3 +599,34 @@ func TestInteractiveSeatReportsMalformedResultOnce(t *testing.T) {
 	}
 	_ = get(t, ch)
 }
+
+// An interactive seat that keeps writing malformed results keeps only the
+// newest rejected files (the UNIFIED-22 pile-up), as a queue seat does.
+func TestInteractiveSeatCapsRejectedResults(t *testing.T) {
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	a := fakeSeat(t, fm, "silent", nil)
+	req := seatReq(t, "worker")
+	name := SessionName(req.Job)
+	ch := runAsync(a, context.Background(), req)
+	waitFor(t, "the session", func() bool { return len(fm.TypedInto(name)) == 2 })
+	home := HomeDir(req.StageDir)
+	for i := 0; i < rejectedResultsKept+4; i++ {
+		if err := os.WriteFile(filepath.Join(home, ResultFile), []byte("{bad"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the rejected result", func() bool {
+			_, err := os.Stat(filepath.Join(home, ResultFile))
+			return err != nil
+		})
+	}
+	time.Sleep(100 * time.Millisecond)
+	rejected, _ := filepath.Glob(filepath.Join(home, "RESULT.rejected.*.json"))
+	if len(rejected) > rejectedResultsKept {
+		t.Fatalf("kept %d rejected results, want at most %d", len(rejected), rejectedResultsKept)
+	}
+	if err := a.Kill(context.Background(), 42, req.StageDir); err != nil {
+		t.Fatal(err)
+	}
+	_ = get(t, ch)
+}

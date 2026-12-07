@@ -55,7 +55,7 @@ test('a blocked seat renders a blocked badge carrying the block reason', async (
     setSeatTaskState: async () => { throw new Error('unused'); },
     deleteSeatTask: async () => { throw new Error('unused'); },
     coordStatus: async () => status,
-    externalSeats: async () => [seat({ blocked: 'needs input from owner' })],
+    externalSeats: async () => [seat({ blocked: 'needs input from owner' } as never)],
     seatQueue: async (cs: string) => ({ callsign: cs, text: '# Queue' }),
     nudgeSeat: async (cs: string) => ({ nudged: cs }),
     coordRun: async () => status.last_run!,
@@ -64,8 +64,8 @@ test('a blocked seat renders a blocked badge carrying the block reason', async (
   const badges = findAll(host, (e) => e.getAttribute('data-role') === 'seat-blocked');
   eq(badges.length, 1);
   ok(badges[0].textContent === 'Blocked', badges[0].textContent);
-  ok(badges[0].classList.contains('badge-blocked'), badges[0].className);
-  ok(badges[0].getAttribute('title') === 'needs input from owner', badges[0].getAttribute('title'));
+  ok(badges[0].className.includes('badge-blocked'), badges[0].className);
+  ok(badges[0].getAttribute('title') === 'needs input from owner', badges[0].getAttribute('title') ?? '');
 
   // Independent case: a different blocked seat via a different block source.
   const host2 = new FakeEl('DIV');
@@ -75,7 +75,7 @@ test('a blocked seat renders a blocked badge carrying the block reason', async (
     setSeatTaskState: async () => { throw new Error('unused'); },
     deleteSeatTask: async () => { throw new Error('unused'); },
     coordStatus: async () => status,
-    externalSeats: async () => [seat({ state: 'blocked', reason: 'no capacity' })],
+    externalSeats: async () => [seat({ state: 'blocked', reason: 'no capacity' } as never)],
     seatQueue: async (cs: string) => ({ callsign: cs, text: '# Queue' }),
     nudgeSeat: async (cs: string) => ({ nudged: cs }),
     coordRun: async () => status.last_run!,
@@ -84,8 +84,8 @@ test('a blocked seat renders a blocked badge carrying the block reason', async (
   const badges2 = findAll(host2, (e) => e.getAttribute('data-role') === 'seat-blocked');
   eq(badges2.length, 1);
   ok(badges2[0].textContent === 'Blocked', badges2[0].textContent);
-  ok(badges2[0].classList.contains('badge-blocked'), badges2[0].className);
-  ok(badges2[0].getAttribute('title') === 'no capacity', badges2[0].getAttribute('title'));
+  ok(badges2[0].className.includes('badge-blocked'), badges2[0].className);
+  ok(badges2[0].getAttribute('title') === 'no capacity', badges2[0].getAttribute('title') ?? '');
 
 });
 

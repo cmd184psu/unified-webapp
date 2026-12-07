@@ -704,6 +704,7 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 			}
 			// A half-written or malformed file: tell the seat once, keep waiting.
 			_ = os.Rename(filepath.Join(home, ResultFile), filepath.Join(home, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano())))
+			capRejectedResults(home)
 			if !reportedParseError {
 				_ = m.SendText(ctx, name, "agentflow could not read RESULT.json ("+oneLine(err.Error())+"). Write it again as TASK.md describes.")
 				_ = m.SendKeys(ctx, name, "Enter")
@@ -726,6 +727,7 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 					final, ferr := seatkit.Final(req.Role, rep)
 					if ferr != nil {
 						_ = os.Rename(filepath.Join(home, ResultFile), filepath.Join(home, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano())))
+						capRejectedResults(home)
 						_ = m.SendText(ctx, name, "agentflow rejected RESULT.json: "+oneLine(ferr.Error())+". Write it again as TASK.md describes.")
 						_ = m.SendKeys(ctx, name, "Enter")
 						break
