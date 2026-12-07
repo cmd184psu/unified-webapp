@@ -46,7 +46,7 @@ func TestRollup_TotalsSurviveDeletedEffort(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("rollup rows = %d, want 1", n)
 	}
-	efforts, tasks, attempts, tokens, seconds, err := s.RollupTotals(ctx, "proj")
+	efforts, tasks, attempts, tokens, _, seconds, err := s.RollupTotals(ctx, "proj")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestRollup_SecondDeleteChangesNothing(t *testing.T) {
 	if err := s.DeleteEffortRows(ctx, e.ID); err != nil {
 		t.Fatal(err)
 	}
-	beforeEfforts, beforeTasks, beforeAttempts, beforeTokens, beforeSeconds, err := s.RollupTotals(ctx, "proj2")
+	beforeEfforts, beforeTasks, beforeAttempts, beforeTokens, beforeCost, beforeSeconds, err := s.RollupTotals(ctx, "proj2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestRollup_SecondDeleteChangesNothing(t *testing.T) {
 	if err := s.DeleteEffortRows(ctx, e.ID); err != nil {
 		t.Fatal(err)
 	}
-	afterEfforts, afterTasks, afterAttempts, afterTokens, afterSeconds, err := s.RollupTotals(ctx, "proj2")
+	afterEfforts, afterTasks, afterAttempts, afterTokens, afterCost, afterSeconds, err := s.RollupTotals(ctx, "proj2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestRollup_SecondDeleteChangesNothing(t *testing.T) {
 	if beforeRows != afterRows {
 		t.Fatalf("rollup rows changed: %d -> %d", beforeRows, afterRows)
 	}
-	if beforeEfforts != afterEfforts || beforeTasks != afterTasks || beforeAttempts != afterAttempts || beforeTokens != afterTokens || beforeSeconds != afterSeconds {
+	if beforeEfforts != afterEfforts || beforeTasks != afterTasks || beforeAttempts != afterAttempts || beforeTokens != afterTokens || beforeCost != afterCost || beforeSeconds != afterSeconds {
 		t.Fatalf("rollup totals changed: (%d,%d,%d,%d,%d) -> (%d,%d,%d,%d,%d)",
 			beforeEfforts, beforeTasks, beforeAttempts, beforeTokens, beforeSeconds,
 			afterEfforts, afterTasks, afterAttempts, afterTokens, afterSeconds)

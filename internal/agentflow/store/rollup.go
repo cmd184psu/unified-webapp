@@ -46,17 +46,18 @@ func (s *Store) ReadRollup(ctx context.Context, project string) ([]MonthlyRollup
 
 // RollupTotals sums the rollup rows for a project ("" for all) into the
 // aggregate counts the stats page shows for cleaned efforts.
-func (s *Store) RollupTotals(ctx context.Context, project string) (efforts, tasks, attempts int, tokens, seconds int64, err error) {
+func (s *Store) RollupTotals(ctx context.Context, project string) (efforts, tasks, attempts int, tokens int64, cost float64, seconds int64, err error) {
 	rows, err := s.ReadRollup(ctx, project)
 	if err != nil {
-		return 0, 0, 0, 0, 0, err
+		return 0, 0, 0, 0, 0, 0, err
 	}
 	for _, r := range rows {
 		efforts += r.Efforts
 		tasks += r.Tasks
 		attempts += r.Attempts
 		tokens += r.Tokens
+		cost += r.Cost
 		seconds += r.Seconds
 	}
-	return efforts, tasks, attempts, tokens, seconds, nil
+	return efforts, tasks, attempts, tokens, cost, seconds, nil
 }

@@ -251,7 +251,7 @@ func TestE2_ModelStatsTotalsHoldAfterClean(t *testing.T) {
 	if got[0].TotalMS != 1000 {
 		t.Fatalf("total ms = %d, want 1000", got[0].TotalMS)
 	}
-	efforts, tasks, attempts, tokens, seconds, err := e.st.RollupTotals(ctx, "p1")
+	efforts, tasks, attempts, tokens, _, seconds, err := e.st.RollupTotals(ctx, "p1")
 	if err != nil {
 		t.Fatal(err)
 	}
