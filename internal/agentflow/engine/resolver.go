@@ -234,8 +234,11 @@ func (e *Engine) resolveTask(ctx context.Context, proj store.Project, ef model.E
 	autoApplyAllow := out.Decision == "allow_files" && e.autoAllowFiles(ctx, proj.Slug)
 	auto := e.resolverMode(ctx, proj) == store.ResolverAuto
 	// Widening a task's file list changes what it may touch, so even in auto
-	// mode it waits unless auto_allow_files says the project accepts that.
-	holdAllow := out.Decision == "allow_files" && auto && !autoApplyAllow
+	// mode it waits unless auto_allow_files says the project accepts that or the
+	// request is small and free of other tasks' files.
+	// A small request for files no other task owns is safe: it only fills a gap
+	// in the plan, which the engine cannot do any other way, and cannot collide.
+	holdAllow := out.Decision == "allow_files" && auto && !autoApplyAllow && !e.allowFilesIsFree(ctx, ef, t, out)
 	if out.Decision != "escalate" && ((!auto && !autoApplyAllow) || holdAllow) {
 		// advise (the default): record the decision for the owner; the task stays halted
 		// until it is applied (POST .../tasks/{key}/resolution/apply).
@@ -480,4 +483,35 @@ func (e *Engine) Resolutions(ctx context.Context, effort int64, key string) ([]R
 		out = append(out, res)
 	}
 	return out, nil
+}
+
+// maxFreeAllowFiles is the most files an auto-applied allow_files ruling may add.
+const maxFreeAllowFiles = 3
+
+// allowFilesIsFree reports whether an allow_files ruling asks for few files, all
+// inside the repository, none of which another task of the effort lists.
+func (e *Engine) allowFilesIsFree(ctx context.Context, ef model.Effort, t model.Task, out schema.ResolverOut) bool {
+	if len(out.Files) == 0 || len(out.Files) > maxFreeAllowFiles {
+		return false
+	}
+	tasks, err := e.deps.Store.ListTasks(ctx, ef.ID)
+	if err != nil {
+		return false
+	}
+	owned := map[string]bool{}
+	for _, o := range tasks {
+		if o.ID == t.ID {
+			continue
+		}
+		for _, f := range o.FilesTouched {
+			owned[strings.TrimPrefix(strings.TrimSpace(f), "./")] = true
+		}
+	}
+	for _, f := range out.Files {
+		path := strings.TrimPrefix(strings.TrimSpace(f.Path), "./")
+		if path == "" || strings.HasPrefix(path, "/") || strings.HasPrefix(path, "../") || strings.Contains(path, "/../") || owned[path] {
+			return false
+		}
+	}
+	return true
 }

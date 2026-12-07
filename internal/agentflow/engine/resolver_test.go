@@ -201,30 +201,50 @@ func TestAF13_OffModeRunsNoResolver(t *testing.T) {
 	}
 }
 
-// resolver_mode auto applies clarifications by itself but holds a ruling that
-// widens a task's file list unless auto_allow_files is on.
-func TestAF13_AutoModeHoldsAllowFiles(t *testing.T) {
+// resolver_mode auto applies a small allow_files ruling for files no other task
+// owns, and holds one that asks for a file another task lists.
+func TestAF13_AutoModeAllowFilesFreeIsAppliedOwnedIsHeld(t *testing.T) {
 	ctx := context.Background()
-	c := newChainRun(t, nil, chainDefs()[:1])
-	c.addBackend("big", 2, false, false, "claude-sonnet-5-5")
-	c.candidates("global", "", "resolver", "big/claude-sonnet-5-5")
-	c.setLimits(map[string]string{"resolver_mode": "auto"})
-	c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork}, runner.Step{Reply: workerOK, Edit: writeWork}, runner.Step{Reply: workerOK, Edit: writeWork})
-	c.fake.Script("reviewer", runner.Step{Reply: reviewPhasePlayers1}, runner.Step{Reply: reviewPhasePlayers2},
-		runner.Step{Reply: `{"decision":"allow_files","reason":"needs another file","evidence":["a.go:1"],"files":[{"path":"src/extra.go","reason":"helper"}]}`})
-	c.run()
-	waitFor(t, "the held advice", func() bool {
+	allow := `{"decision":"allow_files","reason":"needs another file","evidence":["a.go:1"],"files":[{"path":"src/extra.go","reason":"helper"}]}`
+	run := func(t *testing.T, defs []model.TaskDef) *chainRun {
+		c := newChainRun(t, nil, defs)
+		c.addBackend("big", 2, false, false, "claude-sonnet-5-5")
+		c.candidates("global", "", "resolver", "big/claude-sonnet-5-5")
+		c.setLimits(map[string]string{"resolver_mode": "auto"})
+		c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork}, runner.Step{Reply: workerOK, Edit: writeWork}, runner.Step{Reply: workerOK, Edit: writeWork})
+		c.fake.Script("reviewer", runner.Step{Reply: reviewPhasePlayers1}, runner.Step{Reply: reviewPhasePlayers2}, runner.Step{Reply: allow}, runner.Step{Reply: reviewPass})
+		c.run()
+		return c
+	}
+	t.Run("free file is applied", func(t *testing.T) {
+		c := run(t, chainDefs()[:1])
+		waitFor(t, "the task to pass after the file was allowed", func() bool { return c.taskStatus() == model.StatusPassed })
 		tk, _ := c.st.GetTask(ctx, c.tasks[0].ID)
-		return strings.Contains(tk.WaitingReason, "advises allow_files")
-	})
-	time.Sleep(200 * time.Millisecond)
-	tk, _ := c.st.GetTask(ctx, c.tasks[0].ID)
-	for _, f := range tk.FilesTouched {
-		if f == "src/extra.go" {
-			t.Fatal("auto mode widened the file list without auto_allow_files")
+		found := false
+		for _, f := range tk.FilesTouched {
+			found = found || f == "src/extra.go"
 		}
-	}
-	if n := len(c.attempts(0)); n != 2 {
-		t.Fatalf("attempts = %d: a held ruling must not retry the task", n)
-	}
+		if !found {
+			t.Fatalf("files_touched = %v, want src/extra.go added", tk.FilesTouched)
+		}
+	})
+	t.Run("a file another task owns is held", func(t *testing.T) {
+		defs := chainDefs()[:2]
+		defs[1].FilesTouched = []string{"src/extra.go"}
+		c := run(t, defs)
+		waitFor(t, "the held advice", func() bool {
+			tk, _ := c.st.GetTask(ctx, c.tasks[0].ID)
+			return strings.Contains(tk.WaitingReason, "advises allow_files")
+		})
+		time.Sleep(200 * time.Millisecond)
+		tk, _ := c.st.GetTask(ctx, c.tasks[0].ID)
+		for _, f := range tk.FilesTouched {
+			if f == "src/extra.go" {
+				t.Fatal("auto mode took a file another task owns")
+			}
+		}
+		if n := len(c.attempts(0)); n != 2 {
+			t.Fatalf("attempts = %d: a held ruling must not retry the task", n)
+		}
+	})
 }
