@@ -216,6 +216,15 @@ func (e *Engine) approvedCompileInput(ctx context.Context, effort int64) (compil
 			return start, nil
 		}
 	}
+	frdAppr, err := s.ApprovedRevision(ctx, effort, model.DocFRD)
+	if err == nil {
+		start.FRDRevision = frdAppr.Revision
+		return start, nil
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		return start, err
+	}
+	// Fall back to the latest revision only when no approved FRD exists.
 	frd, err := s.GetDoc(ctx, effort, model.DocFRD, 0)
 	if errors.Is(err, store.ErrNotFound) {
 		return start, nil
