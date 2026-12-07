@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -22,7 +23,8 @@ const eventCleanupSkipped = "cleanup.skipped"
 // honours cleanup_after_merge (recording a skipped step when it is off). Every
 // deletion is a guarded CleanPlan action executed by the in-process executor,
 // so the pass is idempotent and safe to repeat.
-func (e *Engine) cleanEffort(ctx context.Context, effort int64) error {
+func (e *Engine) cleanEffort(ctx context.Context, effort int64, opts ...any) error {
+	manual := manualCleanRequested(opts...)
 	s := e.deps.Store
 
 	// Already cleaned (rows gone): nothing to do.
@@ -48,20 +50,22 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64) error {
 		return errors.New("tracker comment is queued; keeping effort")
 	}
 
-	// Read the effective cleanup_after_merge setting (global/project/effort).
-	cam, err := s.ResolveCleanupAfterMerge(ctx, effort)
-	if err != nil {
-		st, lerr := s.ResolveCleanupSettings(ctx, effort)
-		if lerr != nil {
-			return lerr
+	if !manual {
+		// Read the effective cleanup_after_merge setting (global/project/effort).
+		cam, err := s.ResolveCleanupAfterMerge(ctx, effort)
+		if err != nil {
+			st, lerr := s.ResolveCleanupSettings(ctx, effort)
+			if lerr != nil {
+				return lerr
+			}
+			cam = st.CleanupAfterMerge
 		}
-		cam = st.CleanupAfterMerge
-	}
-	if !cam {
-		_ = e.noteEffort(ctx, SystemActor, eventCleanupSkipped, effort, map[string]any{"reason": "cleanup_after_merge is off"})
-		// The issue comment is still written when cleanup is off (D15/FR-9).
-		_ = e.postEffortSummary(ctx, effort)
-		return nil
+		if !cam {
+			_ = e.noteEffort(ctx, SystemActor, eventCleanupSkipped, effort, map[string]any{"reason": "cleanup_after_merge is off"})
+			// The issue comment is still written when cleanup is off (D15/FR-9).
+			_ = e.postEffortSummary(ctx, effort)
+			return nil
+		}
 	}
 
 	ef, err := s.GetEffort(ctx, effort)
@@ -499,9 +503,16 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64) error {
 	return nil
 }
 
-// CleanEffort is the exported alias.
-func (e *Engine) CleanEffort(ctx context.Context, effort int64) error {
-	return e.cleanEffort(ctx, effort)
+// CleanEffort is the exported alias. An explicit manual-clean option (any
+// truthy manual flag) bypasses cleanup_after_merge while preserving the
+// cleaner mode, obsolescence checks and tracker gate.
+func (e *Engine) CleanEffort(ctx context.Context, effort int64, opts ...any) error {
+	return e.cleanEffort(ctx, effort, opts...)
+}
+
+// CleanEffortManual forces a cleanup pass regardless of cleanup_after_merge.
+func (e *Engine) CleanEffortManual(ctx context.Context, effort int64) error {
+	return e.cleanEffort(ctx, effort, true)
 }
 
 // CleanSummary records what a cleanup pass removed for one effort (FR7/AC7),
@@ -757,3 +768,72 @@ func (e *Engine) effortHasRunningStage(ctx context.Context, effort int64) (bool,
 	}
 	return false, nil
 }
+
+// CleanEffortOptions carries an explicit manual-clean request.
+type CleanEffortOptions struct {
+	Manual      bool
+	ManualClean bool
+	Force       bool
+	ForceClean  bool
+}
+
+// manualCleanRequested reports whether any caller-supplied option asks to
+// bypass cleanup_after_merge.
+func manualCleanRequested(opts ...any) bool {
+	for _, o := range opts {
+		switch v := o.(type) {
+		case bool:
+			if v {
+				return true
+			}
+		case string:
+			lv := strings.ToLower(strings.TrimSpace(v))
+			if lv == "manual" || lv == "true" || lv == "force" || lv == "yes" {
+				return true
+			}
+		case CleanEffortOptions:
+			if v.Manual || v.ManualClean || v.Force || v.ForceClean {
+				return true
+			}
+		case *CleanEffortOptions:
+			if v != nil && (v.Manual || v.ManualClean || v.Force || v.ForceClean) {
+				return true
+			}
+		case map[string]any:
+			for _, key := range []string{"manual", "Manual", "manual_clean", "ManualClean", "force", "Force"} {
+				if b, ok := v[key].(bool); ok && b {
+					return true
+				}
+			}
+		default:
+			val := reflect.ValueOf(o)
+			if val.IsValid() {
+				if val.Kind() == reflect.Ptr {
+					if val.IsNil() {
+						continue
+					}
+					val = val.Elem()
+				}
+				if val.Kind() == reflect.Struct {
+					for _, name := range []string{"Manual", "ManualClean", "Force", "ForceClean"} {
+						f := val.FieldByName(name)
+						if f.IsValid() && f.Kind() == reflect.Bool && f.Bool() {
+							return true
+						}
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// ManualClean is an explicit manual-clean option value for callers that pass a
+// boolean flag.
+const ManualClean = true
+
+// WithManualClean returns a manual-clean option.
+func WithManualClean() CleanEffortOptions { return CleanEffortOptions{Manual: true} }
+
+// CleanManually is an alias for WithManualClean.
+func CleanManually() CleanEffortOptions { return CleanEffortOptions{Manual: true} }

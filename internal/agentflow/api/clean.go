@@ -37,7 +37,7 @@ func (a *API) cleanEffort(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, store.ErrNotFound)
 			return
 		}
-		if err := a.deps.Engine.CleanEffort(ctx, id); err != nil {
+		if err := a.deps.Engine.CleanEffort(ctx, id, true); err != nil {
 			writeJSON(w, http.StatusConflict, errorBody{Error: err.Error()})
 			return
 		}
@@ -50,7 +50,7 @@ func (a *API) cleanEffort(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = ef
 
-	if err := a.deps.Engine.CleanEffort(ctx, id); err != nil {
+	if err := a.deps.Engine.CleanEffort(ctx, id, true); err != nil {
 		writeJSON(w, http.StatusConflict, errorBody{Error: err.Error()})
 		return
 	}
@@ -126,12 +126,12 @@ func (a *API) candidateCheckout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"path":           rc.Path,
-		"commit":         rc.Commit,
-		"read_only":      true,
-		"readonly":       true,
+		"path":            rc.Path,
+		"commit":          rc.Commit,
+		"read_only":       true,
+		"readonly":        true,
 		"read_only_state": true,
-		"state":          "read-only",
-		"watcher_state":  "read-only",
+		"state":           "read-only",
+		"watcher_state":   "read-only",
 	})
 }
