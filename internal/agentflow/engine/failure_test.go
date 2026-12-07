@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/schema"
@@ -370,7 +371,7 @@ func TestC7_ACGIT1_WorkerCommitIsAViolation(t *testing.T) {
 	if n != 2 {
 		t.Fatalf("policy.violation events = %d, want 2", n)
 	}
-	branch := "agentflow-task/" + effortName(c.effort) + "/T1"
+	branch := gitsvc.TaskBranch(effortName(c.effort), "T1")
 	if log := gitT(t, c.repo, "log", "--format=%s", branch); log != "initial" {
 		t.Fatalf("task branch history = %q, want only the base commit", log)
 	}
