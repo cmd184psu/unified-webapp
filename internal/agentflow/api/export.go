@@ -458,6 +458,16 @@ func (a *API) effortFromFRD(ctx context.Context, actor, slug string, raw []byte)
 	if err != nil {
 		return ef, err
 	}
+	// An imported FRD starts its own run: turn auto_start on. A failure here
+	// abandons the effort so it does not linger half-created.
+	autoStart := true
+	updated, err := a.deps.Store.UpdateEffort(ctx, actor, ef.ID, store.EffortPatch{AutoStart: &autoStart})
+	if err != nil {
+		abandoned := model.EffortAbandoned // do not leave an empty effort holding the project
+		_, _ = a.deps.Store.UpdateEffort(ctx, actor, ef.ID, store.EffortPatch{Status: &abandoned})
+		return ef, err
+	}
+	ef = updated
 	if _, err := a.deps.Store.SaveDoc(ctx, actor, ef.ID, model.DocFRD, raw); err != nil {
 		abandoned := model.EffortAbandoned // do not leave an empty effort holding the project
 		_, _ = a.deps.Store.UpdateEffort(ctx, actor, ef.ID, store.EffortPatch{Status: &abandoned})
