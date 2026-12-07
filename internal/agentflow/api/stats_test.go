@@ -259,3 +259,29 @@ func TestE2_ModelStatsTotalsHoldAfterClean(t *testing.T) {
 		t.Fatalf("rollup = (%d,%d,%d,%d,%d), want efforts 1 tokens 42 seconds 1", efforts, tasks, attempts, tokens, seconds)
 	}
 }
+
+// FR-3: a backend/model label overrides the name table for the stats family.
+func TestH3b_ModelStatsFamilyFromResolverLabel(t *testing.T) {
+	e := newEnv(t, envOpt{})
+	e.addProject("p1")
+	ctx := context.Background()
+	ef := decode[EffortView](t, e.ok("POST", "/api/projects/p1/efforts", map[string]any{"title": "src"}, http.StatusCreated))
+	if err := e.st.CreateBackend(ctx, "t", store.Backend{Name: "b1", Host: "http://127.0.0.1:11434", APIType: "ollama", Slots: 1,
+		Models: []store.BackendModel{{Model: "qwen3-coder:30b", Tier: 2, Family: "deepseek"}}}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := e.st.CreateStage(ctx, store.StageSpec{Effort: ef.ID, Role: "planner", Backend: "b1", Model: "qwen3-coder:30b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.StartStage(ctx, st.ID, "job"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.FinishStage(ctx, st.ID, "pass", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	got := decode[[]ModelStat](t, e.ok("GET", "/api/stats/models", nil, http.StatusOK))
+	if len(got) != 1 || got[0].Family != "deepseek" {
+		t.Fatalf("stats = %+v, want family deepseek", got)
+	}
+}
