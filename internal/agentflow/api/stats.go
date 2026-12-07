@@ -34,9 +34,10 @@ type ModelStat struct {
 	AttemptsTotal  int     `json:"attempts_total"`
 	AttemptsPassed int     `json:"attempts_passed"`
 	// TotalMS is the time the model's stages ran, AvgMS the mean per stage; Tokens what they used.
-	TotalMS int64 `json:"total_ms"`
-	AvgMS   int64 `json:"avg_ms"`
-	Tokens  int64 `json:"tokens"`
+	TotalMS int64   `json:"total_ms"`
+	AvgMS   int64   `json:"avg_ms"`
+	Tokens  int64   `json:"tokens"`
+	Cost    float64 `json:"cost"`
 	// Tier is how the owner rated the model (0 = not rated); Family is derived from its name.
 	Tier   int    `json:"tier"`
 	Family string `json:"family"`
@@ -241,6 +242,20 @@ func (a *API) modelStats(w http.ResponseWriter, r *http.Request) {
 			t := byModel[out[i].Model]
 			out[i].AttemptsTotal, out[i].AttemptsPassed = t.total, t.passed
 		}
+	}
+	// Cleaned efforts have had their rows deleted, but the monthly rollup
+	// keeps their aggregate counts, so the stats page still shows totals for
+	// them (FR-11/AC-7).
+	if efforts, tasks, attempts, tokens, cost, seconds, err := a.deps.Store.RollupTotals(r.Context(), project); err == nil &&
+		(efforts > 0 || tasks > 0 || attempts > 0 || tokens != 0 || cost != 0 || seconds != 0) {
+		out = append(out, ModelStat{
+			Model:          "(cleaned)",
+			Stages:         tasks,
+			TotalMS:        seconds * 1000,
+			Tokens:         tokens,
+			Cost:           cost,
+			AttemptsTotal:  attempts,
+		})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		a, b := out[i], out[j]

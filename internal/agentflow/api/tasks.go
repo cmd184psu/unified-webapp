@@ -33,6 +33,9 @@ type TaskView struct {
 	Halted   bool         `json:"halted"`
 	Attempts int          `json:"attempts"`
 	Current  *WorkItem    `json:"current"`
+	// NeedsRepair is set while the task is parked in needs repair (FR6, D9):
+	// no seat may run against that half state. The reason is Task.NeedsRepairReason.
+	NeedsRepair bool `json:"needs_repair"`
 }
 
 // AttemptView is an attempt with its stages.
@@ -77,6 +80,7 @@ func (a *API) taskViews(r *http.Request, ef model.Effort) ([]TaskView, error) {
 			return nil, err
 		}
 		v := TaskView{Task: t, Status: statuses[t.Key], Halted: statuses[t.Key].Halted(), Attempts: len(atts)}
+		v.NeedsRepair = t.NeedsRepairReason != ""
 		if v.Status == model.StatusBlocked && len(pending[t.Key]) > 0 {
 			var deps []string
 			for _, d := range pending[t.Key] {

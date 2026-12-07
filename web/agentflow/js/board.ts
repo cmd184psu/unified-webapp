@@ -13,6 +13,7 @@ import { confirmDialog, copyText, showToast } from '@shared';
 import { api, ApiError, type Attempt, type EffortView, type GitCommands, type Stage, type TaskDef, type TaskDetail, type TaskView } from './api.js';
 import { chooseEffort, effortBar } from './current.js';
 import { budgetBar } from './effort-settings.js';
+import { effortCleanup } from './effort-cleanup.js';
 import { chip, h, replace, statusKey, type Child } from './dom.js';
 import { isTransient, startPoll, subscribe, type AgentflowEvent } from './events.js';
 import { FormErrors, badge, button, checkbox, type ToggleEl, fieldRow, textArea, textInput } from './forms.js';
@@ -449,6 +450,7 @@ export class Board {
             ? h('span', { class: 'field-hint', text: 'was running before restart', attrs: { 'data-role': 'was-running' } }) : null, ...controls),
         ef.status === 'complete' || ef.release ? mergeCard(ef, this.git, this.deps.copy) : null,
         ef.budget ? budgetBar(ef.budget) : null,
+        effortCleanup(ef),
         this.runState === 'stopped' && this.stopReason === 'budget'
           ? h('div', { class: 'warn-box', attrs: { 'data-role': 'budget-stop' } },
             h('p', { text: 'The run was stopped because the effort used up its budget. Nothing failed: raise the budget on the FRD tab and start the run again.' })) : null);

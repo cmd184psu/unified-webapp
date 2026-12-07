@@ -52,7 +52,7 @@ func (c *chainRun) branchExists(name string) bool {
 // status effect and writes an events row naming the actor.
 func TestC9_ActionsChangeStatusAndAreAudited(t *testing.T) {
 	ctx := context.Background()
-	taskBranch := func(c *chainRun) string { return "agentflow-task/" + effortName(c.effort) + "/T1" }
+	taskBranch := func(c *chainRun) string { return "af-task/effort-" + effortName(c.effort) + "/T1" }
 	rows := []struct {
 		name                     string
 		defs                     []model.TaskDef
@@ -85,8 +85,8 @@ func TestC9_ActionsChangeStatusAndAreAudited(t *testing.T) {
 				if st := c.taskStatus(); st != model.StatusReady {
 					t.Fatalf("status = %s, want ready", st)
 				}
-				if c.exists(c.eng.baseCommitFile(c.tasks[0].ID)) {
-					t.Fatal("base_commit survived a clean retry")
+				if !c.exists(c.eng.baseCommitFile(c.tasks[0].ID)) {
+					t.Fatal("base_commit missing after a clean retry")
 				}
 				// The first attempt after a clean retry is a normal one again.
 				c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork})
@@ -99,6 +99,7 @@ func TestC9_ActionsChangeStatusAndAreAudited(t *testing.T) {
 					t.Fatalf("attempts = %+v", as)
 				}
 			},
+			worktreeKept: true, branchKept: true,
 		},
 		{
 			name: "override unblocks the dependent", defs: chainDefs()[:2], halt: true,
@@ -154,7 +155,7 @@ func TestC9_ActionsChangeStatusAndAreAudited(t *testing.T) {
 				if st := c.eng.Runs().State(c.slug); st != model.RunStopped {
 					t.Fatalf("run state = %s", st)
 				}
-				if c.branchExists("agentflow/" + effortName(c.effort)) {
+				if c.branchExists("af/effort-" + effortName(c.effort)) {
 					t.Fatal("integration branch survived")
 				}
 				if c.exists(c.eng.deps.Git.WorktreeRoot() + "/" + c.slug + "/" + effortName(c.effort) + "/_integration") {
@@ -193,6 +194,59 @@ func TestC9_ActionsChangeStatusAndAreAudited(t *testing.T) {
 			}
 			r.check(t, c)
 		})
+	}
+}
+
+// Abandon cleanup: an abandoned effort runs the same cleanup pass as a merged
+// one, including its branches and worktrees.
+func TestC9_AbandonEffortRunsCleanup(t *testing.T) {
+	ctx := context.Background()
+	c := haltedRun(t, chainDefs()[:1])
+	wt := c.attempts(0)[0].Worktree
+	taskBranch := "af-task/effort-" + effortName(c.effort) + "/T1"
+	if err := c.eng.AbandonEffort(ctx, "alice", c.effort); err != nil {
+		t.Fatal(err)
+	}
+	if ef, err := c.st.GetEffort(ctx, c.effort); err != nil || ef.Status != model.EffortAbandoned {
+		t.Fatalf("effort = %+v (%v)", ef, err)
+	}
+	if c.exists(wt) || c.branchExists(taskBranch) {
+		t.Fatal("task worktree or branch survived abandon cleanup")
+	}
+	if c.exists(c.eng.deps.Git.WorktreeRoot() + "/" + c.slug + "/" + effortName(c.effort) + "/_integration") {
+		t.Fatal("integration worktree survived abandon cleanup")
+	}
+}
+
+// Abandon cleanup honours cleanup_after_merge: when it is off the pass is
+// skipped and recorded as cleanup.skipped.
+func TestC9_AbandonEffortCleanupSkippedWhenOff(t *testing.T) {
+	ctx := context.Background()
+	c := haltedRun(t, chainDefs()[:1])
+	if err := c.st.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "off", "cleaner_mode": "script"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.eng.AbandonEffort(ctx, "alice", c.effort); err != nil {
+		t.Fatal(err)
+	}
+	var cnt int
+	if err := c.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE subject_type='effort' AND subject_id=? AND action=?`, strconv.FormatInt(c.effort, 10), eventCleanupSkipped).Scan(&cnt); err != nil || cnt == 0 {
+		t.Fatalf("cleanup.skipped event missing: cnt=%d err=%v", cnt, err)
+	}
+}
+
+// A second abandon changes nothing: the pass is idempotent.
+func TestC9_AbandonEffortSecondChangesNothing(t *testing.T) {
+	ctx := context.Background()
+	c := haltedRun(t, chainDefs()[:1])
+	if err := c.eng.AbandonEffort(ctx, "alice", c.effort); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.eng.AbandonEffort(ctx, "alice", c.effort); err != nil {
+		t.Fatalf("second abandon: %v", err)
+	}
+	if ef, err := c.st.GetEffort(ctx, c.effort); err != nil || ef.Status != model.EffortAbandoned {
+		t.Fatalf("effort = %+v (%v)", ef, err)
 	}
 }
 

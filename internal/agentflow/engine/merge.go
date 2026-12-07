@@ -246,6 +246,9 @@ func (e *Engine) completeEffort(ctx context.Context, proj store.Project, ef mode
 		if ok, err := e.completeRelease(ctx, proj, ef, status); err != nil || !ok {
 			return err
 		}
+		// The release finalization pass (finishRelease) has already published,
+		// marked the effort complete and run the full cleanup pass.
+		return nil
 	}
 	intWT, err := e.deps.Git.IntegrationPath(proj.Slug, effortName(ef.ID))
 	if err != nil {
@@ -256,13 +259,6 @@ func (e *Engine) completeEffort(ctx context.Context, proj store.Project, ef mode
 	}
 	if err := os.RemoveAll(filepath.Join(e.deps.DataDir, "baselines", strconv.FormatInt(ef.ID, 10))); err != nil {
 		return err
-	}
-	// The integration worktree is gone, so git lets the merged branches go. A failure here is not the effort's: the
-	// retry sweep looks again. It runs before the status flips so a complete effort has already tidied up.
-	if proj.ReleaseBranch != "" && !proj.KeepMergedBranches {
-		if err := e.retireEffortBranches(ctx, proj, ef); err != nil {
-			log.Printf("agentflow: effort %d: retiring merged branches: %v", ef.ID, err)
-		}
 	}
 	done := model.EffortComplete
 	if _, err = e.deps.Store.UpdateEffort(ctx, SystemActor, ef.ID, store.EffortPatch{Status: &done}); err != nil {

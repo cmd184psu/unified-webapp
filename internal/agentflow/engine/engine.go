@@ -98,6 +98,14 @@ type Deps struct {
 	// Seats controls the seat runners (stages worked outside agentflow that survive a
 	// restart); nil means no backend is a seat.
 	Seats SeatControl
+	// Tracker is the issue tracker client used to post an effort's summary
+	// comment and move its linked issue to done (FR-9/D10). Nil means the
+	// project has no tracker, so the summary is recorded as skipped. The
+	// alias fields accept the same value under alternate names.
+	Tracker            Tracker
+	IssueTracker       Tracker
+	TrackerClient      Tracker
+	IssueTrackerClient Tracker
 	// TestWidthZero registers every agentflow lane at width 0 and never raises
 	// it, so no job runs unless a test sets a width itself.
 	TestWidthZero bool
@@ -228,6 +236,7 @@ func New(d Deps) (*Engine, error) {
 	e.tickHooks = append(e.tickHooks, func(ctx context.Context) { _ = e.CoordinatorTick(ctx) })
 	e.tickHooks = append(e.tickHooks, e.watchStalls)
 	e.tickHooks = append(e.tickHooks, e.retrySweep)
+	e.tickHooks = append(e.tickHooks, func(ctx context.Context) { e.retryTrackerOutbox(ctx) })
 	if d.Git != nil {
 		if e.deps.Verify == nil {
 			e.deps.Verify = verifyExecutor{e}

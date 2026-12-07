@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
@@ -116,6 +117,11 @@ func validateStageHomePath(dataDir, p string) (int64, error) {
 // PruneStageHomePath deletes one stage home directory after validating its path.
 // isRunning, when non-nil, is consulted to make sure a running stage is never
 // touched.
+//
+// The deletion is a single guarded remove_path action of a CleanPlan, run by
+// the in-process executor: it is never a direct os.RemoveAll outside a plan.
+// The guard requires the path to be inside the AF data dir and the stage not
+// to be running.
 func PruneStageHomePath(dataDir, p string, isRunning func(int64) bool) error {
 	id, err := validateStageHomePath(dataDir, p)
 	if err != nil {
@@ -124,9 +130,29 @@ func PruneStageHomePath(dataDir, p string, isRunning func(int64) bool) error {
 	if isRunning != nil && isRunning(id) {
 		return fmt.Errorf("stage %d is running", id)
 	}
-	// Keep events.jsonl/prompt.md: remove only home/.
-	if err := os.RemoveAll(p); err != nil {
+	guard := func(context.Context) bool {
+		if _, err := validateStageHomePath(dataDir, p); err != nil {
+			return false
+		}
+		if isRunning != nil && isRunning(id) {
+			return false
+		}
+		return true
+	}
+	plan := CleanPlan{Actions: []CleanAction{{
+		Kind:  CleanRemovePath,
+		Path:  p,
+		Guard: guard,
+	}}}
+	res, err := runCleanPlanResult(context.Background(), dataDir, plan)
+	if err != nil {
 		return err
+	}
+	if len(res.Leftovers) > 0 {
+		return fmt.Errorf("%s", res.Leftovers[0].Reason)
+	}
+	if _, err := os.Stat(filepath.Clean(p)); err == nil {
+		return fmt.Errorf("stage home: not removed")
 	}
 	return nil
 }
@@ -253,6 +279,85 @@ func (e *Engine) pruneStageHomeBatch(ctx context.Context, cutoff int64, reason s
 					// A new pressure incident starts at the oldest unretired home.
 					delete(e.stageHomeCursor, reason)
 					return count, inspected, err
+				}
+			}
+		}
+	}
+	// D6 orphan sweep: stage folders with no stages row (and not running) are
+	// removed on every pass. This runs inside the existing pruneStageHomeBatch
+	// pass (FR-3), never as a separate pass. A folder whose row cannot be read
+	// (StageFoldersWithoutRow returns an error) is kept, and the keep-days and
+	// disk-pressure backstops below still gate the normal candidate pass.
+	//
+	// Each orphan is removed as one guarded remove_path action of a single
+	// CleanPlan, executed by the in-process executor: never a direct
+	// os.RemoveAll outside a plan. The guard requires the path to be inside the
+	// AF data dir and no stage of that folder to be running.
+	orphanFolders, oferr := e.deps.Store.StageFoldersWithoutRow(ctx, e.deps.DataDir)
+	if oferr == nil {
+		var orphanActions []CleanAction
+		for _, name := range orphanFolders {
+			// Skip running stages (AC-3): a folder that is a running stage's
+			// home is never removed, even if its row is momentarily unreadable.
+			var stageID int64
+			if n, perr := strconv.ParseInt(name, 10, 64); perr == nil && n > 0 {
+				stageID = n
+				st, gerr := e.deps.Store.GetStage(ctx, stageID)
+				if gerr == nil {
+					if st.State != model.StageDone {
+						continue
+					}
+				} else if !errors.Is(gerr, store.ErrNotFound) {
+					// Could not read the row: keep the folder.
+					continue
+				}
+			}
+			p := filepath.Join(e.deps.DataDir, "stages", name)
+			sid := stageID
+			guard := func(context.Context) bool {
+				clean := filepath.Clean(p)
+				rel, err := filepath.Rel(filepath.Clean(e.deps.DataDir), clean)
+				if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+					return false
+				}
+				if sid > 0 {
+					st, err := e.deps.Store.GetStage(ctx, sid)
+					if err == nil {
+						if st.State != model.StageDone {
+							return false
+						}
+					} else if !errors.Is(err, store.ErrNotFound) {
+						return false
+					}
+				}
+				return true
+			}
+			orphanActions = append(orphanActions, CleanAction{
+				Kind:  CleanRemovePath,
+				Path:  p,
+				Guard: guard,
+			})
+		}
+		if len(orphanActions) > 0 {
+			runSweep := true
+			if continuePruning != nil {
+				keepGoing, err := continuePruning()
+				if err != nil || !keepGoing {
+					runSweep = false
+				}
+			}
+			if runSweep && ctx.Err() == nil {
+				plan := CleanPlan{EffortID: 0, Actions: orphanActions}
+				res, _ := e.runCleanPlanResult(ctx, e.deps.DataDir, plan)
+				leftover := map[string]bool{}
+				for _, l := range res.Leftovers {
+					leftover[filepath.Clean(l.Path)] = true
+				}
+				for _, a := range orphanActions {
+					if !leftover[filepath.Clean(a.Path)] {
+						count++
+						inspected++
+					}
 				}
 			}
 		}

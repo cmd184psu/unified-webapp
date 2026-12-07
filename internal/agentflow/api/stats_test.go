@@ -217,3 +217,45 @@ func TestH7_ASuccessResetsTheStreak(t *testing.T) {
 		t.Fatalf("stats = %+v, want streak 1, total 3, not benched", got)
 	}
 }
+
+// FR-11/AC-7: the rollup keeps the stats totals once a merged effort's rows
+// are deleted.
+func TestE2_ModelStatsTotalsHoldAfterClean(t *testing.T) {
+	e := newEnv(t, envOpt{})
+	e.addProject("p1")
+	ef := decode[EffortView](t, e.ok("POST", "/api/projects/p1/efforts", map[string]any{"title": "src"}, http.StatusCreated))
+	ctx := context.Background()
+	st, err := e.st.CreateStage(ctx, store.StageSpec{Effort: ef.ID, Role: "planner", Backend: "b1", Model: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.StartStage(ctx, st.ID, "job"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.FinishStage(ctx, st.ID, "pass", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.DB().ExecContext(ctx, `UPDATE stages SET tokens = 42, started = 1000, finished = 2000 WHERE id = ?`, st.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.DeleteEffortRows(ctx, ef.ID); err != nil {
+		t.Fatal(err)
+	}
+	got := decode[[]ModelStat](t, e.ok("GET", "/api/stats/models", nil, http.StatusOK))
+	if len(got) != 1 {
+		t.Fatalf("stats = %+v, want one rollup row", got)
+	}
+	if got[0].Tokens != 42 {
+		t.Fatalf("tokens = %d, want 42", got[0].Tokens)
+	}
+	if got[0].TotalMS != 1000 {
+		t.Fatalf("total ms = %d, want 1000", got[0].TotalMS)
+	}
+	efforts, tasks, attempts, tokens, _, seconds, err := e.st.RollupTotals(ctx, "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if efforts != 1 || tokens != 42 || seconds != 1 {
+		t.Fatalf("rollup = (%d,%d,%d,%d,%d), want efforts 1 tokens 42 seconds 1", efforts, tasks, attempts, tokens, seconds)
+	}
+}

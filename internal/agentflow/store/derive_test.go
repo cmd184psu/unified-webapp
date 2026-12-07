@@ -312,3 +312,29 @@ func TestOneOpenAttemptIndex(t *testing.T) {
 		t.Fatal("index allowed a second open attempt")
 	}
 }
+
+func TestNeedsRepairHaltsLoadsAndResets(t *testing.T) {
+	s, e, ids := queueFixture(t)
+	if err := s.SetNeedsRepair(ctx, ids["C"], "uncommitted work"); err != nil {
+		t.Fatal(err)
+	}
+	if statuses(t, s, e.ID)["C"] != model.StatusNeedsAttention {
+		t.Fatal("a task in needs repair should be halted")
+	}
+	tk, err := s.GetTask(ctx, ids["C"])
+	if err != nil || tk.NeedsRepairReason != "uncommitted work" {
+		t.Fatalf("GetTask reason = %q, err %v", tk.NeedsRepairReason, err)
+	}
+	if err := s.SetWaitingReason(ctx, ids["C"], "something else"); err != nil {
+		t.Fatal(err)
+	}
+	if tk, _ = s.GetTask(ctx, ids["C"]); tk.NeedsRepairReason != "uncommitted work" {
+		t.Fatalf("a generic waiting-reason update changed the repair reason: %q", tk.NeedsRepairReason)
+	}
+	if err := s.ResetTask(ctx, "alice", ids["C"], false, testLim); err != nil {
+		t.Fatal(err)
+	}
+	if statuses(t, s, e.ID)["C"] != model.StatusReady {
+		t.Fatal("an owner reset should clear needs repair")
+	}
+}

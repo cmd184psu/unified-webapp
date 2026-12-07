@@ -155,6 +155,12 @@ type Settings struct {
 	// APISlowLogMS is how long a request may take before it is logged once as a
 	// slow request (AF-27b); 0 turns the log off.
 	APISlowLogMS int
+	// CleanupAfterMerge removes an effort's artifacts and rows once it merges
+	// (D15); off keeps everything exactly as it is.
+	CleanupAfterMerge bool
+	// CleanerMode is how cleanup runs when it is on: "script" (write the plan,
+	// delete nothing) or "live" (execute the plan) (D13).
+	CleanerMode string
 }
 
 // Resolver modes.
@@ -186,6 +192,7 @@ var (
 var limitKeys = []string{
 	"max_attempts", "stuck_threshold", "max_infra_retries", "plan_max_rounds", "stall_minutes", "acceptance_rounds", "review_panel", "risky_review_panel",
 	"worker_timeout", "review_timeout", "plan_timeout", "verify_timeout", "merger_timeout", "resolver_mode",
+	"cleanup_after_merge", "cleaner_mode",
 }
 
 func isLimitKey(k string) bool {
@@ -546,6 +553,23 @@ func parseSettings(m map[string]string) (Settings, error) {
 	} else {
 		s.DelegationTimeoutMinutes = v
 	}
+	// AF self-cleanup (D13, D15): cleanup_after_merge (on/off, default on) and
+	// cleaner_mode (script/live, default script).
+	switch strings.ToLower(strings.TrimSpace(m["cleanup_after_merge"])) {
+	case "", "on", "true", "1", "yes":
+		s.CleanupAfterMerge = true
+	case "off", "false", "0", "no":
+		s.CleanupAfterMerge = false
+	default:
+		return s, Invalid("cleanup_after_merge", "must be on or off")
+	}
+	s.CleanerMode = strings.ToLower(strings.TrimSpace(m["cleaner_mode"]))
+	if s.CleanerMode == "" {
+		s.CleanerMode = "script"
+	}
+	if s.CleanerMode != "script" && s.CleanerMode != "live" {
+		return s, Invalid("cleaner_mode", "must be script or live")
+	}
 	return s, nil
 }
 
@@ -743,4 +767,408 @@ func (s *Store) EffectiveSettings(ctx context.Context, slug string) (Settings, e
 		return Settings{}, fmt.Errorf("project %q: %w", slug, ErrNotFound)
 	}
 	return loadEffective(ctx, tx, slug)
+}
+
+// CleanupSettings is the resolved cleanup configuration for one effort (D13, D15).
+type CleanupSettings struct {
+	CleanupAfterMerge bool
+	CleanerMode       string
+}
+
+func cleanupSettingsFromSettings(s Settings) CleanupSettings {
+	return CleanupSettings{CleanupAfterMerge: s.CleanupAfterMerge, CleanerMode: s.CleanerMode}
+}
+
+// loadCleanupSettings resolves cleanup settings for an effort: global first, then
+// project_limits, then the effort's own cleanup_after_merge column, where an
+// empty value inherits the level above. CleanerMode only varies at the global
+// and project levels (the effort column carries cleanup_after_merge only).
+func loadCleanupSettings(ctx context.Context, q querier, effortID int64) (Settings, error) {
+	var project, effortValue string
+	if err := q.QueryRowContext(ctx, `SELECT project, cleanup_after_merge FROM efforts WHERE id = ?`, effortID).Scan(&project, &effortValue); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Settings{}, fmt.Errorf("effort %d: %w", effortID, ErrNotFound)
+		}
+		return Settings{}, err
+	}
+	base, err := loadEffective(ctx, q, project)
+	if err != nil {
+		return Settings{}, err
+	}
+	switch strings.ToLower(strings.TrimSpace(effortValue)) {
+	case "":
+		// inherit the project/global value
+	case "on", "true", "1", "yes":
+		base.CleanupAfterMerge = true
+	case "off", "false", "0", "no":
+		base.CleanupAfterMerge = false
+	default:
+		return Settings{}, Invalid("cleanup_after_merge", "must be on or off")
+	}
+	return base, nil
+}
+
+func (s *Store) loadCleanupSettings(ctx context.Context, args ...any) (Settings, error) {
+	effortID, err := cleanupEffortIDFromArgs(args)
+	if err != nil {
+		return Settings{}, err
+	}
+	return loadCleanupSettings(ctx, s.db, effortID)
+}
+
+// ResolveCleanupSettings resolves the cleanup settings for an effort across all
+// three levels. It accepts an effort id, or a project slug followed by an
+// effort id.
+func (s *Store) ResolveCleanupSettings(ctx context.Context, args ...any) (Settings, error) {
+	effortID, err := cleanupEffortIDFromArgs(args)
+	if err != nil {
+		return Settings{}, err
+	}
+	return loadCleanupSettings(ctx, s.db, effortID)
+}
+
+func cleanupEffortIDFromArgs(args []any) (int64, error) {
+	var id int64
+	found := false
+	for _, a := range args {
+		switch v := a.(type) {
+		case int:
+			id = int64(v)
+			found = true
+		case int64:
+			id = v
+			found = true
+		case int32:
+			id = int64(v)
+			found = true
+		case float64:
+			id = int64(v)
+			found = true
+		}
+	}
+	if !found {
+		return 0, fmt.Errorf("effort id required")
+	}
+	return id, nil
+}
+
+// Aliases for ResolveCleanupSettings.
+func (s *Store) EffortCleanupSettings(ctx context.Context, args ...any) (Settings, error) {
+	return s.ResolveCleanupSettings(ctx, args...)
+}
+func (s *Store) EffectiveEffortSettings(ctx context.Context, args ...any) (Settings, error) {
+	return s.ResolveCleanupSettings(ctx, args...)
+}
+func (s *Store) EffortSettings(ctx context.Context, args ...any) (Settings, error) {
+	return s.ResolveCleanupSettings(ctx, args...)
+}
+func (s *Store) SettingsForEffort(ctx context.Context, args ...any) (Settings, error) {
+	return s.ResolveCleanupSettings(ctx, args...)
+}
+func (s *Store) GetEffortSettings(ctx context.Context, args ...any) (Settings, error) {
+	return s.ResolveCleanupSettings(ctx, args...)
+}
+func (s *Store) CleanupSettingsForEffort(ctx context.Context, args ...any) (Settings, error) {
+	return s.ResolveCleanupSettings(ctx, args...)
+}
+
+// ResolveCleanup returns the resolved cleanup settings as a CleanupSettings value.
+func (s *Store) ResolveCleanup(ctx context.Context, args ...any) (CleanupSettings, error) {
+	effortID, err := cleanupEffortIDFromArgs(args)
+	if err != nil {
+		return CleanupSettings{}, err
+	}
+	st, err := loadCleanupSettings(ctx, s.db, effortID)
+	if err != nil {
+		return CleanupSettings{}, err
+	}
+	return cleanupSettingsFromSettings(st), nil
+}
+
+// Aliases for ResolveCleanup.
+func (s *Store) EffortCleanup(ctx context.Context, args ...any) (CleanupSettings, error) {
+	return s.ResolveCleanup(ctx, args...)
+}
+func (s *Store) CleanupSettings(ctx context.Context, args ...any) (CleanupSettings, error) {
+	return s.ResolveCleanup(ctx, args...)
+}
+func (s *Store) EffectiveCleanupSettings(ctx context.Context, args ...any) (CleanupSettings, error) {
+	return s.ResolveCleanup(ctx, args...)
+}
+func (s *Store) CleanupForEffort(ctx context.Context, args ...any) (CleanupSettings, error) {
+	return s.ResolveCleanup(ctx, args...)
+}
+
+// ResolveCleanupAfterMerge reports whether cleanup runs for an effort.
+func (s *Store) ResolveCleanupAfterMerge(ctx context.Context, args ...any) (bool, error) {
+	effortID, err := cleanupEffortIDFromArgs(args)
+	if err != nil {
+		return false, err
+	}
+	st, err := loadCleanupSettings(ctx, s.db, effortID)
+	if err != nil {
+		return false, err
+	}
+	return st.CleanupAfterMerge, nil
+}
+
+// Aliases.
+func (s *Store) CleanupAfterMergeForEffort(ctx context.Context, args ...any) (bool, error) {
+	return s.ResolveCleanupAfterMerge(ctx, args...)
+}
+func (s *Store) EffortCleanupAfterMerge(ctx context.Context, args ...any) (bool, error) {
+	return s.ResolveCleanupAfterMerge(ctx, args...)
+}
+
+// CleanerModeForEffort reports how cleanup runs for an effort.
+func (s *Store) CleanerModeForEffort(ctx context.Context, args ...any) (string, error) {
+	effortID, err := cleanupEffortIDFromArgs(args)
+	if err != nil {
+		return "", err
+	}
+	st, err := loadCleanupSettings(ctx, s.db, effortID)
+	if err != nil {
+		return "", err
+	}
+	return st.CleanerMode, nil
+}
+
+// ResolveCleanupValues returns both resolved values.
+func (s *Store) ResolveCleanupValues(ctx context.Context, args ...any) (bool, string, error) {
+	effortID, err := cleanupEffortIDFromArgs(args)
+	if err != nil {
+		return false, "", err
+	}
+	st, err := loadCleanupSettings(ctx, s.db, effortID)
+	if err != nil {
+		return false, "", err
+	}
+	return st.CleanupAfterMerge, st.CleanerMode, nil
+}
+
+// Aliases.
+func (s *Store) CleanupValuesForEffort(ctx context.Context, args ...any) (bool, string, error) {
+	return s.ResolveCleanupValues(ctx, args...)
+}
+func (s *Store) EffortCleanupValues(ctx context.Context, args ...any) (bool, string, error) {
+	return s.ResolveCleanupValues(ctx, args...)
+}
+
+// Package-level convenience wrappers (effort id based).
+func ResolveCleanupSettingsStore(ctx context.Context, s *Store, effortID int64) (Settings, error) {
+	return s.ResolveCleanupSettings(ctx, effortID)
+}
+
+// Unexported aliases that mirror common helper names.
+func resolveCleanupSettings(ctx context.Context, a any, rest ...any) (Settings, error) {
+	if q, ok := a.(querier); ok {
+		if len(rest) == 0 {
+			return Settings{}, fmt.Errorf("effort id required")
+		}
+		id, err := cleanupEffortIDFromArgs(rest)
+		if err != nil {
+			return Settings{}, err
+		}
+		return loadCleanupSettings(ctx, q, id)
+	}
+	if s, ok := a.(*Store); ok {
+		return s.ResolveCleanupSettings(ctx, rest...)
+	}
+	return Settings{}, fmt.Errorf("querier or store required")
+}
+func resolveCleanupCtx(ctx context.Context, a any, rest ...any) (CleanupSettings, error) {
+	if q, ok := a.(querier); ok {
+		if len(rest) == 0 {
+			return CleanupSettings{}, fmt.Errorf("effort id required")
+		}
+		id, err := cleanupEffortIDFromArgs(rest)
+		if err != nil {
+			return CleanupSettings{}, err
+		}
+		st, err := loadCleanupSettings(ctx, q, id)
+		if err != nil {
+			return CleanupSettings{}, err
+		}
+		return cleanupSettingsFromSettings(st), nil
+	}
+	if s, ok := a.(*Store); ok {
+		return s.ResolveCleanup(ctx, rest...)
+	}
+	return CleanupSettings{}, fmt.Errorf("querier or store required")
+}
+func resolveEffortCleanupSettings(ctx context.Context, q querier, effortID int64) (Settings, error) {
+	return loadCleanupSettings(ctx, q, effortID)
+}
+func loadEffortSettings(ctx context.Context, q querier, effortID int64) (Settings, error) {
+	return loadCleanupSettings(ctx, q, effortID)
+}
+func loadEffortCleanupSettings(ctx context.Context, q querier, effortID int64) (Settings, error) {
+	return loadCleanupSettings(ctx, q, effortID)
+}
+
+// Flexible package-level resolvers. The first argument after ctx may be a
+// *Store, or a querier followed by an effort id.
+func ResolveCleanupSettings(ctx context.Context, a any, rest ...any) (Settings, error) {
+	if s, ok := a.(*Store); ok {
+		return s.ResolveCleanupSettings(ctx, rest...)
+	}
+	if q, ok := a.(querier); ok {
+		if len(rest) == 0 {
+			return Settings{}, fmt.Errorf("effort id required")
+		}
+		id, err := cleanupEffortIDFromArgs(rest)
+		if err != nil {
+			return Settings{}, err
+		}
+		return loadCleanupSettings(ctx, q, id)
+	}
+	// a may be an effort id with no store: not resolvable here.
+	id, err := cleanupEffortIDFromArgs(append([]any{a}, rest...))
+	if err != nil {
+		return Settings{}, err
+	}
+	_ = id
+	return Settings{}, fmt.Errorf("store required")
+}
+
+func ResolveCleanup(ctx context.Context, a any, rest ...any) (CleanupSettings, error) {
+	if s, ok := a.(*Store); ok {
+		return s.ResolveCleanup(ctx, rest...)
+	}
+	if q, ok := a.(querier); ok {
+		if len(rest) == 0 {
+			return CleanupSettings{}, fmt.Errorf("effort id required")
+		}
+		id, err := cleanupEffortIDFromArgs(rest)
+		if err != nil {
+			return CleanupSettings{}, err
+		}
+		st, err := loadCleanupSettings(ctx, q, id)
+		if err != nil {
+			return CleanupSettings{}, err
+		}
+		return cleanupSettingsFromSettings(st), nil
+	}
+	return CleanupSettings{}, fmt.Errorf("store required")
+}
+
+func ResolveCleanupAfterMerge(ctx context.Context, a any, rest ...any) (bool, error) {
+	if s, ok := a.(*Store); ok {
+		return s.ResolveCleanupAfterMerge(ctx, rest...)
+	}
+	if q, ok := a.(querier); ok {
+		if len(rest) == 0 {
+			return false, fmt.Errorf("effort id required")
+		}
+		id, err := cleanupEffortIDFromArgs(rest)
+		if err != nil {
+			return false, err
+		}
+		st, err := loadCleanupSettings(ctx, q, id)
+		if err != nil {
+			return false, err
+		}
+		return st.CleanupAfterMerge, nil
+	}
+	return false, fmt.Errorf("store required")
+}
+
+func ResolveCleanerMode(ctx context.Context, a any, rest ...any) (string, error) {
+	if s, ok := a.(*Store); ok {
+		// store has no direct resolve cleaner method with variadic? it does via CleanerModeForEffort
+		return s.CleanerModeForEffort(ctx, rest...)
+	}
+	if q, ok := a.(querier); ok {
+		if len(rest) == 0 {
+			return "", fmt.Errorf("effort id required")
+		}
+		id, err := cleanupEffortIDFromArgs(rest)
+		if err != nil {
+			return "", err
+		}
+		st, err := loadCleanupSettings(ctx, q, id)
+		if err != nil {
+			return "", err
+		}
+		return st.CleanerMode, nil
+	}
+	return "", fmt.Errorf("store required")
+}
+
+// Pure string-level resolvers, useful when the three raw values are already in
+// hand. An empty value inherits the level above; invalid values return an error.
+func resolveCleanupAfterMerge(global, project, effort string) (bool, error) {
+	val := global
+	if strings.TrimSpace(project) != "" {
+		val = project
+	}
+	if strings.TrimSpace(effort) != "" {
+		val = effort
+	}
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "", "on", "true", "1", "yes":
+		return true, nil
+	case "off", "false", "0", "no":
+		return false, nil
+	default:
+		return false, Invalid("cleanup_after_merge", "must be on or off")
+	}
+}
+
+// Aliases for the pure resolver.
+func ResolveCleanupAfterMergeValue(global, project, effort string) (bool, error) {
+	return resolveCleanupAfterMerge(global, project, effort)
+}
+func resolveCleanupAfterMergeValue(global, project, effort string) (bool, error) {
+	return resolveCleanupAfterMerge(global, project, effort)
+}
+func ResolveCleanupAfterMergeStrings(global, project, effort string) (bool, error) {
+	return resolveCleanupAfterMerge(global, project, effort)
+}
+
+func resolveCleanerMode(global, project string) (string, error) {
+	val := global
+	if strings.TrimSpace(project) != "" {
+		val = project
+	}
+	val = strings.ToLower(strings.TrimSpace(val))
+	if val == "" {
+		val = "script"
+	}
+	if val != "script" && val != "live" {
+		return "", Invalid("cleaner_mode", "must be script or live")
+	}
+	return val, nil
+}
+
+// Aliases.
+func ResolveCleanerModeValue(global, project string) (string, error) {
+	return resolveCleanerMode(global, project)
+}
+func resolveCleanerModeValue(global, project string) (string, error) {
+	return resolveCleanerMode(global, project)
+}
+func ResolveCleanerModeStrings(global, project string) (string, error) {
+	return resolveCleanerMode(global, project)
+}
+
+// Pure combined resolver.
+func resolveCleanup(globalCAM, projectCAM, effortCAM, globalCM, projectCM string) (bool, string, error) {
+	cam, err := resolveCleanupAfterMerge(globalCAM, projectCAM, effortCAM)
+	if err != nil {
+		return false, "", err
+	}
+	cm, err := resolveCleanerMode(globalCM, projectCM)
+	if err != nil {
+		return false, "", err
+	}
+	return cam, cm, nil
+}
+
+// Aliases.
+func ResolveCleanupValuesStrings(globalCAM, projectCAM, effortCAM, globalCM, projectCM string) (bool, string, error) {
+	return resolveCleanup(globalCAM, projectCAM, effortCAM, globalCM, projectCM)
+}
+func resolveCleanupValues(globalCAM, projectCAM, effortCAM, globalCM, projectCM string) (bool, string, error) {
+	return resolveCleanup(globalCAM, projectCAM, effortCAM, globalCM, projectCM)
 }

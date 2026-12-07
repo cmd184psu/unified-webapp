@@ -113,8 +113,11 @@ type Effort struct {
 	// StartCondition optionally holds a ready effort back until a git condition
 	// holds, for example "branch feature/turn-loop contains feature/fs3-engine-10".
 	StartCondition string `json:"start_condition,omitempty"`
-	Created        int64  `json:"created"`
-	Updated        int64  `json:"updated"`
+	// CleanupAfterMerge is the effort's own cleanup_after_merge value (on/off/empty);
+	// empty inherits the project or global setting (D15).
+	CleanupAfterMerge string `json:"cleanup_after_merge,omitempty"`
+	Created           int64  `json:"created"`
+	Updated           int64  `json:"updated"`
 }
 
 // Doc is one immutable revision of an effort's FRD, plan or review.
@@ -191,6 +194,10 @@ type Task struct {
 	Queue int64 `json:"queue"`
 	TaskDef
 	WaitingReason string `json:"waiting_reason"`
+	// NeedsRepairReason is why the task is parked in needs repair (D9, FR6).
+	// It survives generic waiting-reason updates and clears only on an owner
+	// reset or a successful retry clean.
+	NeedsRepairReason string `json:"needs_repair_reason"`
 }
 
 // Attempt is one worker/verify/review chain on a task.

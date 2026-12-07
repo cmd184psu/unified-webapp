@@ -119,6 +119,19 @@ func (e *Engine) finishRelease(ctx context.Context, p store.Project, ef model.Ef
 			e.changed()
 		}
 	}
+	// Publish succeeded (or there is no publish remote): finish the effort and
+	// run the full cleanup pass in this same finalization step. Marking the
+	// effort complete first lets cleanEffort's obsolete gate pass.
+	if _, err := s.GetEffort(ctx, ef.ID); err == nil {
+		done := model.EffortComplete
+		if _, err := s.UpdateEffort(ctx, SystemActor, ef.ID, store.EffortPatch{Status: &done}); err != nil {
+			return false, err
+		}
+		_ = e.runs.finish(ctx, p.Slug, ef)
+	}
+	if err := e.cleanEffort(ctx, ef.ID); err != nil {
+		return false, err
+	}
 	return true, nil
 }
 
@@ -130,16 +143,41 @@ type retiredDetail struct {
 }
 
 // effortBranchNames are the branches an effort leaves behind: its integration branch and its task branches.
+// Both the new (af/..., af-task/...) and the legacy (agentflow..., agentflow-task/...)
+// prefixes are recognised so efforts created before this FRD still clean up.
 func (e *Engine) effortBranchNames(ctx context.Context, p store.Project, ef model.Effort) ([]string, error) {
 	var names []string
-	if ef.IntegrationBranch != "" && ef.IntegrationBranch != p.ReleaseBranch {
-		names = append(names, ef.IntegrationBranch)
+	add := func(b string) {
+		if b == "" || b == p.ReleaseBranch {
+			return
+		}
+		for _, n := range names {
+			if n == b {
+				return
+			}
+		}
+		names = append(names, b)
 	}
-	tasks, err := e.deps.Git.BranchesWithPrefix(ctx, p.RepoPath, "agentflow-task/"+effortName(ef.ID)+"/")
-	if err != nil {
-		return nil, err
+	if ef.IntegrationBranch != "" {
+		add(ef.IntegrationBranch)
 	}
-	return append(names, tasks...), nil
+	// Discover integration branches under both the new and the legacy prefix even
+	// when the stored value is missing.
+	for _, b := range []string{"af/" + effortName(ef.ID), "agentflow/" + effortName(ef.ID)} {
+		if tip, err := e.deps.Git.HeadOfBranch(ctx, p.RepoPath, b); err == nil && strings.TrimSpace(tip) != "" {
+			add(b)
+		}
+	}
+	for _, prefix := range []string{"agentflow-task/", "af-task/"} {
+		tasks, err := e.deps.Git.BranchesWithPrefix(ctx, p.RepoPath, prefix+effortName(ef.ID)+"/")
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range tasks {
+			add(t)
+		}
+	}
+	return names, nil
 }
 
 // retireEffortBranches deletes what the release branch already contains and records what it did and what it left.

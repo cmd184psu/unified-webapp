@@ -136,7 +136,7 @@ func TestMainTreeUntouched(t *testing.T) {
 	check("IsRepo")
 
 	br, err := s.EnsureIntegrationBranch(bg, repo, "e1", head.Commit, "")
-	if err != nil || br != "agentflow/e1" {
+	if err != nil || br != "af/effort-e1" {
 		t.Fatalf("EnsureIntegrationBranch = %q, %v", br, err)
 	}
 	if again, err := s.EnsureIntegrationBranch(bg, repo, "e1", head.Commit, ""); err != nil || again != br {
@@ -157,7 +157,7 @@ func TestMainTreeUntouched(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := filepath.Join(s.WorktreeRoot(), "p", "e1", "t1"); wt.Path != want || wt.Branch != "agentflow-task/e1/t1" {
+	if want := filepath.Join(s.WorktreeRoot(), "p", "e1", "t1"); wt.Path != want || wt.Branch != "af-task/effort-e1/t1" {
 		t.Fatalf("worktree = %+v, want path %s", wt, want)
 	}
 	if want := filepath.Join(s.WorktreeRoot(), "p", "e1", "_integration"); integ.Path != want {
@@ -893,4 +893,94 @@ func TestCleanAtIncludesPendingWorkAndCurrentTarget(t *testing.T) {
 	tgit(t, repo, "add", "a.txt")
 	tgit(t, repo, "commit", "-qm", "advance integration")
 	check(false)
+}
+
+// TestIntegrationBranchNamedForEffort asserts the effort integration branch is
+// af/effort-<effort> (FR5) and that a user-named override still wins (GIT2).
+func TestIntegrationBranchNamedForEffort(t *testing.T) {
+	for _, tc := range []struct{ effort, override, want string }{
+		{"e1", "", "af/effort-e1"},
+		{"112", "", "af/effort-112"},
+		{"e1", "work/my-integration", "work/my-integration"},
+	} {
+		if got := IntegrationBranch(tc.effort, tc.override); got != tc.want {
+			t.Fatalf("IntegrationBranch(%q, %q) = %q, want %q", tc.effort, tc.override, got, tc.want)
+		}
+	}
+}
+
+// TestTaskBranchIsInternal asserts task branches are af-task/effort-<effort>/<task>
+// and are never nested under the integration branch (FR5).
+func TestTaskBranchIsInternal(t *testing.T) {
+	if got, want := TaskBranch("e1", "t1"), "af-task/effort-e1/t1"; got != want {
+		t.Fatalf("TaskBranch = %q, want %q", got, want)
+	}
+	integ := IntegrationBranch("e1", "")
+	if task := TaskBranch("e1", "t1"); strings.HasPrefix(task, integ+"/") {
+		t.Fatalf("task branch %q is nested under integration branch %q", task, integ)
+	}
+	if !ownedBranch(TaskBranch("e1", "t1")) {
+		t.Fatalf("task branch %q is not recognised as owned", TaskBranch("e1", "t1"))
+	}
+}
+
+// TestOwnedBranchNewAndLegacy asserts the ownership check accepts the new names
+// and the legacy agentflow/ names, and rejects anything else (AC1).
+func TestOwnedBranchNewAndLegacy(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want bool
+	}{
+		{"af/effort-e1", true},
+		{"af-task/effort-e1/t1", true},
+		{"agentflow/e1", true},
+		{"agentflow-task/e1/t1", true},
+		{"main", false},
+		{"feature/x", false},
+		{"agentflow", false},
+		{"af", false},
+	} {
+		if got := ownedBranch(tc.name); got != tc.want {
+			t.Fatalf("ownedBranch(%q) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestServiceUsesInternalBranchNames creates a real integration branch and task
+// worktree and asserts their names, then deletes both new and legacy branches.
+func TestServiceUsesInternalBranchNames(t *testing.T) {
+	repo := newRepo(t)
+	s, _ := newSvc(t)
+	head, err := s.Head(bg, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	integ, err := s.EnsureIntegrationBranch(bg, repo, "e1", head.Commit, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "af/effort-e1"; integ != want {
+		t.Fatalf("EnsureIntegrationBranch = %q, want %q", integ, want)
+	}
+	wt, err := s.AddTaskWorktree(bg, repo, "p", "e1", "t1", integ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "af-task/effort-e1/t1"; wt.Branch != want {
+		t.Fatalf("task worktree branch = %q, want %q", wt.Branch, want)
+	}
+	if strings.HasPrefix(wt.Branch, integ+"/") {
+		t.Fatalf("task branch %q is nested under integration branch %q", wt.Branch, integ)
+	}
+
+	for _, br := range []string{"agentflow/legacy", "af-task/effort-e1/legacy"} {
+		tgit(t, repo, "branch", br, head.Commit)
+		if err := s.DeleteBranch(bg, repo, br); err != nil {
+			t.Fatalf("DeleteBranch(%q) = %v, want success (legacy/new recognised)", br, err)
+		}
+	}
+	tgit(t, repo, "branch", "feature/mine", head.Commit)
+	if err := s.DeleteBranch(bg, repo, "feature/mine"); err == nil {
+		t.Fatalf("DeleteBranch(foreign branch) succeeded, want refusal")
+	}
 }

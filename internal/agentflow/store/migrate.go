@@ -118,6 +118,10 @@ var migrations = []migration{
 	{68, `ALTER TABLE projects ADD COLUMN allow_same_family_review INTEGER NOT NULL DEFAULT 0 CHECK (allow_same_family_review IN (0, 1));`},
 	{69, `ALTER TABLE projects ADD COLUMN publish_remote TEXT NOT NULL DEFAULT ''; ALTER TABLE projects ADD COLUMN keep_merged_branches INTEGER NOT NULL DEFAULT 0 CHECK (keep_merged_branches IN (0, 1));`},
 	{70, `ALTER TABLE projects ADD COLUMN unsandboxed INTEGER NOT NULL DEFAULT 0 CHECK (unsandboxed IN (0, 1));`},
+	{71, `INSERT OR IGNORE INTO settings (key, value) VALUES ('cleanup_after_merge', 'on'); INSERT OR IGNORE INTO settings (key, value) VALUES ('cleaner_mode', 'script'); ALTER TABLE efforts ADD COLUMN cleanup_after_merge TEXT NOT NULL DEFAULT '';`},
+	{72, migration72SQL},
+	{73, migration73SQL},
+	{74, migration74SQL},
 }
 
 // migration51SQL (AF-22) adds the decision_inbox table: pending ruling additions
@@ -1317,4 +1321,46 @@ ALTER TABLE efforts ADD COLUMN delegated_from TEXT NOT NULL DEFAULT '';
 // inputs they actually depend on.
 const migration67SQL = `
 ALTER TABLE stages ADD COLUMN input_hash TEXT NOT NULL DEFAULT '';
+`
+
+// migration72SQL (FR-9) links an effort to its tracker issue and queues a
+// single comment for an unreachable tracker, so the summary survives.
+const migration72SQL = `
+ALTER TABLE efforts ADD COLUMN issue TEXT NOT NULL DEFAULT '';
+CREATE TABLE tracker_outbox (
+  effort INTEGER NOT NULL,
+  issue TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT '',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX idx_tracker_outbox_state ON tracker_outbox(state);
+`
+
+// migration73SQL adds the monthly effort rollup. DeleteEffortRows adds an
+// effort's counts to its row in the same transaction that deletes the effort,
+// so a cleaned effort is counted once. The table starts empty on purpose:
+// efforts that still have rows are read live, and backfilling them here would
+// count them twice when they are cleaned later.
+const migration73SQL = `
+CREATE TABLE effort_rollups (
+  month TEXT NOT NULL,
+  month_int INTEGER NOT NULL DEFAULT 0,
+  project TEXT NOT NULL,
+  efforts INTEGER NOT NULL DEFAULT 0,
+  tasks INTEGER NOT NULL DEFAULT 0,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  tokens INTEGER NOT NULL DEFAULT 0,
+  cost REAL NOT NULL DEFAULT 0,
+  seconds INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX idx_effort_rollups_month_project ON effort_rollups(month, project);
+`
+
+// migration74SQL (FR-6) stores the reason a task is in the needs-repair state
+// (D9). It stays on the task until the owner resets the task or a later retry
+// clean succeeds.
+const migration74SQL = `
+ALTER TABLE tasks ADD COLUMN needs_repair_reason TEXT NOT NULL DEFAULT '';
 `

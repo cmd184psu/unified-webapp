@@ -80,12 +80,23 @@ func (e *Engine) Retry(ctx context.Context, actor string, task int64, clean bool
 		if st := status[t.Key]; !st.Halted() {
 			return fmt.Errorf("task %d is %s, not halted: %w", task, st, store.ErrConflict)
 		}
-		if err := e.removeTaskWork(ctx, proj, ef, t); err != nil {
+		// Rebuild and verify the worktree at the current integration head
+		// (D9, FR6) instead of the legacy remove-and-reset path. A refused
+		// retry parks the task in needs repair and returns its reason; the
+		// counters are not reset and the dispatcher is not woken.
+		if err := e.retryClean(ctx, task); err != nil {
 			return err
 		}
+		// retryClean may have cleared a needs-repair reason that was the only
+		// thing keeping a no-attempt task halted; in that case ResetTask has
+		// nothing to reset and reports ErrConflict, which is success here.
 	}
 	if err := s.ResetTask(ctx, actor, task, clean, e.limitsFor(set)); err != nil {
-		return err
+		// Only a clean retry that just rebuilt the worktree may legitimately
+		// find the task no longer halted (it had no attempts to reset).
+		if !(clean && errors.Is(err, store.ErrConflict)) {
+			return err
+		}
 	}
 	// ResetTask abandoned any open attempt; its stages must not run on.
 	for _, a := range atts {
@@ -197,8 +208,9 @@ func (e *Engine) Override(ctx context.Context, actor string, task int64, reason 
 }
 
 // AbandonEffort gives up the effort (AT9): its run stops, in-flight stages are
-// cancelled, every worktree and agentflow branch it made is removed (ST4) and
-// the effort is marked abandoned, which frees the project for a new one.
+// cancelled, every worktree and agentflow branch it made is removed as a guarded
+// CleanPlan action executed by the in-process executor (FR0/D13) and the effort
+// is marked abandoned, which frees the project for a new one.
 func (e *Engine) AbandonEffort(ctx context.Context, actor string, effort int64) error {
 	s := e.deps.Store
 	if fenced, err := s.TransferFenced(ctx, effort); err != nil {
@@ -207,8 +219,16 @@ func (e *Engine) AbandonEffort(ctx context.Context, actor string, effort int64) 
 		return store.ErrConflict
 	}
 	ef, err := s.GetEffort(ctx, effort)
+	if errors.Is(err, store.ErrNotFound) {
+		// Already abandoned and cleaned: nothing to do.
+		return e.cleanEffort(ctx, effort)
+	}
 	if err != nil {
 		return err
+	}
+	if ef.Status == model.EffortAbandoned {
+		// A second abandon changes nothing but re-runs the idempotent pass.
+		return e.cleanEffort(ctx, effort)
 	}
 	if !model.IsActiveEffortStatus(ef.Status) {
 		return fmt.Errorf("effort %d is %s: %w", effort, ef.Status, store.ErrConflict)
@@ -226,12 +246,7 @@ func (e *Engine) AbandonEffort(ctx context.Context, actor string, effort int64) 
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	for _, t := range tasks {
-		if err := e.removeTaskWork(ctx, proj, ef, t); err != nil {
-			return err
-		}
-	}
-	if err := e.removeEffortWork(ctx, proj, ef); err != nil {
+	if err := e.abandonTeardown(ctx, proj, ef, tasks); err != nil {
 		return err
 	}
 	abandoned := model.EffortAbandoned
@@ -243,18 +258,35 @@ func (e *Engine) AbandonEffort(ctx context.Context, actor string, effort int64) 
 			map[string]any{"project": proj.Slug, "was": ef.Status})
 		return err
 	})
+	if err != nil {
+		e.runs.kick()
+		return err
+	}
+	if err := e.cleanEffort(ctx, effort); err != nil {
+		e.runs.kick()
+		return err
+	}
 	e.runs.kick()
-	return err
+	return nil
 }
 
 // CleanAbandonedEffort removes the local leftovers (worktrees, branches, baselines) of an effort
 // that was abandoned without stopping the project's run, as when an owner cancels a move while
-// another effort of the project is running. Each step tolerates having already happened.
+// another effort of the project is running. Each deletion is a guarded CleanPlan action executed
+// by the in-process executor (FR0/D13) and each step tolerates having already happened.
 func (e *Engine) CleanAbandonedEffort(ctx context.Context, effort int64) error {
 	s := e.deps.Store
 	ef, err := s.GetEffort(ctx, effort)
+	if errors.Is(err, store.ErrNotFound) {
+		// Already cleaned: nothing to do.
+		return nil
+	}
 	if err != nil {
 		return err
+	}
+	if ef.Status != model.EffortAbandoned {
+		// Failed, blocked or active efforts are never touched.
+		return nil
 	}
 	proj, err := s.GetProject(ctx, ef.Project)
 	if err != nil {
@@ -264,12 +296,121 @@ func (e *Engine) CleanAbandonedEffort(ctx context.Context, effort int64) error {
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	for _, t := range tasks {
-		if err := e.removeTaskWork(ctx, proj, ef, t); err != nil {
+	if err := e.abandonTeardown(ctx, proj, ef, tasks); err != nil {
+		return err
+	}
+	// Ensure the abandon event that makes the effort obsolete is recorded, so
+	// the cleanup pass can run even when the abandon happened out of band
+	// (e.g. a cancelled move).
+	if ev, err := s.LatestEffortEvent(ctx, effort, "effort.abandon"); err != nil {
+		return err
+	} else if ev.ID == 0 {
+		if err := s.WithTx(ctx, func(tx *sql.Tx) error {
+			_, err := store.AppendEvent(tx, SystemActor, "effort.abandon", "effort", strconv.FormatInt(effort, 10),
+				map[string]any{"project": proj.Slug, "was": ef.Status})
+			return err
+		}); err != nil {
 			return err
 		}
 	}
-	return e.removeEffortWork(ctx, proj, ef)
+	return e.cleanEffort(ctx, effort)
+}
+
+// abandonTeardown removes an effort's worktrees, branches and local files as
+// guarded CleanPlan actions executed by the in-process executor (FR0/D13),
+// instead of direct git/os calls. Each step tolerates having already happened.
+func (e *Engine) abandonTeardown(ctx context.Context, proj store.Project, ef model.Effort, tasks []model.Task) error {
+	g := e.deps.Git
+	var actions []CleanAction
+	if g != nil {
+		for _, t := range tasks {
+			tt := t
+			wt := e.taskWorktreePath(proj.Slug, ef.ID, tt)
+			branch := gitsvc.TaskBranch(effortName(ef.ID), taskName(tt))
+			actions = append(actions, CleanAction{
+				Kind: CleanRemoveWorktree,
+				Path: wt,
+				Do: func(ctx context.Context) error {
+					if err := g.RemoveWorktree(ctx, proj.RepoPath, wt); err != nil && !errors.Is(err, gitsvc.ErrNotRegistered) && !keptDirty(err) {
+						return fmt.Errorf("remove task worktree: %w", err)
+					}
+					return nil
+				},
+			})
+			actions = append(actions, CleanAction{
+				Kind:   CleanDeleteBranch,
+				Branch: branch,
+				Do: func(ctx context.Context) error {
+					_ = g.DeleteBranch(ctx, proj.RepoPath, branch)
+					return nil
+				},
+			})
+		}
+	}
+	for _, t := range tasks {
+		tt := t
+		baseDir := filepath.Dir(e.baseCommitFile(tt.ID))
+		actions = append(actions, CleanAction{
+			Kind: CleanRemovePath,
+			Path: baseDir,
+			Do: func(ctx context.Context) error {
+				return os.RemoveAll(baseDir)
+			},
+		})
+	}
+	if g != nil {
+		intWT := filepath.Join(e.worktreeRoot(), proj.Slug, effortName(ef.ID), "_integration")
+		if _, err := os.Stat(intWT); err == nil {
+			actions = append(actions, CleanAction{
+				Kind: CleanRemoveWorktree,
+				Path: intWT,
+				Do: func(ctx context.Context) error {
+					if err := g.RemoveWorktree(ctx, proj.RepoPath, intWT); err != nil && !errors.Is(err, gitsvc.ErrNotRegistered) && !keptDirty(err) {
+						return fmt.Errorf("remove integration worktree: %w", err)
+					}
+					return nil
+				},
+			})
+		}
+		if ef.IntegrationBranch != "" {
+			branch := ef.IntegrationBranch
+			actions = append(actions, CleanAction{
+				Kind:   CleanDeleteBranch,
+				Branch: branch,
+				Do: func(ctx context.Context) error {
+					if g.IsAdopted(ctx, proj.RepoPath, branch) {
+						_ = g.ReleaseAdoption(ctx, proj.RepoPath, branch)
+					} else {
+						_ = g.DeleteBranch(ctx, proj.RepoPath, branch)
+					}
+					return nil
+				},
+			})
+		}
+	}
+	basePath := filepath.Join(e.deps.DataDir, "baselines", strconv.FormatInt(ef.ID, 10))
+	actions = append(actions, CleanAction{
+		Kind: CleanRemovePath,
+		Path: basePath,
+		Do: func(ctx context.Context) error {
+			return os.RemoveAll(basePath)
+		},
+	})
+	plan := CleanPlan{
+		EffortID:   ef.ID,
+		Actions:    actions,
+		Repo:       proj.RepoPath,
+		Repository: proj.RepoPath,
+		RepoPath:   proj.RepoPath,
+	}
+	res, err := e.runCleanPlanResult(ctx, e.deps.DataDir, plan)
+	if err != nil {
+		return err
+	}
+	if len(res.Leftovers) > 0 {
+		return fmt.Errorf("%s", res.Leftovers[0].Reason)
+	}
+	return nil
 }
 
 // removeTaskWork deletes a task's worktree, branch and recorded base commit
