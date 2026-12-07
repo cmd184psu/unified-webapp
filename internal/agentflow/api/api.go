@@ -172,6 +172,7 @@ func (a *API) Register(m muxer) {
 	mux.HandleFunc("GET /api/health", a.health)
 	a.registerProjects(mux)
 	a.registerBackends(mux)
+	a.registerFamilies(mux)
 	a.registerInstalls(mux)
 	a.registerConfig(mux)
 	a.registerSettings(mux)
