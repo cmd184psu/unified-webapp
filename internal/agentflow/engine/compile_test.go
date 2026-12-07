@@ -344,3 +344,88 @@ func TestAC1_HyphenatedFRDIdsCompileWithoutHalt(t *testing.T) {
 		t.Fatalf("compile.halted events = %d, want 0", len(evs))
 	}
 }
+
+// FR5: approving the queue of an auto_start effort starts the run without
+// another call.
+func TestFR5_ApproveQueueStartsRunForAutoStartEffort(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	ctx := context.Background()
+	f.approvedPlan()
+	on := true
+	if _, err := f.st.UpdateEffort(ctx, "t", f.effort, store.EffortPatch{AutoStart: &on}); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.st.UpdateSettings(ctx, "t", map[string]string{"stage_home_pressure_enabled": "off", "min_free_space_gb": "1"})
+	f.fake.Script("compiler", runner.Step{Reply: compileClean})
+	f.startEngine()
+	if err := f.eng.Compile(ctx, "alice", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(model.EffortQueueDraft)
+	v, err := f.eng.QueueView(ctx, f.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.eng.ApproveQueue(ctx, "alice", f.effort, v.Hash); err != nil {
+		t.Fatal(err)
+	}
+	if st := f.eng.Runs().State(f.slug); st != model.RunRunning {
+		t.Fatalf("run state = %s, want %s", st, model.RunRunning)
+	}
+}
+
+// FR5: a non auto_start effort still waits for a human start after queue
+// approval.
+func TestFR5_ApproveQueueDoesNotStartRunForPlainEffort(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	ctx := context.Background()
+	f.approvedPlan()
+	_ = f.st.UpdateSettings(ctx, "t", map[string]string{"stage_home_pressure_enabled": "off", "min_free_space_gb": "1"})
+	f.fake.Script("compiler", runner.Step{Reply: compileClean})
+	f.startEngine()
+	if err := f.eng.Compile(ctx, "alice", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(model.EffortQueueDraft)
+	v, err := f.eng.QueueView(ctx, f.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.eng.ApproveQueue(ctx, "alice", f.effort, v.Hash); err != nil {
+		t.Fatal(err)
+	}
+	if st := f.eng.Runs().State(f.slug); st != model.RunStopped {
+		t.Fatalf("run state = %s, want %s", st, model.RunStopped)
+	}
+}
+
+// AC5: an imported, auto_start effort reaches run start after its FRD is
+// approved, with no further manual call.
+func TestAC5_ImportedApprovedFRDReachesRunStart(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	ctx := context.Background()
+	on := true
+	if _, err := f.st.UpdateEffort(ctx, "t", f.effort, store.EffortPatch{AutoStart: &on}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.UpdateSettings(ctx, "t", map[string]string{"auto_approve": "on", "stage_home_pressure_enabled": "off", "min_free_space_gb": "1"}); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.Script("planner", runner.Step{Reply: planReply})
+	f.fake.Script("architect", runner.Step{Reply: approveReply})
+	f.fake.Script("critic", runner.Step{Reply: approveReply})
+	f.fake.Script("compiler", runner.Step{Reply: compileClean})
+	f.startEngine()
+	if _, err := f.st.ApproveDoc(ctx, "alice", f.effort, model.DocFRD, 1); err != nil {
+		t.Fatal(err)
+	}
+	if set, _ := f.st.EffectiveSettings(ctx, f.slug); set.AutoApprove && f.eng != nil {
+		_ = f.eng.GeneratePlan(ctx, "auto_approve", f.effort)
+	}
+	waitFor(t, "run running", func() bool {
+		return f.eng.Runs().State(f.slug) == model.RunRunning
+	})
+}

@@ -549,7 +549,13 @@ func (e *Engine) approveQueue(ctx context.Context, actor string, effort int64, e
 	if err := e.healQueueStatus(ctx, ef); err != nil {
 		return q, err
 	}
-	if e.yoloGate(ctx, effort) {
+	startRun := e.yoloGate(ctx, effort)
+	if !startRun {
+		if cur, err := s.GetEffort(ctx, effort); err == nil && cur.AutoStart {
+			startRun = true
+		}
+	}
+	if startRun {
 		if err := e.runs.Start(ctx, yoloActor, ef.Project); err != nil {
 			return q, err
 		}
