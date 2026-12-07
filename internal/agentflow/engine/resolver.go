@@ -232,7 +232,11 @@ func (e *Engine) resolveTask(ctx context.Context, proj store.Project, ef model.E
 		return escalate("the resolver's reply could not be read: " + err.Error())
 	}
 	autoApplyAllow := out.Decision == "allow_files" && e.autoAllowFiles(ctx, proj.Slug)
-	if e.resolverMode(ctx, proj) != store.ResolverAuto && out.Decision != "escalate" && !(out.Decision == "allow_files" && autoApplyAllow) {
+	auto := e.resolverMode(ctx, proj) == store.ResolverAuto
+	// Widening a task's file list changes what it may touch, so even in auto
+	// mode it waits unless auto_allow_files says the project accepts that.
+	holdAllow := out.Decision == "allow_files" && auto && !autoApplyAllow
+	if out.Decision != "escalate" && ((!auto && !autoApplyAllow) || holdAllow) {
 		// advise (the default): record the decision for the owner; the task stays halted
 		// until it is applied (POST .../tasks/{key}/resolution/apply).
 		by := st.Model + " on " + st.Backend

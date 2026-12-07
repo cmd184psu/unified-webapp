@@ -200,3 +200,31 @@ func TestAF13_OffModeRunsNoResolver(t *testing.T) {
 		t.Fatalf("reviewer-role calls = %d, want 2 (no resolver)", n)
 	}
 }
+
+// resolver_mode auto applies clarifications by itself but holds a ruling that
+// widens a task's file list unless auto_allow_files is on.
+func TestAF13_AutoModeHoldsAllowFiles(t *testing.T) {
+	ctx := context.Background()
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.addBackend("big", 2, false, false, "claude-sonnet-5-5")
+	c.candidates("global", "", "resolver", "big/claude-sonnet-5-5")
+	c.setLimits(map[string]string{"resolver_mode": "auto"})
+	c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork}, runner.Step{Reply: workerOK, Edit: writeWork}, runner.Step{Reply: workerOK, Edit: writeWork})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPhasePlayers1}, runner.Step{Reply: reviewPhasePlayers2},
+		runner.Step{Reply: `{"decision":"allow_files","reason":"needs another file","evidence":["a.go:1"],"files":[{"path":"src/extra.go","reason":"helper"}]}`})
+	c.run()
+	waitFor(t, "the held advice", func() bool {
+		tk, _ := c.st.GetTask(ctx, c.tasks[0].ID)
+		return strings.Contains(tk.WaitingReason, "advises allow_files")
+	})
+	time.Sleep(200 * time.Millisecond)
+	tk, _ := c.st.GetTask(ctx, c.tasks[0].ID)
+	for _, f := range tk.FilesTouched {
+		if f == "src/extra.go" {
+			t.Fatal("auto mode widened the file list without auto_allow_files")
+		}
+	}
+	if n := len(c.attempts(0)); n != 2 {
+		t.Fatalf("attempts = %d: a held ruling must not retry the task", n)
+	}
+}
