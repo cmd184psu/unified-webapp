@@ -398,11 +398,10 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64, opts ...any) err
 			return !e.trackerCommentPending(ctx, effort)
 		},
 		Do: func(ctx context.Context) error {
-			// An abandoned effort keeps its row as live API state; only its
-			// artifacts are removed by the plan.
-			if ef, err := s.GetEffort(ctx, effort); err == nil && ef.Status == model.EffortAbandoned {
-				return nil
-			} else if errors.Is(err, store.ErrNotFound) {
+			// An abandoned effort no longer keeps its row as live API state;
+			// its rows are deleted like a merged effort's. An already-cleaned
+			// effort (rows gone) has nothing to delete.
+			if _, err := s.GetEffort(ctx, effort); errors.Is(err, store.ErrNotFound) {
 				return nil
 			}
 			row, _ := loadTrackerOutbox(ctx, s, effort)
