@@ -1,5 +1,5 @@
 import { test, run, eq, ok, installFakeDom, FakeEl, asEl, findAll } from './testkit';
-import { AttentionBanner, itemKey, titleWith } from './attention';
+import { AttentionBanner, itemKey, titleWith, MUTE_KEY, isAttentionMuted, setAttentionMuted, resetPreparedAudio } from './attention';
 import type { AttentionItem } from './api';
 
 installFakeDom();
@@ -134,5 +134,137 @@ async function withNotifications(fn: (body: FakeEl, notifications: string[]) => 
     installFakeDom();
   }
 }
+
+test('a new actionable item raises a browser notification with a short sound', async () => {
+  await withSound(async (body, notifications, sounds) => {
+    const host = new FakeEl('DIV');
+    let rows = [item()];
+    const b = new AttentionBanner(asEl(host), { attention: async () => rows });
+    await b.load();
+    rows = [...rows, item({ kind: 'seat_question', task: 'T1' })];
+    await b.load();
+    eq(notifications.length, 1);
+    eq(sounds.length, 1);
+    // repeated polls raise neither another notification nor another sound
+    await b.load();
+    eq(notifications.length, 1);
+    eq(sounds.length, 1);
+  });
+});
+
+test('the mute toggle persists in localStorage and keeps the notification but silences the sound', async () => {
+  await withSound(async (body, notifications, sounds) => {
+    const host = new FakeEl('DIV');
+    setAttentionMuted(false);
+    let rows = [item()];
+    const b = new AttentionBanner(asEl(host), { attention: async () => rows });
+    await b.load();
+    // persist a mute before the new item arrives
+    setAttentionMuted(true);
+    eq(isAttentionMuted(), true);
+    eq(localStorage.getItem(MUTE_KEY), '1');
+    rows = [...rows, item({ kind: 'seat_question', task: 'T1' })];
+    await b.load();
+    eq(notifications.length, 1);
+    eq(sounds.length, 0);
+    // unmuting removes the persisted flag
+    setAttentionMuted(false);
+    eq(localStorage.getItem(MUTE_KEY), null);
+    // clicking the rendered toggle persists the flag too
+    await b.load();
+    const btns = findAll(host, (e) => e.getAttribute('data-role') === 'mute');
+    ok(btns.length >= 1, 'mute toggle rendered');
+    btns[0].click();
+    eq(localStorage.getItem(MUTE_KEY), '1');
+    btns[0].click();
+    eq(localStorage.getItem(MUTE_KEY), null);
+  });
+});
+
+async function withSound(fn: (body: FakeEl, notifications: string[], sounds: number[]) => Promise<void>): Promise<void> {
+  const body = new ToastElement('BODY');
+  const notifications: string[] = [];
+  const sounds: number[] = [];
+  const previousNotification = globalThis.Notification;
+  const previousAudio = (globalThis as any).Audio;
+  const previousLocalStorage = globalThis.localStorage;
+  const store = new Map<string, string>();
+  globalThis.localStorage = {
+    getItem: (k: string) => (store.has(k) ? (store.get(k) as string) : null),
+    setItem: (k: string, v: string) => { store.set(k, v); },
+    removeItem: (k: string) => { store.delete(k); },
+    clear: () => { store.clear(); },
+  } as any;
+  Object.assign(document, { body, title: 'AgentFlow', createElement: (tag: string) => new ToastElement(tag.toUpperCase()) });
+  class FakeNotification {
+    static permission = 'granted';
+    constructor(_title: string, options: { body: string }) { notifications.push(options.body); }
+  }
+  globalThis.Notification = FakeNotification as unknown as typeof Notification;
+  class FakeAudio { play() { sounds.push(1); return Promise.resolve(); } }
+  (globalThis as any).Audio = FakeAudio;
+  try {
+    await fn(body, notifications, sounds);
+  } finally {
+    globalThis.Notification = previousNotification;
+    (globalThis as any).Audio = previousAudio;
+    globalThis.localStorage = previousLocalStorage;
+    resetPreparedAudio();
+    installFakeDom();
+  }
+}
+
+test('setup requests desktop permission and prepares reusable audio', async () => {
+  await withSound(async (body, notifications, sounds) => {
+    const host = new FakeEl('DIV');
+    const FakeNotification = globalThis.Notification as any;
+    FakeNotification.permission = 'default';
+    let requested = 0;
+    FakeNotification.requestPermission = () => { requested++; FakeNotification.permission = 'granted'; return Promise.resolve('granted'); };
+    const rows = [item()];
+    const b = new AttentionBanner(asEl(host), { attention: async () => rows });
+    await b.load();
+    await b.setup();
+    eq(requested, 1);
+    ok((b as any).preparedAudio !== null, 'audio prepared');
+    // permission path is idempotent-ish: calling again does not re-request when granted
+    await b.setup();
+    eq(requested, 1);
+  });
+});
+
+test('a blocked item shows a silent notification after muting via the rendered toggle', async () => {
+  await withSound(async (body, notifications, sounds) => {
+    const host = new FakeEl('DIV');
+    const FakeNotification = globalThis.Notification as any;
+    FakeNotification.permission = 'granted';
+    const silentFlags: boolean[] = [];
+    class SilentNotification {
+      static permission = 'granted';
+      constructor(_title: string, options: { body: string; silent?: boolean }) {
+        notifications.push(options.body);
+        silentFlags.push(!!options.silent);
+      }
+    }
+    globalThis.Notification = SilentNotification as unknown as typeof Notification;
+    let rows = [item()];
+    const b = new AttentionBanner(asEl(host), { attention: async () => rows });
+    await b.load();
+    rows = [...rows, item({ kind: 'seat_question', task: 'T1' })];
+    await b.load();
+    eq(notifications.length, 1);
+    eq(silentFlags[0], false);
+    // mute through the rendered toggle
+    const btns = findAll(host, (e) => e.getAttribute('data-role') === 'mute');
+    ok(btns.length >= 1, 'mute toggle rendered');
+    btns[0].click();
+    // next blocked item notifies silently
+    rows = [...rows, item({ kind: 'seat_silent', task: 'T2' })];
+    await b.load();
+    eq(notifications.length, 2);
+    eq(silentFlags[1], true);
+    eq(sounds.length, 1); // first (unmuted) sound played; muted item added no sound
+  });
+});
 
 void run('agentflow-attention');
