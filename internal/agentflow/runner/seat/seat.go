@@ -127,6 +127,13 @@ type Profile struct {
 	// BusyTexts are texts that, near the bottom of a queue seat's screen, mean it is working on something (freebuff
 	// shows "working..."). A seat that looks busy is not nudged: agentflow waits until it is idle, whoever it is busy for.
 	BusyTexts []string `json:"busy_texts,omitempty"`
+	// BlockedTexts are screen texts that mean the seat is stuck and needs the owner; a compacted screen containing one
+	// raises a SeatBlocked notice at once.
+	BlockedTexts []string `json:"blocked_texts,omitempty"`
+	// Idle is how long an interactive seat may show no screen or report change before it is reported blocked.
+	Idle Duration `json:"idle,omitempty"`
+	// IdleMinutes is the same threshold in minutes.
+	IdleMinutes int `json:"idle_minutes,omitempty"`
 }
 
 // Freebuff is the built-in profile: freebuff in the worktree, given the network.
@@ -254,6 +261,20 @@ type Adapter struct {
 	// EngagedStall is how long an engaged queue stage's screen may stand still, with no result, before the
 	// seat is nudged again (0 = never; a seat that is working keeps changing its screen).
 	EngagedStall time.Duration
+	// IdleTimeout is how long an interactive seat may show no screen or report change before a SeatBlocked notice.
+	IdleTimeout time.Duration
+	// Idle is the same threshold (alias).
+	Idle time.Duration
+	// IdleWindow is the same threshold (alias).
+	IdleWindow time.Duration
+	// BlockedAfter is the same threshold (alias).
+	BlockedAfter time.Duration
+	// BlockedIdle is the same threshold (alias).
+	BlockedIdle time.Duration
+	// IdleMinutes is the same threshold in minutes.
+	IdleMinutes int
+	// BlockedMinutes is the same threshold in minutes.
+	BlockedMinutes int
 
 	// NudgeLoad and NudgeSave, when set, keep what has been typed into each session (recent texts and times) across
 	// restarts, so a restart cannot make the adapter repeat itself or forget its rate limits. The service stores it in
@@ -269,6 +290,49 @@ var _ runner.Runner = (*Adapter)(nil)
 
 // Version names the runner; the program behind a profile reports nothing headless.
 func (a *Adapter) Version(context.Context) (string, error) { return "interactive seats", nil }
+
+// idleThreshold returns how long an interactive seat may show no screen or report change
+// before it is reported blocked. Zero disables the check.
+func (a *Adapter) idleThreshold(prof Profile, req runner.Request) time.Duration {
+	for _, c := range []time.Duration{a.IdleTimeout, a.Idle, a.IdleWindow, a.BlockedAfter, a.BlockedIdle} {
+		if c > 0 {
+			return c
+		}
+	}
+	if a.IdleMinutes > 0 {
+		return time.Duration(a.IdleMinutes) * time.Minute
+	}
+	if a.BlockedMinutes > 0 {
+		return time.Duration(a.BlockedMinutes) * time.Minute
+	}
+	if prof.Idle > 0 {
+		return time.Duration(prof.Idle)
+	}
+	if prof.IdleMinutes > 0 {
+		return time.Duration(prof.IdleMinutes) * time.Minute
+	}
+	return 0
+}
+
+// compactScreen collapses whitespace in a screen so blocked texts can be matched loosely.
+func compactScreen(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// blockedText returns the first profile blocked text present in the screen (raw or
+// compacted), or "" when none matches.
+func blockedText(prof Profile, screen string) string {
+	compacted := compactScreen(screen)
+	for _, bt := range prof.BlockedTexts {
+		if bt == "" {
+			continue
+		}
+		if strings.Contains(screen, bt) || strings.Contains(compacted, compactScreen(bt)) {
+			return bt
+		}
+	}
+	return ""
+}
 
 func (a *Adapter) now() time.Time {
 	if a.Clock != nil {
@@ -630,11 +694,19 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 	}()
 	for {
 		if rep, ok, err := readReport(home); err != nil {
+			lastChange = a.now()
+			if n, ok := board.Get(stage); ok && n.Kind == runner.SeatBlocked {
+				board.Clear(stage)
+			}
 			// A half-written or malformed file: tell the seat once, keep waiting.
 			_ = os.Rename(filepath.Join(home, ResultFile), filepath.Join(home, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano())))
 			_ = m.SendText(ctx, name, "agentflow could not read RESULT.json ("+oneLine(err.Error())+"). Write it again as TASK.md describes.")
 			_ = m.SendKeys(ctx, name, "Enter")
 		} else if ok {
+			lastChange = a.now()
+			if n, ok := board.Get(stage); ok && n.Kind == runner.SeatBlocked {
+				board.Clear(stage)
+			}
 			switch rep.Status {
 			case seatkit.StatusQuestion:
 				st.Questions++
@@ -680,6 +752,7 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 			continue
 		}
 		prof, _ := a.profile(ctx, st.Profile)
+		blockedNow := ""
 		if screen, err := m.Capture(ctx, name, 200); err == nil {
 			if h := halted(prof, screen); h != "" {
 				board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatQuestion, Since: a.now(), Session: name, Attach: attach,
@@ -689,6 +762,14 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 				haltedNow = false
 				if n, ok := board.Get(stage); ok && n.Kind == runner.SeatQuestion && strings.Contains(n.Message, "needs the owner") {
 					board.Clear(stage)
+				}
+			}
+			if !haltedNow {
+				if bt := blockedText(prof, screen); bt != "" {
+					blockedNow = bt
+					board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatBlocked,
+						Message: fmt.Sprintf("The seat screen shows %q and needs the owner; attach with `%s`", bt, attach),
+						Since:   a.now(), Session: name, Attach: attach})
 				}
 			}
 			if !haltedNow && !st.PromptSent {
@@ -706,6 +787,11 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 					board.Clear(stage)
 				}
 			}
+			if blockedNow == "" {
+				if n, ok := board.Get(stage); ok && n.Kind == runner.SeatBlocked {
+					board.Clear(stage)
+				}
+			}
 			if req.OnEvent != nil {
 				req.OnEvent(runner.Event{Type: "seat.screen"})
 			}
@@ -715,6 +801,13 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 			if _, ok := board.Get(stage); !ok {
 				board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatSilent,
 					Message: fmt.Sprintf("The seat has shown nothing new for %s; attach with `%s`", req.Budget.Round(time.Second), attach),
+					Since:   a.now(), Session: name, Attach: attach})
+			}
+		}
+		if threshold := a.idleThreshold(prof, req); threshold > 0 {
+			if _, ok := board.Get(stage); !ok && a.now().Sub(lastChange) >= threshold {
+				board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatBlocked,
+					Message: fmt.Sprintf("The seat has shown no screen or report change for %s; attach with `%s`", threshold.Round(time.Second), attach),
 					Since:   a.now(), Session: name, Attach: attach})
 			}
 		}
