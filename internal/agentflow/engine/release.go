@@ -360,10 +360,12 @@ func (e *Engine) pickReleaseReviewer(ctx context.Context, p store.Project, effor
 				if st.Outcome != OutcomePass {
 					continue
 				}
-				if st.Role != "worker" && st.Role != "cleanup" && st.Role != "merger" {
+				if st.Role != "worker" && st.Role != "cleanup" && st.Role != "merger" && st.Role != "reviewer" {
 					continue
 				}
-				authors[st.Model] = true
+				if st.Role == "worker" || st.Role == "cleanup" || st.Role == "merger" {
+					authors[st.Model] = true
+				}
 				avoidedFamilies[fams.Of(st.Backend, st.Model)] = true
 			}
 		}
@@ -389,7 +391,7 @@ func (e *Engine) pickReleaseReviewer(ctx context.Context, p store.Project, effor
 			sameFamily = pick
 		}
 	}
-	if sameFamily.Model != "" {
+	if p.AllowSameFamilyReview && sameFamily.Model != "" {
 		return sameFamily, false, nil
 	}
 	return tried, availableLater, nil
