@@ -125,6 +125,7 @@ var migrations = []migration{
 	{75, migration75SQL},
 	// The script cleaner is gone: cleanup runs in process, so a stored 'script' becomes 'live'.
 	{76, `UPDATE settings SET value = 'live' WHERE key = 'cleaner_mode' AND value <> 'live';`},
+	{77, migration77SQL},
 }
 
 // migration51SQL (AF-22) adds the decision_inbox table: pending ruling additions
@@ -1372,4 +1373,30 @@ ALTER TABLE tasks ADD COLUMN needs_repair_reason TEXT NOT NULL DEFAULT '';
 // effort is auto-started from the backlog. Off by default.
 const migration75SQL = `
 ALTER TABLE efforts ADD COLUMN auto_start INTEGER NOT NULL DEFAULT 0;
+`
+
+// migration77SQL (families) creates the families table, adds the family label
+// to backend_models, and seeds the families the name table already knows.
+const migration77SQL = `
+CREATE TABLE IF NOT EXISTS families (
+  name TEXT PRIMARY KEY,
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
+ALTER TABLE backend_models ADD COLUMN family TEXT NOT NULL DEFAULT '';
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('qwen', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('mistral', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('gpt-oss', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('openai', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('llama', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('deepseek', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('gemma', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('phi', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('kimi', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('claude', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('glm', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('minimax', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('granite', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('cohere', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('nemotron', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
 `
