@@ -655,7 +655,7 @@ func (e *Engine) haltPlan(ctx context.Context, ef model.Effort, last model.Stage
 	if _, err := e.deps.Store.UpdateEffort(ctx, SystemActor, ef.ID, store.EffortPatch{Status: &draft}); err != nil {
 		return err
 	}
-	e.setPlanWaiting(ef.ID, "")
+	e.setPlanWaiting(ef.ID, "plan halted: "+reason+"; the plan can be reopened: reopen the plan to retry")
 	return e.noteEffort(ctx, SystemActor, eventPlanHalted, ef.ID, map[string]any{"stage": last.ID, "role": last.Role, "reason": reason})
 }
 
@@ -747,14 +747,14 @@ func (e *Engine) ReopenPlan(ctx context.Context, actor string, effort int64) err
 	e.changed()
 	e.setPlanWaiting(effort, "")
 	return e.noteEffort(ctx, actor, "plan.reopen", effort, map[string]any{
-		"previous_state":   prevStatus,
-		"previous_status":  prevStatus,
-		"was":              prevStatus,
-		"state":            prevStatus,
-		"effort":           effort,
-		"effort_id":        effort,
-		"id":               effort,
-		"message":          fmt.Sprintf("reopen plan for effort %d from %s", effort, prevStatus),
+		"previous_state":  prevStatus,
+		"previous_status": prevStatus,
+		"was":             prevStatus,
+		"state":           prevStatus,
+		"effort":          effort,
+		"effort_id":       effort,
+		"id":              effort,
+		"message":         fmt.Sprintf("reopen plan for effort %d from %s", effort, prevStatus),
 	})
 }
 
