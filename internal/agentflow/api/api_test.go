@@ -198,7 +198,6 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-
 // TestCleanRouteRegistered asserts both cleanup patterns are registered and
 // reach the cleanup handler rather than the /api/ catch-all (FR-8).
 func TestCleanRouteRegistered(t *testing.T) {

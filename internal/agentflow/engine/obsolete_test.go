@@ -217,4 +217,3 @@ func TestEffortObsoleteAbandoned(t *testing.T) {
 		t.Fatalf("abandoned effort: obsolete=%v reason=%q", obsolete, reason)
 	}
 }
-

@@ -21,8 +21,8 @@ func TestCleanPlanRunSkippedGuardLeavesTreeUntouched(t *testing.T) {
 		EffortID: 1,
 		Actions: []CleanAction{
 			{
-				Kind: CleanRemovePath,
-				Path: target,
+				Kind:  CleanRemovePath,
+				Path:  target,
 				Guard: func() bool { return false },
 			},
 		},
@@ -49,8 +49,8 @@ func TestCleanPlanRunSecondRunChangesNothing(t *testing.T) {
 		EffortID: 2,
 		Actions: []CleanAction{
 			{
-				Kind: CleanRemovePath,
-				Path: target,
+				Kind:  CleanRemovePath,
+				Path:  target,
 				Guard: func() bool { return true },
 			},
 		},

@@ -165,5 +165,3 @@ func StageFoldersWithoutRow(args ...any) ([]string, error) {
 	}
 	return nil, fmt.Errorf("StageFoldersWithoutRow: store or database required")
 }
-
-

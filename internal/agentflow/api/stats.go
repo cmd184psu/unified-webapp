@@ -249,12 +249,12 @@ func (a *API) modelStats(w http.ResponseWriter, r *http.Request) {
 	if efforts, tasks, attempts, tokens, cost, seconds, err := a.deps.Store.RollupTotals(r.Context(), project); err == nil &&
 		(efforts > 0 || tasks > 0 || attempts > 0 || tokens != 0 || cost != 0 || seconds != 0) {
 		out = append(out, ModelStat{
-			Model:          "(cleaned)",
-			Stages:         tasks,
-			TotalMS:        seconds * 1000,
-			Tokens:         tokens,
-			Cost:           cost,
-			AttemptsTotal:  attempts,
+			Model:         "(cleaned)",
+			Stages:        tasks,
+			TotalMS:       seconds * 1000,
+			Tokens:        tokens,
+			Cost:          cost,
+			AttemptsTotal: attempts,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
