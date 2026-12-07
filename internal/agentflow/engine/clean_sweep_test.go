@@ -16,6 +16,9 @@ import (
 func TestCleanSweepObsoleteNoCleanRecord(t *testing.T) {
 	ctx := context.Background()
 	h, effort, _ := obsoleteMergedFixture(t)
+	if err := h.st.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "on", "cleaner_mode": "live"}); err != nil {
+		t.Fatal(err)
+	}
 	h.eng.cleanSweep(ctx)
 	if _, err := h.st.GetEffort(ctx, effort); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("obsolete effort not cleaned: %v", err)
