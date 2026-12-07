@@ -122,6 +122,7 @@ var migrations = []migration{
 	{72, migration72SQL},
 	{73, migration73SQL},
 	{74, migration74SQL},
+	{75, migration75SQL},
 }
 
 // migration51SQL (AF-22) adds the decision_inbox table: pending ruling additions
@@ -1363,4 +1364,10 @@ CREATE UNIQUE INDEX idx_effort_rollups_month_project ON effort_rollups(month, pr
 // clean succeeds.
 const migration74SQL = `
 ALTER TABLE tasks ADD COLUMN needs_repair_reason TEXT NOT NULL DEFAULT '';
+`
+
+// migration75SQL adds the per-effort auto_start flag (FR5): whether a ready
+// effort is auto-started from the backlog. Off by default.
+const migration75SQL = `
+ALTER TABLE efforts ADD COLUMN auto_start INTEGER NOT NULL DEFAULT 0;
 `

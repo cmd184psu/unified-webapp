@@ -116,8 +116,11 @@ type Effort struct {
 	// CleanupAfterMerge is the effort's own cleanup_after_merge value (on/off/empty);
 	// empty inherits the project or global setting (D15).
 	CleanupAfterMerge string `json:"cleanup_after_merge,omitempty"`
-	Created           int64  `json:"created"`
-	Updated           int64  `json:"updated"`
+	// AutoStart controls whether the ready effort is auto-started from the backlog
+	// (AF-15); off by default.
+	AutoStart bool  `json:"auto_start"`
+	Created   int64 `json:"created"`
+	Updated   int64 `json:"updated"`
 }
 
 // Doc is one immutable revision of an effort's FRD, plan or review.
