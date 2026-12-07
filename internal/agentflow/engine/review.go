@@ -216,11 +216,17 @@ func (e *Engine) reviewVerify(ctx context.Context, p store.Project, wt string, i
 // the author's. A review request may name the author's model instead of its
 // family; the family is derived from the model then. The view snapshot carries
 // the cached family resolver; when it is not supplied one is loaded.
+//
+// Families of reviewers that have already touched the work may be passed in as
+// extra arguments (strings, string slices, maps, or stages); they are forwarded
+// to chooseReviewer so a later review comes from a fresh family.
 func (e *Engine) pickReviewer(ctx context.Context, args ...any) (store.Backend, string, error) {
 	var v *view
 	var p store.Project
 	var authorModel, authorFamily string
 	var rejected map[string]bool
+	var reviewedStages []model.Stage
+	var reviewedFamilies []string
 	strCount := 0
 	for _, a := range args {
 		if vv, ok := a.(*view); ok {
@@ -247,6 +253,12 @@ func (e *Engine) pickReviewer(ctx context.Context, args ...any) (store.Backend, 
 			strCount++
 		case map[string]bool:
 			rejected = val
+		case []string:
+			reviewedFamilies = append(reviewedFamilies, val...)
+		case model.Stage:
+			reviewedStages = append(reviewedStages, val)
+		case []model.Stage:
+			reviewedStages = append(reviewedStages, val...)
 		}
 	}
 	if rejected == nil {
@@ -272,13 +284,21 @@ func (e *Engine) pickReviewer(ctx context.Context, args ...any) (store.Backend, 
 		v.families = fams
 		v.Families = fams
 	}
+	for _, st := range reviewedStages {
+		reviewedFamilies = append(reviewedFamilies, fams.Of(st.Backend, st.Model))
+	}
 	var available []store.Candidate
 	for _, c := range v.candidates("reviewer", p.Slug) {
 		if !rejected[c.Backend] && !v.down[c.Backend] && restTime(v, c).IsZero() && skipReason(v, p, c, false) == "" {
 			available = append(available, c)
 		}
 	}
-	c, err := chooseReviewer(v, available, authorModel, authorFamily, p.AllowSameFamilyReview)
+	crArgs := []any{v, available, authorModel, authorFamily}
+	if len(reviewedFamilies) > 0 {
+		crArgs = append(crArgs, reviewedFamilies)
+	}
+	crArgs = append(crArgs, p.AllowSameFamilyReview)
+	c, err := chooseReviewer(crArgs...)
 	if err != nil {
 		return store.Backend{}, "", err
 	}
@@ -303,6 +323,12 @@ func chooseReviewer(args ...any) (store.Candidate, error) {
 	var authorModel, authorFamily string
 	allowSame := false
 	strCount := 0
+	// Families of reviewers that have already touched the work: any of these
+	// (plus the author's own family) must be avoided for a later review so it
+	// comes from a third, fresh family.
+	var reviewedFamilies []string
+	var reviewedStages []model.Stage
+	var reviewedCandidates []store.Candidate
 	for _, a := range args {
 		if f := reviewFamiliesFrom(a); f != nil {
 			fams = f
@@ -318,23 +344,76 @@ func chooseReviewer(args ...any) (store.Candidate, error) {
 				}
 			}
 		case []store.Candidate:
-			cands = v
+			// A slice of candidates is normally the candidate pool, but when
+			// it arrives alongside an explicit pool we treat it as already-
+			// reviewed candidates whose families must be avoided.
+			if cands == nil {
+				cands = v
+			} else {
+				reviewedCandidates = append(reviewedCandidates, v...)
+			}
 		case store.Candidate:
+			// Ambiguous: a lone candidate is part of the pool (existing
+			// behavior). Reviewed candidates are passed as slices/stages.
 			cands = append(cands, v)
 		case string:
+			// First string is the author's model, second the author's family;
+			// any further strings are families (or models) of reviewers that
+			// have already touched the work.
 			if strCount == 0 {
 				authorModel = v
-			} else {
+			} else if strCount == 1 {
 				authorFamily = v
+			} else {
+				reviewedFamilies = append(reviewedFamilies, v)
 			}
 			strCount++
 		case bool:
 			allowSame = v
+		case []string:
+			reviewedFamilies = append(reviewedFamilies, v...)
+		case map[string]bool:
+			for k := range v {
+				reviewedFamilies = append(reviewedFamilies, k)
+			}
+		case model.Stage:
+			reviewedStages = append(reviewedStages, v)
+		case []model.Stage:
+			reviewedStages = append(reviewedStages, v...)
 		}
 	}
 	fams = reviewEnsureFamilies(fams)
 	if authorFamily == "" {
 		authorFamily = model.Families{}.Of("", authorModel)
+	}
+	// Resolve reviewed stages/candidates into families.
+	for _, st := range reviewedStages {
+		reviewedFamilies = append(reviewedFamilies, fams.Of(st.Backend, st.Model))
+	}
+	for _, c := range reviewedCandidates {
+		reviewedFamilies = append(reviewedFamilies, fams.Of(c.Backend, c.Model))
+	}
+	// Reviewed strings that name a known model are also resolved to that
+	// model's family, so callers may pass either a family or a model name.
+	for _, rf := range append([]string(nil), reviewedFamilies...) {
+		for _, c := range cands {
+			if c.Model == rf {
+				reviewedFamilies = append(reviewedFamilies, fams.Of(c.Backend, c.Model))
+			}
+		}
+		if authorModel == rf && authorFamily != "" {
+			reviewedFamilies = append(reviewedFamilies, authorFamily)
+		}
+	}
+	excluded := map[string]bool{}
+	if authorFamily != "" {
+		excluded[authorFamily] = true
+	}
+	for _, rf := range reviewedFamilies {
+		rf = strings.TrimSpace(rf)
+		if rf != "" {
+			excluded[rf] = true
+		}
 	}
 	var reasons []string
 	for _, c := range cands {
@@ -342,8 +421,13 @@ func chooseReviewer(args ...any) (store.Candidate, error) {
 			reasons = append(reasons, c.Model+" is the author's model")
 			continue
 		}
-		if authorFamily != "" && fams.Of(c.Backend, c.Model) == authorFamily {
-			reasons = append(reasons, c.Model+" is in the author's family")
+		fam := fams.Of(c.Backend, c.Model)
+		if excluded[fam] {
+			if fam == authorFamily {
+				reasons = append(reasons, c.Model+" is in the author's family")
+			} else {
+				reasons = append(reasons, c.Model+" is in a family already used")
+			}
 			continue
 		}
 		return c, nil
@@ -363,7 +447,7 @@ func chooseReviewer(args ...any) (store.Candidate, error) {
 	if len(reasons) == 0 {
 		return store.Candidate{}, errors.New("review: the project has no reviewer candidates")
 	}
-	return store.Candidate{}, fmt.Errorf("review: no independent reviewer for author %q: %s", authorModel, strings.Join(reasons, "; "))
+	return store.Candidate{}, fmt.Errorf("review: no independent reviewer (no third family available) for author %q: %s", authorModel, strings.Join(reasons, "; "))
 }
 
 // reviewPrompt asks for one JSON verdict. The diff and verify report are in

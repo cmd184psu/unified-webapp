@@ -127,6 +127,47 @@ func TestParseReviewReply(t *testing.T) {
 	}
 }
 
+func TestChooseReviewerThirdFamily(t *testing.T) {
+	cands := []store.Candidate{
+		{Backend: "a", Model: "author-model"},
+		{Backend: "b", Model: "first-reviewer"},
+		{Backend: "c", Model: "second-reviewer"},
+	}
+	fams := model.NewFamilies(map[string]map[string]string{
+		"a": {"author-model": "A"},
+		"b": {"first-reviewer": "B"},
+		"c": {"second-reviewer": "C"},
+	})
+	// First review: a family other than the author's (B).
+	got1, err := chooseReviewer(fams, cands, "author-model", "A", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got1.Model != "first-reviewer" {
+		t.Fatalf("first review: chose %s, want first-reviewer (family B)", got1.Model)
+	}
+	// Second review: a third family (C), never A and never B.
+	got2, err := chooseReviewer(fams, cands, "author-model", "A", "B", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got2.Model != "second-reviewer" {
+		t.Fatalf("second review: chose %s, want second-reviewer (family C)", got2.Model)
+	}
+	if got2.Model == "author-model" || got2.Model == "first-reviewer" {
+		t.Fatalf("second review reused a forbidden family: %s", got2.Model)
+	}
+	// Passing the reviewed family as a slice behaves the same.
+	got3, err := chooseReviewer(fams, cands, "author-model", "A", []string{"B"}, false)
+	if err != nil || got3.Model != "second-reviewer" {
+		t.Fatalf("slice form: %+v %v", got3, err)
+	}
+	// No third family available reports a reason.
+	if _, err := chooseReviewer(fams, cands[:2], "author-model", "A", "B", false); err == nil || !strings.Contains(err.Error(), "no independent reviewer") {
+		t.Fatalf("no third family: %v", err)
+	}
+}
+
 func TestStandaloneReviewCredentialFailover(t *testing.T) {
 	c := newChainRun(t, nil, chainDefs()[:1])
 	c.addBackend("reserve", 1, false, false, "other")
