@@ -566,3 +566,36 @@ func TestADetachedSeatKeepsItsLoginUntilSwept(t *testing.T) {
 		t.Fatal("a swept session's stage must not keep the login copy")
 	}
 }
+
+// A malformed interactive RESULT file is announced to the seat exactly once.
+func TestInteractiveSeatReportsMalformedResultOnce(t *testing.T) {
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	a := fakeSeat(t, fm, "silent", nil)
+	req := seatReq(t, "worker")
+	name := SessionName(req.Job)
+	ch := runAsync(a, context.Background(), req)
+	waitFor(t, "the session", func() bool { return len(fm.TypedInto(name)) == 2 })
+	home := HomeDir(req.StageDir)
+	if err := os.WriteFile(filepath.Join(home, ResultFile), []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the rejected result", func() bool {
+		_, err := os.Stat(filepath.Join(home, ResultFile))
+		return err != nil
+	})
+	time.Sleep(100 * time.Millisecond)
+	count := 0
+	for _, s := range fm.TypedInto(name) {
+		if strings.Contains(s, "could not read RESULT.json") {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("parse-error messages = %d, want 1; typed=%v", count, fm.TypedInto(name))
+	}
+	if err := a.Kill(context.Background(), 42, req.StageDir); err != nil {
+		t.Fatal(err)
+	}
+	_ = get(t, ch)
+}
