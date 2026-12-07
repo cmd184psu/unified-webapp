@@ -82,9 +82,26 @@ func (e *Engine) resolveReleaseNotesArgs(ctx context.Context, args []any) (store
 	return p, ef, nil
 }
 
+// releaseNotesFileName is a safe file name built from the effort title: letters
+// and digits kept, every other run of characters (spaces, slashes, colons)
+// becoming one hyphen, cut to a sane length. An empty result falls back to the
+// effort id so a title can never name a path.
 func releaseNotesFileName(ef model.Effort) string {
-	slug := strings.ToLower(strings.TrimSpace(ef.Title))
-	slug = strings.ReplaceAll(slug, " ", "-")
+	var b strings.Builder
+	dash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(ef.Title)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			dash = false
+		} else if !dash && b.Len() > 0 {
+			b.WriteByte('-')
+			dash = true
+		}
+	}
+	slug := strings.Trim(b.String(), "-")
+	if len(slug) > 60 {
+		slug = strings.Trim(slug[:60], "-")
+	}
 	if slug == "" {
 		slug = fmt.Sprintf("effort-%d", ef.ID)
 	}

@@ -159,3 +159,19 @@ func TestReleaseNotesWrittenToEffortBranch(t *testing.T) {
 		t.Fatalf("post-completion call changed the branch: %s -> %s", tip, got)
 	}
 }
+
+// A title with slashes and colons must not name a path: the notes file lands
+// directly in docs/releases.
+func TestReleaseNotesFileNameIsAPlainName(t *testing.T) {
+	for title, want := range map[string]string{
+		"UNIFIED-28/29/26/22: AF drives an approved FRD to merge by itself": "unified-28-29-26-22-af-drives-an-approved-frd-to-merge-by-it.md",
+		"  ":   "effort-7.md",
+		"a/b":  "a-b.md",
+		"../x": "x.md",
+	} {
+		got := releaseNotesFileName(model.Effort{ID: 7, Title: title})
+		if got != want || strings.ContainsAny(got, "/:\\\\") {
+			t.Errorf("title %q -> %q, want %q", title, got, want)
+		}
+	}
+}
