@@ -703,6 +703,61 @@ func (e *Engine) approvePlanLocked(ctx context.Context, actor string, effort int
 	return nil
 }
 
+// ReopenPlan returns an effort to plan_ready so its plan can be edited and
+// regenerated. It is usable from plan_approved and from a queue_draft effort
+// whose compile halted (a compile.halted event newer than the latest
+// compile.start). Every plan revision is kept.
+func (e *Engine) ReopenPlan(ctx context.Context, actor string, effort int64) error {
+	e.planMu.Lock()
+	defer e.planMu.Unlock()
+	s := e.deps.Store
+	ef, err := s.GetEffort(ctx, effort)
+	if err != nil {
+		return err
+	}
+	prevStatus := ef.Status
+	switch ef.Status {
+	case model.EffortPlanApproved:
+	case model.EffortQueueDraft:
+		halted, err := e.effortEvents(ctx, effort, eventCompileHalted)
+		if err != nil {
+			return err
+		}
+		starts, err := e.effortEvents(ctx, effort, eventCompileStart)
+		if err != nil {
+			return err
+		}
+		if len(halted) == 0 {
+			return fmt.Errorf("effort %d is %s, compile did not halt: %w", effort, ef.Status, store.ErrConflict)
+		}
+		lastHalted := halted[len(halted)-1]
+		if len(starts) > 0 {
+			lastStart := starts[len(starts)-1]
+			if !(lastHalted.ID > lastStart.ID) {
+				return fmt.Errorf("effort %d is %s, compile did not halt: %w", effort, ef.Status, store.ErrConflict)
+			}
+		}
+	default:
+		return fmt.Errorf("effort %d is %s, cannot reopen plan: %w", effort, ef.Status, store.ErrConflict)
+	}
+	ready := model.EffortPlanReady
+	if _, err := s.UpdateEffort(ctx, actor, effort, store.EffortPatch{Status: &ready}); err != nil {
+		return err
+	}
+	e.changed()
+	e.setPlanWaiting(effort, "")
+	return e.noteEffort(ctx, actor, "plan.reopen", effort, map[string]any{
+		"previous_state":   prevStatus,
+		"previous_status":  prevStatus,
+		"was":              prevStatus,
+		"state":            prevStatus,
+		"effort":           effort,
+		"effort_id":        effort,
+		"id":               effort,
+		"message":          fmt.Sprintf("reopen plan for effort %d from %s", effort, prevStatus),
+	})
+}
+
 // Deliberate mode (RP5) adds a pre-mortem and an expanded test plan to the
 // planner's job. The planner's reply is rejected without the pre-mortem
 // (schema.PlanOut.ValidateDeliberate, which feeds the SO2 corrective), and the
