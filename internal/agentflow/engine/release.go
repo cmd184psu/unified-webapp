@@ -21,6 +21,7 @@ const (
 	eventReleaseBlocked  = "release.blocked"
 	eventReleaseMerged   = "release.merged"
 	eventReleaseResumed  = "release.resumed"
+	eventReleaseGaps     = "release.gaps"
 	releaseVerifyPrefix  = "release-verify:"
 	releaseReviewPrefix  = "release-review:"
 	releaseStrikes       = 2
@@ -281,6 +282,14 @@ func (e *Engine) advancePreparedRelease(ctx context.Context, p store.Project, ef
 	}
 	reviewed := reviews[len(reviews)-1]
 	out, parseErr := schema.Parse[schema.AcceptanceOut](reviewed.Parsed)
+	if reviewed.Outcome == OutcomePass && parseErr == nil && out.Verdict != "pass" && len(out.Gaps) > 0 {
+		// Gaps found by the release review become repair tasks, as acceptance gaps
+		// do, and the changed branch gets a fresh candidate, verify and review.
+		// After the rounds are used up the release is blocked for a person.
+		if made, err := e.releaseGapRepairs(ctx, p, ef, reviewed, out.Gaps); err != nil || made {
+			return false, err
+		}
+	}
 	if reviewed.Outcome != OutcomePass || parseErr != nil || out.Verdict != "pass" || len(out.Gaps) != 0 {
 		return block("Release review did not pass. See stage " + strconv.FormatInt(reviewed.ID, 10) + " for details.")
 	}

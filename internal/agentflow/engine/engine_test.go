@@ -53,6 +53,11 @@ func newHarness(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	h.st = st
+	// Cleanup runs in process and deletes an effort's rows; tests that are not
+	// about cleanup keep them. Cleanup tests turn it on.
+	if err := st.UpdateSettings(context.Background(), "t", map[string]string{"cleanup_after_merge": "off"}); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { h.closeAll() })
 	h.openTM()
 	return h

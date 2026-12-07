@@ -244,7 +244,11 @@ func New(d Deps) (*Engine, error) {
 		if e.deps.Merge == nil {
 			e.deps.Merge = mergeExecutor{e}
 		}
-		e.tickHooks = append(e.tickHooks, func(ctx context.Context) { _ = e.Advance(ctx) })
+		e.tickHooks = append(e.tickHooks, func(ctx context.Context) {
+			if err := e.Advance(ctx); err != nil {
+				e.logAdvanceError(err)
+			}
+		})
 	}
 	if err := e.SyncLanes(context.Background()); err != nil {
 		return nil, err

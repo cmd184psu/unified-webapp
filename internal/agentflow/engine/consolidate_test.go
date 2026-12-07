@@ -39,6 +39,10 @@ func consolidation(t *testing.T, mutate func(*store.Project), adopt func(repo st
 	gitT(t, other, "push", "-q", "origin", releaseTestBranch)
 
 	h := newHarness(t)
+	// The release pass runs the cleaner, which removes the integration worktree.
+	if err := h.st.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "on"}); err != nil {
+		t.Fatal(err)
+	}
 	data := t.TempDir()
 	g, err := gitsvc.New(data)
 	if err != nil {
@@ -108,16 +112,15 @@ func TestConsolidationSyncsPublishesAndRetiresTheEffortBranches(t *testing.T) {
 	if got := gitT(t, remote, "rev-parse", "main"); got != mainCommit {
 		t.Fatalf("main moved on the remote: %s", got)
 	}
-	if got := gitT(t, repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/agentflow", "refs/heads/agentflow-task", "refs/heads/af", "refs/heads/af-task"); got != "" {
-		t.Fatalf("effort branches were not retired: %s", got)
+	// The cleaner removes the integration worktree and its branch on the engine's
+	// sweep, so allow it a moment.
+	branchesLeft := func() string {
+		return gitT(t, repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/agentflow", "refs/heads/agentflow-task", "refs/heads/af", "refs/heads/af-task")
 	}
+	waitFor(t, "effort branches retired", func() bool { return branchesLeft() == "" })
 	receipt, err := f.eng.ReleaseStatus(ctx, f.effort)
 	if err != nil || receipt == nil || receipt.State != "merged" || !receipt.Published {
 		t.Fatalf("release receipt = %+v, %v", receipt, err)
-	}
-	ev, err := f.st.LatestEffortEvent(ctx, f.effort, eventBranchesRetired)
-	if err != nil || ev.ID == 0 || !strings.Contains(ev.DetailJSON, `"local"`) {
-		t.Fatalf("retirement receipt = %+v, %v", ev, err)
 	}
 	if got := gitT(t, repo, "symbolic-ref", "--short", "HEAD"); got != "main" {
 		t.Fatalf("operator checkout moved to %s", got)
@@ -139,9 +142,9 @@ func TestConsolidationWithoutARemoteStaysLocal(t *testing.T) {
 	if gitT(t, remote, "rev-parse", releaseTestBranch) == gitT(t, repo, "rev-parse", releaseTestBranch) {
 		t.Fatal("no publish_remote: nothing may be pushed")
 	}
-	if got := gitT(t, repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/agentflow", "refs/heads/agentflow-task", "refs/heads/af", "refs/heads/af-task"); got != "" {
-		t.Fatalf("local retirement still applies without a remote: %s", got)
-	}
+	waitFor(t, "local retirement without a remote", func() bool {
+		return gitT(t, repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/agentflow", "refs/heads/agentflow-task", "refs/heads/af", "refs/heads/af-task") == ""
+	})
 }
 
 // featureBranch is somebody's own branch with work on it, made before agentflow is asked to pick it up.
@@ -162,9 +165,9 @@ func TestAdoptedFeatureBranchIsResumedMergedAndRetired(t *testing.T) {
 			t.Fatalf("%s did not reach the release branch: the adopted work or the effort's own was lost", file)
 		}
 	}
-	if got := gitT(t, repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/feature/audio", "refs/agentflow"); got != "" {
-		t.Fatalf("the adopted branch and its markers should be retired once merged, got %q", got)
-	}
+	waitFor(t, "the adopted branch and its markers retired once merged", func() bool {
+		return gitT(t, repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/feature/audio", "refs/agentflow") == ""
+	})
 	if gitT(t, remote, "rev-parse", releaseTestBranch) != gitT(t, repo, "rev-parse", releaseTestBranch) {
 		t.Fatal("the release was not published")
 	}

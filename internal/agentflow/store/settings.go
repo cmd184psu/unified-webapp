@@ -554,7 +554,7 @@ func parseSettings(m map[string]string) (Settings, error) {
 		s.DelegationTimeoutMinutes = v
 	}
 	// AF self-cleanup (D13, D15): cleanup_after_merge (on/off, default on) and
-	// cleaner_mode (script/live, default script).
+	// cleaner_mode (live; the script mode is gone).
 	switch strings.ToLower(strings.TrimSpace(m["cleanup_after_merge"])) {
 	case "", "on", "true", "1", "yes":
 		s.CleanupAfterMerge = true
@@ -565,10 +565,10 @@ func parseSettings(m map[string]string) (Settings, error) {
 	}
 	s.CleanerMode = strings.ToLower(strings.TrimSpace(m["cleaner_mode"]))
 	if s.CleanerMode == "" {
-		s.CleanerMode = "script"
+		s.CleanerMode = "live"
 	}
-	if s.CleanerMode != "script" && s.CleanerMode != "live" {
-		return s, Invalid("cleaner_mode", "must be script or live")
+	if s.CleanerMode != "live" {
+		return s, Invalid("cleaner_mode", "must be live (the script mode is gone)")
 	}
 	return s, nil
 }
@@ -1133,10 +1133,10 @@ func resolveCleanerMode(global, project string) (string, error) {
 	}
 	val = strings.ToLower(strings.TrimSpace(val))
 	if val == "" {
-		val = "script"
+		val = "live"
 	}
-	if val != "script" && val != "live" {
-		return "", Invalid("cleaner_mode", "must be script or live")
+	if val != "live" {
+		return "", Invalid("cleaner_mode", "must be live (the script mode is gone)")
 	}
 	return val, nil
 }

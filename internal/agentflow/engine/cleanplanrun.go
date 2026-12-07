@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 )
@@ -87,6 +88,19 @@ func runCleanPlanResult(args ...any) (CleanPlanRunResult, error) {
 		g = eng.deps.Git
 	}
 	repo := firstNonEmpty(plan.Repo, plan.Repository, plan.RepoPath)
+	// Every removal is written to the effort's clean log, one line per file.
+	logf := func(format string, args ...any) {}
+	if dataDir != "" {
+		if err := os.MkdirAll(filepath.Join(dataDir, "clean-log"), 0o755); err == nil {
+			name := fmt.Sprintf("effort-%d.log", plan.EffortID)
+			if f, err := os.OpenFile(filepath.Join(dataDir, "clean-log", name), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+				defer f.Close()
+				logf = func(format string, args ...any) {
+					fmt.Fprintf(f, "%s %s\n", time.Now().Format(time.RFC3339), fmt.Sprintf(format, args...))
+				}
+			}
+		}
+	}
 	for _, a := range plan.actions() {
 		// Re-check the guard at run time (D14).
 		if !guardOK(ctx, a) {
@@ -109,7 +123,7 @@ func runCleanPlanResult(args ...any) (CleanPlanRunResult, error) {
 		}
 		if a.Path != "" && !isWorktree && !hasBody {
 			p := resolvePath(a.Path)
-			freed, err := removeCleanPath(p)
+			freed, err := removeCleanPath(p, logf)
 			res.BytesFreed += freed
 			if err != nil {
 				res.Leftovers = append(res.Leftovers, CleanPlanLeftover{Path: p, Reason: err.Error()})
@@ -139,7 +153,7 @@ func runCleanPlanResult(args ...any) (CleanPlanRunResult, error) {
 					res.Leftovers = append(res.Leftovers, CleanPlanLeftover{Path: p, Reason: err.Error()})
 				}
 			} else {
-				freed, err := removeCleanPath(p)
+				freed, err := removeCleanPath(p, logf)
 				res.BytesFreed += freed
 				if err != nil {
 					res.Leftovers = append(res.Leftovers, CleanPlanLeftover{Path: p, Reason: err.Error()})
@@ -182,10 +196,15 @@ func isRemovePathKind(k CleanActionKind) bool {
 	return false
 }
 
-// removeCleanPath removes a single path without globbing it. It returns the
-// number of bytes freed (best effort, for files and directory trees).
-func removeCleanPath(p string) (int64, error) {
-	// Never interpret glob metacharacters: operate on the literal path.
+// removeCleanPath removes one path without globbing it, as an explicit list:
+// every file and symlink is removed on its own and logged, then the emptied
+// directories deepest first. No recursive remove is ever issued. Directories a
+// Go module cache made read-only are made writable first. It returns the bytes
+// freed; a failure on one entry is recorded and the rest are still attempted.
+func removeCleanPath(p string, logf func(format string, args ...any)) (int64, error) {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
 	p = filepath.Clean(p)
 	info, err := os.Lstat(p)
 	if err != nil {
@@ -194,24 +213,51 @@ func removeCleanPath(p string) (int64, error) {
 		}
 		return 0, err
 	}
-	freed := int64(0)
+	var files, dirs []string
+	sizes := map[string]int64{}
 	if info.IsDir() {
 		_ = filepath.WalkDir(p, func(path string, d os.DirEntry, werr error) error {
-			if werr != nil {
+			if werr != nil || d == nil {
 				return nil
 			}
-			if d != nil && !d.IsDir() {
-				if fi, ierr := d.Info(); ierr == nil {
-					freed += fi.Size()
+			if d.IsDir() {
+				if fi, ierr := d.Info(); ierr == nil && fi.Mode().Perm()&0o200 == 0 {
+					_ = os.Chmod(path, fi.Mode().Perm()|0o700)
 				}
+				dirs = append(dirs, path)
+				return nil
 			}
+			if fi, ierr := d.Info(); ierr == nil {
+				sizes[path] = fi.Size()
+			}
+			files = append(files, path)
 			return nil
 		})
 	} else {
-		freed = info.Size()
+		files = append(files, p)
+		sizes[p] = info.Size()
 	}
-	if err := os.RemoveAll(p); err != nil {
-		return 0, fmt.Errorf("remove %s: %w", p, err)
+	var freed int64
+	var failed []string
+	for _, f := range files {
+		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
+			logf("FAILED %s: %v", f, err)
+			failed = append(failed, f)
+			continue
+		}
+		freed += sizes[f]
+		logf("removed %s (%d bytes)", f, sizes[f])
+	}
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if err := os.Remove(dirs[i]); err != nil && !os.IsNotExist(err) {
+			logf("FAILED %s: %v", dirs[i], err)
+			failed = append(failed, dirs[i])
+			continue
+		}
+		logf("removed dir %s", dirs[i])
+	}
+	if len(failed) > 0 {
+		return freed, fmt.Errorf("remove %s: %d entries could not be removed (first: %s)", p, len(failed), failed[0])
 	}
 	return freed, nil
 }
@@ -229,4 +275,14 @@ func (e *Engine) runCleanPlanResult(args ...any) (CleanPlanRunResult, error) {
 		args = append([]any{e}, args...)
 	}
 	return runCleanPlanResult(args...)
+}
+
+// firstNonEmpty returns the first value that is not blank.
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }

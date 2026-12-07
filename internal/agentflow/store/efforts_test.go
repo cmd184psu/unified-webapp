@@ -15,7 +15,7 @@ func TestCleanupAfterMergeEffortOverrideSetsValue(t *testing.T) {
 	s, _ := openTemp(t)
 	newProject(t, s, "p")
 
-	if err := s.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "on", "cleaner_mode": "script"}); err != nil {
+	if err := s.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "on", "cleaner_mode": "live"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.UpdateProject(ctx, "t", Project{Slug: "p", RepoPath: mkRepo(t), ModelScope: "local",
@@ -49,7 +49,7 @@ func TestCleanupAfterMergeEffortClearInheritsProject(t *testing.T) {
 	s, _ := openTemp(t)
 	newProject(t, s, "p")
 
-	if err := s.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "on", "cleaner_mode": "script"}); err != nil {
+	if err := s.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "on", "cleaner_mode": "live"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.UpdateProject(ctx, "t", Project{Slug: "p", RepoPath: mkRepo(t), ModelScope: "local",
@@ -90,7 +90,7 @@ func TestCleanupAfterMergeEffortClearInheritsGlobal(t *testing.T) {
 	s, _ := openTemp(t)
 	newProject(t, s, "p")
 
-	if err := s.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "on", "cleaner_mode": "script"}); err != nil {
+	if err := s.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "on", "cleaner_mode": "live"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.UpdateProject(ctx, "t", Project{Slug: "p", RepoPath: mkRepo(t), ModelScope: "local"}); err != nil {
@@ -121,7 +121,7 @@ func TestCleanupAfterMergeEffortClearInheritsGlobal(t *testing.T) {
 	if !resolved.CleanupAfterMerge {
 		t.Fatalf("cleared effort did not inherit global on: %+v", resolved)
 	}
-	if resolved.CleanerMode != "script" {
+	if resolved.CleanerMode != "live" {
 		t.Fatalf("cleaner_mode did not inherit global: %q", resolved.CleanerMode)
 	}
 }

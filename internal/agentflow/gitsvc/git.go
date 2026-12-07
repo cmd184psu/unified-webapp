@@ -247,7 +247,7 @@ func IntegrationBranch(effort, override string) string {
 	if override != "" {
 		return override
 	}
-	return "af/effort-" + effort
+	return "af/effort-" + strings.TrimPrefix(effort, "effort-")
 }
 
 // TaskBranch is the branch of one task. It is af-task/effort-<effort>/<task>
@@ -255,7 +255,7 @@ func IntegrationBranch(effort, override string) string {
 // refs/heads/af/effort-<effort> and refs/heads/af/effort-<effort>/<task>
 // (a ref cannot be both a file and a directory).
 func TaskBranch(effort, task string) string {
-	return "af-task/effort-" + effort + "/" + task
+	return "af-task/effort-" + strings.TrimPrefix(effort, "effort-") + "/" + task
 }
 
 // ownedBranch reports whether name is a branch agentflow created by convention.

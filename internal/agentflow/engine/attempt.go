@@ -196,6 +196,7 @@ func (e *Engine) Advance(ctx context.Context) error {
 		}
 		if err := e.completeEffort(ctx, p, ef); err != nil {
 			errs = append(errs, fmt.Errorf("effort %d: %w", ef.ID, err))
+			e.blockFailedRelease(ctx, p, ef, err)
 		}
 	}
 	if changed && e.deps.Kick != nil {

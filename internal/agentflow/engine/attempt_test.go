@@ -190,7 +190,7 @@ func TestC6_HappyPathLeavesTheUserTreeUntouched(t *testing.T) {
 		t.Fatalf("user repo changed (AC-PX1/AC-ST2):\n--- before\n%s\n--- after\n%s", before, after)
 	}
 	ef, _ := c.st.GetEffort(context.Background(), c.effort)
-	if ef.IntegrationBranch != "agentflow/"+effortName(c.effort) {
+	if ef.IntegrationBranch != "af/"+effortName(c.effort) {
 		t.Fatalf("integration branch = %q", ef.IntegrationBranch)
 	}
 	files := gitT(t, c.repo, "ls-tree", "-r", "--name-only", ef.IntegrationBranch)
@@ -210,7 +210,7 @@ func TestC6_HappyPathLeavesTheUserTreeUntouched(t *testing.T) {
 	}
 	// Every branch other than main is agentflow's integration branch: task
 	// branches were deleted with their worktrees.
-	if heads := gitT(t, c.repo, "for-each-ref", "--format=%(refname:short)", "refs/heads"); heads != "agentflow/"+effortName(c.effort)+"\nmain" {
+	if heads := gitT(t, c.repo, "for-each-ref", "--format=%(refname:short)", "refs/heads"); heads != "af/"+effortName(c.effort)+"\nmain" {
 		t.Fatalf("branches = %q", heads)
 	}
 	if wts := gitT(t, c.repo, "worktree", "list", "--porcelain"); strings.Count(wts, "worktree ") != 1 {
@@ -241,7 +241,7 @@ func TestC6_HappyPathLeavesTheUserTreeUntouched(t *testing.T) {
 		t.Fatalf("baseline commit = %q (%v), want the integration tip", commit, err)
 	}
 	cmds, err := c.eng.PushInstructions(context.Background(), c.effort)
-	if err != nil || !strings.Contains(strings.Join(cmds, "\n"), "git merge --no-ff 'agentflow/") {
+	if err != nil || !strings.Contains(strings.Join(cmds, "\n"), "git merge --no-ff 'af/") {
 		t.Fatalf("push instructions = %v (%v)", cmds, err)
 	}
 	// A completed effort leaves nothing to run: the project reads stopped, in
@@ -435,7 +435,7 @@ func TestLifecycle_RemoveTaskWorkKeepsUncommittedFiles(t *testing.T) {
 	if b, err := os.ReadFile(stray); err != nil || string(b) != "half done\n" {
 		t.Fatalf("uncommitted file was destroyed: %v %q", err, b)
 	}
-	if !strings.Contains(gitT(t, c.repo, "worktree", "list", "--porcelain"), "agentflow-task") {
+	if !strings.Contains(gitT(t, c.repo, "worktree", "list", "--porcelain"), "af-task") {
 		t.Fatal("the worktree should still be registered")
 	}
 

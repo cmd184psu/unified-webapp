@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -118,12 +117,10 @@ func TestCleanEndpointManualDeferredCleanup(t *testing.T) {
 	ef := decode[EffortView](t, e.ok("POST", "/api/projects/p1/efforts", map[string]any{"title": "src"}, http.StatusCreated))
 	e.ok("POST", "/api/projects/p1/efforts/"+itoa(ef.ID)+"/abandon", nil, http.StatusOK)
 	ctx := context.Background()
-	if err := e.st.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "off", "cleaner_mode": "script"}); err != nil {
+	if err := e.st.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "off", "cleaner_mode": "live"}); err != nil {
 		t.Fatal(err)
 	}
 	e.ok("POST", "/api/efforts/"+itoa(ef.ID)+"/clean", nil, http.StatusOK)
-	scriptPath := filepath.Join(e.dataDir, "cleanup-effort-"+itoa(ef.ID)+".sh")
-	if _, err := os.Stat(scriptPath); err != nil {
-		t.Fatalf("manual clean did not produce plan script: %v", err)
-	}
+	// The manual clean ran in process: the effort's rows are gone.
+	e.ok("GET", "/api/projects/p1/efforts/"+itoa(ef.ID), nil, http.StatusNotFound)
 }

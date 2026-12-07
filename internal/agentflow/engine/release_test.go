@@ -156,6 +156,12 @@ func TestNativeReleaseBlocksOnReviewGap(t *testing.T) {
 	c.script(1, reviewPass, nil)
 	c.fake.Script("reviewer", runner.Step{Reply: acceptOK}, runner.Step{Reply: acceptGap})
 	logReleaseFailure(t, c.st, c.eng, c.effort)
+	// The repair rounds are already used up, so the gap blocks the release.
+	for i := 0; i < 2; i++ {
+		if err := c.eng.noteEffort(ctx, SystemActor, eventReleaseGaps, c.effort, map[string]any{"round": i + 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	c.run()
 	waitFor(t, "release review gap", func() bool {
 		r, _ := c.eng.ReleaseStatus(ctx, c.effort)
@@ -225,4 +231,44 @@ func (x testReleaseExecutor) Execute(ctx context.Context, rc golane.RunContext, 
 		return StageResult{}, err
 	}
 	return releaseVerificationResult(verify.VerifyReport{Pass: true, Checks: []verify.Check{{Name: "test candidate checkout", Pass: true}}})
+}
+
+// A release review that finds gaps adds repair tasks (R1-n) instead of waiting
+// for a person (UNIFIED-47).
+func TestNativeReleaseGapsBecomeRepairTasks(t *testing.T) {
+	ctx := context.Background()
+	c := newChainRun(t, []string{"test -r README"}, chainDefs()[:1])
+	c.eng.deps.Verify = testReleaseExecutor{eng: c.eng}
+	c.frd()
+	if _, err := c.st.ApproveDoc(ctx, "owner", c.effort, model.DocFRD, 1); err != nil {
+		t.Fatal(err)
+	}
+	p, err := c.st.GetProject(ctx, c.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.ReleaseBranch = releaseTestBranch
+	if err := c.st.UpdateProject(ctx, "owner", p); err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, c.repo, "branch", releaseTestBranch)
+	c.script(1, reviewPass, nil)
+	c.fake.Script("reviewer", runner.Step{Reply: acceptOK}, runner.Step{Reply: acceptGap})
+	logReleaseFailure(t, c.st, c.eng, c.effort)
+	c.run()
+	waitFor(t, "a repair task for the release gap", func() bool {
+		tasks, err := c.st.ListTasks(ctx, c.effort)
+		if err != nil {
+			return false
+		}
+		for _, tk := range tasks {
+			if strings.HasPrefix(tk.Key, "R1-") {
+				return true
+			}
+		}
+		return false
+	})
+	if evs, err := c.eng.effortEvents(ctx, c.effort, eventReleaseGaps); err != nil || len(evs) != 1 {
+		t.Fatalf("release.gaps events = %d, %v", len(evs), err)
+	}
 }

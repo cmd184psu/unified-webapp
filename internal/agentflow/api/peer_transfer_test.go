@@ -92,6 +92,8 @@ func (n *transferNode) restart() {
 	}
 	s, err := store.Open(filepath.Join(n.dir, "agentflow.db"))
 	moveMust(n.t, err)
+	// Cleanup deletes an effort's rows; these tests are about moves, not cleanup.
+	moveMust(n.t, s.UpdateSettings(context.Background(), "t", map[string]string{"cleanup_after_merge": "off"}))
 	git, err := gitsvc.New(n.dir)
 	moveMust(n.t, err)
 	cfg := config.TaskmasterConfig{StaticDir: n.dir, DBPath: filepath.Join(n.dir, "tm.db"), ProgressIntervalMs: 50}

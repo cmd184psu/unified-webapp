@@ -123,6 +123,8 @@ var migrations = []migration{
 	{73, migration73SQL},
 	{74, migration74SQL},
 	{75, migration75SQL},
+	// The script cleaner is gone: cleanup runs in process, so a stored 'script' becomes 'live'.
+	{76, `UPDATE settings SET value = 'live' WHERE key = 'cleaner_mode' AND value <> 'live';`},
 }
 
 // migration51SQL (AF-22) adds the decision_inbox table: pending ruling additions

@@ -13,8 +13,8 @@ func TestCleanupSettingsGlobalDefaultsAndValidation(t *testing.T) {
 	if !got.CleanupAfterMerge {
 		t.Fatalf("default CleanupAfterMerge = false, want true")
 	}
-	if got.CleanerMode != "script" {
-		t.Fatalf("default CleanerMode = %q, want script", got.CleanerMode)
+	if got.CleanerMode != "live" {
+		t.Fatalf("default CleanerMode = %q, want live", got.CleanerMode)
 	}
 	if err := s.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "off", "cleaner_mode": "live"}); err != nil {
 		t.Fatal(err)
@@ -33,7 +33,7 @@ func TestCleanupSettingsGlobalDefaultsAndValidation(t *testing.T) {
 
 func TestCleanupSettingsProjectOverrideAndInheritance(t *testing.T) {
 	s, _ := openTemp(t)
-	if err := s.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "on", "cleaner_mode": "script"}); err != nil {
+	if err := s.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "on", "cleaner_mode": "live"}); err != nil {
 		t.Fatal(err)
 	}
 	repo := mkRepo(t)
@@ -56,7 +56,7 @@ func TestCleanupSettingsProjectOverrideAndInheritance(t *testing.T) {
 		t.Fatal(err)
 	}
 	effq, _ := s.EffectiveSettings(ctx, "q")
-	if !effq.CleanupAfterMerge || effq.CleanerMode != "script" {
+	if !effq.CleanupAfterMerge || effq.CleanerMode != "live" {
 		t.Fatalf("inheritance failed: %+v", effq)
 	}
 	// invalid project override is rejected.
@@ -68,8 +68,8 @@ func TestCleanupSettingsProjectOverrideAndInheritance(t *testing.T) {
 
 func TestCleanupSettingsEffortPrecedenceAndInheritance(t *testing.T) {
 	s, _ := openTemp(t)
-	// global: on / script
-	if err := s.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "on", "cleaner_mode": "script"}); err != nil {
+	// global: on / live
+	if err := s.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "on", "cleaner_mode": "live"}); err != nil {
 		t.Fatal(err)
 	}
 	repo := mkRepo(t)
@@ -129,8 +129,8 @@ func TestCleanupSettingsEffortPrecedenceAndInheritance(t *testing.T) {
 	if !res.CleanupAfterMerge {
 		t.Fatal("empty effort did not inherit global on")
 	}
-	if res.CleanerMode != "script" {
-		t.Fatalf("CleanerMode = %q, want script (global)", res.CleanerMode)
+	if res.CleanerMode != "live" {
+		t.Fatalf("CleanerMode = %q, want live (global)", res.CleanerMode)
 	}
 }
 
@@ -171,15 +171,15 @@ func TestCleanupSettingsPureResolvers(t *testing.T) {
 		t.Fatal("invalid value accepted")
 	}
 	// cleaner mode
-	cm, err := resolveCleanerMode("script", "live")
+	cm, err := resolveCleanerMode("live", "live")
 	if err != nil || cm != "live" {
 		t.Fatalf("resolveCleanerMode = %q, %v; want live", cm, err)
 	}
 	cm, err = resolveCleanerMode("", "")
-	if err != nil || cm != "script" {
-		t.Fatalf("default cleaner mode = %q, %v; want script", cm, err)
+	if err != nil || cm != "live" {
+		t.Fatalf("default cleaner mode = %q, %v; want live", cm, err)
 	}
-	if _, err := resolveCleanerMode("script", "fast"); err == nil {
+	if _, err := resolveCleanerMode("live", "fast"); err == nil {
 		t.Fatal("invalid cleaner mode accepted")
 	}
 }

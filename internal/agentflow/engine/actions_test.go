@@ -223,7 +223,7 @@ func TestC9_AbandonEffortRunsCleanup(t *testing.T) {
 func TestC9_AbandonEffortCleanupSkippedWhenOff(t *testing.T) {
 	ctx := context.Background()
 	c := haltedRun(t, chainDefs()[:1])
-	if err := c.st.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "off", "cleaner_mode": "script"}); err != nil {
+	if err := c.st.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "off", "cleaner_mode": "live"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.eng.AbandonEffort(ctx, "alice", c.effort); err != nil {

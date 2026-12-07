@@ -325,6 +325,13 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64, opts ...any) err
 				if g == nil {
 					return nil
 				}
+				// The worktree is gone now, so the branches the release already
+				// contains (an adopted feature branch and its markers, the remote
+				// copy) can be retired; the cleaner is about to delete the rows that
+				// would let the sweep do it later.
+				if !proj.KeepMergedBranches && releaseBranch != "" {
+					_ = e.retireEffortBranches(ctx, proj, ef)
+				}
 				if g.IsAdopted(ctx, proj.RepoPath, branch) {
 					_ = g.ReleaseAdoption(ctx, proj.RepoPath, branch)
 					return nil
@@ -445,42 +452,10 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64, opts ...any) err
 		removedPaths = append(removedPaths, a.Path)
 	}
 
-	// Resolve the cleaner mode that governs this pass (default script).
-	mode := ""
-	if st, lerr := s.ResolveCleanupSettings(ctx, effort); lerr == nil {
-		mode = st.CleanerMode
-	}
-	if strings.TrimSpace(mode) == "" {
-		mode = "script"
-	}
+	// The cleaner runs in process with the plan's guards; there is no script.
+	mode := "live"
 
-	if mode == "script" {
-		// Script mode: delete nothing. Write the plan as a script the owner
-		// runs by hand; record the summary (nothing freed yet) and stop.
-		if _, werr := WriteCleanScript(e.deps.DataDir, plan); werr != nil {
-			return werr
-		}
-		cs := CleanSummary{
-			EffortID:     effort,
-			BytesFreed:   0,
-			Leftovers:    nil,
-			Removed:      removedPaths,
-			RemovedPaths: removedPaths,
-			Paths:        removedPaths,
-			Mode:         mode,
-			CleanerMode:  mode,
-		}
-		_ = e.storeCleanSummary(ctx, effort, cs)
-		// Also drop the run-style summary so the API/effort page can read it.
-		if f, cerr := os.Create(filepath.Join(e.deps.DataDir, "cleanplan-summary.json")); cerr == nil {
-			enc := json.NewEncoder(f)
-			_ = enc.Encode(CleanPlanRunResult{BytesFreed: 0, Leftovers: nil})
-			f.Close()
-		}
-		return nil
-	}
-
-	// Live mode: execute the same plan in process with the same guards.
+	// Execute the plan in process with the plan's guards.
 	res, err := e.runCleanPlanResult(ctx, e.deps.DataDir, plan)
 	if err != nil {
 		return err

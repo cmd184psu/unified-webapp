@@ -281,8 +281,10 @@ func TestH14_QueueThatKeepsLeavingARequirementUncitedHalts(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.waitStatus(model.EffortPlanApproved)
-	if n := len(f.fake.CallsFor("compiler")); n != 3 {
-		t.Fatalf("compiler calls = %d, want 3 (the compile and two retries)", n)
+	// The same uncovered requirement twice in a row halts the compile (effort
+	// 113 T005): the compile and one retry, not a third identical try.
+	if n := len(f.fake.CallsFor("compiler")); n != 2 {
+		t.Fatalf("compiler calls = %d, want 2 (the compile and one retry)", n)
 	}
 }
 

@@ -66,6 +66,10 @@ func newEnv(t *testing.T, opt envOpt) *env {
 	if e.st, err = store.Open(filepath.Join(e.dataDir, "agentflow.db")); err != nil {
 		t.Fatal(err)
 	}
+	// Cleanup deletes an effort's rows; tests that are not about it keep them.
+	if err := e.st.UpdateSettings(context.Background(), "t", map[string]string{"cleanup_after_merge": "off"}); err != nil {
+		t.Fatal(err)
+	}
 	git, err := gitsvc.New(e.dataDir)
 	if err != nil {
 		t.Fatal(err)
