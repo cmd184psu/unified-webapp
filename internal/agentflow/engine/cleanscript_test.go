@@ -316,3 +316,32 @@ func TestCleanScriptEligibilityChangedAfterRenderingPreservesFiles(t *testing.T)
 		t.Fatalf("eligibility change did not preserve file: %v", err)
 	}
 }
+
+// A stage home holding a read-only Go module cache must be removed by the
+// script (it runs under set -e), not abort it.
+func TestCleanScriptRemovesReadOnlyTrees(t *testing.T) {
+	data := t.TempDir()
+	p := filepath.Join(data, "stages", "7")
+	mod := filepath.Join(p, "home", "go", "pkg", "mod", "x.org", "m@v1")
+	if err := os.MkdirAll(mod, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mod, "a_test.go"), []byte("package m"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{mod, filepath.Dir(mod), filepath.Join(p, "home", "go", "pkg", "mod")} {
+		if err := os.Chmod(d, 0o555); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		_ = filepath.WalkDir(data, func(q string, d os.DirEntry, _ error) error { _ = os.Chmod(q, 0o755); return nil })
+	})
+	script := tempScriptAt(t, data, CleanPlan{EffortID: 6, Actions: []CleanAction{{Kind: CleanRemovePath, Path: p}}})
+	if out, err := exec.Command("sh", script).CombinedOutput(); err != nil {
+		t.Fatalf("sh %s: %v\n%s", script, err, out)
+	}
+	if _, err := os.Stat(p); !os.IsNotExist(err) {
+		t.Fatalf("read-only stage home remains: %v", err)
+	}
+}

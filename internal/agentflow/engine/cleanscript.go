@@ -104,6 +104,8 @@ func WriteCleanScript(dataDir string, plan CleanPlan) (string, error) {
 			b.WriteString("  if [ -d \"$_p\" ]; then\n")
 			b.WriteString("    k=$(du -k \"$_p\" | tail -n 1 | cut -f 1)\n")
 			b.WriteString("    bytes=$((bytes + k * 1024))\n")
+			// Go makes module caches read-only; rm -rf (under set -e) would stop here.
+			b.WriteString("    chmod -R u+w \"$_p\" 2>/dev/null || true\n")
 			b.WriteString("    rm -rf \"$_p\"\n")
 			b.WriteString("  elif [ -e \"$_p\" ]; then\n")
 			b.WriteString("    bytes=$((bytes + $(wc -c < \"$_p\")))\n")
@@ -122,6 +124,8 @@ func WriteCleanScript(dataDir string, plan CleanPlan) (string, error) {
 			}
 			fmt.Fprintf(&b, "if [ \"$_ok\" = \"1\" ]; then\n")
 			if repo != "" {
+				// A worktree removed above still holds its branch until pruned.
+				fmt.Fprintf(&b, "  git -C %s worktree prune >/dev/null 2>&1 || true\n", shellQuote(repo))
 				fmt.Fprintf(&b, "  git -C %s branch -D %s >/dev/null 2>&1 || true\n", shellQuote(repo), shellQuote(a.Branch))
 			} else {
 				fmt.Fprintf(&b, "  git branch -D %s >/dev/null 2>&1 || true\n", shellQuote(a.Branch))

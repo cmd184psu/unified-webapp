@@ -62,12 +62,12 @@ var ErrNotSeat = errors.New("not an open seat stage")
 // Test-tunable reroute windows for a blocked seat. A zero value falls back to
 // the effort's stall_minutes (in stallUnit) for that seat's project.
 var (
-	seatRerouteWindow            time.Duration
-	seatBlockedRerouteWindow     time.Duration
-	seatBlockRerouteWindow       time.Duration
-	seatRerouteMinutes           int
-	seatBlockedRerouteMinutes    int
-	seatBlockRerouteMinutes      int
+	seatRerouteWindow         time.Duration
+	seatBlockedRerouteWindow  time.Duration
+	seatBlockRerouteWindow    time.Duration
+	seatRerouteMinutes        int
+	seatBlockedRerouteMinutes int
+	seatBlockRerouteMinutes   int
 )
 
 // seatBlockTracker remembers, per engine, which seat stages are currently blocked
