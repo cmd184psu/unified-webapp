@@ -13,6 +13,9 @@ const (
 	// SeatSilent: the seat has shown nothing for longer than the role's budget. A
 	// seat is never retried for silence; the owner looks at it.
 	SeatSilent = "seat_silent"
+	// SeatBlocked: the seat has made no progress (idle, a blocked screen, or nudges
+	// exhausted) and needs the owner.
+	SeatBlocked = "seat_blocked"
 )
 
 // SeatNotice is one seat stage that needs the owner.

@@ -13,7 +13,22 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
 	"cmd184psu/unified-webapp/internal/agentflow/schema"
+	"reflect"
 )
+
+// setField sets an exported field by name when it exists, so tests stay compilable against
+// older builds that lack the field.
+func setField(v interface{}, name string, val interface{}) {
+	rv := reflect.ValueOf(v)
+	if rv.Kind() == reflect.Ptr {
+		rv = rv.Elem()
+	}
+	f := rv.FieldByName(name)
+	if !f.IsValid() || !f.CanSet() {
+		return
+	}
+	f.Set(reflect.ValueOf(val))
+}
 
 func fakeSeat(t *testing.T, fm *mux.Fake, mode string, env map[string]string) *Adapter {
 	t.Helper()
@@ -472,6 +487,57 @@ func TestACancelledSeatDropsItsLoginCopy(t *testing.T) {
 	if _, err := os.Stat(loginCopy(req)); err == nil {
 		t.Fatal("a cancelled stage must not keep the login copy")
 	}
+}
+
+// An interactive seat that shows no screen or report change for the idle window is reported blocked.
+func TestSeatBlockedOnIdle(t *testing.T) {
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	a := fakeSeat(t, fm, "silent", nil)
+	setField(a, "IdleTimeout", 30*time.Millisecond)
+	req := seatReq(t, "worker")
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := runAsync(a, ctx, req)
+	waitFor(t, "the blocked notice", func() bool {
+		n, ok := a.Board.Get(42)
+		return ok && n.Kind == "seat_blocked"
+	})
+	select {
+	case o := <-ch:
+		t.Fatalf("blocked ended the stage: %+v", o)
+	default:
+	}
+	cancel()
+	get(t, ch)
+}
+
+// A screen matching a profile blocked_texts entry raises a SeatBlocked notice at once.
+func TestSeatBlockedOnBlockedText(t *testing.T) {
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	a := fakeSeat(t, fm, "silent", nil)
+	base := a.Profiles
+	a.Profiles = func(ctx context.Context) map[string]Profile {
+		ps := base(ctx)
+		p := ps["fake"]
+		setField(&p, "BlockedTexts", []string{"fake seat ready"})
+		ps["fake"] = p
+		return ps
+	}
+	req := seatReq(t, "worker")
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := runAsync(a, ctx, req)
+	waitFor(t, "the blocked notice", func() bool {
+		n, ok := a.Board.Get(42)
+		return ok && n.Kind == "seat_blocked"
+	})
+	select {
+	case o := <-ch:
+		t.Fatalf("blocked ended the stage: %+v", o)
+	default:
+	}
+	cancel()
+	get(t, ch)
 }
 
 // A detached seat keeps its login (the next process adopts it); sweeping its session once the
