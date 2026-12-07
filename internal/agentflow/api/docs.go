@@ -31,6 +31,7 @@ func (a *API) registerDocs(mux muxer) {
 	mux.HandleFunc("GET "+e+"/plan/revisions", a.listRevisions(model.DocPlan))
 	mux.HandleFunc("GET "+e+"/plan/revisions/{n}", a.getDoc(model.DocPlan, true))
 	mux.HandleFunc("POST "+e+"/plan/approve", a.approvePlan)
+	mux.HandleFunc("POST "+e+"/plan/reopen", a.reopenPlan)
 }
 
 // DocView is one revision of an effort's FRD or plan. Approved marks the
@@ -321,6 +322,21 @@ func (a *API) approvePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.deps.Engine.ApprovePlan(r.Context(), actorOf(r), ef.ID); err != nil {
+		writeErr(w, err)
+		return
+	}
+	a.emit("effort.update", map[string]any{"project": ef.Project, "effort": ef.ID})
+	a.respondEffort(w, r, ef.ID, http.StatusOK)
+}
+
+// reopenPlan returns an effort to plan_ready so its plan can be edited and
+// regenerated. The engine decides which prior states may reopen.
+func (a *API) reopenPlan(w http.ResponseWriter, r *http.Request) {
+	ef, ok := a.loadEffort(w, r)
+	if !ok {
+		return
+	}
+	if err := a.deps.Engine.ReopenPlan(r.Context(), actorOf(r), ef.ID); err != nil {
 		writeErr(w, err)
 		return
 	}

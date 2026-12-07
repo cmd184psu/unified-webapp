@@ -14,6 +14,7 @@ import (
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 const (
@@ -403,4 +404,48 @@ func TestDropAllProjects(t *testing.T) {
 		t.Fatalf("backends = %d, want %d kept", n, backends)
 	}
 	f.ok("POST", "/api/projects/_all_", map[string]any{"confirm": true}, http.StatusOK) // nothing left is not an error
+}
+
+// FR3: reopening a plan_approved effort returns 200 with the effort in plan_ready.
+func TestD3_PlanReopenFromPlanApprovedReturns200(t *testing.T) {
+	f := newFlow(t, envOpt{})
+	f.fake.Script("planner", runner.Step{Reply: planReply})
+	f.fake.Script("architect", runner.Step{Reply: approveReply})
+	f.fake.Script("critic", runner.Step{Reply: approveReply})
+	f.ok("PUT", f.base+"/frd", frdBody, http.StatusOK)
+	f.ok("POST", f.base+"/plan/generate", nil, http.StatusAccepted)
+	f.waitStatus(model.EffortPlanReady)
+
+	pv := decode[struct {
+		Revision int `json:"revision"`
+	}](t, f.ok("GET", f.base+"/plan", nil, http.StatusOK))
+	if _, err := f.st.ApproveDoc(t.Context(), "alice", f.effort, model.DocPlan, pv.Revision); err != nil {
+		t.Fatal(err)
+	}
+	approved := model.EffortPlanApproved
+	if _, err := f.st.UpdateEffort(t.Context(), "alice", f.effort, store.EffortPatch{Status: &approved}); err != nil {
+		t.Fatal(err)
+	}
+	if s := f.effortStatus(); s != model.EffortPlanApproved {
+		t.Fatalf("status = %s, want %s", s, model.EffortPlanApproved)
+	}
+
+	raw := f.ok("POST", f.base+"/plan/reopen", nil, http.StatusOK)
+	ev := decode[EffortView](t, raw)
+	if ev.Status != model.EffortPlanReady {
+		t.Fatalf("status = %s, want %s", ev.Status, model.EffortPlanReady)
+	}
+	if s := f.effortStatus(); s != model.EffortPlanReady {
+		t.Fatalf("status = %s, want %s", s, model.EffortPlanReady)
+	}
+}
+
+// FR3: reopening a queue_draft effort that never halted a compile returns 409.
+func TestD3_PlanReopenQueueDraftNoHaltReturns409(t *testing.T) {
+	f := newFlow(t, envOpt{})
+	f.planAndCompile()
+	f.ok("POST", f.base+"/plan/reopen", nil, http.StatusConflict)
+	if s := f.effortStatus(); s != model.EffortQueueDraft {
+		t.Fatalf("status = %s, want %s", s, model.EffortQueueDraft)
+	}
 }
