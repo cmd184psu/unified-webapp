@@ -80,12 +80,23 @@ func (e *Engine) Retry(ctx context.Context, actor string, task int64, clean bool
 		if st := status[t.Key]; !st.Halted() {
 			return fmt.Errorf("task %d is %s, not halted: %w", task, st, store.ErrConflict)
 		}
-		if err := e.removeTaskWork(ctx, proj, ef, t); err != nil {
+		// Rebuild and verify the worktree at the current integration head
+		// (D9, FR6) instead of the legacy remove-and-reset path. A refused
+		// retry parks the task in needs repair and returns its reason; the
+		// counters are not reset and the dispatcher is not woken.
+		if err := e.retryClean(ctx, task); err != nil {
 			return err
 		}
+		// retryClean may have cleared a needs-repair reason that was the only
+		// thing keeping a no-attempt task halted; in that case ResetTask has
+		// nothing to reset and reports ErrConflict, which is success here.
 	}
 	if err := s.ResetTask(ctx, actor, task, clean, e.limitsFor(set)); err != nil {
-		return err
+		// Only a clean retry that just rebuilt the worktree may legitimately
+		// find the task no longer halted (it had no attempts to reset).
+		if !(clean && errors.Is(err, store.ErrConflict)) {
+			return err
+		}
 	}
 	// ResetTask abandoned any open attempt; its stages must not run on.
 	for _, a := range atts {

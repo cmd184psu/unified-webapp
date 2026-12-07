@@ -85,8 +85,8 @@ func TestC9_ActionsChangeStatusAndAreAudited(t *testing.T) {
 				if st := c.taskStatus(); st != model.StatusReady {
 					t.Fatalf("status = %s, want ready", st)
 				}
-				if c.exists(c.eng.baseCommitFile(c.tasks[0].ID)) {
-					t.Fatal("base_commit survived a clean retry")
+				if !c.exists(c.eng.baseCommitFile(c.tasks[0].ID)) {
+					t.Fatal("base_commit missing after a clean retry")
 				}
 				// The first attempt after a clean retry is a normal one again.
 				c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork})
@@ -99,6 +99,7 @@ func TestC9_ActionsChangeStatusAndAreAudited(t *testing.T) {
 					t.Fatalf("attempts = %+v", as)
 				}
 			},
+			worktreeKept: true, branchKept: true,
 		},
 		{
 			name: "override unblocks the dependent", defs: chainDefs()[:2], halt: true,

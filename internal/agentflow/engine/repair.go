@@ -84,8 +84,11 @@ func (e *Engine) retryClean(ctx context.Context, task int64) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return e.needsRepair(ctx, task, "the task worktree could not be read: "+err.Error())
 	}
-	if err := g.DeleteBranch(ctx, proj.RepoPath, gitsvc.TaskBranch(name, tname)); err != nil && !errors.Is(err, gitsvc.ErrForbiddenRef) {
-		return e.needsRepair(ctx, task, "the task branch could not be deleted: "+err.Error())
+	branch := gitsvc.TaskBranch(name, tname)
+	if len(g.ExistingBranches(ctx, proj.RepoPath, []string{branch})) > 0 {
+		if err := g.DeleteBranch(ctx, proj.RepoPath, branch); err != nil && !errors.Is(err, gitsvc.ErrForbiddenRef) {
+			return e.needsRepair(ctx, task, "the task branch could not be deleted: "+err.Error())
+		}
 	}
 	nwt, err := g.AddTaskWorktree(ctx, proj.RepoPath, proj.Slug, name, tname, head.Commit)
 	if err != nil {
@@ -193,5 +196,7 @@ func (e *Engine) needsRepair(ctx context.Context, task int64, reason string) err
 	if err := e.deps.Store.SetNeedsRepair(ctx, task, reason); err != nil {
 		return err
 	}
-	return errors.New(reason)
+	// A refused retry is a conflict from the caller's point of view (the task
+	// stays halted), so the HTTP layer answers 409 instead of 500.
+	return fmt.Errorf("%s: %w", reason, store.ErrConflict)
 }
