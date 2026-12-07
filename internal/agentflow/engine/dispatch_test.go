@@ -962,3 +962,25 @@ func TestOwnedByOthersLeavesOutSharedTestFiles(t *testing.T) {
 		t.Fatalf("the shared test file must not be another task's: %v", got)
 	}
 }
+
+// A disk-pressure admission pause must refuse the dispatch before an attempt exists:
+// repeated passes used to open and abandon one attempt per tick.
+func TestDispatchOpensNoAttemptUnderDiskPressure(t *testing.T) {
+	h := newHarness(t)
+	h.widthZ = true
+	h.tweak = func(d *Deps) { d.StageHomeFreeSpace = func() (int64, error) { return 1, nil } }
+	h.start()
+	h.standard(1)
+	f := h.dispProject("gated", "any", indep(1))
+	h.startRun("gated")
+	for i := 0; i < 5; i++ {
+		_ = h.eng.DispatchOnce(context.Background()) // refused: admission is paused
+	}
+	atts, err := h.st.ListAttempts(context.Background(), f.tasks[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(atts) != 0 {
+		t.Fatalf("attempts = %d under disk pressure, want 0", len(atts))
+	}
+}

@@ -410,6 +410,11 @@ func (e *Engine) submitWork(ctx context.Context, v *view, ef model.Effort, hash 
 	if repair {
 		kind = model.AttemptRepair
 	}
+	// Do not open an attempt that Submit will refuse: a refused submit used to
+	// leave one abandoned attempt per tick and inflate the attempt number.
+	if err := e.submitAdmission(ctx); err != nil {
+		return err
+	}
 	att, err := s.StartAttempt(ctx, t.ID, kind, wt, pk.Model)
 	if err != nil {
 		return err

@@ -89,15 +89,21 @@ func kindForRole(role string) string {
 	return KindPlan
 }
 
+// submitAdmission is the load and disk gate every stage passes before it is
+// created. Callers that open state first (an attempt) check it first.
+func (e *Engine) submitAdmission(ctx context.Context) error {
+	if !e.LoadGateOK(ctx) {
+		return fmt.Errorf("load gate closed")
+	}
+	return e.checkStageDiskAdmission(ctx)
+}
+
 // Submit creates the stage row and submits its lane job as one step with
 // respect to reconciliation, which would otherwise see the new row without a
 // job and close it as lost. p.Stage is filled in. If the job cannot be
 // submitted the stage is closed as infra:crash.
 func (e *Engine) Submit(ctx context.Context, laneName string, sp store.StageSpec, p StagePayload) (model.Stage, golane.Job, error) {
-	if !e.LoadGateOK(ctx) {
-		return model.Stage{}, golane.Job{}, fmt.Errorf("load gate closed")
-	}
-	if err := e.checkStageDiskAdmission(ctx); err != nil {
+	if err := e.submitAdmission(ctx); err != nil {
 		return model.Stage{}, golane.Job{}, err
 	}
 	e.submitMu.RLock()
