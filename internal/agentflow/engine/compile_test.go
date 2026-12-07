@@ -401,6 +401,46 @@ func TestFR5_ApproveQueueDoesNotStartRunForPlainEffort(t *testing.T) {
 	}
 }
 
+// FR6: a halted compile leaves PlanView.Waiting naming the cause and the
+// clearing action; starting a compile again clears it.
+func TestFR6_HaltedCompileSetsWaitingReasonAndCompileClearsIt(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	ctx := context.Background()
+	f.approvedPlan()
+	bad := `{"tasks":[{"id":"T001","phase":"P1","title":"t","prompt":"p","acceptance":["it answers"],"files_touched":["a.txt"]}]}`
+	f.fake.Script("compiler", runner.Step{Reply: bad}, runner.Step{Reply: bad}, runner.Step{Reply: compileClean})
+	f.startEngine()
+	if err := f.eng.Compile(ctx, "alice", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "compile halted", func() bool {
+		st := f.effortStages("compiler")
+		return len(st) == 2 && st[1].State == model.StageDone && f.status() == model.EffortPlanApproved
+	})
+	pv, err := f.eng.PlanView(ctx, f.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(pv.Waiting, "compile halted") {
+		t.Fatalf("waiting = %q, want halt cause", pv.Waiting)
+	}
+	if !strings.Contains(pv.Waiting, "opening the plan again or pressing Compile") {
+		t.Fatalf("waiting = %q, want clearing action", pv.Waiting)
+	}
+	if err := f.eng.Compile(ctx, "alice", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(model.EffortQueueDraft)
+	pv, err = f.eng.PlanView(ctx, f.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pv.Waiting != "" {
+		t.Fatalf("waiting = %q, want cleared", pv.Waiting)
+	}
+}
+
 // AC5: an imported, auto_start effort reaches run start after its FRD is
 // approved, with no further manual call.
 func TestAC5_ImportedApprovedFRDReachesRunStart(t *testing.T) {

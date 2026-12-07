@@ -275,6 +275,7 @@ func (e *Engine) startCompileLocked(ctx context.Context, actor string, effort in
 	}
 	switch ef.Status {
 	case model.EffortCompiling:
+		e.setPlanWaiting(effort, "")
 		return e.advanceCompile(ctx, p, ef)
 	case model.EffortPlanApproved, model.EffortQueueDraft:
 	default:
@@ -298,6 +299,7 @@ func (e *Engine) startCompileLocked(ctx context.Context, actor string, effort in
 	if ef, err = s.UpdateEffort(ctx, actor, effort, store.EffortPatch{Status: &compiling}); err != nil {
 		return err
 	}
+	e.setPlanWaiting(effort, "")
 	return e.advanceCompile(ctx, p, ef)
 }
 
@@ -502,7 +504,7 @@ func (e *Engine) haltCompile(ctx context.Context, ef model.Effort, last model.St
 	if _, err := e.deps.Store.UpdateEffort(ctx, SystemActor, ef.ID, store.EffortPatch{Status: &back}); err != nil {
 		return err
 	}
-	e.setPlanWaiting(ef.ID, "compile halted: "+reason)
+	e.setPlanWaiting(ef.ID, "compile halted: "+reason+"; clear it by opening the plan again or pressing Compile")
 	return e.noteEffort(ctx, SystemActor, eventCompileHalted, ef.ID, map[string]any{"stage": last.ID, "reason": reason, "found": ids, "ids": ids, "found_ids": ids})
 }
 
