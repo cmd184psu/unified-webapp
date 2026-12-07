@@ -12,8 +12,9 @@ import (
 // BackendModel is one model a backend serves. Paid marks a model that costs
 // money even on an otherwise free backend (MB5).
 type BackendModel struct {
-	Model string
-	Paid  bool
+	Model  string
+	Family string
+	Paid   bool
 	// MaxConcurrent caps how many stages may run this model at once on the
 	// backend (PX5); 0 means only the backend's slots limit it.
 	MaxConcurrent int
@@ -177,9 +178,27 @@ func b2i(b bool) int {
 
 func insertModels(ctx context.Context, tx *sql.Tx, b Backend) error {
 	for _, m := range b.Models {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO backend_models (backend, model, paid, max_concurrent, context_tokens, tier, tools, window_tokens, window_source, too_big) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			b.Name, m.Model, b2i(m.Paid), m.MaxConcurrent, m.ContextTokens, m.Tier, m.Tools, m.WindowTokens, m.WindowSource, b2i(m.TooBig)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO backend_models (backend, model, family, paid, max_concurrent, context_tokens, tier, tools, window_tokens, window_source, too_big) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			b.Name, m.Model, m.Family, b2i(m.Paid), m.MaxConcurrent, m.ContextTokens, m.Tier, m.Tools, m.WindowTokens, m.WindowSource, b2i(m.TooBig)); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// validateBackendFamilies checks that every non-empty model family names a row
+// of the families table. It uses the store's database.
+func (s *Store) validateBackendFamilies(ctx context.Context, b Backend) error {
+	for _, m := range b.Models {
+		if m.Family == "" {
+			continue
+		}
+		var n int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM families WHERE name = ?`, m.Family).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return Invalid("family", fmt.Sprintf("model %q: family %q is not a known family", m.Model, m.Family))
 		}
 	}
 	return nil
@@ -189,6 +208,9 @@ func insertModels(ctx context.Context, tx *sql.Tx, b Backend) error {
 // (including a retired one) returns ErrConflict.
 func (s *Store) CreateBackend(ctx context.Context, actor string, b Backend) error {
 	if err := validateBackend(b); err != nil {
+		return err
+	}
+	if err := s.validateBackendFamilies(ctx, b); err != nil {
 		return err
 	}
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
@@ -220,6 +242,9 @@ func (s *Store) CreateBackend(ctx context.Context, actor string, b Backend) erro
 // candidate list still uses.
 func (s *Store) UpdateBackend(ctx context.Context, actor string, b Backend) error {
 	if err := validateBackend(b); err != nil {
+		return err
+	}
+	if err := s.validateBackendFamilies(ctx, b); err != nil {
 		return err
 	}
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
@@ -424,14 +449,14 @@ func loadBackends(ctx context.Context, q querier, name string) ([]Backend, error
 	// The single connection serves one result set at a time, so models are
 	// read after the backend rows are closed.
 	for i := range out {
-		mrows, err := q.QueryContext(ctx, `SELECT model, paid, max_concurrent, context_tokens, tier, tools, window_tokens, window_source, too_big FROM backend_models WHERE backend = ? ORDER BY model`, out[i].Name)
+		mrows, err := q.QueryContext(ctx, `SELECT model, family, paid, max_concurrent, context_tokens, tier, tools, window_tokens, window_source, too_big FROM backend_models WHERE backend = ? ORDER BY model`, out[i].Name)
 		if err != nil {
 			return nil, err
 		}
 		for mrows.Next() {
 			var m BackendModel
 			var paid, tooBig int
-			if err := mrows.Scan(&m.Model, &paid, &m.MaxConcurrent, &m.ContextTokens, &m.Tier, &m.Tools, &m.WindowTokens, &m.WindowSource, &tooBig); err != nil {
+			if err := mrows.Scan(&m.Model, &m.Family, &paid, &m.MaxConcurrent, &m.ContextTokens, &m.Tier, &m.Tools, &m.WindowTokens, &m.WindowSource, &tooBig); err != nil {
 				mrows.Close()
 				return nil, err
 			}
