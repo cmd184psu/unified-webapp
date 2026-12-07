@@ -205,11 +205,22 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64) error {
 				Path:  rp,
 				Guard: pathGuard(rp),
 				Do: func(ctx context.Context) error {
-					err := g.RemoveReviewWorktree(ctx, proj.RepoPath, rp)
-					if err != nil && !errors.Is(err, gitsvc.ErrNotRegistered) {
-						return err
+					if g == nil {
+						return os.RemoveAll(rp)
 					}
-					return nil
+					if !abandoned && releaseBranch != "" {
+						if hi, herr := g.Head(ctx, rp); herr == nil && strings.TrimSpace(hi.Commit) != "" {
+							ok, aerr := gitAncestor(ctx, proj.RepoPath, hi.Commit, "refs/heads/"+releaseBranch)
+							if aerr != nil || !ok {
+								return fmt.Errorf("worktree HEAD %s is not reachable from release branch %s", hi.Commit, releaseBranch)
+							}
+						}
+					}
+					err := g.RemoveReviewWorktree(ctx, proj.RepoPath, rp)
+					if errors.Is(err, gitsvc.ErrNotRegistered) {
+						return nil
+					}
+					return err
 				},
 			})
 		}
@@ -231,13 +242,21 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64) error {
 			Guard: pathGuard(wt),
 			Do: func(ctx context.Context) error {
 				if g == nil {
-					return nil
+					return os.RemoveAll(wt)
+				}
+				if !abandoned && releaseBranch != "" {
+					if hi, herr := g.Head(ctx, wt); herr == nil && strings.TrimSpace(hi.Commit) != "" {
+						ok, aerr := gitAncestor(ctx, proj.RepoPath, hi.Commit, "refs/heads/"+releaseBranch)
+						if aerr != nil || !ok {
+							return fmt.Errorf("worktree HEAD %s is not reachable from release branch %s", hi.Commit, releaseBranch)
+						}
+					}
 				}
 				err := g.RemoveWorktree(ctx, proj.RepoPath, wt)
-				if err != nil && !errors.Is(err, gitsvc.ErrNotRegistered) && !keptDirty(err) {
-					return err
+				if errors.Is(err, gitsvc.ErrNotRegistered) {
+					return nil
 				}
-				return nil
+				return err
 			},
 		})
 		branch := gitsvc.TaskBranch(effortName(effort), taskName(t))
@@ -270,11 +289,22 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64) error {
 				Path:  intWT,
 				Guard: pathGuard(intWT),
 				Do: func(ctx context.Context) error {
-					err := g.RemoveWorktree(ctx, proj.RepoPath, intWT)
-					if err != nil && !errors.Is(err, gitsvc.ErrNotRegistered) && !keptDirty(err) {
-						return err
+					if g == nil {
+						return os.RemoveAll(intWT)
 					}
-					return nil
+					if !abandoned && releaseBranch != "" {
+						if hi, herr := g.Head(ctx, intWT); herr == nil && strings.TrimSpace(hi.Commit) != "" {
+							ok, aerr := gitAncestor(ctx, proj.RepoPath, hi.Commit, "refs/heads/"+releaseBranch)
+							if aerr != nil || !ok {
+								return fmt.Errorf("worktree HEAD %s is not reachable from release branch %s", hi.Commit, releaseBranch)
+							}
+						}
+					}
+					err := g.RemoveWorktree(ctx, proj.RepoPath, intWT)
+					if errors.Is(err, gitsvc.ErrNotRegistered) {
+						return nil
+					}
+					return err
 				},
 			})
 		}
@@ -306,6 +336,13 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64) error {
 		Kind:  CleanRemovePath,
 		Path:  wtRoot,
 		Guard: pathGuard(wtRoot),
+		Do: func(ctx context.Context) error {
+			err := os.Remove(wtRoot)
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		},
 	})
 
 	// Queue and result files for the effort.
