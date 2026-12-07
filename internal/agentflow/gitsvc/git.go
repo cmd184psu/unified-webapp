@@ -325,19 +325,30 @@ func (s *Service) Fetch(ctx context.Context, repo string) error {
 }
 
 // BranchTip returns the commit a branch names, preferring the freshly fetched
-// origin copy and falling back to the local branch. base is a plain branch
-// name such as feature/diplomacy-screen; empty means HEAD.
+// origin copy and falling back to the local branch. When the local branch is
+// ahead of origin (origin's tip is one of its ancestors, as after a hand merge
+// that was not pushed), the local tip is returned so new efforts build on it.
+// base is a plain branch name such as feature/diplomacy-screen; empty means HEAD.
 func (s *Service) BranchTip(ctx context.Context, repo, base string) (string, error) {
 	if base == "" {
 		h, err := s.Head(ctx, repo)
 		return h.Commit, err
 	}
-	for _, ref := range []string{"refs/remotes/origin/" + base, "refs/heads/" + base} {
-		if !strings.HasPrefix(base, "-") {
-			if sha, err := s.resolveCommit(ctx, repo, ref); err == nil {
-				return sha, nil
-			}
+	if strings.HasPrefix(base, "-") {
+		return "", fmt.Errorf("branch %q: %w", base, ErrNotFound)
+	}
+	remote, rerr := s.resolveCommit(ctx, repo, "refs/remotes/origin/"+base)
+	local, lerr := s.resolveCommit(ctx, repo, "refs/heads/"+base)
+	switch {
+	case rerr == nil && lerr == nil && remote != local:
+		if _, err := s.run(ctx, repo, "merge-base", "--is-ancestor", remote, local); err == nil {
+			return local, nil
 		}
+		return remote, nil
+	case rerr == nil:
+		return remote, nil
+	case lerr == nil:
+		return local, nil
 	}
 	return "", fmt.Errorf("branch %q: %w", base, ErrNotFound)
 }
