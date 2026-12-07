@@ -125,7 +125,7 @@ func TestADeafQueueSeatIsNudgedThreeTimesThenNeedsAttention(t *testing.T) {
 	ch := runAsync(a, ctx, req)
 	waitFor(t, "the attention notice", func() bool {
 		n, ok := a.Board.Get(42)
-		return ok && n.Kind == runner.SeatSilent && strings.Contains(n.Message, "nudged 3 times")
+		return ok && n.Kind == runner.SeatBlocked && strings.Contains(n.Message, "nudged 3 times")
 	})
 	time.Sleep(300 * time.Millisecond) // more than one nudge wait: no fourth nudge
 	if got := strings.Join(fm.TypedInto(ownerSession), "|"); !regexp.MustCompile(`^check your queue \(\d\d:\d\d:\d\d\)\|<Enter>\|<Enter>\|please take a look at your queue \(\d\d:\d\d:\d\d\)\|<Enter>\|<Enter>\|please check your queue for work \(\d\d:\d\d:\d\d\)\|<Enter>\|<Enter>$`).MatchString(got) {
@@ -393,7 +393,7 @@ func TestSilentSeatRaisesAttentionAfterTheLastNudge(t *testing.T) {
 	ch := runAsync(a, ctx, queueReq(t, "worker"))
 	waitFor(t, "the attention notice", func() bool {
 		n, ok := a.Board.Get(42)
-		return ok && n.Kind == runner.SeatSilent && strings.Contains(n.Message, "nudged 3 times")
+		return ok && n.Kind == runner.SeatBlocked && strings.Contains(n.Message, "nudged 3 times")
 	})
 	cancel()
 	get(t, ch)
@@ -499,6 +499,101 @@ func TestSeatBusyLooksOnlyAtTheBottomOfTheScreen(t *testing.T) {
 	}
 	if seatBusy(Profile{}, " working... ") {
 		t.Fatal("no busy texts configured: never busy")
+	}
+}
+
+// A queue seat whose compacted screen matches a profile blocked_texts entry raises a SeatBlocked notice.
+func TestQueueSeatBlockedOnBlockedText(t *testing.T) {
+	a, _, queue := queueSeat(t, "deaf")
+	a.Profiles = func(context.Context) map[string]Profile {
+		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+			BlockedTexts: []string{"owner seat idle"}}}
+	}
+	req := queueReq(t, "worker")
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := runAsync(a, ctx, req)
+	waitFor(t, "the blocked notice", func() bool {
+		n, ok := a.Board.Get(42)
+		return ok && n.Kind == runner.SeatBlocked
+	})
+	select {
+	case o := <-ch:
+		t.Fatalf("blocked ended the stage: %+v", o)
+	default:
+	}
+	cancel()
+	get(t, ch)
+}
+
+// A queue seat with repeated rejected RESULT files raises a SeatBlocked notice.
+func TestQueueSeatBlockedOnRepeatedRejectedResults(t *testing.T) {
+	a, _, _ := queueSeat(t, "deaf")
+	req := queueReq(t, "worker")
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := runAsync(a, ctx, req)
+	waitFor(t, "the queue state", func() bool {
+		_, ok := readQueueState(req.StageDir)
+		return ok
+	})
+	st, _ := readQueueState(req.StageDir)
+	if err := os.WriteFile(st.Result, []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the first rejected result", func() bool {
+		_, err := os.Stat(st.Result)
+		return err != nil
+	})
+	if err := os.WriteFile(st.Result, []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the blocked notice", func() bool {
+		n, ok := a.Board.Get(42)
+		return ok && n.Kind == runner.SeatBlocked
+	})
+	cancel()
+	get(t, ch)
+}
+
+// A single malformed RESULT file raises one parse-error notice, not a blocked one.
+func TestQueueSeatParseErrorAnnouncedOnce(t *testing.T) {
+	a, _, _ := queueSeat(t, "deaf")
+	req := queueReq(t, "worker")
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := runAsync(a, ctx, req)
+	waitFor(t, "the queue state", func() bool {
+		_, ok := readQueueState(req.StageDir)
+		return ok
+	})
+	st, _ := readQueueState(req.StageDir)
+	if err := os.WriteFile(st.Result, []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the parse-error notice", func() bool {
+		n, ok := a.Board.Get(42)
+		return ok && n.Kind == runner.SeatQuestion && strings.Contains(n.Message, "unreadable")
+	})
+	time.Sleep(50 * time.Millisecond)
+	if n, ok := a.Board.Get(42); ok && n.Kind == runner.SeatBlocked {
+		t.Fatalf("a single malformed result raised blocked: %+v", n)
+	}
+	cancel()
+	get(t, ch)
+}
+
+// Rejected RESULT files beyond the cap are removed, keeping the newest.
+func TestRejectedResultFilesAreCapped(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < 10; i++ {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("RESULT.rejected.%d.json", i)), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	capRejectedResults(dir)
+	if got := rejectedResultCount(dir); got != rejectedResultsKept {
+		t.Fatalf("rejected count = %d, want %d", got, rejectedResultsKept)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "RESULT.rejected.0.json")); err == nil {
+		t.Fatal("the oldest rejected file should have been removed")
 	}
 }
 

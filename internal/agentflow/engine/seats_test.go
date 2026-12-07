@@ -374,3 +374,118 @@ func TestStartSweepsOrphanSeats(t *testing.T) {
 		t.Fatalf("swept %v", seats.swept)
 	}
 }
+
+// A blocked seat writes seat.blocked once, even if watchSeats runs again.
+func TestSeatBlockedEventOncePerBlock(t *testing.T) {
+	seats := newFakeSeats()
+	c := newSeatChain(t, seats)
+	c.run()
+	waitUntil(t, "the seat call", func() bool { return seats.callCount() == 1 })
+	st := c.openSeatStage()
+	if st.ID == 0 {
+		t.Fatal("no open seat stage")
+	}
+	seats.board.Set(runner.SeatNotice{Stage: st.ID, Kind: runner.SeatBlocked, Message: "blocked", Since: time.Now()})
+	ctx := context.Background()
+	_, _ = c.eng.Attention(ctx)
+	_, _ = c.eng.Attention(ctx)
+	evs, err := c.st.ListEvents(ctx, "stage", strconv.FormatInt(st.ID, 10), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, ev := range evs {
+		if ev.Action == "seat.blocked" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("seat.blocked events = %d, want 1", n)
+	}
+}
+
+// A seat that recovers from a block writes seat.unblocked.
+func TestSeatUnblockedOnRecovery(t *testing.T) {
+	seats := newFakeSeats()
+	c := newSeatChain(t, seats)
+	c.run()
+	waitUntil(t, "the seat call", func() bool { return seats.callCount() == 1 })
+	st := c.openSeatStage()
+	if st.ID == 0 {
+		t.Fatal("no open seat stage")
+	}
+	seats.board.Set(runner.SeatNotice{Stage: st.ID, Kind: runner.SeatBlocked, Message: "blocked", Since: time.Now()})
+	ctx := context.Background()
+	_, _ = c.eng.Attention(ctx)
+	seats.board.Clear(st.ID)
+	_, _ = c.eng.Attention(ctx)
+	evs, err := c.st.ListEvents(ctx, "stage", strconv.FormatInt(st.ID, 10), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, ev := range evs {
+		if ev.Action == "seat.unblocked" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("seat.unblocked events = %d, want 1", n)
+	}
+}
+
+// A blocked seat shows up as a seat_blocked attention item.
+func TestSeatBlockedAttentionItem(t *testing.T) {
+	seats := newFakeSeats()
+	c := newSeatChain(t, seats)
+	c.run()
+	waitUntil(t, "the seat call", func() bool { return seats.callCount() == 1 })
+	st := c.openSeatStage()
+	if st.ID == 0 {
+		t.Fatal("no open seat stage")
+	}
+	seats.board.Set(runner.SeatNotice{Stage: st.ID, Kind: runner.SeatBlocked, Message: "blocked", Since: time.Now()})
+	ctx := context.Background()
+	items, err := c.eng.Attention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, it := range items {
+		if it.Kind == runner.SeatBlocked && it.Stage == st.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no seat_blocked attention item: %+v", items)
+	}
+}
+
+// A seat blocked longer than the reroute window is rerouted.
+func TestSeatBlockedReroutesAfterWindow(t *testing.T) {
+	old := stallUnit
+	stallUnit = 20 * time.Millisecond
+	t.Cleanup(func() { stallUnit = old })
+	seats := newFakeSeats()
+	c := newSeatChain(t, seats)
+	c.setLimits(map[string]string{"stall_minutes": "1"})
+	c.run()
+	waitUntil(t, "the seat call", func() bool { return seats.callCount() == 1 })
+	st := c.openSeatStage()
+	if st.ID == 0 {
+		t.Fatal("no open seat stage")
+	}
+	seats.board.Set(runner.SeatNotice{Stage: st.ID, Kind: runner.SeatBlocked, Message: "blocked", Since: time.Now().Add(-time.Second)})
+	ctx := context.Background()
+	_, _ = c.eng.Attention(ctx)
+	cur, _ := c.st.GetStage(ctx, st.ID)
+	if cur.State != model.StageDone || cur.Outcome != OutcomeInfraRerouted {
+		t.Fatalf("stage = %s %s, want done %s", cur.State, cur.Outcome, OutcomeInfraRerouted)
+	}
+	seats.mu.Lock()
+	killed := seats.killed[st.ID]
+	seats.mu.Unlock()
+	if !killed {
+		t.Fatal("the blocked seat was not stopped")
+	}
+}

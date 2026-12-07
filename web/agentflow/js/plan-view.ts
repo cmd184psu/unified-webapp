@@ -11,7 +11,7 @@ import { chip, h, replace, type Child } from './dom.js';
 import { isTransient, startPoll, subscribe, type AgentflowEvent } from './events.js';
 import { badge, button, section } from './forms.js';
 
-export type PlanDeps = Pick<typeof api, 'efforts' | 'plan' | 'planRounds' | 'planRevisions' | 'planRevision' | 'generatePlan' | 'approvePlan'> & {
+export type PlanDeps = Pick<typeof api, 'efforts' | 'plan' | 'planRounds' | 'planRevisions' | 'planRevision' | 'generatePlan' | 'approvePlan' | 'reopenPlan'> & {
   confirm(message: string): Promise<boolean>;
   notify(message: string): void;
 };
@@ -24,6 +24,7 @@ export const defaultPlanDeps = (): PlanDeps => ({
   planRevision: api.planRevision,
   generatePlan: api.generatePlan,
   approvePlan: api.approvePlan,
+  reopenPlan: api.reopenPlan,
   confirm: (m) => confirmDialog(m, { confirmLabel: 'Approve' }),
   notify: (m) => void showToast(m, 'success'),
 });
@@ -237,6 +238,19 @@ export class PlanViewer {
     await this.load();
   }
 
+  /** reopen clears the halted plan (POST plan/reopen) and reloads the view. */
+  async reopen(): Promise<void> {
+    const ef = this.current;
+    if (!ef) return;
+    try {
+      await this.deps.reopenPlan(this.slug, ef.id);
+    } catch {
+      return;
+    }
+    this.deps.notify('Reopened the plan');
+    await this.load();
+  }
+
   private async viewRevision(n: number): Promise<void> {
     const ef = this.current;
     if (!ef) return;
@@ -261,7 +275,8 @@ export class PlanViewer {
         approved ? badge(`revision ${approved} approved`, 'ok') : null),
       h('div', { class: 'plan-actions' },
         canGenerate ? button(st.revision > 0 ? 'Regenerate plan' : 'Generate plan', () => void this.generate(), { field: 'generate-plan', icon: 'refresh' }) : null,
-        canApprove ? button('Approve plan', () => void this.approve(), { primary: true, field: 'approve-plan', icon: 'approve' }) : null));
+        canApprove ? button('Approve plan', () => void this.approve(), { primary: true, field: 'approve-plan', icon: 'approve' }) : null,
+        st.waiting ? button('Reopen plan', () => void this.reopen(), { field: 'reopen-plan', icon: 'refresh' }) : null));
   }
 
   /** strip is the live indicator shown while the engine plans or compiles (compiling starts by itself once the plan is approved): stage, and time since the effort last changed. */

@@ -269,7 +269,7 @@ export interface AttentionItem {
   task?: string;
   /** the backend a metered_cap item is about */
   backend?: string;
-  kind: 'stalled' | 'draft_failed' | 'plan_halted' | 'compile_halted' | 'task_halted' | 'task_needs_files' | 'task_resolved' | 'task_unassignable' | 'seat_question' | 'seat_silent' | 'service_hold' | 'metered_cap'
+  kind: 'stalled' | 'draft_failed' | 'plan_halted' | 'compile_halted' | 'task_halted' | 'task_needs_files' | 'task_resolved' | 'task_unassignable' | 'seat_question' | 'seat_silent' | 'seat_blocked' | 'service_hold' | 'metered_cap'
     | 'conflicting_guidance' | 'conflicting_guidance_summary' | 'started_from_backlog';
   message: string;
   /** Unix ms, 0 when not known */
@@ -289,7 +289,7 @@ export interface NeededFile {
 /** SeatNotice is what a seat stage waits on the owner with. */
 export interface SeatNotice {
   stage: number;
-  kind: 'seat_question' | 'seat_silent';
+  kind: 'seat_question' | 'seat_silent' | 'seat_blocked';
   message: string;
   since: string;
   session?: string;
@@ -1316,6 +1316,8 @@ export const api = {
   planRevision: (slug: string, id: number, n: number): Promise<DocView<PlanDoc>> =>
     get(`${eff(slug, id)}/plan/revisions/${n}`),
   approvePlan: (slug: string, id: number): Promise<EffortView> => send('POST', `${eff(slug, id)}/plan/approve`),
+  /** reopenPlan clears a halted plan so planning can run again. */
+  reopenPlan: (slug: string, id: number): Promise<EffortView> => send('POST', `${eff(slug, id)}/plan/reopen`),
 
   // Queue and tasks
   compile: (slug: string, id: number): Promise<EffortView> => send('POST', `${eff(slug, id)}/compile`),

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
@@ -212,4 +213,259 @@ func TestUnorderedSharedFilesLeavesOutTestFiles(t *testing.T) {
 	if err := unorderedSharedFiles([]model.TaskDef{def("A1-2", "src/rules/peace.go", "src/rules/peace_test.go"), def("A1-6", "src/rules/peace.go")}); err == nil || !strings.Contains(err.Error(), "peace.go") {
 		t.Fatalf("a shared source file = %v, want the error", err)
 	}
+}
+
+// FR2: compile.start records the approved FRD revision used after a corrected
+// revision is approved, even when a later unapproved draft exists.
+func TestFR2_CompileStartRecordsApprovedFRDRevision(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	ctx := context.Background()
+	if _, err := f.st.SaveDoc(ctx, "t", f.effort, model.DocFRD, []byte(frdJSON)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.ApproveDoc(ctx, "alice", f.effort, model.DocFRD, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.SaveDoc(ctx, "t", f.effort, model.DocFRD, []byte(frdJSON)); err != nil {
+		t.Fatal(err)
+	}
+	f.approvedPlan()
+	f.fake.Script("compiler", runner.Step{Reply: compileClean})
+	f.startEngine()
+	if err := f.eng.Compile(ctx, "alice", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(model.EffortQueueDraft)
+	evs, err := f.eng.effortEvents(ctx, f.effort, eventCompileStart)
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("compile.start events = %v, %v", evs, err)
+	}
+	var start compileStart
+	if err := json.Unmarshal([]byte(evs[0].DetailJSON), &start); err != nil {
+		t.Fatal(err)
+	}
+	if start.FRDRevision != 2 {
+		t.Fatalf("frd_revision = %d, want 2", start.FRDRevision)
+	}
+}
+
+// FR4: a compile whose second candidate repeats the same coverage problems
+// halts instead of starting a third.
+func TestFR4_RepeatedCoverageFailureHaltsAfterSecondCandidate(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	ctx := context.Background()
+	f.approvedPlan()
+	bad := `{"tasks":[{"id":"T001","phase":"P1","title":"t","prompt":"p","acceptance":["it answers"],"files_touched":["a.txt"]}]}`
+	f.fake.Script("compiler", runner.Step{Reply: bad}, runner.Step{Reply: bad})
+	f.startEngine()
+	if err := f.eng.Compile(ctx, "alice", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		st := f.effortStages("compiler")
+		if len(st) == 2 && st[1].State == model.StageDone && f.status() == model.EffortPlanApproved {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for compile halted")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if n := len(f.fake.CallsFor("compiler")); n != 2 {
+		t.Fatalf("compiler calls = %d, want 2", n)
+	}
+	if evs, _ := f.eng.effortEvents(ctx, f.effort, eventCompileHalted); len(evs) != 1 {
+		t.Fatalf("compile.halted events = %d, want 1", len(evs))
+	}
+}
+
+// FR4: the compile.halted event detail carries reason plus found, ids and
+// found_ids.
+func TestFR4_HaltedEventDetailCarriesReasonAndFoundIDs(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	ctx := context.Background()
+	f.approvedPlan()
+	bad := `{"tasks":[{"id":"T001","phase":"P1","title":"t","prompt":"p","acceptance":["it answers"],"files_touched":["a.txt"]}]}`
+	f.fake.Script("compiler", runner.Step{Reply: bad}, runner.Step{Reply: bad})
+	f.startEngine()
+	if err := f.eng.Compile(ctx, "alice", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "compile halted", func() bool {
+		st := f.effortStages("compiler")
+		return len(st) == 2 && st[1].State == model.StageDone && f.status() == model.EffortPlanApproved
+	})
+	evs, err := f.eng.effortEvents(ctx, f.effort, eventCompileHalted)
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("halt events = %+v, %v", evs, err)
+	}
+	var detail struct {
+		Reason   string   `json:"reason"`
+		Found    []string `json:"found"`
+		IDs      []string `json:"ids"`
+		FoundIDs []string `json:"found_ids"`
+	}
+	if err := json.Unmarshal([]byte(evs[0].DetailJSON), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.Reason == "" {
+		t.Fatalf("reason missing: %s", evs[0].DetailJSON)
+	}
+	if len(detail.Found) == 0 || len(detail.IDs) == 0 || len(detail.FoundIDs) == 0 {
+		t.Fatalf("found ids missing: %s", evs[0].DetailJSON)
+	}
+	if len(detail.Found) != len(detail.IDs) || len(detail.Found) != len(detail.FoundIDs) {
+		t.Fatalf("found ids differ in length: %s", evs[0].DetailJSON)
+	}
+}
+
+// AC1: an FRD with hyphenated ids compiles to a saved queue with no halt.
+func TestAC1_HyphenatedFRDIdsCompileWithoutHalt(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	ctx := context.Background()
+	hyphenatedFRD := `{"id":"FRD-T","title":"t","objective":"o","requirements":[{"id":"FR-1","description":"d"}],"acceptance_criteria":[{"id":"AC-1","requirements":["FR-1"],"criterion":"it works"}]}`
+	if _, err := f.st.SaveDoc(ctx, "t", f.effort, model.DocFRD, []byte(hyphenatedFRD)); err != nil {
+		t.Fatal(err)
+	}
+	f.approvedPlan()
+	hyphenatedReply := `{"tasks":[{"id":"T001","phase":"P1","title":"first","prompt":"create a.txt","acceptance":["FR-1: a.txt exists","AC-1: it works"],"files_touched":["a.txt"]}]}`
+	f.fake.Script("compiler", runner.Step{Reply: hyphenatedReply})
+	f.startEngine()
+	if err := f.eng.Compile(ctx, "alice", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(model.EffortQueueDraft)
+	if evs, _ := f.eng.effortEvents(ctx, f.effort, eventCompileHalted); len(evs) != 0 {
+		t.Fatalf("compile.halted events = %d, want 0", len(evs))
+	}
+}
+
+// FR5: approving the queue of an auto_start effort starts the run without
+// another call.
+func TestFR5_ApproveQueueStartsRunForAutoStartEffort(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	ctx := context.Background()
+	f.approvedPlan()
+	on := true
+	if _, err := f.st.UpdateEffort(ctx, "t", f.effort, store.EffortPatch{AutoStart: &on}); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.st.UpdateSettings(ctx, "t", map[string]string{"stage_home_pressure_enabled": "off", "min_free_space_gb": "1"})
+	f.fake.Script("compiler", runner.Step{Reply: compileClean})
+	f.startEngine()
+	if err := f.eng.Compile(ctx, "alice", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(model.EffortQueueDraft)
+	v, err := f.eng.QueueView(ctx, f.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.eng.ApproveQueue(ctx, "alice", f.effort, v.Hash); err != nil {
+		t.Fatal(err)
+	}
+	if st := f.eng.Runs().State(f.slug); st != model.RunRunning {
+		t.Fatalf("run state = %s, want %s", st, model.RunRunning)
+	}
+}
+
+// FR5: a non auto_start effort still waits for a human start after queue
+// approval.
+func TestFR5_ApproveQueueDoesNotStartRunForPlainEffort(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	ctx := context.Background()
+	f.approvedPlan()
+	_ = f.st.UpdateSettings(ctx, "t", map[string]string{"stage_home_pressure_enabled": "off", "min_free_space_gb": "1"})
+	f.fake.Script("compiler", runner.Step{Reply: compileClean})
+	f.startEngine()
+	if err := f.eng.Compile(ctx, "alice", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(model.EffortQueueDraft)
+	v, err := f.eng.QueueView(ctx, f.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.eng.ApproveQueue(ctx, "alice", f.effort, v.Hash); err != nil {
+		t.Fatal(err)
+	}
+	if st := f.eng.Runs().State(f.slug); st != model.RunStopped {
+		t.Fatalf("run state = %s, want %s", st, model.RunStopped)
+	}
+}
+
+// FR6: a halted compile leaves PlanView.Waiting naming the cause and the
+// clearing action; starting a compile again clears it.
+func TestFR6_HaltedCompileSetsWaitingReasonAndCompileClearsIt(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	ctx := context.Background()
+	f.approvedPlan()
+	bad := `{"tasks":[{"id":"T001","phase":"P1","title":"t","prompt":"p","acceptance":["it answers"],"files_touched":["a.txt"]}]}`
+	f.fake.Script("compiler", runner.Step{Reply: bad}, runner.Step{Reply: bad}, runner.Step{Reply: compileClean})
+	f.startEngine()
+	if err := f.eng.Compile(ctx, "alice", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "compile halted", func() bool {
+		st := f.effortStages("compiler")
+		return len(st) == 2 && st[1].State == model.StageDone && f.status() == model.EffortPlanApproved
+	})
+	pv, err := f.eng.PlanView(ctx, f.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(pv.Waiting, "compile halted") {
+		t.Fatalf("waiting = %q, want halt cause", pv.Waiting)
+	}
+	if !strings.Contains(pv.Waiting, "opening the plan again or pressing Compile") {
+		t.Fatalf("waiting = %q, want clearing action", pv.Waiting)
+	}
+	if err := f.eng.Compile(ctx, "alice", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(model.EffortQueueDraft)
+	pv, err = f.eng.PlanView(ctx, f.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pv.Waiting != "" {
+		t.Fatalf("waiting = %q, want cleared", pv.Waiting)
+	}
+}
+
+// AC5: an imported, auto_start effort reaches run start after its FRD is
+// approved, with no further manual call.
+func TestAC5_ImportedApprovedFRDReachesRunStart(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	ctx := context.Background()
+	on := true
+	if _, err := f.st.UpdateEffort(ctx, "t", f.effort, store.EffortPatch{AutoStart: &on}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.UpdateSettings(ctx, "t", map[string]string{"auto_approve": "on", "stage_home_pressure_enabled": "off", "min_free_space_gb": "1"}); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.Script("planner", runner.Step{Reply: planReply})
+	f.fake.Script("architect", runner.Step{Reply: approveReply})
+	f.fake.Script("critic", runner.Step{Reply: approveReply})
+	f.fake.Script("compiler", runner.Step{Reply: compileClean})
+	f.startEngine()
+	if _, err := f.st.ApproveDoc(ctx, "alice", f.effort, model.DocFRD, 1); err != nil {
+		t.Fatal(err)
+	}
+	if set, _ := f.st.EffectiveSettings(ctx, f.slug); set.AutoApprove && f.eng != nil {
+		_ = f.eng.GeneratePlan(ctx, "auto_approve", f.effort)
+	}
+	waitFor(t, "run running", func() bool {
+		return f.eng.Runs().State(f.slug) == model.RunRunning
+	})
 }

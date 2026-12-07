@@ -72,3 +72,19 @@ func TestQueueCoverageSkipsFRDWithoutIDs(t *testing.T) {
 		t.Fatalf("an FRD with no requirements has nothing to cover: %v", p)
 	}
 }
+
+func TestQueueCoverageHyphenatedFRDIDs(t *testing.T) {
+	f := FRD{
+		Requirements: []FRDRequirement{{ID: "FR-0", Description: "api"}, {ID: "R.3", Description: "page"}},
+		AcceptanceCriteria: []FRDAC{
+			{ID: "FR-0", Requirements: []string{"FR-0"}, Criterion: "add works"},
+			{ID: "R.3", Requirements: []string{"R.3"}, Criterion: "page served"},
+		},
+	}
+	defs := []TaskDef{
+		{Key: "T001", Acceptance: []string{"FR-0: add works", "FR0: add", "R.3: page served"}},
+	}
+	if p := QueueCoverageProblems(f, defs); len(p) != 0 {
+		t.Fatalf("hyphenated FRD ids should match: %v", p)
+	}
+}

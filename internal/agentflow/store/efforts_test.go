@@ -1,7 +1,11 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
+	"fmt"
+	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -141,4 +145,142 @@ func TestCleanupAfterMergeInvalidPatchValueRejected(t *testing.T) {
 func isFieldError(err error) bool {
 	var fe *FieldError
 	return errors.As(err, &fe)
+}
+
+func autoStartField(t *testing.T, v any) bool {
+	t.Helper()
+	rv := reflect.ValueOf(v)
+	if rv.Kind() == reflect.Pointer {
+		rv = rv.Elem()
+	}
+	fv := rv.FieldByName("AutoStart")
+	if !fv.IsValid() {
+		t.Fatalf("missing required AutoStart field")
+		return false
+	}
+	if fv.Kind() != reflect.Bool {
+		t.Fatalf("AutoStart has wrong type %v, want bool", fv.Type())
+		return false
+	}
+	return fv.Bool()
+}
+
+func setAutoStartPatch(t *testing.T, p *EffortPatch, v bool) {
+	t.Helper()
+	fv := reflect.ValueOf(p).Elem().FieldByName("AutoStart")
+	if !fv.IsValid() {
+		t.Fatalf("missing required AutoStart field on EffortPatch")
+		return
+	}
+	if fv.Type() != reflect.TypeOf((*bool)(nil)) {
+		t.Fatalf("AutoStart has wrong type %v, want *bool", fv.Type())
+		return
+	}
+	if !fv.CanSet() {
+		t.Fatalf("AutoStart field is not settable")
+		return
+	}
+	b := v
+	fv.Set(reflect.ValueOf(&b))
+}
+
+func TestEffortAutoStartDefaultsOff(t *testing.T) {
+	s, _ := openTemp(t)
+	newProject(t, s, "p")
+	ef := newEffort(t, s, "p")
+	if autoStartField(t, ef) {
+		t.Fatalf("new effort auto_start = true, want false")
+	}
+	got, err := s.GetEffort(ctx, ef.ID)
+	if err != nil {
+		t.Fatalf("GetEffort: %v", err)
+	}
+	if autoStartField(t, got) {
+		t.Fatalf("GetEffort auto_start = true, want false")
+	}
+	var stored int
+	if err := s.db.QueryRowContext(ctx, `SELECT auto_start FROM efforts WHERE id = ?`, ef.ID).Scan(&stored); err != nil || stored != 0 {
+		t.Fatalf("stored auto_start = %d (%v), want 0", stored, err)
+	}
+}
+
+func TestEffortAutoStartSetAndClearThroughUpdateEffort(t *testing.T) {
+	s, _ := openTemp(t)
+	newProject(t, s, "p")
+	ef := newEffort(t, s, "p")
+
+	on := true
+	patch := EffortPatch{}
+	setAutoStartPatch(t, &patch, on)
+	u, err := s.UpdateEffort(ctx, "t", ef.ID, patch)
+	if err != nil {
+		t.Fatalf("set on: %v", err)
+	}
+	if !autoStartField(t, u) {
+		t.Fatalf("set on: got %+v, want auto_start true", u)
+	}
+
+	off := false
+	patch = EffortPatch{}
+	setAutoStartPatch(t, &patch, off)
+	u, err = s.UpdateEffort(ctx, "t", ef.ID, patch)
+	if err != nil {
+		t.Fatalf("set off: %v", err)
+	}
+	if autoStartField(t, u) {
+		t.Fatalf("set off: got %+v, want auto_start false", u)
+	}
+}
+
+func TestEffortAutoStartMigration75AddsColumnWithDefaultZero(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agentflow.db")
+	s1, err := openWith(path, migrations[:74])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := schemaVersion(t, s1.db); v != 74 {
+		t.Fatalf("base database at version %d, want 74", v)
+	}
+	s1.Close()
+
+	for i := 0; i < 2; i++ {
+		s, err := Open(path)
+		if err != nil {
+			t.Fatalf("apply 75 (pass %d): %v", i+1, err)
+		}
+		if v := schemaVersion(t, s.db); v != migrations[len(migrations)-1].version {
+			t.Fatalf("version after pass %d = %d, want %d", i+1, v, migrations[len(migrations)-1].version)
+		}
+		var autoStart int
+		if err := s.db.QueryRow(`SELECT auto_start FROM efforts WHERE 0`).Scan(&autoStart); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("read the new column: %v", err)
+		}
+		// a freshly created effort inherits the column default of 0 (off).
+		newProject(t, s, "p"+fmt.Sprint(i))
+		ef := newEffort(t, s, "p"+fmt.Sprint(i))
+		if autoStartField(t, ef) {
+			t.Fatalf("new effort auto_start = true, want false")
+		}
+		s.Close()
+	}
+}
+
+func TestEffortsMigrationsLadderGapless(t *testing.T) {
+	if len(migrations) == 0 {
+		t.Fatal("migrations ladder is empty")
+	}
+	prev := 0
+	for i, m := range migrations {
+		if i == 0 {
+			if m.version != 1 {
+				t.Fatalf("migrations[0].version = %d, want 1", m.version)
+			}
+		} else if m.version != prev+1 {
+			t.Fatalf("gap in migrations ladder: version %d follows %d", m.version, prev)
+		}
+		prev = m.version
+	}
+	if migrations[len(migrations)-1].version < 75 {
+		t.Fatalf("last migration version = %d, want at least 75", migrations[len(migrations)-1].version)
+	}
 }
