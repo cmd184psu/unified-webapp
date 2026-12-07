@@ -631,19 +631,56 @@ func reviewerFor(v *view, p store.Project, sticky, workerModel string, needSlot 
 
 func reviewerPick(v *view, p store.Project, sticky, workerModel string, needSlot, notWeaker bool) (Pick, string) {
 	cands := v.candidates("reviewer", p.Slug)
+	fams := v.families
+	if fams == nil {
+		if v.Families != nil {
+			fams = v.Families
+		} else {
+			empty := model.Families{}
+			fams = &empty
+		}
+	}
+	// Resolve the worker's family through the resolver snapshot, using the
+	// worker's own backend when it can be found so a label on the worker's
+	// (backend, model) pair is honoured (FR-3). Fall back to an empty backend
+	// (the name table) when the worker's backend is unknown.
+	workerBackend := ""
+	if workerModel != "" {
+		for _, b := range v.snap.Backends {
+			for _, m := range b.Models {
+				if m.Model == workerModel {
+					workerBackend = b.Name
+					break
+				}
+			}
+			if workerBackend != "" {
+				break
+			}
+		}
+	}
+	// If the backend could not be found in the snapshot, look the model up in
+	// the resolver's own labels so a view that carries only a families value
+	// still resolves a labeled worker.
+	if workerBackend == "" && workerModel != "" && fams != nil && fams.Labels != nil {
+		for key := range fams.Labels {
+			if len(key) > len(workerModel) && key[len(key)-len(workerModel):] == workerModel && key[len(key)-len(workerModel)-1] == '\x00' {
+				workerBackend = key[:len(key)-len(workerModel)-1]
+				break
+			}
+		}
+	}
+	workerFamily := ""
+	if workerModel != "" {
+		workerFamily = fams.Of(workerBackend, workerModel)
+	}
 	// Levels: 0 another family, 1 another model of the worker's family, 2 the
 	// worker's own model, which only a project with allow_same_family_review
 	// may use, and then only when nothing better can serve.
 	level := func(c store.Candidate) int {
-		if c.Model == workerModel {
+		if c.Model == workerModel && workerModel != "" {
 			return 2
 		}
-		fams := v.families
-		if fams == nil {
-			empty := model.Families{}
-			fams = &empty
-		}
-		if fams.Of(c.Backend, c.Model) != fams.Of("", workerModel) {
+		if fams.Of(c.Backend, c.Model) != workerFamily {
 			return 0
 		}
 		return 1

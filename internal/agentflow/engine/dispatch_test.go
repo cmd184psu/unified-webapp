@@ -551,6 +551,23 @@ func TestH2_ReviewerPrefersAnotherFamily(t *testing.T) {
 	pick := func(reviewers ...string) (string, string) {
 		h := newDispHarness(t)
 		h.addBackend("gpu", 5, false, false, "qwen3", "qwen3-coder", "mistral-small")
+		// Label the models so their families come from the resolver snapshot
+		// rather than the name table.
+		b, err := h.st.GetBackend(ctx, "gpu")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range b.Models {
+			switch b.Models[i].Model {
+			case "qwen3", "qwen3-coder":
+				b.Models[i].Family = "qwen"
+			case "mistral-small":
+				b.Models[i].Family = "mistral"
+			}
+		}
+		if err := h.eng.UpdateBackend(ctx, "t", b); err != nil {
+			t.Fatal(err)
+		}
 		h.candidates("global", "", "worker", "gpu/qwen3")
 		h.candidates("global", "", "reviewer", reviewers...)
 		f := h.dispProject("alpha", "any", indep(1))
