@@ -35,8 +35,9 @@ var gitOperationMarkers = []struct {
 // head (D9). It refuses a worktree that has uncommitted work or that git still
 // holds in the middle of a merge, rebase, cherry-pick or revert: instead of
 // destroying a half state it puts the task in needs repair with the reason, so
-// no seat is run against that state. The reason stays until the owner resets
-// the task or a later retry clean succeeds.
+// no seat is run against that state. The reason is stored in the task's
+// needs_repair_reason and stays until the owner resets the task or a later
+// retry clean succeeds.
 //
 // On success the worktree is recreated on the task branch from the integration
 // head, that head is recorded as the task's base commit, and the recreated
@@ -96,7 +97,7 @@ func (e *Engine) retryClean(ctx context.Context, task int64) error {
 	if reason := e.recreatedWorktreeIssue(ctx, proj, nwt, name, tname, head.Commit); reason != "" {
 		return e.needsRepair(ctx, task, reason)
 	}
-	return s.SetWaitingReason(ctx, task, "")
+	return s.ClearNeedsRepair(ctx, task)
 }
 
 // taskWorktreeIssue says why an existing task worktree cannot be thrown away,
@@ -189,7 +190,7 @@ func (e *Engine) writeBaseCommit(task int64, commit string) error {
 // refused.
 func (e *Engine) needsRepair(ctx context.Context, task int64, reason string) error {
 	reason = needsRepairPrefix + strings.TrimSpace(reason)
-	if err := e.deps.Store.SetWaitingReason(ctx, task, reason); err != nil {
+	if err := e.deps.Store.SetNeedsRepair(ctx, task, reason); err != nil {
 		return err
 	}
 	return errors.New(reason)

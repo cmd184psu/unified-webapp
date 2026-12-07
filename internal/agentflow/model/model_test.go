@@ -152,6 +152,9 @@ func TestDeriveTaskStatus(t *testing.T) {
 		want Status
 	}{
 		{"ready no deps", TaskInput{}, nil, StatusReady},
+		{"needs repair halts the task", TaskInput{NeedsRepair: "uncommitted work"}, nil, StatusNeedsAttention},
+		{"needs repair keeps a failed task halted", TaskInput{NeedsRepair: "uncommitted work", Attempts: []Attempt{fail(1, 1, "a")}}, nil, StatusNeedsAttention},
+		{"a passed task ignores a stale reason", TaskInput{NeedsRepair: "old", Attempts: []Attempt{att(1, 1, OutcomePassed, "")}}, nil, StatusPassed},
 		{"ready deps done", TaskInput{}, []Status{StatusPassed, StatusOverridden}, StatusReady},
 		{"blocked dep ready", TaskInput{}, []Status{StatusPassed, StatusReady}, StatusBlocked},
 		{"blocked by halted dep", TaskInput{}, []Status{StatusStuck}, StatusBlocked},

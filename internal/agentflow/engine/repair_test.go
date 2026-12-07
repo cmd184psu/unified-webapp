@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 )
 
 // retryCleanFixture is a halted task whose worktree exists at the integration
@@ -24,7 +26,7 @@ func retryCleanFixture(t *testing.T) (*chainRun, string, string) {
 	return c, wt, intWT
 }
 
-func taskWaitingReason(c *chainRun) string { return c.task0().WaitingReason }
+func taskWaitingReason(c *chainRun) string { return c.task0().NeedsRepairReason }
 
 // D9, FR6: a worktree with uncommitted work is refused, the task records the
 // needs repair reason, and the work is left exactly where it is. Once the work
@@ -123,7 +125,7 @@ func TestRetryCleanRecreatesAtCurrentIntegrationHead(t *testing.T) {
 	if head == gitT(t, wt, "rev-parse", "HEAD") {
 		t.Fatal("setup: the integration head did not move")
 	}
-	if err := c.st.SetWaitingReason(ctx, c.tasks[0].ID, needsRepairPrefix+"an earlier repair failed"); err != nil {
+	if err := c.st.SetNeedsRepair(ctx, c.tasks[0].ID, needsRepairPrefix+"an earlier repair failed"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -142,7 +144,7 @@ func TestRetryCleanRecreatesAtCurrentIntegrationHead(t *testing.T) {
 	if b, err := os.ReadFile(c.eng.baseCommitFile(c.tasks[0].ID)); err != nil || strings.TrimSpace(string(b)) != head {
 		t.Fatalf("base commit = %q (%v), want %s", b, err, head)
 	}
-	if !c.branchExists("agentflow-task/" + effortName(c.effort) + "/T1") {
+	if !c.branchExists(gitsvc.TaskBranch(effortName(c.effort), "T1")) {
 		t.Fatal("the task branch was not recreated")
 	}
 	if got := taskWaitingReason(c); got != "" {

@@ -33,21 +33,9 @@ type TaskView struct {
 	Halted   bool         `json:"halted"`
 	Attempts int          `json:"attempts"`
 	Current  *WorkItem    `json:"current"`
-	// NeedsRepairReason is the reason a task is parked in the needs-repair
-	// state (FR6, D9); empty when the task is not in that state. NeedsRepair
-	// is the matching flag: a seat must never be run against a half state.
-	NeedsRepairReason string `json:"needs_repair_reason"`
-	NeedsRepair      bool   `json:"needs_repair"`
-	// Aliases for the same value, so callers using either name work.
-	NeedsRepairState bool `json:"needs_repair_state"`
-	RepairReason     string `json:"repair_reason"`
-	RepairNeeded     bool   `json:"repair_needed"`
-	NeedsRepairing   bool   `json:"needs_repairing"`
-	InNeedsRepair    bool   `json:"in_needs_repair"`
-	MustNotRun       bool   `json:"must_not_run"`
-	SeatMustNotRun   bool   `json:"seat_must_not_run"`
-	HalfState        bool   `json:"half_state"`
-	NeedsRepairFlag  bool   `json:"needs_repair_flag"`
+	// NeedsRepair is set while the task is parked in needs repair (FR6, D9):
+	// no seat may run against that half state. The reason is Task.NeedsRepairReason.
+	NeedsRepair bool `json:"needs_repair"`
 }
 
 // AttemptView is an attempt with its stages.
@@ -85,13 +73,6 @@ func (a *API) taskViews(r *http.Request, ef model.Effort) ([]TaskView, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Needs-repair reasons are stored per task (FR6, D9); build the lookup once.
-	nrMap := map[int64]string{}
-	if nrs, err := a.deps.Store.NeedsRepairTasks(ctx, ef.ID); err == nil {
-		for _, nr := range nrs {
-			nrMap[nr.Task.ID] = nr.Reason
-		}
-	}
 	out := make([]TaskView, 0, len(tasks))
 	for _, t := range tasks {
 		atts, err := a.deps.Store.ListAttempts(ctx, t.ID)
@@ -99,25 +80,7 @@ func (a *API) taskViews(r *http.Request, ef model.Effort) ([]TaskView, error) {
 			return nil, err
 		}
 		v := TaskView{Task: t, Status: statuses[t.Key], Halted: statuses[t.Key].Halted(), Attempts: len(atts)}
-		// Derive the needs-repair reason from the stored column first, falling
-		// back to a waiting reason that carries the "needs repair: " prefix
-		// (the engine records it that way). The reason stays until a retry
-		// clean succeeds (AC8).
-		reason := nrMap[t.ID]
-		if reason == "" && strings.HasPrefix(t.WaitingReason, "needs repair: ") {
-			reason = strings.TrimPrefix(t.WaitingReason, "needs repair: ")
-		}
-		v.NeedsRepairReason = reason
-		v.NeedsRepair = reason != ""
-		v.NeedsRepairState = reason != ""
-		v.RepairReason = reason
-		v.RepairNeeded = reason != ""
-		v.NeedsRepairing = reason != ""
-		v.InNeedsRepair = reason != ""
-		v.MustNotRun = reason != ""
-		v.SeatMustNotRun = reason != ""
-		v.HalfState = reason != ""
-		v.NeedsRepairFlag = reason != ""
+		v.NeedsRepair = t.NeedsRepairReason != ""
 		if v.Status == model.StatusBlocked && len(pending[t.Key]) > 0 {
 			var deps []string
 			for _, d := range pending[t.Key] {

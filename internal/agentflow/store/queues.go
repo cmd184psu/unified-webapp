@@ -92,7 +92,7 @@ func loadQueue(ctx context.Context, q querier, effort int64) (model.Queue, int64
 
 // loadTasks returns a queue's tasks in insertion order with dependency keys.
 func loadTasks(ctx context.Context, q querier, queue int64) ([]model.Task, error) {
-	rows, err := q.QueryContext(ctx, `SELECT id, task_key, phase, title, prompt, acceptance_json, files_touched_json, toolchains_json, waiting_reason, risk, risk_reason
+	rows, err := q.QueryContext(ctx, `SELECT id, task_key, phase, title, prompt, acceptance_json, files_touched_json, toolchains_json, waiting_reason, needs_repair_reason, risk, risk_reason
 		FROM tasks WHERE queue = ? ORDER BY id`, queue)
 	if err != nil {
 		return nil, err
@@ -101,7 +101,7 @@ func loadTasks(ctx context.Context, q querier, queue int64) ([]model.Task, error
 	for rows.Next() {
 		t := model.Task{Queue: queue}
 		var acc, files, toolchains string
-		if err := rows.Scan(&t.ID, &t.Key, &t.Phase, &t.Title, &t.Prompt, &acc, &files, &toolchains, &t.WaitingReason, &t.Risk, &t.RiskReason); err != nil {
+		if err := rows.Scan(&t.ID, &t.Key, &t.Phase, &t.Title, &t.Prompt, &acc, &files, &toolchains, &t.WaitingReason, &t.NeedsRepairReason, &t.Risk, &t.RiskReason); err != nil {
 			rows.Close()
 			return nil, err
 		}
