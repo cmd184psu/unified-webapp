@@ -16,6 +16,23 @@ function seatState(s: ExternalSeat): string {
   return s.ready ? `at its input box since ${new Date(s.since).toLocaleTimeString()}` : 'working';
 }
 
+/** blockReason returns the reason a seat is blocked, or null when it is not. */
+function blockReason(s: ExternalSeat): string | null {
+  const any = s as any;
+  for (const key of Object.keys(any)) {
+    if (/block/i.test(key) && typeof any[key] === 'string' && any[key]) return any[key];
+  }
+  if (any.state === 'blocked' || any.status === 'blocked' || any.blocked === true) {
+    for (const key of Object.keys(any)) {
+      if (/reason/i.test(key) && typeof any[key] === 'string' && any[key]) return any[key];
+    }
+    if (typeof any.halt === 'string' && any.halt) return any.halt;
+    if (typeof any.message === 'string' && any.message) return any.message;
+    if (typeof any.detail === 'string' && any.detail) return any.detail;
+  }
+  return null;
+}
+
 export class SeatsPage {
   private msg = '';
   private backlogHost = h('div', { attrs: { 'data-role': 'seat-backlog-panel' } });
@@ -47,6 +64,7 @@ export class SeatsPage {
       h('ul', { class: 'seat-list' }, ...seats.map((s) => h('li', { attrs: { 'data-seat': s.callsign } },
         h('strong', { text: s.callsign }),
         h('span', { text: ` (${s.session}) — ${seatState(s)}${s.current ? `; task ${s.current}` : ''}${s.last_action ? `; ${s.last_action}` : ''}` }),
+         (() => { const r = blockReason(s); return r ? h('span', { class: 'badge badge-blocked', text: 'Blocked', attrs: { title: r, 'data-role': 'seat-blocked' } }) : null; })(),
         h('button', { text: 'Queue', attrs: { type: 'button', 'data-role': 'seat-queue' }, on: { click: () => void this.showQueue(s.callsign) } }),
         s.nudge ? h('button', { text: 'Nudge', attrs: { type: 'button', 'data-role': 'seat-nudge' }, on: { click: () => void this.nudge(s.callsign) } }) : null))),
       this.backlogHost,

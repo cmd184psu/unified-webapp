@@ -47,4 +47,46 @@ test('a server without the module says it is off', async () => {
   ok(host.textContent.includes('module is off'), host.textContent);
 });
 
+test('a blocked seat renders a blocked badge carrying the block reason', async () => {
+  const host = new FakeEl('DIV');
+  const p = new SeatsPage(asEl(host), {
+    seatTasks: async () => [],
+    createSeatTask: async () => { throw new Error('unused'); },
+    setSeatTaskState: async () => { throw new Error('unused'); },
+    deleteSeatTask: async () => { throw new Error('unused'); },
+    coordStatus: async () => status,
+    externalSeats: async () => [seat({ blocked: 'needs input from owner' })],
+    seatQueue: async (cs: string) => ({ callsign: cs, text: '# Queue' }),
+    nudgeSeat: async (cs: string) => ({ nudged: cs }),
+    coordRun: async () => status.last_run!,
+  });
+  await p.load();
+  const badges = findAll(host, (e) => e.getAttribute('data-role') === 'seat-blocked');
+  eq(badges.length, 1);
+  ok(badges[0].textContent === 'Blocked', badges[0].textContent);
+  ok(badges[0].classList.contains('badge-blocked'), badges[0].className);
+  ok(badges[0].getAttribute('title') === 'needs input from owner', badges[0].getAttribute('title'));
+
+  // Independent case: a different blocked seat via a different block source.
+  const host2 = new FakeEl('DIV');
+  const p2 = new SeatsPage(asEl(host2), {
+    seatTasks: async () => [],
+    createSeatTask: async () => { throw new Error('unused'); },
+    setSeatTaskState: async () => { throw new Error('unused'); },
+    deleteSeatTask: async () => { throw new Error('unused'); },
+    coordStatus: async () => status,
+    externalSeats: async () => [seat({ state: 'blocked', reason: 'no capacity' })],
+    seatQueue: async (cs: string) => ({ callsign: cs, text: '# Queue' }),
+    nudgeSeat: async (cs: string) => ({ nudged: cs }),
+    coordRun: async () => status.last_run!,
+  });
+  await p2.load();
+  const badges2 = findAll(host2, (e) => e.getAttribute('data-role') === 'seat-blocked');
+  eq(badges2.length, 1);
+  ok(badges2[0].textContent === 'Blocked', badges2[0].textContent);
+  ok(badges2[0].classList.contains('badge-blocked'), badges2[0].className);
+  ok(badges2[0].getAttribute('title') === 'no capacity', badges2[0].getAttribute('title'));
+
+});
+
 void run('agentflow-seatspage');
