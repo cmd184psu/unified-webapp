@@ -48,14 +48,23 @@ const (
 )
 
 // ReviewIndependence says how independent a reviewer is of the worker whose
-// work it checked; "" when either is unknown.
+// work it checked; "" when either is unknown. This package-level form is the
+// fallback for callers that have no backend/model labels: it uses the name
+// table only.
 func ReviewIndependence(worker, reviewer string) string {
-	switch {
-	case worker == "" || reviewer == "":
+	return Families{}.ReviewIndependence("", worker, "", reviewer)
+}
+
+// ReviewIndependence on Families compares two backend/model pairs through Of
+// and returns different_family, same_family or same_model.
+func (f Families) ReviewIndependence(workerBackend, workerModel, reviewerBackend, reviewerModel string) string {
+	if workerModel == "" || reviewerModel == "" {
 		return ""
-	case worker == reviewer:
+	}
+	if workerBackend == reviewerBackend && workerModel == reviewerModel {
 		return IndependenceSameModel
-	case ModelFamily(worker) == ModelFamily(reviewer):
+	}
+	if f.Of(workerBackend, workerModel) == f.Of(reviewerBackend, reviewerModel) {
 		return IndependenceModel
 	}
 	return IndependenceFamily
