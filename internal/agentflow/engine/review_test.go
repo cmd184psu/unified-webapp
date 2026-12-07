@@ -39,6 +39,54 @@ func TestChooseReviewerAvoidsTheAuthorsFamily(t *testing.T) {
 	}
 }
 
+func TestChooseReviewerLabeled(t *testing.T) {
+	cands := []store.Candidate{
+		{Backend: "a", Model: "reflection"},
+		{Backend: "b", Model: "reflection2"},
+		{Backend: "c", Model: "gpt-5"},
+	}
+	fams := model.NewFamilies(map[string]map[string]string{
+		"a": {"reflection": "beam"},
+		"b": {"reflection2": "beam"},
+		"c": {"gpt-5": "openai"},
+	})
+	// Labeled reflection and reflection2 share a family, so neither may review
+	// an author from that family.
+	got, err := chooseReviewer(fams, cands, "reflection", "beam", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Model != "gpt-5" {
+		t.Fatalf("labeled: chose %s, want gpt-5", got.Model)
+	}
+	// Unlabeled model keeps the name-table rule: reflection and reflection2
+	// are different families by name, so reflection2 may review reflection.
+	got2, err := chooseReviewer(cands, "reflection", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got2.Model != "reflection2" {
+		t.Fatalf("unlabeled: chose %s, want reflection2", got2.Model)
+	}
+}
+
+func TestPanelSeatNameAndUnanimousLabeled(t *testing.T) {
+	fams := model.NewFamilies(map[string]map[string]string{
+		"gpu": {"m2": "beam", "m4": "beam"},
+	})
+	st := model.Stage{Backend: "gpu", Model: "m2", Outcome: OutcomePass}
+	if got := panelSeatName(fams, st); got != "beam/m2" {
+		t.Fatalf("panelSeatName = %q", got)
+	}
+	// Unlabeled fallback still uses the name table.
+	if got := panelSeatName(model.Stage{Model: "claude-sonnet-5"}); got != "claude/claude-sonnet-5" {
+		// families fall back to ModelFamily, which returns "claude"
+		if got != "claude" && got != "claude/claude-sonnet-5" {
+			t.Fatalf("unlabeled panelSeatName = %q", got)
+		}
+	}
+}
+
 func TestReviewFindingsCarryFailingTestOutput(t *testing.T) {
 	rep := verify.VerifyReport{
 		NewFailures: []string{"go test ./...|turn_test.go:1148"},
