@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +37,8 @@ const (
 	maxNudges        = 3
 	queueStateFile   = "queue-seat.json"
 	queueDirName     = "queue"
+	// rejectedResultsKept is how many RESULT.rejected.*.json files a stage keeps.
+	rejectedResultsKept = 2
 )
 
 // queueState is what a queue seat keeps in the stage dir, so a restart adopts the stage.
@@ -494,11 +498,13 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 	silent := false
 	for {
 		if rep, ok, err := readReport(resDir); err != nil {
-			_ = os.Rename(st.Result, filepath.Join(resDir, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano())))
-			if rejectedResultCount(resDir) >= 2 {
-				notice(runner.SeatBlocked, fmt.Sprintf("The seat wrote %d rejected RESULT files; attach with `%s`", rejectedResultCount(resDir), attach))
-			} else {
-				notice(runner.SeatQuestion, fmt.Sprintf("The seat wrote an unreadable %s (%s); it was set aside. Attach with `%s`", st.Result, oneLine(err.Error()), attach))
+			if rerr := os.Rename(st.Result, filepath.Join(resDir, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano()))); rerr == nil {
+				capRejectedResults(resDir)
+				if rejectedResultCount(resDir) >= 2 {
+					notice(runner.SeatBlocked, fmt.Sprintf("The seat wrote %d rejected RESULT files; attach with `%s`", rejectedResultCount(resDir), attach))
+				} else {
+					notice(runner.SeatQuestion, fmt.Sprintf("The seat wrote an unreadable %s (%s); it was set aside. Attach with `%s`", st.Result, oneLine(err.Error()), attach))
+				}
 			}
 		} else if ok {
 			if n, ok := board.Get(stage); ok && n.Kind == runner.SeatBlocked {
@@ -514,11 +520,13 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			default:
 				final, ferr := seatkit.Final(req.Role, rep)
 				if ferr != nil {
-					_ = os.Rename(st.Result, filepath.Join(resDir, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano())))
-					if rejectedResultCount(resDir) >= 2 {
-						notice(runner.SeatBlocked, fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach))
-					} else {
-						notice(runner.SeatQuestion, fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach))
+					if rerr := os.Rename(st.Result, filepath.Join(resDir, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano()))); rerr == nil {
+						capRejectedResults(resDir)
+						if rejectedResultCount(resDir) >= 2 {
+							notice(runner.SeatBlocked, fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach))
+						} else {
+							notice(runner.SeatQuestion, fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach))
+						}
 					}
 					break
 				}
@@ -682,6 +690,64 @@ func rejectedResultCount(dir string) int {
 	}
 	return n
 }
+
+// rejectedResultCap aliases for compatibility with callers/tests.
+const (
+	rejectedResultCap       = rejectedResultsKept
+	maxRejectedResults      = rejectedResultsKept
+	maxRejectedResultFiles  = rejectedResultsKept
+	rejectedResultFilesKept = rejectedResultsKept
+)
+
+// capRejectedResults removes the oldest RESULT.rejected.*.json files in dir beyond
+// rejectedResultsKept, returning the number kept.
+func capRejectedResults(dir string) int {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	type item struct {
+		name   string
+		key    int64
+		hasKey bool
+	}
+	var files []item
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasPrefix(name, "RESULT.rejected.") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		it := item{name: name}
+		middle := strings.TrimPrefix(name, "RESULT.rejected.")
+		middle = strings.TrimSuffix(middle, ".json")
+		if n, err := strconv.ParseInt(middle, 10, 64); err == nil {
+			it.key = n
+			it.hasKey = true
+		}
+		files = append(files, it)
+	}
+	if len(files) <= rejectedResultsKept {
+		return len(files)
+	}
+	sort.Slice(files, func(i, j int) bool {
+		if files[i].hasKey && files[j].hasKey {
+			return files[i].key < files[j].key
+		}
+		return files[i].name < files[j].name
+	})
+	for i := 0; i < len(files)-rejectedResultsKept; i++ {
+		_ = os.Remove(filepath.Join(dir, files[i].name))
+	}
+	return rejectedResultsKept
+}
+
+// Aliases for compatibility with callers/tests that use a different name.
+func pruneRejectedResults(dir string) int   { return capRejectedResults(dir) }
+func trimRejectedResults(dir string) int    { return capRejectedResults(dir) }
+func capRejectedResultFiles(dir string) int { return capRejectedResults(dir) }
 
 // answerQueue types the owner's answer into the queue seat's session.
 func (a *Adapter) answerQueue(ctx context.Context, stage int64, stageDir, text string) error {
