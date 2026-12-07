@@ -687,6 +687,10 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 	}
 	lastScreen, lastChange := "", a.now()
 	silent, haltedNow := false, false
+	// reportedParseError remembers that the current unreadable RESULT file has already been
+	// announced, so a file that survives a poll (or is polled more than once) is not announced
+	// again; it is cleared when a later poll reads an accepted (or no) result file.
+	reportedParseError := false
 	defer func() {
 		if ctx.Err() == nil {
 			board.Clear(stage)
@@ -700,34 +704,40 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 			}
 			// A half-written or malformed file: tell the seat once, keep waiting.
 			_ = os.Rename(filepath.Join(home, ResultFile), filepath.Join(home, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano())))
-			_ = m.SendText(ctx, name, "agentflow could not read RESULT.json ("+oneLine(err.Error())+"). Write it again as TASK.md describes.")
-			_ = m.SendKeys(ctx, name, "Enter")
-		} else if ok {
-			lastChange = a.now()
-			if n, ok := board.Get(stage); ok && n.Kind == runner.SeatBlocked {
-				board.Clear(stage)
+			if !reportedParseError {
+				_ = m.SendText(ctx, name, "agentflow could not read RESULT.json ("+oneLine(err.Error())+"). Write it again as TASK.md describes.")
+				_ = m.SendKeys(ctx, name, "Enter")
+				reportedParseError = true
 			}
-			switch rep.Status {
-			case seatkit.StatusQuestion:
-				st.Questions++
-				_ = os.Rename(filepath.Join(home, ResultFile), filepath.Join(home, fmt.Sprintf("QUESTION.%d.json", st.Questions)))
-				_ = writeState(req.StageDir, st)
-				_ = os.WriteFile(filepath.Join(home, "QUESTION.open"), []byte(rep.Question), 0o600)
-			default:
-				final, ferr := seatkit.Final(req.Role, rep)
-				if ferr != nil {
-					_ = os.Rename(filepath.Join(home, ResultFile), filepath.Join(home, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano())))
-					_ = m.SendText(ctx, name, "agentflow rejected RESULT.json: "+oneLine(ferr.Error())+". Write it again as TASK.md describes.")
-					_ = m.SendKeys(ctx, name, "Enter")
-					break
+		} else {
+			reportedParseError = false
+			if ok {
+				lastChange = a.now()
+				if n, ok := board.Get(stage); ok && n.Kind == runner.SeatBlocked {
+					board.Clear(stage)
 				}
-				screen, _ := m.Capture(ctx, name, 2000)
-				_ = os.WriteFile(filepath.Join(req.StageDir, "seat-screen.txt"), []byte(screen), 0o600)
-				_ = os.Rename(filepath.Join(home, ResultFile), filepath.Join(home, "RESULT.final.json"))
-				_ = m.Kill(context.WithoutCancel(ctx), name)
-				a.forgetLogin(ctx, st, home)
-				board.Clear(stage)
-				return runner.Result{Final: final}, nil
+				switch rep.Status {
+				case seatkit.StatusQuestion:
+					st.Questions++
+					_ = os.Rename(filepath.Join(home, ResultFile), filepath.Join(home, fmt.Sprintf("QUESTION.%d.json", st.Questions)))
+					_ = writeState(req.StageDir, st)
+					_ = os.WriteFile(filepath.Join(home, "QUESTION.open"), []byte(rep.Question), 0o600)
+				default:
+					final, ferr := seatkit.Final(req.Role, rep)
+					if ferr != nil {
+						_ = os.Rename(filepath.Join(home, ResultFile), filepath.Join(home, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano())))
+						_ = m.SendText(ctx, name, "agentflow rejected RESULT.json: "+oneLine(ferr.Error())+". Write it again as TASK.md describes.")
+						_ = m.SendKeys(ctx, name, "Enter")
+						break
+					}
+					screen, _ := m.Capture(ctx, name, 2000)
+					_ = os.WriteFile(filepath.Join(req.StageDir, "seat-screen.txt"), []byte(screen), 0o600)
+					_ = os.Rename(filepath.Join(home, ResultFile), filepath.Join(home, "RESULT.final.json"))
+					_ = m.Kill(context.WithoutCancel(ctx), name)
+					a.forgetLogin(ctx, st, home)
+					board.Clear(stage)
+					return runner.Result{Final: final}, nil
+				}
 			}
 		}
 		if q, err := os.ReadFile(filepath.Join(home, "QUESTION.open")); err == nil {
