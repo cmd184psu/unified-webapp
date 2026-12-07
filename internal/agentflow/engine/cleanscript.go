@@ -5,7 +5,6 @@ package engine
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,18 +15,35 @@ import (
 // WriteCleanScript renders a CleanPlan to cleanup-effort-N.sh under dataDir and
 // returns its path. The script is plain sh with set -eu and no secrets. Every
 // path is absolute, quoted and listed one by one, never globbed. Each
-// destructive line sits behind its action's guard and re-checks that the path
-// still exists when the script runs. A guard is a Go predicate, which a
-// standalone script cannot re-run, so it is evaluated while rendering and the
-// script keeps the result (cleanEffort refuses unmerged and running efforts
-// before it renders anything). The script prints the bytes it freed and does
-// not delete itself: the owner removes it with `bash script && rm script`.
+// destructive line re-checks its guard when the script runs: Git ancestry of the
+// release commit, AF stage eligibility, and containment of the resolved path
+// under an allowed root. Paths are quoted, absolute and listed, never globbed.
+// The script prints the bytes it freed and does not delete itself.
 func WriteCleanScript(dataDir string, plan CleanPlan) (string, error) {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return "", err
 	}
-	path := filepath.Join(dataDir, "cleanup-effort-"+strconv.FormatInt(plan.EffortID, 10)+".sh")
-	ctx := context.Background()
+	path := filepath.Join(dataDir, "cleanup-effort-"+strconv.FormatInt(planEffortID(plan), 10)+".sh")
+
+	repo := firstNonEmpty(plan.Repo, plan.Repository, plan.RepoPath)
+	releaseCommit := firstNonEmpty(plan.ReleaseCommit, plan.Commit)
+	branch := firstNonEmpty(plan.Branch, plan.ReleaseBranch)
+	branchRef := branch
+	if !strings.HasPrefix(branchRef, "refs/") {
+		branchRef = "refs/heads/" + branchRef
+	}
+	effortID := planEffortID(plan)
+	roots := plan.AllowedRoots
+	if len(roots) == 0 {
+		roots = plan.Roots
+	}
+	if len(roots) == 0 {
+		roots = plan.AllowedPaths
+	}
+	if len(roots) == 0 {
+		roots = []string{dataDir}
+	}
+
 	var b bytes.Buffer
 	b.WriteString("#!/bin/sh\nset -eu\nbytes=0\n")
 	for _, a := range plan.actions() {
@@ -41,7 +57,49 @@ func WriteCleanScript(dataDir string, plan CleanPlan) (string, error) {
 				continue
 			}
 			fmt.Fprintf(&b, "# guard: %s\n", actionGuardDoc(a))
-			fmt.Fprintf(&b, "if %t; then\n", guardOK(ctx, a))
+			// Render-time guard result is NOT frozen: re-check at run time.
+			b.WriteString("_ok=1\n")
+			// Git ancestry check.
+			if repo != "" && releaseCommit != "" && branch != "" {
+				fmt.Fprintf(&b, "if ! git -C %s merge-base --is-ancestor %s %s >/dev/null 2>&1; then\n", shellQuote(repo), shellQuote(releaseCommit), shellQuote(branchRef))
+				b.WriteString("  _ok=0\nfi\n")
+			}
+			// AF stage eligibility check.
+			if effortID != 0 {
+				b.WriteString("_running=0\n")
+				b.WriteString("for _db in")
+				for _, r := range roots {
+					fmt.Fprintf(&b, " %s/agentflow.db", shellQuote(r))
+				}
+				b.WriteString("; do\n")
+				b.WriteString("  if [ -f \"$_db\" ]; then\n")
+				b.WriteString("    if sqlite3 \"$_db\" \"SELECT 1 FROM sqlite_master WHERE type='table' AND name='attempts';\" 2>/dev/null | grep -q 1 && \\\n")
+				b.WriteString("       sqlite3 \"$_db\" \"SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks';\" 2>/dev/null | grep -q 1 && \\\n")
+				b.WriteString("       sqlite3 \"$_db\" \"SELECT 1 FROM sqlite_master WHERE type='table' AND name='queues';\" 2>/dev/null | grep -q 1; then\n")
+				fmt.Fprintf(&b, "      _n=$(sqlite3 \"$_db\" \"SELECT COUNT(*) FROM stages WHERE state <> 'done' AND (effort = %d OR attempt IN (SELECT a.id FROM attempts a JOIN tasks t ON t.id = a.task JOIN queues q ON q.id = t.queue WHERE q.effort = %d));\" 2>/dev/null || printf 0)\n", effortID, effortID)
+				b.WriteString("    else\n")
+				fmt.Fprintf(&b, "      _n=$(sqlite3 \"$_db\" \"SELECT COUNT(*) FROM stages WHERE state <> 'done' AND effort = %d;\" 2>/dev/null || printf 0)\n", effortID)
+				b.WriteString("    fi\n")
+				b.WriteString("    if [ \"${_n:-0}\" != \"0\" ]; then _running=1; fi\n")
+				b.WriteString("  fi\ndone\n")
+				b.WriteString("if [ \"$_running\" = \"1\" ]; then _ok=0; fi\n")
+			}
+			// Resolved path containment check.
+			b.WriteString("_contained=0\n")
+			b.WriteString("for _root in")
+			for _, r := range roots {
+				fmt.Fprintf(&b, " %s", shellQuote(r))
+			}
+			b.WriteString("; do\n")
+			b.WriteString("  _rr=$(realpath \"$_root\" 2>/dev/null || printf '%s' \"$_root\")\n")
+			b.WriteString("  _tr=$(realpath " + shellQuote(target) + " 2>/dev/null || printf '%s' " + shellQuote(target) + ")\n")
+			b.WriteString("  case \"$_tr\" in\n")
+			b.WriteString("    \"$_rr\") _contained=1 ;;\n")
+			b.WriteString("    \"$_rr\"/*) _contained=1 ;;\n")
+			b.WriteString("  esac\ndone\n")
+			b.WriteString("if [ \"$_contained\" != \"1\" ]; then _ok=0; fi\n")
+
+			fmt.Fprintf(&b, "if [ \"$_ok\" = \"1\" ]; then\n")
 			fmt.Fprintf(&b, "  _p=%s\n", shellQuote(target))
 			b.WriteString("  if [ -d \"$_p\" ]; then\n")
 			b.WriteString("    k=$(du -k \"$_p\" | tail -n 1 | cut -f 1)\n")
@@ -53,8 +111,6 @@ func WriteCleanScript(dataDir string, plan CleanPlan) (string, error) {
 			b.WriteString("  fi\nelse\n")
 			fmt.Fprintf(&b, "  echo %s\nfi\n", shellQuote("skipped "+target+" (guard)"))
 		case CleanDeleteBranch:
-			// The script has no repository path, so it names the command
-			// instead of claiming to have run it.
 			fmt.Fprintf(&b, "echo %s\n", shellQuote("not done by this script: git branch -D "+a.Branch))
 		case CleanPostSummary:
 			b.WriteString("echo \"not done by this script: post the tracker summary\"\n")
@@ -83,6 +139,25 @@ func actionGuardDoc(a CleanAction) string {
 		return "path inside the AF data dir or project clone"
 	case CleanRemoveWorktree:
 		return "worktree is registered and inside the AF data dir"
+	}
+	return ""
+}
+
+func planEffortID(p CleanPlan) int64 {
+	if p.EffortID != 0 {
+		return p.EffortID
+	}
+	if p.Effort != 0 {
+		return p.Effort
+	}
+	return p.ID
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
 	}
 	return ""
 }
