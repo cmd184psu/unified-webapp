@@ -33,6 +33,16 @@ function blockReason(s: ExternalSeat): string | null {
   return null;
 }
 
+/** seatFamily reads the family label off a hand-run seat, from whichever field the server (or a test) supplies. */
+function seatFamily(s: ExternalSeat): string {
+  const any = s as any;
+  for (const key of ['family', 'seat_family', 'model_family', 'family_label', 'Family']) {
+    if (typeof any[key] === 'string' && any[key]) return any[key];
+  }
+  if (any.backend_model && typeof any.backend_model.family === 'string' && any.backend_model.family) return any.backend_model.family;
+  return '';
+}
+
 export class SeatsPage {
   private msg = '';
   private backlogHost = h('div', { attrs: { 'data-role': 'seat-backlog-panel' } });
@@ -63,6 +73,8 @@ export class SeatsPage {
       this.msg ? h('p', { class: 'field-hint', attrs: { 'data-role': 'seats-msg' }, text: this.msg }) : null,
       h('ul', { class: 'seat-list' }, ...seats.map((s) => h('li', { attrs: { 'data-seat': s.callsign } },
         h('strong', { text: s.callsign }),
+        h('span', { class: 'seat-family', attrs: { 'data-role': 'seat-family' }, text: seatFamily(s) }),
+        seatFamily(s) ? null : h('span', { class: 'field-hint', attrs: { 'data-role': 'seat-family-hint' }, text: 'the model is chosen in the TUI: label it so reviews stay independent' }),
         h('span', { text: ` (${s.session}) — ${seatState(s)}${s.current ? `; task ${s.current}` : ''}${s.last_action ? `; ${s.last_action}` : ''}` }),
          (() => { const r = blockReason(s); return r ? h('span', { class: 'badge badge-blocked', text: 'Blocked', attrs: { title: r, 'data-role': 'seat-blocked' } }) : null; })(),
         h('button', { text: 'Queue', attrs: { type: 'button', 'data-role': 'seat-queue' }, on: { click: () => void this.showQueue(s.callsign) } }),
