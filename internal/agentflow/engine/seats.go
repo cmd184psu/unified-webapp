@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
@@ -56,6 +58,36 @@ type SeatStage struct {
 
 // ErrNotSeat is returned for a stage that is not an open seat stage.
 var ErrNotSeat = errors.New("not an open seat stage")
+
+// Test-tunable reroute windows for a blocked seat. A zero value falls back to
+// the effort's stall_minutes (in stallUnit) for that seat's project.
+var (
+	seatRerouteWindow            time.Duration
+	seatBlockedRerouteWindow     time.Duration
+	seatBlockRerouteWindow       time.Duration
+	seatRerouteMinutes           int
+	seatBlockedRerouteMinutes    int
+	seatBlockRerouteMinutes      int
+)
+
+// seatBlockTracker remembers, per engine, which seat stages are currently blocked
+// so a seat.blocked event is emitted once per block and seat.unblocked on recovery.
+type seatBlockTracker struct {
+	mu      sync.Mutex
+	since   map[int64]time.Time
+	emitted map[int64]bool
+}
+
+var seatBlockTrackers sync.Map
+
+func (e *Engine) seatBlockTracker() *seatBlockTracker {
+	if v, ok := seatBlockTrackers.Load(e); ok {
+		return v.(*seatBlockTracker)
+	}
+	tr := &seatBlockTracker{since: map[int64]time.Time{}, emitted: map[int64]bool{}}
+	actual, _ := seatBlockTrackers.LoadOrStore(e, tr)
+	return actual.(*seatBlockTracker)
+}
 
 // seatType returns the api type of the stage's backend when it is a seat.
 func (e *Engine) seatType(ctx context.Context, st model.Stage) (string, bool) {
@@ -291,6 +323,7 @@ func (e *Engine) OpenStagesExceptSeats(ctx context.Context) (int, error) {
 
 // seatAttention turns the seat notices into attention items.
 func (e *Engine) seatAttention(ctx context.Context) []AttentionItem {
+	e.watchSeats(ctx)
 	if e.deps.Seats == nil {
 		return nil
 	}
@@ -309,6 +342,130 @@ func (e *Engine) seatAttention(ctx context.Context) []AttentionItem {
 			Message: msg, Since: n.Since.UnixMilli(), Stage: st.ID})
 	}
 	return out
+}
+
+// watchSeats notices seat stages that have become blocked (a SeatBlocked notice) or
+// recovered, emitting seat.blocked once per block and seat.unblocked on recovery, and
+// rerouting a stage that has stayed blocked beyond the configured window.
+func (e *Engine) watchSeats(ctx context.Context) {
+	if e.deps.Seats == nil {
+		return
+	}
+	notices := e.deps.Seats.Notices()
+	blocked := map[int64]runner.SeatNotice{}
+	for _, n := range notices {
+		if n.Kind == runner.SeatBlocked {
+			blocked[n.Stage] = n
+		}
+	}
+	tr := e.seatBlockTracker()
+	tr.mu.Lock()
+	// Recovery: a stage that was blocked and is no longer.
+	for stage := range tr.since {
+		if _, ok := blocked[stage]; ok {
+			continue
+		}
+		if tr.emitted[stage] {
+			tr.mu.Unlock()
+			e.auditStage(ctx, SystemActor, "seat.unblocked", stage, nil)
+			tr.mu.Lock()
+		}
+		delete(tr.since, stage)
+		delete(tr.emitted, stage)
+	}
+	// New blocks.
+	for stage, n := range blocked {
+		if _, ok := tr.since[stage]; ok {
+			continue
+		}
+		since := n.Since
+		if since.IsZero() {
+			since = e.deps.Clock()
+		}
+		tr.since[stage] = since
+		tr.mu.Unlock()
+		e.auditStage(ctx, SystemActor, "seat.blocked", stage, map[string]any{"since": since.UnixMilli(), "message": n.Message})
+		tr.mu.Lock()
+		tr.emitted[stage] = true
+	}
+	// Snapshot blocked stages that may need rerouting.
+	type pending struct {
+		stage int64
+		since time.Time
+	}
+	var todo []pending
+	for stage, since := range tr.since {
+		if n, ok := blocked[stage]; ok {
+			if since.IsZero() {
+				since = n.Since
+			}
+			todo = append(todo, pending{stage: stage, since: since})
+		}
+	}
+	tr.mu.Unlock()
+
+	now := e.deps.Clock()
+	for _, p := range todo {
+		st, err := e.deps.Store.GetStage(ctx, p.stage)
+		if err != nil || st.State == model.StageDone {
+			continue
+		}
+		project, _, _ := e.stageWhere(ctx, st)
+		minutes := 0
+		if project != "" {
+			if set, err := e.deps.Store.EffectiveSettings(ctx, project); err == nil {
+				minutes = set.StallMinutes
+			}
+		}
+		window := time.Duration(minutes) * stallUnit
+		for _, g := range []time.Duration{seatRerouteWindow, seatBlockedRerouteWindow, seatBlockRerouteWindow} {
+			if g > 0 {
+				window = g
+				break
+			}
+		}
+		if window <= 0 {
+			for _, m := range []int{seatRerouteMinutes, seatBlockedRerouteMinutes, seatBlockRerouteMinutes} {
+				if m > 0 {
+					window = time.Duration(m) * stallUnit
+					break
+				}
+			}
+		}
+		if window <= 0 {
+			continue
+		}
+		if now.Sub(p.since) < window {
+			continue
+		}
+		e.rerouteBlockedSeat(ctx, st)
+		tr.mu.Lock()
+		delete(tr.since, p.stage)
+		delete(tr.emitted, p.stage)
+		tr.mu.Unlock()
+	}
+}
+
+// rerouteBlockedSeat stops a seat that has been blocked too long and reopens its
+// stage as infra:rerouted so the engine can place it again.
+func (e *Engine) rerouteBlockedSeat(ctx context.Context, st model.Stage) {
+	e.cancelSeat(ctx, st)
+	e.submitMu.Lock()
+	idx, _ := e.indexJobs()
+	e.submitMu.Unlock()
+	for _, ref := range idx[st.ID] {
+		if !jobTerminal(ref.job.Status) {
+			_, _ = ref.lane.Cancel(ref.job.ID)
+		}
+	}
+	cur, err := e.deps.Store.GetStage(ctx, st.ID)
+	if err == nil && cur.State != model.StageDone {
+		_ = e.deps.Store.FinishStage(ctx, st.ID, OutcomeInfraRerouted, "seat blocked too long", nil)
+	}
+	if e.deps.Git != nil {
+		_ = e.Advance(context.WithoutCancel(ctx))
+	}
+	e.changed()
 }
 
 // auditStage records an audit event about a stage; a failure to record is not the caller's.
