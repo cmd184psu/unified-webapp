@@ -126,7 +126,14 @@ var migrations = []migration{
 	// The script cleaner is gone: cleanup runs in process, so a stored 'script' becomes 'live'.
 	{76, `UPDATE settings SET value = 'live' WHERE key = 'cleaner_mode' AND value <> 'live';`},
 	{77, migration77SQL},
+	{78, migration78SQL},
 }
+
+// migration78SQL (AF-??) adds the effort review-dry-spell column: the family
+// that blocks review on the effort, empty when there is none.
+const migration78SQL = `
+ALTER TABLE efforts ADD COLUMN review_dry_spell TEXT NOT NULL DEFAULT '';
+`
 
 // migration51SQL (AF-22) adds the decision_inbox table: pending ruling additions
 // from coordinator/resolver stages that need owner or coord-fs3 confirmation

@@ -118,9 +118,11 @@ type Effort struct {
 	CleanupAfterMerge string `json:"cleanup_after_merge,omitempty"`
 	// AutoStart controls whether the ready effort is auto-started from the backlog
 	// (AF-15); off by default.
-	AutoStart bool  `json:"auto_start"`
-	Created   int64 `json:"created"`
-	Updated   int64 `json:"updated"`
+	AutoStart bool `json:"auto_start"`
+	// ReviewDrySpell is the family that blocks review on the effort, empty when there is none.
+	ReviewDrySpell string `json:"review_dry_spell,omitempty"`
+	Created        int64  `json:"created"`
+	Updated        int64  `json:"updated"`
 }
 
 // Doc is one immutable revision of an effort's FRD, plan or review.
