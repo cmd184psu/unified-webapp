@@ -554,6 +554,49 @@ func TestQueueSeatBlockedOnRepeatedRejectedResults(t *testing.T) {
 	get(t, ch)
 }
 
+// A single malformed RESULT file raises one parse-error notice, not a blocked one.
+func TestQueueSeatParseErrorAnnouncedOnce(t *testing.T) {
+	a, _, _ := queueSeat(t, "deaf")
+	req := queueReq(t, "worker")
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := runAsync(a, ctx, req)
+	waitFor(t, "the queue state", func() bool {
+		_, ok := readQueueState(req.StageDir)
+		return ok
+	})
+	st, _ := readQueueState(req.StageDir)
+	if err := os.WriteFile(st.Result, []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the parse-error notice", func() bool {
+		n, ok := a.Board.Get(42)
+		return ok && n.Kind == runner.SeatQuestion && strings.Contains(n.Message, "unreadable")
+	})
+	time.Sleep(50 * time.Millisecond)
+	if n, ok := a.Board.Get(42); ok && n.Kind == runner.SeatBlocked {
+		t.Fatalf("a single malformed result raised blocked: %+v", n)
+	}
+	cancel()
+	get(t, ch)
+}
+
+// Rejected RESULT files beyond the cap are removed, keeping the newest.
+func TestRejectedResultFilesAreCapped(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < 10; i++ {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("RESULT.rejected.%d.json", i)), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	capRejectedResults(dir)
+	if got := rejectedResultCount(dir); got != rejectedResultsKept {
+		t.Fatalf("rejected count = %d, want %d", got, rejectedResultsKept)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "RESULT.rejected.0.json")); err == nil {
+		t.Fatal("the oldest rejected file should have been removed")
+	}
+}
+
 // A seat that shows it is busy is not nudged; once it is idle it is.
 func TestBusySeatIsNotNudgedUntilItIsIdle(t *testing.T) {
 	a, fm, queue := queueSeat(t, "react")
