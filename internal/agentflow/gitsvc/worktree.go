@@ -353,7 +353,9 @@ func (s *Service) pruneLocked(ctx context.Context, repo string) error {
 // isCanonicalIntegrationBranch reports whether branch is this effort's canonical
 // integration branch (current or legacy naming).
 func isCanonicalIntegrationBranch(effort, branch string) bool {
-	return branch == "af/effort-"+effort || branch == "agentflow/effort-"+effort
+	id := strings.TrimPrefix(effort, "effort-")
+	return branch == "af/effort-"+effort || branch == "agentflow/effort-"+effort ||
+		branch == "af/effort-"+id || branch == "agentflow/effort-"+id
 }
 
 // validateIntegrationBranch rejects task branches and integration branches that
@@ -364,7 +366,10 @@ func validateIntegrationBranch(effort, branch string) error {
 	}
 	for _, prefix := range []string{"af/effort-", "agentflow/effort-"} {
 		if strings.HasPrefix(branch, prefix) {
-			if strings.TrimPrefix(branch, prefix) != effort {
+			// The caller passes the effort's name (effort-113) or its bare id; a
+			// legacy branch is agentflow/effort-113, the canonical one af/effort-effort-113.
+			got := strings.TrimPrefix(branch, prefix)
+			if got != effort && got != strings.TrimPrefix(effort, "effort-") {
 				return fmt.Errorf("gitsvc: integration branch %q belongs to another effort", branch)
 			}
 			return nil

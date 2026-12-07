@@ -221,3 +221,23 @@ func TestWorktreeLifecycleNewlineDataDir(t *testing.T) {
 		}
 	}
 }
+
+// A legacy integration branch (agentflow/effort-113) belongs to the effort whose
+// name is effort-113; another effort's branch is still refused.
+func TestValidateIntegrationBranchAcceptsLegacyNameForm(t *testing.T) {
+	for _, tc := range []struct {
+		effort, branch string
+		ok             bool
+	}{
+		{"effort-113", "agentflow/effort-113", true},
+		{"effort-113", "af/effort-effort-113", true},
+		{"113", "agentflow/effort-113", true},
+		{"effort-113", "agentflow/effort-114", false},
+		{"effort-113", "af/effort-114", false},
+	} {
+		err := validateIntegrationBranch(tc.effort, tc.branch)
+		if (err == nil) != tc.ok {
+			t.Errorf("validate(%q, %q) = %v, want ok=%v", tc.effort, tc.branch, err, tc.ok)
+		}
+	}
+}
