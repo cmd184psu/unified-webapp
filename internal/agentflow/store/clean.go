@@ -44,6 +44,10 @@ func (s *Store) DeleteEffortRows(ctx context.Context, args ...any) error {
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(tokens), 0) FROM stages WHERE effort = ? OR attempt IN (SELECT a.id FROM attempts a JOIN tasks t ON t.id = a.task JOIN queues q ON q.id = t.queue WHERE q.effort = ?)`, effortID, effortID).Scan(&tokens); err != nil {
 			return err
 		}
+		var cost float64
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(tokens), 0) FROM stages WHERE effort = ? OR attempt IN (SELECT a.id FROM attempts a JOIN tasks t ON t.id = a.task JOIN queues q ON q.id = t.queue WHERE q.effort = ?)`, effortID, effortID).Scan(&cost); err != nil {
+			return err
+		}
 		nowMS := time.Now().UnixMilli()
 		var seconds int64
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(CASE WHEN started = 0 THEN 0 WHEN finished > 0 THEN (finished - started) ELSE (? - started) END), 0) / 1000 FROM stages WHERE effort = ? OR attempt IN (SELECT a.id FROM attempts a JOIN tasks t ON t.id = a.task JOIN queues q ON q.id = t.queue WHERE q.effort = ?)`, nowMS, effortID, effortID).Scan(&seconds); err != nil {
@@ -126,7 +130,7 @@ func (s *Store) DeleteEffortRows(ctx context.Context, args ...any) error {
 
 		// Upsert the monthly rollup.
 		now := time.Now().UTC()
-		return upsertRollup(tx, now.Format("2006-01"), now.Year()*100+int(now.Month()), project, 1, taskCount, attemptCount, tokens, seconds)
+		return upsertRollup(tx, now.Format("2006-01"), now.Year()*100+int(now.Month()), project, 1, taskCount, attemptCount, tokens, cost, seconds)
 	})
 }
 
@@ -179,14 +183,15 @@ func isMissingTableErr(err error) bool {
 }
 
 // upsertRollup adds one cleaned effort's counts to its (month, project) row.
-func upsertRollup(tx *sql.Tx, month string, monthInt int, project string, efforts, tasks, attempts int, tokens, seconds int64) error {
-	_, err := tx.Exec(`INSERT INTO effort_rollups (month, month_int, project, efforts, tasks, attempts, tokens, seconds)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+func upsertRollup(tx *sql.Tx, month string, monthInt int, project string, efforts, tasks, attempts int, tokens int64, cost float64, seconds int64) error {
+	_, err := tx.Exec(`INSERT INTO effort_rollups (month, month_int, project, efforts, tasks, attempts, tokens, cost, seconds)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(month, project) DO UPDATE SET
   efforts = efforts + excluded.efforts,
   tasks = tasks + excluded.tasks,
   attempts = attempts + excluded.attempts,
   tokens = tokens + excluded.tokens,
-  seconds = seconds + excluded.seconds`, month, monthInt, project, efforts, tasks, attempts, tokens, seconds)
+  cost = cost + excluded.cost,
+  seconds = seconds + excluded.seconds`, month, monthInt, project, efforts, tasks, attempts, tokens, cost, seconds)
 	return err
 }
