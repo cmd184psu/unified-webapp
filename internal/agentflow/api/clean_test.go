@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -85,11 +86,11 @@ func TestCandidateCheckoutEndpoint(t *testing.T) {
 
 	out := e.ok("GET", "/api/projects/p1/efforts/"+itoa(ef.ID)+"/candidate", nil, http.StatusOK)
 	var res struct {
-		Path         string `json:"path"`
-		Commit       string `json:"commit"`
-		ReadOnly     bool   `json:"read_only"`
-		ReadOnlyState bool  `json:"read_only_state"`
-		State        string `json:"state"`
+		Path          string `json:"path"`
+		Commit        string `json:"commit"`
+		ReadOnly      bool   `json:"read_only"`
+		ReadOnlyState bool   `json:"read_only_state"`
+		State         string `json:"state"`
 	}
 	if err := json.Unmarshal(out, &res); err != nil {
 		t.Fatalf("decode candidate: %v", err)
@@ -109,4 +110,20 @@ func TestCandidateCheckoutEndpointNotFound(t *testing.T) {
 	e := newEnv(t, envOpt{})
 	e.addProject("p1")
 	e.ok("GET", "/api/projects/p1/efforts/999999/candidate", nil, http.StatusNotFound)
+}
+
+func TestCleanEndpointManualDeferredCleanup(t *testing.T) {
+	e := newEnv(t, envOpt{})
+	e.addProject("p1")
+	ef := decode[EffortView](t, e.ok("POST", "/api/projects/p1/efforts", map[string]any{"title": "src"}, http.StatusCreated))
+	e.ok("POST", "/api/projects/p1/efforts/"+itoa(ef.ID)+"/abandon", nil, http.StatusOK)
+	ctx := context.Background()
+	if err := e.st.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "off", "cleaner_mode": "script"}); err != nil {
+		t.Fatal(err)
+	}
+	e.ok("POST", "/api/efforts/"+itoa(ef.ID)+"/clean", nil, http.StatusOK)
+	scriptPath := filepath.Join(e.dataDir, "cleanup-effort-"+itoa(ef.ID)+".sh")
+	if _, err := os.Stat(scriptPath); err != nil {
+		t.Fatalf("manual clean did not produce plan script: %v", err)
+	}
 }
