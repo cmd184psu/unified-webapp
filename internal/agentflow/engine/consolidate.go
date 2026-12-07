@@ -119,6 +119,19 @@ func (e *Engine) finishRelease(ctx context.Context, p store.Project, ef model.Ef
 			e.changed()
 		}
 	}
+	// Publish succeeded (or there is no publish remote): finish the effort and
+	// run the full cleanup pass in this same finalization step. Marking the
+	// effort complete first lets cleanEffort's obsolete gate pass.
+	if _, err := s.GetEffort(ctx, ef.ID); err == nil {
+		done := model.EffortComplete
+		if _, err := s.UpdateEffort(ctx, SystemActor, ef.ID, store.EffortPatch{Status: &done}); err != nil {
+			return false, err
+		}
+		_ = e.runs.finish(ctx, p.Slug, ef)
+	}
+	if err := e.cleanEffort(ctx, ef.ID); err != nil {
+		return false, err
+	}
 	return true, nil
 }
 
