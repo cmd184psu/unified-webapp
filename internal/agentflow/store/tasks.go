@@ -126,6 +126,11 @@ func (s *Store) ResetTask(ctx context.Context, actor string, taskID int64, clean
 			taskID, att, inf, b2i(clean), actor, nowMS()); err != nil {
 			return err
 		}
+		// An owner reset is the owner's decision to run the task again, so it
+		// clears the needs repair reason (D9).
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET needs_repair_reason = '' WHERE id = ?`, taskID); err != nil {
+			return err
+		}
 		_, err = AppendEvent(tx, actor, "task.reset", "task", fmt.Sprint(taskID), map[string]any{"clean": clean})
 		return err
 	})
@@ -255,6 +260,9 @@ func taskInput(ctx context.Context, q querier, t model.Task) (model.TaskInput, e
 		return in, err
 	}
 	if in.InfraIDs, err = infraIDs(ctx, q, t.ID); err != nil {
+		return in, err
+	}
+	if err := q.QueryRowContext(ctx, `SELECT needs_repair_reason FROM tasks WHERE id = ?`, t.ID).Scan(&in.NeedsRepair); err != nil {
 		return in, err
 	}
 	in.PeerWaiting, in.PeerIntegrated, err = peerTaskResult(ctx, q, t.ID)

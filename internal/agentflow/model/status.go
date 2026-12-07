@@ -57,6 +57,8 @@ type TaskInput struct {
 	InfraIDs       []int64 // IDs of this task's infra_retries rows
 
 	RestoredVerifierStage int64 // exact environment failure cleared by a successful sandbox probe
+
+	NeedsRepair string // reason from a refused retry clean; no seat runs until it is cleared
 }
 
 // DeriveTaskStatus is pure. depStatuses are the statuses of in.Deps. A halted
@@ -107,6 +109,9 @@ func DeriveTaskStatus(in TaskInput, depStatuses []Status, lim Limits) Status {
 	}
 	if last != nil && last.Outcome == OutcomePassed {
 		return StatusPassed
+	}
+	if in.NeedsRepair != "" {
+		return StatusNeedsAttention
 	}
 	if newest.Outcome == OutcomeAbandoned {
 		for _, stage := range in.Stages {

@@ -194,6 +194,10 @@ type Task struct {
 	Queue int64 `json:"queue"`
 	TaskDef
 	WaitingReason string `json:"waiting_reason"`
+	// NeedsRepairReason is why the task is parked in needs repair (D9, FR6).
+	// It survives generic waiting-reason updates and clears only on an owner
+	// reset or a successful retry clean.
+	NeedsRepairReason string `json:"needs_repair_reason"`
 }
 
 // Attempt is one worker/verify/review chain on a task.
