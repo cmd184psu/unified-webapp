@@ -1,7 +1,7 @@
-// Package seatkit is what the seat runners share: the report a seat writes when it finishes
-// a stage, the helper that turns it into the role's final message, and the instructions that
-// tell a seat how to file it. A seat is a person or an interactive agent that agentflow hands
-// a stage to and waits for; it costs no tokens.
+// Package seatkit is what the seat runners share: the report a seat files when it finishes
+// a stage, how that report becomes the final message the engine parses for the role, and the
+// instructions that tell a seat how to file it. A seat is a person or an interactive agent
+// that agentflow hands a stage to and waits for; it costs no tokens.
 package seatkit
 
 import (
@@ -90,18 +90,17 @@ func ParseReport(b []byte) (Report, error) {
 
 	switch r.Status {
 	case StatusDone, StatusBlocked:
-		return r, nil
 	case StatusQuestion:
 		if strings.TrimSpace(r.Question) == "" {
 			return r, errors.New("seat report: a question needs the question text")
 		}
-		return r, nil
 	default:
 		return r, fmt.Errorf(
 			"seat report: status must be %s, %s or %s.\nExpected key %q with one of %v, got %q.",
 			StatusDone, StatusQuestion, StatusBlocked, "status", ReportStatuses, r.Status,
 		)
 	}
+	return r, nil
 }
 
 // Final renders a done or blocked report as the role's final message, in exactly the shape the
@@ -111,25 +110,17 @@ func Final(role string, r Report) (string, error) {
 	if summary == "" {
 		summary = "the seat reported " + r.Status
 	}
-	if r.Status != StatusDone && r.Status != StatusBlocked && r.Status != StatusQuestion {
-		return "", fmt.Errorf("seat report: unexpected status %q", r.Status)
-	}
-
-	var final any
+	var out any
 	switch role {
 	case "worker", "cleanup":
-		w := map[string]any{
-			"summary":       summary,
-			"files_changed": nonNil(r.FilesChanged),
-			"learnings":     nonNil(r.Learnings),
-		}
+		w := map[string]any{"summary": summary, "files_changed": nonNil(r.FilesChanged), "learnings": nonNil(r.Learnings)}
 		if r.Status == StatusBlocked {
 			w["blocked"] = firstNonEmpty(r.Blocked, summary)
 		}
 		if r.NoChangesReason != "" {
 			w["no_changes_reason"] = r.NoChangesReason
 		}
-		final = w
+		out = w
 	case "reviewer":
 		issues := make([]map[string]any, 0, len(r.Issues))
 		for _, i := range r.Issues {
@@ -153,39 +144,36 @@ func Final(role string, r Report) (string, error) {
 		rv := map[string]any{"summary": summary, "issues": issues}
 		if r.Status == StatusBlocked {
 			rv["blocked"] = firstNonEmpty(r.Blocked, summary)
-		} else {
-			verdict := strings.ToLower(strings.TrimSpace(r.Verdict))
-			switch {
-			case verdict == "pass":
-			case verdict == "repair" || strings.HasPrefix(verdict, "changes"):
-				verdict = "repair"
-			default:
-				return "", fmt.Errorf("seat review: verdict must be pass or repair, got %q", r.Verdict)
-			}
-			rv["verdict"] = verdict
-			repair := strings.TrimSpace(r.RepairPrompt)
-			if verdict == "repair" && repair == "" {
-				var b strings.Builder
-				b.WriteString("Fix what the reviewing seat found: " + summary)
-				for _, i := range r.Issues {
-					b.WriteString("\n- " + i.Description)
-				}
-				repair = b.String()
-			}
-			rv["repair_prompt"] = repair
+			break
 		}
-		final = rv
+		verdict := strings.ToLower(strings.TrimSpace(r.Verdict))
+		switch {
+		case verdict == "pass":
+		case verdict == "repair" || strings.HasPrefix(verdict, "changes"):
+			verdict = "repair"
+		default:
+			return "", fmt.Errorf("seat review: verdict must be pass or repair, got %q", r.Verdict)
+		}
+		rv["verdict"] = verdict
+		repair := strings.TrimSpace(r.RepairPrompt)
+		if verdict == "repair" && repair == "" {
+			var b strings.Builder
+			b.WriteString("Fix what the reviewing seat found: " + summary)
+			for _, i := range r.Issues {
+				b.WriteString("\n- " + i.Description)
+			}
+			repair = b.String()
+		}
+		rv["repair_prompt"] = repair
+		out = rv
 	default:
 		if len(r.Output) == 0 {
 			return "", fmt.Errorf("seat report for a %s stage needs the role's object in \"output\"", role)
 		}
 		return string(r.Output), nil
 	}
-	b, err := json.Marshal(final)
-	if err != nil {
-		return "", err
-	}
-	return string(b), nil
+	b, err := json.Marshal(out)
+	return string(b), err
 }
 
 func nonNil(s []string) []string {
@@ -217,7 +205,7 @@ func Instructions(role, resultPath string) string {
 	default:
 		b.WriteString("Finished: `{\"status\":\"done\",\"output\":{ ...the JSON object the instructions above ask for... }}`\n")
 	}
-	b.WriteString("\nYou need the owner to decide something before you can go on:\n```json\n{\"status\":\"question\",\"question\":\"the exact question\"}\n```\nThe answer is typed into this session; carry on when it arrives, and write the file again when you stop.\n\n")
+	b.WriteString("You need the owner to decide something before you can go on:\n```json\n{\"status\":\"question\",\"question\":\"the exact question\"}\n```\nThe answer is typed into this session; carry on when it arrives, and write the file again when you stop.\n\n")
 	b.WriteString("You cannot do the task at all:\n```json\n{\"status\":\"blocked\",\"blocked\":\"the exact reason\"}\n```\n")
 	return b.String()
 }
