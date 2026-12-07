@@ -14,13 +14,15 @@ import (
 
 func nowMS() int64 { return time.Now().UnixMilli() }
 
-const effortCols = `id, project, title, status, run_state, integration_branch, base_commit, yolo, deliberate, budget_tokens, budget_seconds, priority, start_condition, created, updated, cleanup_after_merge, auto_start`
+const effortCols = `id, project, title, status, run_state, integration_branch, base_commit, yolo, deliberate, budget_tokens, budget_seconds, priority, start_condition, created, updated, cleanup_after_merge, auto_start, review_dry_spell`
 
 func scanEffort(r interface{ Scan(...any) error }) (model.Effort, error) {
 	var e model.Effort
 	var yolo, delib, autoStart int
-	err := r.Scan(&e.ID, &e.Project, &e.Title, &e.Status, &e.RunState, &e.IntegrationBranch, &e.BaseCommit, &yolo, &delib, &e.BudgetTokens, &e.BudgetSeconds, &e.Priority, &e.StartCondition, &e.Created, &e.Updated, &e.CleanupAfterMerge, &autoStart)
+	var drySpell string
+	err := r.Scan(&e.ID, &e.Project, &e.Title, &e.Status, &e.RunState, &e.IntegrationBranch, &e.BaseCommit, &yolo, &delib, &e.BudgetTokens, &e.BudgetSeconds, &e.Priority, &e.StartCondition, &e.Created, &e.Updated, &e.CleanupAfterMerge, &autoStart, &drySpell)
 	e.YOLO, e.Deliberate, e.AutoStart = yolo == 1, delib == 1, autoStart == 1
+	e.ReviewDrySpell = drySpell
 	return e, err
 }
 
@@ -180,6 +182,9 @@ type EffortPatch struct {
 	CleanupAfterMerge *string
 	// AutoStart sets the effort's auto_start flag.
 	AutoStart *bool
+	// ReviewDrySpell sets the effort's review_dry_spell column (the family that
+	// blocks review, empty when there is none).
+	ReviewDrySpell *string
 }
 
 // UpdateEffort applies patch. Status and run state must be known values, and a
@@ -211,11 +216,14 @@ func (s *Store) UpdateEffort(ctx context.Context, actor string, id int64, p Effo
 			return err
 		}
 		var cleanupAfterMerge string
-		if err := tx.QueryRowContext(ctx, `SELECT cleanup_after_merge FROM efforts WHERE id = ?`, id).Scan(&cleanupAfterMerge); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT cleanup_after_merge, review_dry_spell FROM efforts WHERE id = ?`, id).Scan(&cleanupAfterMerge, &e.ReviewDrySpell); err != nil {
 			return err
 		}
 		if p.CleanupAfterMerge != nil {
 			cleanupAfterMerge = strings.ToLower(strings.TrimSpace(*p.CleanupAfterMerge))
+		}
+		if p.ReviewDrySpell != nil {
+			e.ReviewDrySpell = strings.TrimSpace(*p.ReviewDrySpell)
 		}
 		if p.Status != nil && *p.Status != e.Status {
 			if !model.IsActiveEffortStatus(e.Status) {
@@ -253,9 +261,8 @@ func (s *Store) UpdateEffort(ctx context.Context, actor string, id int64, p Effo
 		if p.AutoStart != nil {
 			e.AutoStart = *p.AutoStart
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE efforts SET status = ?, run_state = ?, integration_branch = ?,
-			base_commit = ?, yolo = ?, deliberate = ?, budget_tokens = ?, budget_seconds = ?, priority = ?, start_condition = ?, cleanup_after_merge = ?, auto_start = ?, updated = ? WHERE id = ?`,
-			e.Status, e.RunState, e.IntegrationBranch, e.BaseCommit, b2i(e.YOLO), b2i(e.Deliberate), e.BudgetTokens, e.BudgetSeconds, e.Priority, e.StartCondition, cleanupAfterMerge, b2i(e.AutoStart), nowMS(), id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE efforts SET status = ?, run_state = ?, integration_branch = ?, base_commit = ?, yolo = ?, deliberate = ?, budget_tokens = ?, budget_seconds = ?, priority = ?, start_condition = ?, cleanup_after_merge = ?, auto_start = ?, review_dry_spell = ?, updated = ? WHERE id = ?`,
+			e.Status, e.RunState, e.IntegrationBranch, e.BaseCommit, b2i(e.YOLO), b2i(e.Deliberate), e.BudgetTokens, e.BudgetSeconds, e.Priority, e.StartCondition, cleanupAfterMerge, b2i(e.AutoStart), e.ReviewDrySpell, nowMS(), id); err != nil {
 			return err
 		}
 		if _, err := AppendEvent(tx, actor, "effort.update", "effort", fmt.Sprint(id), map[string]any{"status": e.Status, "run_state": e.RunState, "yolo": e.YOLO,
