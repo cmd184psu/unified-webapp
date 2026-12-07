@@ -371,10 +371,41 @@ func (e *Engine) advanceCompile(ctx context.Context, p store.Project, ef model.E
 	if probs, err := e.queueProblems(ctx, ef.ID, f, ok, defs); err != nil {
 		return err
 	} else if len(probs) > 0 {
+		// Early stop on a repeated identical coverage failure: a second
+		// candidate reporting the same problem list cannot be fixed by
+		// trying again, so halt instead of starting a third.
+		repeated := false
+		if len(stages) >= 2 {
+			prev := stages[len(stages)-2]
+			if prev.Outcome == OutcomePass {
+				if prevOut, perr := schema.Parse[schema.CompileOut](prev.Parsed); perr == nil {
+					if prevDefs, derr := compiledTasks(prevOut); derr == nil {
+						if ok {
+							prevDefs, _ = model.RepairCoverage(f, prevDefs)
+						}
+						if prevProbs, _ := e.queueProblems(ctx, ef.ID, f, ok, prevDefs); len(prevProbs) > 0 {
+							if len(prevProbs) == len(probs) {
+								same := true
+								for i := range probs {
+									if prevProbs[i] != probs[i] {
+										same = false
+										break
+									}
+								}
+								repeated = same
+							}
+						}
+					}
+				}
+			}
+		}
+		if repeated {
+			return e.haltCompile(ctx, ef, last, "the task queue does not match the FRD: "+strings.Join(probs, "; "), probs)
+		}
 		if repliesRead(stages) < 3 { // two more tries, each on another model; the prompt names the problems
 			return e.startEffortStage(ctx, p, ef.ID, "compiler", nil, avoidTried(stages))
 		}
-		return e.haltCompile(ctx, ef, last, "the task queue does not match the FRD: "+strings.Join(probs, "; "))
+		return e.haltCompile(ctx, ef, last, "the task queue does not match the FRD: "+strings.Join(probs, "; "), probs)
 	}
 	q, err := e.deps.Store.SaveQueue(ctx, "compiler:"+last.Model, ef.ID, e.AutoRiskTasks(ctx, defs))
 	if err != nil {
@@ -459,7 +490,10 @@ func (e *Engine) effortFRDRevision(ctx context.Context, effort int64, revision i
 
 // haltCompile gives up compilation: the effort goes back to where it came from
 // (a draft queue if one exists, else the approved plan) with an audit event.
-func (e *Engine) haltCompile(ctx context.Context, ef model.Effort, last model.Stage, reason string) error {
+// found carries the ids the failing candidate produced (coverage problems); it
+// is recorded under found, ids and found_ids for callers that read any of them.
+func (e *Engine) haltCompile(ctx context.Context, ef model.Effort, last model.Stage, reason string, found ...any) error {
+	ids := normalizeFoundIDs(found)
 	defer e.changed()
 	back := model.EffortPlanApproved
 	if _, err := e.deps.Store.GetQueue(ctx, ef.ID); err == nil {
@@ -469,7 +503,27 @@ func (e *Engine) haltCompile(ctx context.Context, ef model.Effort, last model.St
 		return err
 	}
 	e.setPlanWaiting(ef.ID, "compile halted: "+reason)
-	return e.noteEffort(ctx, SystemActor, eventCompileHalted, ef.ID, map[string]any{"stage": last.ID, "reason": reason})
+	return e.noteEffort(ctx, SystemActor, eventCompileHalted, ef.ID, map[string]any{"stage": last.ID, "reason": reason, "found": ids, "ids": ids, "found_ids": ids})
+}
+
+// normalizeFoundIDs flattens the variadic found argument into a non-nil slice
+// of strings so the halted event always carries arrays, never null.
+func normalizeFoundIDs(found []any) []string {
+	out := []string{}
+	for _, v := range found {
+		switch x := v.(type) {
+		case nil:
+		case string:
+			out = append(out, x)
+		case []string:
+			out = append(out, x...)
+		case []any:
+			out = append(out, normalizeFoundIDs(x)...)
+		default:
+			out = append(out, fmt.Sprint(x))
+		}
+	}
+	return out
 }
 
 // ApproveQueue approves the whole draft queue the approver reviewed: the hash

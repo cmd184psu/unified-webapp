@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
@@ -246,6 +247,79 @@ func TestFR2_CompileStartRecordsApprovedFRDRevision(t *testing.T) {
 	}
 	if start.FRDRevision != 2 {
 		t.Fatalf("frd_revision = %d, want 2", start.FRDRevision)
+	}
+}
+
+// FR4: a compile whose second candidate repeats the same coverage problems
+// halts instead of starting a third.
+func TestFR4_RepeatedCoverageFailureHaltsAfterSecondCandidate(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	ctx := context.Background()
+	f.approvedPlan()
+	bad := `{"tasks":[{"id":"T001","phase":"P1","title":"t","prompt":"p","acceptance":["it answers"],"files_touched":["a.txt"]}]}`
+	f.fake.Script("compiler", runner.Step{Reply: bad}, runner.Step{Reply: bad})
+	f.startEngine()
+	if err := f.eng.Compile(ctx, "alice", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		st := f.effortStages("compiler")
+		if len(st) == 2 && st[1].State == model.StageDone && f.status() == model.EffortPlanApproved {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for compile halted")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if n := len(f.fake.CallsFor("compiler")); n != 2 {
+		t.Fatalf("compiler calls = %d, want 2", n)
+	}
+	if evs, _ := f.eng.effortEvents(ctx, f.effort, eventCompileHalted); len(evs) != 1 {
+		t.Fatalf("compile.halted events = %d, want 1", len(evs))
+	}
+}
+
+// FR4: the compile.halted event detail carries reason plus found, ids and
+// found_ids.
+func TestFR4_HaltedEventDetailCarriesReasonAndFoundIDs(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	ctx := context.Background()
+	f.approvedPlan()
+	bad := `{"tasks":[{"id":"T001","phase":"P1","title":"t","prompt":"p","acceptance":["it answers"],"files_touched":["a.txt"]}]}`
+	f.fake.Script("compiler", runner.Step{Reply: bad}, runner.Step{Reply: bad})
+	f.startEngine()
+	if err := f.eng.Compile(ctx, "alice", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "compile halted", func() bool {
+		st := f.effortStages("compiler")
+		return len(st) == 2 && st[1].State == model.StageDone && f.status() == model.EffortPlanApproved
+	})
+	evs, err := f.eng.effortEvents(ctx, f.effort, eventCompileHalted)
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("halt events = %+v, %v", evs, err)
+	}
+	var detail struct {
+		Reason   string   `json:"reason"`
+		Found    []string `json:"found"`
+		IDs      []string `json:"ids"`
+		FoundIDs []string `json:"found_ids"`
+	}
+	if err := json.Unmarshal([]byte(evs[0].DetailJSON), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.Reason == "" {
+		t.Fatalf("reason missing: %s", evs[0].DetailJSON)
+	}
+	if len(detail.Found) == 0 || len(detail.IDs) == 0 || len(detail.FoundIDs) == 0 {
+		t.Fatalf("found ids missing: %s", evs[0].DetailJSON)
+	}
+	if len(detail.Found) != len(detail.IDs) || len(detail.Found) != len(detail.FoundIDs) {
+		t.Fatalf("found ids differ in length: %s", evs[0].DetailJSON)
 	}
 }
 
