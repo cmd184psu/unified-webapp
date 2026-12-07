@@ -390,18 +390,45 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64) error {
 		removedPaths = append(removedPaths, a.Path)
 	}
 
-	res, err := e.runCleanPlanResult(ctx, e.deps.DataDir, plan)
-	if err != nil {
-		return err
-	}
-
-	// Resolve the cleaner mode that governed this pass.
+	// Resolve the cleaner mode that governs this pass (default script).
 	mode := ""
 	if st, lerr := s.ResolveCleanupSettings(ctx, effort); lerr == nil {
 		mode = st.CleanerMode
 	}
 	if strings.TrimSpace(mode) == "" {
-		mode = "live"
+		mode = "script"
+	}
+
+	if mode == "script" {
+		// Script mode: delete nothing. Write the plan as a script the owner
+		// runs by hand; record the summary (nothing freed yet) and stop.
+		if _, werr := WriteCleanScript(e.deps.DataDir, plan); werr != nil {
+			return werr
+		}
+		cs := CleanSummary{
+			EffortID:     effort,
+			BytesFreed:   0,
+			Leftovers:    nil,
+			Removed:      removedPaths,
+			RemovedPaths: removedPaths,
+			Paths:        removedPaths,
+			Mode:         mode,
+			CleanerMode:  mode,
+		}
+		_ = e.storeCleanSummary(ctx, effort, cs)
+		// Also drop the run-style summary so the API/effort page can read it.
+		if f, cerr := os.Create(filepath.Join(e.deps.DataDir, "cleanplan-summary.json")); cerr == nil {
+			enc := json.NewEncoder(f)
+			_ = enc.Encode(CleanPlanRunResult{BytesFreed: 0, Leftovers: nil})
+			f.Close()
+		}
+		return nil
+	}
+
+	// Live mode: execute the same plan in process with the same guards.
+	res, err := e.runCleanPlanResult(ctx, e.deps.DataDir, plan)
+	if err != nil {
+		return err
 	}
 
 	cs := CleanSummary{

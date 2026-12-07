@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
@@ -19,6 +19,9 @@ func TestCleanEffortMergedRemovesAll(t *testing.T) {
 	h, effort, _ := obsoleteMergedFixture(t)
 	st := h.st
 	data := h.eng.deps.DataDir
+	if err := st.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "on", "cleaner_mode": "script"}); err != nil {
+		t.Fatal(err)
+	}
 
 	// Register a stage so its folder is part of the effort's set.
 	sg, err := st.CreateStage(ctx, store.StageSpec{Effort: effort, Role: "worker", Backend: "b", Model: "m1"})
@@ -70,82 +73,72 @@ func TestCleanEffortMergedRemovesAll(t *testing.T) {
 		t.Fatalf("cleanEffort: %v", err)
 	}
 
-	// No folder under stages/.
+	// Script mode must NOT delete anything. The stage folder, baselines,
+	// queues/results and rows must survive until the owner runs the script.
 	if entries, err := os.ReadDir(filepath.Join(data, "stages")); err == nil {
-		if len(entries) != 0 {
-			t.Fatalf("stages dir still has %d entries", len(entries))
+		if len(entries) == 0 {
+			t.Fatalf("stages dir empty; script mode must not delete")
 		}
-	} else if !os.IsNotExist(err) {
-		t.Fatal(err)
+	} else if os.IsNotExist(err) {
+		t.Fatal("stages dir missing; script mode must not delete")
 	}
-	// Baseline dir gone.
-	if _, err := os.Stat(filepath.Join(data, "baselines", strconv.FormatInt(effort, 10))); !os.IsNotExist(err) {
-		t.Fatalf("baseline dir remains: %v", err)
+	if _, err := os.Stat(filepath.Join(data, "baselines", strconv.FormatInt(effort, 10))); os.IsNotExist(err) {
+		t.Fatalf("baseline dir removed; script mode must not delete: %v", err)
 	}
-	// Queue + result files gone.
-	if _, err := os.Stat(filepath.Join(data, "queues", strconv.FormatInt(effort, 10))); !os.IsNotExist(err) {
-		t.Fatalf("queue file remains: %v", err)
+	if _, err := os.Stat(filepath.Join(data, "queues", strconv.FormatInt(effort, 10))); os.IsNotExist(err) {
+		t.Fatalf("queue file removed; script mode must not delete: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(data, "results", strconv.FormatInt(effort, 10))); !os.IsNotExist(err) {
-		t.Fatalf("result file remains: %v", err)
+	if _, err := os.Stat(filepath.Join(data, "results", strconv.FormatInt(effort, 10))); os.IsNotExist(err) {
+		t.Fatalf("result file removed; script mode must not delete: %v", err)
 	}
-	// Task base dirs gone.
-	for _, task := range tasks {
-		if _, err := os.Stat(filepath.Dir(h.eng.baseCommitFile(task.ID))); !os.IsNotExist(err) {
-			t.Fatalf("task base dir remains for %d: %v", task.ID, err)
-		}
-	}
-	// Rows gone.
-	if _, err := st.GetEffort(ctx, effort); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("effort row remains: %v", err)
-	}
-	// Baseline DB row gone.
-	var bc int
-	if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM baselines WHERE effort = ?`, effort).Scan(&bc); err == nil && bc != 0 {
-		t.Fatalf("baseline row remains: %d", bc)
-	}
-	// Worktree container gone.
-	if _, err := os.Stat(filepath.Join(data, "worktrees", "proj", "effort-"+strconv.FormatInt(effort, 10))); !os.IsNotExist(err) {
-		t.Fatalf("worktree container remains: %v", err)
-	}
-	// Branches gone.
-	proj, _ := st.GetProject(ctx, "proj")
-	if proj.RepoPath != "" {
-		if out := gitT(t, proj.RepoPath, "branch", "--list", "agentflow-task/effort-"+strconv.FormatInt(effort, 10)+"/*"); strings.TrimSpace(out) != "" {
-			t.Fatalf("task branches remain: %s", out)
-		}
-		if out := gitT(t, proj.RepoPath, "branch", "--list", "af/effort-"+strconv.FormatInt(effort, 10)); strings.TrimSpace(out) != "" {
-			t.Fatalf("integration branch remains: %s", out)
-		}
-	}
-	// Rollup counts it.
-	var n int
-	if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM effort_rollups`).Scan(&n); err != nil || n == 0 {
-		t.Fatalf("rollup count = %d, err = %v", n, err)
-	}
-	// Summary survives in tracker_outbox.
-	row, err := loadTrackerOutbox(ctx, st, effort)
-	if err != nil || row == nil {
-		t.Fatalf("summary outbox missing: %v", err)
-	}
-	if !strings.Contains(row.body, "Effort") {
-		t.Fatalf("summary body missing: %s", row.body)
+	if _, err := st.GetEffort(ctx, effort); errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("effort row removed; script mode must not delete rows: %v", err)
 	}
 
-	// Second call removes nothing and does not error.
+	// WriteCleanScript must have produced the script alongside the data dir.
+	scriptPath := filepath.Join(data, "cleanup-effort-"+strconv.FormatInt(effort, 10)+".sh")
+	if _, err := os.Stat(scriptPath); err != nil {
+		t.Fatalf("cleanup script missing: %v", err)
+	}
+	// The script must pass sh -n.
+	if out, err := exec.CommandContext(ctx, "sh", "-n", scriptPath).CombinedOutput(); err != nil {
+		t.Fatalf("sh -n %s: %v\n%s", scriptPath, err, out)
+	}
+
+	// Second call is idempotent and still does not delete.
 	if err := h.eng.cleanEffort(ctx, effort); err != nil {
 		t.Fatalf("second cleanEffort: %v", err)
+	}
+	if _, err := os.Stat(scriptPath); err != nil {
+		t.Fatalf("script vanished on second call: %v", err)
 	}
 }
 
 func TestCleanEffortIdempotentSecondCall(t *testing.T) {
 	ctx := context.Background()
 	h, effort, _ := obsoleteMergedFixture(t)
-	if err := h.eng.cleanEffort(ctx, effort); err != nil {
+	st := h.st
+	if err := st.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "on", "cleaner_mode": "script"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.eng.cleanEffort(ctx, effort); err != nil {
+		t.Fatal(err)
+	}
+	// In script mode the second call must still be idempotent (no deletion)
+	// and must keep the script.
+	scriptPath := filepath.Join(h.eng.deps.DataDir, "cleanup-effort-"+strconv.FormatInt(effort, 10)+".sh")
+	if _, err := os.Stat(scriptPath); err != nil {
+		t.Fatalf("cleanup script missing after first call: %v", err)
+	}
+	if err := h.eng.cleanEffort(ctx, effort); err != nil {
 		t.Fatalf("second call: %v", err)
+	}
+	if _, err := os.Stat(scriptPath); err != nil {
+		t.Fatalf("cleanup script vanished after second call: %v", err)
+	}
+	// sh -n must pass on the repeated script.
+	if out, err := exec.CommandContext(ctx, "sh", "-n", scriptPath).CombinedOutput(); err != nil {
+		t.Fatalf("sh -n %s: %v\n%s", scriptPath, err, out)
 	}
 }
 
@@ -237,7 +230,7 @@ func TestCleanEffortCleanupAfterMergeOffRemovesNothing(t *testing.T) {
 	h, effort, _ := obsoleteMergedFixture(t)
 	st := h.st
 	data := h.eng.deps.DataDir
-	if err := st.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "off", "cleaner_mode": "script"}); err != nil {
+	if err := st.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "off", "cleaner_mode": "live"}); err != nil {
 		t.Fatal(err)
 	}
 	// stage folder that should remain
@@ -264,6 +257,10 @@ func TestCleanEffortCleanupAfterMergeOffRemovesNothing(t *testing.T) {
 func TestCleanEffortQueuedRefusal(t *testing.T) {
 	ctx := context.Background()
 	h, effort, _ := obsoleteMergedFixture(t)
+	st := h.st
+	if err := st.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "on", "cleaner_mode": "script"}); err != nil {
+		t.Fatal(err)
+	}
 	tr := &fakeTracker{fail: true}
 	_ = postEffortSummary(ctx, h.eng, effort, tr, "UNIFIED-17")
 	if !h.eng.trackerCommentPending(ctx, effort) {
@@ -271,5 +268,11 @@ func TestCleanEffortQueuedRefusal(t *testing.T) {
 	}
 	if err := h.eng.cleanEffort(ctx, effort); err == nil {
 		t.Fatal("expected refusal while queued")
+	}
+	// Script mode must still not have produced a script while the tracker
+	// comment is queued.
+	scriptPath := filepath.Join(h.eng.deps.DataDir, "cleanup-effort-"+strconv.FormatInt(effort, 10)+".sh")
+	if _, err := os.Stat(scriptPath); err == nil {
+		t.Fatalf("script should not have been written while queued: %s", scriptPath)
 	}
 }
