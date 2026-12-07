@@ -495,8 +495,15 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 	for {
 		if rep, ok, err := readReport(resDir); err != nil {
 			_ = os.Rename(st.Result, filepath.Join(resDir, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano())))
-			notice(runner.SeatQuestion, fmt.Sprintf("The seat wrote an unreadable %s (%s); it was set aside. Attach with `%s`", st.Result, oneLine(err.Error()), attach))
+			if rejectedResultCount(resDir) >= 2 {
+				notice(runner.SeatBlocked, fmt.Sprintf("The seat wrote %d rejected RESULT files; attach with `%s`", rejectedResultCount(resDir), attach))
+			} else {
+				notice(runner.SeatQuestion, fmt.Sprintf("The seat wrote an unreadable %s (%s); it was set aside. Attach with `%s`", st.Result, oneLine(err.Error()), attach))
+			}
 		} else if ok {
+			if n, ok := board.Get(stage); ok && n.Kind == runner.SeatBlocked {
+				board.Clear(stage)
+			}
 			switch rep.Status {
 			case seatkit.StatusQuestion:
 				st.Questions++
@@ -508,7 +515,11 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				final, ferr := seatkit.Final(req.Role, rep)
 				if ferr != nil {
 					_ = os.Rename(st.Result, filepath.Join(resDir, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano())))
-					notice(runner.SeatQuestion, fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach))
+					if rejectedResultCount(resDir) >= 2 {
+						notice(runner.SeatBlocked, fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach))
+					} else {
+						notice(runner.SeatQuestion, fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach))
+					}
 					break
 				}
 				_ = os.Rename(st.Result, filepath.Join(resDir, "RESULT.final.json"))
@@ -536,6 +547,11 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				break
 			}
 			clearOwn("needs the owner")
+			blockedNow := ""
+			if bt := blockedText(prof, screen); bt != "" {
+				blockedNow = bt
+				notice(runner.SeatBlocked, fmt.Sprintf("The seat screen shows %q and needs the owner; attach with `%s`", bt, attach))
+			}
 			view := stillView(prof, screen)
 			if view != lastScreen {
 				if lastScreen != "" && st.Nudges > 0 && !st.Engaged {
@@ -547,6 +563,11 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				if silent {
 					silent = false
 					clearOwn("shown nothing new")
+				}
+			}
+			if blockedNow == "" && rejectedResultCount(resDir) < 2 && st.Nudges < maxNudges {
+				if n, ok := board.Get(stage); ok && n.Kind == runner.SeatBlocked {
+					board.Clear(stage)
 				}
 			}
 			// A screen change after a nudge only suggests the seat took the task: it may as well be an error
@@ -564,7 +585,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			if st.Engaged || questionOpen {
 				if st.Engaged && !questionOpen && a.EngagedStall > 0 && st.Nudges >= maxNudges && !silent && a.now().Sub(lastChange) >= a.EngagedStall {
 					silent = true
-					notice(runner.SeatSilent, fmt.Sprintf("The seat was nudged %d times, took the task, then showed nothing new for %s and wrote no result; attach with `%s`", st.Nudges, a.EngagedStall.Round(time.Second), attach))
+					notice(runner.SeatBlocked, fmt.Sprintf("The seat was nudged %d times, took the task, then showed nothing new for %s and wrote no result; attach with `%s`", st.Nudges, a.EngagedStall.Round(time.Second), attach))
 				}
 				if req.Budget > 0 && !silent && a.now().Sub(lastChange) >= req.Budget {
 					silent = true
@@ -578,7 +599,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				break
 			}
 			if st.Nudges >= maxNudges {
-				notice(runner.SeatSilent, fmt.Sprintf("The seat was nudged %d times and its screen never changed; attach with `%s`", st.Nudges, attach))
+				notice(runner.SeatBlocked, fmt.Sprintf("The seat was nudged %d times and its screen never changed; attach with `%s`", st.Nudges, attach))
 				break
 			}
 			if seatBusy(prof, screen) {
@@ -641,6 +662,25 @@ func (a *Adapter) cancelQueue(stage int64, stageDir string) error {
 		a.Board.Clear(stage)
 	}
 	return dropBlock(st.QueueFile, stage)
+}
+
+// rejectedResultCount counts RESULT.rejected.*.json files in the stage's result directory.
+func rejectedResultCount(dir string) int {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if strings.HasPrefix(name, "RESULT.rejected.") && strings.HasSuffix(name, ".json") {
+			n++
+		}
+	}
+	return n
 }
 
 // answerQueue types the owner's answer into the queue seat's session.
