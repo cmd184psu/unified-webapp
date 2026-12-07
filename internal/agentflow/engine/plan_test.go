@@ -925,3 +925,73 @@ func TestReopenPlanRefusesQueueDraftWithoutHalt(t *testing.T) {
 		t.Fatalf("status = %s, want %s", f.status(), model.EffortQueueDraft)
 	}
 }
+
+// FR6: a halted plan leaves PlanView.Waiting naming the cause and the reopen action.
+func TestFR6_HaltedPlanLeavesWaitingReason(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.addBackend("gpu", 2, false, false, "m1", "m2", "m3", "m4", "m5", "m6")
+	f.candidates("global", "", "planner", "gpu/m1")
+	f.candidates("global", "", "architect", "gpu/m2")
+	f.candidates("global", "", "critic", "gpu/m3", "gpu/m4", "gpu/m5", "gpu/m6")
+	ctx := context.Background()
+	if err := f.st.UpdateSettings(ctx, "t", map[string]string{"max_infra_retries": "3"}); err != nil {
+		t.Fatal(err)
+	}
+	f.eng.deps.Clock = func() time.Time { return time.Now().Add(time.Hour) }
+	crash := runner.Step{ErrClass: runner.ErrCrash, Err: os.ErrInvalid}
+	f.fake.Script("planner", runner.Step{Reply: planReply})
+	f.fake.Script("architect", runner.Step{Reply: approveReply})
+	f.fake.Script("critic", crash, crash, crash)
+	f.startEngine()
+	if err := f.eng.GeneratePlan(ctx, "alice", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "planning halted", func() bool { return f.status() == model.EffortDraft })
+	pv, err := f.eng.PlanView(ctx, f.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(pv.Waiting, "infrastructure failures") {
+		t.Fatalf("waiting = %q, want the halt cause", pv.Waiting)
+	}
+	if !strings.Contains(strings.ToLower(pv.Waiting), "reopen") {
+		t.Fatalf("waiting = %q, want the reopen action", pv.Waiting)
+	}
+}
+
+// FR6: a later plan run clears the waiting reason left by a halted plan.
+func TestFR6_LaterPlanRunClearsHaltedWaitingReason(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.addBackend("gpu", 2, false, false, "m1", "m2", "m3", "m4", "m5", "m6")
+	f.candidates("global", "", "planner", "gpu/m1")
+	f.candidates("global", "", "architect", "gpu/m2")
+	f.candidates("global", "", "critic", "gpu/m3", "gpu/m4", "gpu/m5", "gpu/m6")
+	ctx := context.Background()
+	if err := f.st.UpdateSettings(ctx, "t", map[string]string{"max_infra_retries": "3"}); err != nil {
+		t.Fatal(err)
+	}
+	f.eng.deps.Clock = func() time.Time { return time.Now().Add(time.Hour) }
+	crash := runner.Step{ErrClass: runner.ErrCrash, Err: os.ErrInvalid}
+	f.fake.Script("planner", runner.Step{Reply: planReply})
+	f.fake.Script("architect", runner.Step{Reply: approveReply})
+	f.fake.Script("critic", crash, crash, crash)
+	f.startEngine()
+	if err := f.eng.GeneratePlan(ctx, "alice", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "planning halted", func() bool { return f.status() == model.EffortDraft })
+	if pv, _ := f.eng.PlanView(ctx, f.effort); !strings.Contains(strings.ToLower(pv.Waiting), "reopen") {
+		t.Fatalf("waiting = %q, want a reopen reason before the rerun", pv.Waiting)
+	}
+
+	f.fake.Script("planner", runner.Step{Reply: planReply})
+	f.fake.Script("architect", runner.Step{Reply: approveReply})
+	f.fake.Script("critic", runner.Step{Reply: approveReply})
+	if err := f.eng.GeneratePlan(ctx, "alice", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(model.EffortPlanReady)
+	if pv, err := f.eng.PlanView(ctx, f.effort); err != nil || pv.Waiting != "" {
+		t.Fatalf("waiting = %q (%v), want cleared", pv.Waiting, err)
+	}
+}
