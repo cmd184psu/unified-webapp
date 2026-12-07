@@ -26,6 +26,9 @@ type Issue struct {
 	Line        int    `json:"line,omitempty"`
 }
 
+// ReportStatuses is the ordered set of statuses an engine accepts.
+var ReportStatuses = []string{StatusDone, StatusQuestion, StatusBlocked}
+
 // Report is what a seat writes when it stops: RESULT.json for a terminal seat.
 type Report struct {
 	Status   string `json:"status"`
@@ -47,13 +50,44 @@ type Report struct {
 	Output json.RawMessage `json:"output,omitempty"`
 }
 
-// ParseReport reads a report. Unknown fields are allowed: a seat may add notes.
+// ParseReport reads a seat report. Unknown fields are allowed so a seat can leave notes.
 func ParseReport(b []byte) (Report, error) {
+	if b == nil {
+		return Report{}, fmt.Errorf("seat report is not JSON: empty input")
+	}
+
 	var r Report
+	// Read the raw object so we can detect a missing status key without losing unknown fields.
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return r, fmt.Errorf("seat report is not JSON: %w", err)
+	}
+	if raw == nil {
+		return r, fmt.Errorf("seat report is not JSON: empty input")
+	}
+	statusRaw, hasStatus := raw["status"]
+
+	if !hasStatus {
+		// A bare role object (a JSON object with no status key) is a done report: keep the whole
+		// object as the role's final Output.
+		r.Status = StatusDone
+		r.Output = json.RawMessage(b)
+		return r, nil
+	}
+
+	if err := json.Unmarshal(statusRaw, &r.Status); err != nil {
+		// The status key is present but not a string.
+		return r, fmt.Errorf("seat report: status must be %s, %s or %s.\nExpected key %q with one of %v.",
+			StatusDone, StatusQuestion, StatusBlocked, "status", ReportStatuses)
+	}
+	r.Status = strings.ToLower(strings.TrimSpace(r.Status))
+
+	// Restore the full report from bytes so unknown fields and the output key survive.
 	if err := json.Unmarshal(b, &r); err != nil {
 		return r, fmt.Errorf("seat report is not JSON: %w", err)
 	}
 	r.Status = strings.ToLower(strings.TrimSpace(r.Status))
+
 	switch r.Status {
 	case StatusDone, StatusBlocked:
 	case StatusQuestion:
@@ -61,7 +95,10 @@ func ParseReport(b []byte) (Report, error) {
 			return r, errors.New("seat report: a question needs the question text")
 		}
 	default:
-		return r, fmt.Errorf("seat report: status must be done, question or blocked, got %q", r.Status)
+		return r, fmt.Errorf(
+			"seat report: status must be %s, %s or %s.\nExpected key %q with one of %v, got %q.",
+			StatusDone, StatusQuestion, StatusBlocked, "status", ReportStatuses, r.Status,
+		)
 	}
 	return r, nil
 }
@@ -168,7 +205,7 @@ func Instructions(role, resultPath string) string {
 	default:
 		b.WriteString("Finished: `{\"status\":\"done\",\"output\":{ ...the JSON object the instructions above ask for... }}`\n")
 	}
-	b.WriteString("\nYou need the owner to decide something before you can go on:\n```json\n{\"status\":\"question\",\"question\":\"the exact question\"}\n```\nThe answer is typed into this session; carry on when it arrives, and write the file again when you stop.\n\n")
+	b.WriteString("You need the owner to decide something before you can go on:\n```json\n{\"status\":\"question\",\"question\":\"the exact question\"}\n```\nThe answer is typed into this session; carry on when it arrives, and write the file again when you stop.\n\n")
 	b.WriteString("You cannot do the task at all:\n```json\n{\"status\":\"blocked\",\"blocked\":\"the exact reason\"}\n```\n")
 	return b.String()
 }
