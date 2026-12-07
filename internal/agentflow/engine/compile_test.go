@@ -213,3 +213,60 @@ func TestUnorderedSharedFilesLeavesOutTestFiles(t *testing.T) {
 		t.Fatalf("a shared source file = %v, want the error", err)
 	}
 }
+
+// FR2: compile.start records the approved FRD revision used after a corrected
+// revision is approved, even when a later unapproved draft exists.
+func TestFR2_CompileStartRecordsApprovedFRDRevision(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	ctx := context.Background()
+	if _, err := f.st.SaveDoc(ctx, "t", f.effort, model.DocFRD, []byte(frdJSON)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.ApproveDoc(ctx, "alice", f.effort, model.DocFRD, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.SaveDoc(ctx, "t", f.effort, model.DocFRD, []byte(frdJSON)); err != nil {
+		t.Fatal(err)
+	}
+	f.approvedPlan()
+	f.fake.Script("compiler", runner.Step{Reply: compileClean})
+	f.startEngine()
+	if err := f.eng.Compile(ctx, "alice", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(model.EffortQueueDraft)
+	evs, err := f.eng.effortEvents(ctx, f.effort, eventCompileStart)
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("compile.start events = %v, %v", evs, err)
+	}
+	var start compileStart
+	if err := json.Unmarshal([]byte(evs[0].DetailJSON), &start); err != nil {
+		t.Fatal(err)
+	}
+	if start.FRDRevision != 2 {
+		t.Fatalf("frd_revision = %d, want 2", start.FRDRevision)
+	}
+}
+
+// AC1: an FRD with hyphenated ids compiles to a saved queue with no halt.
+func TestAC1_HyphenatedFRDIdsCompileWithoutHalt(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	ctx := context.Background()
+	hyphenatedFRD := `{"id":"FRD-T","title":"t","objective":"o","requirements":[{"id":"FR-1","description":"d"}],"acceptance_criteria":[{"id":"AC-1","requirements":["FR-1"],"criterion":"it works"}]}`
+	if _, err := f.st.SaveDoc(ctx, "t", f.effort, model.DocFRD, []byte(hyphenatedFRD)); err != nil {
+		t.Fatal(err)
+	}
+	f.approvedPlan()
+	hyphenatedReply := `{"tasks":[{"id":"T001","phase":"P1","title":"first","prompt":"create a.txt","acceptance":["FR-1: a.txt exists","AC-1: it works"],"files_touched":["a.txt"]}]}`
+	f.fake.Script("compiler", runner.Step{Reply: hyphenatedReply})
+	f.startEngine()
+	if err := f.eng.Compile(ctx, "alice", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(model.EffortQueueDraft)
+	if evs, _ := f.eng.effortEvents(ctx, f.effort, eventCompileHalted); len(evs) != 0 {
+		t.Fatalf("compile.halted events = %d, want 0", len(evs))
+	}
+}
