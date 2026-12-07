@@ -387,3 +387,46 @@ func TestStageHomePruneMissingHomeDoesNotCount(t *testing.T) {
 		t.Fatalf("retired homes were selected again: %v, %v", candidates, err)
 	}
 }
+
+// With stage_home_keep_days 0 a finished stage's home goes when its attempt
+// passes: the next stage to finish sweeps the homes that became eligible.
+func TestStageHomeAfterStageSweepsHomesOfPassedAttempts(t *testing.T) {
+	h := newDispHarness(t)
+	ctx := context.Background()
+	if err := h.st.UpdateSettings(ctx, "t", map[string]string{"stage_home_keep_days": "0"}); err != nil {
+		t.Fatal(err)
+	}
+	f := h.dispProject("sweep", "any", indep(2))
+	finish := func(task int64, job string) (model.Attempt, model.Stage) {
+		a, err := h.st.StartAttempt(ctx, task, model.AttemptNormal, t.TempDir(), "m1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := h.st.CreateStage(ctx, store.StageSpec{Attempt: a.ID, Role: "worker", Backend: "gpu", Model: "m1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.st.StartStage(ctx, st.ID, job); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.st.FinishStage(ctx, st.ID, OutcomePass, "", nil); err != nil {
+			t.Fatal(err)
+		}
+		return a, st
+	}
+	a1, s1 := finish(f.tasks[0].ID, "job-1")
+	m1 := seedStageHome(t, h, s1.ID)
+	h.eng.pruneAfterStage(ctx, s1.ID)
+	if _, err := os.Stat(m1); err != nil {
+		t.Fatalf("home removed while its attempt is open: %v", err)
+	}
+	if err := h.st.FinishAttempt(ctx, a1.ID, model.OutcomePassed, "", "m2"); err != nil {
+		t.Fatal(err)
+	}
+	_, s2 := finish(f.tasks[1].ID, "job-2")
+	seedStageHome(t, h, s2.ID)
+	h.eng.pruneAfterStage(ctx, s2.ID)
+	if _, err := os.Stat(m1); !os.IsNotExist(err) {
+		t.Fatalf("home of the passed attempt was not swept: %v", err)
+	}
+}

@@ -424,6 +424,10 @@ func (e *Engine) pruneAfterStage(ctx context.Context, stage int64) {
 		return
 	}
 	_ = e.PruneStageHome(ctx, stage)
+	// A stage's home is only reclaimable once its whole attempt has passed, so
+	// earlier stages of an attempt are skipped when they finish. Sweep what has
+	// become eligible since (a bounded batch).
+	_, _ = e.PruneExpiredStageHomes(ctx, false)
 }
 
 // Compatibility aliases for AF-15b tests and callers.
