@@ -6,10 +6,13 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 )
 
 // CleanPlanLeftover records one path the in-process executor could not remove.
@@ -20,7 +23,7 @@ type CleanPlanLeftover struct {
 
 // CleanPlanRunResult summarises one in-process execution of a CleanPlan.
 type CleanPlanRunResult struct {
-	BytesFreed int64              `json:"bytes_freed"`
+	BytesFreed int64               `json:"bytes_freed"`
 	Leftovers  []CleanPlanLeftover `json:"leftovers"`
 }
 
@@ -77,25 +80,70 @@ func runCleanPlan(args ...any) error {
 
 // runCleanPlanResult is the value-returning form of runCleanPlan.
 func runCleanPlanResult(args ...any) (CleanPlanRunResult, error) {
-	ctx, dataDir, plan, _ := parseCleanPlanArgs(args)
+	ctx, dataDir, plan, eng := parseCleanPlanArgs(args)
 	res := CleanPlanRunResult{}
+	g := (*gitsvc.Service)(nil)
+	if eng != nil {
+		g = eng.deps.Git
+	}
+	repo := firstNonEmpty(plan.Repo, plan.Repository, plan.RepoPath)
 	for _, a := range plan.actions() {
 		// Re-check the guard at run time (D14).
 		if !guardOK(ctx, a) {
 			continue
 		}
 		// Built-in handling for path removal: exact path, never globbed.
-		// Any action carrying a Path is treated as a removal, regardless of
-		// its Kind, so plans built by different callers behave the same.
-		if a.Path != "" {
-			p := a.Path
-			if !filepath.IsAbs(p) && dataDir != "" {
-				p = filepath.Join(dataDir, p)
+		// Worktree actions and actions with an explicit body are dispatched
+		// through their own removal logic instead, so the directory is not
+		// erased before Git can inspect it.
+		hasBody := actionBody(a) != nil
+		isWorktree := a.Kind == CleanRemoveWorktree
+		resolvePath := func(p string) string {
+			if p == "" {
+				return p
 			}
+			if !filepath.IsAbs(p) && dataDir != "" {
+				return filepath.Join(dataDir, p)
+			}
+			return p
+		}
+		if a.Path != "" && !isWorktree && !hasBody {
+			p := resolvePath(a.Path)
 			freed, err := removeCleanPath(p)
 			res.BytesFreed += freed
 			if err != nil {
 				res.Leftovers = append(res.Leftovers, CleanPlanLeftover{Path: p, Reason: err.Error()})
+			}
+		}
+		// Worktree actions go through the Git removal service.
+		if isWorktree && a.Path != "" && !hasBody {
+			p := resolvePath(a.Path)
+			if g != nil && repo != "" {
+				releaseBranch := firstNonEmpty(plan.Branch, plan.ReleaseBranch)
+				if releaseBranch != "" {
+					if hi, herr := g.Head(ctx, p); herr == nil && strings.TrimSpace(hi.Commit) != "" {
+						ok, aerr := gitAncestor(ctx, repo, hi.Commit, "refs/heads/"+releaseBranch)
+						if aerr != nil || !ok {
+							res.Leftovers = append(res.Leftovers, CleanPlanLeftover{Path: p, Reason: fmt.Sprintf("worktree HEAD %s is not reachable from release branch %s", hi.Commit, releaseBranch)})
+							continue
+						}
+					}
+				}
+				var err error
+				if strings.Contains(filepath.ToSlash(p), "/_reviews/") {
+					err = g.RemoveReviewWorktree(ctx, repo, p)
+				} else {
+					err = g.RemoveWorktree(ctx, repo, p)
+				}
+				if err != nil && !errors.Is(err, gitsvc.ErrNotRegistered) {
+					res.Leftovers = append(res.Leftovers, CleanPlanLeftover{Path: p, Reason: err.Error()})
+				}
+			} else {
+				freed, err := removeCleanPath(p)
+				res.BytesFreed += freed
+				if err != nil {
+					res.Leftovers = append(res.Leftovers, CleanPlanLeftover{Path: p, Reason: err.Error()})
+				}
 			}
 		}
 		// Run any explicit action body (idempotent; errors are recorded).
@@ -104,6 +152,8 @@ func runCleanPlanResult(args ...any) (CleanPlanRunResult, error) {
 				target := a.Path
 				if target == "" {
 					target = string(a.Kind)
+				} else if !filepath.IsAbs(target) && dataDir != "" {
+					target = filepath.Join(dataDir, target)
 				}
 				res.Leftovers = append(res.Leftovers, CleanPlanLeftover{Path: target, Reason: err.Error()})
 			}
