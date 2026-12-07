@@ -11,6 +11,28 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 )
 
+// labelCleanupModels gives the default gpu models distinct family labels so the
+// cleanup panel counts them through the resolver rather than the name table.
+func (c *chainRun) labelCleanupModels(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	b, err := c.st.GetBackend(ctx, "gpu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range b.Models {
+		switch b.Models[i].Model {
+		case "m1":
+			b.Models[i].Family = "claude"
+		case "m2":
+			b.Models[i].Family = "openai"
+		}
+	}
+	if err := c.st.UpdateBackend(ctx, "t", b); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // enableCleanup switches the project's cleanup stage on (AT11).
 func (c *chainRun) enableCleanup() {
 	c.t.Helper()
@@ -52,6 +74,7 @@ func roles(t *testing.T, c *chainRun) string {
 // checkpoint, and the merged content equals the reviewed content.
 func TestAT11_CleanupBreakingVerifyIsRolledBack(t *testing.T) {
 	c := newChainRun(t, []string{"sh check.sh"}, chainDefs()[:1])
+	c.labelCleanupModels(t)
 	c.enableCleanup()
 	c.script(1, reviewPass, nil)
 	c.fake.Script("cleanup", runner.Step{Reply: workerOK, Edit: func(r runner.Request) error {
@@ -89,6 +112,7 @@ func TestAT11_CleanupBreakingVerifyIsRolledBack(t *testing.T) {
 // AT11: a cleanup that keeps verify green is merged.
 func TestAT11_GoodCleanupIsMerged(t *testing.T) {
 	c := newChainRun(t, []string{"sh check.sh"}, chainDefs()[:1])
+	c.labelCleanupModels(t)
 	c.enableCleanup()
 	c.script(1, reviewPass, nil)
 	c.fake.Script("cleanup", runner.Step{Reply: workerOK, Edit: func(r runner.Request) error {
@@ -112,6 +136,7 @@ func TestAT11_GoodCleanupIsMerged(t *testing.T) {
 // AT11: with cleanup disabled (the default) the chain is unchanged.
 func TestAT11_DisabledByDefault(t *testing.T) {
 	c := newChainRun(t, nil, chainDefs()[:1])
+	c.labelCleanupModels(t)
 	c.script(1, reviewPass, nil)
 	c.run()
 	c.waitComplete()

@@ -203,10 +203,15 @@ func (e *Engine) askAnotherReviewer(ctx context.Context, c *chain, last model.St
 	}
 	passed := map[string]bool{}
 	passedFamilies := map[string]bool{}
+	familiesMap, err := e.deps.Store.LoadFamilies(ctx)
+	if err != nil {
+		return false, err
+	}
+	families := model.NewFamilies(familiesMap)
 	for _, st := range c.stages {
 		if st.Role == "reviewer" && st.Outcome == OutcomePass && st.Model != "" {
 			passed[st.Model] = true
-			passedFamilies[model.ModelFamily(st.Model)] = true
+			passedFamilies[families.Of(st.Backend, st.Model)] = true
 		}
 	}
 	var have int
@@ -234,7 +239,7 @@ func (e *Engine) askAnotherReviewer(ctx context.Context, c *chain, last model.St
 		// the only second family available, and reviewerFor already keeps the
 		// worker's own model out.
 		for _, cand := range v.candidates("reviewer", c.proj.Slug) {
-			if passedFamilies[model.ModelFamily(cand.Model)] {
+			if passedFamilies[families.Of(cand.Backend, cand.Model)] {
 				v.panelAvoid[cand.Model] = true
 			}
 		}
