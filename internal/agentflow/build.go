@@ -5,6 +5,7 @@ package agentflow
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -34,6 +35,9 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/runner/seat"
 	"cmd184psu/unified-webapp/internal/agentflow/sandbox"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
+	issuetrackerdb "cmd184psu/unified-webapp/internal/issuetracker/db"
+	issuetrackermodels "cmd184psu/unified-webapp/internal/issuetracker/models"
+	issuetrackerstore "cmd184psu/unified-webapp/internal/issuetracker/store"
 	"cmd184psu/unified-webapp/internal/platform/config"
 	"cmd184psu/unified-webapp/internal/platform/static"
 	"cmd184psu/unified-webapp/internal/taskmaster/golane"
@@ -144,6 +148,16 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		dispatcher = &botchat.Dispatcher{Inner: newRunner(git, st, ss, containers), Store: st, Relay: relay}
 		rn = dispatcher
 	}
+	// Wire an issue-tracker client so the cleanup path can post a summary and
+	// move the linked issue to done (FR-9).
+	var tracker engine.Tracker
+	var trackerDB *sql.DB
+	itDBPath := filepath.Join(filepath.Dir(dataDir), "issuetracker", "issues.db")
+	if db, err := issuetrackerdb.Open(itDBPath); err == nil {
+		trackerDB = db
+		tracker = &issueTrackerClient{st: issuetrackerstore.New(db), db: db}
+	}
+
 	// The engine exists before the API, so the event hooks reach it through a
 	// pointer set once the API is built (D3). A notice before then is dropped.
 	var events atomic.Pointer[api.API]
@@ -158,6 +172,7 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		Sandbox:                        feedbackSandbox(),
 		UnconfinedVerificationProfiles: cfg.UnconfinedVerificationProfiles,
 		Seats:                          seatCtl,
+		Tracker:                        tracker,
 		Containers:                     containers,
 		DockerProxy:                    os.Getenv("AGENTFLOW_DOCKER_PROXY"),
 		PublishRun: func(ev engine.RunEvent) {
@@ -250,6 +265,9 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		<-peerDone
 		if dispatcher != nil {
 			dispatcher.Close()
+		}
+		if trackerDB != nil {
+			trackerDB.Close()
 		}
 		return st.Close()
 	}}, nil
@@ -566,3 +584,41 @@ var terminateHook func()
 
 // SetTerminateForTest sets the restart hook for tests.
 func SetTerminateForTest(f func()) { terminateHook = f }
+
+// issueTrackerClient is a minimal in-process client over the issue tracker's
+// store, used to post an effort summary (as an appended note on the issue) and
+// to move the linked issue to done.
+type issueTrackerClient struct {
+	st *issuetrackerstore.Store
+	db *sql.DB
+}
+
+func (c *issueTrackerClient) Comment(ctx context.Context, issue, body string) error {
+	if c == nil || c.st == nil || strings.TrimSpace(issue) == "" {
+		return nil
+	}
+	it, err := c.st.GetIssueByIdentifier(issue)
+	if err != nil {
+		return err
+	}
+	desc := it.Description
+	if strings.TrimSpace(desc) != "" {
+		desc += "\n\n"
+	}
+	desc += body
+	_, err = c.st.UpdateIssue(it.ID, issuetrackerstore.IssueInput{Description: &desc})
+	return err
+}
+
+func (c *issueTrackerClient) Done(ctx context.Context, issue string) error {
+	if c == nil || c.st == nil || strings.TrimSpace(issue) == "" {
+		return nil
+	}
+	it, err := c.st.GetIssueByIdentifier(issue)
+	if err != nil {
+		return err
+	}
+	state := issuetrackermodels.StateCompleted
+	_, err = c.st.UpdateIssue(it.ID, issuetrackerstore.IssueInput{State: &state})
+	return err
+}

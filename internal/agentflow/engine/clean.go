@@ -59,6 +59,8 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64) error {
 	}
 	if !cam {
 		_ = e.noteEffort(ctx, SystemActor, eventCleanupSkipped, effort, map[string]any{"reason": "cleanup_after_merge is off"})
+		// The issue comment is still written when cleanup is off (D15/FR-9).
+		_ = e.postEffortSummary(ctx, effort)
 		return nil
 	}
 

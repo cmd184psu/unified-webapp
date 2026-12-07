@@ -168,6 +168,13 @@ func postEffortSummary(args ...any) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// Fall back to the tracker wired into the engine when the caller did not
+	// pass one, so the production cleanup path can post and move the issue.
+	if trackerIsNil(tracker) && eng != nil {
+		if t := eng.tracker(); !trackerIsNil(t) {
+			tracker = t
+		}
+	}
 	if issue == "" {
 		issue = effortIssue(ctx, eng.deps.Store, effort)
 	}
@@ -394,3 +401,64 @@ func (e *Engine) TrackerCommentPending(ctx context.Context, effort int64) bool {
 }
 
 // CleanEffort is implemented in clean.go.
+
+// tracker returns the issue tracker wired into the engine, or nil.
+func (e *Engine) tracker() Tracker {
+	if e == nil {
+		return nil
+	}
+	return e.deps.tracker()
+}
+
+// tracker returns the first non-nil tracker among the Deps' alias fields.
+func (d Deps) tracker() Tracker {
+	for _, t := range []Tracker{d.Tracker, d.IssueTracker, d.TrackerClient, d.IssueTrackerClient} {
+		if !trackerIsNil(t) {
+			return t
+		}
+	}
+	return nil
+}
+
+// retryTrackerOutbox retries any queued tracker posts on the engine tick and
+// resumes cleanup for the effort once delivery succeeds.
+func (e *Engine) retryTrackerOutbox(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tr := e.tracker()
+	if trackerIsNil(tr) {
+		return
+	}
+	s := e.deps.Store
+	rows, err := s.DB().QueryContext(ctx, `SELECT effort FROM tracker_outbox WHERE state = 'queued'`)
+	if err != nil {
+		return
+	}
+	var efforts []int64
+	for rows.Next() {
+		var ef int64
+		if err := rows.Scan(&ef); err == nil {
+			efforts = append(efforts, ef)
+		}
+	}
+	rows.Close()
+	for _, effort := range efforts {
+		issue := effortIssue(ctx, s, effort)
+		if err := e.postEffortSummary(ctx, effort, tr, issue); err != nil {
+			continue
+		}
+		cam, err := s.ResolveCleanupAfterMerge(ctx, effort)
+		if err != nil {
+			st, lerr := s.ResolveCleanupSettings(ctx, effort)
+			if lerr == nil {
+				cam = st.CleanupAfterMerge
+			}
+		}
+		if cam {
+			if ok, _, err := e.effortObsolete(ctx, effort); err == nil && ok {
+				_ = e.cleanEffort(ctx, effort)
+			}
+		}
+	}
+}
