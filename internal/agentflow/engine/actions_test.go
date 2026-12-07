@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"testing"
 
+	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
@@ -52,7 +53,7 @@ func (c *chainRun) branchExists(name string) bool {
 // status effect and writes an events row naming the actor.
 func TestC9_ActionsChangeStatusAndAreAudited(t *testing.T) {
 	ctx := context.Background()
-	taskBranch := func(c *chainRun) string { return "af-task/effort-" + effortName(c.effort) + "/T1" }
+	taskBranch := func(c *chainRun) string { return gitsvc.TaskBranch(effortName(c.effort), "T1") }
 	rows := []struct {
 		name                     string
 		defs                     []model.TaskDef
