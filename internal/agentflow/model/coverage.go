@@ -8,10 +8,29 @@ import (
 )
 
 var (
-	reIDToken = regexp.MustCompile(`\b[A-Z]{1,3}\d+\b`)
-	reIDLabel = regexp.MustCompile(`^\s*([A-Z]{1,3})(\d+)\s*:`)
-	reIDParts = regexp.MustCompile(`^([A-Z]{1,3})\d+$`)
+	reIDToken = regexp.MustCompile(`\b[A-Z]{1,3}[-_.]?\d+\b`)
+	reIDLabel = regexp.MustCompile(`^\s*([A-Z]{1,3})[-_.]?(\d+)\s*:`)
+	reIDParts = regexp.MustCompile(`^([A-Z]{1,3})[-_.]?\d+$`)
 )
+
+// normID canonicalises an FRD id by dropping the optional separator between
+// its letters and digits and upper-casing the letters, so "FR-0", "FR0" and
+// "fr.0" all compare equal.
+func normID(id string) string {
+	var b strings.Builder
+	for _, r := range id {
+		switch r {
+		case '-', '_', '.':
+			continue
+		}
+		if r >= 'a' && r <= 'z' {
+			b.WriteRune(r - ('a' - 'A'))
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
 
 // QueueCoverageProblems checks a compiled queue against the FRD it came from
 // (H14). A criterion label that looks like an FRD id (same letters, such as R
@@ -26,6 +45,10 @@ func QueueCoverageProblems(f FRD, defs []TaskDef) []string {
 	ids := map[string]bool{}
 	prefixes := map[string]bool{}
 	add := func(id string) {
+		if id == "" {
+			return
+		}
+		id = normID(id)
 		if id == "" {
 			return
 		}
@@ -50,6 +73,7 @@ func QueueCoverageProblems(f FRD, defs []TaskDef) []string {
 				problems = append(problems, fmt.Sprintf("task %s cites %s%s, which is not an FRD id: cite only FRD ids and number your own steps differently (for example T3.1)", t.Key, m[1], m[2]))
 			}
 			for _, tok := range reIDToken.FindAllString(a, -1) {
+				tok = normID(tok)
 				if ids[tok] {
 					cited[tok] = true
 				}
@@ -67,20 +91,20 @@ func QueueCoverageProblems(f FRD, defs []TaskDef) []string {
 	}
 	var uncited []string
 	for _, ac := range f.AcceptanceCriteria {
-		if ac.ID != "" && !cited[ac.ID] {
+		if ac.ID != "" && !cited[normID(ac.ID)] {
 			uncited = append(uncited, ac.ID)
 		}
 	}
 	linked := map[string]bool{}
 	for _, ac := range f.AcceptanceCriteria {
-		if cited[ac.ID] {
+		if cited[normID(ac.ID)] {
 			for _, r := range ac.Requirements {
-				linked[r] = true
+				linked[normID(r)] = true
 			}
 		}
 	}
 	for _, r := range f.Requirements {
-		if r.ID != "" && !cited[r.ID] && !linked[r.ID] {
+		if r.ID != "" && !cited[normID(r.ID)] && !linked[normID(r.ID)] {
 			uncited = append([]string{r.ID}, uncited...)
 		}
 	}
@@ -153,7 +177,7 @@ func RepairCoverage(f FRD, defs []TaskDef) (out []TaskDef, added []string) {
 	cites := func(t TaskDef, id string) bool {
 		for _, a := range t.Acceptance {
 			for _, tok := range reIDToken.FindAllString(a, -1) {
-				if tok == id {
+				if normID(tok) == normID(id) {
 					return true
 				}
 			}
