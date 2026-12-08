@@ -96,6 +96,17 @@ func (c *chain) workerModel() string {
 	return c.att.WorkerModel
 }
 
+// workerBackend is the backend of the attempt's newest worker stage, or "" when
+// no worker stage (and thus no backend) is known yet.
+func (c *chain) workerBackend() string {
+	for i := len(c.stages) - 1; i >= 0; i-- {
+		if c.stages[i].Role == "worker" {
+			return c.stages[i].Backend
+		}
+	}
+	return ""
+}
+
 // workerOut is the parsed output of the attempt's newest worker stage.
 func (c *chain) workerOut() (schema.WorkerOut, bool) {
 	for i := len(c.stages) - 1; i >= 0; i-- {
@@ -393,7 +404,7 @@ func (e *Engine) submitReview(ctx context.Context, c *chain, last model.Stage) (
 			}
 		}
 	}
-	pk, reason, err := e.pickBackend(ctx, "reviewer", c.task, c.proj, c.workerModel())
+	pk, reason, err := e.pickBackend(ctx, "reviewer", c.task, c.proj, c.workerBackend(), c.workerModel())
 	if err != nil || reason != "" {
 		return false, err
 	}
