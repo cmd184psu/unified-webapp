@@ -290,3 +290,33 @@ func TestCleanEffortRemovesReviewCheckoutOfASupersededCandidate(t *testing.T) {
 		t.Fatalf("review checkout of a superseded candidate remains: %v", err)
 	}
 }
+
+// The summary is stored once, at CleanSummaryPath, and nowhere else.
+func TestCleanSummaryIsStoredOnce(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.start()
+	data := h.eng.deps.DataDir
+	if data == "" {
+		data = t.TempDir()
+		h.eng.deps.DataDir = data
+	}
+	want := CleanSummary{BytesFreed: 42, Leftovers: []CleanPlanLeftover{{Path: "/x", Reason: "kept"}}, Removed: []string{"/y"}, Mode: "live"}
+	if err := h.eng.StoreCleanSummary(ctx, 9, want); err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	_ = filepath.WalkDir(data, func(p string, d os.DirEntry, _ error) error {
+		if d != nil && !d.IsDir() && strings.Contains(p, "summar") {
+			found = append(found, p)
+		}
+		return nil
+	})
+	if len(found) != 1 || found[0] != h.eng.CleanSummaryPath(9) {
+		t.Fatalf("summary files = %v, want only %s", found, h.eng.CleanSummaryPath(9))
+	}
+	got, err := h.eng.CleanSummary(ctx, 9)
+	if err != nil || got.BytesFreed != 42 || got.EffortID != 9 || len(got.Leftovers) != 1 || got.Mode != "live" {
+		t.Fatalf("read back %+v, %v", got, err)
+	}
+}

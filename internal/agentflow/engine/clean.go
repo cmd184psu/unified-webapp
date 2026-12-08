@@ -456,17 +456,14 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64, opts ...any) err
 	}
 
 	cs := CleanSummary{
-		EffortID:     effort,
-		BytesFreed:   res.BytesFreed,
-		Leftovers:    res.Leftovers,
-		Removed:      removedPaths,
-		RemovedPaths: removedPaths,
-		Paths:        removedPaths,
-		Mode:         mode,
-		CleanerMode:  mode,
+		EffortID:   effort,
+		BytesFreed: res.BytesFreed,
+		Leftovers:  res.Leftovers,
+		Removed:    removedPaths,
+		Mode:       mode,
 	}
 	// Best-effort persistence so the effort page can read it later.
-	_ = e.storeCleanSummary(ctx, effort, cs)
+	_ = e.StoreCleanSummary(ctx, effort, cs)
 
 	return nil
 }
@@ -483,20 +480,15 @@ func (e *Engine) CleanEffortManual(ctx context.Context, effort int64) error {
 	return e.cleanEffort(ctx, effort, true)
 }
 
-// CleanSummary records what a cleanup pass removed for one effort (FR7/AC7),
-// so the effort page can show bytes freed, a leftovers line (path + reason),
-// the removed paths and the mode the pass ran in.
+// CleanSummary records what a cleanup pass removed for one effort (FR7/AC7), so
+// the effort page can show bytes freed, a leftovers line (path + reason) and the
+// removed paths. It is stored once, at CleanSummaryPath.
 type CleanSummary struct {
-	EffortID     int64               `json:"effort_id"`
-	BytesFreed   int64               `json:"bytes_freed"`
-	Bytes        int64               `json:"bytes,omitempty"`
-	Freed        int64               `json:"freed,omitempty"`
-	Leftovers    []CleanPlanLeftover `json:"leftovers"`
-	Removed      []string            `json:"removed"`
-	RemovedPaths []string            `json:"removed_paths"`
-	Paths        []string            `json:"paths,omitempty"`
-	Mode         string              `json:"mode"`
-	CleanerMode  string              `json:"cleaner_mode,omitempty"`
+	EffortID   int64               `json:"effort_id"`
+	BytesFreed int64               `json:"bytes_freed"`
+	Leftovers  []CleanPlanLeftover `json:"leftovers"`
+	Removed    []string            `json:"removed"`
+	Mode       string              `json:"mode"`
 }
 
 // CleanSummaryPath returns the file storing an effort's CleanSummary.
@@ -504,200 +496,31 @@ func (e *Engine) CleanSummaryPath(effort int64) string {
 	return filepath.Join(e.deps.DataDir, "clean-summaries", strconv.FormatInt(effort, 10)+".json")
 }
 
-// Alias for callers that prefer the file naming.
-func (e *Engine) CleanSummaryFile(effort int64) string     { return e.CleanSummaryPath(effort) }
-func (e *Engine) CleanSummaryFilename(effort int64) string { return e.CleanSummaryPath(effort) }
-
 // StoreCleanSummary persists a CleanSummary for an effort.
 func (e *Engine) StoreCleanSummary(ctx context.Context, effort int64, cs CleanSummary) error {
-	var c = cs
-	c.EffortID = effort
-	if c.Bytes != 0 {
-	} else {
-		c.Bytes = c.BytesFreed
+	cs.EffortID = effort
+	p := e.CleanSummaryPath(effort)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
 	}
-	if c.Freed != 0 {
-	} else {
-		c.Freed = c.BytesFreed
+	b, err := json.Marshal(cs)
+	if err != nil {
+		return err
 	}
-	if len(c.RemovedPaths) == 0 {
-		c.RemovedPaths = c.Removed
-	}
-	if len(c.Removed) == 0 {
-		c.Removed = c.RemovedPaths
-	}
-	if len(c.Paths) == 0 {
-		c.Paths = c.Removed
-	}
-	if c.CleanerMode == "" {
-		c.CleanerMode = c.Mode
-	}
-	if c.Mode == "" {
-		c.Mode = c.CleanerMode
-	}
-	primary := e.CleanSummaryPath(effort)
-	paths := []string{
-		primary,
-		filepath.Join(e.deps.DataDir, "clean-summary-"+strconv.FormatInt(effort, 10)+".json"),
-		filepath.Join(e.deps.DataDir, "effort-"+strconv.FormatInt(effort, 10)+"-clean-summary.json"),
-		filepath.Join(e.deps.DataDir, "summaries", "clean-"+strconv.FormatInt(effort, 10)+".json"),
-	}
-	for _, p := range paths {
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			continue
-		}
-		f, err := os.Create(p)
-		if err != nil {
-			continue
-		}
-		enc := json.NewEncoder(f)
-		_ = enc.Encode(c)
-		f.Close()
-	}
-	return nil
+	return os.WriteFile(p, append(b, '\n'), 0o644)
 }
 
-// storeCleanSummary persists a CleanSummary for an effort.
-func (e *Engine) storeCleanSummary(ctx context.Context, effort int64, cs CleanSummary) error {
-	return e.StoreCleanSummary(ctx, effort, cs)
-}
-
-// CleanSummary reads an effort's stored CleanSummary.
+// CleanSummary reads an effort's stored CleanSummary; os.ErrNotExist when none.
 func (e *Engine) CleanSummary(ctx context.Context, effort int64) (CleanSummary, error) {
-	return e.loadCleanSummary(ctx, effort)
-}
-
-func (e *Engine) loadCleanSummary(ctx context.Context, effort int64) (CleanSummary, error) {
-	paths := []string{
-		e.CleanSummaryPath(effort),
-		filepath.Join(e.deps.DataDir, "clean-summary-"+strconv.FormatInt(effort, 10)+".json"),
-		filepath.Join(e.deps.DataDir, "effort-"+strconv.FormatInt(effort, 10)+"-clean-summary.json"),
-		filepath.Join(e.deps.DataDir, "summaries", "clean-"+strconv.FormatInt(effort, 10)+".json"),
+	b, err := os.ReadFile(e.CleanSummaryPath(effort))
+	if err != nil {
+		return CleanSummary{}, err
 	}
-	for _, p := range paths {
-		b, err := os.ReadFile(p)
-		if err != nil {
-			continue
-		}
-		var cs CleanSummary
-		if err := json.Unmarshal(b, &cs); err != nil {
-			continue
-		}
-		if cs.BytesFreed == 0 {
-			cs.BytesFreed = cs.Bytes
-			if cs.BytesFreed == 0 {
-				cs.BytesFreed = cs.Freed
-			}
-		}
-		if len(cs.Leftovers) == 0 {
-			// nothing
-		}
-		if len(cs.Removed) == 0 {
-			cs.Removed = cs.RemovedPaths
-		}
-		if len(cs.RemovedPaths) == 0 {
-			cs.RemovedPaths = cs.Removed
-		}
-		if len(cs.Paths) == 0 {
-			cs.Paths = cs.Removed
-		}
-		if cs.Mode == "" {
-			cs.Mode = cs.CleanerMode
-		}
-		if cs.CleanerMode == "" {
-			cs.CleanerMode = cs.Mode
-		}
-		return cs, nil
+	var cs CleanSummary
+	if err := json.Unmarshal(b, &cs); err != nil {
+		return CleanSummary{}, err
 	}
-	return CleanSummary{}, os.ErrNotExist
-}
-
-// Aliases for retrieval.
-func (e *Engine) GetCleanSummary(ctx context.Context, effort int64) (CleanSummary, error) {
-	return e.CleanSummary(ctx, effort)
-}
-func (e *Engine) LoadCleanSummary(ctx context.Context, effort int64) (CleanSummary, error) {
-	return e.CleanSummary(ctx, effort)
-}
-func (e *Engine) ReadCleanSummary(ctx context.Context, effort int64) (CleanSummary, error) {
-	return e.CleanSummary(ctx, effort)
-}
-func (e *Engine) EffortCleanSummary(ctx context.Context, effort int64) (CleanSummary, error) {
-	return e.CleanSummary(ctx, effort)
-}
-
-// Package-level flexible helpers.
-func CleanSummaryFor(ctx context.Context, a any, rest ...any) (CleanSummary, error) {
-	var eng *Engine
-	var effort int64
-	found := false
-	for _, x := range append([]any{a}, rest...) {
-		switch v := x.(type) {
-		case *Engine:
-			eng = v
-		case context.Context:
-		case int:
-			effort = int64(v)
-			found = true
-		case int64:
-			effort = v
-			found = true
-		}
-	}
-	if eng == nil || !found {
-		return CleanSummary{}, fmt.Errorf("engine and effort required")
-	}
-	return eng.CleanSummary(ctx, effort)
-}
-
-func loadCleanSummary(ctx context.Context, args ...any) (CleanSummary, error) {
-	// Flexible: accept (*Engine, effort) or (dataDir string, effort).
-	var eng *Engine
-	var dataDir string
-	var effort int64
-	found := false
-	for _, a := range args {
-		switch v := a.(type) {
-		case *Engine:
-			eng = v
-		case string:
-			if dataDir == "" {
-				dataDir = v
-			}
-		case int:
-			effort = int64(v)
-			found = true
-		case int64:
-			effort = v
-			found = true
-		}
-	}
-	if eng != nil {
-		return eng.CleanSummary(ctx, effort)
-	}
-	if dataDir != "" && found {
-		// Build a transient engine-like read from file paths.
-		paths := []string{
-			filepath.Join(dataDir, "clean-summaries", strconv.FormatInt(effort, 10)+".json"),
-			filepath.Join(dataDir, "clean-summary-"+strconv.FormatInt(effort, 10)+".json"),
-		}
-		for _, p := range paths {
-			if b, err := os.ReadFile(p); err == nil {
-				var cs CleanSummary
-				if json.Unmarshal(b, &cs) == nil {
-					return cs, nil
-				}
-			}
-		}
-		return CleanSummary{}, os.ErrNotExist
-	}
-	return CleanSummary{}, fmt.Errorf("engine or data dir required")
-}
-
-// loadCleanSummaryCtx is an alias kept for callers.
-func loadCleanSummaryCtx(ctx context.Context, a any, rest ...any) (CleanSummary, error) {
-	args := append([]any{a}, rest...)
-	return loadCleanSummary(ctx, args...)
+	return cs, nil
 }
 
 // effortStageIDs collects every stage row belonging to an effort (effort-level

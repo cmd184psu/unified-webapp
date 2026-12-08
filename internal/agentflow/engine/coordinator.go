@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -589,6 +590,9 @@ func (e *Engine) coordinatorQuestionResolved(ctx context.Context, q schema.Coord
 		return false
 	}
 	ef, err := e.deps.Store.GetEffort(ctx, q.Effort)
+	if errors.Is(err, store.ErrNotFound) {
+		return true // the effort is gone (merged and cleaned, or abandoned): nothing is left to decide
+	}
 	if err != nil || ef.Project != q.Project {
 		return false
 	}
@@ -599,6 +603,9 @@ func (e *Engine) coordinatorQuestionResolved(ctx context.Context, q schema.Coord
 	st, ok := statuses[q.Task]
 	return ok && st.Done()
 }
+
+// coordinatorQuestionMaxAge is how long a coordinator question stays on the board.
+const coordinatorQuestionMaxAge = 24 * time.Hour
 
 // coordinatorAttention is the coordinator's own items for the owner: a check
 // that could not find a model to run on, and the decisions the newest run left
@@ -633,7 +640,11 @@ func (e *Engine) coordinatorAttention(ctx context.Context) []AttentionItem {
 			}
 		}
 	}
-	if lastRun != nil {
+	// A question the owner has not answered for a day is stale: the next check asks
+	// again if it still matters. Without this a run that never repeated (the
+	// coordinator off, or the efforts gone) kept its question on the board forever.
+	stale := lastRun != nil && e.deps.Clock().Sub(lastRun.TS) > coordinatorQuestionMaxAge
+	if lastRun != nil && !stale {
 		var d coordinatorRunEvent
 		if json.Unmarshal([]byte(lastRun.DetailJSON), &d) == nil && len(d.Questions) > 0 {
 			var asked []string

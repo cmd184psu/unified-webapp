@@ -2,11 +2,8 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
 
 	"cmd184psu/unified-webapp/internal/agentflow/engine"
@@ -41,7 +38,7 @@ func (a *API) cleanEffort(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusConflict, errorBody{Error: err.Error()})
 			return
 		}
-		a.writeCleanResult(w, id)
+		a.writeCleanResult(w, r, id)
 		return
 	}
 	if err != nil {
@@ -54,7 +51,7 @@ func (a *API) cleanEffort(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, errorBody{Error: err.Error()})
 		return
 	}
-	a.writeCleanResult(w, id)
+	a.writeCleanResult(w, r, id)
 }
 
 // effortCleaned reports whether an effort has already been cleaned, using the
@@ -67,10 +64,11 @@ func (a *API) effortCleaned(ctx context.Context, id int64) bool {
 	return n > 0
 }
 
-func (a *API) writeCleanResult(w http.ResponseWriter, id int64) {
+func (a *API) writeCleanResult(w http.ResponseWriter, r *http.Request, id int64) {
 	res := engine.CleanPlanRunResult{}
-	if raw, err := os.ReadFile(filepath.Join(a.dataDir(), "cleanplan-summary.json")); err == nil {
-		_ = json.Unmarshal(raw, &res)
+	// The effort's one stored summary; a pass that left no summary reports nothing freed.
+	if cs, err := a.deps.Engine.CleanSummary(r.Context(), id); err == nil {
+		res.BytesFreed, res.Leftovers = cs.BytesFreed, cs.Leftovers
 	}
 	writeJSON(w, http.StatusOK, res)
 }

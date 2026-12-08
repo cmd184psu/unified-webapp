@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/schema"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
@@ -104,4 +105,48 @@ func reviewLatestAtWindow(t *testing.T, withReceipt bool) {
 		}
 	}
 	t.Fatal("newer unanswered question absent after old run, exact receipt, later run crossed service-event window")
+}
+
+// A question from a run nobody answered for more than a day leaves the board;
+// a question about an effort that no longer exists is already resolved.
+func TestStaleCoordinatorQuestionLeavesTheBoard(t *testing.T) {
+	h := newHarness(t)
+	h.start()
+	ctx := context.Background()
+	err := h.st.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := store.AppendEvent(tx, "coordinator:claude-sonnet-5-5", eventCoordinatorRun, coordinatorService, "", coordinatorRunEvent{
+			Model: "claude-sonnet-5-5", Questions: []schema.CoordinatorQuestion{{Question: "Should the owner look first?"}}})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := func() bool {
+		items, err := h.eng.Attention(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, it := range items {
+			if it.Kind == "coordinator_question" {
+				return true
+			}
+		}
+		return false
+	}
+	if !asked() {
+		t.Fatal("a fresh question should be on the board")
+	}
+	now := h.eng.deps.Clock()
+	h.eng.deps.Clock = func() time.Time { return now.Add(25 * time.Hour) }
+	if asked() {
+		t.Fatal("a question unanswered for more than a day should have left the board")
+	}
+}
+
+func TestCoordinatorQuestionAboutAMissingEffortIsResolved(t *testing.T) {
+	h := newHarness(t)
+	h.start()
+	if !h.eng.coordinatorQuestionResolved(context.Background(), schema.CoordinatorQuestion{Question: "q", Project: "gone", Effort: 999, Task: "T1"}) {
+		t.Fatal("a question about an effort that does not exist is resolved")
+	}
 }

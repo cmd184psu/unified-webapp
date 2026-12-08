@@ -5,7 +5,6 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -171,15 +170,6 @@ func runCleanPlanResult(args ...any) (CleanPlanRunResult, error) {
 				}
 				res.Leftovers = append(res.Leftovers, CleanPlanLeftover{Path: target, Reason: err.Error()})
 			}
-		}
-	}
-	// Write the summary (D4/FR-7) when a data directory is known.
-	if dataDir != "" {
-		summaryPath := filepath.Join(dataDir, "cleanplan-summary.json")
-		if f, err := os.Create(summaryPath); err == nil {
-			enc := json.NewEncoder(f)
-			_ = enc.Encode(res)
-			f.Close()
 		}
 	}
 	return res, nil

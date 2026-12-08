@@ -3,8 +3,6 @@ package engine
 import (
 	"context"
 	"os"
-	"path/filepath"
-	"strconv"
 
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
@@ -64,15 +62,6 @@ func (e *Engine) hasCleanRecord(ctx context.Context, effort int64) bool {
 	}
 	if _, err := os.Stat(e.CleanSummaryPath(effort)); err == nil {
 		return true
-	}
-	for _, p := range []string{
-		filepath.Join(e.deps.DataDir, "clean-summary-"+strconv.FormatInt(effort, 10)+".json"),
-		filepath.Join(e.deps.DataDir, "effort-"+strconv.FormatInt(effort, 10)+"-clean-summary.json"),
-		filepath.Join(e.deps.DataDir, "summaries", "clean-"+strconv.FormatInt(effort, 10)+".json"),
-	} {
-		if _, err := os.Stat(p); err == nil {
-			return true
-		}
 	}
 	_ = store.ErrNotFound
 	return false
