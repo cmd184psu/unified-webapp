@@ -110,7 +110,7 @@ func (s *Store) LatestReleaseEvent(ctx context.Context, effort int64, action str
 	if action != "" {
 		return s.LatestEffortEvent(ctx, effort, action)
 	}
-	return s.latestEffortEvent(ctx, effort, "action IN ('release.prepared', 'release.blocked', 'release.merged', 'release.resumed')")
+	return s.latestEffortEvent(ctx, effort, "action IN ('release.prepared', 'release.verifying', 'release.reviewing', 'release.blocked', 'release.merged', 'release.resumed')")
 }
 
 func (s *Store) latestEffortEvent(ctx context.Context, effort int64, actionFilter string, args ...any) (Event, error) {
