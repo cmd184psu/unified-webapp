@@ -103,6 +103,21 @@ func (e *Engine) RunReview(ctx context.Context, id int64) (model.Review, error) 
 	}
 	rejected := map[string]bool{}
 	allowSame := p.AllowSameFamilyReview || rev.ContinueReview
+	// Resolve the author family from the store's backend model labels so a seat
+	// labeled only via the GUI/store is not mistaken for its callsign family
+	// (FR-2/D5). The client-supplied rev.AuthorFamily is the fallback.
+	authorFamily := strings.TrimSpace(rev.AuthorFamily)
+	authorName := strings.TrimSpace(rev.AuthorModel)
+	if authorName == "" {
+		authorName = authorFamily
+	}
+	if e.deps.Store != nil && authorName != "" {
+		if fams, err := e.deps.Store.LoadFamilies(ctx); err == nil && fams != nil {
+			if resolved := resolveAuthorFamilyFromStoreMap(fams, authorName); resolved != "" {
+				authorFamily = resolved
+			}
+		}
+	}
 	for {
 			v, verr := e.newView(ctx)
 		if verr != nil {
@@ -113,26 +128,26 @@ func (e *Engine) RunReview(ctx context.Context, id int64) (model.Review, error) 
 		// enter the dry spell: hold, warn, and wait for another family.
 		strictP := p
 		strictP.AllowSameFamilyReview = false
-		backend, reviewer, err := e.pickReviewer(ctx, v, strictP, rev.AuthorModel, rev.AuthorFamily, rejected)
+		backend, reviewer, err := e.pickReviewer(ctx, v, strictP, rev.AuthorModel, authorFamily, rejected)
 		weaker := false
 		if err != nil {
 			if allowSame {
 				looseP := p
 				looseP.AllowSameFamilyReview = true
-				backend, reviewer, err = e.pickReviewer(ctx, v, looseP, rev.AuthorModel, rev.AuthorFamily, rejected)
+				backend, reviewer, err = e.pickReviewer(ctx, v, looseP, rev.AuthorModel, authorFamily, rejected)
 				if err != nil {
 					return fail(err)
 				}
 				weaker = true
 			} else {
 				now := e.deps.Clock().UnixMilli()
-				dry := store.ReviewDrySpell{State: "dry", Family: rev.AuthorFamily, WaitStarted: now}
+				dry := store.ReviewDrySpell{State: "dry", Family: authorFamily, WaitStarted: now}
 				stateDry := "dry"
 				rv, uerr := e.deps.Store.UpdateReview(ctx, id, store.ReviewPatch{State: &stateDry, Dry: &dry})
 				if uerr != nil {
 					return fail(uerr)
 				}
-				e.setEffortDrySpell(ctx, rev.Project, rev.AuthorFamily, rev.TaskID)
+				e.setEffortDrySpell(ctx, rev.Project, authorFamily, rev.TaskID)
 				return rv, nil
 			}
 		}
@@ -869,6 +884,37 @@ func (e *Engine) advanceDryReviews(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// resolveAuthorFamilyFromStoreMap scans the store's backend model labels for a
+// model/seat named name (same scan api/coord.go externalSeats uses) and
+// returns the label when one is present, else "".
+func resolveAuthorFamilyFromStoreMap(fams map[string]map[string]string, name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" || fams == nil {
+		return ""
+	}
+	if m, ok := fams[name]; ok {
+		if f := strings.TrimSpace(m[name]); f != "" {
+			return f
+		}
+	}
+	backends := make([]string, 0, len(fams))
+	for b := range fams {
+		backends = append(backends, b)
+	}
+	sort.Strings(backends)
+	for _, b := range backends {
+		if b == name {
+			continue
+		}
+		if m := fams[b]; m != nil {
+			if f := strings.TrimSpace(m[name]); f != "" {
+				return f
+			}
+		}
+	}
+	return ""
 }
 
 func mustJSON(v any) []byte {
