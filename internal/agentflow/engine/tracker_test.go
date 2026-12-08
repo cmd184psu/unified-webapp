@@ -112,3 +112,42 @@ func TestTrackerBlockedDeletionWhileQueued(t *testing.T) {
 		t.Fatalf("outbox state = %v, want skipped", row)
 	}
 }
+
+// The issues an effort closes are the ones its title names; AF comments on and
+// completes each, and an unlinked effort is recorded as skipped, not posted.
+func TestTrackerIssuesComeFromTheEffortTitle(t *testing.T) {
+	if got := splitIssues("UNIFIED-28/29/26/22: AF drives an FRD, UNIFIED-13 too"); strings.Join(got, ",") != "UNIFIED-28,UNIFIED-29,UNIFIED-26,UNIFIED-22,UNIFIED-13" {
+		t.Fatalf("splitIssues = %v", got)
+	}
+	ctx := context.Background()
+	h, effort, _ := obsoleteMergedFixture(t)
+	if _, err := h.st.DB().ExecContext(ctx, `UPDATE efforts SET title = ? WHERE id = ?`, "UNIFIED-28/29: close both", effort); err != nil {
+		t.Fatal(err)
+	}
+	tr := &fakeTracker{}
+	if err := postEffortSummary(ctx, h.eng, effort, tr); err != nil {
+		t.Fatal(err)
+	}
+	if len(tr.comments) != 2 || tr.comments[0].issue != "UNIFIED-28" || tr.comments[1].issue != "UNIFIED-29" {
+		t.Fatalf("comments = %+v, want one each on UNIFIED-28 and UNIFIED-29", tr.comments)
+	}
+	if strings.Join(tr.done, ",") != "UNIFIED-28,UNIFIED-29" {
+		t.Fatalf("done = %v", tr.done)
+	}
+}
+
+func TestTrackerUnlinkedEffortIsSkippedNotPosted(t *testing.T) {
+	ctx := context.Background()
+	h, effort, _ := obsoleteMergedFixture(t)
+	tr := &fakeTracker{}
+	if err := postEffortSummary(ctx, h.eng, effort, tr); err != nil {
+		t.Fatal(err)
+	}
+	if len(tr.comments) != 0 || len(tr.done) != 0 {
+		t.Fatalf("posted for an effort with no issue: %+v %v", tr.comments, tr.done)
+	}
+	row, _ := loadTrackerOutbox(ctx, h.st, effort)
+	if row == nil || row.state != "skipped" {
+		t.Fatalf("outbox = %+v, want skipped", row)
+	}
+}

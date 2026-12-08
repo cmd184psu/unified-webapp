@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"strings"
 	"time"
 
@@ -175,24 +176,35 @@ func postEffortSummary(args ...any) error {
 			tracker = t
 		}
 	}
-	if issue == "" {
-		issue = effortIssue(ctx, eng.deps.Store, effort)
+	issues := splitIssues(issue)
+	if len(issues) == 0 {
+		issues = effortIssues(ctx, eng.deps.Store, effort)
 	}
+	// A queued retry carries only the issues still to do.
+	if row, err := loadTrackerOutbox(ctx, eng.deps.Store, effort); err == nil && row != nil && row.state == "queued" {
+		if left := splitIssues(row.issue); len(left) > 0 {
+			issues = left
+		}
+	}
+	issue = strings.Join(issues, ", ")
 
 	body, err := buildEffortSummary(ctx, eng, effort, issue)
 	if err != nil {
 		body = fmt.Sprintf("Effort %d summary\n", effort)
 	}
 
-	// Tracker-less project: skip the comment but record that we did.
-	if trackerIsNil(tracker) {
-		tracker = nil
+	// No tracker, or no issue linked to this effort: nothing to post. Say so
+	// plainly instead of recording a success that never happened.
+	if trackerIsNil(tracker) || len(issues) == 0 {
+		reason := "no tracker"
+		if !trackerIsNil(tracker) {
+			reason = "no issue is linked to the effort (name it in the title, e.g. UNIFIED-13: ...)"
+		}
 		_ = recordTrackerOutbox(ctx, eng.deps.Store, effort, issue, body, "skipped", 0)
-		_ = eng.noteEffort(ctx, SystemActor, "tracker.summary_skipped", effort, map[string]any{"issue": issue})
+		_ = eng.noteEffort(ctx, SystemActor, "tracker.summary_skipped", effort, map[string]any{"issue": issue, "reason": reason})
 		return nil
 	}
 
-	// Retry a previously queued comment first.
 	pendingBody := body
 	attempts := 0
 	if row, err := loadTrackerOutbox(ctx, eng.deps.Store, effort); err == nil && row != nil && row.state == "queued" {
@@ -201,17 +213,21 @@ func postEffortSummary(args ...any) error {
 		}
 		attempts = row.attempts
 	}
-
-	if err := callTrackerComment(ctx, tracker, issue, pendingBody); err != nil {
-		attempts++
-		_ = recordTrackerOutbox(ctx, eng.deps.Store, effort, issue, pendingBody, "queued", attempts)
-		return err
+	// Each issue gets the summary and is moved to done; a failure queues the
+	// issues not yet done so a retry never repeats the ones that succeeded.
+	for i, is := range issues {
+		if err := callTrackerComment(ctx, tracker, is, pendingBody); err != nil {
+			attempts++
+			_ = recordTrackerOutbox(ctx, eng.deps.Store, effort, strings.Join(issues[i:], ", "), pendingBody, "queued", attempts)
+			return err
+		}
+		if err := callTrackerDone(ctx, tracker, is); err != nil {
+			attempts++
+			_ = recordTrackerOutbox(ctx, eng.deps.Store, effort, strings.Join(issues[i:], ", "), pendingBody, "queued", attempts)
+			return err
+		}
 	}
-
 	_ = recordTrackerOutbox(ctx, eng.deps.Store, effort, issue, pendingBody, "posted", attempts)
-	if err := callTrackerDone(ctx, tracker, issue); err != nil {
-		return err
-	}
 	return nil
 }
 
@@ -350,9 +366,38 @@ func effortRetries(ctx context.Context, s *store.Store, effort int64) int {
 }
 
 func effortIssue(ctx context.Context, s *store.Store, effort int64) string {
-	var issue string
-	_ = s.DB().QueryRowContext(ctx, `SELECT issue FROM efforts WHERE id = ?`, effort).Scan(&issue)
-	return issue
+	return strings.Join(effortIssues(ctx, s, effort), ", ")
+}
+
+// issueRef matches PREFIX-N and PREFIX-N/M/K (a slash list shares the prefix).
+var issueRef = regexp.MustCompile(`\b([A-Z][A-Z0-9]*)-(\d+(?:/\d+)*)\b`)
+
+// splitIssues parses a list of issue identifiers: PREFIX-N, comma or space
+// separated, or PREFIX-N/M/K, into one identifier each, without repeats.
+func splitIssues(text string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, m := range issueRef.FindAllStringSubmatch(text, -1) {
+		for _, n := range strings.Split(m[2], "/") {
+			id := m[1] + "-" + n
+			if !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		}
+	}
+	return out
+}
+
+// effortIssues are the issues an effort closes: the explicit issue field when
+// set, otherwise the identifiers named in its title ("UNIFIED-28/29: ...").
+func effortIssues(ctx context.Context, s *store.Store, effort int64) []string {
+	var issue, title string
+	_ = s.DB().QueryRowContext(ctx, `SELECT issue, title FROM efforts WHERE id = ?`, effort).Scan(&issue, &title)
+	if ids := splitIssues(issue); len(ids) > 0 {
+		return ids
+	}
+	return splitIssues(title)
 }
 
 // tracker outbox helpers
