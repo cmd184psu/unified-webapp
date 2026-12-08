@@ -509,7 +509,7 @@ func (e *Engine) applyCoordinatorAction(ctx context.Context, actor string, a sch
 		if err != nil {
 			return err
 		}
-		return e.Override(ctx, actor, t.ID, a.Reason)
+		return e.Override(ctx, actor, t.ID, a.Reason, a.Action)
 	case "note":
 		t, ef, err := e.coordinatorTask(ctx, a.Project, a.Task)
 		if err != nil {
