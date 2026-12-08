@@ -9,6 +9,7 @@ import (
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 // labelCleanupModels gives the default gpu models distinct family labels so the
@@ -142,5 +143,86 @@ func TestAT11_DisabledByDefault(t *testing.T) {
 	c.waitComplete()
 	if got := roles(t, c); got != "worker,verify,reviewer,merge" {
 		t.Fatalf("stage chain = %s", got)
+	}
+}
+
+// FR7: when a risky task's review panel widens, the added reviewer comes from a
+// family that has not yet reviewed the task. Two candidates share one labeled
+// family (claude) and a third is a different labeled family (openai); the engine
+// picks the distinct-family candidate first (level 0 beats level 1/2). After that
+// candidate passes, the same-family candidates are skipped by the reviewer-family
+// set and the next pick is the other distinct-family candidate (if available) or
+// the engine waits.
+func TestFR7_RiskyPanelWideningSkipsReviewedFamily(t *testing.T) {
+	defs := []model.TaskDef{{Key: "T1", Phase: "P", Title: "first", Prompt: "do", Acceptance: []string{"ok"}, Risk: model.RiskRisky}}
+	c := newChainRun(t, nil, defs)
+	c.addBackend("gpu2", 3, false, false, "m3", "m4", "m5")
+	c.candidates("global", "", "worker", "gpu2/m3")
+	c.candidates("global", "", "reviewer", "gpu2/m3", "gpu2/m4", "gpu2/m5")
+	if err := c.st.UpdateBackend(context.Background(), "t", store.Backend{
+		Name:    "gpu2",
+		Host:    "http://127.0.0.1:11434",
+		APIType: "ollama",
+		Slots:   3,
+		Models: []store.BackendModel{
+			{Model: "m3", Family: "claude"},
+			{Model: "m4", Family: "claude"},
+			{Model: "m5", Family: "openai"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.st.UpdateSettings(context.Background(), "t", map[string]string{"risky_review_panel": "2"}); err != nil {
+		t.Fatal(err)
+	}
+	c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork})
+	// First reviewer pass is m3 (claude). The widening pick must skip the whole
+	// claude family (m3 and m4) and come from openai (m5).
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass}, runner.Step{Reply: reviewPass})
+	c.run()
+	waitFor(t, "task passed", func() bool { return c.taskStatus() == model.StatusPassed })
+	if got := strings.Join(c.reviewerStages(), ","); got != "m5:pass,m4:pass" {
+		t.Fatalf("reviewer stages = %s, want m5 (openai) then m4 (claude), different families, both passing", got)
+	}
+}
+
+// FR7: when a risky task's review panel widens and the pool has an eligible
+// family that has not reviewed yet, the widening pick is from that family — not
+// from the worker's own family when another family is available. Two reviewer
+// candidates share the worker's family; the first one passes; the second pick is
+// the distinct-family candidate (the worker's own model is excluded, H2).
+func TestFR7_RiskyPanelWideningMayUseWorkerFamily(t *testing.T) {
+	defs := []model.TaskDef{{Key: "T1", Phase: "P", Title: "first", Prompt: "do", Acceptance: []string{"ok"}, Risk: model.RiskRisky}}
+	c := newChainRun(t, nil, defs)
+	c.addBackend("gpu2", 3, false, false, "claude-sonnet", "claude-opus", "gpt-6")
+	c.candidates("global", "", "worker", "gpu2/claude-sonnet")
+	c.candidates("global", "", "reviewer", "gpu2/claude-sonnet", "gpu2/claude-opus", "gpu2/gpt-6")
+	if err := c.st.UpdateBackend(context.Background(), "t", store.Backend{
+		Name:    "gpu2",
+		Host:    "http://127.0.0.1:11434",
+		APIType: "ollama",
+		Slots:   3,
+		Models: []store.BackendModel{
+			{Model: "claude-sonnet", Family: "claude"},
+			{Model: "claude-opus", Family: "claude"},
+			{Model: "gpt-6", Family: "openai"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.st.UpdateSettings(context.Background(), "t", map[string]string{"risky_review_panel": "2"}); err != nil {
+		t.Fatal(err)
+	}
+	c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork})
+	// The engine picks the distinct-family candidate (gpt-6, openai) first
+	// (level 0 beats the worker's-family candidates at level 1). After gpt-6
+	// passes, the worker's family (claude) has not reviewed yet, so claude-opus
+	// is eligible and is picked as the second reviewer; the worker's own model
+	// (claude-sonnet) is excluded, but the worker's family is not (H2).
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass}, runner.Step{Reply: reviewPass})
+	c.run()
+	waitFor(t, "task passed", func() bool { return c.taskStatus() == model.StatusPassed })
+	if got := strings.Join(c.reviewerStages(), ","); got != "gpt-6:pass,claude-opus:pass" {
+		t.Fatalf("reviewer stages = %s, want gpt-6 then claude-opus (worker's family, which had not reviewed yet)", got)
 	}
 }
