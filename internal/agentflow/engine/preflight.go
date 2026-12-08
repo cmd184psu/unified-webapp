@@ -82,7 +82,7 @@ func (e *Engine) Preflight(ctx context.Context, slug string) (PreflightView, err
 			if skipReason(v, p, c, false) != "" {
 				continue
 			}
-			if _, why := reviewerFor(v, p, "", c.Model, false); why != "" {
+			if _, why := reviewerFor(v, p, "", c.Backend, c.Model, false); why != "" {
 				out.Problems = append(out.Problems, fmt.Sprintf("worker %s/%s would have no reviewer: %s", c.Backend, c.Model, why))
 			}
 		}
