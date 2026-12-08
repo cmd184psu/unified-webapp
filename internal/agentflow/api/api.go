@@ -183,7 +183,7 @@ func (a *API) Register(m muxer) {
 	a.registerClean(mux)
 	mux.HandleFunc("/api/efforts/{id}/clean", a.cleanEffort)
 	mux.HandleFunc("POST /api/efforts/{id}/review-dry-spell", a.reviewDrySpellEffort)
-mux.HandleFunc("POST /api/projects/{slug}/efforts/{id}/review-dry-spell", a.reviewDrySpellEffort)
+	mux.HandleFunc("POST /api/projects/{slug}/efforts/{id}/review-dry-spell", a.reviewDrySpellEffort)
 	a.registerDocs(mux)
 	a.registerFRDTools(mux)
 	a.registerQueue(mux)

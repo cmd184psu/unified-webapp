@@ -36,11 +36,11 @@ func TestEffortsViewCleanedSummary(t *testing.T) {
 	if got.CleanSummary == nil {
 		t.Fatalf("cleaned effort has no clean_summary: %+v", got)
 	}
-	if got.BytesFreed != expectation.BytesFreed {
-		t.Fatalf("bytes_freed = %d, want %d", got.BytesFreed, expectation.BytesFreed)
+	if got.CleanSummary.BytesFreed != expectation.BytesFreed {
+		t.Fatalf("clean_summary.bytes_freed = %d, want %d", got.CleanSummary.BytesFreed, expectation.BytesFreed)
 	}
-	if len(got.Leftovers) != 1 || got.Leftovers[0].Path != expectation.Leftovers[0].Path || got.Leftovers[0].Reason != expectation.Leftovers[0].Reason {
-		t.Fatalf("leftovers = %+v, want %+v", got.Leftovers, expectation.Leftovers)
+	if len(got.CleanSummary.Leftovers) != 1 || got.CleanSummary.Leftovers[0].Path != expectation.Leftovers[0].Path || got.CleanSummary.Leftovers[0].Reason != expectation.Leftovers[0].Reason {
+		t.Fatalf("leftovers = %+v, want %+v", got.CleanSummary.Leftovers, expectation.Leftovers)
 	}
 	if got.DiskUse <= 0 {
 		t.Skip("disk use was 0 for the env's data dir; artifact creation would need engine.Deps.DataDir")
@@ -54,8 +54,8 @@ func TestEffortsViewCleanedSummary(t *testing.T) {
 	if got2.CleanSummary == nil {
 		t.Fatalf("second GET cleaned effort has no clean_summary: %+v", got2)
 	}
-	if got2.BytesFreed != expectation.BytesFreed {
-		t.Fatalf("second GET bytes_freed = %d, want %d", got2.BytesFreed, expectation.BytesFreed)
+	if got2.CleanSummary.BytesFreed != expectation.BytesFreed {
+		t.Fatalf("second GET bytes_freed = %d, want %d", got2.CleanSummary.BytesFreed, expectation.BytesFreed)
 	}
 }
 

@@ -272,7 +272,7 @@ func (e *Engine) probeFeedbackView(ctx context.Context, p store.Project, root st
 		return err
 	}
 	home := filepath.Join(e.StageDir(stage.Stage), "feedback-preflight")
-	defer os.RemoveAll(home)
+	defer func() { _, _ = removeCleanPath(home, nil) }()
 	wt, writable, err := verifyWorktree(p, root, home, dotnet)
 	if err != nil {
 		return err

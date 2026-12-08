@@ -150,7 +150,10 @@ func (e *Engine) checkOne(ctx context.Context, b store.Backend, mdl string, prob
 		return finish(false, "failing", err.Error())
 	}
 	dir := filepath.Join(d.DataDir, "checks", b.Name, strings.NewReplacer("/", "_", ":", "_").Replace(mdl))
-	_ = os.RemoveAll(dir)
+	// The probe's working directory is scratch: remove it before and after, one
+	// file at a time (a Go module cache in it is read-only and RemoveAll fails).
+	_, _ = removeCleanPath(dir, nil)
+	defer func() { _, _ = removeCleanPath(dir, nil) }()
 	if err := ctx.Err(); err != nil {
 		return finish(false, "failing", err.Error())
 	}

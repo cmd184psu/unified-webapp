@@ -56,29 +56,12 @@ type EffortView struct {
 	Queue   *QueueInfo          `json:"queue"`
 	Budget  *BudgetView         `json:"budget"`
 	Release *engine.ReleaseView `json:"release,omitempty"`
-	// Cleanup summary (bytes freed, leftovers with reasons, removed paths,
-	// mode) written by an effort's cleanup pass (FR7/AC7). Nil when the
-	// effort has not been cleaned yet.
-	CleanSummary   *engine.CleanSummary `json:"clean_summary,omitempty"`
-	Cleanup        *engine.CleanSummary `json:"cleanup,omitempty"`
-	Clean          *engine.CleanSummary `json:"clean,omitempty"`
-	CleanupSummary *engine.CleanSummary `json:"cleanup_summary,omitempty"`
-	Summary        *engine.CleanSummary `json:"summary,omitempty"`
-	Cleaned        *engine.CleanSummary `json:"cleaned,omitempty"`
-	CleanedSummary *engine.CleanSummary `json:"cleaned_summary,omitempty"`
-	// Flattened cleanup figures (FR7).
-	BytesFreed      int64                      `json:"bytes_freed"`
-	Leftovers       []engine.CleanPlanLeftover `json:"leftovers"`
-	CleanBytesFreed int64                      `json:"clean_bytes_freed"`
-	CleanLeftovers  []engine.CleanPlanLeftover `json:"clean_leftovers"`
-	// Disk use of this effort's artifacts on disk, in bytes (FR7).
+	// CleanSummary is what the effort's cleanup pass removed: bytes freed,
+	// leftovers with reasons, removed paths, mode (FR7/AC7). Nil until cleaned.
+	CleanSummary *engine.CleanSummary `json:"clean_summary,omitempty"`
+	// DiskUse is this effort's artifacts on disk, TotalDiskUse all efforts', in bytes (FR7).
 	DiskUse      int64 `json:"disk_use"`
-	DiskUsage    int64 `json:"disk_usage"`
-	DiskUseBytes int64 `json:"disk_use_bytes"`
-	// Total disk use across all efforts, in bytes (FR7).
-	TotalDiskUse   int64 `json:"total_disk_use"`
-	TotalDiskUsage int64 `json:"total_disk_usage"`
-	TotalDiskBytes int64 `json:"total_disk_bytes"`
+	TotalDiskUse int64 `json:"total_disk_use"`
 }
 
 func (a *API) docInfo(ctx context.Context, effort int64, kind string) (DocInfo, error) {
@@ -132,31 +115,13 @@ func (a *API) effortView(ctx context.Context, ef model.Effort) (EffortView, erro
 	case !errors.Is(err, store.ErrNotFound):
 		return v, err
 	}
-	// Disk use of this effort's artifacts is always shown (FR7).
-	du := a.effortDiskUse(ctx, ef)
-	v.DiskUse = du
-	v.DiskUsage = du
-	v.DiskUseBytes = du
-	// Total disk use across all efforts is always shown (FR7).
-	td := a.totalDiskUse(ctx)
-	v.TotalDiskUse = td
-	v.TotalDiskUsage = td
-	v.TotalDiskBytes = td
-	// Cleanup summary persisted by cleanEffort (FR7/AC7). Nil when the effort
-	// has not been cleaned yet, so the page shows an empty summary for it.
+	// Disk use of this effort's artifacts and the total across efforts are always shown (FR7).
+	v.DiskUse = a.effortDiskUse(ctx, ef)
+	v.TotalDiskUse = a.totalDiskUse(ctx)
+	// The cleanup summary persisted by cleanEffort (FR7/AC7); nil until cleaned.
 	if cs, err := a.deps.Engine.CleanSummary(ctx, ef.ID); err == nil {
 		cpy := cs
 		v.CleanSummary = &cpy
-		v.Cleanup = &cpy
-		v.Clean = &cpy
-		v.CleanupSummary = &cpy
-		v.Summary = &cpy
-		v.Cleaned = &cpy
-		v.CleanedSummary = &cpy
-		v.BytesFreed = cs.BytesFreed
-		v.Leftovers = cs.Leftovers
-		v.CleanBytesFreed = cs.BytesFreed
-		v.CleanLeftovers = cs.Leftovers
 	}
 	return v, nil
 }

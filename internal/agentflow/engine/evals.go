@@ -444,7 +444,7 @@ func (e *Engine) evalCall(ctx context.Context, b store.Backend, mdl string, file
 	}
 	d := e.deps
 	dir := filepath.Join(d.DataDir, "evals", b.Name, strings.NewReplacer("/", "_", ":", "_").Replace(mdl))
-	_ = os.RemoveAll(dir)
+	_, _ = removeCleanPath(dir, nil)
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
