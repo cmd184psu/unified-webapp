@@ -306,6 +306,9 @@ func (e *Engine) feedback(ctx context.Context, c *chain, rep *verify.VerifyRepor
 		return nil, err
 	}
 	cmds = verify.ForToolchains(cmds, toolchains)
+	if touchesWeb(touched) {
+		cmds = append(cmds, verify.Argv{"npm", "run", "typecheck"}, verify.Argv{"npm", "run", "test:web"})
+	}
 	if len(cmds) == 0 && len(c.proj.RequiredFeedbackEnv) == 0 {
 		return nil, nil
 	}
@@ -491,4 +494,14 @@ func (e *Engine) ownedByOthers(ctx context.Context, c *chain, lim model.Limits) 
 		}
 	}
 	return out, nil
+}
+
+// touchesWeb reports whether any path in touched begins with web/.
+func touchesWeb(touched []string) bool {
+	for _, p := range touched {
+		if strings.HasPrefix(p, "web/") {
+			return true
+		}
+	}
+	return false
 }
