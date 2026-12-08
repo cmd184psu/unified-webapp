@@ -6,8 +6,11 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
+
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 // Service is the module as agentflow runs it: the coordinator pass on Every, the seat watch on
@@ -16,6 +19,9 @@ type Service struct {
 	Cfg   *Config
 	Coord *Coordinator
 	Watch *Watcher
+	// Store is agentflow's store, used to resolve a seat's family label from
+	// backend_models. Nil keeps the label empty.
+	Store *store.Store
 	// Dir is agentflow's data directory, where seats.json and seat-nudges.jsonl live.
 	Dir string
 
@@ -66,6 +72,8 @@ type ExternalSeat struct {
 	Policy  NudgePolicy `json:"policy"`
 	Current string      `json:"current,omitempty"` // the task fed to it (state.json fed)
 	Queue   string      `json:"queue_file"`
+	// Family is the seat's resolved model family label, empty when unlabeled.
+	Family string `json:"family,omitempty"`
 	// Suggested is the exact message to paste, by the stopgap's rules (Suggestion).
 	Suggested Suggestion `json:"suggested"`
 	// NudgeLog is the seat's newest nudges, oldest first.
@@ -78,15 +86,59 @@ func (s *Service) Seats() ([]ExternalSeat, error) {
 	if err != nil {
 		return nil, err
 	}
-	st, err := LoadState(s.Cfg.StateFile)
-	if err != nil {
-		return nil, err
+	var st *State
+	if s.Cfg != nil && s.Cfg.StateFile != "" {
+		if loaded, err := LoadState(s.Cfg.StateFile); err == nil {
+			st = loaded
+		}
+	}
+	watched := map[string]SeatState{}
+	if s.Watch != nil {
+		for _, w := range s.Watch.Seats() {
+			watched[w.Callsign] = w
+		}
+	}
+	// Family label for this seat: the coordinator config's callsign->family map is the
+	// documented source for hand-run seats; backend_models is the fallback, scanning every
+	// backend for a model matching the callsign (not only backend==callsign).
+	resolveFamily := func(cs string) string {
+		if s.Cfg != nil && s.Cfg.Family != nil {
+			if f := strings.TrimSpace(s.Cfg.Family[cs]); f != "" {
+				return f
+			}
+		}
+		if s.Store == nil {
+			return ""
+		}
+		loaded, err := s.Store.LoadFamilies(context.Background())
+		if err != nil || loaded == nil {
+			return ""
+		}
+		// Exact backend==callsign first.
+		if m, ok := loaded[cs]; ok {
+			if f := strings.TrimSpace(m[cs]); f != "" {
+				return f
+			}
+		}
+		// Then any backend carrying a model named like the callsign.
+		backends := make([]string, 0, len(loaded))
+		for b := range loaded {
+			backends = append(backends, b)
+		}
+		sort.Strings(backends)
+		for _, b := range backends {
+			if b == cs {
+				continue
+			}
+			if m := loaded[b]; m != nil {
+				if f := strings.TrimSpace(m[cs]); f != "" {
+					return f
+				}
+			}
+		}
+		return ""
 	}
 	var out []ExternalSeat
-	watched := map[string]SeatState{}
-	for _, w := range s.Watch.Seats() {
-		watched[w.Callsign] = w
-	}
 	for _, c := range reg.Seats {
 		ws := watched[c.Callsign]
 		if ws.Callsign == "" {
@@ -94,17 +146,31 @@ func (s *Service) Seats() ([]ExternalSeat, error) {
 		}
 		qp := s.seatQueuePath(c)
 		text, rerr := os.ReadFile(qp)
+		fed := ""
+		if st != nil && st.Fed != nil {
+			fed = st.Fed[c.Callsign]
+		}
+		startHere := ""
+		if s.Cfg != nil {
+			startHere = s.Cfg.StartHere
+		}
 		e := ExternalSeat{
 			SeatState: ws, Provider: c.Provider, Kind: c.Kind, Where: c.Where, Feed: true,
 			Nudge: c.Policy.Enabled && !c.Policy.Paused, Policy: c.Policy,
-			Current: st.Fed[c.Callsign], Queue: qp,
-			Suggested: c.Suggest(string(text), rerr == nil, MessageOptions{QueueFile: qp, StartHere: s.Cfg.StartHere}),
+			Current: fed, Queue: qp,
+			Suggested: c.Suggest(string(text), rerr == nil, MessageOptions{QueueFile: qp, StartHere: startHere}),
 		}
-		if cfgSeat, ok := s.Cfg.seat(c.Callsign); ok {
-			e.Feed = cfgSeat.Feed
+		if s.Cfg != nil {
+			if cfgSeat, ok := s.Cfg.seat(c.Callsign); ok {
+				e.Feed = cfgSeat.Feed
+			}
 		}
+		e.Family = resolveFamily(c.Callsign)
 		e.NudgeLog = s.nudgeLog(c.Callsign, 5)
 		out = append(out, e)
+	}
+	if out == nil {
+		out = []ExternalSeat{}
 	}
 	return out, nil
 }
@@ -119,7 +185,10 @@ func (s *Service) seatQueuePath(c RegistrySeat) string {
 	if c.QueueFile != "" {
 		return c.QueueFile
 	}
-	return s.queuePath(c.Callsign)
+	if s.Cfg != nil {
+		return s.queuePath(c.Callsign)
+	}
+	return c.Callsign + ".md"
 }
 
 // QueueFile is the seat's queue file.
