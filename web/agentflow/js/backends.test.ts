@@ -4,7 +4,7 @@ import type { InstallDeps } from './installs';
 import { BackendsView, isPaid, isPrivateHost, lastForRoles, setCheckPollMs, unconsented, type BackendsDeps } from './backends';
 import { ROLES, moveItem, dropIndex } from './candidates';
 import { dispatch } from './events';
-import { ApiError, type Backend, type ModelRest, type BackendInput, type BackendResult, type Candidate, type ProjectView } from './api';
+import { ApiError, type Backend, type ModelRest, type BackendInput, type BackendResult, type Candidate, type Family, type ProjectView } from './api';
 
 installFakeDom();
 
@@ -41,6 +41,10 @@ function harness(init: Partial<State> = {}, over: Partial<BackendsDeps> = {}) {
     candidates: async () => st.candidates.map((c) => ({ ...c })),
     projects: async () => st.projects,
     settings: async () => ({ worker_timeout: '30m0s', max_attempts: 5 }),
+    listFamilies: async () => [],
+    addFamily: async (name: unknown) => ({ name: String(name), created: '', updated: '' } as Family),
+    renameFamily: async (_old: unknown, name: unknown) => ({ name: String(name), created: '', updated: '' } as Family),
+    deleteFamily: async () => {},
     limits: async () => ({ limits: { max_attempts: '9' }, effective: {} }),
     putLimits: async (slug, limits) => { log.push('limits:' + slug); bodies.limits = limits; return { limits: {}, effective: {} } as never; },
     probeBackend: async () => ({ models: ['m-a', 'm-b'] }),
@@ -168,7 +172,7 @@ test('U4 (H15): probing does not fill the window field; the host\'s maximum is s
   field(t.host, 'window_tokens').value = '24000';
   button(t.host, 'Add backend').click();
   await flush();
-  eq((t.bodies.create as BackendInput).models, [{ model: 'm-a', paid: false, max_concurrent: 0, context_tokens: 32768, window_tokens: 24000, tier: 0 }]);
+  eq((t.bodies.create as BackendInput).models, [{ model: 'm-a', paid: false, max_concurrent: 0, context_tokens: 32768, window_tokens: 24000, tier: 0, family: '' }]);
   stop();
   const card = harness({ backends: [be('b1', { models: [{ model: 'm1', paid: false, max_concurrent: 0, context_tokens: 32768, window_tokens: 16384, window_source: 'observed' }] })] });
   const stop2 = card.view.mount();
@@ -205,7 +209,7 @@ test('BK1: adding a backend sends the form; a 400 shows next to the field it nam
   fail = false;
   button(t.host, 'Add backend').click();
   await flush();
-  eq(t.bodies.create, { name: 'local1', host: 'http://127.0.0.1:11434', api_type: 'ollama', hosted: false, paid: false, slots: 3, memory_budget_mb: 0, window_cap_tokens: 0, models: [{ model: 'qwen', paid: false, max_concurrent: 1, context_tokens: 0, window_tokens: 0, tier: 0 }] });
+  eq(t.bodies.create, { name: 'local1', host: 'http://127.0.0.1:11434', api_type: 'ollama', hosted: false, paid: false, slots: 3, memory_budget_mb: 0, window_cap_tokens: 0, models: [{ model: 'qwen', paid: false, max_concurrent: 1, context_tokens: 0, window_tokens: 0, tier: 0, family: '' }] });
   ok(t.log.includes('notify:Added local1'), 'toast');
   stop();
 });
@@ -605,7 +609,7 @@ test('U5 (H15): the window field says unknown, and picking another probed model 
   eq(field(t.host, 'window_tokens').value, '');
   button(t.host, 'Add backend').click();
   await flush();
-  eq((t.bodies.create as BackendInput).models, [{ model: 'm-b', paid: false, max_concurrent: 0, context_tokens: 8192, window_tokens: 0, tier: 0 }]);
+  eq((t.bodies.create as BackendInput).models, [{ model: 'm-b', paid: false, max_concurrent: 0, context_tokens: 8192, window_tokens: 0, tier: 0, family: '' }]);
   stop();
 });
 
@@ -678,6 +682,49 @@ test('bulk append explicitly opts a paid model into the selected roles and retai
   eq(pay.checked, false, 'switching models clears consent');
 });
 
+test('FR5: every model row has a family dropdown fed by the families list, with an empty choice and the chosen family in the payload', async () => {
+  const t = harness({}, { listFamilies: async () => [{ name: 'fake-a' }, { name: 'fake-b' }] as Family[] });
+  const stop = t.view.mount();
+  await flush();
+  button(t.host, 'Add backend').click();
+  const sel = field(t.host, 'family');
+  eq(sel.childNodes.length, 3, 'empty choice plus the two families');
+  eq(sel.childNodes[0].getAttribute('value'), '', 'first choice is empty');
+  field(t.host, 'name').value = 'fam1';
+  field(t.host, 'host').value = 'http://127.0.0.1:11434';
+  field(t.host, 'model').value = 'qwen';
+  field(t.host, 'family').value = 'fake-a';
+  button(t.host, 'Add backend').click();
+  await flush();
+  eq((t.bodies.create as BackendInput).models[0].family, 'fake-a', 'chosen family sent');
+  // unlabeled sends the empty choice
+  const t2 = harness({}, { listFamilies: async () => [{ name: 'fake-a' }] as Family[] });
+  const stop2 = t2.view.mount();
+  await flush();
+  button(t2.host, 'Add backend').click();
+  field(t2.host, 'name').value = 'fam2';
+  field(t2.host, 'host').value = 'http://127.0.0.1:11434';
+  field(t2.host, 'model').value = 'qwen';
+  button(t2.host, 'Add backend').click();
+  await flush();
+  eq((t2.bodies.create as BackendInput).models[0].family, '', 'unlabeled sends empty');
+  stop();
+  stop2();
+});
+
+test('FR5: a link beside the model list opens the families editor', async () => {
+  const t = harness({}, { listFamilies: async () => [] });
+  const stop = t.view.mount();
+  await flush();
+  button(t.host, 'Add backend').click();
+  const btn = button(t.host, 'Families');
+  ok(btn !== null, 'families link present');
+  btn.click();
+  await flush();
+  ok(byAttr(document.body as unknown as FakeEl, 'data-role', 'families-editor').length === 1, 'families editor opened');
+  stop();
+});
+
 void run('agentflow-backends');
 
 test('OB1: the opencode built-in type hides host and key, probes without a host, and saves an empty host', async () => {
@@ -717,7 +764,7 @@ test('H3: a model row has a tier control; the choice is sent and the card shows 
   field(t.host, 'tier').value = '3';
   button(t.host, 'Add backend').click();
   await flush();
-  eq((t.bodies.create as BackendInput).models, [{ model: 'qwen', paid: false, max_concurrent: 0, context_tokens: 0, window_tokens: 0, tier: 3 }]);
+  eq((t.bodies.create as BackendInput).models, [{ model: 'qwen', paid: false, max_concurrent: 0, context_tokens: 0, window_tokens: 0, tier: 3, family: '' }]);
   stop();
   const card = harness({ backends: [be('b1', { models: [{ model: 'm1', paid: false, max_concurrent: 0, tier: 1 }, { model: 'm2', paid: false, max_concurrent: 0, tier: 3 }] })] });
   const stop2 = card.view.mount();
