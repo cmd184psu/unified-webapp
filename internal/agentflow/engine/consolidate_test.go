@@ -64,6 +64,7 @@ func consolidation(t *testing.T, mutate func(*store.Project), adopt func(repo st
 		t.Fatal(err)
 	}
 	p.ReleaseBranch = releaseTestBranch
+	p.AllowSameFamilyReview = true // these fixtures run on one model family
 	p.PublishRemote = "origin"
 	p.FeedbackCmds = []string{"test -r README"}
 	if mutate != nil {
@@ -206,6 +207,7 @@ func TestAbandoningGivesAnAdoptedBranchBackUntouched(t *testing.T) {
 		t.Fatal("adopting needs a release branch to merge into")
 	}
 	p.ReleaseBranch = releaseTestBranch
+	p.AllowSameFamilyReview = true // these fixtures run on one model family
 	if err := f.st.UpdateProject(ctx, "owner", p); err != nil {
 		t.Fatal(err)
 	}

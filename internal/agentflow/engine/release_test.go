@@ -55,6 +55,7 @@ func TestNativeReleaseFromApprovedFRD(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.ReleaseBranch = releaseTestBranch
+	p.AllowSameFamilyReview = true // these fixtures run on one model family
 	p.FeedbackCmds = []string{"test -r README"}
 	if err := f.st.UpdateProject(ctx, "owner", p); err != nil {
 		t.Fatal(err)
@@ -148,6 +149,7 @@ func TestNativeReleaseBlocksOnReviewGap(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.ReleaseBranch = releaseTestBranch
+	p.AllowSameFamilyReview = true // these fixtures run on one model family
 	if err := c.st.UpdateProject(ctx, "owner", p); err != nil {
 		t.Fatal(err)
 	}
@@ -248,6 +250,7 @@ func TestNativeReleaseGapsBecomeRepairTasks(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.ReleaseBranch = releaseTestBranch
+	p.AllowSameFamilyReview = true // these fixtures run on one model family
 	if err := c.st.UpdateProject(ctx, "owner", p); err != nil {
 		t.Fatal(err)
 	}

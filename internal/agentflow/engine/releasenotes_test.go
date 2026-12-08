@@ -50,6 +50,7 @@ func TestReleaseNotesWrittenToEffortBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.ReleaseBranch = releaseTestBranch
+	p.AllowSameFamilyReview = true // these fixtures run on one model family
 	p.FeedbackCmds = []string{"test -r README"}
 	p.KeepMergedBranches = true
 	if err := f.st.UpdateProject(ctx, "owner", p); err != nil {

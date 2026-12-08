@@ -370,7 +370,9 @@ func (e *Engine) pickReleaseReviewer(ctx context.Context, p store.Project, effor
 			}
 		}
 	}
-	var sameFamily, tried Pick
+	// Preference: another family; with AllowSameFamilyReview, a different model of
+	// the same family; and only then, as a last resort, the author model itself.
+	var sameFamily, authorModel, tried Pick
 	availableLater := false
 	for _, c := range v.candidates("reviewer", p.Slug) {
 		if (authors[c.Model] && !p.AllowSameFamilyReview) || skipReason(v, p, c, false) != "" {
@@ -387,12 +389,21 @@ func (e *Engine) pickReleaseReviewer(ctx context.Context, p store.Project, effor
 			}
 		} else if !avoidedFamilies[fams.Of(c.Backend, c.Model)] {
 			return pick, false, nil
+		} else if authors[c.Model] {
+			if authorModel.Model == "" {
+				authorModel = pick
+			}
 		} else if sameFamily.Model == "" {
 			sameFamily = pick
 		}
 	}
-	if p.AllowSameFamilyReview && sameFamily.Model != "" {
-		return sameFamily, false, nil
+	if p.AllowSameFamilyReview {
+		if sameFamily.Model != "" {
+			return sameFamily, false, nil
+		}
+		if authorModel.Model != "" {
+			return authorModel, false, nil
+		}
 	}
 	return tried, availableLater, nil
 }
