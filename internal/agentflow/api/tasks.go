@@ -148,6 +148,15 @@ func (a *API) getTask(w http.ResponseWriter, r *http.Request) {
 			d.TaskView = v
 		}
 	}
+	var families model.Families
+	if a.deps.Store != nil {
+		famMap, err := a.deps.Store.LoadFamilies(r.Context())
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		families = model.NewFamilies(famMap)
+	}
 	atts, err := a.deps.Store.ListAttempts(r.Context(), t.ID)
 	if err != nil {
 		writeErr(w, err)
@@ -162,6 +171,10 @@ func (a *API) getTask(w http.ResponseWriter, r *http.Request) {
 		if stages == nil {
 			stages = []model.Stage{}
 		}
+		// The badge must agree with the labels, so recompute from the
+		// attempt's worker/reviewer stages (which carry backend+model),
+		// falling back to the name table only when stage backends are unknown.
+		at.ReviewIndependence = reviewIndependenceForStages(families, at, stages)
 		d.AttemptList = append(d.AttemptList, AttemptView{Attempt: at, Stages: stages})
 	}
 	if d.Progress, err = a.deps.Store.ListProgress(r.Context(), t.ID, 200); err != nil {
@@ -370,6 +383,59 @@ func (a *API) setYOLO(w http.ResponseWriter, r *http.Request) {
 	}
 	a.emit("effort.update", map[string]any{"project": ef.Project, "effort": ef.ID})
 	a.respondEffort(w, r, ef.ID, http.StatusOK)
+}
+
+// reviewIndependenceForStages recomputes an attempt's review independence using
+// the label-aware resolver. Worker and reviewer backends come from the attempt's
+// stages (which carry backend+model); when a stage backend is unknown the name
+// table (model.ModelFamily) is used for that side instead of a label lookup.
+func reviewIndependenceForStages(families model.Families, at model.Attempt, stages []model.Stage) string {
+	workerBackend, workerModel := "", at.WorkerModel
+	reviewerBackend, reviewerModel := "", at.ReviewerModel
+	for i := len(stages) - 1; i >= 0; i-- {
+		if stages[i].Role == "worker" {
+			if stages[i].Backend != "" {
+				workerBackend = stages[i].Backend
+			}
+			if stages[i].Model != "" {
+				workerModel = stages[i].Model
+			}
+			break
+		}
+	}
+	for i := len(stages) - 1; i >= 0; i-- {
+		if stages[i].Role == "reviewer" {
+			if stages[i].Backend != "" {
+				reviewerBackend = stages[i].Backend
+			}
+			if stages[i].Model != "" {
+				reviewerModel = stages[i].Model
+			}
+			break
+		}
+	}
+	if workerModel == "" || reviewerModel == "" {
+		return model.ReviewIndependence(at.WorkerModel, at.ReviewerModel)
+	}
+	resolve := func(backend, mdl string) string {
+		if backend != "" {
+			return families.Of(backend, mdl)
+		}
+		return model.ModelFamily(mdl)
+	}
+	samePair := false
+	if workerBackend != "" && reviewerBackend != "" {
+		samePair = workerBackend == reviewerBackend && workerModel == reviewerModel
+	} else if workerBackend == "" && reviewerBackend == "" {
+		samePair = workerModel == reviewerModel
+	}
+	if samePair {
+		return model.IndependenceSameModel
+	}
+	if resolve(workerBackend, workerModel) == resolve(reviewerBackend, reviewerModel) {
+		return model.IndependenceModel
+	}
+	return model.IndependenceFamily
 }
 
 // yoloInvariants lists what stays enforced under YOLO.
