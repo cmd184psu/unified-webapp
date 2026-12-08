@@ -756,7 +756,7 @@ export interface PlanView {
 /** GET .../git-commands: what to run to merge a complete effort; commits, diffstat and files are optional extras. */
 export interface GitCommands {
   release?: {
-    state: 'merged' | 'prepared' | 'blocked';
+    state: 'merged' | 'prepared' | 'blocked' | 'verifying' | 'reviewing';
     branch: string;
     candidate?: { base: string; source: string; commit: string };
     reason?: string;
