@@ -756,7 +756,7 @@ export interface PlanView {
 /** GET .../git-commands: what to run to merge a complete effort; commits, diffstat and files are optional extras. */
 export interface GitCommands {
   release?: {
-    state: 'merged' | 'prepared' | 'blocked';
+    state: 'merged' | 'prepared' | 'blocked' | 'verifying' | 'reviewing';
     branch: string;
     candidate?: { base: string; source: string; commit: string };
     reason?: string;
@@ -1377,8 +1377,8 @@ export const api = {
   /** allowTaskFiles adds the files a stopped task asked for to its list and retries it in the same worktree (AF-13); no files allows them all. */
   allowTaskFiles: (slug: string, id: number, key: string, files: string[] = []): Promise<TaskDetail> =>
     send('POST', `${eff(slug, id)}/tasks/${enc(key)}/allow-files`, { files }),
-  overrideTask: (slug: string, id: number, key: string, reason: string): Promise<TaskDetail> =>
-    send('POST', `${eff(slug, id)}/tasks/${enc(key)}/override`, { reason }),
+  overrideTask: (slug: string, id: number, key: string, reason: string, action?: string): Promise<TaskDetail> =>
+    send('POST', `${eff(slug, id)}/tasks/${enc(key)}/override`, { reason, action }),
 
   // Run control: answers with the project's overview
   run: (slug: string, op: RunOp): Promise<ProjectView> => send('POST', `${proj(slug)}/run/${op}`),

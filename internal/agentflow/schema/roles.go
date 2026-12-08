@@ -495,6 +495,9 @@ type CoordinatorAction struct {
 	Note string `json:"note,omitempty"`
 	// Reason says why, in the words the event log and the owner read.
 	Reason string `json:"reason"`
+	// Action is the chosen override action for a task with undelivered work and
+	// dependents: deliver, skip or cancel. Empty means a plain override.
+	Action string `json:"action,omitempty"`
 }
 
 // CoordinatorQuestion is a decision that stays with the owner.

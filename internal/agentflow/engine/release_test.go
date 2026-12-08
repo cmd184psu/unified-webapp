@@ -275,3 +275,83 @@ func TestNativeReleaseGapsBecomeRepairTasks(t *testing.T) {
 		t.Fatalf("release.gaps events = %d, %v", len(evs), err)
 	}
 }
+
+func TestReleaseStatusAllStages(t *testing.T) {
+	ctx := context.Background()
+	h, effort, _ := obsoleteMergedFixture(t)
+	cand := &gitsvc.ReleaseCandidate{Commit: "abc123", Base: "base", Source: "src"}
+
+	cases := []struct {
+		action string
+		state  string
+		reason string
+	}{
+		{eventReleasePrepared, "prepared", ""},
+		{eventReleaseVerifying, "verifying", ""},
+		{eventReleaseReviewing, "reviewing", ""},
+		{eventReleaseBlocked, "blocked", "boom"},
+		{eventReleaseMerged, "merged", ""},
+		{eventReleaseResumed, "prepared", ""},
+	}
+	for _, c := range cases {
+		detail := ReleaseView{Branch: "release", Candidate: cand}
+		if c.action == eventReleaseBlocked {
+			detail = ReleaseView{Branch: "release", Reason: c.reason}
+		}
+		if err := h.eng.noteEffort(ctx, SystemActor, c.action, effort, detail); err != nil {
+			t.Fatal(err)
+		}
+		r, err := h.eng.ReleaseStatus(ctx, effort)
+		if err != nil || r == nil || r.State != c.state || r.Branch != "release" {
+			t.Fatalf("%s: got %+v, %v; want state %s", c.action, r, err, c.state)
+		}
+		if c.action == eventReleaseBlocked && r.Reason != c.reason {
+			t.Fatalf("blocked reason = %q, want %q", r.Reason, c.reason)
+		}
+		if c.action != eventReleaseBlocked && (r.Candidate == nil || r.Candidate.Commit != "abc123") {
+			t.Fatalf("%s: candidate missing: %+v", c.action, r)
+		}
+	}
+}
+
+func TestReleaseStatusPreparedThenBlockedAttention(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.start()
+	repo, _ := obsoleteRepo(t)
+	st := h.st
+	if err := st.CreateProject(ctx, SystemActor, store.Project{Slug: "proj", RepoPath: repo, ReleaseBranch: "release", ModelScope: "any"}); err != nil {
+		t.Fatal(err)
+	}
+	ef, err := st.CreateEffort(ctx, SystemActor, "proj", "e", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	effort := ef.ID
+	if err := h.eng.noteEffort(ctx, SystemActor, eventReleasePrepared, effort, ReleaseView{
+		Branch:    "release",
+		Candidate: &gitsvc.ReleaseCandidate{Commit: "abc123", Base: "base", Source: "src"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.eng.noteEffort(ctx, SystemActor, eventReleaseBlocked, effort, ReleaseView{
+		Branch: "release",
+		Reason: "nope",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := h.eng.ReleaseStatus(ctx, effort)
+	if err != nil || r == nil || r.State != "blocked" || r.Reason != "nope" || r.Branch != "release" {
+		t.Fatalf("release status = %+v, %v", r, err)
+	}
+	items, err := h.eng.Attention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		if item.Effort == effort && item.Kind == "release_blocked" && item.Message == "nope" {
+			return
+		}
+	}
+	t.Fatalf("release blocker missing from attention: %+v", items)
+}

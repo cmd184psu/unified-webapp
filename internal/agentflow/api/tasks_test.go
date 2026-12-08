@@ -9,9 +9,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 func TestTasksViewNeedsRepairReason(t *testing.T) {
@@ -222,4 +224,95 @@ func (e *env) mustRepo(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return proj.RepoPath
+}
+
+// TestTasksOverrideAction covers the override route's action field (FR5/AC5):
+// a halted task with undelivered work and a dependent is refused until
+// deliver/skip/cancel is chosen; skip records the work-not-delivered marker
+// on the dependent's prompt and in the task's progress log.
+func TestTasksOverrideAction(t *testing.T) {
+	e := newEnv(t, envOpt{})
+	ctx := t.Context()
+	if err := e.st.UpdateSettings(ctx, "test", map[string]string{"max_attempts": "2"}); err != nil {
+		t.Fatal(err)
+	}
+	e.addProject("p1")
+	ef := decode[EffortView](t, e.ok("POST", "/api/projects/p1/efforts", map[string]any{"title": "src"}, http.StatusCreated))
+	defs := []model.TaskDef{
+		{Key: "T1", Title: "first", Phase: "P1", Prompt: "do first", Acceptance: []string{"a"}},
+		{Key: "T2", Title: "second", Phase: "P1", Prompt: "do second", Acceptance: []string{"b"}, DependsOn: []string{"T1"}},
+	}
+	if _, err := e.st.SaveQueue(ctx, "test", ef.ID, defs); err != nil {
+		t.Fatal(err)
+	}
+	tasks, err := e.st.ListTasks(ctx, ef.ID)
+	if err != nil || len(tasks) != 2 {
+		t.Fatalf("tasks: %v %v", tasks, err)
+	}
+	var t1, t2 model.Task
+	for _, tk := range tasks {
+		if tk.Key == "T1" {
+			t1 = tk
+		}
+		if tk.Key == "T2" {
+			t2 = tk
+		}
+	}
+	running := model.EffortRunning
+	if _, err := e.st.UpdateEffort(ctx, "test", ef.ID, store.EffortPatch{Status: &running}); err != nil {
+		t.Fatal(err)
+	}
+	// Make T1 exhausted (halted) with undelivered work.
+	for i := 0; i < 2; i++ {
+		if _, err := e.st.DB().ExecContext(ctx, `INSERT INTO attempts (task, n, kind, worktree, outcome, fingerprint, started) VALUES (?, ?, 'normal', '', 'failed', 'fp', ?)`, t1.ID, i+1, time.Now().UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Confirm halted.
+	sts, err := e.eng.TaskStatuses(ctx, "p1", ef.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sts["T1"].Halted() {
+		t.Fatalf("T1 status = %s, want halted", sts["T1"])
+	}
+
+	base := "/api/projects/p1/efforts/" + itoa(ef.ID)
+	// Refused without an action.
+	code, body := e.call(nil, "POST", base+"/tasks/T1/override", map[string]any{"reason": "manual"})
+	if code != http.StatusConflict {
+		t.Fatalf("override without action = %d: %s", code, body)
+	}
+	// Refused with an unknown action.
+	code, body = e.call(nil, "POST", base+"/tasks/T1/override", map[string]any{"reason": "manual", "action": "bogus"})
+	if code != http.StatusConflict {
+		t.Fatalf("override bogus action = %d: %s", code, body)
+	}
+	// skip succeeds.
+	code, body = e.call(nil, "POST", base+"/tasks/T1/override", map[string]any{"reason": "manual", "action": "skip"})
+	if code != http.StatusOK {
+		t.Fatalf("override skip = %d: %s", code, body)
+	}
+	// dependent prompt shows the marker.
+	dep, err := e.st.GetTask(ctx, t2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(dep.Prompt, "work not delivered") {
+		t.Fatalf("dependent prompt lacks marker: %q", dep.Prompt)
+	}
+	// progress shows the marker.
+	entries, err := e.st.ListProgress(ctx, t1.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, entry := range entries {
+		if strings.Contains(entry, "work not delivered") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("progress lacks marker: %v", entries)
+	}
 }

@@ -749,6 +749,13 @@ func (e *Engine) reviewFiles(ctx context.Context, att model.Attempt, task model.
 			break
 		}
 	}
+	owned := e.otherTaskFiles(ctx, att, task)
+	if len(owned) > 0 {
+		b.WriteString("\n\n## Owned by other tasks\n")
+		for _, p := range owned {
+			b.WriteString(p + "\n")
+		}
+	}
 	b.WriteString("\n\n## FILES (read from the worktree after the worker finished)\n")
 	seen, total := map[string]bool{}, 0
 	for i, n := range append(names, ctxNames...) {
@@ -775,6 +782,88 @@ func (e *Engine) reviewFiles(ctx context.Context, att model.Attempt, task model.
 		}
 	}
 	return b.String()
+}
+
+// otherTaskFiles lists the files other tasks of this task's effort that have
+// not passed own, for the reviewer's prompt. Ownership and status checks live
+// only in unpassedFileOwner (resolver.go); this renders exactly the paths that
+// function returns, dropping only files already in this task's own
+// files_touched (FR4, AC4). Errors just mean less context.
+func (e *Engine) otherTaskFiles(ctx context.Context, att model.Attempt, task model.Task) []string {
+	tk := task
+	if task.ID != 0 {
+		if got, err := e.deps.Store.GetTask(ctx, task.ID); err == nil {
+			tk = got
+		}
+	}
+	// Resolve the effort that owns this task by scanning projects, since a
+	// task only stores its queue id.
+	var ef model.Effort
+	projects, _ := e.deps.Store.ListProjects(ctx)
+	for _, p := range projects {
+		efforts, _ := e.deps.Store.ListEfforts(ctx, p.Slug)
+		for _, e2 := range efforts {
+			tasks, _ := e.deps.Store.ListTasks(ctx, e2.ID)
+			for _, t2 := range tasks {
+				if t2.ID == tk.ID {
+					ef = e2
+					break
+				}
+			}
+			if ef.ID != 0 {
+				break
+			}
+		}
+		if ef.ID != 0 {
+			break
+		}
+	}
+	if ef.ID == 0 {
+		return nil
+	}
+	tasks, err := e.deps.Store.ListTasks(ctx, ef.ID)
+	if err != nil {
+		return nil
+	}
+	needed := make([]schema.NeededFile, 0)
+	for _, o := range tasks {
+		for _, f := range o.FilesTouched {
+			needed = append(needed, schema.NeededFile{Path: f})
+		}
+	}
+	var result []string
+	for {
+		owner, file, err := e.unpassedFileOwner(ctx, ef, tk, needed)
+		if err != nil {
+			return nil
+		}
+		if owner.ID == 0 || file == "" {
+			break
+		}
+		result = append(result, file)
+		var filtered []schema.NeededFile
+		for _, n := range needed {
+			if strings.TrimPrefix(strings.TrimSpace(n.Path), "./") == file {
+				continue
+			}
+			filtered = append(filtered, n)
+		}
+		needed = filtered
+	}
+	ownSet := map[string]bool{}
+	for _, f := range tk.FilesTouched {
+		if p := strings.TrimPrefix(strings.TrimSpace(f), "./"); p != "" {
+			ownSet[p] = true
+		}
+	}
+	var out []string
+	for _, p := range result {
+		if ownSet[p] {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 // dependencyFiles lists the files the tasks this task depends on touch, for
