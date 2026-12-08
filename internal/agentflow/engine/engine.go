@@ -98,6 +98,9 @@ type Deps struct {
 	// Seats controls the seat runners (stages worked outside agentflow that survive a
 	// restart); nil means no backend is a seat.
 	Seats SeatControl
+	// Families is the cached family label snapshot the engine reads in one
+	// scheduling pass (FR-2). Nil means no labels are available.
+	Families *model.Families
 	// Tracker is the issue tracker client used to post an effort's summary
 	// comment and move its linked issue to done (FR-9/D10). Nil means the
 	// project has no tracker, so the summary is recorded as skipped. The

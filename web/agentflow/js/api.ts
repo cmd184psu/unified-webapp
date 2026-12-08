@@ -70,6 +70,8 @@ export interface Effort {
 	priority?: number;
 	/** Optional git condition such as "branch feature/x contains feature/y" (AF-15). */
 	start_condition?: string;
+	/** Dry-spell warning text, empty when there is none (FR7/D10). */
+	review_dry_spell?: string;
 	created: number;
   updated: number;
 }
@@ -204,6 +206,8 @@ export interface ProjectView {
   /** Why the system stopped the run ("budget"), else empty. */
   stop_reason?: string;
   effort: Effort | null;
+  /** Dry-spell warning of the active effort, if any (FR7/D10). */
+  review_dry_spell?: string;
   progress: Record<string, number>;
   current: WorkItem[];
 }
@@ -321,6 +325,8 @@ export interface SeatStage {
   backend: string;
   api_type: string;
   model: string;
+  /** Model family of the stage's model, when the server knows it. */
+  family?: string;
   /** `tmux attach -t <name>` for a terminal seat; absent for a BotChat seat */
   attach?: string;
   waiting?: SeatNotice;
@@ -341,6 +347,8 @@ export interface OpenCodeStatus {
 
 export interface BackendModel {
   model: string;
+  /** Model family label; empty when unset. */
+  family?: string;
   paid: boolean;
   /** Most stages that may run this model at once on its backend; 0 = no limit (PX5). */
   max_concurrent: number;
@@ -355,6 +363,13 @@ export interface BackendModel {
   /** Whether the host says the model supports tool calls, which every role needs (H10); empty or absent = not known. Set by the server. */
   tools?: 'yes' | 'no' | '';
   too_big?: boolean;
+}
+
+/** Family is one entry in the owner's list of model family names (GET /api/families). */
+export interface Family {
+  name: string;
+  created: string;
+  updated: string;
 }
 
 /** The last check of one model (H27): ok when a one-word prompt was answered; class says why not. */
@@ -865,6 +880,8 @@ export interface ExternalSeat {
   nudge: boolean;
   current?: string;
   queue_file: string;
+  /** Resolved model family label; empty when the seat is unlabeled. */
+  family?: string;
 }
 
 /** SeatTask is one item in the seat task backlog (GET /api/seat-tasks). */
@@ -1272,6 +1289,45 @@ export const api = {
   importConfig: (config: unknown, apply: boolean): Promise<ImportReport> => send('POST', '/api/config/import', { config, apply }),
   clearStrikes: (backend: string, model: string, role: string): Promise<void> => send('POST', '/api/strikes/clear', { backend, model, role }),
 
+  // Families
+  listFamilies: (o?: FetchOptions): Promise<Family[]> => get('/api/families', o),
+  addFamily: ((nameOrFamily: unknown, o?: FetchOptions): Promise<Family> => {
+    const body = typeof nameOrFamily === 'string' ? { name: nameOrFamily } : (nameOrFamily ?? {});
+    return send('POST', '/api/families', body, o);
+  }) as unknown as (nameOrFamily: unknown, o?: FetchOptions) => Promise<Family>,
+  renameFamily: ((oldName: string, newNameOrOpts?: unknown, o?: FetchOptions): Promise<Family> => {
+    let newName = '';
+    let opts: FetchOptions | undefined = o;
+    if (typeof newNameOrOpts === 'string') {
+      newName = newNameOrOpts;
+    } else if (newNameOrOpts && typeof newNameOrOpts === 'object') {
+      const obj = newNameOrOpts as Record<string, unknown>;
+      if ('quiet' in obj || 'method' in obj || 'body' in obj) {
+        opts = obj as unknown as FetchOptions;
+      } else {
+        newName = String(obj.name ?? obj.new ?? obj.new_name ?? obj.newName ?? obj.to ?? '');
+        opts = o;
+      }
+    }
+    return send('PATCH', `/api/families/${enc(oldName)}`, { name: newName }, opts);
+  }) as unknown as (oldName: string, newNameOrOpts?: unknown, o?: FetchOptions) => Promise<Family>,
+  deleteFamily: ((name: string, confirmOrOpts?: unknown, o?: FetchOptions): Promise<void> => {
+    let confirm = false;
+    let opts: FetchOptions | undefined = o;
+    if (typeof confirmOrOpts === 'boolean') {
+      confirm = confirmOrOpts;
+    } else if (confirmOrOpts && typeof confirmOrOpts === 'object') {
+      const obj = confirmOrOpts as Record<string, unknown>;
+      if ('quiet' in obj || 'method' in obj || 'body' in obj) {
+        opts = obj as unknown as FetchOptions;
+      } else {
+        confirm = Boolean(obj.confirm ?? obj.confirmed ?? obj.force ?? false);
+        opts = o;
+      }
+    }
+    return send('DELETE', `/api/families/${enc(name)}`, confirm ? { confirm: true } : undefined, opts);
+  }) as unknown as (name: string, confirmOrOpts?: unknown, o?: FetchOptions) => Promise<void>,
+
   // Efforts
   efforts: (slug: string): Promise<EffortView[]> => get(`${proj(slug)}/efforts`),
   backlog: (o?: FetchOptions): Promise<EffortView[]> => get('/api/backlog', o),
@@ -1286,6 +1342,12 @@ export const api = {
   importFRD: (slug: string, frdJSON: string, o?: FetchOptions): Promise<EffortView> =>
     send('POST', `${proj(slug)}/efforts/import`, frdJSON, o),
   abandonEffort: (slug: string, id: number): Promise<EffortView> => send('POST', `${eff(slug, id)}/abandon`),
+  reviewDrySpell: (slug: string, id: number, action: string): Promise<EffortView> =>
+    send('POST', `${eff(slug, id)}/review-dry-spell`, { action }),
+  reviewDrySpellEffort: (slug: string, id: number, action: string): Promise<EffortView> =>
+    send('POST', `${eff(slug, id)}/review-dry-spell`, { action }),
+  drySpell: (slug: string, id: number, action: string): Promise<EffortView> =>
+    send('POST', `${eff(slug, id)}/review-dry-spell`, { action }),
   setYOLO: (slug: string, id: number, on: boolean, confirm: boolean): Promise<EffortView> =>
     send('POST', `${eff(slug, id)}/yolo`, { on, confirm }),
   yoloInvariants: (): Promise<Invariant[]> => get('/api/yolo/invariants'),

@@ -125,7 +125,58 @@ var migrations = []migration{
 	{75, migration75SQL},
 	// The script cleaner is gone: cleanup runs in process, so a stored 'script' becomes 'live'.
 	{76, `UPDATE settings SET value = 'live' WHERE key = 'cleaner_mode' AND value <> 'live';`},
+	{77, migration77SQL},
+	{78, migration78SQL},
+	{79, migration79SQL},
 }
+
+// migration78SQL (AF-??) adds the effort review-dry-spell column: the family
+// that blocks review on the effort, empty when there is none.
+const migration78SQL = `
+ALTER TABLE efforts ADD COLUMN review_dry_spell TEXT NOT NULL DEFAULT '';
+`
+
+// migration79SQL (AF-7) rebuilds reviews to add the dry-spell columns and allow
+// the 'dry' review state.
+const migration79SQL = `
+CREATE TABLE reviews_new (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project TEXT NOT NULL,
+  repo_path TEXT NOT NULL DEFAULT '',
+  branch TEXT NOT NULL,
+  base TEXT NOT NULL DEFAULT '',
+  commit_sha TEXT NOT NULL DEFAULT '',
+  task_id TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL DEFAULT '',
+  objective TEXT NOT NULL DEFAULT '',
+  acceptance TEXT NOT NULL DEFAULT '',
+  exclusions TEXT NOT NULL DEFAULT '',
+  author_model TEXT NOT NULL DEFAULT '',
+  author_family TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'running', 'done', 'failed', 'dry')),
+  verify_json TEXT NOT NULL DEFAULT '',
+  verdict TEXT NOT NULL DEFAULT '' CHECK (verdict IN ('', 'PASS', 'CHANGES-REQUESTED')),
+  findings TEXT NOT NULL DEFAULT '',
+  reviewer_backend TEXT NOT NULL DEFAULT '',
+  reviewer_model TEXT NOT NULL DEFAULT '',
+  notify_room TEXT NOT NULL DEFAULT '',
+  notify_prefix TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '',
+  created INTEGER NOT NULL,
+  finished INTEGER NOT NULL DEFAULT 0,
+  dry_state TEXT,
+  dry_family TEXT,
+  dry_wait INTEGER,
+  dry_reason TEXT,
+  continue_review INTEGER,
+  weaker_review INTEGER
+);
+INSERT INTO reviews_new (id, project, repo_path, branch, base, commit_sha, task_id, title, objective, acceptance, exclusions, author_model, author_family, state, verify_json, verdict, findings, reviewer_backend, reviewer_model, notify_room, notify_prefix, error, created, finished)
+  SELECT id, project, repo_path, branch, base, commit_sha, task_id, title, objective, acceptance, exclusions, author_model, author_family, state, verify_json, verdict, findings, reviewer_backend, reviewer_model, notify_room, notify_prefix, error, created, finished FROM reviews;
+DROP TABLE reviews;
+ALTER TABLE reviews_new RENAME TO reviews;
+CREATE INDEX idx_reviews_project ON reviews(project, id DESC);
+`
 
 // migration51SQL (AF-22) adds the decision_inbox table: pending ruling additions
 // from coordinator/resolver stages that need owner or coord-fs3 confirmation
@@ -715,7 +766,7 @@ ALTER TABLE efforts ADD COLUMN budget_seconds INTEGER NOT NULL DEFAULT 0 CHECK (
 // table with foreign keys on would fire the referencing rows' ON DELETE
 // actions, so these run with foreign keys off (the documented procedure) and
 // are checked with foreign_key_check before they commit.
-var rebuildsTables = map[int]bool{6: true, 11: true, 26: true, 27: true, 29: true, 31: true, 33: true, 35: true, 43: true, 44: true, 46: true, 48: true}
+var rebuildsTables = map[int]bool{6: true, 11: true, 26: true, 27: true, 29: true, 31: true, 33: true, 35: true, 43: true, 44: true, 46: true, 48: true, 79: true}
 
 // migration6SQL (F2) lets a stage have the cleanup role (AT11) and adds the
 // per-project cleanup switch. stages is rebuilt with the same columns, so rows
@@ -1372,4 +1423,30 @@ ALTER TABLE tasks ADD COLUMN needs_repair_reason TEXT NOT NULL DEFAULT '';
 // effort is auto-started from the backlog. Off by default.
 const migration75SQL = `
 ALTER TABLE efforts ADD COLUMN auto_start INTEGER NOT NULL DEFAULT 0;
+`
+
+// migration77SQL (families) creates the families table, adds the family label
+// to backend_models, and seeds the families the name table already knows.
+const migration77SQL = `
+CREATE TABLE IF NOT EXISTS families (
+  name TEXT PRIMARY KEY,
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
+ALTER TABLE backend_models ADD COLUMN family TEXT NOT NULL DEFAULT '';
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('qwen', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('mistral', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('gpt-oss', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('openai', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('llama', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('deepseek', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('gemma', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('phi', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('kimi', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('claude', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('glm', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('minimax', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('granite', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('cohere', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('nemotron', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
 `

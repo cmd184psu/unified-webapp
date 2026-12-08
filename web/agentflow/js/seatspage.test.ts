@@ -89,4 +89,40 @@ test('a blocked seat renders a blocked badge carrying the block reason', async (
 
 });
 
+test('a labeled seat shows its family', async () => {
+  const host = new FakeEl('DIV');
+  const p = new SeatsPage(asEl(host), {
+    seatTasks: async () => [],
+    createSeatTask: async () => { throw new Error('unused'); },
+    setSeatTaskState: async () => { throw new Error('unused'); },
+    deleteSeatTask: async () => { throw new Error('unused'); },
+    coordStatus: async () => status,
+    externalSeats: async () => [seat({ family: 'deepseek' } as never)],
+    seatQueue: async (cs: string) => ({ callsign: cs, text: '# Queue' }),
+    nudgeSeat: async (cs: string) => ({ nudged: cs }),
+    coordRun: async () => status.last_run!,
+  });
+  await p.load();
+  const fams = findAll(host, (e) => e.getAttribute('data-role') === 'seat-family');
+  eq(fams.length, 1);
+  ok(fams[0].textContent === 'deepseek', fams[0].textContent);
+});
+
+test('an unlabeled queue seat shows the hint', async () => {
+  const host = new FakeEl('DIV');
+  const p = new SeatsPage(asEl(host), {
+    seatTasks: async () => [],
+    createSeatTask: async () => { throw new Error('unused'); },
+    setSeatTaskState: async () => { throw new Error('unused'); },
+    deleteSeatTask: async () => { throw new Error('unused'); },
+    coordStatus: async () => status,
+    externalSeats: async () => [seat()],
+    seatQueue: async (cs: string) => ({ callsign: cs, text: '# Queue' }),
+    nudgeSeat: async (cs: string) => ({ nudged: cs }),
+    coordRun: async () => status.last_run!,
+  });
+  await p.load();
+  ok(host.textContent.includes('the model is chosen in the TUI: label it so reviews stay independent'), host.textContent);
+});
+
 void run('agentflow-seatspage');

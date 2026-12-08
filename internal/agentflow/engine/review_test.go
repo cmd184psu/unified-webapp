@@ -39,6 +39,54 @@ func TestChooseReviewerAvoidsTheAuthorsFamily(t *testing.T) {
 	}
 }
 
+func TestChooseReviewerLabeled(t *testing.T) {
+	cands := []store.Candidate{
+		{Backend: "a", Model: "reflection"},
+		{Backend: "b", Model: "reflection2"},
+		{Backend: "c", Model: "gpt-5"},
+	}
+	fams := model.NewFamilies(map[string]map[string]string{
+		"a": {"reflection": "beam"},
+		"b": {"reflection2": "beam"},
+		"c": {"gpt-5": "openai"},
+	})
+	// Labeled reflection and reflection2 share a family, so neither may review
+	// an author from that family.
+	got, err := chooseReviewer(fams, cands, "reflection", "beam", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Model != "gpt-5" {
+		t.Fatalf("labeled: chose %s, want gpt-5", got.Model)
+	}
+	// Unlabeled model keeps the name-table rule: reflection and reflection2
+	// are different families by name, so reflection2 may review reflection.
+	got2, err := chooseReviewer(cands, "reflection", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got2.Model != "reflection2" {
+		t.Fatalf("unlabeled: chose %s, want reflection2", got2.Model)
+	}
+}
+
+func TestPanelSeatNameAndUnanimousLabeled(t *testing.T) {
+	fams := model.NewFamilies(map[string]map[string]string{
+		"gpu": {"m2": "beam", "m4": "beam"},
+	})
+	st := model.Stage{Backend: "gpu", Model: "m2", Outcome: OutcomePass}
+	if got := panelSeatName(fams, st); got != "beam/m2" {
+		t.Fatalf("panelSeatName = %q", got)
+	}
+	// Unlabeled fallback still uses the name table.
+	if got := panelSeatName(model.Stage{Model: "claude-sonnet-5"}); got != "claude/claude-sonnet-5" {
+		// families fall back to ModelFamily, which returns "claude"
+		if got != "claude" && got != "claude/claude-sonnet-5" {
+			t.Fatalf("unlabeled panelSeatName = %q", got)
+		}
+	}
+}
+
 func TestReviewFindingsCarryFailingTestOutput(t *testing.T) {
 	rep := verify.VerifyReport{
 		NewFailures: []string{"go test ./...|turn_test.go:1148"},
@@ -76,6 +124,47 @@ func TestParseReviewReply(t *testing.T) {
 	verdict, findings, err = parseReviewReply(`{"verdict":"repair","summary":"bug","issues":[{"description":"off by one","file":"src/x.go","line":9}]}`)
 	if err != nil || verdict != "CHANGES-REQUESTED" || !strings.Contains(findings, "src/x.go:9") {
 		t.Fatalf("repair: %q %q %v", verdict, findings, err)
+	}
+}
+
+func TestChooseReviewerThirdFamily(t *testing.T) {
+	cands := []store.Candidate{
+		{Backend: "a", Model: "author-model"},
+		{Backend: "b", Model: "first-reviewer"},
+		{Backend: "c", Model: "second-reviewer"},
+	}
+	fams := model.NewFamilies(map[string]map[string]string{
+		"a": {"author-model": "A"},
+		"b": {"first-reviewer": "B"},
+		"c": {"second-reviewer": "C"},
+	})
+	// First review: a family other than the author's (B).
+	got1, err := chooseReviewer(fams, cands, "author-model", "A", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got1.Model != "first-reviewer" {
+		t.Fatalf("first review: chose %s, want first-reviewer (family B)", got1.Model)
+	}
+	// Second review: a third family (C), never A and never B.
+	got2, err := chooseReviewer(fams, cands, "author-model", "A", "B", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got2.Model != "second-reviewer" {
+		t.Fatalf("second review: chose %s, want second-reviewer (family C)", got2.Model)
+	}
+	if got2.Model == "author-model" || got2.Model == "first-reviewer" {
+		t.Fatalf("second review reused a forbidden family: %s", got2.Model)
+	}
+	// Passing the reviewed family as a slice behaves the same.
+	got3, err := chooseReviewer(fams, cands, "author-model", "A", []string{"B"}, false)
+	if err != nil || got3.Model != "second-reviewer" {
+		t.Fatalf("slice form: %+v %v", got3, err)
+	}
+	// No third family available reports a reason.
+	if _, err := chooseReviewer(fams, cands[:2], "author-model", "A", "B", false); err == nil || !strings.Contains(err.Error(), "no independent reviewer") {
+		t.Fatalf("no third family: %v", err)
 	}
 }
 

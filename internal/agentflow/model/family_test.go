@@ -27,3 +27,36 @@ func TestReviewIndependence(t *testing.T) {
 		}
 	}
 }
+
+func TestFamiliesReviewIndependenceUnlabeledAgrees(t *testing.T) {
+	fams := Families{}
+	cases := []struct{ w, r string }{
+		{"qwen3.6:35b", "qwen3-coder:30b"},
+		{"qwen3.6:35b", "mistral-small3.2"},
+		{"qwen3.6:35b", "qwen3.6:35b"},
+	}
+	for _, c := range cases {
+		if got := fams.ReviewIndependence("", c.w, "", c.r); got != ReviewIndependence(c.w, c.r) {
+			t.Errorf("method %q != name table %q for %q/%q", got, ReviewIndependence(c.w, c.r), c.w, c.r)
+		}
+	}
+	if got := fams.ReviewIndependence("", "", "", "mistral"); got != "" {
+		t.Errorf("empty worker should be empty, got %q", got)
+	}
+}
+
+func TestFamiliesReviewIndependenceLabeledDiffers(t *testing.T) {
+	fams := NewFamilies(map[string]string{
+		FamilyKey("opencode", "reflection"):  "beam",
+		FamilyKey("opencode", "reflection2"): "beam",
+	})
+	if got := fams.ReviewIndependence("opencode", "reflection", "opencode", "reflection2"); got != IndependenceModel {
+		t.Errorf("labeled method = %q, want %q", got, IndependenceModel)
+	}
+	if got := ReviewIndependence("reflection", "reflection2"); got != IndependenceFamily {
+		t.Errorf("name table = %q, want %q", got, IndependenceFamily)
+	}
+	if fams.ReviewIndependence("opencode", "reflection", "opencode", "reflection") != IndependenceSameModel {
+		t.Error("same pair should be same_model")
+	}
+}

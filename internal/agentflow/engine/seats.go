@@ -50,6 +50,7 @@ type SeatStage struct {
 	Backend string `json:"backend"`
 	APIType string `json:"api_type"`
 	Model   string `json:"model"`
+	Family  string `json:"family,omitempty"`
 	// Attach is the command that opens the seat's terminal, empty for a BotChat seat.
 	Attach string `json:"attach,omitempty"`
 	// Waiting is the notice the seat is waiting on the owner with, if any.
@@ -233,8 +234,25 @@ func (e *Engine) SeatStages(ctx context.Context) ([]SeatStage, error) {
 			continue
 		}
 		project, effort, task := e.stageWhere(ctx, st)
+		fams := e.deps.Families
+		if fams == nil {
+			m, err := e.deps.Store.LoadFamilies(ctx)
+			if err != nil {
+				return nil, err
+			}
+			f := model.NewFamilies(m)
+			fams = &f
+		}
+		family := ""
+		if fams != nil {
+			family = fams.Of(st.Backend, st.Model)
+		}
+		if family == st.Model {
+			family = ""
+		}
 		ss := SeatStage{Stage: st.ID, Project: project, Effort: effort, Task: task, Role: st.Role,
-			Backend: st.Backend, APIType: t, Model: st.Model, Attach: e.deps.Seats.Attach(ctx, t, st.ID, e.StageDir(st.ID))}
+			Backend: st.Backend, APIType: t, Model: st.Model, Family: family,
+			Attach: e.deps.Seats.Attach(ctx, t, st.ID, e.StageDir(st.ID))}
 		if n, ok := notices[st.ID]; ok {
 			n := n
 			ss.Waiting = &n

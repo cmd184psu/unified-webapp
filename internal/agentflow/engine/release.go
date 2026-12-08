@@ -336,14 +336,39 @@ func (e *Engine) pickReleaseReviewer(ctx context.Context, p store.Project, effor
 	if err != nil {
 		return Pick{}, false, err
 	}
-	names, err := e.deps.Store.EffortAuthorModels(ctx, effort)
+	tasks, err := e.deps.Store.ListTasks(ctx, effort)
 	if err != nil {
 		return Pick{}, false, err
 	}
-	authors, families := map[string]bool{}, map[string]bool{}
-	for _, name := range names {
-		authors[name] = true
-		families[model.ModelFamily(name)] = true
+	authors, avoidedFamilies := map[string]bool{}, map[string]bool{}
+	fams := v.families
+	if fams == nil {
+		empty := model.Families{}
+		fams = &empty
+	}
+	for _, t := range tasks {
+		attempts, err := e.deps.Store.ListAttempts(ctx, t.ID)
+		if err != nil {
+			return Pick{}, false, err
+		}
+		for _, a := range attempts {
+			stages, err := e.deps.Store.ListAttemptStages(ctx, a.ID)
+			if err != nil {
+				return Pick{}, false, err
+			}
+			for _, st := range stages {
+				if st.Outcome != OutcomePass {
+					continue
+				}
+				if st.Role != "worker" && st.Role != "cleanup" && st.Role != "merger" && st.Role != "reviewer" {
+					continue
+				}
+				if st.Role == "worker" || st.Role == "cleanup" || st.Role == "merger" {
+					authors[st.Model] = true
+				}
+				avoidedFamilies[fams.Of(st.Backend, st.Model)] = true
+			}
+		}
 	}
 	var sameFamily, tried Pick
 	availableLater := false
@@ -360,13 +385,13 @@ func (e *Engine) pickReleaseReviewer(ctx context.Context, p store.Project, effor
 			if tried.Model == "" {
 				tried = pick
 			}
-		} else if !families[model.ModelFamily(c.Model)] {
+		} else if !avoidedFamilies[fams.Of(c.Backend, c.Model)] {
 			return pick, false, nil
 		} else if sameFamily.Model == "" {
 			sameFamily = pick
 		}
 	}
-	if sameFamily.Model != "" {
+	if p.AllowSameFamilyReview && sameFamily.Model != "" {
 		return sameFamily, false, nil
 	}
 	return tried, availableLater, nil

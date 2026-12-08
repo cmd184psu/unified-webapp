@@ -49,7 +49,7 @@ func TestNativeReleaseFromApprovedFRD(t *testing.T) {
 	}
 	f.standardPool()
 	f.candidates("global", "", "worker", "gpu/m1")
-	f.candidates("global", "", "reviewer", "gpu/m1", "gpu/m2")
+	f.candidates("global", "", "reviewer", "gpu/m1", "gpu/m2", "gpu/m3")
 	p, err := f.st.GetProject(ctx, f.slug)
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +68,7 @@ func TestNativeReleaseFromApprovedFRD(t *testing.T) {
 		runner.Step{Reply: reviewPass},
 		runner.Step{Reply: acceptOK},
 		runner.Step{Reply: acceptOK, Edit: func(r runner.Request) error {
-			if r.Model != "m2" {
+			if r.Model != "m3" {
 				return fmt.Errorf("release reviewer model is %s", r.Model)
 			}
 			for _, name := range []string{"a.txt", "target.txt"} {

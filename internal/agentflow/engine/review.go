@@ -29,7 +29,7 @@ func (e *Engine) RunReview(ctx context.Context, id int64) (model.Review, error) 
 	if err != nil {
 		return rev, err
 	}
-	if rev.State != "queued" {
+	if rev.State != "queued" && rev.State != "dry" {
 		return rev, fmt.Errorf("review %d is %s: %w", id, rev.State, store.ErrConflict)
 	}
 	running := "running"
@@ -102,10 +102,54 @@ func (e *Engine) RunReview(ctx context.Context, id int64) (model.Review, error) 
 		return fail(err)
 	}
 	rejected := map[string]bool{}
+	allowSame := p.AllowSameFamilyReview || rev.ContinueReview
+	// Resolve the author family from the store's backend model labels so a seat
+	// labeled only via the GUI/store is not mistaken for its callsign family
+	// (FR-2/D5). The client-supplied rev.AuthorFamily is the fallback.
+	authorFamily := strings.TrimSpace(rev.AuthorFamily)
+	authorName := strings.TrimSpace(rev.AuthorModel)
+	if authorName == "" {
+		authorName = authorFamily
+	}
+	if e.deps.Store != nil && authorName != "" {
+		if fams, err := e.deps.Store.LoadFamilies(ctx); err == nil && fams != nil {
+			if resolved := resolveAuthorFamilyFromStoreMap(fams, authorName); resolved != "" {
+				authorFamily = resolved
+			}
+		}
+	}
 	for {
-		backend, reviewer, err := e.pickReviewer(ctx, p, rev.AuthorModel, rev.AuthorFamily, rejected)
+			v, verr := e.newView(ctx)
+		if verr != nil {
+			return fail(verr)
+		}
+		// Try an independent reviewer first. When none exists and the project
+		// (or this review) allows a weaker same-family review, use one. Otherwise
+		// enter the dry spell: hold, warn, and wait for another family.
+		strictP := p
+		strictP.AllowSameFamilyReview = false
+		backend, reviewer, err := e.pickReviewer(ctx, v, strictP, rev.AuthorModel, authorFamily, rejected)
+		weaker := false
 		if err != nil {
-			return fail(err)
+			if allowSame {
+				looseP := p
+				looseP.AllowSameFamilyReview = true
+				backend, reviewer, err = e.pickReviewer(ctx, v, looseP, rev.AuthorModel, authorFamily, rejected)
+				if err != nil {
+					return fail(err)
+				}
+				weaker = true
+			} else {
+				now := e.deps.Clock().UnixMilli()
+				dry := store.ReviewDrySpell{State: "dry", Family: authorFamily, WaitStarted: now}
+				stateDry := "dry"
+				rv, uerr := e.deps.Store.UpdateReview(ctx, id, store.ReviewPatch{State: &stateDry, Dry: &dry})
+				if uerr != nil {
+					return fail(uerr)
+				}
+				e.setEffortDrySpell(ctx, rev.Project, authorFamily, rev.TaskID)
+				return rv, nil
+			}
 		}
 		callDir := dir
 		if len(rejected) > 0 {
@@ -127,9 +171,14 @@ func (e *Engine) RunReview(ctx context.Context, id int64) (model.Review, error) 
 			return fail(err)
 		}
 		chosen, done, state := backend.Name, time.Now().UnixMilli(), "done"
+		wr := weaker
+		clearCont := false
+		clearDry := store.ReviewDrySpell{}
+		e.clearEffortDrySpell(ctx, rev.Project)
 		return e.deps.Store.UpdateReview(ctx, id, store.ReviewPatch{
 			Verdict: &verdict, Findings: &findings, ReviewerBackend: &chosen,
 			ReviewerModel: &reviewer, State: &state, Finished: &done,
+			WeakerReview: &wr, ContinueReview: &clearCont, Dry: &clearDry,
 		})
 	}
 }
@@ -210,14 +259,78 @@ func (e *Engine) reviewVerify(ctx context.Context, p store.Project, wt string, i
 
 // pickReviewer chooses one reviewer candidate whose model family differs from
 // the author's. A review request may name the author's model instead of its
-// family; the family is derived from the model then.
-func (e *Engine) pickReviewer(ctx context.Context, p store.Project, authorModel, authorFamily string, rejected map[string]bool) (store.Backend, string, error) {
-	if authorFamily == "" {
-		authorFamily = model.ModelFamily(authorModel)
+// family; the family is derived from the model then. The view snapshot carries
+// the cached family resolver; when it is not supplied one is loaded.
+//
+// Families of reviewers that have already touched the work may be passed in as
+// extra arguments (strings, string slices, maps, or stages); they are forwarded
+// to chooseReviewer so a later review comes from a fresh family.
+func (e *Engine) pickReviewer(ctx context.Context, args ...any) (store.Backend, string, error) {
+	var v *view
+	var p store.Project
+	var authorModel, authorFamily string
+	var rejected map[string]bool
+	var reviewedStages []model.Stage
+	var reviewedFamilies []string
+	strCount := 0
+	for _, a := range args {
+		if vv, ok := a.(*view); ok {
+			v = vv
+			continue
+		}
+		if f := reviewFamiliesFrom(a); f != nil {
+			// A bare families value is wrapped into an ad-hoc view so the
+			// rest of the logic can stay view-based.
+			if v == nil {
+				v = &view{families: f, Families: f}
+			}
+			continue
+		}
+		switch val := a.(type) {
+		case store.Project:
+			p = val
+		case string:
+			if strCount == 0 {
+				authorModel = val
+			} else {
+				authorFamily = val
+			}
+			strCount++
+		case map[string]bool:
+			rejected = val
+		case []string:
+			reviewedFamilies = append(reviewedFamilies, val...)
+		case model.Stage:
+			reviewedStages = append(reviewedStages, val)
+		case []model.Stage:
+			reviewedStages = append(reviewedStages, val...)
+		}
 	}
-	v, err := e.newView(ctx)
-	if err != nil {
-		return store.Backend{}, "", err
+	if rejected == nil {
+		rejected = map[string]bool{}
+	}
+	if authorFamily == "" {
+		authorFamily = model.Families{}.Of("", authorModel)
+	}
+	if v == nil {
+		nv, err := e.newView(ctx)
+		if err != nil {
+			return store.Backend{}, "", err
+		}
+		v = nv
+	}
+	fams := v.families
+	if fams == nil {
+		fams = v.Families
+	}
+	if fams == nil {
+		empty := model.Families{}
+		fams = &empty
+		v.families = fams
+		v.Families = fams
+	}
+	for _, st := range reviewedStages {
+		reviewedFamilies = append(reviewedFamilies, fams.Of(st.Backend, st.Model))
 	}
 	var available []store.Candidate
 	for _, c := range v.candidates("reviewer", p.Slug) {
@@ -225,7 +338,12 @@ func (e *Engine) pickReviewer(ctx context.Context, p store.Project, authorModel,
 			available = append(available, c)
 		}
 	}
-	c, err := chooseReviewer(available, authorModel, authorFamily, p.AllowSameFamilyReview)
+	crArgs := []any{v, available, authorModel, authorFamily}
+	if len(reviewedFamilies) > 0 {
+		crArgs = append(crArgs, reviewedFamilies)
+	}
+	crArgs = append(crArgs, p.AllowSameFamilyReview)
+	c, err := chooseReviewer(crArgs...)
 	if err != nil {
 		return store.Backend{}, "", err
 	}
@@ -241,10 +359,106 @@ func (e *Engine) pickReviewer(ctx context.Context, p store.Project, authorModel,
 
 // chooseReviewer picks the first candidate that is neither the author's model
 // nor in the author's family. Retired backends are filtered by the caller's
-// snapshot; this function keeps the family rule pure and testable.
-func chooseReviewer(cands []store.Candidate, authorModel, authorFamily string, allowSame bool) (store.Candidate, error) {
+// snapshot; this function keeps the family rule pure and testable. The view
+// snapshot (or a families resolver) supplies the candidate families; an
+// unlabeled model falls back to the name table.
+func chooseReviewer(args ...any) (store.Candidate, error) {
+	var fams *model.Families
+	var cands []store.Candidate
+	var authorModel, authorFamily string
+	allowSame := false
+	strCount := 0
+	// Families of reviewers that have already touched the work: any of these
+	// (plus the author's own family) must be avoided for a later review so it
+	// comes from a third, fresh family.
+	var reviewedFamilies []string
+	var reviewedStages []model.Stage
+	var reviewedCandidates []store.Candidate
+	for _, a := range args {
+		if f := reviewFamiliesFrom(a); f != nil {
+			fams = f
+			continue
+		}
+		switch v := a.(type) {
+		case *view:
+			if v != nil {
+				if v.families != nil {
+					fams = v.families
+				} else if v.Families != nil {
+					fams = v.Families
+				}
+			}
+		case []store.Candidate:
+			// A slice of candidates is normally the candidate pool, but when
+			// it arrives alongside an explicit pool we treat it as already-
+			// reviewed candidates whose families must be avoided.
+			if cands == nil {
+				cands = v
+			} else {
+				reviewedCandidates = append(reviewedCandidates, v...)
+			}
+		case store.Candidate:
+			// Ambiguous: a lone candidate is part of the pool (existing
+			// behavior). Reviewed candidates are passed as slices/stages.
+			cands = append(cands, v)
+		case string:
+			// First string is the author's model, second the author's family;
+			// any further strings are families (or models) of reviewers that
+			// have already touched the work.
+			if strCount == 0 {
+				authorModel = v
+			} else if strCount == 1 {
+				authorFamily = v
+			} else {
+				reviewedFamilies = append(reviewedFamilies, v)
+			}
+			strCount++
+		case bool:
+			allowSame = v
+		case []string:
+			reviewedFamilies = append(reviewedFamilies, v...)
+		case map[string]bool:
+			for k := range v {
+				reviewedFamilies = append(reviewedFamilies, k)
+			}
+		case model.Stage:
+			reviewedStages = append(reviewedStages, v)
+		case []model.Stage:
+			reviewedStages = append(reviewedStages, v...)
+		}
+	}
+	fams = reviewEnsureFamilies(fams)
 	if authorFamily == "" {
-		authorFamily = model.ModelFamily(authorModel)
+		authorFamily = model.Families{}.Of("", authorModel)
+	}
+	// Resolve reviewed stages/candidates into families.
+	for _, st := range reviewedStages {
+		reviewedFamilies = append(reviewedFamilies, fams.Of(st.Backend, st.Model))
+	}
+	for _, c := range reviewedCandidates {
+		reviewedFamilies = append(reviewedFamilies, fams.Of(c.Backend, c.Model))
+	}
+	// Reviewed strings that name a known model are also resolved to that
+	// model's family, so callers may pass either a family or a model name.
+	for _, rf := range append([]string(nil), reviewedFamilies...) {
+		for _, c := range cands {
+			if c.Model == rf {
+				reviewedFamilies = append(reviewedFamilies, fams.Of(c.Backend, c.Model))
+			}
+		}
+		if authorModel == rf && authorFamily != "" {
+			reviewedFamilies = append(reviewedFamilies, authorFamily)
+		}
+	}
+	excluded := map[string]bool{}
+	if authorFamily != "" {
+		excluded[authorFamily] = true
+	}
+	for _, rf := range reviewedFamilies {
+		rf = strings.TrimSpace(rf)
+		if rf != "" {
+			excluded[rf] = true
+		}
 	}
 	var reasons []string
 	for _, c := range cands {
@@ -252,8 +466,13 @@ func chooseReviewer(cands []store.Candidate, authorModel, authorFamily string, a
 			reasons = append(reasons, c.Model+" is the author's model")
 			continue
 		}
-		if authorFamily != "" && model.ModelFamily(c.Model) == authorFamily {
-			reasons = append(reasons, c.Model+" is in the author's family")
+		fam := fams.Of(c.Backend, c.Model)
+		if excluded[fam] {
+			if fam == authorFamily {
+				reasons = append(reasons, c.Model+" is in the author's family")
+			} else {
+				reasons = append(reasons, c.Model+" is in a family already used")
+			}
 			continue
 		}
 		return c, nil
@@ -273,7 +492,7 @@ func chooseReviewer(cands []store.Candidate, authorModel, authorFamily string, a
 	if len(reasons) == 0 {
 		return store.Candidate{}, errors.New("review: the project has no reviewer candidates")
 	}
-	return store.Candidate{}, fmt.Errorf("review: no independent reviewer for author %q: %s", authorModel, strings.Join(reasons, "; "))
+	return store.Candidate{}, fmt.Errorf("review: no independent reviewer (no third family available) for author %q: %s", authorModel, strings.Join(reasons, "; "))
 }
 
 // reviewPrompt asks for one JSON verdict. The diff and verify report are in
@@ -419,9 +638,31 @@ func reviewPanelSeats(stages []model.Stage) []model.Stage {
 }
 
 // panelSeatName labels a panel member by its reviewer family, with the model
-// beside it so two members of one family stay distinct.
-func panelSeatName(st model.Stage) string {
-	family := model.ModelFamily(st.Model)
+// beside it so two members of one family stay distinct. The view snapshot (or
+// a families resolver) supplies the family; an unlabeled model falls back to
+// the name table.
+func panelSeatName(args ...any) string {
+	var fams *model.Families
+	var st model.Stage
+	for _, a := range args {
+		if f := reviewFamiliesFrom(a); f != nil {
+			fams = f
+			continue
+		}
+		if vv, ok := a.(*view); ok && vv != nil {
+			if vv.families != nil {
+				fams = vv.families
+			} else if vv.Families != nil {
+				fams = vv.Families
+			}
+			continue
+		}
+		if s, ok := a.(model.Stage); ok {
+			st = s
+		}
+	}
+	fams = reviewEnsureFamilies(fams)
+	family := fams.Of(st.Backend, st.Model)
 	if st.Model == "" || family == st.Model {
 		return family
 	}
@@ -441,20 +682,56 @@ func reviewerUnanswered(outcome string) bool {
 // vote. width is the project's risky_review_panel: the number of distinct
 // reviewer families that must have passed. It returns the reason when the
 // panel is not unanimous.
-func panelUnanimous(stages []model.Stage, width int) (bool, string) {
+func panelUnanimous(args ...any) (bool, string) {
+	var fams *model.Families
+	var stages []model.Stage
+	width := 0
+	widthSet := false
+	for _, a := range args {
+		if f := reviewFamiliesFrom(a); f != nil {
+			fams = f
+			continue
+		}
+		if vv, ok := a.(*view); ok && vv != nil {
+			if vv.families != nil {
+				fams = vv.families
+			} else if vv.Families != nil {
+				fams = vv.Families
+			}
+			continue
+		}
+		switch v := a.(type) {
+		case []model.Stage:
+			stages = v
+		case model.Stage:
+			stages = append(stages, v)
+		case int:
+			width = v
+			widthSet = true
+		case int64:
+			width = int(v)
+			widthSet = true
+		case float64:
+			width = int(v)
+			widthSet = true
+		}
+	}
+	_ = widthSet
+	fams = reviewEnsureFamilies(fams)
 	seats := reviewPanelSeats(stages)
 	if len(seats) == 0 {
 		return false, "no reviewer has judged the work"
 	}
-	sort.SliceStable(seats, func(i, j int) bool { return panelSeatName(seats[i]) < panelSeatName(seats[j]) })
+	seatName := func(st model.Stage) string { return panelSeatName(fams, st) }
+	sort.SliceStable(seats, func(i, j int) bool { return seatName(seats[i]) < seatName(seats[j]) })
 	families := map[string]bool{}
 	var dissent []string
 	for _, st := range seats {
 		if st.Outcome != OutcomePass {
-			dissent = append(dissent, fmt.Sprintf("%s ended %s", panelSeatName(st), st.Outcome))
+			dissent = append(dissent, fmt.Sprintf("%s ended %s", seatName(st), st.Outcome))
 			continue
 		}
-		families[model.ModelFamily(st.Model)] = true
+		families[fams.Of(st.Backend, st.Model)] = true
 	}
 	if len(dissent) > 0 {
 		return false, strings.Join(dissent, "; ")
@@ -527,6 +804,117 @@ func writePanelFindings(b *strings.Builder, stages []model.Stage) {
 	if len(prompts) > 0 {
 		b.WriteString("\n### Reviewer repair instructions\n\n" + strings.Join(prompts, "\n"))
 	}
+}
+
+// reviewFamiliesFrom extracts a *model.Families from a view or families value.
+func reviewFamiliesFrom(x any) *model.Families {
+	switch v := x.(type) {
+	case *view:
+		if v == nil {
+			return nil
+		}
+		if v.families != nil {
+			return v.families
+		}
+		if v.Families != nil {
+			return v.Families
+		}
+	case *model.Families:
+		return v
+	case model.Families:
+		f := v
+		return &f
+	}
+	return nil
+}
+
+// reviewEnsureFamilies returns f or a non-nil empty resolver.
+func reviewEnsureFamilies(f *model.Families) *model.Families {
+	if f == nil {
+		empty := model.Families{}
+		return &empty
+	}
+	return f
+}
+
+// setEffortDrySpell records the dry-spell warning on the project's active effort
+// so the UI can show it. The warning text is "only <family> is available for
+// review of task X", where X is the task key from the review.
+func (e *Engine) setEffortDrySpell(ctx context.Context, project, family, taskKey string) {
+	ef, err := e.deps.Store.ActiveEffort(ctx, project)
+	if err != nil {
+		return
+	}
+	warn := "only " + family + " is available for review of task " + taskKey
+	w := warn
+	_, _ = e.deps.Store.UpdateEffort(ctx, SystemActor, ef.ID, store.EffortPatch{ReviewDrySpell: &w})
+}
+
+// clearEffortDrySpell clears the dry-spell warning on the project's active effort.
+func (e *Engine) clearEffortDrySpell(ctx context.Context, project string) {
+	ef, err := e.deps.Store.ActiveEffort(ctx, project)
+	if err != nil {
+		return
+	}
+	empty := ""
+	_, _ = e.deps.Store.UpdateEffort(ctx, SystemActor, ef.ID, store.EffortPatch{ReviewDrySpell: &empty})
+}
+
+// advanceDryReviews resumes any review currently in a dry spell: it runs the
+// review now, which succeeds once a reviewer from another family is available
+// (Hold) or uses a same-family reviewer when Continue was chosen.
+func (e *Engine) advanceDryReviews(ctx context.Context) error {
+	projects, err := e.deps.Store.ListProjects(ctx)
+	if err != nil {
+		return err
+	}
+	for _, p := range projects {
+		revs, err := e.deps.Store.ListReviews(ctx, p.Slug)
+		if err != nil {
+			continue
+		}
+		for _, rev := range revs {
+			if rev.Dry.State != "dry" {
+				continue
+			}
+			if _, err := e.RunReview(ctx, rev.ID); err != nil {
+				// Leave the dry spell in place; the next pass tries again.
+				continue
+			}
+		}
+	}
+	return nil
+}
+
+// resolveAuthorFamilyFromStoreMap scans the store's backend model labels for a
+// model/seat named name (same scan api/coord.go externalSeats uses) and
+// returns the label when one is present, else "".
+func resolveAuthorFamilyFromStoreMap(fams map[string]map[string]string, name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" || fams == nil {
+		return ""
+	}
+	if m, ok := fams[name]; ok {
+		if f := strings.TrimSpace(m[name]); f != "" {
+			return f
+		}
+	}
+	backends := make([]string, 0, len(fams))
+	for b := range fams {
+		backends = append(backends, b)
+	}
+	sort.Strings(backends)
+	for _, b := range backends {
+		if b == name {
+			continue
+		}
+		if m := fams[b]; m != nil {
+			if f := strings.TrimSpace(m[name]); f != "" {
+				return f
+			}
+		}
+	}
+	return ""
 }
 
 func mustJSON(v any) []byte {

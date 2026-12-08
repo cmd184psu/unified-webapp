@@ -42,6 +42,7 @@ func (a *API) registerBackends(mux muxer) {
 // BackendModelView is one model a backend serves.
 type BackendModelView struct {
 	Model         string `json:"model"`
+	Family        string `json:"family"`
 	Paid          bool   `json:"paid"`
 	MaxConcurrent int    `json:"max_concurrent"`
 	// ContextTokens is the model's context window, 0 when unknown.
@@ -110,7 +111,7 @@ func (a *API) backendView(b store.Backend) BackendView {
 		Slots: b.Slots, MemoryBudgetMB: b.MemoryBudgetMB, WindowCapTokens: b.WindowCapTokens, DutyPercent: dutyShown(b.DutyPercent), Retired: b.Retired,
 		UnconfinedVerification: b.UnconfinedVerification, HasKey: b.HasKey, Models: []BackendModelView{}}
 	for _, m := range b.Models {
-		v.Models = append(v.Models, BackendModelView{Model: m.Model, Paid: m.Paid, MaxConcurrent: m.MaxConcurrent, ContextTokens: m.ContextTokens, WindowTokens: m.WindowTokens, WindowSource: m.WindowSource, Tier: m.Tier, Tools: m.Tools, TooBig: m.TooBig})
+		v.Models = append(v.Models, BackendModelView{Model: m.Model, Family: m.Family, Paid: m.Paid, MaxConcurrent: m.MaxConcurrent, ContextTokens: m.ContextTokens, WindowTokens: m.WindowTokens, WindowSource: m.WindowSource, Tier: m.Tier, Tools: m.Tools, TooBig: m.TooBig})
 	}
 	if since, ok := a.deps.Engine.SuspendedBackends()[b.Name]; ok {
 		v.SuspendedSince = since.UnixMilli()
@@ -221,7 +222,7 @@ func (bb backendBody) apply(b *store.Backend) {
 	if bb.Models != nil {
 		b.Models = make([]store.BackendModel, 0, len(*bb.Models))
 		for _, m := range *bb.Models {
-			b.Models = append(b.Models, store.BackendModel{Model: m.Model, Paid: m.Paid, MaxConcurrent: m.MaxConcurrent, ContextTokens: m.ContextTokens, WindowTokens: m.WindowTokens, Tier: m.Tier})
+			b.Models = append(b.Models, store.BackendModel{Model: m.Model, Family: m.Family, Paid: m.Paid, MaxConcurrent: m.MaxConcurrent, ContextTokens: m.ContextTokens, WindowTokens: m.WindowTokens, Tier: m.Tier})
 		}
 	}
 }

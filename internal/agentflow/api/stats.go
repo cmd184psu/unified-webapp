@@ -153,6 +153,13 @@ func (a *API) clearStrikes(w http.ResponseWriter, r *http.Request) {
 // modelStats answers GET /api/stats/models: one row per backend, model and
 // role that has a finished stage.
 func (a *API) modelStats(w http.ResponseWriter, r *http.Request) {
+	// One snapshot per request feeds the resolver (FR-3).
+	famMap, err := a.deps.Store.LoadFamilies(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	families := model.NewFamilies(famMap)
 	project := r.URL.Query().Get("project")
 	rows, err := a.deps.Store.DB().QueryContext(r.Context(), `
 		SELECT s.model, s.backend, s.role,
@@ -178,7 +185,7 @@ func (a *API) modelStats(w http.ResponseWriter, r *http.Request) {
 		if s.Stages > 0 {
 			s.AvgMS = s.TotalMS / int64(s.Stages)
 		}
-		s.Family = model.ModelFamily(s.Model)
+		s.Family = families.Of(s.Backend, s.Model)
 		if judged := s.Passed + s.Failed; judged > 0 {
 			s.PassRate = float64(s.Passed) / float64(judged)
 		}

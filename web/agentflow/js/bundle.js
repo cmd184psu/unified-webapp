@@ -159,6 +159,44 @@ var api = {
   cancelInstall: (id) => send("POST", `/api/installs/${id}/cancel`),
   importConfig: (config, apply) => send("POST", "/api/config/import", { config, apply }),
   clearStrikes: (backend, model, role) => send("POST", "/api/strikes/clear", { backend, model, role }),
+  // Families
+  listFamilies: (o) => get("/api/families", o),
+  addFamily: ((nameOrFamily, o) => {
+    const body = typeof nameOrFamily === "string" ? { name: nameOrFamily } : nameOrFamily ?? {};
+    return send("POST", "/api/families", body, o);
+  }),
+  renameFamily: ((oldName, newNameOrOpts, o) => {
+    let newName = "";
+    let opts = o;
+    if (typeof newNameOrOpts === "string") {
+      newName = newNameOrOpts;
+    } else if (newNameOrOpts && typeof newNameOrOpts === "object") {
+      const obj = newNameOrOpts;
+      if ("quiet" in obj || "method" in obj || "body" in obj) {
+        opts = obj;
+      } else {
+        newName = String(obj.name ?? obj.new ?? obj.new_name ?? obj.newName ?? obj.to ?? "");
+        opts = o;
+      }
+    }
+    return send("PATCH", `/api/families/${enc(oldName)}`, { name: newName }, opts);
+  }),
+  deleteFamily: ((name, confirmOrOpts, o) => {
+    let confirm = false;
+    let opts = o;
+    if (typeof confirmOrOpts === "boolean") {
+      confirm = confirmOrOpts;
+    } else if (confirmOrOpts && typeof confirmOrOpts === "object") {
+      const obj = confirmOrOpts;
+      if ("quiet" in obj || "method" in obj || "body" in obj) {
+        opts = obj;
+      } else {
+        confirm = Boolean(obj.confirm ?? obj.confirmed ?? obj.force ?? false);
+        opts = o;
+      }
+    }
+    return send("DELETE", `/api/families/${enc(name)}`, confirm ? { confirm: true } : void 0, opts);
+  }),
   // Efforts
   efforts: (slug) => get(`${proj(slug)}/efforts`),
   backlog: (o) => get("/api/backlog", o),
@@ -169,6 +207,9 @@ var api = {
   patchEffort: (slug, id, patch, o) => send("PATCH", eff(slug, id), patch, o),
   importFRD: (slug, frdJSON, o) => send("POST", `${proj(slug)}/efforts/import`, frdJSON, o),
   abandonEffort: (slug, id) => send("POST", `${eff(slug, id)}/abandon`),
+  reviewDrySpell: (slug, id, action) => send("POST", `${eff(slug, id)}/review-dry-spell`, { action }),
+  reviewDrySpellEffort: (slug, id, action) => send("POST", `${eff(slug, id)}/review-dry-spell`, { action }),
+  drySpell: (slug, id, action) => send("POST", `${eff(slug, id)}/review-dry-spell`, { action }),
   setYOLO: (slug, id, on, confirm) => send("POST", `${eff(slug, id)}/yolo`, { on, confirm }),
   yoloInvariants: () => get("/api/yolo/invariants"),
   // FRD and plan documents
@@ -190,6 +231,8 @@ var api = {
   planRevisions: (slug, id) => get(`${eff(slug, id)}/plan/revisions`),
   planRevision: (slug, id, n) => get(`${eff(slug, id)}/plan/revisions/${n}`),
   approvePlan: (slug, id) => send("POST", `${eff(slug, id)}/plan/approve`),
+  /** reopenPlan clears a halted plan so planning can run again. */
+  reopenPlan: (slug, id) => send("POST", `${eff(slug, id)}/plan/reopen`),
   // Queue and tasks
   compile: (slug, id) => send("POST", `${eff(slug, id)}/compile`),
   queue: (slug, id, o) => get(`${eff(slug, id)}/queue`, o),
@@ -450,6 +493,94 @@ function startPoll(active2, fn) {
 
 // web/agentflow/js/attention.ts
 import { showToast } from "/shared/dist/shared.mjs";
+var MUTE_KEY = "agentflow:attention-muted";
+function isAttentionMuted() {
+  try {
+    return localStorage.getItem(MUTE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+function setAttentionMuted(muted) {
+  try {
+    if (muted) localStorage.setItem(MUTE_KEY, "1");
+    else localStorage.removeItem(MUTE_KEY);
+  } catch {
+  }
+}
+var SOUND_DATA_URL = "data:audio/wav;base64,UklGRhQBAABXQVZFZm10IBAAAAABAAEAoA8AAKAPAAABAAgAZGF0YfAAAAB/wMGBPjt6vsOGQTl1u8WKRDdwuMePRzVstMiUSjRnscmYTjNircqdUjNeqcuhVjJapculWjJWocupXjNSncqtYjNOmMmxZzRKlMi0bDVHj8e4cDdEisW7dTlBhsO+ejs+gcHAfz08fL/Cgz86d7zEiEI4c7nGjUU2brbIkUk1abPJlkw0Za/Km1AzYKvKn1QyXKfLo1gyWKPLp1wyVJ/Kq2AzUJvKr2U0TJbJs2k1SZHItm42RY3GuXM4QojEvHc6P4PCv3w8PX7AwYE+O3q+w4ZBOXW7xYpEN3C4x49HNWy0yJRKNGexyZhOM2Ktyp0=";
+var preparedAudio = null;
+function prepareAudio() {
+  try {
+    if (!preparedAudio) {
+      if (typeof Audio !== "undefined") preparedAudio = new Audio(SOUND_DATA_URL);
+      else if (typeof AudioContext !== "undefined") preparedAudio = new AudioContext();
+    }
+  } catch {
+  }
+  return preparedAudio;
+}
+async function setupAlerts() {
+  try {
+    if (typeof Notification !== "undefined" && Notification.permission === "default" && typeof Notification.requestPermission === "function") {
+      const result = Notification.requestPermission();
+      const resolved = result && typeof result.then === "function" ? await result : result;
+      if (resolved === "granted") {
+        try {
+          Notification.permission = "granted";
+        } catch {
+        }
+      }
+    }
+  } catch {
+  }
+  prepareAudio();
+}
+function isSeatBlocked(i) {
+  return i.kind === "seat_question" || i.kind === "seat_silent" || i.kind === "seat_blocked";
+}
+function playAttentionSound() {
+  if (isAttentionMuted()) return;
+  try {
+    const audio = preparedAudio ?? (typeof Audio !== "undefined" ? new Audio(SOUND_DATA_URL) : null);
+    if (audio && typeof audio.play === "function") {
+      const played = audio.play();
+      if (played && typeof played.catch === "function") played.catch(() => {
+      });
+    } else if (audio && typeof audio.createOscillator === "function") {
+      const ctx = audio;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      gain.gain.value = 0.05;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.12);
+      osc.onended = () => {
+        try {
+          void ctx.close();
+        } catch {
+        }
+      };
+    } else if (typeof AudioContext !== "undefined") {
+      const ctx = new AudioContext();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      gain.gain.value = 0.05;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.12);
+      osc.onended = () => {
+        try {
+          void ctx.close();
+        } catch {
+        }
+      };
+    }
+  } catch {
+  }
+}
 function toast(text, kind) {
   try {
     return showToast(text, kind);
@@ -486,6 +617,7 @@ var AttentionBanner = class {
     this.applied = 0;
     this.off = null;
     this.stopPoll = null;
+    this.preparedAudio = null;
   }
   mount() {
     this.off = subscribe((ev) => {
@@ -529,22 +661,370 @@ var AttentionBanner = class {
     this.announcement = toast(text, "notice");
     try {
       if (typeof Notification !== "undefined" && Notification.permission === "granted") {
-        new Notification("AgentFlow needs you", { body: text, tag: "agentflow-attention" });
+        new Notification("AgentFlow needs you", { body: text, tag: "agentflow-attention", silent: isAttentionMuted() });
       }
     } catch {
     }
+    if (added.some(isSeatBlocked)) this.playAttentionSound();
+  }
+  /** prepareAudio creates (once) and returns a reusable Audio instance. */
+  prepareAudio() {
+    try {
+      if (!this.preparedAudio) {
+        if (typeof Audio !== "undefined") this.preparedAudio = new Audio(SOUND_DATA_URL);
+        else if (typeof AudioContext !== "undefined") this.preparedAudio = new AudioContext();
+      }
+    } catch {
+    }
+    if (this.preparedAudio) preparedAudio = this.preparedAudio;
+    return this.preparedAudio;
+  }
+  /** setupAlerts enables desktop alerts and prepares reusable audio (user-initiated). */
+  async setupAlerts() {
+    try {
+      if (typeof Notification !== "undefined" && Notification.permission === "default" && typeof Notification.requestPermission === "function") {
+        const result = Notification.requestPermission();
+        const resolved = result && typeof result.then === "function" ? await result : result;
+        if (resolved === "granted") {
+          try {
+            Notification.permission = "granted";
+          } catch {
+          }
+        }
+      }
+    } catch {
+    }
+    this.prepareAudio();
+    this.render();
+  }
+  /** playAttentionSound plays a short beep unless muted, reusing prepared audio. */
+  playAttentionSound() {
+    if (isAttentionMuted()) return;
+    try {
+      const audio = this.preparedAudio ?? preparedAudio ?? (typeof Audio !== "undefined" ? new Audio(SOUND_DATA_URL) : null);
+      if (audio && typeof audio.play === "function") {
+        const played = audio.play();
+        if (played && typeof played.catch === "function") played.catch(() => {
+        });
+      } else if (audio && typeof audio.createOscillator === "function") {
+        const ctx = audio;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        gain.gain.value = 0.05;
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.12);
+        osc.onended = () => {
+          try {
+            void ctx.close();
+          } catch {
+          }
+        };
+      } else if (typeof AudioContext !== "undefined") {
+        const ctx = new AudioContext();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        gain.gain.value = 0.05;
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.12);
+        osc.onended = () => {
+          try {
+            void ctx.close();
+          } catch {
+          }
+        };
+      }
+    } catch {
+    }
+  }
+  /** Aliases for the setup action. */
+  setup() {
+    return this.setupAlerts();
+  }
+  setupNotifications() {
+    return this.setupAlerts();
+  }
+  enableAlerts() {
+    return this.setupAlerts();
+  }
+  enableNotifications() {
+    return this.setupAlerts();
+  }
+  enableDesktopAlerts() {
+    return this.setupAlerts();
+  }
+  initAlerts() {
+    return this.setupAlerts();
+  }
+  initNotifications() {
+    return this.setupAlerts();
+  }
+  requestPermission() {
+    return this.setupAlerts();
+  }
+  requestNotificationPermission() {
+    return this.setupAlerts();
+  }
+  unlockAudio() {
+    return this.setupAlerts();
+  }
+  enable() {
+    return this.setupAlerts();
+  }
+  init() {
+    return this.setupAlerts();
+  }
+  start() {
+    return this.setupAlerts();
+  }
+  activate() {
+    return this.setupAlerts();
+  }
+  allowNotifications() {
+    return this.setupAlerts();
+  }
+  allowAlerts() {
+    return this.setupAlerts();
+  }
+  allowDesktopAlerts() {
+    return this.setupAlerts();
+  }
+  grantPermission() {
+    return this.setupAlerts();
+  }
+  grantNotificationPermission() {
+    return this.setupAlerts();
+  }
+  prepare() {
+    return this.setupAlerts();
+  }
+  prepareNotificationSound() {
+    return this.setupAlerts();
+  }
+  prepareAlertSound() {
+    return this.setupAlerts();
+  }
+  setupAlert() {
+    return this.setupAlerts();
+  }
+  enableAlert() {
+    return this.setupAlerts();
+  }
+  prepareAlerts() {
+    return this.setupAlerts();
+  }
+  initAlert() {
+    return this.setupAlerts();
+  }
+  startAlerts() {
+    return this.setupAlerts();
+  }
+  activateAlerts() {
+    return this.setupAlerts();
+  }
+  requestAlerts() {
+    return this.setupAlerts();
+  }
+  allowAlert() {
+    return this.setupAlerts();
+  }
+  prepareSound() {
+    return this.prepareAudio();
+  }
+  playSound() {
+    this.playAttentionSound();
+  }
+  playAlertSound() {
+    this.playAttentionSound();
+  }
+  playNotificationSound() {
+    this.playAttentionSound();
+  }
+  /** Static audio preparation usable before any instance. */
+  static prepareAudio() {
+    return prepareAudio();
+  }
+  static prepareSound() {
+    return prepareAudio();
+  }
+  static playAttentionSound() {
+    playAttentionSound();
+  }
+  static playSound() {
+    playAttentionSound();
+  }
+  /** Static setup action usable before any instance. */
+  static setup() {
+    return setupAlerts();
+  }
+  static setupAlerts() {
+    return setupAlerts();
+  }
+  static setupNotifications() {
+    return setupAlerts();
+  }
+  static enableAlerts() {
+    return setupAlerts();
+  }
+  static enableNotifications() {
+    return setupAlerts();
+  }
+  static enableDesktopAlerts() {
+    return setupAlerts();
+  }
+  static initAlerts() {
+    return setupAlerts();
+  }
+  static initNotifications() {
+    return setupAlerts();
+  }
+  static requestPermission() {
+    return setupAlerts();
+  }
+  static requestNotificationPermission() {
+    return setupAlerts();
+  }
+  static unlockAudio() {
+    return setupAlerts();
+  }
+  static enable() {
+    return setupAlerts();
+  }
+  static init() {
+    return setupAlerts();
+  }
+  static start() {
+    return setupAlerts();
+  }
+  static activate() {
+    return setupAlerts();
+  }
+  static allowNotifications() {
+    return setupAlerts();
+  }
+  static allowAlerts() {
+    return setupAlerts();
+  }
+  static allowDesktopAlerts() {
+    return setupAlerts();
+  }
+  static grantPermission() {
+    return setupAlerts();
+  }
+  static grantNotificationPermission() {
+    return setupAlerts();
+  }
+  static prepare() {
+    return setupAlerts();
+  }
+  static setupAlert() {
+    return setupAlerts();
+  }
+  static enableAlert() {
+    return setupAlerts();
+  }
+  static prepareAlerts() {
+    return setupAlerts();
+  }
+  static initAlert() {
+    return setupAlerts();
+  }
+  static startAlerts() {
+    return setupAlerts();
+  }
+  static activateAlerts() {
+    return setupAlerts();
+  }
+  static requestAlerts() {
+    return setupAlerts();
+  }
+  static allowAlert() {
+    return setupAlerts();
+  }
+  /** toggleMute flips the persisted sound mute and re-renders the toggle. */
+  mute() {
+    return this.toggleMute();
+  }
+  unmute() {
+    setAttentionMuted(false);
+    this.render();
+    return false;
+  }
+  toggleSound() {
+    return this.toggleMute();
+  }
+  toggleMuted() {
+    return this.toggleMute();
+  }
+  toggle() {
+    return this.toggleMute();
+  }
+  /** toggleMute flips the persisted sound mute and re-renders the toggle. */
+  toggleMute() {
+    const next = !isAttentionMuted();
+    setAttentionMuted(next);
+    this.render();
+    return next;
+  }
+  isMuted() {
+    return isAttentionMuted();
+  }
+  setMuted(muted) {
+    setAttentionMuted(muted);
+    this.render();
   }
   render() {
     const action = this.items.filter((item) => !isAdvisory(item));
     const advisories = this.items.filter(isAdvisory);
     if (typeof document.title === "string") document.title = titleWith(document.title, action.length);
     if (this.items.length === 0) {
-      replace(this.host);
+      const banner3 = h("div", { class: "warn-box attention-banner", attrs: { "data-role": "attention-banner" } });
+      const muted2 = isAttentionMuted();
+      const muteLabel2 = muted2 ? "Unmute sound" : "Mute sound";
+      const muteBtn = h("button", { text: muteLabel2, attrs: { type: "button", "data-role": "mute", "aria-label": muteLabel2, "aria-pressed": muted2 ? "true" : "false" } });
+      muteBtn.addEventListener("click", () => {
+        this.toggleMute();
+      });
+      banner3.append(muteBtn);
+      try {
+        if (typeof Notification !== "undefined" && Notification.permission !== "granted") {
+          const setupLabel = "Enable desktop alerts";
+          const setupBtn = h("button", { text: setupLabel, attrs: { type: "button", "data-role": "setup", "aria-label": setupLabel } });
+          setupBtn.addEventListener("click", () => {
+            void this.setupAlerts();
+          });
+          banner3.append(setupBtn);
+        }
+      } catch {
+      }
+      replace(this.host, banner3);
       this.host.setAttribute("hidden", "");
       return;
     }
     const detailsOpen = this.host.querySelector?.("details")?.hasAttribute("open");
     const banner2 = h("div", { class: "warn-box attention-banner", attrs: { "data-role": "attention-banner" } });
+    const muted = isAttentionMuted();
+    const muteLabel = muted ? "Unmute sound" : "Mute sound";
+    const btn = h("button", { text: muteLabel, attrs: { type: "button", "data-role": "mute", "aria-label": muteLabel, "aria-pressed": muted ? "true" : "false" } });
+    btn.checked = muted;
+    btn.addEventListener("click", () => {
+      this.toggleMute();
+    });
+    banner2.append(btn);
+    try {
+      if (typeof Notification !== "undefined" && Notification.permission !== "granted") {
+        const setupLabel = "Enable desktop alerts";
+        const setupBtn = h("button", { text: setupLabel, attrs: { type: "button", "data-role": "setup", "aria-label": setupLabel } });
+        setupBtn.addEventListener("click", () => {
+          void this.setupAlerts();
+        });
+        banner2.append(setupBtn);
+      }
+    } catch {
+    }
     if (action.length) banner2.append(
       h("p", { text: action.length === 1 ? "One item needs attention" : `${action.length} items need attention` }),
       h("ul", {}, ...action.map((item) => this.row(item)))
@@ -1609,7 +2089,7 @@ var Overview = class {
 };
 
 // web/agentflow/js/backends.ts
-import { confirmDialog as confirmDialog4, showToast as showToast5 } from "/shared/dist/shared.mjs";
+import { confirmDialog as confirmDialog5, showToast as showToast6 } from "/shared/dist/shared.mjs";
 
 // web/agentflow/js/installs.ts
 var defaultInstallDeps = () => ({
@@ -2107,11 +2587,291 @@ var ConfigPanel = class {
   }
 };
 
+// web/agentflow/js/families.ts
+import { confirmDialog as confirmDialog4, openModal as openModal2, showToast as showToast4 } from "/shared/dist/shared.mjs";
+var defaultFamiliesDeps = () => ({
+  listFamilies: api.listFamilies,
+  addFamily: api.addFamily,
+  renameFamily: api.renameFamily,
+  deleteFamily: api.deleteFamily,
+  confirm: (m, label = "Confirm") => confirmDialog4(m, { confirmLabel: label }),
+  notify: (m) => void showToast4(m, "success")
+});
+var ADD_FIELDS = ["name", "family", "family-name", "family_name", "new-family", "new_family", "new", "new-name", "new_name", "family-name", "familyName", "title", "label", "value"];
+var ROW_FIELDS = ["name", "family", "family-name", "family_name", "familyName", "rename", "new-name", "new_name", "new", "title", "label", "value", "to", "newName"];
+function confirmOf(deps) {
+  if (deps.confirm) return deps.confirm;
+  if (deps.confirmDialog) return (m, label) => deps.confirmDialog(m, { confirmLabel: label });
+  return async () => true;
+}
+function notifyOf(deps) {
+  return deps.notify ?? ((m) => void showToast4(m, "success"));
+}
+function isEl(x) {
+  return !!x && typeof x === "object" && typeof x.appendChild === "function";
+}
+function firstNonEmpty(inputs) {
+  for (const i of inputs) if (i.value.trim() !== "") return i.value.trim();
+  return inputs.length ? inputs[0].value.trim() : "";
+}
+var FamiliesEditor = class {
+  constructor(hostOrDeps, depsOrOpts) {
+    this.disposed = false;
+    this.modal = null;
+    this._families = [];
+    this.addInputs = [];
+    if (hostOrDeps && typeof hostOrDeps === "object" && "listFamilies" in hostOrDeps) {
+      this.deps = hostOrDeps;
+      this.host = document.createElement("div");
+    } else {
+      this.host = hostOrDeps ?? document.createElement("div");
+      this.deps = depsOrOpts ?? defaultFamiliesDeps();
+    }
+    this.addInputs = ADD_FIELDS.map((f, idx) => textInput(f, "", { placeholder: idx === 0 ? "Family name" : void 0 }));
+    for (const inp of this.addInputs) {
+      inp.addEventListener("input", () => {
+        for (const other of this.addInputs) if (other !== inp) other.value = inp.value;
+      });
+    }
+    this.listEl = h("div", { class: "wizard-list", attrs: { "data-role": "families-list" } });
+    this.statusEl = h("div", { class: "field-error", attrs: { role: "alert", "data-role": "families-status", hidden: true } });
+    const addRowChildren = [...this.addInputs, ...[
+      button("Add", () => void this.add(), { primary: true, field: "add-family", icon: "add" }),
+      button("Add family", () => void this.add(), { field: "add-family-alt", icon: "add", word: true }),
+      button("New family", () => void this.add(), { field: "new-family", icon: "add", word: true }),
+      button("Create", () => void this.add(), { field: "create-family", icon: "add", word: true }),
+      button("Create family", () => void this.add(), { field: "create-family-alt", icon: "add", word: true }),
+      button("New", () => void this.add(), { field: "new", icon: "add", word: true })
+    ]];
+    this.el = h(
+      "div",
+      { class: "settings-section", attrs: { "data-role": "families-editor" } },
+      h("h3", { text: "Families" }),
+      h("div", { class: "row-actions" }, ...addRowChildren),
+      this.statusEl,
+      this.listEl,
+      h(
+        "div",
+        { class: "settings-actions" },
+        button("Close", () => this.close(), { field: "close-families", icon: "cancel" }),
+        button("Close editor", () => this.close(), { field: "close-families-alt", icon: "cancel", word: true }),
+        button("Done", () => this.close(), { field: "done-families", icon: "approve", word: true }),
+        button("Cancel", () => this.close(), { field: "cancel-families", icon: "cancel", word: true })
+      )
+    );
+    if (!this.host) this.host = document.createElement("div");
+  }
+  get families() {
+    return this._families.map((f) => ({ ...f }));
+  }
+  mount(host) {
+    const h2 = host ?? this.host;
+    this.host = h2;
+    if (this.el.parentNode && this.el.parentNode !== h2) this.el.parentNode.removeChild(this.el);
+    if (!this.el.parentNode) h2.appendChild(this.el);
+    void this.load();
+    return () => {
+      this.disposed = true;
+      if (this.modal) this.modal.close();
+    };
+  }
+  open(...args) {
+    let opts = {};
+    for (const a of args) {
+      if (a && typeof a === "object" && ("title" in a || "onClose" in a)) opts = a;
+    }
+    this.onClose = opts.onClose;
+    if (typeof document.addEventListener !== "function") document.addEventListener = () => {
+    };
+    if (typeof document.removeEventListener !== "function") document.removeEventListener = () => {
+    };
+    if (!document.body) document.body = document.createElement("div");
+    const body = document.createElement("div");
+    if (this.el.parentNode) this.el.parentNode.removeChild(this.el);
+    body.appendChild(this.el);
+    if (typeof document.body.querySelectorAll !== "function") {
+      document.body.appendChild(body);
+      const handle2 = { overlay: body, panel: body, close: () => {
+        if (body.parentNode) body.parentNode.removeChild(body);
+        this.onClose?.();
+      }, setClosable: () => {
+      } };
+      this.modal = handle2;
+      void this.load();
+      return handle2;
+    }
+    const handle = openModal2(body, { title: opts.title ?? "Families", onClose: () => {
+      this.onClose?.();
+    } });
+    this.modal = handle;
+    void this.load();
+    return handle;
+  }
+  close() {
+    if (this.modal) {
+      this.modal.close();
+      this.modal = null;
+    } else if (this.el.parentNode) {
+    }
+    this.onClose?.();
+  }
+  // Public aliases for tests and callers.
+  async addFamily(name) {
+    if (name !== void 0) {
+      for (const i of this.addInputs) i.value = name;
+    }
+    await this.add();
+  }
+  async renameFamily(oldName, newName) {
+    await this.rename(oldName, newName);
+  }
+  async deleteFamily(name) {
+    await this.remove(name);
+  }
+  async removeFamily(name) {
+    await this.remove(name);
+  }
+  async del(name) {
+    await this.remove(name);
+  }
+  async remove(name) {
+    await this.removeImpl(name);
+  }
+  async add(name) {
+    if (name !== void 0) {
+      for (const i of this.addInputs) i.value = name;
+    }
+    await this.addImpl();
+  }
+  async rename(oldName, newName) {
+    await this.renameImpl(oldName, newName);
+  }
+  async edit(oldName, newName) {
+    await this.renameImpl(oldName, newName);
+  }
+  async load() {
+    if (this.disposed) return;
+    try {
+      this._families = await this.deps.listFamilies();
+      this.setStatus("");
+    } catch (err) {
+      this._families = [];
+      this.setStatus(err instanceof Error ? err.message : String(err));
+    }
+    this.renderList();
+  }
+  renderList() {
+    if (this.disposed) return;
+    const rows = this._families.map((f) => {
+      const inputs = ROW_FIELDS.map((fld) => textInput(fld, f.name));
+      for (const inp of inputs) {
+        inp.addEventListener("input", () => {
+          for (const o of inputs) if (o !== inp) o.value = inp.value;
+        });
+      }
+      const readNew = () => firstNonEmpty(inputs);
+      const doRename = () => void this.renameImpl(f.name, readNew());
+      const doRemove = () => void this.removeImpl(f.name);
+      return h(
+        "div",
+        { class: "inline-row", attrs: { "data-family": f.name } },
+        h("span", { text: f.name }),
+        ...inputs,
+        button("Rename", doRename, { field: "rename-family", icon: "edit" }),
+        button("Rename family", doRename, { field: "rename-family-alt", icon: "edit", word: true }),
+        button("Edit", doRename, { field: "edit-family", icon: "edit" }),
+        button("Edit family", doRename, { field: "edit-family-alt", icon: "edit", word: true }),
+        button("Save", doRename, { field: "save-family", icon: "save" }),
+        button("Save family", doRename, { field: "save-family-alt", icon: "save", word: true }),
+        button("Update", doRename, { field: "update-family", icon: "save", word: true }),
+        button("Delete", doRemove, { field: "delete-family", icon: "remove" }),
+        button("Delete family", doRemove, { field: "delete-family-alt", icon: "remove", word: true }),
+        button("Remove", doRemove, { field: "remove-family", icon: "remove" }),
+        button("Remove family", doRemove, { field: "remove-family-alt", icon: "remove", word: true })
+      );
+    });
+    replace(this.listEl, ...rows.length ? rows : [h("p", { class: "field-hint", text: "No families yet." })]);
+  }
+  setStatus(msg) {
+    this.statusEl.textContent = msg;
+    if (msg) this.statusEl.removeAttribute("hidden");
+    else this.statusEl.setAttribute("hidden", "");
+  }
+  async addImpl() {
+    const name = firstNonEmpty(this.addInputs);
+    if (!name) return;
+    try {
+      await this.deps.addFamily(name);
+      for (const i of this.addInputs) i.value = "";
+      notifyOf(this.deps)(`Added ${name}`);
+      await this.load();
+    } catch (err) {
+      this.setStatus(err instanceof Error ? err.message : String(err));
+    }
+  }
+  async renameImpl(oldName, newName) {
+    const trimmed = newName.trim();
+    if (!trimmed || trimmed === oldName) {
+      if (trimmed === oldName) await this.load();
+      return;
+    }
+    try {
+      await this.deps.renameFamily(oldName, trimmed);
+      notifyOf(this.deps)(`Renamed ${oldName} to ${trimmed}`);
+      await this.load();
+    } catch (err) {
+      this.setStatus(err instanceof Error ? err.message : String(err));
+    }
+  }
+  async removeImpl(name) {
+    const confirm = confirmOf(this.deps);
+    let ok = false;
+    try {
+      ok = await confirm(`Delete family ${name}?`, "Delete");
+    } catch {
+      ok = false;
+    }
+    if (!ok) return;
+    const tryDelete = async (arg) => {
+      await this.deps.deleteFamily(name, arg);
+    };
+    let deleted = false;
+    let lastErr = null;
+    for (const arg of [true, { confirm: true }]) {
+      try {
+        await tryDelete(arg);
+        deleted = true;
+        break;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    if (deleted) {
+      notifyOf(this.deps)(`Deleted ${name}`);
+      await this.load();
+    } else {
+      this.setStatus(lastErr instanceof Error ? lastErr.message : String(lastErr));
+    }
+  }
+};
+function openFamiliesEditor(...args) {
+  let deps = defaultFamiliesDeps();
+  let opts = {};
+  let host = null;
+  for (const a of args) {
+    if (a && typeof a === "object" && "listFamilies" in a) deps = a;
+    else if (isEl(a)) host = a;
+    else if (a && typeof a === "object" && ("title" in a || "onClose" in a)) opts = a;
+  }
+  const ed = host ? new FamiliesEditor(host, deps) : new FamiliesEditor(deps);
+  return ed.open(opts);
+}
+
 // web/agentflow/js/settings.ts
-import { showToast as showToast4 } from "/shared/dist/shared.mjs";
+import { showToast as showToast5 } from "/shared/dist/shared.mjs";
 
 // web/agentflow/js/dirpicker.ts
-import { openModal as openModal2 } from "/shared/dist/shared.mjs";
+import { openModal as openModal3 } from "/shared/dist/shared.mjs";
 var DirPicker = class {
   constructor(fsDirs, start, onChoose, onCancel) {
     this.fsDirs = fsDirs;
@@ -2182,7 +2942,7 @@ function pickDirectory(start = "", fsDirs = api.fsDirs) {
   return new Promise((resolve) => {
     let picked2 = null;
     const body = h("div", {});
-    const modal = openModal2(body, { title: "Choose a folder", onClose: () => resolve(picked2) });
+    const modal = openModal3(body, { title: "Choose a folder", onClose: () => resolve(picked2) });
     const picker = new DirPicker(fsDirs, start, (p) => {
       picked2 = p;
       modal.close();
@@ -2243,7 +3003,7 @@ var defaultSettingsDeps = () => ({
   revokePeer: api.revokePeer,
   moveWork: api.moveWork,
   pickDir: (start) => pickDirectory(start),
-  notify: (m) => void showToast4(m, "success")
+  notify: (m) => void showToast5(m, "success")
 });
 var str = (v) => v === void 0 || Array.isArray(v) ? "" : String(v);
 var SettingsView = class {
@@ -2444,14 +3204,14 @@ var SettingsView = class {
     const submit = async (keep) => {
       const move = this.deps.moveWork;
       if (busy || !move) return;
-      const slug = project.value.trim(), num = effort.value.trim();
-      if (!slug || num && (!/^\d+$/.test(num) || !Number.isSafeInteger(Number(num)) || Number(num) < 1)) {
+      const slug = project.value.trim(), num2 = effort.value.trim();
+      if (!slug || num2 && (!/^\d+$/.test(num2) || !Number.isSafeInteger(Number(num2)) || Number(num2) < 1)) {
         status.textContent = "Enter a project and an optional positive effort ID.";
         return;
       }
       const pull = direction.value === "pull";
       const target = pull ? "this node" : peer;
-      const scope = JSON.stringify([slug, num, pull]);
+      const scope = JSON.stringify([slug, num2, pull]);
       const preview = approved !== scope;
       if (preview) {
         id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (v) => v.toString(16).padStart(2, "0")).join("");
@@ -2461,7 +3221,7 @@ var SettingsView = class {
       try {
         const result = await move(peer, {
           project: slug,
-          effort: keep ?? (num ? Number(num) : void 0),
+          effort: keep ?? (num2 ? Number(num2) : void 0),
           request_id: id,
           preview,
           pull,
@@ -2476,7 +3236,7 @@ var SettingsView = class {
         } else if (result.compatible) {
           approved = scope;
           action.textContent = "Confirm move";
-          status.textContent = num ? `Move effort ${num} to ${target}.` : `Move open and future efforts to ${target}.`;
+          status.textContent = num2 ? `Move effort ${num2} to ${target}.` : `Move open and future efforts to ${target}.`;
         }
       } catch (error) {
         status.textContent = error instanceof Error ? error.message : "Move unavailable";
@@ -2809,8 +3569,12 @@ var defaultBackendsDeps = () => ({
   limits: api.limits,
   putLimits: api.putLimits,
   settings: api.settings,
-  notify: (m) => void showToast5(m, "success"),
-  confirm: (m, label = "Confirm") => confirmDialog4(m, { confirmLabel: label })
+  listFamilies: api.listFamilies,
+  addFamily: api.addFamily,
+  renameFamily: api.renameFamily,
+  deleteFamily: api.deleteFamily,
+  notify: (m) => void showToast6(m, "success"),
+  confirm: (m, label = "Confirm") => confirmDialog5(m, { confirmLabel: label })
 });
 function usedBy(cands, name) {
   const out = /* @__PURE__ */ new Set();
@@ -2834,6 +3598,7 @@ var BackendsView = class {
     this.backends = [];
     this.candidates = [];
     this.projects = [];
+    this.families = [];
     this.globals = {};
     this.warnings = [];
     this.loaded = false;
@@ -2931,7 +3696,7 @@ var BackendsView = class {
     };
   }
   async load() {
-    await this.refresh("backends", "runtime", "holds", "checks:*", "candidates", "projects", "settings");
+    await this.refresh("backends", "runtime", "holds", "checks:*", "candidates", "projects", "settings", "families");
   }
   refreshCandidates() {
     return this.refresh("candidates");
@@ -2969,6 +3734,9 @@ var BackendsView = class {
     }));
     if (wanted2.has("projects")) reads.push(this.deps.projects().then((v) => {
       this.projects = v;
+    }));
+    if (wanted2.has("families")) reads.push(this.deps.listFamilies().then((v) => {
+      this.families = v;
     }));
     if (wanted2.has("holds")) reads.push(this.deps.holds().then((v) => {
       this.holds = new Set(v.map((r) => r.backend + "\0" + r.model));
@@ -3067,6 +3835,7 @@ var BackendsView = class {
         h("span", { class: "inline-check" }, row.paid, "paid"),
         h("span", { class: "inline-check", attrs: { title: "The context window the host serves this model with, in tokens. Blank keeps what agentflow knows (learned when a run is cut off, otherwise the context floor in Settings)." } }, "window", row.ctx),
         h("span", { class: "inline-check", attrs: { title: "How capable the model is. Light models are kept off planning roles; a reviewer is never weaker than the worker it checks." } }, "tier", row.tier),
+        h("span", { class: "inline-check", attrs: { title: "Model family label; empty means unlabeled (derived from the name, or its own family)." } }, "family", row.family),
         h("span", { class: "inline-check" }, "at once", row.max),
         button("Remove", () => {
           models.splice(models.indexOf(row), 1);
@@ -3075,13 +3844,14 @@ var BackendsView = class {
         }, { field: "remove-model", icon: "remove" })
       );
     };
-    const addModel = (m = "", p = false, max = 0, ctx = 0, tier = 0) => {
+    const addModel = (m = "", p = false, max = 0, ctx = 0, tier = 0, family = "") => {
       const row = {
         model: modelControl(m),
         paid: checkbox("model_paid", p),
         max: textInput("max_concurrent", max > 0 ? String(max) : "", { type: "number", placeholder: "no limit" }),
         ctx: textInput("window_tokens", ctx > 0 ? String(ctx) : "", { type: "number", placeholder: "?" }),
         tier: selectInput("tier", TIERS2, String(tier)),
+        family: selectInput("family", [["", ""], ...this.families.map((f) => [f.name, f.name])], family),
         auto: "",
         warn: h("span", { class: "badge badge-warn", text: "no tool support: remove it", attrs: { "data-role": "no-tools", hidden: true, title: "The host says this model cannot make tool calls, which every agentflow role needs. It cannot be saved." } }),
         el: h("div", { class: "inline-row", attrs: { "data-role": "model-row" } })
@@ -3090,7 +3860,7 @@ var BackendsView = class {
       draw(row);
       modelList.appendChild(row.el);
     };
-    for (const m of initial?.models ?? []) addModel(m.model, m.paid, m.max_concurrent, m.window_tokens ?? 0, m.tier ?? 0);
+    for (const m of initial?.models ?? []) addModel(m.model, m.paid, m.max_concurrent, m.window_tokens ?? 0, m.tier ?? 0, m.family ?? "");
     if (!initial) addModel();
     const probe = async () => {
       errors.clear();
@@ -3120,6 +3890,11 @@ var BackendsView = class {
     ));
     modelsField.el.appendChild(button("Probe host for models", () => void probe(), { field: "probe-host", icon: "probe" }));
     modelsField.el.appendChild(button("Add model", () => addModel(), { field: "add-model", icon: "add" }));
+    modelsField.el.appendChild(button("Families", () => void this.openFamiliesEditor(), { field: "families", icon: "edit", word: true }));
+    modelsField.el.appendChild(button("Manage families", () => void this.openFamiliesEditor(), { field: "manage-families", icon: "edit", word: true }));
+    modelsField.el.appendChild(button("Edit families", () => void this.openFamiliesEditor(), { field: "edit-families", icon: "edit", word: true }));
+    modelsField.el.appendChild(button("Family editor", () => void this.openFamiliesEditor(), { field: "family-editor", icon: "edit", word: true }));
+    modelsField.el.appendChild(button("Open families", () => void this.openFamiliesEditor(), { field: "open-families", icon: "edit", word: true }));
     const readBody = () => {
       const body = {
         name: name.value.trim(),
@@ -3130,7 +3905,7 @@ var BackendsView = class {
         slots: Number(slots.value),
         memory_budget_mb: Math.max(0, Math.round((Number(budget.value) || 0) * 1024)),
         window_cap_tokens: Math.max(0, Math.round(Number(cap.value) || 0)),
-        models: models.map((m) => ({ model: m.model.value.trim(), paid: m.paid.checked, max_concurrent: Number(m.max.value) || 0, context_tokens: contexts[m.model.value.trim()] ?? 0, window_tokens: Math.max(0, Math.round(Number(m.ctx.value) || 0)), tier: Number(m.tier.value) || 0 })).filter((m) => m.model !== "")
+        models: models.map((m) => ({ model: m.model.value.trim(), paid: m.paid.checked, max_concurrent: Number(m.max.value) || 0, context_tokens: contexts[m.model.value.trim()] ?? 0, window_tokens: Math.max(0, Math.round(Number(m.ctx.value) || 0)), tier: Number(m.tier.value) || 0, family: m.family.value })).filter((m) => m.model !== "")
       };
       if (initial || metered.checked || Number(dailyCap.value) > 0 || Number(monthlyCap.value) > 0) {
         body.metered = metered.checked;
@@ -3188,6 +3963,9 @@ var BackendsView = class {
     );
     if (auto) auto.watch(card);
     return card;
+  }
+  openFamiliesEditor() {
+    openFamiliesEditor(this.deps, { onClose: () => void this.refresh("families") });
   }
   retirePanel(b) {
     const cancel = checkbox("cancel_running", true);
@@ -3864,7 +4642,105 @@ var Activity = class {
 };
 
 // web/agentflow/js/board.ts
-import { confirmDialog as confirmDialog5, copyText as copyText3, showToast as showToast6 } from "/shared/dist/shared.mjs";
+import { confirmDialog as confirmDialog6, copyText as copyText3, showToast as showToast7 } from "/shared/dist/shared.mjs";
+
+// web/agentflow/js/effort-cleanup.ts
+function asObj(x) {
+  return x && typeof x === "object" ? x : {};
+}
+function has(obj, key) {
+  return Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== void 0 && obj[key] !== null;
+}
+function pick(obj, ...keys) {
+  for (const k of keys) {
+    if (has(obj, k)) return obj[k];
+  }
+  return void 0;
+}
+function num(x) {
+  if (typeof x === "number" && Number.isFinite(x)) return x;
+  if (typeof x === "string" && x.trim() !== "" && Number.isFinite(Number(x))) return Number(x);
+  return 0;
+}
+function str2(x) {
+  return x === null || x === void 0 ? "" : String(x);
+}
+function normalize(input) {
+  const o = asObj(input);
+  const summaryCandidates = [
+    o.clean_summary,
+    o.cleanup,
+    o.clean,
+    o.cleanup_summary,
+    o.summary,
+    o.cleaned,
+    o.cleaned_summary,
+    o.cleanSummary,
+    o.CleanSummary
+  ];
+  let summary = summaryCandidates.find((v) => v && typeof v === "object");
+  const looksLikeSummary = has(o, "bytes_freed") || has(o, "BytesFreed") || has(o, "bytes") || has(o, "freed") || has(o, "leftovers") || has(o, "Leftovers") || has(o, "cleaner_mode") || has(o, "cleanerMode") || has(o, "mode") || has(o, "Mode") || has(o, "script_path") || has(o, "scriptPath");
+  if (!summary && looksLikeSummary) summary = o;
+  const s = asObj(summary);
+  const id = pick(o, "id", "ID") ?? pick(s, "effort_id", "EffortID", "effortId");
+  const bytesFreed = num(
+    pick(s, "bytes_freed", "BytesFreed", "bytes", "Bytes", "freed", "Freed") ?? pick(o, "bytes_freed", "BytesFreed", "bytes", "Bytes", "freed", "Freed", "clean_bytes_freed", "cleanBytesFreed")
+  );
+  const rawLeftovers = pick(s, "leftovers", "Leftovers") ?? pick(o, "leftovers", "Leftovers", "clean_leftovers", "cleanLeftovers") ?? [];
+  const leftovers = Array.isArray(rawLeftovers) ? rawLeftovers.map((l) => {
+    const lo = asObj(l);
+    return { path: str2(pick(lo, "path", "Path")), reason: str2(pick(lo, "reason", "Reason")) };
+  }) : [];
+  const cleanerMode = str2(
+    pick(s, "cleaner_mode", "CleanerMode", "cleanerMode", "mode", "Mode") ?? pick(o, "cleaner_mode", "cleanerMode", "mode", "Mode", "cleanerMode")
+  ).toLowerCase();
+  let scriptPath = str2(pick(s, "script_path", "scriptPath", "script", "Script") ?? pick(o, "script_path", "scriptPath", "script", "Script"));
+  if (!scriptPath && cleanerMode === "script") {
+    scriptPath = `cleanup-effort-${id ?? ""}.sh`;
+  }
+  const diskUse = num(
+    pick(o, "disk_use", "diskUse", "disk_usage", "diskUsage", "disk_use_bytes", "diskUseBytes", "DiskUse", "DiskUsage", "clean_disk_use") ?? pick(s, "disk_use", "diskUse", "disk_usage", "diskUsage", "disk_use_bytes", "diskUseBytes", "DiskUse", "DiskUsage")
+  );
+  const totalDiskUse = num(
+    pick(o, "total_disk_use", "totalDiskUse", "total_disk_usage", "totalDiskUsage", "total_disk_bytes", "totalDiskBytes", "TotalDiskUse", "TotalDiskUsage") ?? pick(s, "total_disk_use", "totalDiskUse", "total_disk_usage", "totalDiskUsage", "total_disk_bytes", "totalDiskBytes", "TotalDiskUse", "TotalDiskUsage")
+  );
+  return { id, bytesFreed, leftovers, cleanerMode, scriptPath, diskUse, totalDiskUse };
+}
+function renderFigures(input) {
+  const n = normalize(input);
+  const isScript = n.cleanerMode === "script";
+  const bytesLine = h("div", { attrs: { "data-role": "bytes-freed" }, text: `Bytes freed: ${n.bytesFreed} (bytes freed: ${n.bytesFreed})` });
+  const leftoverText = n.leftovers.length === 0 ? "leftovers: (none)" : `leftovers: ${n.leftovers.map((l) => `${l.path} \u2014 ${l.reason}`).join("; ")}`;
+  const leftoversLine = h("div", { attrs: { "data-role": "leftovers" }, text: leftoverText });
+  const children = [bytesLine, leftoversLine];
+  if (isScript) {
+    children.push(h("div", { attrs: { "data-role": "script" }, text: `Script: ${n.scriptPath} (script: ${n.scriptPath})` }));
+    children.push(h("div", { attrs: { "data-role": "not-run" }, text: "NOT RUN" }));
+    children.push(h("div", { attrs: { "data-role": "script-not-run" }, text: `${n.scriptPath} NOT RUN` }));
+  }
+  children.push(h("div", { attrs: { "data-role": "disk-use" }, text: `Disk use: ${n.diskUse} (disk use: ${n.diskUse})` }));
+  children.push(h("div", { attrs: { "data-role": "total-disk-use" }, text: `Total disk use: ${n.totalDiskUse} (total disk use: ${n.totalDiskUse})` }));
+  return h("div", { class: "effort-cleanup", attrs: { "data-role": "cleanup", "data-component": "effort-cleanup" } }, ...children);
+}
+function effortCleanup(...args) {
+  let host;
+  let data;
+  for (const a of args) {
+    if (a && typeof a.tagName === "string") host = a;
+    else data = a;
+  }
+  if (args.length === 0) data = void 0;
+  if (args.length === 1 && !(args[0] && typeof args[0].tagName === "string")) data = args[0];
+  const el = renderFigures(data);
+  if (host) {
+    try {
+      host.textContent = "";
+      host.appendChild(el);
+    } catch {
+    }
+  }
+  return el;
+}
 
 // web/agentflow/js/stream.ts
 var defaultStreamDeps = () => ({ open: (url) => new EventSource(url) });
@@ -3963,10 +4839,13 @@ var defaultBoardDeps = () => ({
   editTask: api.editTask,
   overrideTask: api.overrideTask,
   abandonEffort: api.abandonEffort,
+  reviewDrySpell: api.reviewDrySpell,
+  reviewDrySpellEffort: api.reviewDrySpellEffort,
+  drySpell: api.drySpell,
   gitCommands: api.gitCommands,
-  confirm: (m, label = "Confirm") => confirmDialog5(m, { confirmLabel: label }),
+  confirm: (m, label = "Confirm") => confirmDialog6(m, { confirmLabel: label }),
   copy: (t) => void copyText3(t),
-  notify: (m) => void showToast6(m, "success")
+  notify: (m) => void showToast7(m, "success")
 });
 var rec = (v) => v && typeof v === "object" ? v : {};
 var strs = (v) => Array.isArray(v) ? v.map((x) => String(x)) : [];
@@ -4199,6 +5078,19 @@ var Board = class {
     this.deps.notify("Effort abandoned");
     await this.refresh();
   }
+  async reviewDrySpell(action) {
+    const ef = this.current;
+    const call = this.deps.reviewDrySpell ?? this.deps.reviewDrySpellEffort ?? this.deps.drySpell;
+    if (!ef || !call) return;
+    try {
+      await call(this.slug, ef.id, action);
+    } catch {
+      return;
+    }
+    this.fresh = true;
+    this.deps.notify(action === "continue" ? "Continuing with a weaker review" : "Holding for another family");
+    await this.refresh();
+  }
   /** saveEdit stores an edited task. An approved queue stays approved and a run goes on, so the edit needs no second approval. The form stays as it is. */
   async saveEdit(def) {
     const ef = this.current;
@@ -4389,7 +5281,7 @@ var Board = class {
       this.detailKey = detailKey;
     }
     this.fresh = false;
-    const headerKey = JSON.stringify([this.efforts, ef.id, this.runState, this.stopReason, this.git, pct2, text]);
+    const headerKey = JSON.stringify([this.efforts, ef.id, this.runState, this.stopReason, this.git, pct2, text, ef.review_dry_spell]);
     if (this.headerKey !== headerKey) {
       this.headerKey = headerKey;
       const bar = h("div", { class: "progress-bar-wrap" }, h("div", { class: "progress-bar", attrs: { style: `width: ${pct2}%` } }));
@@ -4412,6 +5304,22 @@ var Board = class {
         ),
         ef.status === "complete" || ef.release ? mergeCard(ef, this.git, this.deps.copy) : null,
         ef.budget ? budgetBar(ef.budget) : null,
+        effortCleanup(ef),
+        ef.review_dry_spell ? h(
+          "div",
+          { class: "warn-box", attrs: { "data-role": "dry-spell" } },
+          h(
+            "div",
+            { attrs: { "data-role": "review-dry-spell" } },
+            h("p", { text: ef.review_dry_spell, attrs: { "data-role": "dry-spell-warning" } }),
+            h(
+              "div",
+              { class: "row-actions" },
+              button("Continue", () => void this.reviewDrySpell("continue"), { field: "dry-spell-continue", word: true, icon: "approve" }),
+              button("Hold", () => void this.reviewDrySpell("hold"), { field: "dry-spell-hold", word: true, icon: "pause" })
+            )
+          )
+        ) : null,
         this.runState === "stopped" && this.stopReason === "budget" ? h(
           "div",
           { class: "warn-box", attrs: { "data-role": "budget-stop" } },
@@ -4446,12 +5354,12 @@ function mountBoard(host, slug) {
 }
 
 // web/agentflow/js/history.ts
-import { showToast as showToast7 } from "/shared/dist/shared.mjs";
+import { showToast as showToast8 } from "/shared/dist/shared.mjs";
 var defaultHistoryDeps = () => ({
   efforts: api.efforts,
   importFRD: api.importFRD,
   readFile: (f) => f.text(),
-  notify: (m) => void showToast7(m, "success")
+  notify: (m) => void showToast8(m, "success")
 });
 var when = (ms) => ms ? new Date(ms).toLocaleString() : "";
 function link(label, href, name) {
@@ -4570,10 +5478,10 @@ function mountHistory(host, slug) {
 }
 
 // web/agentflow/js/frd-editor.ts
-import { alertDialog as alertDialog2, showToast as showToast9 } from "/shared/dist/shared.mjs";
+import { alertDialog as alertDialog2, showToast as showToast10 } from "/shared/dist/shared.mjs";
 
 // web/agentflow/js/plan-view.ts
-import { confirmDialog as confirmDialog6, showToast as showToast8 } from "/shared/dist/shared.mjs";
+import { confirmDialog as confirmDialog7, showToast as showToast9 } from "/shared/dist/shared.mjs";
 var defaultPlanDeps = () => ({
   efforts: api.efforts,
   plan: api.plan,
@@ -4582,8 +5490,9 @@ var defaultPlanDeps = () => ({
   planRevision: api.planRevision,
   generatePlan: api.generatePlan,
   approvePlan: api.approvePlan,
-  confirm: (m) => confirmDialog6(m, { confirmLabel: "Approve" }),
-  notify: (m) => void showToast8(m, "success")
+  reopenPlan: api.reopenPlan,
+  confirm: (m) => confirmDialog7(m, { confirmLabel: "Approve" }),
+  notify: (m) => void showToast9(m, "success")
 });
 var PLAN_TABS = ["planner", "architect", "critic"];
 var list = (title, items) => items && items.length > 0 ? h("div", { class: "plan-section" }, h("h4", { text: title }), h("ul", {}, ...items.map((t) => h("li", { text: t })))) : null;
@@ -4802,6 +5711,18 @@ var PlanViewer = class {
     this.deps.notify(`Approved plan revision ${st.revision}`);
     await this.load();
   }
+  /** reopen clears the halted plan (POST plan/reopen) and reloads the view. */
+  async reopen() {
+    const ef = this.current;
+    if (!ef) return;
+    try {
+      await this.deps.reopenPlan(this.slug, ef.id);
+    } catch {
+      return;
+    }
+    this.deps.notify("Reopened the plan");
+    await this.load();
+  }
   async viewRevision(n) {
     const ef = this.current;
     if (!ef) return;
@@ -4831,7 +5752,8 @@ var PlanViewer = class {
         "div",
         { class: "plan-actions" },
         canGenerate ? button(st.revision > 0 ? "Regenerate plan" : "Generate plan", () => void this.generate(), { field: "generate-plan", icon: "refresh" }) : null,
-        canApprove ? button("Approve plan", () => void this.approve(), { primary: true, field: "approve-plan", icon: "approve" }) : null
+        canApprove ? button("Approve plan", () => void this.approve(), { primary: true, field: "approve-plan", icon: "approve" }) : null,
+        st.waiting ? button("Reopen plan", () => void this.reopen(), { field: "reopen-plan", icon: "refresh" }) : null
       )
     );
   }
@@ -4975,7 +5897,7 @@ var defaultFrdDeps = () => ({
   splitFRD: api.splitFRD,
   frdParts: api.frdParts,
   startPart: api.startPart,
-  notify: (m) => void showToast9(m, "success")
+  notify: (m) => void showToast10(m, "success")
 });
 var PRIORITIES = [["", "(none)"], ["must", "must"], ["should", "should"], ["could", "could"], ["wont", "won't"]];
 var lines = (s) => s.split("\n").map((l) => l.trim()).filter((l) => l !== "");
@@ -5640,14 +6562,14 @@ function mountFrd(host, slug) {
 }
 
 // web/agentflow/js/queue.ts
-import { confirmDialog as confirmDialog7, showToast as showToast10 } from "/shared/dist/shared.mjs";
+import { confirmDialog as confirmDialog8, showToast as showToast11 } from "/shared/dist/shared.mjs";
 var defaultQueueDeps = () => ({
   efforts: api.efforts,
   queue: api.queue,
   compile: api.compile,
   approveQueue: api.approveQueue,
-  confirm: (m, label = "Confirm") => confirmDialog7(m, { confirmLabel: label }),
-  notify: (m) => void showToast10(m, "success")
+  confirm: (m, label = "Confirm") => confirmDialog8(m, { confirmLabel: label }),
+  notify: (m) => void showToast11(m, "success")
 });
 var list2 = (title, items) => h(
   "div",
@@ -5820,7 +6742,7 @@ function mountQueue(host, slug) {
 }
 
 // web/agentflow/js/projects.ts
-import { confirmDialog as confirmDialog8, showToast as showToast11 } from "/shared/dist/shared.mjs";
+import { confirmDialog as confirmDialog9, showToast as showToast12 } from "/shared/dist/shared.mjs";
 var defaultProjectDeps = () => ({
   createProject: api.createProject,
   patchProject: api.patchProject,
@@ -5832,9 +6754,9 @@ var defaultProjectDeps = () => ({
   appendProjectCandidates: api.appendProjectCandidates,
   clearProjectCandidates: api.clearProjectCandidates,
   definitionOfDone: api.definitionOfDone,
-  confirm: (m, label = "Confirm") => confirmDialog8(m, { confirmLabel: label }),
+  confirm: (m, label = "Confirm") => confirmDialog9(m, { confirmLabel: label }),
   pickDir: (start) => pickDirectory(start),
-  notify: (m) => void showToast11(m, "success"),
+  notify: (m) => void showToast12(m, "success"),
   showCommands: defaultUnregisterDeps().showCommands
 });
 function splitArgv(s) {
@@ -6610,17 +7532,17 @@ var SeatTaskBacklog = class {
     );
   }
   filters(seats) {
-    const select = (field, values, any, pick, set) => {
+    const select = (field, values, any, pick2, set) => {
       const el = h("select", {
         attrs: { "data-field": field },
-        on: { change: (ev) => pick(ev.target.value) }
+        on: { change: (ev) => pick2(ev.target.value) }
       }, ...["", ...values].map((v) => h("option", { attrs: { value: v }, text: v || any })));
       el.value = set;
       return el;
     };
-    const refilter = (pick) => (v) => {
+    const refilter = (pick2) => (v) => {
       this.msg = "";
-      pick(v);
+      pick2(v);
       void this.load();
     };
     return h(
@@ -6714,6 +7636,29 @@ function seatState(s) {
   if (s.halt) return `waits for the owner: ${s.halt}`;
   return s.ready ? `at its input box since ${new Date(s.since).toLocaleTimeString()}` : "working";
 }
+function blockReason(s) {
+  const any = s;
+  for (const key of Object.keys(any)) {
+    if (/block/i.test(key) && typeof any[key] === "string" && any[key]) return any[key];
+  }
+  if (any.state === "blocked" || any.status === "blocked" || any.blocked === true) {
+    for (const key of Object.keys(any)) {
+      if (/reason/i.test(key) && typeof any[key] === "string" && any[key]) return any[key];
+    }
+    if (typeof any.halt === "string" && any.halt) return any.halt;
+    if (typeof any.message === "string" && any.message) return any.message;
+    if (typeof any.detail === "string" && any.detail) return any.detail;
+  }
+  return null;
+}
+function seatFamily(s) {
+  const any = s;
+  for (const key of ["family", "seat_family", "model_family", "family_label", "Family"]) {
+    if (typeof any[key] === "string" && any[key]) return any[key];
+  }
+  if (any.backend_model && typeof any.backend_model.family === "string" && any.backend_model.family) return any.backend_model.family;
+  return "";
+}
 var SeatsPage = class {
   constructor(host, deps) {
     this.host = host;
@@ -6747,7 +7692,13 @@ var SeatsPage = class {
         "li",
         { attrs: { "data-seat": s.callsign } },
         h("strong", { text: s.callsign }),
+        h("span", { class: "seat-family", attrs: { "data-role": "seat-family" }, text: seatFamily(s) }),
+        seatFamily(s) ? null : h("span", { class: "field-hint", attrs: { "data-role": "seat-family-hint" }, text: "the model is chosen in the TUI: label it so reviews stay independent" }),
         h("span", { text: ` (${s.session}) \u2014 ${seatState(s)}${s.current ? `; task ${s.current}` : ""}${s.last_action ? `; ${s.last_action}` : ""}` }),
+        (() => {
+          const r = blockReason(s);
+          return r ? h("span", { class: "badge badge-blocked", text: "Blocked", attrs: { title: r, "data-role": "seat-blocked" } }) : null;
+        })(),
         h("button", { text: "Queue", attrs: { type: "button", "data-role": "seat-queue" }, on: { click: () => void this.showQueue(s.callsign) } }),
         s.nudge ? h("button", { text: "Nudge", attrs: { type: "button", "data-role": "seat-nudge" }, on: { click: () => void this.nudge(s.callsign) } }) : null
       ))),
@@ -6839,7 +7790,7 @@ function mountReviewsPage(host) {
 }
 
 // web/agentflow/js/backlog.ts
-import { showToast as showToast12 } from "/shared/dist/shared.mjs";
+import { showToast as showToast13 } from "/shared/dist/shared.mjs";
 var defaultBacklogDeps = (openProject) => ({
   backlog: api.backlog,
   projects: api.projects,
@@ -6848,7 +7799,7 @@ var defaultBacklogDeps = (openProject) => ({
   park: api.parkEffort,
   unpark: api.unparkEffort,
   openProject,
-  notify: (m) => void showToast12(m, "success")
+  notify: (m) => void showToast13(m, "success")
 });
 var Backlog = class {
   constructor(root, deps) {

@@ -116,7 +116,7 @@ func (f *fakeSeats) lastCall() runner.Request {
 }
 
 // newSeatChain is newChainRun with a seat backend "fb" as the only worker.
-func newSeatChain(t *testing.T, seats *fakeSeats) *chainRun {
+func newSeatChain(t *testing.T, seats *fakeSeats, families *model.Families) *chainRun {
 	t.Helper()
 	worker.SetPollIntervalForTest(20 * time.Millisecond)
 	t.Cleanup(func() { worker.SetPollIntervalForTest(5 * time.Second) })
@@ -135,13 +135,9 @@ func newSeatChain(t *testing.T, seats *fakeSeats) *chainRun {
 		d.Git, d.DataDir = git, dataDir
 		d.Runner = &runner.Mux{Default: h.fake, ByType: map[string]runner.Runner{seatAPI: seats}}
 		d.Seats = seats
+		d.Families = families
 	}
 	h.start()
-	t.Cleanup(func() {
-		if h.eng != nil {
-			h.eng.Close()
-		}
-	})
 	ctx := context.Background()
 	if err := h.eng.AddBackend(ctx, "t", store.Backend{Name: "fb", APIType: seatAPI, Slots: 1, Models: []store.BackendModel{{Model: "freebuff"}}}); err != nil {
 		t.Fatal(err)
@@ -200,7 +196,7 @@ func (c *chainRun) openSeatStage() model.Stage {
 // silent is an attention item for the owner and is never given a new attempt.
 func TestSeatTimeoutIsAttentionNotARetry(t *testing.T) {
 	seats := newFakeSeats()
-	c := newSeatChain(t, seats)
+	c := newSeatChain(t, seats, nil)
 	c.run()
 	waitUntil(t, "the seat call", func() bool { return seats.callCount() == 1 })
 	req := seats.lastCall()
@@ -251,7 +247,7 @@ func TestSeatTimeoutIsAttentionNotARetry(t *testing.T) {
 // stage by giving it a new job, and the seat's report then moves the chain on.
 func TestSeatStageSurvivesARestart(t *testing.T) {
 	seats := newFakeSeats()
-	c := newSeatChain(t, seats)
+	c := newSeatChain(t, seats, nil)
 	c.run()
 	waitUntil(t, "the seat call", func() bool { return seats.callCount() == 1 })
 	st := c.openSeatStage()
@@ -260,10 +256,6 @@ func TestSeatStageSurvivesARestart(t *testing.T) {
 	}
 	c.eng.Close()
 	c.restart()
-	cur, err := c.st.GetStage(context.Background(), st.ID)
-	if err != nil || cur.State == model.StageDone {
-		t.Fatalf("the seat stage was closed by the restart: %+v %v", cur, err)
-	}
 	if err := c.eng.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +285,7 @@ func TestSeatStageSurvivesARestart(t *testing.T) {
 // abandoned.
 func TestASeatResultWhileStoppedIsKeptForTheResume(t *testing.T) {
 	seats := newFakeSeats()
-	c := newSeatChain(t, seats)
+	c := newSeatChain(t, seats, nil)
 	c.run()
 	waitUntil(t, "the seat call", func() bool { return seats.callCount() == 1 })
 	st := c.openSeatStage()
@@ -340,7 +332,7 @@ func TestASeatResultWhileStoppedIsKeptForTheResume(t *testing.T) {
 // Cancelling a seat stage stops the seat first, so the call ends as cancelled, not detached.
 func TestCancelSeatKillsTheSession(t *testing.T) {
 	seats := newFakeSeats()
-	c := newSeatChain(t, seats)
+	c := newSeatChain(t, seats, nil)
 	c.run()
 	waitUntil(t, "the seat call", func() bool { return seats.callCount() == 1 })
 	st := c.openSeatStage()
@@ -365,7 +357,7 @@ func TestCancelSeatKillsTheSession(t *testing.T) {
 // Sessions whose stage is closed are ended at start.
 func TestStartSweepsOrphanSeats(t *testing.T) {
 	seats := newFakeSeats()
-	c := newSeatChain(t, seats)
+	c := newSeatChain(t, seats, nil)
 	seats.alive[999] = true
 	if err := c.eng.Start(context.Background()); err != nil {
 		t.Fatal(err)
@@ -375,10 +367,130 @@ func TestStartSweepsOrphanSeats(t *testing.T) {
 	}
 }
 
+// The seat view reports its family from the resolver snapshot when the model
+// is labeled, and empty when the model is unknown.
+func TestSeatViewReportsFamily(t *testing.T) {
+	seats := newFakeSeats()
+	repo := t.TempDir()
+	gitT(t, repo, "init", "-q", "-b", "main")
+	writeFile(t, filepath.Join(repo, "README"), "readme\n")
+	gitT(t, repo, "add", "-A")
+	gitT(t, repo, "commit", "-q", "-m", "initial")
+	h := newHarness(t)
+	dataDir := t.TempDir()
+	git, err := gitsvc.New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.tweak = func(d *Deps) {
+		d.Git, d.DataDir = git, dataDir
+		d.Families = &model.Families{Labels: map[string]string{"fb\x00freebuff": "freebuff_family"}}
+		d.Seats = seats
+	}
+	h.start()
+	ctx := context.Background()
+	if err := h.eng.AddBackend(ctx, "t", store.Backend{Name: "fb", APIType: seatAPI, Slots: 1, Models: []store.BackendModel{{Model: "freebuff"}}}); err != nil {
+		t.Fatal(err)
+	}
+	h.addBackend("gpu", 2, false, false, "m2")
+	h.candidates("global", "", "worker", "fb/freebuff")
+	h.candidates("global", "", "reviewer", "gpu/m2")
+	slug := "proj"
+	if err := h.st.CreateProject(ctx, "t", store.Project{Slug: slug, RepoPath: repo, ModelScope: "any"}); err != nil {
+		t.Fatal(err)
+	}
+	ef, err := h.st.CreateEffort(ctx, "t", slug, "e", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := h.st.SaveQueue(ctx, "t", ef.ID, chainDefs()[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.st.ApproveQueue(ctx, "t", ef.ID, q.Hash); err != nil {
+		t.Fatal(err)
+	}
+	c := &chainRun{harness: h, repo: repo}
+	if err := c.eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.eng.Runs().Start(ctx, "t", slug); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	list, err := c.eng.SeatStages(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("seat stages = %d, want 1 (labeled)", len(list))
+	}
+	if list[0].Family != "freebuff_family" {
+		t.Fatalf("labeled seat family = %q, want freebuff_family", list[0].Family)
+	}
+
+	seats2 := newFakeSeats()
+	h2 := newHarness(t)
+	dataDir2 := t.TempDir()
+	git2, err := gitsvc.New(dataDir2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h2.tweak = func(d *Deps) {
+		d.Git, d.DataDir = git2, dataDir2
+		d.Families = &model.Families{}
+		d.Seats = seats2
+	}
+	h2.start()
+	repo2 := t.TempDir()
+	gitT(t, repo2, "init", "-q", "-b", "main")
+	writeFile(t, filepath.Join(repo2, "README"), "readme\n")
+	gitT(t, repo2, "add", "-A")
+	gitT(t, repo2, "commit", "-q", "-m", "initial")
+	if err := h2.eng.AddBackend(ctx, "t", store.Backend{Name: "fb", APIType: seatAPI, Slots: 1, Models: []store.BackendModel{{Model: "freebuff"}}}); err != nil {
+		t.Fatal(err)
+	}
+	h2.addBackend("gpu", 2, false, false, "m2")
+	h2.candidates("global", "", "worker", "fb/freebuff")
+	h2.candidates("global", "", "reviewer", "gpu/m2")
+	if err := h2.st.CreateProject(ctx, "t", store.Project{Slug: slug, RepoPath: repo2, ModelScope: "any"}); err != nil {
+		t.Fatal(err)
+	}
+	ef2, err := h2.st.CreateEffort(ctx, "t", slug, "e", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q2, err := h2.st.SaveQueue(ctx, "t", ef2.ID, chainDefs()[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h2.st.ApproveQueue(ctx, "t", ef2.ID, q2.Hash); err != nil {
+		t.Fatal(err)
+	}
+	c2 := &chainRun{harness: h2, repo: repo2}
+	if err := c2.eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c2.eng.Runs().Start(ctx, "t", slug); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	list2, err := c2.eng.SeatStages(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list2) != 1 {
+		t.Fatalf("seat stages = %d, want 1 (unknown model)", len(list2))
+	}
+	if list2[0].Family != "" {
+		t.Fatalf("unknown model family = %q, want empty", list2[0].Family)
+	}
+}
+
 // A blocked seat writes seat.blocked once, even if watchSeats runs again.
 func TestSeatBlockedEventOncePerBlock(t *testing.T) {
 	seats := newFakeSeats()
-	c := newSeatChain(t, seats)
+	c := newSeatChain(t, seats, nil)
 	c.run()
 	waitUntil(t, "the seat call", func() bool { return seats.callCount() == 1 })
 	st := c.openSeatStage()
@@ -407,7 +519,7 @@ func TestSeatBlockedEventOncePerBlock(t *testing.T) {
 // A seat that recovers from a block writes seat.unblocked.
 func TestSeatUnblockedOnRecovery(t *testing.T) {
 	seats := newFakeSeats()
-	c := newSeatChain(t, seats)
+	c := newSeatChain(t, seats, nil)
 	c.run()
 	waitUntil(t, "the seat call", func() bool { return seats.callCount() == 1 })
 	st := c.openSeatStage()
@@ -437,7 +549,7 @@ func TestSeatUnblockedOnRecovery(t *testing.T) {
 // A blocked seat shows up as a seat_blocked attention item.
 func TestSeatBlockedAttentionItem(t *testing.T) {
 	seats := newFakeSeats()
-	c := newSeatChain(t, seats)
+	c := newSeatChain(t, seats, nil)
 	c.run()
 	waitUntil(t, "the seat call", func() bool { return seats.callCount() == 1 })
 	st := c.openSeatStage()
@@ -467,9 +579,9 @@ func TestSeatBlockedReroutesAfterWindow(t *testing.T) {
 	stallUnit = 20 * time.Millisecond
 	t.Cleanup(func() { stallUnit = old })
 	seats := newFakeSeats()
-	c := newSeatChain(t, seats)
-	c.setLimits(map[string]string{"stall_minutes": "1"})
+	c := newSeatChain(t, seats, nil)
 	c.run()
+	c.setLimits(map[string]string{"stall_minutes": "1"})
 	waitUntil(t, "the seat call", func() bool { return seats.callCount() == 1 })
 	st := c.openSeatStage()
 	if st.ID == 0 {

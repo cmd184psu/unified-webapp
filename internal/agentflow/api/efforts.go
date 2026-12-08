@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -412,4 +413,57 @@ func (a *API) listBacklog(w http.ResponseWriter, r *http.Request) {
 		out = append(out, v)
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// reviewDrySpellEffort serves POST /api/efforts/{id}/review-dry-spell (FR7).
+func (a *API) reviewDrySpellEffort(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	ef, err := a.deps.Store.GetEffort(ctx, id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var body struct {
+		Action string `json:"action"`
+	}
+	if !decodeBody(w, r, &body, false) {
+		return
+	}
+	action := strings.TrimSpace(body.Action)
+	switch action {
+	case "continue":
+		if revs, err := a.deps.Store.ListReviews(ctx, ef.Project); err == nil {
+			for _, rev := range revs {
+				if rev.Dry.State != "dry" {
+					continue
+				}
+				v := true
+				_, _ = a.deps.Store.UpdateReview(ctx, rev.ID, store.ReviewPatch{ContinueReview: &v})
+			}
+		}
+		empty := ""
+		_, _ = a.deps.Store.UpdateEffort(ctx, actorOf(r), ef.ID, store.EffortPatch{ReviewDrySpell: &empty})
+		if a.deps.Engine != nil {
+			_ = a.deps.Engine.Advance(ctx)
+		}
+	case "hold":
+		if revs, err := a.deps.Store.ListReviews(ctx, ef.Project); err == nil {
+			for _, rev := range revs {
+				if rev.Dry.State != "dry" {
+					continue
+				}
+				v := false
+				_, _ = a.deps.Store.UpdateReview(ctx, rev.ID, store.ReviewPatch{ContinueReview: &v})
+			}
+		}
+	default:
+		badRequest(w, "action", "must be continue or hold")
+		return
+	}
+	a.emit("effort.update", map[string]any{"project": ef.Project, "effort": ef.ID})
+	a.respondEffort(w, r, ef.ID, http.StatusOK)
 }

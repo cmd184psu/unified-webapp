@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"cmd184psu/unified-webapp/internal/agentflow/engine"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 func TestEffortsViewCleanedSummary(t *testing.T) {
@@ -73,4 +74,49 @@ func TestEffortsViewUncleanedEmptySummary(t *testing.T) {
 	if got.CleanSummary != nil {
 		t.Fatalf("GET uncleaned has summary: %+v", got.CleanSummary)
 	}
+}
+
+func TestEffortsReviewDrySpellContinueClears(t *testing.T) {
+	e := newEnv(t, envOpt{})
+	e.addProject("p1")
+	ef := decode[EffortView](t, e.ok("POST", "/api/projects/p1/efforts", map[string]any{"title": "src"}, http.StatusCreated))
+
+	dry := "familyA"
+	if _, err := e.st.UpdateEffort(context.Background(), "t", ef.ID, store.EffortPatch{ReviewDrySpell: &dry}); err != nil {
+		t.Fatalf("seed dry spell: %v", err)
+	}
+
+	got := decode[EffortView](t, e.ok("POST", "/api/efforts/"+itoa(ef.ID)+"/review-dry-spell", map[string]any{"action": "continue"}, http.StatusOK))
+	if got.ReviewDrySpell != "" {
+		t.Fatalf("continue did not clear review_dry_spell: %q", got.ReviewDrySpell)
+	}
+
+	got2 := decode[EffortView](t, e.ok("GET", "/api/projects/p1/efforts/"+itoa(ef.ID), nil, http.StatusOK))
+	if got2.ReviewDrySpell != "" {
+		t.Fatalf("GET after continue review_dry_spell = %q, want empty", got2.ReviewDrySpell)
+	}
+}
+
+func TestEffortsReviewDrySpellHoldKeeps(t *testing.T) {
+	e := newEnv(t, envOpt{})
+	e.addProject("p1")
+	ef := decode[EffortView](t, e.ok("POST", "/api/projects/p1/efforts", map[string]any{"title": "src"}, http.StatusCreated))
+
+	dry := "familyA"
+	if _, err := e.st.UpdateEffort(context.Background(), "t", ef.ID, store.EffortPatch{ReviewDrySpell: &dry}); err != nil {
+		t.Fatalf("seed dry spell: %v", err)
+	}
+
+	got := decode[EffortView](t, e.ok("POST", "/api/efforts/"+itoa(ef.ID)+"/review-dry-spell", map[string]any{"action": "hold"}, http.StatusOK))
+	if got.ReviewDrySpell != "familyA" {
+		t.Fatalf("hold changed review_dry_spell: %q, want familyA", got.ReviewDrySpell)
+	}
+}
+
+func TestEffortsReviewDrySpellUnknownActionRejected(t *testing.T) {
+	e := newEnv(t, envOpt{})
+	e.addProject("p1")
+	ef := decode[EffortView](t, e.ok("POST", "/api/projects/p1/efforts", map[string]any{"title": "src"}, http.StatusCreated))
+
+	e.field("POST", "/api/efforts/"+itoa(ef.ID)+"/review-dry-spell", map[string]any{"action": "bogus"}, "action")
 }

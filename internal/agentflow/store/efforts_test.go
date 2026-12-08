@@ -280,7 +280,81 @@ func TestEffortsMigrationsLadderGapless(t *testing.T) {
 		}
 		prev = m.version
 	}
-	if migrations[len(migrations)-1].version < 75 {
-		t.Fatalf("last migration version = %d, want at least 75", migrations[len(migrations)-1].version)
+	if migrations[len(migrations)-1].version < 78 {
+		t.Fatalf("last migration version = %d, want at least 78", migrations[len(migrations)-1].version)
+	}
+}
+
+func TestReviewDrySpellSetReadAndClear(t *testing.T) {
+	s, _ := openTemp(t)
+	newProject(t, s, "p")
+	ef := newEffort(t, s, "p")
+
+	want := "claude"
+	if _, err := s.UpdateEffort(ctx, "t", ef.ID, EffortPatch{ReviewDrySpell: ptr(want)}); err != nil {
+		t.Fatalf("set dry-spell: %v", err)
+	}
+
+	got, err := s.GetEffort(ctx, ef.ID)
+	if err != nil {
+		t.Fatalf("GetEffort: %v", err)
+	}
+	if got.ReviewDrySpell != want {
+		t.Fatalf("stored review_dry_spell = %q, want %q", got.ReviewDrySpell, want)
+	}
+
+	if _, err := s.UpdateEffort(ctx, "t", ef.ID, EffortPatch{ReviewDrySpell: ptr("")}); err != nil {
+		t.Fatalf("clear dry-spell: %v", err)
+	}
+	got, err = s.GetEffort(ctx, ef.ID)
+	if err != nil {
+		t.Fatalf("GetEffort after clear: %v", err)
+	}
+	if got.ReviewDrySpell != "" {
+		t.Fatalf("cleared review_dry_spell = %q, want empty", got.ReviewDrySpell)
+	}
+
+	// whitespace-only patch clears too
+	if _, err := s.UpdateEffort(ctx, "t", ef.ID, EffortPatch{ReviewDrySpell: ptr("   ")}); err != nil {
+		t.Fatalf("whitespace clear dry-spell: %v", err)
+	}
+	got, err = s.GetEffort(ctx, ef.ID)
+	if err != nil {
+		t.Fatalf("GetEffort after whitespace clear: %v", err)
+	}
+	if got.ReviewDrySpell != "" {
+		t.Fatalf("whitespace-cleared review_dry_spell = %q, want empty", got.ReviewDrySpell)
+	}
+}
+
+func TestReviewDrySpellMigrations77AddsColumnWithEmptyDefault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agentflow.db")
+	s1, err := openWith(path, migrations[:77])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := schemaVersion(t, s1.db); v != 77 {
+		t.Fatalf("base database at version %d, want 77", v)
+	}
+	s1.Close()
+
+	for i := 0; i < 2; i++ {
+		s, err := Open(path)
+		if err != nil {
+			t.Fatalf("apply 78 (pass %d): %v", i+1, err)
+		}
+		if v := schemaVersion(t, s.db); v != migrations[len(migrations)-1].version {
+			t.Fatalf("version after pass %d = %d, want %d", i+1, v, migrations[len(migrations)-1].version)
+		}
+		var drySpelling string
+		if err := s.db.QueryRow(`SELECT review_dry_spell FROM efforts WHERE 0`).Scan(&drySpelling); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("read the new column: %v", err)
+		}
+		newProject(t, s, "p"+fmt.Sprint(i))
+		ef := newEffort(t, s, "p"+fmt.Sprint(i))
+		if got := ef.ReviewDrySpell; got != "" {
+			t.Fatalf("new effort review_dry_spell = %q, want empty", got)
+		}
+		s.Close()
 	}
 }

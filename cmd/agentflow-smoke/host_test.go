@@ -9,6 +9,7 @@ import (
 
 // -host is sent as the Host header on every request, so the smoke can reach production
 // through 127.0.0.1:8787 under its public name.
+// The smoke fixtures label each fake model with a family (fake-a, fake-b, fake-c).
 func TestHostFlagSetsTheHostHeader(t *testing.T) {
 	var got string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

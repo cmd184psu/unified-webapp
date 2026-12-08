@@ -311,16 +311,22 @@ func (s *smoke) setup(stubBin string) error {
 	}
 	s.profiles = []string{w, r, q}
 
+	// Families (D11): three fake families so review independence, the
+	// third-family rule and the dry spell are testable with stand-ins.
+	for _, fam := range []string{"fake-a", "fake-b", "fake-c"} {
+		_ = s.do("POST", "/api/families", map[string]any{"name": fam}, nil)
+	}
+
 	// Backends.
 	seatB := s.name("seat")
 	if err := s.do("POST", "/api/backends", map[string]any{"name": seatB, "host": "", "api_type": "freebuff_seat", "slots": 8, "hosted": false, "paid": false,
-		"models": []map[string]any{{"model": w, "paid": false}, {"model": r, "paid": false}}}, nil); err != nil {
+		"models": []map[string]any{{"model": w, "paid": false, "family": "fake-a"}, {"model": r, "paid": false, "family": "fake-b"}}}, nil); err != nil {
 		return err
 	}
 	s.backends = append(s.backends, seatB)
 	queueB := s.name("qseat")
 	if err := s.do("POST", "/api/backends", map[string]any{"name": queueB, "host": "", "api_type": "freebuff_seat", "slots": 1, "hosted": false, "paid": false,
-		"models": []map[string]any{{"model": q, "paid": false}}}, nil); err != nil {
+		"models": []map[string]any{{"model": q, "paid": false, "family": "fake-c"}}}, nil); err != nil {
 		return err
 	}
 	s.backends = append(s.backends, queueB)
@@ -331,7 +337,7 @@ func (s *smoke) setup(stubBin string) error {
 		}
 		ocB := s.name("oc")
 		if err := s.do("POST", "/api/backends", map[string]any{"name": ocB, "host": "http://" + addr, "api_type": "ollama", "slots": 1, "hosted": false, "paid": false,
-			"models": []map[string]any{{"model": "stub-model", "paid": false, "context_tokens": 32768}}}, nil); err != nil {
+			"models": []map[string]any{{"model": "stub-model", "paid": false, "context_tokens": 32768, "family": "fake-a"}}}, nil); err != nil {
 			return err
 		}
 		s.backends = append(s.backends, ocB)

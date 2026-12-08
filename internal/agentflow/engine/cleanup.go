@@ -54,7 +54,12 @@ func (e *Engine) afterReview(ctx context.Context, c *chain, last model.Stage) (b
 		if width <= 0 {
 			width = 2
 		}
-		if ok, why := panelUnanimous(c.stages, width); !ok {
+		familiesMap, err := e.deps.Store.LoadFamilies(ctx)
+		if err != nil {
+			return false, err
+		}
+		families := model.NewFamilies(familiesMap)
+		if ok, why := panelUnanimous(&families, c.stages, width); !ok {
 			if err := e.deps.Store.AppendProgress(ctx, c.task.ID, c.att.ID, "risky task: the review panel is not unanimous ("+why+"); reworking"); err != nil {
 				return false, err
 			}
@@ -203,10 +208,20 @@ func (e *Engine) askAnotherReviewer(ctx context.Context, c *chain, last model.St
 	}
 	passed := map[string]bool{}
 	passedFamilies := map[string]bool{}
+	reviewerFamilies := map[string]bool{}
+	familiesMap, err := e.deps.Store.LoadFamilies(ctx)
+	if err != nil {
+		return false, err
+	}
+	families := model.NewFamilies(familiesMap)
 	for _, st := range c.stages {
-		if st.Role == "reviewer" && st.Outcome == OutcomePass && st.Model != "" {
-			passed[st.Model] = true
-			passedFamilies[model.ModelFamily(st.Model)] = true
+		if st.Role == "reviewer" && st.Model != "" {
+			fam := families.Of(st.Backend, st.Model)
+			reviewerFamilies[fam] = true
+			if st.Outcome == OutcomePass {
+				passed[st.Model] = true
+				passedFamilies[fam] = true
+			}
 		}
 	}
 	var have int
@@ -228,18 +243,23 @@ func (e *Engine) askAnotherReviewer(ctx context.Context, c *chain, last model.St
 	}
 	if risky {
 		// A risky task widens the panel until risky_review_panel distinct
-		// families have passed: keep every reviewer whose family already
-		// passed out of the next pick, so the next reviewer is a new family.
+		// families have passed: keep every reviewer family that has already
+		// reviewed the task (regardless of that review's outcome) out of the
+		// next pick, so the added reviewer comes from a family that has not
+		// reviewed the task yet. Passing families still satisfy the panel's
+		// "distinct families that passed" counter above; non-passing families
+		// only keep their models out of the next pick.
+		//
 		// The worker's own family is NOT excluded on its own (H2): it may be
 		// the only second family available, and reviewerFor already keeps the
 		// worker's own model out.
 		for _, cand := range v.candidates("reviewer", c.proj.Slug) {
-			if passedFamilies[model.ModelFamily(cand.Model)] {
+			if reviewerFamilies[families.Of(cand.Backend, cand.Model)] {
 				v.panelAvoid[cand.Model] = true
 			}
 		}
 	}
-	if _, why := reviewerFor(v, c.proj, "", c.workerModel(), false); why != "" {
+	if _, why := reviewerFor(v, c.proj, "", c.workerBackend(), c.workerModel(), false); why != "" {
 		if risky {
 			// only one family can serve: do not let the single pass stand.
 			// Say what a person has to do: a second distinct family is
@@ -249,7 +269,7 @@ func (e *Engine) askAnotherReviewer(ctx context.Context, c *chain, last model.St
 		}
 		return false, nil // no other reviewer model could serve: the panel is as wide as the pool
 	}
-	pk, why := reviewerFor(v, c.proj, "", c.workerModel(), true)
+	pk, why := reviewerFor(v, c.proj, "", c.workerBackend(), c.workerModel(), true)
 	if why != "" {
 		if risky {
 			why = "risky task: a reviewer from a second model family is required (risky_review_panel=" + strconv.Itoa(panel) + "); " + why
