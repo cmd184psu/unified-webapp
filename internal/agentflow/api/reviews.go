@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/botchat"
+
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
@@ -119,11 +121,23 @@ func (a *API) createReview(w http.ResponseWriter, r *http.Request) {
 		notifyRoom = strings.TrimSpace(body.Notify.BotchatRoom)
 		notifyPrefix = strings.TrimSpace(body.Notify.Prefix)
 	}
+	// Resolve the author family from the store's backend model labels when one
+	// is available (FR-2/D5): a seat labeled only via the GUI/store must not
+	// fall back to the coordinator config's callsign. The client-supplied value
+	// is the fallback when no label matches.
+	authorFamily := strings.TrimSpace(body.AuthorFamily)
+	authorName := strings.TrimSpace(body.AuthorModel)
+	if authorName == "" {
+		authorName = authorFamily
+	}
+	if resolved := resolveAuthorFamilyFromStore(r.Context(), a.deps.Store, authorName); resolved != "" {
+		authorFamily = resolved
+	}
 	in := model.Review{
 		Project: body.Project, RepoPath: repo, Branch: rev, Base: strings.TrimSpace(body.Base),
 		TaskID: body.Task.ID, Title: body.Task.Title, Objective: body.Task.Objective,
 		Acceptance: acceptance, Exclusions: exclusions,
-		AuthorModel: strings.TrimSpace(body.AuthorModel), AuthorFamily: strings.TrimSpace(body.AuthorFamily),
+		AuthorModel: strings.TrimSpace(body.AuthorModel), AuthorFamily: authorFamily,
 		NotifyRoom: notifyRoom, NotifyPrefix: notifyPrefix, State: "queued",
 	}
 	created, err := a.deps.Store.CreateReview(r.Context(), in)
@@ -198,4 +212,39 @@ func (a *API) getReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, rev)
+}
+
+// resolveAuthorFamilyFromStore scans the store's backend model labels for a
+// model/seat named name (same scan api/coord.go externalSeats uses) and
+// returns the label when one is present, else "".
+func resolveAuthorFamilyFromStore(ctx context.Context, st *store.Store, name string) string {
+	name = strings.TrimSpace(name)
+	if st == nil || name == "" {
+		return ""
+	}
+	fams, err := st.LoadFamilies(ctx)
+	if err != nil || fams == nil {
+		return ""
+	}
+	if m, ok := fams[name]; ok {
+		if f := strings.TrimSpace(m[name]); f != "" {
+			return f
+		}
+	}
+	backends := make([]string, 0, len(fams))
+	for b := range fams {
+		backends = append(backends, b)
+	}
+	sort.Strings(backends)
+	for _, b := range backends {
+		if b == name {
+			continue
+		}
+		if m := fams[b]; m != nil {
+			if f := strings.TrimSpace(m[name]); f != "" {
+				return f
+			}
+		}
+	}
+	return ""
 }
