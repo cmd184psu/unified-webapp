@@ -260,9 +260,15 @@ func (e *Engine) advancePreparedRelease(ctx context.Context, p store.Project, ef
 		return len(stages) == 0 || IsInfra(stages[len(stages)-1].Outcome) && infraRun(stages) < releaseStrikes
 	}
 	if retry(verifications) {
-		_, _, err := e.Submit(ctx, VerifyLane, store.StageSpec{Effort: ef.ID, Role: "verify", Backend: "verify", PromptRef: verifyRef, QueueHash: plan.QueueHash},
-			StagePayload{Project: p.Slug, Effort: ef.ID, QueueHash: plan.QueueHash})
-		return false, err
+		if _, _, err := e.Submit(ctx, VerifyLane, store.StageSpec{Effort: ef.ID, Role: "verify", Backend: "verify", PromptRef: verifyRef, QueueHash: plan.QueueHash},
+			StagePayload{Project: p.Slug, Effort: ef.ID, QueueHash: plan.QueueHash}); err != nil {
+			return false, err
+		}
+		if err := e.noteEffort(ctx, SystemActor, eventReleaseVerifying, ef.ID, ReleaseView{Branch: plan.Branch, Candidate: &plan.Candidate}); err != nil {
+			return false, err
+		}
+		e.changed()
+		return false, nil
 	}
 	verified := verifications[len(verifications)-1]
 	var check mergeReport
@@ -296,11 +302,17 @@ func (e *Engine) advancePreparedRelease(ctx context.Context, p store.Project, ef
 			}
 			e.changed()
 		}
-		_, _, err = e.Submit(ctx, BackendLane(pick.Backend), store.StageSpec{
+		if _, _, err = e.Submit(ctx, BackendLane(pick.Backend), store.StageSpec{
 			Effort: ef.ID, Role: "reviewer", Backend: pick.Backend, Model: pick.Model,
 			PromptRef: reviewRef, QueueHash: plan.QueueHash,
-		}, StagePayload{Project: p.Slug, Effort: ef.ID, QueueHash: plan.QueueHash})
-		return false, err
+		}, StagePayload{Project: p.Slug, Effort: ef.ID, QueueHash: plan.QueueHash}); err != nil {
+			return false, err
+		}
+		if err := e.noteEffort(ctx, SystemActor, eventReleaseReviewing, ef.ID, ReleaseView{Branch: plan.Branch, Candidate: &plan.Candidate}); err != nil {
+			return false, err
+		}
+		e.changed()
+		return false, nil
 	}
 	reviewed := reviews[len(reviews)-1]
 	out, parseErr := schema.Parse[schema.AcceptanceOut](reviewed.Parsed)
