@@ -281,6 +281,11 @@ func (e *Engine) advanceAttempt(ctx context.Context, c *chain) (bool, error) {
 	if isMergeReview(last) && last.Outcome == OutcomeRepair {
 		return true, e.retryMerger(ctx, c, last, "the merge reviewer asked for repair")
 	}
+	if last.Outcome == OutcomeRepair && last.Role == "reviewer" && !isMergeReview(last) {
+		if waived, err := e.waiveReviewRepair(ctx, c, last); err != nil || waived {
+			return true, err
+		}
+	}
 	if last.Outcome != OutcomePass {
 		return true, e.fail(ctx, c, failureOf(last))
 	}
