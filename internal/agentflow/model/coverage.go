@@ -79,9 +79,24 @@ func QueueCoverageProblems(f FRD, defs []TaskDef) []string {
 				}
 			}
 		}
+		hasPersisted := false
+		hasModel := false
 		for _, p := range t.FilesTouched {
 			if isMisplacedGoTest(p) {
 				problems = append(problems, fmt.Sprintf("task %s puts a Go test at %s: tests sit beside the code they test, in the same directory and package, never in a tests/ directory", t.Key, p))
+			}
+			if isPersistedDataFile(p) {
+				hasPersisted = true
+			}
+			if isModelFile(p) {
+				hasModel = true
+			}
+		}
+		if hasPersisted && !hasModel {
+			for _, p := range t.FilesTouched {
+				if isPersistedDataFile(p) {
+					problems = append(problems, fmt.Sprintf("task %s touches migration/store/schema/database file %s without a declaring model file in files_touched: a persisted field or column needs its declaring model file", t.Key, p))
+				}
 			}
 		}
 	}
@@ -112,6 +127,127 @@ func QueueCoverageProblems(f FRD, defs []TaskDef) []string {
 		problems = append(problems, "no task cites "+strings.Join(uncited, ", ")+": every FRD requirement and acceptance criterion must appear as the label of at least one task's acceptance criterion")
 	}
 	return problems
+}
+
+// isPersistedDataFile reports whether p is a migration, store, schema or database
+// file: a task that touches such a file to add a persisted field or column must
+// also list the declaring model file in files_touched.
+func isPersistedDataFile(p string) bool {
+	if IsTestFile(p) {
+		return false
+	}
+	p = strings.ReplaceAll(p, "\\", "/")
+	// Markdown (and other) documentation is never a persisted data file, even
+	// when its path or name contains words such as "database" or "migration".
+	docExt := strings.ToLower(path.Ext(p))
+	switch docExt {
+	case ".md", ".markdown", ".mdx", ".rst", ".txt":
+		return false
+	}
+	lower := strings.ToLower(p)
+	base := path.Base(p)
+	ext := path.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	lowerStem := strings.ToLower(stem)
+	switch strings.ToLower(ext) {
+	case ".sql", ".db", ".sqlite", ".sqlite3":
+		return true
+	}
+	segments := strings.Split(lower, "/")
+	for _, seg := range segments {
+		switch seg {
+		case "store", "stores", "schema", "schemas", "migration", "migrations", "database", "databases", "db":
+			return true
+		}
+	}
+	if strings.Contains(lowerStem, "migrat") {
+		return true
+	}
+	if strings.Contains(lowerStem, "schema") {
+		return true
+	}
+	// "store" must be a filename component, not a substring of an unrelated
+	// word such as "restore": split the stem on non-alphanumeric boundaries
+	// (and camelCase transitions) before comparing.
+	for _, comp := range splitNameComponents(stem) {
+		cl := strings.ToLower(comp)
+		if cl == "store" || cl == "stores" {
+			return true
+		}
+	}
+	if strings.Contains(lowerStem, "database") {
+		return true
+	}
+	if lowerStem == "db" {
+		return true
+	}
+	return false
+}
+
+// splitNameComponents breaks a filename stem into its constituent words, splitting
+// on non-alphanumeric characters and camelCase transitions, so that "store" can be
+// matched as a whole component rather than as a substring of "restore".
+func splitNameComponents(s string) []string {
+	runes := []rune(s)
+	var b strings.Builder
+	for i, r := range runes {
+		if i > 0 {
+			prev := runes[i-1]
+			split := false
+			if prev >= 'a' && prev <= 'z' && r >= 'A' && r <= 'Z' {
+				split = true
+			}
+			if prev >= '0' && prev <= '9' && r >= 'A' && r <= 'Z' {
+				split = true
+			}
+			if prev >= 'A' && prev <= 'Z' && r >= 'A' && r <= 'Z' && i+1 < len(runes) {
+				next := runes[i+1]
+				if next >= 'a' && next <= 'z' {
+					split = true
+				}
+			}
+			if split {
+				b.WriteRune('_')
+			}
+		}
+		b.WriteRune(r)
+	}
+	return strings.FieldsFunc(b.String(), func(r rune) bool {
+		return !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9'))
+	})
+}
+
+// isModelFile reports whether p is a declaring model file.
+func isModelFile(p string) bool {
+	if IsTestFile(p) {
+		return false
+	}
+	p = strings.ReplaceAll(p, "\\", "/")
+	base := path.Base(p)
+	ext := path.Ext(base)
+	// A declaring model file must be source code capable of declaring a model:
+	// documentation, configuration and data files cannot declare one, even when
+	// their path or name contains "model".
+	switch ext {
+	case ".go", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".mts", ".py", ".cs", ".rs", ".java", ".kt", ".swift", ".rb", ".php", ".c", ".cpp", ".cc", ".h", ".hpp":
+	default:
+		return false
+	}
+	lower := strings.ToLower(p)
+	stem := strings.TrimSuffix(base, ext)
+	segments := strings.Split(lower, "/")
+	for _, seg := range segments {
+		if seg == "model" || seg == "models" {
+			return true
+		}
+	}
+	for _, comp := range splitNameComponents(stem) {
+		cl := strings.ToLower(comp)
+		if cl == "model" || cl == "models" {
+			return true
+		}
+	}
+	return false
 }
 
 func isMisplacedGoTest(p string) bool {
