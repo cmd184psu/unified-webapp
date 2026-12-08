@@ -304,6 +304,7 @@ func (a *API) overrideTask(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Reason string `json:"reason"`
+		Action string `json:"action"`
 	}
 	if !decodeBody(w, r, &body, false) {
 		return
@@ -312,7 +313,7 @@ func (a *API) overrideTask(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := a.deps.Engine.Override(r.Context(), actorOf(r), t.ID, body.Reason); err != nil {
+	if err := a.deps.Engine.Override(r.Context(), actorOf(r), t.ID, body.Reason, body.Action); err != nil {
 		writeErr(w, err)
 		return
 	}
