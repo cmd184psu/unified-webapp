@@ -70,7 +70,7 @@ function harness(w: World, over: Partial<BoardDeps> = {}) {
     run: async (_s, op) => { log.push('run:' + op); return {} as never; },
     retryTask: async (_s, _id, key, clean) => { log.push(`retry:${key}:${clean}`); return w.detail[key]; },
     editTask: async (_s, _id, key, def) => { log.push(`edit:${key}:${def.prompt}`); return {} as never; },
-    overrideTask: async (_s, _id, key, reason) => { log.push(`override:${key}:${reason}`); return w.detail[key]; },
+    overrideTask: async (_s, _id, key, reason, action) => { log.push(`override:${key}:${reason}:${action ?? ''}`); return w.detail[key]; },
     abandonEffort: async () => { log.push('abandon'); return w.effort; },
     gitCommands: async () => ({ commands: ["cd '/r'", "git merge --no-ff 'af/1'", "git push origin 'main'"] }),
     confirm: async (m) => { log.push('confirm:' + m); return answers.confirm; },
@@ -192,7 +192,7 @@ test('AT9: a halted task offers retry, edit, override and abandon, each behind a
   byField(pane(), 'override_reason').value = ' reviewed by hand ';
   button(pane(), 'Override as passed').click();
   await flush();
-  eq(t.log.filter((l) => l.startsWith('override:')), ['override:T004:reviewed by hand']);
+  eq(t.log.filter((l) => l.startsWith('override:')), ['override:T004:reviewed by hand:']);
   // Abandon.
   t.answers.confirm = false;
   button(pane(), 'Abandon effort').click();
@@ -586,4 +586,27 @@ test('H2: a reviewer from the worker\'s model family is flagged on the attempt',
   await flush();
   ok(byAttr(t.host, 'data-role', 'detail-pane')[0].textContent.includes("reviewer is the worker's model family"), 'badge');
   stop();
+});
+
+test('FR5: override action choice reaches the API', async () => {
+  for (const action of ['deliver', 'skip', 'cancel']) {
+    const t = harness(mixed());
+    const stop = t.board.mount();
+    await flush();
+    byAttr(t.host, 'data-task', 'T004')[0].click();
+    await flush();
+    const pane = (): FakeEl => byAttr(t.host, 'data-role', 'detail-pane')[0];
+    byField(pane(), 'override_reason').value = ' reviewed by hand ';
+    byField(pane(), 'override_action').value = action;
+    t.answers.confirm = true;
+    button(pane(), 'Override as passed').click();
+    await flush();
+    const expected = action === 'deliver'
+      ? `override:T004:reviewed by hand:deliver`
+      : action === 'skip'
+        ? `override:T004:reviewed by hand:skip`
+        : `override:T004:reviewed by hand:cancel`;
+    ok(t.log.some((l) => l === expected), `forwarded ${action}: ` + t.log.join('|'));
+    stop();
+  }
 });

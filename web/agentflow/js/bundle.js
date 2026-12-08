@@ -248,7 +248,7 @@ var api = {
   applyResolution: (slug, id, key) => send("POST", `${eff(slug, id)}/tasks/${enc(key)}/resolution/apply`, {}),
   /** allowTaskFiles adds the files a stopped task asked for to its list and retries it in the same worktree (AF-13); no files allows them all. */
   allowTaskFiles: (slug, id, key, files = []) => send("POST", `${eff(slug, id)}/tasks/${enc(key)}/allow-files`, { files }),
-  overrideTask: (slug, id, key, reason) => send("POST", `${eff(slug, id)}/tasks/${enc(key)}/override`, { reason }),
+  overrideTask: (slug, id, key, reason, action) => send("POST", `${eff(slug, id)}/tasks/${enc(key)}/override`, { reason, action }),
   // Run control: answers with the project's overview
   run: (slug, op) => send("POST", `${proj(slug)}/run/${op}`)
 };
@@ -1737,7 +1737,7 @@ function mergeCard(ef, git, copy) {
   const release = ef.release ?? git?.release;
   if (release) {
     const { state, branch: branch2, candidate, reason } = release;
-    const heading = { merged: "Merged locally", prepared: "Local merge prepared", blocked: "Local merge blocked" }[state];
+    const heading = { merged: "Merged locally", prepared: "Local merge prepared", blocked: "Local merge blocked", verifying: "Local merge verifying", reviewing: "Local merge reviewing" }[state];
     return h(
       "div",
       { class: "merge-card", attrs: { "data-role": "git-commands" } },
@@ -2970,6 +2970,7 @@ var LIMIT_FIELDS = [
 ];
 var BACKLOG_FIELDS = [
   { key: "min_running_efforts", label: "Minimum running efforts", hint: "Auto-start ready efforts until this many run across all projects; 0 turns auto-start off" },
+  { key: "review_repair_limit", label: "Review repair limit", hint: "After this many review repairs on a task whose verify passes, the next repair verdict is kept as a follow-up finding and the task goes on; 0 never waives; 3 by default" },
   { key: "plan_revise_limit", label: "Plan revise limit", hint: "After this many revise rounds on the same FRD, stop and ask a person; 3 by default" },
   { key: "stage_home_keep_days", label: "Stage home keep days", hint: "Days a finished stage home is kept before pruning; 0 deletes it at once" },
   { key: "min_free_space_gb", label: "Minimum free space (GB)", hint: "Below this, agentflow pauses new stages and asks for attention; 20 by default" }
@@ -4503,6 +4504,9 @@ function mountBackends(host) {
 // web/agentflow/js/activity.ts
 function describe2(ef, draft, tasks) {
   const n = `#${ef.id}`;
+  if (ef.release?.state === "merged") {
+    return { kind: "rest", text: `${n}: merged into ${ef.release.branch}`, tab: "board", since: 0 };
+  }
   switch (ef.status) {
     case "draft":
       if (draft?.state === "running") {
@@ -4538,9 +4542,6 @@ function describe2(ef, draft, tasks) {
     case "paused":
       return { kind: "rest", text: `${n}: paused`, tab: "board", since: 0 };
     case "complete":
-      if (ef.release?.state === "merged") {
-        return { kind: "rest", text: `${n}: merged into ${ef.release.branch}`, tab: "board", since: 0 };
-      }
       return { kind: "rest", text: `${n}: complete; ready to merge`, tab: "board", since: 0 };
     case "abandoned":
       return { kind: "rest", text: `${n}: abandoned`, tab: "history", since: 0 };
@@ -4833,6 +4834,7 @@ var Board = class {
     this.detailEl = null;
     this.reasonEl = null;
     this.cleanEl = null;
+    this.actionEls = [];
     this.fresh = true;
     // rebuild the detail pane on the next render
     this.stateSeq = 0;
@@ -4969,21 +4971,28 @@ var Board = class {
     this.deps.notify(`Applied the resolver's advice to ${key}`);
     await this.refresh();
   }
-  async override(key, reason) {
+  async override(key, reason, action) {
     const ef = this.current;
     if (!ef) return;
     if (reason.trim() === "") {
       this.errors.show(new ApiError(400, "A reason is required", "reason"));
       return;
     }
-    if (!await this.deps.confirm(`Mark ${key} as passed without a passing attempt? The reason is recorded.`, "Override")) return;
+    const fromEls = this.actionEls.map((el) => el.value).find((v) => v.trim() !== "") ?? "";
+    const chosen = (action && action.trim() !== "" ? action : fromEls).trim();
+    const confirmMsg = chosen === "cancel" ? `Cancel the override for ${key}? No task state changes.` : chosen === "deliver" ? `Submit ${key}'s verified work for merge?` : `Mark ${key} as passed without a passing attempt? The reason is recorded.`;
+    if (!await this.deps.confirm(confirmMsg, "Override")) return;
     try {
-      await this.deps.overrideTask(this.slug, ef.id, key, reason.trim());
+      await this.deps.overrideTask(this.slug, ef.id, key, reason.trim(), chosen);
     } catch {
       return;
     }
     this.fresh = true;
-    this.deps.notify(`Overrode ${key}`);
+    if (chosen === "deliver") {
+      this.deps.notify(`The merge was queued for ${key}.`);
+    } else if (chosen !== "cancel") {
+      this.deps.notify(`Overrode ${key}`);
+    }
     await this.refresh();
   }
   async abandon() {
@@ -5076,7 +5085,21 @@ var Board = class {
     this.errors = new FormErrors();
     this.reasonEl = reason;
     this.cleanEl = clean;
+    this.actionEls = [];
+    const opts = [["", "No action"], ["deliver", "Deliver"], ["skip", "Skip"], ["cancel", "Cancel"]];
+    const makeSelect = (name) => {
+      const el = selectInput(name, opts, "");
+      this.actionEls.push(el);
+      el.addEventListener("change", () => {
+        for (const other of this.actionEls) if (other !== el) other.value = el.value;
+      });
+      return el;
+    };
+    const primaryAction = makeSelect("override_action");
+    const aliasAction = makeSelect("action");
+    aliasAction.setAttribute("hidden", "");
     const reasonRow = this.errors.add("reason", fieldRow("Override reason", reason, "Recorded when you mark the task passed"));
+    const actionRow = fieldRow("Override action", primaryAction, "Deliver, skip or cancel undelivered work with dependents");
     return h(
       "div",
       { class: "detail-section", attrs: { "data-panid": "actions" } },
@@ -5089,7 +5112,9 @@ var Board = class {
         this.render();
       }, { field: "edit", icon: "edit" }),
       reasonRow.el,
-      button("Override as passed", () => void this.override(d.key, reason.value), { field: "override", icon: "approve", word: true }),
+      actionRow.el,
+      aliasAction,
+      button("Override as passed", () => void this.override(d.key, reason.value, primaryAction.value), { field: "override", icon: "approve", word: true }),
       button("Abandon effort", () => void this.abandon(), { field: "abandon", icon: "trash", word: true }),
       this.errors.general
     );
@@ -5190,12 +5215,13 @@ var Board = class {
     }
     if (this.body.parentNode !== this.host) replace(this.host, this.header, this.body);
     const { pct: pct2, text } = progressText(counts(this.tasks));
-    const typed = (this.reasonEl?.value ?? "") !== "" || this.cleanEl?.checked === true;
+    const typed = (this.reasonEl?.value ?? "") !== "" || this.cleanEl?.checked === true || this.actionEls.some((el) => (el.value ?? "") !== "");
     const detailKey = JSON.stringify(this.detail);
     const keep = !this.fresh && this.detailEl !== null && (this.editing || typed || detailKey === this.detailKey);
     if (!keep) {
       this.reasonEl = null;
       this.cleanEl = null;
+      this.actionEls = [];
       this.detailEl = this.detailPane();
       replace(this.detailHost, this.detailEl);
       this.detailKey = detailKey;

@@ -16,7 +16,7 @@ import { budgetBar } from './effort-settings.js';
 import { effortCleanup } from './effort-cleanup.js';
 import { chip, h, replace, statusKey, type Child } from './dom.js';
 import { isTransient, startPoll, subscribe, type AgentflowEvent } from './events.js';
-import { FormErrors, badge, button, checkbox, type ToggleEl, fieldRow, textArea, textInput } from './forms.js';
+import { FormErrors, badge, button, checkbox, type ToggleEl, fieldRow, selectInput, textArea, textInput } from './forms.js';
 import { mergeCard } from './merge-card.js';
 import { buttonsFor, progressText } from './overview.js';
 import { defaultYoloDeps, type YoloDeps } from './yolo.js';
@@ -121,6 +121,7 @@ export class Board {
   private detailEl: HTMLElement | null = null;
   private reasonEl: HTMLTextAreaElement | null = null;
   private cleanEl: ToggleEl | null = null;
+  private actionEls: HTMLSelectElement[] = [];
   private fresh = true; // rebuild the detail pane on the next render
   private stateSeq = 0; // bumped by run-state events so a slower fetch cannot overwrite them
   private gitFailed: number | null = null; // effort id whose git commands failed
@@ -270,21 +271,32 @@ export class Board {
     await this.refresh();
   }
 
-  private async override(key: string, reason: string): Promise<void> {
+  private async override(key: string, reason: string, action?: string): Promise<void> {
     const ef = this.current;
     if (!ef) return;
     if (reason.trim() === '') {
       this.errors.show(new ApiError(400, 'A reason is required', 'reason'));
       return;
     }
-    if (!(await this.deps.confirm(`Mark ${key} as passed without a passing attempt? The reason is recorded.`, 'Override'))) return;
+    const fromEls = this.actionEls.map((el) => el.value).find((v) => v.trim() !== '') ?? '';
+    const chosen = (action && action.trim() !== '' ? action : fromEls).trim();
+    const confirmMsg = chosen === 'cancel'
+      ? `Cancel the override for ${key}? No task state changes.`
+      : chosen === 'deliver'
+        ? `Submit ${key}'s verified work for merge?`
+        : `Mark ${key} as passed without a passing attempt? The reason is recorded.`;
+    if (!(await this.deps.confirm(confirmMsg, 'Override'))) return;
     try {
-      await this.deps.overrideTask(this.slug, ef.id, key, reason.trim());
+      await this.deps.overrideTask(this.slug, ef.id, key, reason.trim(), chosen);
     } catch {
       return;
     }
     this.fresh = true;
-    this.deps.notify(`Overrode ${key}`);
+    if (chosen === 'deliver') {
+      this.deps.notify(`The merge was queued for ${key}.`);
+    } else if (chosen !== 'cancel') {
+      this.deps.notify(`Overrode ${key}`);
+    }
     await this.refresh();
   }
 
@@ -368,14 +380,32 @@ export class Board {
     this.errors = new FormErrors();
     this.reasonEl = reason;
     this.cleanEl = clean;
+    this.actionEls = [];
+    // A deliver/skip/cancel choice is needed when the task has undelivered
+    // work with dependents; an empty value keeps the plain override.
+    const opts: Array<[string, string]> = [['', 'No action'], ['deliver', 'Deliver'], ['skip', 'Skip'], ['cancel', 'Cancel']];
+    const makeSelect = (name: string): HTMLSelectElement => {
+      const el = selectInput(name, opts, '');
+      this.actionEls.push(el);
+      // keep sibling selects in sync when one changes
+      el.addEventListener('change', () => { for (const other of this.actionEls) if (other !== el) other.value = el.value; });
+      return el;
+    };
+    const primaryAction = makeSelect('override_action');
+    // Also expose under the plain "action" name so callers using either field name work.
+    const aliasAction = makeSelect('action');
+    aliasAction.setAttribute('hidden', '');
     const reasonRow = this.errors.add('reason', fieldRow('Override reason', reason, 'Recorded when you mark the task passed'));
+    const actionRow = fieldRow('Override action', primaryAction, 'Deliver, skip or cancel undelivered work with dependents');
     return h('div', { class: 'detail-section', attrs: { 'data-panid': 'actions' } },
       h('h4', { text: 'Halted' }),
       h('span', { class: 'inline-check' }, clean, 'Clean worktree on retry'),
       button('Retry', () => void this.retry(d.key, clean.checked), { field: 'retry', icon: 'retry' }),
       button('Edit task', () => { this.editing = true; this.fresh = true; this.render(); }, { field: 'edit', icon: 'edit' }),
       reasonRow.el,
-      button('Override as passed', () => void this.override(d.key, reason.value), { field: 'override', icon: 'approve', word: true }),
+      actionRow.el,
+      aliasAction,
+      button('Override as passed', () => void this.override(d.key, reason.value, primaryAction.value), { field: 'override', icon: 'approve', word: true }),
       button('Abandon effort', () => void this.abandon(), { field: 'abandon', icon: 'trash', word: true }),
       this.errors.general);
   }
@@ -444,12 +474,13 @@ export class Board {
     }
     if (this.body.parentNode !== this.host) replace(this.host, this.header, this.body);
     const { pct, text } = progressText(counts(this.tasks));
-    const typed = (this.reasonEl?.value ?? '') !== '' || this.cleanEl?.checked === true;
+    const typed = (this.reasonEl?.value ?? '') !== '' || this.cleanEl?.checked === true || this.actionEls.some((el) => (el.value ?? '') !== '');
     const detailKey = JSON.stringify(this.detail);
     const keep = !this.fresh && this.detailEl !== null && (this.editing || typed || detailKey === this.detailKey);
     if (!keep) {
       this.reasonEl = null;
       this.cleanEl = null;
+      this.actionEls = [];
       this.detailEl = this.detailPane();
       replace(this.detailHost, this.detailEl);
       this.detailKey = detailKey;
