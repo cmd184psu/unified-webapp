@@ -42,6 +42,7 @@ export const LIMIT_FIELDS: LimitField[] = [
 // asked to settle it.
 const BACKLOG_FIELDS: LimitField[] = [
   { key: 'min_running_efforts', label: 'Minimum running efforts', hint: 'Auto-start ready efforts until this many run across all projects; 0 turns auto-start off' },
+  { key: 'review_repair_limit', label: 'Review repair limit', hint: 'After this many review repairs on a task whose verify passes, the next repair verdict is kept as a follow-up finding and the task goes on; 0 never waives; 3 by default' },
   { key: 'plan_revise_limit', label: 'Plan revise limit', hint: 'After this many revise rounds on the same FRD, stop and ask a person; 3 by default' },
   { key: 'stage_home_keep_days', label: 'Stage home keep days', hint: 'Days a finished stage home is kept before pruning; 0 deletes it at once' },
   { key: 'min_free_space_gb', label: 'Minimum free space (GB)', hint: 'Below this, agentflow pauses new stages and asks for attention; 20 by default' },
