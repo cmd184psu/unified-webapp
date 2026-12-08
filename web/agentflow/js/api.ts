@@ -876,6 +876,8 @@ export interface ExternalSeat {
   nudge: boolean;
   current?: string;
   queue_file: string;
+  /** Resolved model family label; empty when the seat is unlabeled. */
+  family?: string;
 }
 
 /** SeatTask is one item in the seat task backlog (GET /api/seat-tasks). */

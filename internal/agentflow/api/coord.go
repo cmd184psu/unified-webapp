@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -90,6 +91,52 @@ func (a *API) externalSeats(w http.ResponseWriter, r *http.Request) {
 	}
 	if list == nil {
 		list = []coord.ExternalSeat{}
+	}
+	// Resolve each seat's family label when the service did not: the coordinator
+	// config's Family map (callsign -> family) is the documented source for
+	// hand-run seats; backend_models is the fallback, scanning every backend for
+	// a model matching the callsign.
+	for i := range list {
+		if list[i].Family != "" {
+			continue
+		}
+		if s.Cfg != nil && s.Cfg.Family != nil {
+			if f := strings.TrimSpace(s.Cfg.Family[list[i].Callsign]); f != "" {
+				list[i].Family = f
+				continue
+			}
+		}
+		if a.deps.Store == nil {
+			continue
+		}
+		fams, err := a.deps.Store.LoadFamilies(r.Context())
+		if err != nil || fams == nil {
+			continue
+		}
+		cs := list[i].Callsign
+		if m, ok := fams[cs]; ok {
+			if f := strings.TrimSpace(m[cs]); f != "" {
+				list[i].Family = f
+				continue
+			}
+		}
+		// Scan the remaining backends for a model named like the callsign.
+		backends := make([]string, 0, len(fams))
+		for b := range fams {
+			backends = append(backends, b)
+		}
+		sort.Strings(backends)
+		for _, b := range backends {
+			if b == cs {
+				continue
+			}
+			if m := fams[b]; m != nil {
+				if f := strings.TrimSpace(m[cs]); f != "" {
+					list[i].Family = f
+					break
+				}
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, list)
 }
