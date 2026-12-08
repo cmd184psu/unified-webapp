@@ -28,6 +28,10 @@ export interface Line {
 /** describe turns an effort's state into the line shown; tasks is only read while running. */
 export function describe(ef: EffortView, draft: DraftState | null, tasks: TaskView[]): Line {
   const n = `#${ef.id}`;
+  // A merged release reads merged into its branch, regardless of effort status.
+  if (ef.release?.state === 'merged') {
+    return { kind: 'rest', text: `${n}: merged into ${ef.release.branch}`, tab: 'board', since: 0 };
+  }
   switch (ef.status) {
     case 'draft':
       if (draft?.state === 'running') {
@@ -64,9 +68,6 @@ export function describe(ef: EffortView, draft: DraftState | null, tasks: TaskVi
       return { kind: 'rest', text: `${n}: paused`, tab: 'board', since: 0 };
     case 'complete':
       // AF merges into the release branch itself; only a project without one leaves the merge to a person.
-      if (ef.release?.state === 'merged') {
-        return { kind: 'rest', text: `${n}: merged into ${ef.release.branch}`, tab: 'board', since: 0 };
-      }
       return { kind: 'rest', text: `${n}: complete; ready to merge`, tab: 'board', since: 0 };
     case 'abandoned':
       return { kind: 'rest', text: `${n}: abandoned`, tab: 'history', since: 0 };
