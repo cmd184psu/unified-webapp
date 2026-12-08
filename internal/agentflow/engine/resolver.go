@@ -32,6 +32,7 @@ const DefaultResolverModel = "claude-sonnet-5-5"
 const (
 	resolverRef         = "resolver:"
 	eventTaskResolved   = "task.resolved"
+	eventTaskDeferred   = "task.deferred"
 	resolverInfraStrike = 2
 )
 
@@ -240,6 +241,21 @@ func (e *Engine) resolveTask(ctx context.Context, proj store.Project, ef model.E
 	// in the plan, which the engine cannot do any other way, and cannot collide.
 	holdAllow := out.Decision == "allow_files" && auto && !autoApplyAllow && !e.allowFilesIsFree(ctx, ef, t, out)
 	if out.Decision != "escalate" && ((!auto && !autoApplyAllow) || holdAllow) {
+		// An allow_files ruling for a file another task that has not passed lists never
+		// widens this task: the finding is parked on the task that owns the file (FR4, AC4).
+		if out.Decision == "allow_files" {
+			owner, file, err := e.unpassedFileOwner(ctx, ef, t, out.Files)
+			if err != nil {
+				return err
+			}
+			if owner.ID != 0 {
+				if err := e.deferAllowFiles(ctx, ef, t, owner, file, st, out); err != nil {
+					return err
+				}
+				return e.noteEffort(ctx, SystemActor, eventTaskResolved, ef.ID, resolvedEvent{Task: t.Key, Decision: out.Decision, Reason: out.Reason, Stage: st.ID,
+					AfterAttempt: last.ID, Model: st.Model, Backend: st.Backend, Advised: true})
+			}
+		}
 		// advise (the default): record the decision for the owner; the task stays halted
 		// until it is applied (POST .../tasks/{key}/resolution/apply).
 		by := st.Model + " on " + st.Backend
@@ -321,6 +337,22 @@ func (e *Engine) startResolver(ctx context.Context, proj store.Project, ef model
 func (e *Engine) applyResolution(ctx context.Context, ef model.Effort, t model.Task, last model.Attempt, st model.Stage, out schema.ResolverOut) error {
 	s := e.deps.Store
 	by := st.Model + " on " + st.Backend
+	if out.Decision == "allow_files" {
+		// A file another task that has not passed lists is that task's work: this ruling
+		// can not widen its task to it. The finding is parked on the task that owns the
+		// file, and the decision stays advice, so applying it again refuses the same way.
+		owner, file, err := e.unpassedFileOwner(ctx, ef, t, out.Files)
+		if err != nil {
+			return err
+		}
+		if owner.ID != 0 {
+			if err := e.deferAllowFiles(ctx, ef, t, owner, file, st, out); err != nil {
+				return err
+			}
+			return e.noteEffort(ctx, SystemActor, eventTaskResolved, ef.ID, resolvedEvent{Task: t.Key, Decision: out.Decision, Reason: out.Reason, Stage: st.ID,
+				AfterAttempt: last.ID, Model: st.Model, Backend: st.Backend, Advised: true})
+		}
+	}
 	ev := resolvedEvent{Task: t.Key, Decision: out.Decision, Reason: out.Reason, Stage: st.ID, AfterAttempt: last.ID, Model: st.Model, Backend: st.Backend, Applied: out.Decision != "escalate"}
 	evidence := strings.Join(out.Evidence, ", ")
 	var err error
@@ -330,11 +362,7 @@ func (e *Engine) applyResolution(ctx context.Context, ef model.Effort, t model.T
 	case "override_finding":
 		err = s.AmendTaskPrompt(ctx, SystemActor, t.ID, fmt.Sprintf("Out of scope for this task (resolver %s, evidence %s): the review finding %q. %s A reviewer must not fail this task on it.", by, evidence, out.Finding, out.Reason))
 	case "allow_files":
-		var files []string
-		for _, f := range out.Files {
-			files = append(files, strings.TrimPrefix(strings.TrimSpace(f.Path), "./"))
-		}
-		err = s.AllowTaskFiles(ctx, SystemActor, t.ID, files)
+		err = s.AllowTaskFiles(ctx, SystemActor, t.ID, resolverFiles(out))
 	case "split":
 		defs := make([]model.TaskDef, 0, len(out.Tasks))
 		for i, nt := range out.Tasks {
@@ -489,29 +517,108 @@ func (e *Engine) Resolutions(ctx context.Context, effort int64, key string) ([]R
 const maxFreeAllowFiles = 3
 
 // allowFilesIsFree reports whether an allow_files ruling asks for few files, all
-// inside the repository, none of which another task of the effort lists.
+// inside the repository, none of which another task of the effort that has not
+// passed lists. A passed task's files are settled work, so they do not block it.
 func (e *Engine) allowFilesIsFree(ctx context.Context, ef model.Effort, t model.Task, out schema.ResolverOut) bool {
 	if len(out.Files) == 0 || len(out.Files) > maxFreeAllowFiles {
 		return false
 	}
-	tasks, err := e.deps.Store.ListTasks(ctx, ef.ID)
-	if err != nil {
-		return false
-	}
-	owned := map[string]bool{}
-	for _, o := range tasks {
-		if o.ID == t.ID {
-			continue
-		}
-		for _, f := range o.FilesTouched {
-			owned[strings.TrimPrefix(strings.TrimSpace(f), "./")] = true
-		}
-	}
-	for _, f := range out.Files {
-		path := strings.TrimPrefix(strings.TrimSpace(f.Path), "./")
-		if path == "" || strings.HasPrefix(path, "/") || strings.HasPrefix(path, "../") || strings.Contains(path, "/../") || owned[path] {
+	for _, f := range resolverFiles(out) {
+		if f == "" || strings.HasPrefix(f, "/") || strings.HasPrefix(f, "../") || strings.Contains(f, "/../") {
 			return false
 		}
 	}
-	return true
+	owner, _, err := e.unpassedFileOwner(ctx, ef, t, out.Files)
+	return err == nil && owner.ID == 0
+}
+
+// resolverFiles is the paths an allow_files ruling asks for, cleaned the way the
+// store keeps files_touched.
+func resolverFiles(out schema.ResolverOut) []string {
+	files := make([]string, 0, len(out.Files))
+	for _, f := range out.Files {
+		files = append(files, strings.TrimPrefix(strings.TrimSpace(f.Path), "./"))
+	}
+	return files
+}
+
+// unpassedFileOwner is the first task other than t that has not passed and lists
+// one of files, with the file it lists (FR4, AC4). The zero task means no other
+// task of the effort has not passed with that file.
+func (e *Engine) unpassedFileOwner(ctx context.Context, ef model.Effort, t model.Task, files []schema.NeededFile) (model.Task, string, error) {
+	paths := map[string]bool{}
+	for _, f := range files {
+		if p := strings.TrimPrefix(strings.TrimSpace(f.Path), "./"); p != "" {
+			paths[p] = true
+		}
+	}
+	if len(paths) == 0 {
+		return model.Task{}, "", nil
+	}
+	tasks, err := e.deps.Store.ListTasks(ctx, ef.ID)
+	if err != nil {
+		return model.Task{}, "", err
+	}
+	status, err := e.TaskStatuses(ctx, ef.Project, ef.ID)
+	if err != nil {
+		return model.Task{}, "", err
+	}
+
+	for _, o := range tasks {
+		if o.ID == t.ID || status[o.Key] == model.StatusPassed {
+			continue
+		}
+		for _, f := range o.FilesTouched {
+			if p := strings.TrimPrefix(strings.TrimSpace(f), "./"); paths[p] {
+				return o, p, nil
+			}
+		}
+	}
+	return model.Task{}, "", nil
+}
+
+// deferredFinding is one reviewer finding parked on another task: the task it was
+// raised on needed a file that task lists, and the task that owns the file has not
+// passed, so the finding is that task's work.
+type deferredFinding struct {
+	Task    string `json:"task"`
+	Owner   string `json:"owner"`
+	File    string `json:"file"`
+	Finding string `json:"finding,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+	Stage   int64  `json:"stage,omitempty"`
+	Model   string `json:"model,omitempty"`
+	Backend string `json:"backend,omitempty"`
+}
+
+// deferAllowFiles refuses an allow_files ruling for a file another unpassed task
+// lists: the finding goes onto that task's prompt and the deferral is recorded on
+// the effort, naming it (FR4).
+func (e *Engine) deferAllowFiles(ctx context.Context, ef model.Effort, t model.Task, owner model.Task, file string, st model.Stage, out schema.ResolverOut) error {
+	s := e.deps.Store
+	by := st.Model + " on " + st.Backend
+	finding := out.Finding
+	if finding == "" {
+		finding = out.Reason
+	}
+	reason := fmt.Sprintf("the resolver (%s) advises allow_files for %s, which %s lists and has not passed: the finding is parked on %s.", by, file, owner.Key, owner.Key)
+	evs, err := e.effortEvents(ctx, ef.ID, eventTaskDeferred)
+	if err != nil {
+		return err
+	}
+	for _, ev := range evs {
+		var d deferredFinding
+		if json.Unmarshal([]byte(ev.DetailJSON), &d) == nil && d.Task == t.Key && d.Owner == owner.Key && d.File == file {
+			return s.SetWaitingReason(ctx, t.ID, reason) // already parked on that task
+		}
+	}
+	if err := s.AmendTaskPrompt(ctx, SystemActor, owner.ID, fmt.Sprintf("Deferred from %s (resolver %s, evidence %s): the finding %q needs %s, which this task lists. This task does that work; %s does not widen to it.",
+		t.Key, by, strings.Join(out.Evidence, ", "), finding, file, t.Key)); err != nil {
+		return err
+	}
+	if err := e.noteEffort(ctx, SystemActor, eventTaskDeferred, ef.ID, deferredFinding{Task: t.Key, Owner: owner.Key, File: file,
+		Finding: finding, Reason: out.Reason, Stage: st.ID, Model: st.Model, Backend: st.Backend}); err != nil {
+		return err
+	}
+	return s.SetWaitingReason(ctx, t.ID, reason)
 }

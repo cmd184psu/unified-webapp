@@ -185,6 +185,106 @@ func TestAF13_AdviseModeWaitsForTheOwnerToApply(t *testing.T) {
 	}
 }
 
+// FR4, AC4: a finding on T1 that needs a file T2 lists cannot widen T1 while T2 has not
+// passed; the deferral names T2 and the finding is parked on T2, and applying the advice
+// by hand refuses the same way.
+func TestFR4_AnUnpassedTasksFileIsRefusedAndTheFindingIsParkedOnIt(t *testing.T) {
+	ctx := context.Background()
+	allow := `{"decision":"allow_files","reason":"the finding needs the helper","evidence":["src/extra.go:1"],"finding":"the helper is missing","files":[{"path":"src/extra.go","reason":"helper"}]}`
+	for _, autoAllow := range []string{"off", "on"} {
+		t.Run("auto_allow_files "+autoAllow, func(t *testing.T) {
+			defs := chainDefs()[:2]
+			defs[1].FilesTouched = []string{"src/extra.go"}
+			c := newChainRun(t, nil, defs)
+			c.addBackend("big", 2, false, false, "claude-sonnet-5-5")
+			c.candidates("global", "", "resolver", "big/claude-sonnet-5-5")
+			c.setLimits(map[string]string{"resolver_mode": "auto", "auto_allow_files": autoAllow})
+			c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork}, runner.Step{Reply: workerOK, Edit: writeWork})
+			c.fake.Script("reviewer", runner.Step{Reply: reviewPhasePlayers1}, runner.Step{Reply: reviewPhasePlayers2}, runner.Step{Reply: allow}, runner.Step{Reply: reviewPass})
+			c.run()
+			waitFor(t, "the deferral", func() bool {
+				tk, _ := c.st.GetTask(ctx, c.tasks[0].ID)
+				return strings.Contains(tk.WaitingReason, "parked on T2")
+			})
+			time.Sleep(200 * time.Millisecond)
+			tk, _ := c.st.GetTask(ctx, c.tasks[0].ID)
+			for _, f := range tk.FilesTouched {
+				if f == "src/extra.go" {
+					t.Fatalf("T1 widened to a file T2 lists: %v", tk.FilesTouched)
+				}
+			}
+			if n := len(c.attempts(0)); n != 2 {
+				t.Fatalf("attempts = %d: a refused ruling must not retry the task", n)
+			}
+			owner, _ := c.st.GetTask(ctx, c.tasks[1].ID)
+			if !strings.Contains(owner.Prompt, "Deferred from T1") || !strings.Contains(owner.Prompt, "the helper is missing") || !strings.Contains(owner.Prompt, "src/extra.go") {
+				t.Fatalf("the finding is not parked on T2: %q", owner.Prompt)
+			}
+			deferred := func() [][]byte {
+				t.Helper()
+				evs, err := c.eng.effortEvents(ctx, c.effort, eventTaskDeferred)
+				if err != nil {
+					t.Fatal(err)
+				}
+				out := make([][]byte, 0, len(evs))
+				for _, ev := range evs {
+					out = append(out, []byte(ev.DetailJSON))
+				}
+				return out
+			}
+			evs := deferred()
+			if len(evs) != 1 || !strings.Contains(string(evs[0]), `"owner":"T2"`) || !strings.Contains(string(evs[0]), `"task":"T1"`) || !strings.Contains(string(evs[0]), "src/extra.go") {
+				t.Fatalf("deferred events = %q", evs)
+			}
+			if _, err := c.eng.ApplyResolution(ctx, "owner", tk.ID); err != nil {
+				t.Fatal(err)
+			}
+			tk, _ = c.st.GetTask(ctx, tk.ID)
+			for _, f := range tk.FilesTouched {
+				if f == "src/extra.go" {
+					t.Fatal("applying the advice widened T1 to a file T2 lists")
+				}
+			}
+			if n := len(deferred()); n != 1 {
+				t.Fatalf("deferred events after apply = %d, want the same one deferral", n)
+			}
+			if n := len(c.attempts(0)); n != 2 {
+				t.Fatalf("attempts after apply = %d, want 2", n)
+			}
+		})
+	}
+}
+
+// A passed task's files are settled work: a later task may take one.
+func TestFR4_APassedTasksFileDoesNotBlockARuling(t *testing.T) {
+	ctx := context.Background()
+	allow := `{"decision":"allow_files","reason":"needs the helper","evidence":["src/extra.go:1"],"files":[{"path":"src/extra.go","reason":"helper"}]}`
+	defs := chainDefs()[:2]
+	defs[1].FilesTouched = []string{"src/extra.go"}
+	c := newChainRun(t, nil, defs)
+	c.addBackend("big", 2, false, false, "claude-sonnet-5-5")
+	c.candidates("global", "", "resolver", "big/claude-sonnet-5-5")
+	c.setLimits(map[string]string{"resolver_mode": "auto"})
+	owner := c.tasks[1]
+	att, err := c.st.StartAttempt(ctx, owner.ID, model.AttemptNormal, t.TempDir(), "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.st.FinishAttempt(ctx, att.ID, model.OutcomePassed, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork}, runner.Step{Reply: workerOK, Edit: writeWork}, runner.Step{Reply: workerOK, Edit: writeWork})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPhasePlayers1}, runner.Step{Reply: reviewPhasePlayers2}, runner.Step{Reply: allow}, runner.Step{Reply: reviewPass})
+	c.run()
+	waitFor(t, "the task to pass after the file was allowed", func() bool { return c.taskStatus() == model.StatusPassed })
+	if evs, _ := c.eng.effortEvents(ctx, c.effort, eventTaskDeferred); len(evs) != 0 {
+		t.Fatalf("a passed task's file was deferred: %+v", evs)
+	}
+	if n := len(c.attempts(0)); n != 3 {
+		t.Fatalf("attempts = %d, want 3", n)
+	}
+}
+
 // resolver_mode off: no resolver stage; a stuck task goes to the owner as before.
 func TestAF13_OffModeRunsNoResolver(t *testing.T) {
 	c := newChainRun(t, nil, chainDefs()[:1])
