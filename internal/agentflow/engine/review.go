@@ -119,7 +119,7 @@ func (e *Engine) RunReview(ctx context.Context, id int64) (model.Review, error) 
 		}
 	}
 	for {
-			v, verr := e.newView(ctx)
+		v, verr := e.newView(ctx)
 		if verr != nil {
 			return fail(verr)
 		}

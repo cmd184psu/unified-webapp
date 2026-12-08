@@ -122,7 +122,7 @@ type view struct {
 	families *model.Families
 	// Families is an exported alias of families for callers and tests.
 	Families *model.Families
-	free map[string]int
+	free     map[string]int
 	// down are the backends in their unreachable cooldown (MB7).
 	down map[string]bool
 	// resting maps a backend under a duty cap (H20) that is resting to the time

@@ -251,3 +251,42 @@ func TestCleanEffortQueuedRefusal(t *testing.T) {
 		t.Fatalf("script should not have been written while queued: %s", scriptPath)
 	}
 }
+
+// A release-review checkout of a candidate that never reached the release branch
+// (a superseded one) is scratch: the cleaner removes it anyway.
+func TestCleanEffortRemovesReviewCheckoutOfASupersededCandidate(t *testing.T) {
+	ctx := context.Background()
+	h, effort, _ := obsoleteMergedFixture(t)
+	st := h.st
+	if err := st.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "on"}); err != nil {
+		t.Fatal(err)
+	}
+	proj, err := st.GetProject(ctx, "proj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A commit on main that the release branch does not contain.
+	gitT(t, proj.RepoPath, "switch", "-q", "main")
+	writeFile(t, filepath.Join(proj.RepoPath, "superseded.txt"), "never released\n")
+	gitT(t, proj.RepoPath, "add", ".")
+	gitT(t, proj.RepoPath, "commit", "-qm", "superseded candidate")
+	superseded := gitT(t, proj.RepoPath, "rev-parse", "HEAD")
+	gitT(t, proj.RepoPath, "switch", "-q", "release")
+	sg, err := st.CreateStage(ctx, store.StageSpec{Effort: effort, Role: "reviewer", Backend: "b", Model: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.FinishStage(ctx, sg.ID, model.OutcomePassed, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	wt, err := h.eng.deps.Git.AddReviewWorktree(ctx, proj.RepoPath, proj.Slug, releaseWorktreeName(sg.ID), superseded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.eng.cleanEffort(ctx, effort); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(wt.Path); !os.IsNotExist(err) {
+		t.Fatalf("review checkout of a superseded candidate remains: %v", err)
+	}
+}

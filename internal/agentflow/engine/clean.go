@@ -214,14 +214,8 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64, opts ...any) err
 					if g == nil {
 						return os.RemoveAll(rp)
 					}
-					if !abandoned && releaseBranch != "" {
-						if hi, herr := g.Head(ctx, rp); herr == nil && strings.TrimSpace(hi.Commit) != "" {
-							ok, aerr := gitAncestor(ctx, proj.RepoPath, hi.Commit, "refs/heads/"+releaseBranch)
-							if aerr != nil || !ok {
-								return fmt.Errorf("worktree HEAD %s is not reachable from release branch %s", hi.Commit, releaseBranch)
-							}
-						}
-					}
+					// A release-review checkout is disposable scratch, often of a superseded
+					// candidate that never reached the release branch: no reachability check.
 					err := g.RemoveReviewWorktree(ctx, proj.RepoPath, rp)
 					if errors.Is(err, gitsvc.ErrNotRegistered) {
 						return nil
