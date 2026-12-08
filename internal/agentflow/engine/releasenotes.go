@@ -2,9 +2,11 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
@@ -123,14 +125,60 @@ func (e *Engine) writeReleaseNotesImpl(ctx context.Context, p store.Project, ef 
 	dir := filepath.Join(wt.Path, "docs", "releases")
 	name := releaseNotesFileName(ef)
 	path := filepath.Join(dir, name)
-	// Leave an existing file as it is so a retry adds nothing.
-	if _, err := os.Stat(path); err == nil {
+	markers := e.releaseNotesMarkers(ctx, ef.ID)
+
+	// Read any existing file so a retry or an inherited title-derived path
+	// preserves prior notes instead of being discarded.
+	existing, readErr := os.ReadFile(path)
+	fileExists := readErr == nil
+
+	if fileExists {
+		content := string(existing)
+		// Only touch the file when there are markers to add that are missing.
+		needAdd := false
+		for _, m := range markers {
+			if !strings.Contains(content, m) {
+				needAdd = true
+				break
+			}
+		}
+		if !needAdd || len(markers) == 0 {
+			return nil
+		}
+		if !strings.Contains(content, "## Work not delivered") {
+			content = strings.TrimRight(content, "\n") + "\n\n## Work not delivered\n\n" + strings.Join(markers, "\n") + "\n"
+		} else {
+			var missing []string
+			for _, m := range markers {
+				if !strings.Contains(content, m) {
+					missing = append(missing, m)
+				}
+			}
+			if len(missing) > 0 {
+				content = strings.TrimRight(content, "\n") + "\n" + strings.Join(missing, "\n") + "\n"
+			}
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			return err
+		}
+		_, err = g.CommitAll(ctx, p.RepoPath, wt.Path, "Add release notes for effort "+fmt.Sprint(ef.ID), gitsvc.Trailers{Task: "release", Attempt: 1})
+		if err != nil && err != gitsvc.ErrNothingToCommit {
+			return err
+		}
 		return nil
 	}
+
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	content := fmt.Sprintf("# Release notes: %s\n\n## What changed\n\n%s\n\n## Upgrade notes\n\nNone.\n\n## Issue\n\n%d\n", ef.Title, ef.Title, ef.ID)
+	// Surface work-not-delivered markers recorded by skipped overrides (D5).
+	if len(markers) > 0 {
+		content += "\n## Work not delivered\n\n" + strings.Join(markers, "\n") + "\n"
+	}
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		return err
 	}
@@ -139,4 +187,55 @@ func (e *Engine) writeReleaseNotesImpl(ctx context.Context, p store.Project, ef 
 		return err
 	}
 	return nil
+}
+
+// releaseNotesMarkers collects work-not-delivered markers recorded for tasks in
+// the effort that were overridden with skip (D5).
+func (e *Engine) releaseNotesMarkers(ctx context.Context, effortID int64) []string {
+	s := e.deps.Store
+	tasks, err := s.ListTasks(ctx, effortID)
+	if err != nil {
+		return nil
+	}
+	var markers []string
+	seen := map[string]bool{}
+	for _, t := range tasks {
+		// Only tasks overridden with skip contribute a marker; an ordinary
+		// worker progress note containing the phrase is not a skip. Release
+		// notes list only task.work_skipped events.
+		skipped := false
+		var reason string
+		evs, err := s.ListEvents(ctx, "task", strconv.FormatInt(t.ID, 10), 1000000)
+		if err == nil {
+			for _, ev := range evs {
+				if ev.Action == "task.work_skipped" {
+					skipped = true
+					// Extract the reason if present.
+					var detail map[string]any
+					if json.Unmarshal([]byte(ev.DetailJSON), &detail) == nil {
+						if r, ok := detail["reason"].(string); ok && strings.TrimSpace(r) != "" {
+							reason = strings.TrimSpace(r)
+						}
+					}
+					break
+				}
+			}
+		}
+		if !skipped {
+			continue
+		}
+		// Render markers directly from task.work_skipped event payloads; an
+		// ordinary progress entry containing the phrase must not replace the
+		// recorded reason (D5).
+		markerText := "work not delivered (overridden)"
+		if reason != "" {
+			markerText = "work not delivered (overridden): " + reason
+		}
+		m := "- " + t.Key + ": " + markerText
+		if !seen[m] {
+			seen[m] = true
+			markers = append(markers, m)
+		}
+	}
+	return markers
 }

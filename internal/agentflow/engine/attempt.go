@@ -238,7 +238,18 @@ func (e *Engine) advanceAttempt(ctx context.Context, c *chain) (bool, error) {
 		if e.seatResultWaits(ctx, stages[len(stages)-1]) {
 			return false, nil
 		}
-		return true, e.finishAttempt(ctx, c, model.OutcomeAbandoned)
+		// An explicitly delivered attempt (override with deliver) must be
+		// allowed to finish through its merge stage even when the project is
+		// stopped: abandoning it here would discard a merge that already
+		// landed and leave the dependency unsatisfied. The merge stage is
+		// terminal for the attempt, so processing it dispatches no new tasks.
+		// Scope this exemption to merges explicitly queued by Override with
+		// deliver (see overrideDeliveryAttempts); an ordinary merge on a
+		// stopped project keeps the original abandon behaviour.
+		isDelivery := isOverrideDelivery(e, c.att.ID)
+		if !(isDelivery && stages[len(stages)-1].Role == "merge") {
+			return true, e.finishAttempt(ctx, c, model.OutcomeAbandoned)
+		}
 	}
 	last := stages[len(stages)-1]
 	if last.Outcome == OutcomeDiscarded {

@@ -9,6 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"sync"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/botchat"
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
@@ -19,6 +22,38 @@ import (
 // The operator's actions on halted work (AT9). Each one is audited with the
 // actor by the store call it makes (task.reset, queue.edit_task,
 // task.override) or, for AbandonEffort, by an effort.abandon event.
+
+// overrideDeliveryMu serialises override deliveries so two concurrent
+// deliveries of the same (or different) tasks cannot interleave their
+// commit/merge with each other.
+var overrideDeliveryMu sync.Mutex
+
+// overrideDeliveryByEngine records, per engine instance, the attempt IDs that
+// were explicitly queued for delivery by Override with action "deliver". Only
+// those attempts' merge stages are allowed to finish on a stopped project
+// (see advanceAttempt). Keying by engine instance avoids cross-test pollution
+// from package-global attempt IDs.
+var overrideDeliveryByEngine = map[*Engine]map[int64]struct{}{}
+var overrideDeliveryByEngineMu sync.Mutex
+
+func markOverrideDelivery(e *Engine, attID int64) {
+	overrideDeliveryByEngineMu.Lock()
+	defer overrideDeliveryByEngineMu.Unlock()
+	if overrideDeliveryByEngine[e] == nil {
+		overrideDeliveryByEngine[e] = map[int64]struct{}{}
+	}
+	overrideDeliveryByEngine[e][attID] = struct{}{}
+}
+
+func isOverrideDelivery(e *Engine, attID int64) bool {
+	overrideDeliveryByEngineMu.Lock()
+	defer overrideDeliveryByEngineMu.Unlock()
+	if overrideDeliveryByEngine[e] == nil {
+		return false
+	}
+	_, ok := overrideDeliveryByEngine[e][attID]
+	return ok
+}
 
 // locateTask finds a task in its project's active effort.
 func (e *Engine) locateTask(ctx context.Context, id int64) (store.Project, model.Effort, model.Task, error) {
@@ -174,7 +209,21 @@ func (e *Engine) EditTaskAndResume(ctx context.Context, actor string, effort int
 // Override marks a halted task passed by a human decision (AT9). Its
 // dependents unblock, and the effort completes if it was the last open task.
 // The task's worktree and branch are removed; its work is not merged.
-func (e *Engine) Override(ctx context.Context, actor string, task int64, reason string) error {
+func (e *Engine) Override(ctx context.Context, actor string, task int64, reason string, action ...string) error {
+	chosen := ""
+	if len(action) > 0 && action[0] != "" {
+		chosen = strings.ToLower(strings.TrimSpace(action[0]))
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "overridden by operator"
+	}
+	switch chosen {
+	case "", "deliver", "skip", "cancel":
+	default:
+		return fmt.Errorf("task %d: unknown override action %q: %w", task, chosen, store.ErrConflict)
+	}
+
 	s := e.deps.Store
 	proj, ef, t, err := e.locateTask(ctx, task)
 	if err != nil {
@@ -191,14 +240,251 @@ func (e *Engine) Override(ctx context.Context, actor string, task int64, reason 
 	if st := status[t.Key]; !st.Halted() {
 		return fmt.Errorf("task %d is %s, not halted: %w", task, st, store.ErrConflict)
 	}
-	if err := s.OverrideTask(ctx, actor, task, reason); err != nil {
+
+	// cancel: end the override request without changing task or work state.
+	if chosen == "cancel" {
+		return nil
+	}
+
+	// Dependents of this task.
+	tasks, err := s.ListTasks(ctx, ef.ID)
+	if err != nil {
 		return err
+	}
+	var dependents []model.Task
+	for _, o := range tasks {
+		for _, d := range o.DependsOn {
+			if d == t.Key {
+				dependents = append(dependents, o)
+				break
+			}
+		}
+	}
+
+	// Undelivered work: detected from Git state (pending worktree changes or
+	// task commits absent from integration), not from attempt history.
+	atts, err := s.ListAttempts(ctx, task)
+	if err != nil {
+		return err
+	}
+	hasUndelivered := false
+	if e.deps.Git != nil {
+		wt := e.taskWorktreePath(proj.Slug, ef.ID, t)
+		if info, err := os.Stat(wt); err == nil && info.IsDir() {
+			base := ""
+			if b, rerr := os.ReadFile(e.baseCommitFile(t.ID)); rerr == nil {
+				base = strings.TrimSpace(string(b))
+			}
+			if base == "" {
+				hasUndelivered = true
+			} else {
+				clean, cerr := e.deps.Git.CleanAt(ctx, proj.RepoPath, wt, base)
+				if cerr != nil || !clean {
+					hasUndelivered = true
+				}
+			}
+		}
+		branch := gitsvc.TaskBranch(effortName(ef.ID), taskName(t))
+		intBranch := ef.IntegrationBranch
+		if intBranch != "" {
+			anc, aerr := gitAncestor(ctx, proj.RepoPath, "refs/heads/"+branch, "refs/heads/"+intBranch)
+			if aerr == nil && !anc {
+				hasUndelivered = true
+			}
+		}
+	} else {
+		hasUndelivered = len(atts) > 0
+		if hasUndelivered {
+			last := atts[len(atts)-1]
+			if last.Outcome == model.OutcomePassed || last.Outcome == model.OutcomeAbandoned {
+				hasUndelivered = false
+			}
+		}
+	}
+
+	if hasUndelivered && len(dependents) > 0 && chosen == "" {
+		return fmt.Errorf("task %d has undelivered work and dependents: choose deliver, skip or cancel: %w", task, store.ErrConflict)
+	}
+
+	// deliver: hand the last attempt's verified work to the engine's merge step
+	// (submitMerge), which already serialises merges on the merge lane. Override
+	// returns once the merge stage is queued; the normal pipeline finishes the
+	// attempt. Delivery requires a passing verification for the work being
+	// delivered, plus an unchanged (clean) worktree whose HEAD is the commit
+	// verify ran on; otherwise refuse with a conflict error naming the
+	// condition that failed.
+	delivered := false
+	if chosen == "deliver" {
+		if e.deps.Git == nil || len(atts) == 0 {
+			return fmt.Errorf("task %d: delivery requires a passing verification: %w", task, store.ErrConflict)
+		}
+		last := atts[len(atts)-1]
+		stages, err := s.ListAttemptStages(ctx, last.ID)
+		if err != nil {
+			return err
+		}
+		// Only the last verify stage authorizes delivery; an earlier pass must
+		// not authorize changes made afterward.
+		lastVerifyIdx := -1
+		for i, st := range stages {
+			if st.Role == "verify" {
+				lastVerifyIdx = i
+			}
+		}
+		if lastVerifyIdx < 0 || !verifyPassed(stages[lastVerifyIdx]) {
+			return fmt.Errorf("task %d: delivery requires a passing verification: %w", task, store.ErrConflict)
+		}
+		vs := stages[lastVerifyIdx]
+		wt := e.taskWorktreePath(proj.Slug, ef.ID, t)
+		if vs.InputHash == "" {
+			return fmt.Errorf("task %d: delivery requires HEAD to be the verified commit: %w", task, store.ErrConflict)
+		}
+		// Worktree must be clean (no uncommitted changes).
+		head, herr := e.deps.Git.Head(ctx, wt)
+		if herr != nil {
+			return fmt.Errorf("task %d: delivery requires a clean worktree: %w", task, store.ErrConflict)
+		}
+		clean, cerr := e.deps.Git.CleanAt(ctx, proj.RepoPath, wt, head.Commit)
+		if cerr != nil || !clean {
+			return fmt.Errorf("task %d: delivery requires a clean worktree: %w", task, store.ErrConflict)
+		}
+		// HEAD must be the commit that verify ran on.
+		cur, ihErr := e.stageInputHash(ctx, proj.Slug, vs)
+		if ihErr != nil || cur != vs.InputHash {
+			return fmt.Errorf("task %d: delivery requires HEAD to be the verified commit: %w", task, store.ErrConflict)
+		}
+
+		// Reopen the (closed) attempt so the normal pipeline can advance it
+		// through the merge stage. Preserve its prior state if queueing fails.
+		reopened := false
+		priorOutcome := last.Outcome
+		priorFingerprint := last.Fingerprint
+
+		// Serialize reopening the attempt and queuing the merge with the
+		// engine's Advance lock so Advance cannot process the reopened
+		// attempt's previous stage during the handoff.
+		e.advMu.Lock()
+		if priorOutcome != "" {
+			if err := s.WithTx(ctx, func(tx *sql.Tx) error {
+				res, err := tx.ExecContext(ctx, `UPDATE attempts SET outcome = '', fingerprint = '', finished = 0 WHERE id = ? AND outcome != ''`, last.ID)
+				if err != nil {
+					return err
+				}
+				if n, _ := res.RowsAffected(); n == 0 {
+					return fmt.Errorf("attempt %d: %w", last.ID, store.ErrConflict)
+				}
+				return nil
+			}); err != nil {
+				e.advMu.Unlock()
+				return err
+			}
+			reopened = true
+		}
+
+		overrideDeliveryMu.Lock()
+		if _, _, err := e.ensureIntegration(ctx, proj, ef.ID); err != nil {
+			if reopened {
+				_ = s.FinishAttempt(ctx, last.ID, priorOutcome, priorFingerprint, last.ReviewerModel)
+			}
+			overrideDeliveryMu.Unlock()
+			e.advMu.Unlock()
+			return err
+		}
+		ch := &chain{proj: proj, eff: ef, task: t, att: last, stages: stages}
+		if err := e.submitMerge(ctx, ch, vs); err != nil {
+			if reopened {
+				_ = s.FinishAttempt(ctx, last.ID, priorOutcome, priorFingerprint, last.ReviewerModel)
+			}
+			overrideDeliveryMu.Unlock()
+			e.advMu.Unlock()
+			return err
+		}
+		markOverrideDelivery(e, last.ID)
+		overrideDeliveryMu.Unlock()
+		e.advMu.Unlock()
+
+		delivered = true
+
+		// Queueing succeeded: return success before any fallible post-queue
+		// update or synchronous advancement. The normal pipeline finishes the
+		// attempt and merges.
+		_ = s.SetWaitingReason(ctx, task, "")
+		e.runs.kick()
+		return nil
+	}
+
+	// skip: record a work-not-delivered marker shown to dependents and in the
+	// release notes, atomically with the override.
+	skipRecorded := false
+	if chosen == "skip" {
+		depIDs := make([]int64, 0, len(dependents))
+		for _, dep := range dependents {
+			depIDs = append(depIDs, dep.ID)
+		}
+		marker := "work not delivered (overridden): " + reason
+		note := "Note: dependency " + t.Key + " was overridden with work not delivered."
+		if err := s.WithTx(ctx, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO progress_log (task, attempt, entry, at) VALUES (?, ?, ?, ?)`, task, nil, marker, time.Now().UnixMilli()); err != nil {
+				return err
+			}
+			for _, depID := range depIDs {
+				res, err := tx.ExecContext(ctx, `UPDATE tasks SET prompt = prompt || ? WHERE id = ?`, "\n\n"+strings.TrimSpace(note), depID)
+				if err != nil {
+					return err
+				}
+				if n, _ := res.RowsAffected(); n == 0 {
+					return fmt.Errorf("task %d: %w", depID, store.ErrNotFound)
+				}
+				if _, err := store.AppendEvent(tx, actor, "task.prompt_amended", "task", strconv.FormatInt(depID, 10), map[string]any{"text": note}); err != nil {
+					return err
+				}
+			}
+			var tc int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks WHERE id = ?`, task).Scan(&tc); err != nil {
+				return err
+			}
+			if tc == 0 {
+				return fmt.Errorf("task %d: %w", task, store.ErrNotFound)
+			}
+			var n int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM overrides WHERE task = ?`, task).Scan(&n); err != nil {
+				return err
+			}
+			if n > 0 {
+				return fmt.Errorf("task %d is already overridden: %w", task, store.ErrConflict)
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO overrides (task, actor, reason, at) VALUES (?, ?, ?, ?)`, task, actor, reason, time.Now().UnixMilli()); err != nil {
+				return err
+			}
+			if _, err := store.AppendEvent(tx, actor, "task.override", "task", strconv.FormatInt(task, 10), map[string]any{
+				"action": "skip", "marker": "work not delivered", "reason": reason,
+			}); err != nil {
+				return err
+			}
+			if _, err := store.AppendEvent(tx, actor, "task.work_skipped", "task", strconv.FormatInt(task, 10), map[string]any{
+				"task": t.Key, "reason": reason,
+			}); err != nil {
+				return err
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		skipRecorded = true
+	}
+
+	if !skipRecorded && !delivered {
+		if err := s.OverrideTask(ctx, actor, task, reason); err != nil {
+			return err
+		}
 	}
 	if err := s.SetWaitingReason(ctx, task, ""); err != nil {
 		return err
 	}
-	if err := e.removeTaskWork(ctx, proj, ef, t); err != nil {
-		return err
+	if chosen != "deliver" {
+		if err := e.removeTaskWork(ctx, proj, ef, t); err != nil {
+			return err
+		}
 	}
 	// Completes the effort when this was the last task; a failure here is
 	// repeated by the next reconcile tick.
