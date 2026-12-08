@@ -16,7 +16,7 @@ export function mergeCard(ef: Merged, git: GitCommands | null, copy: (text: stri
   const release = ef.release ?? git?.release;
   if (release) {
     const { state, branch, candidate, reason } = release;
-    const heading = { merged: 'Merged locally', prepared: 'Local merge prepared', blocked: 'Local merge blocked' }[state];
+    const heading = { merged: 'Merged locally', prepared: 'Local merge prepared', blocked: 'Local merge blocked', verifying: 'Local merge verifying', reviewing: 'Local merge reviewing' }[state];
     return h('div', { class: 'merge-card', attrs: { 'data-role': 'git-commands' } },
       h('h4', { text: heading }),
       h('p', { text: ef.title }),
