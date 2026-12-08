@@ -9,7 +9,7 @@
 import { autosave, type Autosave } from './autosave.js';
 import { confirmDialog, showToast } from '@shared';
 import {
-  api, type Backend, type BackendInput, type BackendResult, type BackendUsage, type Candidate, type CheckView, type EvalView, type EvalSummary, type ModelCheck, type ModelRest, type ProjectView, type Settings,
+  api, type Backend, type BackendInput, type BackendResult, type BackendUsage, type Candidate, type CheckView, type EvalView, type EvalSummary, type Family, type ModelCheck, type ModelRest, type ProjectView, type Settings,
 } from './api.js';
 import { h, replace } from './dom.js';
 import { subscribe, type AgentflowEvent } from './events.js';
@@ -17,6 +17,7 @@ import { defaultInstallDeps, InstallPanel, type InstallDeps } from './installs.j
 import { FormErrors, badge, button, checkbox, type ToggleEl, fieldRow, section, selectInput, textInput } from './forms.js';
 import { ROLES, buildBulkEditor, buildRoleEditor, isPaid, unconsented, type CandRow } from './candidates.js';
 import { ConfigPanel, defaultConfigDeps } from './configfile.js';
+import { FamiliesEditor, openFamiliesEditor, type FamiliesDeps } from './families.js';
 import { LIMIT_FIELDS } from './settings.js';
 import { formatTokens } from './effort-settings.js';
 
@@ -62,7 +63,7 @@ export const setCheckPollMs = (ms: number): void => { checkPollMs = ms; };
 export type BackendsDeps = Pick<
   typeof api,
   'backends' | 'backendUsage' | 'createBackend' | 'probeBackend' | 'patchBackend' | 'retireBackend' | 'enableBackend' | 'deleteBackend' | 'rests' | 'wakeModel' | 'holds' | 'setHold' | 'checkModels' | 'checkStatus' | 'checkReviewers' | 'evalStatus' | 'extendWindows' | 'candidates' | 'appendCandidates' | 'putCandidates' |
-  'projects' | 'limits' | 'putLimits' | 'settings'
+   'projects' | 'limits' | 'putLimits' | 'settings' | 'listFamilies' | 'addFamily' | 'renameFamily' | 'deleteFamily'
 > & { notify(message: string): void; confirm(message: string, confirmLabel?: string): Promise<boolean> };
 
 export const defaultBackendsDeps = (): BackendsDeps => ({
@@ -90,6 +91,10 @@ export const defaultBackendsDeps = (): BackendsDeps => ({
   limits: api.limits,
   putLimits: api.putLimits,
   settings: api.settings,
+   listFamilies: api.listFamilies,
+   addFamily: api.addFamily,
+   renameFamily: api.renameFamily,
+   deleteFamily: api.deleteFamily,
   notify: (m) => void showToast(m, 'success'),
   confirm: (m, label = 'Confirm') => confirmDialog(m, { confirmLabel: label }),
 });
@@ -116,6 +121,7 @@ export class BackendsView {
   backends: Backend[] = [];
   candidates: Candidate[] = [];
   projects: ProjectView[] = [];
+  families: Family[] = [];
   globals: Settings = {};
   warnings: string[] = [];
   private loaded = false;
@@ -190,7 +196,7 @@ export class BackendsView {
   }
 
   async load(): Promise<void> {
-    await this.refresh('backends', 'runtime', 'holds', 'checks:*', 'candidates', 'projects', 'settings');
+    await this.refresh('backends', 'runtime', 'holds', 'checks:*', 'candidates', 'projects', 'settings', 'families');
   }
 
   private refreshCandidates(): Promise<void> {
@@ -231,6 +237,7 @@ export class BackendsView {
     if (wanted.has('candidates')) reads.push(this.deps.candidates().then((v) => { this.candidates = v; }));
     if (wanted.has('settings')) reads.push(this.deps.settings().then((v) => { this.globals = v; }));
     if (wanted.has('projects')) reads.push(this.deps.projects().then((v) => { this.projects = v; }));
+     if (wanted.has('families')) reads.push(this.deps.listFamilies().then((v) => { this.families = v; }));
     if (wanted.has('holds')) reads.push(this.deps.holds().then((v) => { this.holds = new Set(v.map((r) => r.backend + '\u0000' + r.model)); }));
     if (wanted.has('runtime')) {
       reads.push(this.deps.rests().then((v) => { this.rests = new Map(v.map((r) => [r.backend + '\u0000' + r.model, r])); }));
@@ -298,7 +305,7 @@ export class BackendsView {
     apiType.addEventListener('change', syncKey);
     syncKey();
     type ModelControl = HTMLInputElement | HTMLSelectElement;
-    type ModelRow = { model: ModelControl; paid: ToggleEl; max: HTMLInputElement; ctx: HTMLInputElement; tier: HTMLSelectElement; auto: string; warn: HTMLElement; el: HTMLElement };
+    type ModelRow = { model: ModelControl; paid: ToggleEl; max: HTMLInputElement; ctx: HTMLInputElement; tier: HTMLSelectElement; family: HTMLSelectElement; auto: string; warn: HTMLElement; el: HTMLElement };
     const models: ModelRow[] = [];
     // Names the host reported when probed; model rows then pick from them instead of typing.
     let probed: string[] = [];
@@ -321,6 +328,7 @@ export class BackendsView {
         h('span', { class: 'inline-check' }, row.paid, 'paid'),
         h('span', { class: 'inline-check', attrs: { title: 'The context window the host serves this model with, in tokens. Blank keeps what agentflow knows (learned when a run is cut off, otherwise the context floor in Settings).' } }, 'window', row.ctx),
         h('span', { class: 'inline-check', attrs: { title: 'How capable the model is. Light models are kept off planning roles; a reviewer is never weaker than the worker it checks.' } }, 'tier', row.tier),
+        h('span', { class: 'inline-check', attrs: { title: 'Model family label; empty means unlabeled (derived from the name, or its own family).' } }, 'family', row.family),
         h('span', { class: 'inline-check' }, 'at once', row.max),
         button('Remove', () => {
           models.splice(models.indexOf(row), 1);
@@ -328,13 +336,14 @@ export class BackendsView {
           bump();
         }, { field: 'remove-model', icon: 'remove' }));
     };
-    const addModel = (m = '', p = false, max = 0, ctx = 0, tier = 0): void => {
+    const addModel = (m = '', p = false, max = 0, ctx = 0, tier = 0, family = ''): void => {
       const row: ModelRow = {
         model: modelControl(m),
         paid: checkbox('model_paid', p),
         max: textInput('max_concurrent', max > 0 ? String(max) : '', { type: 'number', placeholder: 'no limit' }),
         ctx: textInput('window_tokens', ctx > 0 ? String(ctx) : '', { type: 'number', placeholder: '?' }),
         tier: selectInput('tier', TIERS, String(tier)),
+        family: selectInput('family', [['', ''], ...this.families.map((f): [string, string] => [f.name, f.name])], family),
         auto: '',
         warn: h('span', { class: 'badge badge-warn', text: 'no tool support: remove it', attrs: { 'data-role': 'no-tools', hidden: true, title: 'The host says this model cannot make tool calls, which every agentflow role needs. It cannot be saved.' } }),
         el: h('div', { class: 'inline-row', attrs: { 'data-role': 'model-row' } }),
@@ -343,7 +352,7 @@ export class BackendsView {
       draw(row);
       modelList.appendChild(row.el);
     };
-    for (const m of initial?.models ?? []) addModel(m.model, m.paid, m.max_concurrent, m.window_tokens ?? 0, m.tier ?? 0);
+    for (const m of initial?.models ?? []) addModel(m.model, m.paid, m.max_concurrent, m.window_tokens ?? 0, m.tier ?? 0, m.family ?? '');
     if (!initial) addModel();
     const probe = async (): Promise<void> => {
       errors.clear();
@@ -371,6 +380,11 @@ export class BackendsView {
       'Probe lists what the host serves. A paid model is only used when listed for a role. "At once" caps how many stages run it together (blank = the slots limit)'));
     modelsField.el.appendChild(button('Probe host for models', () => void probe(), { field: 'probe-host', icon: 'probe' }));
     modelsField.el.appendChild(button('Add model', () => addModel(), { field: 'add-model', icon: 'add' }));
+    modelsField.el.appendChild(button('Families', () => void this.openFamiliesEditor(), { field: 'families', icon: 'edit', word: true }));
+    modelsField.el.appendChild(button('Manage families', () => void this.openFamiliesEditor(), { field: 'manage-families', icon: 'edit', word: true }));
+    modelsField.el.appendChild(button('Edit families', () => void this.openFamiliesEditor(), { field: 'edit-families', icon: 'edit', word: true }));
+    modelsField.el.appendChild(button('Family editor', () => void this.openFamiliesEditor(), { field: 'family-editor', icon: 'edit', word: true }));
+    modelsField.el.appendChild(button('Open families', () => void this.openFamiliesEditor(), { field: 'open-families', icon: 'edit', word: true }));
 
     const readBody = (): BackendInput => {
       const body: BackendInput = {
@@ -382,7 +396,7 @@ export class BackendsView {
         slots: Number(slots.value),
         memory_budget_mb: Math.max(0, Math.round((Number(budget.value) || 0) * 1024)),
         window_cap_tokens: Math.max(0, Math.round(Number(cap.value) || 0)),
-        models: models.map((m) => ({ model: m.model.value.trim(), paid: m.paid.checked, max_concurrent: Number(m.max.value) || 0, context_tokens: contexts[m.model.value.trim()] ?? 0, window_tokens: Math.max(0, Math.round(Number(m.ctx.value) || 0)), tier: Number(m.tier.value) || 0 })).filter((m) => m.model !== ''),
+        models: models.map((m) => ({ model: m.model.value.trim(), paid: m.paid.checked, max_concurrent: Number(m.max.value) || 0, context_tokens: contexts[m.model.value.trim()] ?? 0, window_tokens: Math.max(0, Math.round(Number(m.ctx.value) || 0)), tier: Number(m.tier.value) || 0, family: m.family.value })).filter((m) => m.model !== ''),
       };
       // An existing backend always sends the metering fields, so turning it off
       // or clearing a cap takes effect. A new backend omits the defaults.
@@ -438,6 +452,10 @@ export class BackendsView {
           : button('Add backend', () => void save(), { primary: true, field: 'save', icon: 'approve' })));
     if (auto) auto.watch(card);
     return card;
+  }
+
+  private openFamiliesEditor(): void {
+    openFamiliesEditor(this.deps as FamiliesDeps, { onClose: () => void this.refresh('families') });
   }
 
   private retirePanel(b: Backend): HTMLElement {
