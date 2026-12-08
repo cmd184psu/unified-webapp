@@ -158,7 +158,8 @@ func (e *Engine) Advance(ctx context.Context) error {
 		return err
 	}
 	changed, peerErr := e.advancePeerResults(ctx)
-	errs := []error{recheckErr, peerErr}
+	dryErr := e.advanceDryReviews(ctx)
+	errs := []error{recheckErr, peerErr, dryErr}
 	for _, p := range projects {
 		ef, err := s.ActiveEffort(ctx, p.Slug)
 		if errors.Is(err, store.ErrNotFound) {
