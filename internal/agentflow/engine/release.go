@@ -17,14 +17,16 @@ import (
 )
 
 const (
-	eventReleasePrepared = "release.prepared"
-	eventReleaseBlocked  = "release.blocked"
-	eventReleaseMerged   = "release.merged"
-	eventReleaseResumed  = "release.resumed"
-	eventReleaseGaps     = "release.gaps"
-	releaseVerifyPrefix  = "release-verify:"
-	releaseReviewPrefix  = "release-review:"
-	releaseStrikes       = 2
+	eventReleasePrepared  = "release.prepared"
+	eventReleaseVerifying = "release.verifying"
+	eventReleaseReviewing = "release.reviewing"
+	eventReleaseBlocked   = "release.blocked"
+	eventReleaseMerged    = "release.merged"
+	eventReleaseResumed   = "release.resumed"
+	eventReleaseGaps      = "release.gaps"
+	releaseVerifyPrefix   = "release-verify:"
+	releaseReviewPrefix   = "release-review:"
+	releaseStrikes        = 2
 )
 
 // ReleaseView describes delivery to the project's local release branch.
@@ -58,17 +60,37 @@ func isReleaseReview(st model.Stage) bool {
 
 // ReleaseStatus reads the latest durable release milestone.
 func (e *Engine) ReleaseStatus(ctx context.Context, effort int64) (*ReleaseView, error) {
-	ev, err := e.deps.Store.LatestReleaseEvent(ctx, effort, "")
-	if err != nil || ev.ID == 0 {
-		return nil, err
+	// ReleaseStatus covers every release stage, including intermediate
+	// verifying/reviewing milestones and resumed, so scan each release action
+	// rather than relying on LatestReleaseEvent's narrower filter.
+	var ev store.Event
+	for _, action := range []string{
+		eventReleasePrepared, eventReleaseVerifying, eventReleaseReviewing,
+		eventReleaseBlocked, eventReleaseMerged, eventReleaseResumed,
+	} {
+		got, err := e.deps.Store.LatestEffortEvent(ctx, effort, action)
+		if err != nil {
+			return nil, err
+		}
+		if got.ID > ev.ID {
+			ev = got
+		}
+	}
+	if ev.ID == 0 {
+		return nil, nil
 	}
 	var out ReleaseView
 	if err := json.Unmarshal([]byte(ev.DetailJSON), &out); err != nil {
 		return nil, err
 	}
 	out.State = strings.TrimPrefix(ev.Action, "release.")
-	if ev.Action == eventReleaseResumed {
+	switch ev.Action {
+	case eventReleaseResumed:
 		out.State = "prepared"
+	case eventReleaseVerifying:
+		out.State = "verifying"
+	case eventReleaseReviewing:
+		out.State = "reviewing"
 	}
 	if pub, err := e.deps.Store.LatestEffortEvent(ctx, effort, eventReleasePublished); err == nil && pub.ID != 0 {
 		out.Published = true
