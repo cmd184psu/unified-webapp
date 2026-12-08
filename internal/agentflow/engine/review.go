@@ -29,7 +29,7 @@ func (e *Engine) RunReview(ctx context.Context, id int64) (model.Review, error) 
 	if err != nil {
 		return rev, err
 	}
-	if rev.State != "queued" {
+	if rev.State != "queued" && rev.State != "dry" {
 		return rev, fmt.Errorf("review %d is %s: %w", id, rev.State, store.ErrConflict)
 	}
 	running := "running"
@@ -102,14 +102,39 @@ func (e *Engine) RunReview(ctx context.Context, id int64) (model.Review, error) 
 		return fail(err)
 	}
 	rejected := map[string]bool{}
+	allowSame := p.AllowSameFamilyReview || rev.ContinueReview
 	for {
 			v, verr := e.newView(ctx)
 		if verr != nil {
 			return fail(verr)
 		}
-		backend, reviewer, err := e.pickReviewer(ctx, v, p, rev.AuthorModel, rev.AuthorFamily, rejected)
+		// Try an independent reviewer first. When none exists and the project
+		// (or this review) allows a weaker same-family review, use one. Otherwise
+		// enter the dry spell: hold, warn, and wait for another family.
+		strictP := p
+		strictP.AllowSameFamilyReview = false
+		backend, reviewer, err := e.pickReviewer(ctx, v, strictP, rev.AuthorModel, rev.AuthorFamily, rejected)
+		weaker := false
 		if err != nil {
-			return fail(err)
+			if allowSame {
+				looseP := p
+				looseP.AllowSameFamilyReview = true
+				backend, reviewer, err = e.pickReviewer(ctx, v, looseP, rev.AuthorModel, rev.AuthorFamily, rejected)
+				if err != nil {
+					return fail(err)
+				}
+				weaker = true
+			} else {
+				now := e.deps.Clock().UnixMilli()
+				dry := store.ReviewDrySpell{State: "dry", Family: rev.AuthorFamily, WaitStarted: now}
+				stateDry := "dry"
+				rv, uerr := e.deps.Store.UpdateReview(ctx, id, store.ReviewPatch{State: &stateDry, Dry: &dry})
+				if uerr != nil {
+					return fail(uerr)
+				}
+				e.setEffortDrySpell(ctx, rev.Project, rev.AuthorFamily, rev.TaskID)
+				return rv, nil
+			}
 		}
 		callDir := dir
 		if len(rejected) > 0 {
@@ -131,9 +156,14 @@ func (e *Engine) RunReview(ctx context.Context, id int64) (model.Review, error) 
 			return fail(err)
 		}
 		chosen, done, state := backend.Name, time.Now().UnixMilli(), "done"
+		wr := weaker
+		clearCont := false
+		clearDry := store.ReviewDrySpell{}
+		e.clearEffortDrySpell(ctx, rev.Project)
 		return e.deps.Store.UpdateReview(ctx, id, store.ReviewPatch{
 			Verdict: &verdict, Findings: &findings, ReviewerBackend: &chosen,
 			ReviewerModel: &reviewer, State: &state, Finished: &done,
+			WeakerReview: &wr, ContinueReview: &clearCont, Dry: &clearDry,
 		})
 	}
 }
@@ -790,6 +820,55 @@ func reviewEnsureFamilies(f *model.Families) *model.Families {
 		return &empty
 	}
 	return f
+}
+
+// setEffortDrySpell records the dry-spell warning on the project's active effort
+// so the UI can show it. The warning text is "only <family> is available for
+// review of task X", where X is the task key from the review.
+func (e *Engine) setEffortDrySpell(ctx context.Context, project, family, taskKey string) {
+	ef, err := e.deps.Store.ActiveEffort(ctx, project)
+	if err != nil {
+		return
+	}
+	warn := "only " + family + " is available for review of task " + taskKey
+	w := warn
+	_, _ = e.deps.Store.UpdateEffort(ctx, SystemActor, ef.ID, store.EffortPatch{ReviewDrySpell: &w})
+}
+
+// clearEffortDrySpell clears the dry-spell warning on the project's active effort.
+func (e *Engine) clearEffortDrySpell(ctx context.Context, project string) {
+	ef, err := e.deps.Store.ActiveEffort(ctx, project)
+	if err != nil {
+		return
+	}
+	empty := ""
+	_, _ = e.deps.Store.UpdateEffort(ctx, SystemActor, ef.ID, store.EffortPatch{ReviewDrySpell: &empty})
+}
+
+// advanceDryReviews resumes any review currently in a dry spell: it runs the
+// review now, which succeeds once a reviewer from another family is available
+// (Hold) or uses a same-family reviewer when Continue was chosen.
+func (e *Engine) advanceDryReviews(ctx context.Context) error {
+	projects, err := e.deps.Store.ListProjects(ctx)
+	if err != nil {
+		return err
+	}
+	for _, p := range projects {
+		revs, err := e.deps.Store.ListReviews(ctx, p.Slug)
+		if err != nil {
+			continue
+		}
+		for _, rev := range revs {
+			if rev.Dry.State != "dry" {
+				continue
+			}
+			if _, err := e.RunReview(ctx, rev.ID); err != nil {
+				// Leave the dry spell in place; the next pass tries again.
+				continue
+			}
+		}
+	}
+	return nil
 }
 
 func mustJSON(v any) []byte {

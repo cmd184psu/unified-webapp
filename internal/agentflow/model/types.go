@@ -251,6 +251,9 @@ type Review struct {
 	Error           string          `json:"error,omitempty"`
 	Created         int64           `json:"created"`
 	Finished        int64           `json:"finished,omitempty"`
+	Dry             DrySpell        `json:"dry,omitempty"`
+	ContinueReview  bool            `json:"continue_review,omitempty"`
+	WeakerReview    bool            `json:"weaker_review,omitempty"`
 }
 
 // Stage is one runner or engine step. It belongs to an attempt, or to an
