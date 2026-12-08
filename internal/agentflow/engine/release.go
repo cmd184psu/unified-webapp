@@ -340,7 +340,7 @@ func (e *Engine) pickReleaseReviewer(ctx context.Context, p store.Project, effor
 	if err != nil {
 		return Pick{}, false, err
 	}
-	authors, avoidedFamilies := map[string]bool{}, map[string]bool{}
+	authors, avoidedFamilies, authorFamilies := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	fams := v.families
 	if fams == nil {
 		empty := model.Families{}
@@ -365,6 +365,7 @@ func (e *Engine) pickReleaseReviewer(ctx context.Context, p store.Project, effor
 				}
 				if st.Role == "worker" || st.Role == "cleanup" || st.Role == "merger" {
 					authors[st.Model] = true
+					authorFamilies[fams.Of(st.Backend, st.Model)] = true
 				}
 				avoidedFamilies[fams.Of(st.Backend, st.Model)] = true
 			}
@@ -372,7 +373,7 @@ func (e *Engine) pickReleaseReviewer(ctx context.Context, p store.Project, effor
 	}
 	// Preference: another family; with AllowSameFamilyReview, a different model of
 	// the same family; and only then, as a last resort, the author model itself.
-	var sameFamily, authorModel, tried Pick
+	var sameFamily, authorModel, tried, independent Pick
 	availableLater := false
 	for _, c := range v.candidates("reviewer", p.Slug) {
 		if (authors[c.Model] && !p.AllowSameFamilyReview) || skipReason(v, p, c, false) != "" {
@@ -389,6 +390,11 @@ func (e *Engine) pickReleaseReviewer(ctx context.Context, p store.Project, effor
 			}
 		} else if !avoidedFamilies[fams.Of(c.Backend, c.Model)] {
 			return pick, false, nil
+		} else if !authorFamilies[fams.Of(c.Backend, c.Model)] {
+			// A family that only reviewed tasks still did not author them.
+			if independent.Model == "" {
+				independent = pick
+			}
 		} else if authors[c.Model] {
 			if authorModel.Model == "" {
 				authorModel = pick
@@ -396,6 +402,9 @@ func (e *Engine) pickReleaseReviewer(ctx context.Context, p store.Project, effor
 		} else if sameFamily.Model == "" {
 			sameFamily = pick
 		}
+	}
+	if independent.Model != "" {
+		return independent, false, nil
 	}
 	if p.AllowSameFamilyReview {
 		if sameFamily.Model != "" {
