@@ -70,6 +70,8 @@ export interface Effort {
 	priority?: number;
 	/** Optional git condition such as "branch feature/x contains feature/y" (AF-15). */
 	start_condition?: string;
+	/** Dry-spell warning text, empty when there is none (FR7/D10). */
+	review_dry_spell?: string;
 	created: number;
   updated: number;
 }
@@ -204,6 +206,8 @@ export interface ProjectView {
   /** Why the system stopped the run ("budget"), else empty. */
   stop_reason?: string;
   effort: Effort | null;
+  /** Dry-spell warning of the active effort, if any (FR7/D10). */
+  review_dry_spell?: string;
   progress: Record<string, number>;
   current: WorkItem[];
 }
@@ -1338,6 +1342,12 @@ export const api = {
   importFRD: (slug: string, frdJSON: string, o?: FetchOptions): Promise<EffortView> =>
     send('POST', `${proj(slug)}/efforts/import`, frdJSON, o),
   abandonEffort: (slug: string, id: number): Promise<EffortView> => send('POST', `${eff(slug, id)}/abandon`),
+  reviewDrySpell: (slug: string, id: number, action: string): Promise<EffortView> =>
+    send('POST', `${eff(slug, id)}/review-dry-spell`, { action }),
+  reviewDrySpellEffort: (slug: string, id: number, action: string): Promise<EffortView> =>
+    send('POST', `${eff(slug, id)}/review-dry-spell`, { action }),
+  drySpell: (slug: string, id: number, action: string): Promise<EffortView> =>
+    send('POST', `${eff(slug, id)}/review-dry-spell`, { action }),
   setYOLO: (slug: string, id: number, on: boolean, confirm: boolean): Promise<EffortView> =>
     send('POST', `${eff(slug, id)}/yolo`, { on, confirm }),
   yoloInvariants: (): Promise<Invariant[]> => get('/api/yolo/invariants'),
