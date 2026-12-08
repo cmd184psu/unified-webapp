@@ -63,6 +63,10 @@ export function describe(ef: EffortView, draft: DraftState | null, tasks: TaskVi
     case 'paused':
       return { kind: 'rest', text: `${n}: paused`, tab: 'board', since: 0 };
     case 'complete':
+      // AF merges into the release branch itself; only a project without one leaves the merge to a person.
+      if (ef.release?.state === 'merged') {
+        return { kind: 'rest', text: `${n}: merged into ${ef.release.branch}`, tab: 'board', since: 0 };
+      }
       return { kind: 'rest', text: `${n}: complete; ready to merge`, tab: 'board', since: 0 };
     case 'abandoned':
       return { kind: 'rest', text: `${n}: abandoned`, tab: 'history', since: 0 };

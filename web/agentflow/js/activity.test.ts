@@ -26,6 +26,7 @@ test('AV1: every status says what is going on and which tab shows it', () => {
     [effort({ status: 'queue_draft' }), null, [], 'wait', '#3: review the queue and approve it', 'queue'],
     [effort({ status: 'queue_approved' }), null, [], 'wait', '#3: queue approved; start the run', 'board'],
     [effort({ status: 'complete' }), null, [], 'rest', '#3: complete; ready to merge', 'board'],
+    [effort({ status: 'complete', release: { state: 'merged', branch: 'dev', commands: [] } as never }), null, [], 'rest', '#3: merged into dev', 'board'],
   ];
   for (const [ef, d, ts, kind, text, tab] of cases) {
     const l = describe(ef, d, ts);
