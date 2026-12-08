@@ -108,15 +108,17 @@ type ProjectView struct {
 	// AllowSameFamilyReview lets the worker's own model family, or the worker's own model, review (test projects only; the UI warns).
 	AllowSameFamilyReview bool `json:"allow_same_family_review"`
 	// MaxRunningEfforts caps concurrently running efforts (AF-15).
-	MaxRunningEfforts int                  `json:"max_running_efforts"`
-	Created           int64                `json:"created"`
-	Updated           int64                `json:"updated"`
-	RunState          string               `json:"run_state"`
-	Remembered        string               `json:"remembered_run_state"`
-	StopReason        string               `json:"stop_reason"`
-	Effort            *ProjectActiveEffort `json:"effort"`
-	Progress          map[string]int       `json:"progress"`
-	Current           []WorkItem           `json:"current"`
+	MaxRunningEfforts int `json:"max_running_efforts"`
+	// ReviewDrySpell is the active effort's dry-spell warning, empty when there is none (FR7/D10).
+	ReviewDrySpell string               `json:"review_dry_spell,omitempty"`
+	Created        int64                `json:"created"`
+	Updated        int64                `json:"updated"`
+	RunState       string               `json:"run_state"`
+	Remembered     string               `json:"remembered_run_state"`
+	StopReason     string               `json:"stop_reason"`
+	Effort         *ProjectActiveEffort `json:"effort"`
+	Progress       map[string]int       `json:"progress"`
+	Current        []WorkItem           `json:"current"`
 }
 
 // ProjectActiveEffort includes the current release receipt on the overview.
@@ -180,6 +182,7 @@ func (a *API) projectView(ctx context.Context, p store.Project) (ProjectView, er
 		return v, err
 	}
 	v.Effort, v.Remembered = &ProjectActiveEffort{Effort: ef, Release: release}, ef.RunState
+	v.ReviewDrySpell = ef.ReviewDrySpell
 	statuses, err := a.deps.Engine.TaskStatuses(ctx, p.Slug, ef.ID)
 	if errors.Is(err, store.ErrNotFound) {
 		return v, nil // no queue yet
