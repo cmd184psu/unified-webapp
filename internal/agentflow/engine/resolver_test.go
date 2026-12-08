@@ -129,7 +129,8 @@ func TestAF13_ASecondStreakAfterAResolutionEscalates(t *testing.T) {
 	c := newChainRun(t, nil, chainDefs()[:1])
 	c.addBackend("big", 2, false, false, "claude-sonnet-5-5")
 	c.candidates("global", "", "resolver", "big/claude-sonnet-5-5")
-	c.setLimits(map[string]string{"resolver_mode": "auto"})
+	// This test is about the escalation, so a late repair must not be waived.
+	c.setLimits(map[string]string{"resolver_mode": "auto", "review_repair_limit": "0"})
 	c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork}, runner.Step{Reply: workerOK, Edit: writeWork}, runner.Step{Reply: workerOK, Edit: writeWork}, runner.Step{Reply: workerOK, Edit: writeWork})
 	c.fake.Script("reviewer", runner.Step{Reply: reviewPhasePlayers1}, runner.Step{Reply: reviewPhasePlayers2}, runner.Step{Reply: resolverClarify},
 		runner.Step{Reply: reviewPhasePlayers1}, runner.Step{Reply: reviewPhasePlayers2})
