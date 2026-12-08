@@ -207,6 +207,9 @@ var api = {
   patchEffort: (slug, id, patch, o) => send("PATCH", eff(slug, id), patch, o),
   importFRD: (slug, frdJSON, o) => send("POST", `${proj(slug)}/efforts/import`, frdJSON, o),
   abandonEffort: (slug, id) => send("POST", `${eff(slug, id)}/abandon`),
+  reviewDrySpell: (slug, id, action) => send("POST", `${eff(slug, id)}/review-dry-spell`, { action }),
+  reviewDrySpellEffort: (slug, id, action) => send("POST", `${eff(slug, id)}/review-dry-spell`, { action }),
+  drySpell: (slug, id, action) => send("POST", `${eff(slug, id)}/review-dry-spell`, { action }),
   setYOLO: (slug, id, on, confirm) => send("POST", `${eff(slug, id)}/yolo`, { on, confirm }),
   yoloInvariants: () => get("/api/yolo/invariants"),
   // FRD and plan documents
@@ -4836,6 +4839,9 @@ var defaultBoardDeps = () => ({
   editTask: api.editTask,
   overrideTask: api.overrideTask,
   abandonEffort: api.abandonEffort,
+  reviewDrySpell: api.reviewDrySpell,
+  reviewDrySpellEffort: api.reviewDrySpellEffort,
+  drySpell: api.drySpell,
   gitCommands: api.gitCommands,
   confirm: (m, label = "Confirm") => confirmDialog6(m, { confirmLabel: label }),
   copy: (t) => void copyText3(t),
@@ -5072,6 +5078,19 @@ var Board = class {
     this.deps.notify("Effort abandoned");
     await this.refresh();
   }
+  async reviewDrySpell(action) {
+    const ef = this.current;
+    const call = this.deps.reviewDrySpell ?? this.deps.reviewDrySpellEffort ?? this.deps.drySpell;
+    if (!ef || !call) return;
+    try {
+      await call(this.slug, ef.id, action);
+    } catch {
+      return;
+    }
+    this.fresh = true;
+    this.deps.notify(action === "continue" ? "Continuing with a weaker review" : "Holding for another family");
+    await this.refresh();
+  }
   /** saveEdit stores an edited task. An approved queue stays approved and a run goes on, so the edit needs no second approval. The form stays as it is. */
   async saveEdit(def) {
     const ef = this.current;
@@ -5262,7 +5281,7 @@ var Board = class {
       this.detailKey = detailKey;
     }
     this.fresh = false;
-    const headerKey = JSON.stringify([this.efforts, ef.id, this.runState, this.stopReason, this.git, pct2, text]);
+    const headerKey = JSON.stringify([this.efforts, ef.id, this.runState, this.stopReason, this.git, pct2, text, ef.review_dry_spell]);
     if (this.headerKey !== headerKey) {
       this.headerKey = headerKey;
       const bar = h("div", { class: "progress-bar-wrap" }, h("div", { class: "progress-bar", attrs: { style: `width: ${pct2}%` } }));
@@ -5286,6 +5305,21 @@ var Board = class {
         ef.status === "complete" || ef.release ? mergeCard(ef, this.git, this.deps.copy) : null,
         ef.budget ? budgetBar(ef.budget) : null,
         effortCleanup(ef),
+        ef.review_dry_spell ? h(
+          "div",
+          { class: "warn-box", attrs: { "data-role": "dry-spell" } },
+          h(
+            "div",
+            { attrs: { "data-role": "review-dry-spell" } },
+            h("p", { text: ef.review_dry_spell, attrs: { "data-role": "dry-spell-warning" } }),
+            h(
+              "div",
+              { class: "row-actions" },
+              button("Continue", () => void this.reviewDrySpell("continue"), { field: "dry-spell-continue", word: true, icon: "approve" }),
+              button("Hold", () => void this.reviewDrySpell("hold"), { field: "dry-spell-hold", word: true, icon: "pause" })
+            )
+          )
+        ) : null,
         this.runState === "stopped" && this.stopReason === "budget" ? h(
           "div",
           { class: "warn-box", attrs: { "data-role": "budget-stop" } },
