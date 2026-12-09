@@ -31,6 +31,9 @@ type Settings struct {
 	// StageHomeKeepDays is how many days a finished stage's home directory is
 	// kept before pruning; 0 deletes it as soon as the stage is done (AF-15b).
 	StageHomeKeepDays int
+	// LogKeepDays is how many days clean-log and archive files are kept before
+	// pruning; 0 keeps everything.
+	LogKeepDays int
 	// StageHomePressureEnabled enables the engine-owned bounded disk-pressure pass.
 	StageHomePressureEnabled bool
 	// MinFreeSpaceGB is the free-disk threshold below which agentflow stops
@@ -170,6 +173,9 @@ type Settings struct {
 // Resolver modes.
 const stageHomePressureKey = "stage_home_pressure_enabled"
 
+// logKeepDaysKey is a setting with a built-in default: it is not stored until set.
+const logKeepDaysKey = "log_keep_days"
+
 // reviewRepairLimitKey is a setting with a built-in default: it is not stored until set.
 const reviewRepairLimitKey = "review_repair_limit"
 
@@ -268,6 +274,13 @@ func parseSettings(m map[string]string) (Settings, error) {
 		return s, err
 	}
 	if s.StageHomeKeepDays, err = validateInt("stage_home_keep_days", m["stage_home_keep_days"], 0, 365); err != nil {
+		return s, err
+	}
+	lk := m[logKeepDaysKey]
+	if strings.TrimSpace(lk) == "" {
+		lk = "30" // not stored: the default
+	}
+	if s.LogKeepDays, err = validateInt(logKeepDaysKey, lk, 0, 365); err != nil {
 		return s, err
 	}
 	switch strings.ToLower(strings.TrimSpace(m[stageHomePressureKey])) {
@@ -727,7 +740,7 @@ func (s *Store) UpdateSettings(ctx context.Context, actor string, patch map[stri
 			if strings.HasPrefix(k, requiredFeedbackEnvPrefix) {
 				return Invalid(k, "set required_feedback_env on the project")
 			}
-			if _, known := m[k]; !known && k != stageHomePressureKey && k != reviewRepairLimitKey {
+			if _, known := m[k]; !known && k != stageHomePressureKey && k != reviewRepairLimitKey && k != logKeepDaysKey {
 				return Invalid(k, "unknown setting")
 			}
 			m[k] = strings.TrimSpace(v)
