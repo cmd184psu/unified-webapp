@@ -439,3 +439,134 @@ func TestReleaseBlockedOnDirtyTrackedPublishTarget(t *testing.T) {
 	gitT(t, repo, "checkout", "--", "README")
 	f.waitStatus(model.EffortComplete)
 }
+
+// Scenario 1 (FR7): authors in family A, with task reviewers only in family B,
+// picks the family-B reviewer as independent (no block).
+func TestPickReleaseReviewerIndependentReviewerFamily(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.start()
+	if err := h.st.AddFamily(ctx, "t", "A"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.AddFamily(ctx, "t", "B"); err != nil {
+		t.Fatal(err)
+	}
+	h.addBackend("gpu", 5, false, false, "mA", "mB")
+	b, err := h.st.GetBackend(ctx, "gpu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range b.Models {
+		switch b.Models[i].Model {
+		case "mA":
+			b.Models[i].Family = "A"
+		case "mB":
+			b.Models[i].Family = "B"
+		}
+	}
+	if err := h.eng.UpdateBackend(ctx, "t", b); err != nil {
+		t.Fatal(err)
+	}
+	h.candidates("global", "", "reviewer", "gpu/mB")
+
+	f := h.dispProject("proj", "any", indep(1))
+	tk := f.tasks[0]
+	att, err := h.st.StartAttempt(ctx, tk.ID, model.AttemptNormal, "wt", "mA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := h.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "worker", Backend: "gpu", Model: "mA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.FinishStage(ctx, ws.ID, OutcomePass, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := h.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "reviewer", Backend: "gpu", Model: "mB"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.FinishStage(ctx, rs.ID, OutcomePass, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.FinishAttempt(ctx, att.ID, model.OutcomePassed, "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	p, err := h.st.GetProject(ctx, f.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pick, availableLater, err := h.eng.pickReleaseReviewer(ctx, p, f.effort, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if availableLater {
+		t.Fatalf("availableLater = true, want false")
+	}
+	if pick != (Pick{Backend: "gpu", Model: "mB"}) {
+		t.Fatalf("pick = %+v, want gpu/mB", pick)
+	}
+}
+
+// Scenario 2 (FR7): only family A is available and same-family review is off,
+// so the picker blocks (no pick) with no later availability.
+func TestPickReleaseReviewerSameFamilyBlocked(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.start()
+	if err := h.st.AddFamily(ctx, "t", "A"); err != nil {
+		t.Fatal(err)
+	}
+	h.addBackend("gpu", 5, false, false, "mA", "mB")
+	b, err := h.st.GetBackend(ctx, "gpu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range b.Models {
+		b.Models[i].Family = "A"
+	}
+	if err := h.eng.UpdateBackend(ctx, "t", b); err != nil {
+		t.Fatal(err)
+	}
+	h.candidates("global", "", "reviewer", "gpu/mB")
+
+	f := h.dispProject("proj", "any", indep(1))
+	tk := f.tasks[0]
+	att, err := h.st.StartAttempt(ctx, tk.ID, model.AttemptNormal, "wt", "mA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := h.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "worker", Backend: "gpu", Model: "mA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.FinishStage(ctx, ws.ID, OutcomePass, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.FinishAttempt(ctx, att.ID, model.OutcomePassed, "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	p, err := h.st.GetProject(ctx, f.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.AllowSameFamilyReview = false
+	if err := h.st.UpdateProject(ctx, "t", p); err != nil {
+		t.Fatal(err)
+	}
+	p, _ = h.st.GetProject(ctx, f.slug)
+
+	pick, availableLater, err := h.eng.pickReleaseReviewer(ctx, p, f.effort, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pick.Model != "" {
+		t.Fatalf("pick = %+v, want empty (blocked)", pick)
+	}
+	if availableLater {
+		t.Fatalf("availableLater = true, want false (block, not wait)")
+	}
+}
