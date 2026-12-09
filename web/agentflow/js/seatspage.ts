@@ -186,27 +186,50 @@ export class SeatsPage {
     children.push(h('button', { text: 'Open terminal', attrs: { type: 'button', 'data-role': 'managed-open-terminal' }, on: { click: () => this.openTerminal(s) } }));
     if (isEditing) {
       const providerInput = h('input', { attrs: { 'data-field': 'managed-provider', value: s.provider ?? '' } }) as HTMLInputElement;
+      const commandInput = h('input', { attrs: { 'data-field': 'managed-command', value: (s.command ?? []).join(' ') } }) as HTMLInputElement;
+      const workdirInput = h('input', { attrs: { 'data-field': 'managed-workdir', value: s.workdir ?? '' } }) as HTMLInputElement;
+      const backendInput = h('input', { attrs: { 'data-field': 'managed-backend', value: s.backend ?? '' } }) as HTMLInputElement;
+      const profileInput = h('input', { attrs: { 'data-field': 'managed-profile', value: s.profile ?? '' } }) as HTMLInputElement;
       const sessionInput = h('input', { attrs: { 'data-field': 'managed-session', value: s.session ?? '' } }) as HTMLInputElement;
-      children.push(providerInput, sessionInput);
-      children.push(h('button', { text: 'Save', attrs: { type: 'button', 'data-role': 'managed-save' }, on: { click: () => void this.saveManaged(s.callsign, providerInput, sessionInput) } }));
+      const desiredInput = h('input', { attrs: { 'data-field': 'managed-desired-state', value: s.desired_state ?? 'stopped' } }) as HTMLInputElement;
+      children.push(providerInput, commandInput, workdirInput, backendInput, profileInput, sessionInput, desiredInput);
+      children.push(h('button', { text: 'Save', attrs: { type: 'button', 'data-role': 'managed-save' }, on: { click: () => void this.saveManaged(s.callsign, providerInput, commandInput, workdirInput, backendInput, profileInput, sessionInput, desiredInput) } }));
     }
     return h('li', { attrs: { 'data-role': 'managed-seat', 'data-seat': s.callsign } }, ...children);
   }
 
   private managedAddForm(): HTMLElement {
     const callsignInput = h('input', { attrs: { 'data-field': 'managed-callsign', placeholder: 'callsign' } }) as HTMLInputElement;
+    const providerInput = h('input', { attrs: { 'data-field': 'managed-provider', placeholder: 'provider' } }) as HTMLInputElement;
+    const commandInput = h('input', { attrs: { 'data-field': 'managed-command', placeholder: 'command' } }) as HTMLInputElement;
+    const workdirInput = h('input', { attrs: { 'data-field': 'managed-workdir', placeholder: 'workdir' } }) as HTMLInputElement;
+    const backendInput = h('input', { attrs: { 'data-field': 'managed-backend', placeholder: 'backend' } }) as HTMLInputElement;
+    const profileInput = h('input', { attrs: { 'data-field': 'managed-profile', placeholder: 'profile' } }) as HTMLInputElement;
+    const sessionInput = h('input', { attrs: { 'data-field': 'managed-session', placeholder: 'session' } }) as HTMLInputElement;
+    const desiredInput = h('input', { attrs: { 'data-field': 'managed-desired-state', placeholder: 'desired state' } }) as HTMLInputElement;
     return h('div', { class: 'row-actions', attrs: { 'data-role': 'managed-add-form' } },
-      callsignInput,
-      h('button', { text: 'Add', attrs: { type: 'button', 'data-role': 'managed-add' }, on: { click: () => void this.addManaged(callsignInput) } }));
+      callsignInput, providerInput, commandInput, workdirInput, backendInput, profileInput, sessionInput, desiredInput,
+      h('button', { text: 'Add', attrs: { type: 'button', 'data-role': 'managed-add' }, on: { click: () => void this.addManaged(callsignInput, providerInput, commandInput, workdirInput, backendInput, profileInput, sessionInput, desiredInput) } }));
   }
 
-  private async addManaged(callsignInput: HTMLInputElement): Promise<void> {
+  private async addManaged(callsignInput: HTMLInputElement, providerInput: HTMLInputElement, commandInput: HTMLInputElement, workdirInput: HTMLInputElement, backendInput: HTMLInputElement, profileInput: HTMLInputElement, sessionInput: HTMLInputElement, desiredInput: HTMLInputElement): Promise<void> {
     const callsign = callsignInput.value.trim() || 'new-seat';
     const createFn = this.deps.createManagedSeat ?? this.deps.addManagedSeat;
     if (!createFn) return;
     this.managedMsg = '';
+    const command = commandInput.value.trim().split(/\s+/).filter((v) => v.length > 0);
     try {
-      await createFn({ callsign, node: 'local' }, 'local');
+      await createFn({
+        callsign,
+        node: 'local',
+        provider: providerInput.value.trim(),
+        command,
+        workdir: workdirInput.value.trim(),
+        backend: backendInput.value.trim() || callsign,
+        profile: profileInput.value.trim() || 'freebuff',
+        session: sessionInput.value.trim(),
+        desired_state: desiredInput.value.trim() || 'stopped',
+      }, 'local');
       this.managedMsg = `added ${callsign}`;
     } catch (err) {
       this.managedMsg = err instanceof Error ? err.message : String(err);
@@ -246,11 +269,21 @@ export class SeatsPage {
     await this.load();
   }
 
-  private async saveManaged(callsign: string, providerInput: HTMLInputElement, sessionInput: HTMLInputElement): Promise<void> {
+  private async saveManaged(callsign: string, providerInput: HTMLInputElement, commandInput: HTMLInputElement, workdirInput: HTMLInputElement, backendInput: HTMLInputElement, profileInput: HTMLInputElement, sessionInput: HTMLInputElement, desiredInput: HTMLInputElement): Promise<void> {
     const fn = this.deps.updateManagedSeat ?? this.deps.editManagedSeat ?? this.deps.patchManagedSeat;
     if (!fn) return;
+    const command = commandInput.value.trim().split(/\s+/).filter((v) => v.length > 0);
     try {
-      await fn(callsign, { callsign, provider: providerInput.value.trim(), session: sessionInput.value.trim() }, 'local');
+      await fn(callsign, {
+        callsign,
+        provider: providerInput.value.trim(),
+        command,
+        workdir: workdirInput.value.trim(),
+        backend: backendInput.value.trim(),
+        profile: profileInput.value.trim(),
+        session: sessionInput.value.trim(),
+        desired_state: desiredInput.value.trim(),
+      }, 'local');
       this.editing.delete(callsign);
       this.managedMsg = `${callsign} updated`;
     } catch (err) {
