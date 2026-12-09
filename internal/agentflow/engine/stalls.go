@@ -69,6 +69,9 @@ func (e *Engine) IdleStall(ctx context.Context, project string, ef model.Effort,
 	if err != nil || busy {
 		return time.Time{}, nil, err
 	}
+	if set.minutes <= 0 {
+		return time.Time{}, nil, nil
+	}
 	e.mu.Lock()
 	waiting := len(e.retryTimers) > 0
 	e.mu.Unlock()
