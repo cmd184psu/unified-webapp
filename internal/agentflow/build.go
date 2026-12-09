@@ -32,6 +32,7 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/runner/grok"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/muse"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/opencode"
+	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/seat"
 	"cmd184psu/unified-webapp/internal/agentflow/sandbox"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
@@ -40,8 +41,7 @@ import (
 	issuetrackerstore "cmd184psu/unified-webapp/internal/issuetracker/store"
 	"cmd184psu/unified-webapp/internal/platform/config"
 	"cmd184psu/unified-webapp/internal/platform/static"
-	"cmd184psu/unified-webapp/internal/taskmaster/golane"
-)
+	"cmd184psu/unified-webapp/internal/taskmaster/golane")
 
 // goModBind is where the host's Go module cache is mounted read-only inside
 // the feedback sandbox. It sits outside the sandbox HOME, which is reserved.
@@ -206,6 +206,17 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 
 	coordSvc := newCoord(dataDir, ss, st)
 
+	// Managed seats (D1-D7): adopt any that already exist on disk, then keep
+	// their desired-running sessions alive in the background.
+	seatBackoff := envDuration("AGENTFLOW_SEAT_BACKOFF", 100*time.Millisecond)
+	seatMgr := &api.SeatManager{
+		Store:   st,
+		Mux:     seatMuxFactory(st),
+		Backoff: seatBackoff,
+		Actor:   "system",
+	}
+	_ = seatMgr.AdoptExisting(context.Background(), "local")
+
 	mux := http.NewServeMux()
 	a := api.New(api.Deps{
 		Coord:                       coordSvc,
@@ -222,6 +233,7 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		DataDir:                     dataDir,
 		PeerKeySink:                 peerKeySink(hooks),
 		PeerKeyDelete:               peerKeyDelete(hooks),
+		SeatManager:                 seatMgr,
 	})
 	a.Register(mux)
 	events.Store(a)
@@ -255,6 +267,21 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		defer close(peerDone)
 		a.RunPeerPoller(capCtx)
 	}()
+	// Managed seats: keep desired-running sessions alive (restart killed ones).
+	reconcileDone := make(chan struct{})
+	go func() {
+		defer close(reconcileDone)
+		ticker := time.NewTicker(seatBackoff)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-capCtx.Done():
+				return
+			case <-ticker.C:
+				_ = seatMgr.Reconcile(capCtx, "local")
+			}
+		}
+	}()
 
 	log.Printf("agentflow: data %s, static %s", dataDir, cfg.StaticDir)
 	return &handler{Handler: mux, stop: func() error {
@@ -263,6 +290,7 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		<-relayDone
 		<-notifyDone
 		<-peerDone
+		<-reconcileDone
 		if dispatcher != nil {
 			dispatcher.Close()
 		}
@@ -575,6 +603,32 @@ func ensureDataDirModuleBoundary(dataDir string) error {
 		}
 	}
 	return nil
+}
+
+// seatMuxFactory builds the multiplexer factory handed to the SeatManager. It reads
+// the seat_mux setting per call, so a change needs no restart. Tests may override it.
+var seatMuxFactory = func(st *store.Store) func(context.Context) (mux.Multiplexer, error) {
+	return func(ctx context.Context) (mux.Multiplexer, error) {
+		if st == nil {
+			return mux.New("")
+		}
+		set, err := st.GetSettings(ctx)
+		if err != nil {
+			return mux.New("")
+		}
+		return mux.New(set.SeatMux)
+	}
+}
+
+// SetSeatMuxFactoryForTest overrides the seat multiplexer factory for tests.
+func SetSeatMuxFactoryForTest(f func(*store.Store) func(context.Context) (mux.Multiplexer, error)) {
+	if f == nil {
+		seatMuxFactory = func(st *store.Store) func(context.Context) (mux.Multiplexer, error) {
+			return func(ctx context.Context) (mux.Multiplexer, error) { return mux.New("") }
+		}
+		return
+	}
+	seatMuxFactory = f
 }
 
 // terminateHook replaces how a service restart ends the process; nil keeps the
