@@ -194,11 +194,26 @@ func (m *SeatManager) Create(ctx context.Context, args ...interface{}) (ManagedS
 	}
 	node = m.nodeDefault(node)
 	s.Node = node
+	if strings.TrimSpace(s.Provider) == "" {
+		s.Provider = "freebuff"
+	}
 	if strings.TrimSpace(s.Profile) == "" {
 		s.Profile = "freebuff"
 	}
 	if strings.TrimSpace(s.Backend) == "" {
 		s.Backend = s.Callsign
+	}
+	if strings.TrimSpace(s.Workdir) == "" {
+		s.Workdir = "/"
+	}
+	if strings.TrimSpace(s.Session) == "" {
+		s.Session = s.Callsign
+	}
+	if s.Command == nil {
+		s.Command = []string{}
+	}
+	if strings.TrimSpace(s.DesiredState) == "" {
+		s.DesiredState = "stopped"
 	}
 	if m.Store == nil {
 		return ManagedSeat{}, fmt.Errorf("no store configured")
@@ -316,7 +331,58 @@ func (m *SeatManager) Update(ctx context.Context, args ...interface{}) (ManagedS
 		}
 	}
 	node = m.nodeDefault(node)
-	s.Node = node
+	if m.Store != nil {
+		if existing, err := m.Store.GetSeat(ctx, strings.TrimSpace(s.Callsign)); err == nil {
+			if strings.TrimSpace(s.Node) == "" {
+				s.Node = existing.Node
+			}
+			if strings.TrimSpace(s.Provider) == "" {
+				s.Provider = existing.Provider
+			}
+			if s.Command == nil {
+				s.Command = existing.Command
+			}
+			if strings.TrimSpace(s.Workdir) == "" {
+				s.Workdir = existing.Workdir
+			}
+			if strings.TrimSpace(s.Backend) == "" {
+				s.Backend = existing.Backend
+			}
+			if strings.TrimSpace(s.Profile) == "" {
+				s.Profile = existing.Profile
+			}
+			if strings.TrimSpace(s.Session) == "" {
+				s.Session = existing.Session
+			}
+			if strings.TrimSpace(s.DesiredState) == "" {
+				s.DesiredState = existing.DesiredState
+			}
+		}
+	}
+	if strings.TrimSpace(s.Node) == "" {
+		s.Node = node
+	}
+	if strings.TrimSpace(s.Provider) == "" {
+		s.Provider = "freebuff"
+	}
+	if strings.TrimSpace(s.Profile) == "" {
+		s.Profile = "freebuff"
+	}
+	if strings.TrimSpace(s.Backend) == "" {
+		s.Backend = s.Callsign
+	}
+	if strings.TrimSpace(s.Workdir) == "" {
+		s.Workdir = "/"
+	}
+	if strings.TrimSpace(s.Session) == "" {
+		s.Session = s.Callsign
+	}
+	if s.Command == nil {
+		s.Command = []string{}
+	}
+	if strings.TrimSpace(s.DesiredState) == "" {
+		s.DesiredState = "stopped"
+	}
 	if m.Store == nil {
 		return ManagedSeat{}, fmt.Errorf("no store configured")
 	}
