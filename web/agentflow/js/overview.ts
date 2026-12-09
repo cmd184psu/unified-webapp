@@ -8,6 +8,8 @@ import { forgetEfforts } from './current.js';
 import { chip, h, replace } from './dom.js';
 import { button } from './forms.js';
 import type { IconName } from './icons.js';
+import { elapsedText } from './plan-view.js';
+import { seatTerminalURL } from './api.js';
 import { isTransient, startPoll, subscribe, type AgentflowEvent } from './events.js';
 import { mergeCard } from './merge-card.js';
 import { yoloBadge } from './yolo.js';
@@ -269,8 +271,47 @@ export class Overview {
     const ef = p.effort;
     const releaseEffort = ef?.release ? ef : this.done.get(p.slug);
     const bar = h('div', { class: 'progress-bar-wrap' }, h('div', { class: 'progress-bar', attrs: { style: `width: ${pct}%` } }));
+    const stallMinutes = (p as any).stall_minutes ?? 10;
     const work = (p.current ?? []).length > 0
-      ? (p.current ?? []).map((w) => h('div', { class: 'task-item-meta', text: workLine(w) }))
+      ? (p.current ?? []).map((w) => {
+          const anyW = w as any;
+          const started = Number(anyW.started ?? anyW.since ?? anyW.updated ?? 0);
+          const stalled = anyW.stalled === true || String(w.state).toLowerCase() === 'stalled'
+            || (started > 0 && Date.now() - started > stallMinutes * 60 * 1000);
+          const note = anyW.progress_note ?? anyW.last_progress ?? anyW.note ?? anyW.last_note ?? anyW.progress;
+          const running = String(w.state).toLowerCase() === 'running' || String(w.state).toLowerCase() === 'stalled';
+          const seat = anyW.seat ?? anyW.callsign ?? anyW.terminal_seat;
+          const cls = `task-item-meta stage-status ${stalled ? 'stalled status-stalled' : 'working status-running'}`;
+          const children: any[] = [
+            h('span', { class: 'stage-role', text: w.role }),
+            ' · ',
+            h('span', { class: 'stage-task', text: `${w.task || 'effort'}${w.attempt ? ` (attempt ${w.attempt})` : ''}` }),
+            ' · ',
+            h('span', { class: 'stage-backend', text: w.backend }),
+            '/',
+            h('span', { class: 'stage-model', text: w.model }),
+            ' · ',
+            h('span', { class: 'stage-state', text: w.state }),
+          ];
+          if (running) {
+            children.push(' · ');
+            children.push(h('span', { class: 'working-indicator', attrs: { 'data-role': 'working-indicator', 'aria-hidden': 'true' }, text: '●' }));
+            if (started > 0) {
+              children.push(' ');
+              children.push(h('span', { class: 'stage-elapsed', attrs: { 'data-role': 'elapsed' }, text: elapsedText(Date.now() - started) }));
+            }
+            if (note) {
+              children.push(' · ');
+              children.push(h('span', { class: 'stage-progress-note', attrs: { 'data-role': 'progress-note' }, text: String(note) }));
+            }
+            if (seat) {
+              children.push(' · ');
+              const cs = String(seat);
+              children.push(h('a', { class: 'stage-terminal-link', text: 'Open terminal', attrs: { href: anyW.attach ? String(anyW.attach) : seatTerminalURL(cs), 'data-role': 'open-terminal' } }));
+            }
+          }
+          return h('div', { class: cls, attrs: { 'data-role': 'stage-status', 'data-state': w.state } }, ...children);
+        })
       : [h('div', { class: 'task-item-meta', text: ef ? 'no stage running' : 'no active effort' })];
     // "stopped" and Start mean nothing while the effort is still being drafted, planned or compiled.
     const runnable = p.run_state !== 'stopped' || (!!ef && ['queue_approved', 'running', 'paused'].includes(ef.status));

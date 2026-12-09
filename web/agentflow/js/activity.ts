@@ -3,7 +3,7 @@
 // and, while running, the task and model), waiting for the owner, or idle.
 // It reads the efforts list, the draft state and the tasks; it never writes.
 
-import { api, type DraftState, type EffortView, type TaskView } from './api.js';
+import { api, seatTerminalURL, type DraftState, type EffortView, type TaskView } from './api.js';
 import { chooseEffort } from './current.js';
 import { h, replace } from './dom.js';
 import { isTransient, startPoll, subscribe } from './events.js';
@@ -16,13 +16,17 @@ export interface ActivityDeps {
 }
 
 export interface Line {
-  /** busy: the engine or a model is working; wait: it is the owner's turn; rest: nothing to do. */
-  kind: 'busy' | 'wait' | 'rest';
+  /** busy: the engine or a model is working; wait: it is the owner's turn; rest: nothing to do; stalled: unchanged past stall_minutes. */
+  kind: 'busy' | 'wait' | 'rest' | 'stalled';
   text: string;
   /** The sub-tab that shows it. */
   tab: string;
   /** Epoch ms the work began, for the running clock; 0 for none. */
   since: number;
+  /** Seat callsign when the running stage is worked by a seat, for a terminal link. */
+  seat?: string;
+  /** tmux attach command when the running stage is worked by a seat. */
+  attach?: string;
 }
 
 /** describe turns an effort's state into the line shown; tasks is only read while running. */
@@ -54,14 +58,23 @@ export function describe(ef: EffortView, draft: DraftState | null, tasks: TaskVi
     case 'running': {
       const halted = tasks.find((t) => t.halted);
       if (halted) return { kind: 'wait', text: `${n}: ${halted.key} needs attention`, tab: 'board', since: 0 };
+      const waiting = tasks.find((t) => t.status === 'blocked' || (t.waiting_reason ?? '') !== '' || (t as any).waiting_on_gate);
+      if (waiting) return { kind: 'wait', text: `${n}: ${waiting.key} waiting`, tab: 'board', since: 0 };
       const cur = tasks.map((t) => t.current).find((c) => c);
       const done = tasks.filter((t) => t.status === 'passed').length;
       const progress = tasks.length ? ` (${done}/${tasks.length} done)` : '';
+      const anyCur = cur as any;
+      const started = Number(anyCur?.started ?? anyCur?.since ?? anyCur?.updated ?? 0);
+      const stallMinutes = Number((ef as any).stall_minutes ?? 10);
+      const stalled = started > 0 && Date.now() - started > stallMinutes * 60 * 1000;
+      const text = cur ? `${n}: ${cur.task} ${cur.role} on ${cur.backend}/${cur.model}${progress}` : `${n}: running${progress}`;
       return {
-        kind: 'busy',
-        text: cur ? `${n}: ${cur.task} ${cur.role} on ${cur.model || cur.backend}${progress}` : `${n}: running${progress}`,
+        kind: stalled ? 'stalled' : 'busy',
+        text,
         tab: 'board',
-        since: 0,
+        since: started > 0 ? started : 0,
+        seat: anyCur?.seat ?? anyCur?.callsign ?? anyCur?.terminal_seat,
+        attach: anyCur?.attach,
       };
     }
     case 'paused':
@@ -164,10 +177,14 @@ export class Activity {
       const since = l.since;
       this.ticker = setInterval(() => { if (this.clockEl) this.clockEl.textContent = clock(Date.now() - since); }, 1000);
     }
+    const terminalLink = l.seat || l.attach
+      ? h('a', { class: 'activity-terminal-link', text: 'Open terminal', attrs: { 'data-role': 'open-terminal', href: l.attach ? String(l.attach) : seatTerminalURL(String(l.seat)) } })
+      : null;
     replace(this.el,
       h('span', { class: 'activity-dot', attrs: { 'aria-hidden': 'true' } }),
       h('span', { class: 'activity-text', text: l.text, attrs: { 'data-role': 'activity-text' } }),
       clockEl,
+      terminalLink,
       h('button', {
         class: 'ui-modal-btn af-has-icon af-icon-only',
         attrs: { type: 'button', title: 'Open it', 'aria-label': 'Open it', 'data-action': 'open-activity' },
