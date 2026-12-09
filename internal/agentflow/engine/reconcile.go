@@ -334,6 +334,29 @@ func (e *Engine) Start(ctx context.Context) error {
 	if err := e.Resume(ctx); err != nil {
 		return err
 	}
+	// Restored-running (FR1/D1): an effort that was running before the restart
+	// keeps running, so its in-memory run controller is brought back up without a
+	// user Start call. Stale runs stay stopped.
+	projects, err := e.deps.Store.ListProjects(ctx)
+	if err != nil {
+		log.Printf("agentflow: list projects at start: %v", err)
+	} else {
+		for _, p := range projects {
+			ef, err := e.deps.Store.ActiveEffort(ctx, p.Slug)
+			if err != nil {
+				if !errors.Is(err, store.ErrNotFound) {
+					log.Printf("agentflow: active effort for %s at start: %v", p.Slug, err)
+				}
+				continue
+			}
+			if ef.RunState != model.RunRunning && ef.Status != model.EffortRunning {
+				continue
+			}
+			if err := e.runs.Start(ctx, SystemActor, p.Slug); err != nil {
+				log.Printf("agentflow: restore run for %s: %v", p.Slug, err)
+			}
+		}
+	}
 	// Re-run the health check once at startup for every non-retired backend
 	// whose stored last result is failing, so a restart does not leave a
 	// backend stuck 'failing' until an operator calls POST .../check (AF-1).
