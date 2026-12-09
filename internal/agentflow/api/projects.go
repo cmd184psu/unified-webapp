@@ -59,6 +59,7 @@ type WorkItem struct {
 	Backend string `json:"backend"`
 	Model   string `json:"model"`
 	State   string `json:"state"`
+	Started int64  `json:"started"`
 }
 
 // PluginView is a pinned runner plugin (OA3).
@@ -223,7 +224,7 @@ func (a *API) currentWork(ctx context.Context, effort int64, statuses map[string
 			}
 			for _, st := range stages {
 				if st.State != model.StageDone {
-					out = append(out, WorkItem{Task: t.Key, Attempt: at.N, Stage: st.ID, Role: st.Role, Backend: st.Backend, Model: st.Model, State: st.State})
+					out = append(out, WorkItem{Task: t.Key, Attempt: at.N, Stage: st.ID, Role: st.Role, Backend: st.Backend, Model: st.Model, State: st.State, Started: st.Started})
 				}
 			}
 		}
