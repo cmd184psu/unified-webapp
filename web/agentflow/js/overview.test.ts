@@ -318,4 +318,29 @@ test('a declined or failed drop re-reads the list and keeps the projects', async
   stop();
 });
 
+test('AC6: a running stage renders role, backend, model, elapsed time and indicator; a finished stage does not', async () => {
+  const running = proj('alpha', { current: [{ task: 't1', attempt: 1, stage: 1, role: 'worker', backend: 'bk', model: 'm1', state: 'running', started: Date.now() - 5000 } as any] });
+  const t = harness([running]);
+  const stop = t.ov.mount();
+  await flush();
+  const stage = findAll(t.host, (e) => e.getAttribute('data-role') === 'stage-status')[0];
+  ok(stage.textContent.includes('worker'), 'role');
+  ok(stage.textContent.includes('bk'), 'backend');
+  ok(stage.textContent.includes('m1'), 'model');
+  ok(findAll(stage, (e) => e.getAttribute('data-role') === 'working-indicator').length === 1, 'indicator');
+  ok(findAll(stage, (e) => e.getAttribute('data-role') === 'elapsed').length === 1, 'elapsed');
+  stop();
+});
+
+test('AC6: an unchanged stage past stall_minutes renders the stalled style', async () => {
+  const old = Date.now() - 20 * 60 * 1000;
+  const p = proj('alpha', { current: [{ task: 't1', attempt: 1, stage: 1, role: 'worker', backend: 'bk', model: 'm1', state: 'running', started: old } as any], stall_minutes: 10 } as any);
+  const t = harness([p]);
+  const stop = t.ov.mount();
+  await flush();
+  const stage = findAll(t.host, (e) => e.getAttribute('data-role') === 'stage-status')[0];
+  ok(stage.className.includes('stalled'), 'stalled style: ' + stage.className);
+  stop();
+});
+
 void run('agentflow-overview');

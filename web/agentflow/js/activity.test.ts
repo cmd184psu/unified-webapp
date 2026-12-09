@@ -36,7 +36,7 @@ test('AV1: every status says what is going on and which tab shows it', () => {
 
 test('AV2: a running effort names the task, stage and model, and a halted task asks for attention', () => {
   const ts = [task('T001', { status: 'passed' }), task('T002', { status: 'working', current: { task: 'T002', attempt: 1, stage: 4, role: 'worker', backend: 'b', model: 'big-pickle', state: 'running' } })];
-  eq(describe(effort({ status: 'running' }), null, ts).text, '#3: T002 worker on big-pickle (1/2 done)');
+  eq(describe(effort({ status: 'running' }), null, ts).text, '#3: T002 worker on b/big-pickle (1/2 done)');
   const halted = describe(effort({ status: 'running' }), null, [task('T001', { halted: true })]);
   eq([halted.kind, halted.text], ['wait', '#3: T001 needs attention']);
 });
@@ -65,6 +65,12 @@ test('AV3: the strip shows the line, ticks a clock for timed work, hides with no
   await flush();
   ok(el.hasAttribute('hidden'), 'hidden with no effort');
   stop();
+});
+
+test('AC6: a task with unmet dependencies renders waiting', () => {
+  const ts = [task('T001', { status: 'blocked', waiting_reason: 'unmet dependencies' })];
+  const l = describe(effort({ status: 'running' }), null, ts);
+  eq(l.kind, 'wait');
 });
 
 void run('agentflow-activity');
