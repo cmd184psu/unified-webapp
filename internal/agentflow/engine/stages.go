@@ -858,32 +858,23 @@ func (e *Engine) otherTaskFiles(ctx context.Context, att model.Attempt, task mod
 		if owner.ID == 0 || file == "" {
 			break
 		}
-		// Drop a file that lives in this task's own files_touched even when another
-		// unpassed task also lists it: it is still this task's review scope (FR4, AC4).
+		// A file in this task's own files_touched stays its review scope even when another
+		// unpassed task also lists it (FR4, AC4): leave it out of the answer.
+		own := false
 		for _, f := range tk.FilesTouched {
 			if strings.TrimPrefix(strings.TrimSpace(f), "./") == file {
-				file = ""
+				own = true
 				break
 			}
 		}
-		if file == "" {
-			var filtered []schema.NeededFile
-			for _, n := range needed {
-				if strings.TrimPrefix(strings.TrimSpace(n.Path), "./") == file {
-					continue
-				}
-				filtered = append(filtered, n)
-			}
-			needed = filtered
-			continue
+		if !own {
+			result = append(result, file)
 		}
-		result = append(result, file)
 		var filtered []schema.NeededFile
 		for _, n := range needed {
-			if strings.TrimPrefix(strings.TrimSpace(n.Path), "./") == file {
-				continue
+			if strings.TrimPrefix(strings.TrimSpace(n.Path), "./") != file {
+				filtered = append(filtered, n)
 			}
-			filtered = append(filtered, n)
 		}
 		needed = filtered
 	}
