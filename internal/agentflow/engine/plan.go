@@ -548,6 +548,12 @@ func (e *Engine) advancePlan(ctx context.Context, p store.Project, ef model.Effo
 		if issues := repeatedIssues(arch, crit); issues != "" {
 			reason += ": " + issues
 		}
+		if set.ResolverMode == store.ResolverAuto {
+			if err := e.warnOnce(ctx, ef.ID, reason); err != nil {
+				return err
+			}
+			return e.finishPlan(ctx, ef, false, true)
+		}
 		return e.haltPlan(ctx, ef, last, reason)
 	}
 	return e.startEffortStage(ctx, p, ef.ID, "planner", sess.others("planner"), "")
