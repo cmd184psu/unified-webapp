@@ -273,7 +273,7 @@ export class SeatTerminalWorkspace {
   }
 
   private disconnectView(): void {
-    this.view?.disconnect();
+    if (this.view && typeof this.view.disconnect === 'function') this.view.disconnect();
     this.connected = false;
     this.updateControls();
     this.showStatus("disconnected; the seat session keeps running");

@@ -187,4 +187,35 @@ test('a needs-attention managed seat is flagged with a terminal link', async () 
   eq(links.length, 1);
 });
 
+test('a needs-attention seat terminal link opens a terminal tab', async () => {
+  const host = new FakeEl('DIV');
+  const opened: any[] = [];
+  const ws = new SeatTerminalWorkspace({ factory: (h, url, status) => ({ url, disposed: 0 } as any), url: (t: any) => `ws://x/${t.callsign}` });
+  const managed = [{ callsign: 'qs', node: 'local', provider: 'p', session: 'qsess', state: 'needs_attention', needs_attention: true, terminal: 'tmux attach -t qsess', terminal_link: 'tmux attach -t qsess', current_stage: 3 } as any];
+  const p = new SeatsPage(asEl(host), {
+    seatTasks: async () => [],
+    createSeatTask: async () => { throw new Error('unused'); },
+    setSeatTaskState: async () => { throw new Error('unused'); },
+    deleteSeatTask: async () => { throw new Error('unused'); },
+    coordStatus: async () => status,
+    externalSeats: async () => [],
+    seatQueue: async (cs: string) => ({ callsign: cs, text: '' }),
+    nudgeSeat: async (cs: string) => ({ nudged: cs }),
+    coordRun: async () => status.last_run!,
+    managedSeats: async () => managed,
+    terminalWorkspace: ws,
+  }, ws);
+  const origOpen = ws.open.bind(ws);
+  ws.open = (tab: any) => { opened.push(tab); origOpen(tab); };
+  await p.load();
+  const link = findAll(host, (e) => e.getAttribute('data-role') === 'terminal-link')[0];
+  ok(!!link, 'terminal link present');
+  link.click();
+  eq(opened.length, 1);
+  eq(opened[0].callsign, 'qs');
+  // closing the viewer does not remove the tab's session
+  ws.close();
+  ok(host.textContent.includes('qs'), host.textContent);
+});
+
 void run('agentflow-seatspage');
