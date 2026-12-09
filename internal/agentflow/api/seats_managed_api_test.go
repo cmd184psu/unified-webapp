@@ -1,0 +1,155 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
+)
+
+func newManagedSeatAPI(t *testing.T) (*store.Store, *mux.Fake, *http.ServeMux) {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	fake := &mux.Fake{}
+	t.Cleanup(func() { fake.KillAll() })
+	sm := &SeatManager{Store: st, Mux: func(context.Context) (mux.Multiplexer, error) { return fake, nil }, Backoff: 0, Actor: "t"}
+	api := New(Deps{Store: st, SeatManager: sm})
+	m := http.NewServeMux()
+	api.Register(m)
+	return st, fake, m
+}
+
+func managedRequest(t *testing.T, m *http.ServeMux, method, path string, body any) (int, []byte) {
+	t.Helper()
+	var rd *bytes.Reader
+	switch b := body.(type) {
+	case nil:
+		rd = bytes.NewReader(nil)
+	default:
+		raw, err := json.Marshal(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rd = bytes.NewReader(raw)
+	}
+	req := httptest.NewRequest(method, path, rd)
+	rec := httptest.NewRecorder()
+	m.ServeHTTP(rec, req)
+	return rec.Code, rec.Body.Bytes()
+}
+
+func TestSeatsManagedAPICreateListGetUpdateDelete(t *testing.T) {
+	st, fake, m := newManagedSeatAPI(t)
+	workdir := t.TempDir()
+	seat := store.Seat{Callsign: "cs", Provider: "p", Command: []string{"/bin/sleep", "30"}, Workdir: workdir, Backend: "b", Profile: "freebuff", Session: "sess", DesiredState: "running", Node: "local"}
+	code, raw := managedRequest(t, m, "POST", "/api/seats/managed", seat)
+	if code != http.StatusCreated {
+		t.Fatalf("create = %d %s", code, raw)
+	}
+	var ms ManagedSeat
+	if err := json.Unmarshal(raw, &ms); err != nil {
+		t.Fatal(err)
+	}
+	if ms.Node != "local" || ms.Callsign != "cs" || ms.Provider != "p" || ms.Backend != "b" || ms.Profile != "freebuff" || ms.Session != "sess" || ms.Workdir != workdir || ms.DesiredState != "running" || ms.State == "" || ms.TerminalLink == "" {
+		t.Fatalf("enriched response missing fields: %+v", ms)
+	}
+	if ok, _ := fake.Has(context.Background(), "sess"); !ok {
+		t.Fatal("session not started")
+	}
+	if _, err := st.GetBackend(context.Background(), "b"); err != nil {
+		t.Fatalf("backend missing: %v", err)
+	}
+	set, _ := st.GetSettings(context.Background())
+	if !bytes.Contains([]byte(set.SeatProfiles), []byte("freebuff")) {
+		t.Fatal("profile missing")
+	}
+	if _, err := st.GetSeat(context.Background(), "cs"); err != nil {
+		t.Fatal("seat record missing")
+	}
+	code, raw = managedRequest(t, m, "GET", "/api/seats/managed?node=local", nil)
+	if code != http.StatusOK {
+		t.Fatalf("list = %d %s", code, raw)
+	}
+	var lst []ManagedSeat
+	if err := json.Unmarshal(raw, &lst); err != nil || len(lst) != 1 {
+		t.Fatalf("list = %v %d", err, len(lst))
+	}
+	code, raw = managedRequest(t, m, "GET", "/api/seats/managed/cs?node=local", nil)
+	if code != http.StatusOK {
+		t.Fatalf("get = %d %s", code, raw)
+	}
+	seat.Workdir = workdir
+	seat.DesiredState = "stopped"
+	code, raw = managedRequest(t, m, "PATCH", "/api/seats/managed/cs", seat)
+	if code != http.StatusOK {
+		t.Fatalf("update = %d %s", code, raw)
+	}
+	code, raw = managedRequest(t, m, "POST", "/api/seats/managed/cs/start?node=local", nil)
+	if code != http.StatusOK {
+		t.Fatalf("start = %d %s", code, raw)
+	}
+	code, raw = managedRequest(t, m, "POST", "/api/seats/managed/cs/stop?node=local", nil)
+	if code != http.StatusOK {
+		t.Fatalf("stop = %d %s", code, raw)
+	}
+	code, raw = managedRequest(t, m, "POST", "/api/seats/managed/cs/restart?node=local", nil)
+	if code != http.StatusOK {
+		t.Fatalf("restart = %d %s", code, raw)
+	}
+	code, _ = managedRequest(t, m, "DELETE", "/api/seats/managed/cs?node=local", nil)
+	if code != http.StatusNoContent {
+		t.Fatalf("delete = %d", code)
+	}
+	if ok, _ := fake.Has(context.Background(), "sess"); ok {
+		t.Fatal("session not stopped")
+	}
+	if _, err := st.GetSeat(context.Background(), "cs"); err == nil {
+		t.Fatal("seat record not removed")
+	}
+	if _, err := st.GetBackend(context.Background(), "b"); err == nil {
+		t.Fatal("backend not removed")
+	}
+	set, _ = st.GetSettings(context.Background())
+	if bytes.Contains([]byte(set.SeatProfiles), []byte(`"freebuff"`)) {
+		t.Fatalf("profile not removed: %s", set.SeatProfiles)
+	}
+}
+
+func TestSeatsManagedAPIDeleteConflict(t *testing.T) {
+	st, _, m := newManagedSeatAPI(t)
+	workdir := t.TempDir()
+	seat := store.Seat{Callsign: "cs", Provider: "p", Command: []string{"/bin/sleep", "30"}, Workdir: workdir, Backend: "b", Profile: "freebuff", Session: "sess", DesiredState: "running"}
+	code, raw := managedRequest(t, m, "POST", "/api/seats/managed", seat)
+	if code != http.StatusCreated {
+		t.Fatalf("create = %d %s", code, raw)
+	}
+	repo := t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateProject(context.Background(), "t", store.Project{Slug: "p", RepoPath: repo, ModelScope: "local"}); err != nil {
+		t.Fatal(err)
+	}
+	eff, err := st.CreateEffort(context.Background(), "t", "p", "e", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec("INSERT INTO stages (effort, role, backend, model, state) VALUES (?, 'worker', 'b', 'm', 'running')", eff.ID); err != nil {
+		t.Fatal(err)
+	}
+	code, raw = managedRequest(t, m, "DELETE", "/api/seats/managed/cs?node=local", nil)
+	if code != http.StatusConflict {
+		t.Fatalf("delete conflict = %d %s", code, raw)
+	}
+}
