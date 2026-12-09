@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/coord"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 
 	"github.com/gorilla/websocket"
 )
@@ -226,5 +227,37 @@ func TestSeatTerminalMetadataDecodesFromJSON(t *testing.T) {
 	}
 	if !got.Terminal || got.Node != "builder" {
 		t.Fatalf("decoded = %+v", got)
+	}
+}
+
+func TestSeatTerminalInfoQueueSeat(t *testing.T) {
+	st, fake, m := newManagedSeatAPI(t)
+	defer fake.KillAll()
+	workdir := t.TempDir()
+	seat := store.Seat{Callsign: "qs", Provider: "p", Command: []string{"/bin/sleep", "30"}, Workdir: workdir, Backend: "b", Profile: "freebuff", Session: "qsess", DesiredState: "running", Node: "local"}
+	code, raw := managedRequest(t, m, "POST", "/api/seats/managed", seat)
+	if code != http.StatusCreated {
+		t.Fatalf("create = %d %s", code, raw)
+	}
+	code, raw = managedRequest(t, m, "GET", "/api/seats/qs/terminal/info", nil)
+	if code != http.StatusOK {
+		t.Fatalf("queue seat terminal info = %d %s", code, raw)
+	}
+	info := decode[seatTerminalInfo](t, raw)
+	if info.Callsign != "qs" || info.Session != "qsess" || !info.Terminal {
+		t.Fatalf("info = %+v", info)
+	}
+	_ = st
+}
+
+func TestSeatTerminalInfoUnknownCallsign404(t *testing.T) {
+	_, _, m := newManagedSeatAPI(t)
+	code, _ := managedRequest(t, m, "GET", "/api/seats/nope/terminal/info", nil)
+	if code != http.StatusNotFound {
+		t.Fatalf("unknown callsign info = %d, want 404", code)
+	}
+	code, _ = managedRequest(t, m, "GET", "/api/seats/nope/terminal", nil)
+	if code != http.StatusNotFound {
+		t.Fatalf("unknown callsign terminal = %d, want 404", code)
 	}
 }
