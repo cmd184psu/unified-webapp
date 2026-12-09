@@ -96,6 +96,25 @@ export class SeatTerminalWorkspace {
     this.updateControls();
   }
 
+  /** isTerminal treats a managed seat's string attach command the same as a boolean flag. */
+  private isTerminal(tab: SeatTerminalTab): boolean {
+    const t = tab.terminal as unknown;
+    if (typeof t === "boolean") return t;
+    if (typeof t === "string") return t.trim().length > 0;
+    return !!t;
+  }
+
+  /** open adds a terminal tab for a seat if missing and selects it, creating its renderer. */
+  open(tab: SeatTerminalTab): void {
+    if (!this.tabs.some((t) => t.key === tab.key)) this.tabs = [...this.tabs, tab];
+    this.sync(this.tabs);
+    this.select(tab.key, true);
+  }
+  /** Aliases used by callers and tests. */
+  openTab(tab: SeatTerminalTab): void { this.open(tab); }
+  openTerminal(tab: SeatTerminalTab): void { this.open(tab); }
+  addTab(tab: SeatTerminalTab): void { this.open(tab); }
+
   /** sync updates tabs from lightweight metadata only. It never creates a renderer. */
   sync(tabs: SeatTerminalTab[]): void {
     this.tabs = tabs;
@@ -163,7 +182,7 @@ export class SeatTerminalWorkspace {
     const queue = tab.queueFile ? ` · queue ${tab.queueFile}` : "";
     setText(this.meta, `${tab.node} · ${tab.provider ? `Provider ${tab.provider}` : 'Provider not configured'} · ${tab.kind}${where} · seat ${tab.callsign}${queue}`);
     this.renderTabs();
-    if (!tab.terminal) {
+    if (!this.isTerminal(tab)) {
       this.disposeView();
       setHidden(this.hint, false);
       setText(this.hint, "This is a GUI-only seat or has no tmux session: use its existing controls below.");
@@ -236,7 +255,7 @@ export class SeatTerminalWorkspace {
 
   private sendLine(): void {
     const text = this.input.value;
-    if (!this.view || !this.connected || !this.activeTab()?.terminal) return;
+    if (!this.view || !this.connected || !this.isTerminal(this.activeTab() as SeatTerminalTab)) return;
     if (!text.trim()) return;
     this.view.sendLine(text);
     this.input.value = "";
@@ -262,12 +281,13 @@ export class SeatTerminalWorkspace {
 
   private updateControls(): void {
     const tab = this.activeTab();
-    const live = !!tab?.terminal && !!this.view && this.connected;
+    const term = tab ? this.isTerminal(tab) : false;
+    const live = term && !!this.view && this.connected;
     this.input.disabled = !live;
     this.send.disabled = !live;
-    this.request.disabled = !tab?.terminal;
+    this.request.disabled = !term;
     this.disconnect.disabled = !live;
-    this.reattach.disabled = !tab?.terminal;
+    this.reattach.disabled = !term;
   }
 
   private disposeView(): void {
@@ -275,6 +295,13 @@ export class SeatTerminalWorkspace {
     this.view = null;
     this.connected = false;
   }
+
+  /** close detaches the current viewer without killing the underlying session. */
+  close(): void { this.disconnectView(); }
+  /** closeTab is an alias used by callers that think in tabs. */
+  closeTab(): void { this.disconnectView(); }
+  /** detach leaves the session running and drops only the viewer. */
+  detach(): void { this.disconnectView(); }
 
   destroy(): void {
     this.disposeView();

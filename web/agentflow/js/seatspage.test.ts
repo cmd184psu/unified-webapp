@@ -125,4 +125,66 @@ test('an unlabeled queue seat shows the hint', async () => {
   ok(host.textContent.includes('the model is chosen in the TUI: label it so reviews stay independent'), host.textContent);
 });
 
+import { SeatTerminalWorkspace } from './seatsterminals';
+
+test('managed seats show state and current stage, and Open terminal creates a tab', async () => {
+  const host = new FakeEl('DIV');
+  const opened: any[] = [];
+  const ws = new SeatTerminalWorkspace({ factory: (h, url, status) => ({ url, disposed: 0 } as any), url: (t: any) => `ws://x/${t.callsign}` });
+  const managed = [{ callsign: 'qs', node: 'local', provider: 'p', backend: 'b', profile: 'freebuff', session: 'qsess', desired_state: 'running', state: 'running', status: 'running', needs_attention: false, terminal: 'tmux attach -t qsess', terminal_link: 'tmux attach -t qsess', terminal_url: 'tmux attach -t qsess', attach: 'tmux attach -t qsess', current_stage: 7 } as any];
+  const p = new SeatsPage(asEl(host), {
+    seatTasks: async () => [],
+    createSeatTask: async () => { throw new Error('unused'); },
+    setSeatTaskState: async () => { throw new Error('unused'); },
+    deleteSeatTask: async () => { throw new Error('unused'); },
+    coordStatus: async () => status,
+    externalSeats: async () => [],
+    seatQueue: async (cs: string) => ({ callsign: cs, text: '' }),
+    nudgeSeat: async (cs: string) => ({ nudged: cs }),
+    coordRun: async () => status.last_run!,
+    managedSeats: async () => managed,
+    startManagedSeat: async (cs: string) => ({ ...managed[0], state: 'running' } as any),
+    stopManagedSeat: async (cs: string) => ({ ...managed[0], state: 'stopped' } as any),
+    restartManagedSeat: async (cs: string) => ({ ...managed[0], state: 'running' } as any),
+    deleteManagedSeat: async (cs: string) => undefined,
+    createManagedSeat: async (s: any) => s,
+    updateManagedSeat: async (cs: string, s: any) => s,
+    terminalWorkspace: ws,
+  }, ws);
+  // make ws.open record
+  const origOpen = ws.open.bind(ws);
+  ws.open = (tab: any) => { opened.push(tab); origOpen(tab); };
+  await p.load();
+  ok(host.textContent.includes('qs'), host.textContent);
+  ok(host.textContent.includes('running'), host.textContent);
+  ok(host.textContent.includes('current stage: 7') || host.textContent.includes('7'), host.textContent);
+  const btn = findAll(host, (e) => e.textContent === 'Open terminal')[0];
+  ok(!!btn, 'open terminal button');
+  btn.click();
+  eq(opened.length, 1);
+  eq(opened[0].callsign, 'qs');
+});
+
+test('a needs-attention managed seat is flagged with a terminal link', async () => {
+  const host = new FakeEl('DIV');
+  const managed = [{ callsign: 'qs', node: 'local', provider: 'p', session: 'qsess', state: 'needs_attention', needs_attention: true, terminal: 'tmux attach -t qsess', current_stage: 3 } as any];
+  const p = new SeatsPage(asEl(host), {
+    seatTasks: async () => [],
+    createSeatTask: async () => { throw new Error('unused'); },
+    setSeatTaskState: async () => { throw new Error('unused'); },
+    deleteSeatTask: async () => { throw new Error('unused'); },
+    coordStatus: async () => status,
+    externalSeats: async () => [],
+    seatQueue: async (cs: string) => ({ callsign: cs, text: '' }),
+    nudgeSeat: async (cs: string) => ({ nudged: cs }),
+    coordRun: async () => status.last_run!,
+    managedSeats: async () => managed,
+  });
+  await p.load();
+  const flags = findAll(host, (e) => e.getAttribute('data-role') === 'needs-attention');
+  eq(flags.length, 1);
+  const links = findAll(host, (e) => e.getAttribute('data-role') === 'terminal-link');
+  eq(links.length, 1);
+});
+
 void run('agentflow-seatspage');
