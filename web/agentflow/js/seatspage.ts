@@ -172,7 +172,7 @@ export class SeatsPage {
     const children: any[] = [
       h('strong', { text: s.callsign }),
       h('span', { attrs: { 'data-role': 'managed-seat-state' }, text: ` — state: ${state}` }),
-      h('span', { attrs: { 'data-role': 'managed-seat-stage' }, text: stage ? `, current stage: ${stage}` : '' }),
+      h('span', { attrs: { 'data-role': 'managed-seat-stage' }, text: stage !== '' ? `, current stage: ${stage}` : '' }),
     ];
     if (needsAttention) {
       children.push(h('span', { class: 'badge badge-blocked', attrs: { 'data-role': 'needs-attention' }, text: 'Needs attention' }));

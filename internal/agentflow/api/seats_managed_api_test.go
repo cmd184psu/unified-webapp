@@ -153,3 +153,35 @@ func TestSeatsManagedAPIDeleteConflict(t *testing.T) {
 		t.Fatalf("delete conflict = %d %s", code, raw)
 	}
 }
+
+func TestSeatsManagedAPILoginNeeded(t *testing.T) {
+	_, fake, m := newManagedSeatAPI(t)
+	workdir := t.TempDir()
+	seat := store.Seat{Callsign: "cs", Provider: "p", Command: []string{"/bin/sh", "-c", "printf 'Press ENTER to login\\n'; sleep 30"}, Workdir: workdir, Backend: "b", Profile: "freebuff", Session: "sess", DesiredState: "running"}
+	code, raw := managedRequest(t, m, "POST", "/api/seats/managed", seat)
+	if code != http.StatusCreated {
+		t.Fatalf("create = %d %s", code, raw)
+	}
+	var ms ManagedSeat
+	if err := json.Unmarshal(raw, &ms); err != nil {
+		t.Fatal(err)
+	}
+	if ms.State != "needs_attention" || !ms.NeedsAttention {
+		t.Fatalf("login not detected: %+v", ms)
+	}
+	if ms.TerminalLink == "" {
+		t.Fatal("missing terminal link")
+	}
+	code, raw = managedRequest(t, m, "GET", "/api/seats/managed/cs?node=local", nil)
+	if code != http.StatusOK {
+		t.Fatalf("get = %d %s", code, raw)
+	}
+	var got ManagedSeat
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.State != "needs_attention" || !got.NeedsAttention || got.TerminalLink == "" {
+		t.Fatalf("get not flagged: %+v", got)
+	}
+	_ = fake
+}

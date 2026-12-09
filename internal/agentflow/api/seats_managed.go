@@ -132,7 +132,26 @@ func (m *SeatManager) seatState(ctx context.Context, s store.Seat, mx mux.Multip
 			ms.State = "running"
 			ms.Status = ms.State
 			if mx != nil {
-				if screen, err := mx.Capture(ctx, session, 200); err == nil {
+				// The session's screen may not be populated the instant the
+				// process starts; retry briefly so a login/halt prompt is not
+				// missed.
+				var screen string
+				var err error
+				for attempt := 0; attempt < 10; attempt++ {
+					screen, err = mx.Capture(ctx, session, 200)
+					if err != nil {
+						break
+					}
+					prof := m.profileFor(ctx, s.Profile)
+					if seatHaltText(prof, screen) != "" {
+						break
+					}
+					if strings.TrimSpace(screen) != "" {
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				if err == nil {
 					prof := m.profileFor(ctx, s.Profile)
 					if seatHaltText(prof, screen) != "" {
 						ms.State = "needs_attention"
