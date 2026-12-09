@@ -62,7 +62,7 @@ function harness(w: World, over: Partial<BoardDeps> = {}) {
   const log: string[] = [];
   const sources: FakeSource[] = [];
   const answers = { confirm: true };
-  const deps: BoardDeps = {
+  const deps = {
     project: async () => ({ run_state: w.live ?? w.effort.run_state }) as never,
     efforts: async () => [w.effort],
     tasks: async () => w.tasks,
@@ -77,7 +77,7 @@ function harness(w: World, over: Partial<BoardDeps> = {}) {
     copy: (t) => { log.push('copy:' + t); },
     notify: (m) => { log.push('notify:' + m); },
     ...over,
-  };
+  } as BoardDeps;
   const streamDeps: StreamDeps = { open: (url) => { const s = new FakeSource(url); sources.push(s); return s; } };
   const yolo: YoloDeps = {
     setYOLO: async () => effort(), yoloInvariants: async () => [], confirm: async () => true, notify: () => {},

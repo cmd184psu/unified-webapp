@@ -689,7 +689,7 @@ test('FR5: every model row has a family dropdown fed by the families list, with 
   button(t.host, 'Add backend').click();
   const sel = field(t.host, 'family');
   eq(sel.childNodes.length, 3, 'empty choice plus the two families');
-  eq(sel.childNodes[0].getAttribute('value'), '', 'first choice is empty');
+  eq((sel.childNodes[0] as FakeEl).getAttribute('value'), '', 'first choice is empty');
   field(t.host, 'name').value = 'fam1';
   field(t.host, 'host').value = 'http://127.0.0.1:11434';
   field(t.host, 'model').value = 'qwen';
