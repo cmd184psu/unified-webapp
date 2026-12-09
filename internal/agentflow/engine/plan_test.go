@@ -995,3 +995,131 @@ func TestFR6_LaterPlanRunClearsHaltedWaitingReason(t *testing.T) {
 		t.Fatalf("waiting = %q (%v), want cleared", pv.Waiting, err)
 	}
 }
+
+// AC1/D10: a non-converging plan in auto resolver mode ends plan_ready, not
+// critic-approved, carrying the unresolved issues as a warning; other modes halt.
+func TestPlanNonConvergenceResolverMode(t *testing.T) {
+	run := func(t *testing.T, mode string) *planFix {
+		t.Helper()
+		f := newPlanFix(t, false)
+		f.standardPool()
+		ctx := context.Background()
+		if err := f.st.UpdateSettings(ctx, "test", map[string]string{
+			"resolver_mode":     mode,
+			"plan_revise_limit": "1",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 5; i++ {
+			f.fake.Script("planner", runner.Step{Reply: planReply})
+			f.fake.Script("architect", runner.Step{Reply: archRevise})
+			f.fake.Script("critic", runner.Step{Reply: criticRevise})
+		}
+		f.startEngine()
+		if err := f.eng.GeneratePlan(ctx, "alice", f.effort); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+
+	t.Run("auto", func(t *testing.T) {
+		f := run(t, "auto")
+		ctx := context.Background()
+		f.waitStatus(model.EffortPlanReady)
+		v, err := f.eng.PlanView(ctx, f.effort)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !v.NotCriticApproved {
+			t.Fatalf("view = %+v, want not critic-approved", v)
+		}
+		if len(v.Warnings) == 0 || !strings.Contains(strings.Join(v.Warnings, " "), "no phase verifies R1") {
+			t.Fatalf("warnings = %v, want the unresolved issues", v.Warnings)
+		}
+	})
+
+	t.Run("off", func(t *testing.T) {
+		f := run(t, "off")
+		waitFor(t, "planning halted", func() bool { return f.status() == model.EffortDraft })
+	})
+}
+
+func TestReopenPlanFromHaltedPlan(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.addBackend("gpu", 2, false, false, "m1", "m2", "m3", "m4", "m5", "m6")
+	f.candidates("global", "", "planner", "gpu/m1")
+	f.candidates("global", "", "architect", "gpu/m2")
+	f.candidates("global", "", "critic", "gpu/m3", "gpu/m4", "gpu/m5", "gpu/m6")
+	ctx := context.Background()
+	if err := f.st.UpdateSettings(ctx, "t", map[string]string{"max_infra_retries": "3"}); err != nil {
+		t.Fatal(err)
+	}
+	f.eng.deps.Clock = func() time.Time { return time.Now().Add(time.Hour) }
+	crash := runner.Step{ErrClass: runner.ErrCrash, Err: os.ErrInvalid}
+	f.fake.Script("planner", runner.Step{Reply: planReply})
+	f.fake.Script("architect", runner.Step{Reply: approveReply})
+	f.fake.Script("critic", crash, crash, crash)
+	f.startEngine()
+	if err := f.eng.GeneratePlan(ctx, "alice", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "planning halted", func() bool { return f.status() == model.EffortDraft })
+
+	before, err := f.st.GetDoc(ctx, f.effort, model.DocPlan, 0)
+	hasPlan := true
+	if errors.Is(err, store.ErrNotFound) {
+		hasPlan = false
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	f.eng.setPlanWaiting(f.effort, "some reason")
+	if err := reopenPlan(f.eng, ctx, "alice", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	if f.status() != model.EffortPlanReady {
+		t.Fatalf("status = %s, want %s", f.status(), model.EffortPlanReady)
+	}
+	if pv, err := f.eng.PlanView(ctx, f.effort); err != nil || pv.Waiting != "" {
+		t.Fatalf("waiting = %q (%v)", pv.Waiting, err)
+	}
+	if hasPlan {
+		after, err := f.st.GetDoc(ctx, f.effort, model.DocPlan, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after.Revision != before.Revision {
+			t.Fatalf("plan revisions changed: %d -> %d", before.Revision, after.Revision)
+		}
+	}
+	evs, err := f.st.ListEvents(ctx, "effort", strconv.FormatInt(f.effort, 10), 100000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, ev := range evs {
+		if ev.Action == "plan.reopen" {
+			found = true
+			if !strings.Contains(ev.DetailJSON, model.EffortDraft) {
+				t.Fatalf("detail lacks previous state: %s", ev.DetailJSON)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("plan.reopen audit event missing")
+	}
+}
+
+func TestReopenPlanRefusesPlainDraft(t *testing.T) {
+	f := newPlanFix(t, false)
+	ctx := context.Background()
+	if f.status() != model.EffortDraft {
+		t.Fatalf("status = %s, want %s", f.status(), model.EffortDraft)
+	}
+	err := reopenPlan(f.eng, ctx, "alice", f.effort)
+	if !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("err = %v, want conflict", err)
+	}
+	if f.status() != model.EffortDraft {
+		t.Fatalf("status = %s, want %s", f.status(), model.EffortDraft)
+	}
+}

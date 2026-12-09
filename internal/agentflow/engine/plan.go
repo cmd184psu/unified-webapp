@@ -548,6 +548,12 @@ func (e *Engine) advancePlan(ctx context.Context, p store.Project, ef model.Effo
 		if issues := repeatedIssues(arch, crit); issues != "" {
 			reason += ": " + issues
 		}
+		if set.ResolverMode == store.ResolverAuto {
+			if err := e.warnOnce(ctx, ef.ID, reason); err != nil {
+				return err
+			}
+			return e.finishPlan(ctx, ef, false, true)
+		}
 		return e.haltPlan(ctx, ef, last, reason)
 	}
 	return e.startEffortStage(ctx, p, ef.ID, "planner", sess.others("planner"), "")
@@ -735,6 +741,25 @@ func (e *Engine) ReopenPlan(ctx context.Context, actor string, effort int64) err
 			lastStart := starts[len(starts)-1]
 			if !(lastHalted.ID > lastStart.ID) {
 				return fmt.Errorf("effort %d is %s, compile did not halt: %w", effort, ef.Status, store.ErrConflict)
+			}
+		}
+	case model.EffortDraft:
+		halted, err := e.effortEvents(ctx, effort, eventPlanHalted)
+		if err != nil {
+			return err
+		}
+		starts, err := e.effortEvents(ctx, effort, eventPlanStart)
+		if err != nil {
+			return err
+		}
+		if len(halted) == 0 {
+			return fmt.Errorf("effort %d is %s, plan did not halt: %w", effort, ef.Status, store.ErrConflict)
+		}
+		lastHalted := halted[len(halted)-1]
+		if len(starts) > 0 {
+			lastStart := starts[len(starts)-1]
+			if !(lastHalted.ID > lastStart.ID) {
+				return fmt.Errorf("effort %d is %s, plan did not halt: %w", effort, ef.Status, store.ErrConflict)
 			}
 		}
 	default:
