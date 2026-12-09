@@ -148,6 +148,8 @@ export interface WorkItem {
   /** Seat callsign when the running stage is worked by a seat, for a terminal link. */
   seat?: string;
   model: string;
+  /** The task's latest progress note, when the stage is running. */
+  progress_note?: string;
   state: string;
   started?: number;
 }

@@ -73,4 +73,10 @@ test('AC6: a task with unmet dependencies renders waiting', () => {
   eq(l.kind, 'wait');
 });
 
+test('AV4: a running stage shows its last progress note', () => {
+  const ts = [task('T002', { status: 'working', current: { task: 'T002', attempt: 1, stage: 4, role: 'worker', backend: 'b', model: 'big-pickle', state: 'running', progress_note: 'renaming foo' } as any })];
+  const l = describe(effort({ status: 'running' }), null, ts);
+  ok(l.text.includes('renaming foo'), l.text);
+});
+
 void run('agentflow-activity');

@@ -65,7 +65,8 @@ export function describe(ef: EffortView, draft: DraftState | null, tasks: TaskVi
       const started = Number(anyCur?.started ?? anyCur?.since ?? anyCur?.updated ?? 0);
       const stallMinutes = Number((ef as any).stall_minutes ?? 10);
       const stalled = started > 0 && Date.now() - started > stallMinutes * 60 * 1000;
-      const text = cur ? `${n}: ${cur.task} ${cur.role} on ${cur.backend}/${cur.model}${progress}` : `${n}: running${progress}`;
+            const note = anyCur?.progress_note;
+      const text = cur ? `${n}: ${cur.task} ${cur.role} on ${cur.backend}/${cur.model}${progress}${note ? ` — ${note}` : ''}` : `${n}: running${progress}`;
       return {
         kind: stalled ? 'stalled' : 'busy',
         text,
