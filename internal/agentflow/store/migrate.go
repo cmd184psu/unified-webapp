@@ -128,6 +128,7 @@ var migrations = []migration{
 	{77, migration77SQL},
 	{78, migration78SQL},
 	{79, migration79SQL},
+	{80, migration80SQL},
 }
 
 // migration78SQL (AF-??) adds the effort review-dry-spell column: the family
@@ -1449,4 +1450,21 @@ INSERT OR IGNORE INTO families (name, created, updated) VALUES ('minimax', (strf
 INSERT OR IGNORE INTO families (name, created, updated) VALUES ('granite', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
 INSERT OR IGNORE INTO families (name, created, updated) VALUES ('cohere', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
 INSERT OR IGNORE INTO families (name, created, updated) VALUES ('nemotron', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+`
+
+// migration80SQL creates the seats table (seat records).
+const migration80SQL = `
+CREATE TABLE seats (
+  callsign TEXT PRIMARY KEY,
+  node TEXT NOT NULL DEFAULT 'local',
+  provider TEXT NOT NULL,
+  command_json TEXT NOT NULL DEFAULT '[]',
+  workdir TEXT NOT NULL,
+  backend TEXT NOT NULL,
+  profile TEXT NOT NULL,
+  session TEXT NOT NULL,
+  desired_state TEXT NOT NULL CHECK (desired_state IN ('running','stopped')),
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
 `
