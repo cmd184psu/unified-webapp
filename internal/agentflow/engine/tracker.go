@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"context"
 	"database/sql"
 	"errors"
@@ -202,6 +203,14 @@ func postEffortSummary(args ...any) error {
 		}
 		_ = recordTrackerOutbox(ctx, eng.deps.Store, effort, issue, body, "skipped", 0)
 		_ = eng.noteEffort(ctx, SystemActor, "tracker.summary_skipped", effort, map[string]any{"issue": issue, "reason": reason})
+		return nil
+	}
+
+	// Only a merged effort finishes its issues. An abandoned or unfinished effort
+	// leaves them open and says nothing on them.
+	if ef, err := eng.deps.Store.GetEffort(ctx, effort); err == nil && ef.Status != model.EffortComplete {
+		_ = recordTrackerOutbox(ctx, eng.deps.Store, effort, issue, body, "skipped", 0)
+		_ = eng.noteEffort(ctx, SystemActor, "tracker.summary_skipped", effort, map[string]any{"issue": issue, "reason": "effort is " + ef.Status + ", not complete: its issues stay open"})
 		return nil
 	}
 

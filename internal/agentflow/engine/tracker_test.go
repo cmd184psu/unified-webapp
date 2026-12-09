@@ -151,3 +151,21 @@ func TestTrackerUnlinkedEffortIsSkippedNotPosted(t *testing.T) {
 		t.Fatalf("outbox = %+v, want skipped", row)
 	}
 }
+
+func TestTrackerAbandonedEffortLeavesItsIssuesOpen(t *testing.T) {
+	ctx := context.Background()
+	h, effort, _ := obsoleteMergedFixture(t)
+	if _, err := h.st.DB().ExecContext(ctx, `UPDATE efforts SET status = ? WHERE id = ?`, "abandoned", effort); err != nil {
+		t.Fatal(err)
+	}
+	tr := &fakeTracker{}
+	if err := postEffortSummary(ctx, h.eng, effort, tr, "UNIFIED-17"); err != nil {
+		t.Fatal(err)
+	}
+	if len(tr.comments) != 0 || len(tr.done) != 0 {
+		t.Fatalf("an abandoned effort touched its issues: %+v %v", tr.comments, tr.done)
+	}
+	if row, _ := loadTrackerOutbox(ctx, h.st, effort); row == nil || row.state != "skipped" {
+		t.Fatalf("outbox = %+v, want skipped", row)
+	}
+}
