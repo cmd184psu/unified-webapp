@@ -743,6 +743,25 @@ func (e *Engine) ReopenPlan(ctx context.Context, actor string, effort int64) err
 				return fmt.Errorf("effort %d is %s, compile did not halt: %w", effort, ef.Status, store.ErrConflict)
 			}
 		}
+	case model.EffortDraft:
+		halted, err := e.effortEvents(ctx, effort, eventPlanHalted)
+		if err != nil {
+			return err
+		}
+		starts, err := e.effortEvents(ctx, effort, eventPlanStart)
+		if err != nil {
+			return err
+		}
+		if len(halted) == 0 {
+			return fmt.Errorf("effort %d is %s, plan did not halt: %w", effort, ef.Status, store.ErrConflict)
+		}
+		lastHalted := halted[len(halted)-1]
+		if len(starts) > 0 {
+			lastStart := starts[len(starts)-1]
+			if !(lastHalted.ID > lastStart.ID) {
+				return fmt.Errorf("effort %d is %s, plan did not halt: %w", effort, ef.Status, store.ErrConflict)
+			}
+		}
 	default:
 		return fmt.Errorf("effort %d is %s, cannot reopen plan: %w", effort, ef.Status, store.ErrConflict)
 	}

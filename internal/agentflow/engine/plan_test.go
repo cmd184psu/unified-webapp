@@ -1043,3 +1043,83 @@ func TestPlanNonConvergenceResolverMode(t *testing.T) {
 		waitFor(t, "planning halted", func() bool { return f.status() == model.EffortDraft })
 	})
 }
+
+func TestReopenPlanFromHaltedPlan(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.addBackend("gpu", 2, false, false, "m1", "m2", "m3", "m4", "m5", "m6")
+	f.candidates("global", "", "planner", "gpu/m1")
+	f.candidates("global", "", "architect", "gpu/m2")
+	f.candidates("global", "", "critic", "gpu/m3", "gpu/m4", "gpu/m5", "gpu/m6")
+	ctx := context.Background()
+	if err := f.st.UpdateSettings(ctx, "t", map[string]string{"max_infra_retries": "3"}); err != nil {
+		t.Fatal(err)
+	}
+	f.eng.deps.Clock = func() time.Time { return time.Now().Add(time.Hour) }
+	crash := runner.Step{ErrClass: runner.ErrCrash, Err: os.ErrInvalid}
+	f.fake.Script("planner", runner.Step{Reply: planReply})
+	f.fake.Script("architect", runner.Step{Reply: approveReply})
+	f.fake.Script("critic", crash, crash, crash)
+	f.startEngine()
+	if err := f.eng.GeneratePlan(ctx, "alice", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "planning halted", func() bool { return f.status() == model.EffortDraft })
+
+	before, err := f.st.GetDoc(ctx, f.effort, model.DocPlan, 0)
+	hasPlan := true
+	if errors.Is(err, store.ErrNotFound) {
+		hasPlan = false
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	f.eng.setPlanWaiting(f.effort, "some reason")
+	if err := reopenPlan(f.eng, ctx, "alice", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	if f.status() != model.EffortPlanReady {
+		t.Fatalf("status = %s, want %s", f.status(), model.EffortPlanReady)
+	}
+	if pv, err := f.eng.PlanView(ctx, f.effort); err != nil || pv.Waiting != "" {
+		t.Fatalf("waiting = %q (%v)", pv.Waiting, err)
+	}
+	if hasPlan {
+		after, err := f.st.GetDoc(ctx, f.effort, model.DocPlan, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after.Revision != before.Revision {
+			t.Fatalf("plan revisions changed: %d -> %d", before.Revision, after.Revision)
+		}
+	}
+	evs, err := f.st.ListEvents(ctx, "effort", strconv.FormatInt(f.effort, 10), 100000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, ev := range evs {
+		if ev.Action == "plan.reopen" {
+			found = true
+			if !strings.Contains(ev.DetailJSON, model.EffortDraft) {
+				t.Fatalf("detail lacks previous state: %s", ev.DetailJSON)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("plan.reopen audit event missing")
+	}
+}
+
+func TestReopenPlanRefusesPlainDraft(t *testing.T) {
+	f := newPlanFix(t, false)
+	ctx := context.Background()
+	if f.status() != model.EffortDraft {
+		t.Fatalf("status = %s, want %s", f.status(), model.EffortDraft)
+	}
+	err := reopenPlan(f.eng, ctx, "alice", f.effort)
+	if !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("err = %v, want conflict", err)
+	}
+	if f.status() != model.EffortDraft {
+		t.Fatalf("status = %s, want %s", f.status(), model.EffortDraft)
+	}
+}
