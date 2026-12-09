@@ -284,7 +284,7 @@ func parseSettings(m map[string]string) (Settings, error) {
 	if s.MinRunningEfforts, err = validateInt("min_running_efforts", m["min_running_efforts"], 0, 64); err != nil {
 		return s, err
 	}
-	if s.StallMinutes, err = validateInt("stall_minutes", m["stall_minutes"], 1, 100); err != nil {
+	if s.StallMinutes, err = validateInt("stall_minutes", m["stall_minutes"], 0, 100); err != nil {
 		return s, err
 	}
 	if s.AcceptanceRounds, err = validateInt("acceptance_rounds", m["acceptance_rounds"], 0, 5); err != nil {

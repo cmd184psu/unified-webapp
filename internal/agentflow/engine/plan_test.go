@@ -995,3 +995,51 @@ func TestFR6_LaterPlanRunClearsHaltedWaitingReason(t *testing.T) {
 		t.Fatalf("waiting = %q (%v), want cleared", pv.Waiting, err)
 	}
 }
+
+// AC1/D10: a non-converging plan in auto resolver mode ends plan_ready, not
+// critic-approved, carrying the unresolved issues as a warning; other modes halt.
+func TestPlanNonConvergenceResolverMode(t *testing.T) {
+	run := func(t *testing.T, mode string) *planFix {
+		t.Helper()
+		f := newPlanFix(t, false)
+		f.standardPool()
+		ctx := context.Background()
+		if err := f.st.UpdateSettings(ctx, "test", map[string]string{
+			"resolver_mode":     mode,
+			"plan_revise_limit": "1",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 5; i++ {
+			f.fake.Script("planner", runner.Step{Reply: planReply})
+			f.fake.Script("architect", runner.Step{Reply: archRevise})
+			f.fake.Script("critic", runner.Step{Reply: criticRevise})
+		}
+		f.startEngine()
+		if err := f.eng.GeneratePlan(ctx, "alice", f.effort); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+
+	t.Run("auto", func(t *testing.T) {
+		f := run(t, "auto")
+		ctx := context.Background()
+		f.waitStatus(model.EffortPlanReady)
+		v, err := f.eng.PlanView(ctx, f.effort)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !v.NotCriticApproved {
+			t.Fatalf("view = %+v, want not critic-approved", v)
+		}
+		if len(v.Warnings) == 0 || !strings.Contains(strings.Join(v.Warnings, " "), "no phase verifies R1") {
+			t.Fatalf("warnings = %v, want the unresolved issues", v.Warnings)
+		}
+	})
+
+	t.Run("off", func(t *testing.T) {
+		f := run(t, "off")
+		waitFor(t, "planning halted", func() bool { return f.status() == model.EffortDraft })
+	})
+}
