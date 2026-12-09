@@ -785,7 +785,7 @@ func (e *Engine) reviewFiles(ctx context.Context, att model.Attempt, task model.
 }
 
 // otherTaskFiles lists the files other tasks of this task's effort that have
-// not passed own, for the reviewer's prompt. Ownership and status checks live
+// not passed, for the reviewer's prompt. Ownership and status checks live
 // only in unpassedFileOwner (resolver.go); this renders exactly the paths that
 // function returns, dropping only files already in this task's own
 // files_touched (FR4, AC4). Errors just mean less context.
@@ -821,15 +821,33 @@ func (e *Engine) otherTaskFiles(ctx context.Context, att model.Attempt, task mod
 	if ef.ID == 0 {
 		return nil
 	}
+	// Track the owned file for each task in this effort so the shared-path case
+	// keeps each file once even when several tasks list it (FR4, AC4).
 	tasks, err := e.deps.Store.ListTasks(ctx, ef.ID)
 	if err != nil {
 		return nil
 	}
-	needed := make([]schema.NeededFile, 0)
+	ownedBy := map[string]string{}
 	for _, o := range tasks {
-		for _, f := range o.FilesTouched {
-			needed = append(needed, schema.NeededFile{Path: f})
+		if o.ID == tk.ID {
+			continue
 		}
+		for _, f := range o.FilesTouched {
+			p := strings.TrimPrefix(strings.TrimSpace(f), "./")
+			if p == "" {
+				continue
+			}
+			if _, seen := ownedBy[p]; !seen {
+				ownedBy[p] = o.Key
+			}
+		}
+	}
+	if len(ownedBy) == 0 {
+		return nil
+	}
+	needed := make([]schema.NeededFile, 0, len(ownedBy))
+	for p := range ownedBy {
+		needed = append(needed, schema.NeededFile{Path: p})
 	}
 	var result []string
 	for {
@@ -839,6 +857,25 @@ func (e *Engine) otherTaskFiles(ctx context.Context, att model.Attempt, task mod
 		}
 		if owner.ID == 0 || file == "" {
 			break
+		}
+		// Drop a file that lives in this task's own files_touched even when another
+		// unpassed task also lists it: it is still this task's review scope (FR4, AC4).
+		for _, f := range tk.FilesTouched {
+			if strings.TrimPrefix(strings.TrimSpace(f), "./") == file {
+				file = ""
+				break
+			}
+		}
+		if file == "" {
+			var filtered []schema.NeededFile
+			for _, n := range needed {
+				if strings.TrimPrefix(strings.TrimSpace(n.Path), "./") == file {
+					continue
+				}
+				filtered = append(filtered, n)
+			}
+			needed = filtered
+			continue
 		}
 		result = append(result, file)
 		var filtered []schema.NeededFile
@@ -850,20 +887,7 @@ func (e *Engine) otherTaskFiles(ctx context.Context, att model.Attempt, task mod
 		}
 		needed = filtered
 	}
-	ownSet := map[string]bool{}
-	for _, f := range tk.FilesTouched {
-		if p := strings.TrimPrefix(strings.TrimSpace(f), "./"); p != "" {
-			ownSet[p] = true
-		}
-	}
-	var out []string
-	for _, p := range result {
-		if ownSet[p] {
-			continue
-		}
-		out = append(out, p)
-	}
-	return out
+	return result
 }
 
 // dependencyFiles lists the files the tasks this task depends on touch, for

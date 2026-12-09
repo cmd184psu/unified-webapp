@@ -93,3 +93,12 @@ func TestCompilerDoesNotChainEverything(t *testing.T) {
 		t.Fatal("the compiler prompt must ask for dependencies only where needed, not a chain")
 	}
 }
+
+func TestPlanReviewersDoNotFileMissingBehaviorAsADefect(t *testing.T) {
+	for _, role := range []string{"critic", "architect"} {
+		s, err := Load(role)
+		if err != nil || !strings.Contains(s, "Never file an issue because the current code lacks the behavior") {
+			t.Fatalf("%s prompt must say that missing behavior is the work, not a defect: %v", role, err)
+		}
+	}
+}
