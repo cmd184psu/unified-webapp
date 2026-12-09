@@ -1,12 +1,16 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -112,5 +116,98 @@ func TestCleanSweepCleanupAfterMergeOffRemovesNothing(t *testing.T) {
 	var cnt int
 	if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE subject_type='effort' AND subject_id=? AND action=?`, strconv.FormatInt(effort, 10), eventCleanupSkipped).Scan(&cnt); err != nil || cnt == 0 {
 		t.Fatalf("cleanup.skipped event missing: cnt=%d err=%v", cnt, err)
+	}
+}
+
+// TestCleanSweepLogKeepDaysPrunesOldCleanLogFiles exercises the FR8/AC8 behavior of
+// cleanSweep: files in DataDir/clean-log older than log_keep_days are removed one at
+// a time with a log line; newer files remain; log_keep_days=0 removes nothing. The
+// sweep also prunes DataDir/archive the same way.
+func TestCleanSweepLogKeepDaysPrunesOldCleanLogFiles(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	data := t.TempDir()
+	h.tweak = func(d *Deps) { d.DataDir = data }
+	h.start()
+
+	// log_keep_days=0 removes nothing.
+	if err := h.st.UpdateSettings(ctx, "t", map[string]string{"log_keep_days": "0"}); err != nil {
+		t.Fatal(err)
+	}
+	clDir := filepath.Join(data, "clean-log")
+	if err := os.MkdirAll(clDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldPath := filepath.Join(clDir, "old.log")
+	recentPath := filepath.Join(clDir, "recent.log")
+	if err := os.WriteFile(oldPath, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recentPath, []byte("y"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	oldW := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(oldW) })
+
+	h.eng.cleanSweep(ctx)
+	if _, err := os.Stat(oldPath); err != nil {
+		t.Fatalf("log_keep_days=0 removed old.log: %v", err)
+	}
+	if _, err := os.Stat(recentPath); err != nil {
+		t.Fatalf("recent.log removed: %v", err)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("log_keep_days=0 logged removals: %s", buf.String())
+	}
+
+	// Lower log_keep_days to 1 and age the old file.
+	if err := h.st.UpdateSettings(ctx, "t", map[string]string{"log_keep_days": "1"}); err != nil {
+		t.Fatal(err)
+	}
+	buf.Reset()
+	if err := os.Chtimes(oldPath, time.Unix(1, 0), time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	arDir := filepath.Join(data, "archive")
+	if err := os.MkdirAll(arDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldZip := filepath.Join(arDir, "old.zip")
+	recentZip := filepath.Join(arDir, "other.zip")
+	if err := os.WriteFile(oldZip, []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recentZip, []byte("b"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(oldZip, time.Unix(1, 0), time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
+
+	h.eng.cleanSweep(ctx)
+	if _, err := os.Stat(oldPath); err == nil {
+		t.Fatal("old.log should have been pruned")
+	}
+	if _, err := os.Stat(recentPath); err != nil {
+		t.Fatalf("recent.log removed unexpectedly: %v", err)
+	}
+	if _, err := os.Stat(oldZip); err == nil {
+		t.Fatal("old.zip should have been pruned")
+	}
+	if _, err := os.Stat(recentZip); err != nil {
+		t.Fatalf("other.zip removed unexpectedly: %v", err)
+	}
+	logged := buf.String()
+	if !strings.Contains(logged, oldPath) {
+		t.Fatalf("log missing old.log removal: %s", logged)
+	}
+	if !strings.Contains(logged, oldZip) {
+		t.Fatalf("log missing old.zip removal: %s", logged)
+	}
+	if got := strings.Count(logged, "removed"); got < 2 {
+		t.Fatalf("expected at least 2 removal log lines, got %d: %s", got, logged)
 	}
 }
