@@ -584,6 +584,71 @@ func TestH30_AnIdleEffortIsListedAsStalled(t *testing.T) {
 	c.run()
 	ctx := context.Background()
 	var item AttentionItem
+	stalledCount := 0
+	waitFor(t, "stalled listed", func() bool {
+		items, _ := c.eng.Attention(ctx)
+		stalledCount = 0
+		for _, it := range items {
+			if it.Kind == "stalled" {
+				item = it
+				stalledCount++
+			}
+		}
+		return stalledCount == 1
+	})
+	if stalledCount != 1 {
+		t.Fatalf("stalled items = %d, want 1", stalledCount)
+	}
+	if !strings.Contains(item.Message, "Nothing has moved for") {
+		t.Fatalf("message = %q", item.Message)
+	}
+	c.eng.watchStalls(ctx)
+	c.eng.watchStalls(ctx)
+	evs, err := c.eng.effortEvents(ctx, c.effort, eventStallDetected)
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("stall events = %d (%v), want 1", len(evs), err)
+	}
+}
+
+// H30: stall_minutes 0 never raises a stalled attention item.
+func TestH30_NoStallWhenStallMinutesZero(t *testing.T) {
+	old := stallUnit
+	stallUnit = 20 * time.Millisecond
+	t.Cleanup(func() { stallUnit = old })
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.setLimits(map[string]string{"stall_minutes": "0"})
+	c.candidates("global", "", "worker", "gpu/m1")
+	c.candidates("global", "", "reviewer", "gpu/m1") // the worker's own model: nobody can review
+	c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork})
+	c.run()
+	ctx := context.Background()
+	items, err := c.eng.Attention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items {
+		if it.Kind == "stalled" {
+			t.Fatalf("stalled item raised with stall_minutes 0: %+v", it)
+		}
+	}
+}
+
+// H30: a stalled attention item clears when a stage starts.
+func TestH30_StalledClearsWhenStageStarts(t *testing.T) {
+	old := stallUnit
+	stallUnit = 20 * time.Millisecond
+	t.Cleanup(func() { stallUnit = old })
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.setLimits(map[string]string{"stall_minutes": "3"})
+	c.candidates("global", "", "worker", "gpu/m1")
+	c.candidates("global", "", "reviewer", "gpu/m1") // initially unassignable
+	c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	c.run()
+	ctx := context.Background()
+	// Make the effort look idle long enough to stall.
+	c.eng.deps.Clock = func() time.Time { return time.Now().Add(time.Hour) }
+	var item AttentionItem
 	waitFor(t, "stalled listed", func() bool {
 		items, _ := c.eng.Attention(ctx)
 		for _, it := range items {
@@ -594,15 +659,24 @@ func TestH30_AnIdleEffortIsListedAsStalled(t *testing.T) {
 		}
 		return false
 	})
-	if !strings.Contains(item.Message, "Nothing has moved for") {
-		t.Fatalf("message = %q", item.Message)
+	if item.Kind != "stalled" {
+		t.Fatal("expected stalled item")
 	}
-	c.eng.watchStalls(ctx)
-	c.eng.watchStalls(ctx)
-	evs, err := c.eng.effortEvents(ctx, c.effort, eventStallDetected)
-	if err != nil || len(evs) != 1 {
-		t.Fatalf("stall events = %d (%v), want 1", len(evs), err)
+	// Make a reviewer available so a stage can start.
+	c.candidates("global", "", "reviewer", "gpu/m2")
+	if err := c.eng.DispatchOnce(ctx); err != nil {
+		t.Fatal(err)
 	}
+	// Starting a stage clears the stalled item.
+	waitFor(t, "stalled cleared", func() bool {
+		items, _ := c.eng.Attention(ctx)
+		for _, it := range items {
+			if it.Kind == "stalled" {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 // Two tasks with no dependency path between them are worked at the same time and
