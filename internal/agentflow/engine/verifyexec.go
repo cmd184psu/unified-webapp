@@ -396,6 +396,9 @@ func (e *Engine) ensureBaseline(ctx context.Context, proj store.Project, effort 
 	if err != nil {
 		return err
 	}
+	if hasWebPackageJSON(intWT) {
+		cmds = append(cmds, verify.Argv{"npm", "run", "typecheck"}, verify.Argv{"npm", "run", "test:web"})
+	}
 	base := verify.Baseline{Commit: head.Commit, Failures: []verify.Failure{}}
 	if len(cmds) > 0 || len(proj.RequiredFeedbackEnv) > 0 {
 		admin, err := e.deps.Git.AdminGitDir(ctx, proj.RepoPath, intWT)
@@ -409,6 +412,9 @@ func (e *Engine) ensureBaseline(ctx context.Context, proj store.Project, effort 
 		}
 		if cmds, err = e.feedbackCommands(proj, effort, wt); err != nil {
 			return err
+		}
+		if hasWebPackageJSON(wt) {
+			cmds = append(cmds, verify.Argv{"npm", "run", "typecheck"}, verify.Argv{"npm", "run", "test:web"})
 		}
 		spec, err := e.feedbackSpec(proj, wt, admin, home, proj.Toolchains)
 		if err != nil {
@@ -494,6 +500,12 @@ func (e *Engine) ownedByOthers(ctx context.Context, c *chain, lim model.Limits) 
 		}
 	}
 	return out, nil
+}
+
+// hasWebPackageJSON reports whether wt contains web/package.json.
+func hasWebPackageJSON(wt string) bool {
+	fi, err := os.Stat(filepath.Join(wt, "web", "package.json"))
+	return err == nil && fi.Mode().IsRegular()
 }
 
 // touchesWeb reports whether any path in touched begins with web/.
