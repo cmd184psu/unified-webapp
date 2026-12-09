@@ -72,8 +72,23 @@ func (a *API) registerSeatTerminals(muxer muxer) {
 }
 
 func (a *API) seatTerminalInfoFor(callsign string) (seatTerminalInfo, error) {
+	// A managed seat (including queue seats adopted into the store) takes
+	// precedence over the hand-run coord registry.
+	if sm := a.managedSeatManager(); sm != nil {
+		if ms, err := sm.Get(context.Background(), callsign); err == nil {
+			session := strings.TrimSpace(ms.Session)
+			return seatTerminalInfo{
+				Node:             ms.Node,
+				Callsign:         ms.Callsign,
+				Provider:         ms.Provider,
+				DeclaredProvider: ms.Provider,
+				Session:          ms.Session,
+				Terminal:         mux.Valid(session),
+			}, nil
+		}
+	}
 	if a.deps.Coord == nil {
-		return seatTerminalInfo{}, errors.New("the coordinator module is off")
+		return seatTerminalInfo{}, coord.ErrUnknownSeat
 	}
 	reg, found, err := a.deps.Coord.Seat(callsign)
 	if err != nil {
