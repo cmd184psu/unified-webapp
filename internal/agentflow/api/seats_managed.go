@@ -1,0 +1,621 @@
+package api
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
+	"cmd184psu/unified-webapp/internal/agentflow/runner/seat"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
+)
+
+type SeatManager struct {
+	Store   *store.Store
+	Mux     func(ctx context.Context) (mux.Multiplexer, error)
+	Clock   func() time.Time
+	Backoff time.Duration
+	Actor   string
+}
+
+type ManagedSeat struct {
+	store.Seat
+	State          string `json:"state"`
+	Status         string `json:"status"`
+	NeedsAttention bool   `json:"needs_attention"`
+	Terminal       string `json:"terminal"`
+	TerminalLink   string `json:"terminal_link"`
+	TerminalURL    string `json:"terminal_url"`
+	Attach         string `json:"attach"`
+}
+
+func (m *SeatManager) clock() time.Time {
+	if m.Clock != nil {
+		return m.Clock()
+	}
+	return time.Now()
+}
+
+func (m *SeatManager) actor() string {
+	if strings.TrimSpace(m.Actor) != "" {
+		return m.Actor
+	}
+	return "system"
+}
+
+func (m *SeatManager) nodeDefault(node string) string {
+	node = strings.TrimSpace(node)
+	if node == "" {
+		return "local"
+	}
+	return node
+}
+
+func (m *SeatManager) mux(ctx context.Context) (mux.Multiplexer, error) {
+	if m.Mux == nil {
+		return nil, fmt.Errorf("no multiplexer configured")
+	}
+	return m.Mux(ctx)
+}
+
+func (m *SeatManager) profileFor(ctx context.Context, name string) seat.Profile {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = "freebuff"
+	}
+	if m.Store == nil {
+		if name == "freebuff" {
+			return seat.Freebuff()
+		}
+		return seat.Profile{}
+	}
+	set, err := m.Store.GetSettings(ctx)
+	if err == nil && set.SeatProfiles != "" {
+		var raw map[string]json.RawMessage
+		if json.Unmarshal([]byte(set.SeatProfiles), &raw) == nil {
+			if r, ok := raw[name]; ok {
+				var p seat.Profile
+				if json.Unmarshal(r, &p) == nil {
+					if p.TmuxSession != "" {
+						return p
+					}
+					if len(p.Command) == 0 && name == "freebuff" {
+						base := seat.Freebuff()
+						_ = json.Unmarshal(r, &base)
+						return base
+					}
+					return p
+				}
+			}
+		}
+	}
+	if name == "freebuff" {
+		return seat.Freebuff()
+	}
+	return seat.Profile{}
+}
+
+func seatHaltText(prof seat.Profile, screen string) string {
+	for _, t := range prof.HaltTexts {
+		if t != "" && strings.Contains(screen, t) {
+			return t
+		}
+	}
+	return ""
+}
+
+func (m *SeatManager) seatState(ctx context.Context, s store.Seat, mx mux.Multiplexer) ManagedSeat {
+	ms := ManagedSeat{Seat: s}
+	desired := strings.TrimSpace(s.DesiredState)
+	if desired == "" {
+		desired = "stopped"
+	}
+	session := strings.TrimSpace(s.Session)
+	exists := false
+	if mx != nil && session != "" {
+		if ok, err := mx.Has(ctx, session); err == nil {
+			exists = ok
+		}
+	}
+	switch desired {
+	case "running":
+		if !exists {
+			ms.State = "stopped"
+			ms.Status = ms.State
+			ms.NeedsAttention = false
+		} else {
+			ms.State = "running"
+			ms.Status = ms.State
+			if mx != nil {
+				if screen, err := mx.Capture(ctx, session, 200); err == nil {
+					prof := m.profileFor(ctx, s.Profile)
+					if seatHaltText(prof, screen) != "" {
+						ms.State = "needs_attention"
+						ms.Status = ms.State
+						ms.NeedsAttention = true
+					}
+				}
+			}
+		}
+	case "stopped":
+		ms.State = "stopped"
+		ms.Status = ms.State
+	default:
+		ms.State = desired
+		ms.Status = desired
+	}
+	if mx != nil && session != "" {
+		ms.Terminal = mx.AttachCommand(session)
+	} else {
+		ms.Terminal = "tmux attach -t " + session
+	}
+	ms.TerminalLink = ms.Terminal
+	ms.TerminalURL = ms.Terminal
+	ms.Attach = ms.Terminal
+	return ms
+}
+
+func (m *SeatManager) Create(ctx context.Context, args ...interface{}) (ManagedSeat, error) {
+	node := "local"
+	var s store.Seat
+	for _, a := range args {
+		switch v := a.(type) {
+		case string:
+			if strings.TrimSpace(v) != "" {
+				node = strings.TrimSpace(v)
+			}
+		case store.Seat:
+			s = v
+		}
+	}
+	node = m.nodeDefault(node)
+	s.Node = node
+	if strings.TrimSpace(s.Profile) == "" {
+		s.Profile = "freebuff"
+	}
+	if strings.TrimSpace(s.Backend) == "" {
+		s.Backend = s.Callsign
+	}
+	if m.Store == nil {
+		return ManagedSeat{}, fmt.Errorf("no store configured")
+	}
+	backend := store.Backend{
+		Name:    s.Backend,
+		APIType: "freebuff_seat",
+		Slots:   1,
+		Models:  []store.BackendModel{{Model: s.Profile}},
+	}
+	_ = m.Store.CreateBackend(ctx, m.actor(), backend)
+	m.ensureProfile(ctx, s.Profile)
+	if err := m.Store.CreateSeat(ctx, m.actor(), s); err != nil {
+		return ManagedSeat{}, err
+	}
+	got, err := m.Store.GetSeat(ctx, s.Callsign)
+	if err != nil {
+		got = s
+	}
+	mx, _ := m.mux(ctx)
+	if strings.TrimSpace(got.DesiredState) == "running" && mx != nil {
+		_ = m.startSession(ctx, got, mx)
+	}
+	return m.seatState(ctx, got, mx), nil
+}
+
+func (m *SeatManager) ensureProfile(ctx context.Context, name string) {
+	if m.Store == nil {
+		return
+	}
+	set, err := m.Store.GetSettings(ctx)
+	if err != nil {
+		return
+	}
+	profiles := map[string]json.RawMessage{}
+	if strings.TrimSpace(set.SeatProfiles) != "" {
+		_ = json.Unmarshal([]byte(set.SeatProfiles), &profiles)
+	}
+	if _, ok := profiles[name]; !ok {
+		profiles[name] = json.RawMessage(`{}`)
+	}
+	b, err := json.Marshal(profiles)
+	if err != nil {
+		return
+	}
+	_ = m.Store.UpdateSettings(ctx, m.actor(), map[string]string{"seat_profiles": string(b)})
+}
+
+func (m *SeatManager) Get(ctx context.Context, args ...interface{}) (ManagedSeat, error) {
+	strs := []string{}
+	for _, a := range args {
+		if v, ok := a.(string); ok {
+			strs = append(strs, v)
+		}
+	}
+	node := "local"
+	callsign := ""
+	if len(strs) == 1 {
+		callsign = strs[0]
+	} else if len(strs) >= 2 {
+		if strings.TrimSpace(strs[0]) != "" {
+			node = strings.TrimSpace(strs[0])
+		}
+		callsign = strs[1]
+	}
+	node = m.nodeDefault(node)
+	if m.Store == nil {
+		return ManagedSeat{}, fmt.Errorf("no store configured")
+	}
+	s, err := m.Store.GetSeat(ctx, callsign)
+	if err != nil {
+		return ManagedSeat{}, err
+	}
+	mx, _ := m.mux(ctx)
+	return m.seatState(ctx, s, mx), nil
+}
+
+func (m *SeatManager) List(ctx context.Context, args ...interface{}) ([]ManagedSeat, error) {
+	node := "local"
+	for _, a := range args {
+		if v, ok := a.(string); ok && strings.TrimSpace(v) != "" {
+			node = strings.TrimSpace(v)
+		}
+	}
+	node = m.nodeDefault(node)
+	if m.Store == nil {
+		return []ManagedSeat{}, nil
+	}
+	seats, err := m.Store.ListSeats(ctx)
+	if err != nil {
+		return nil, err
+	}
+	mx, _ := m.mux(ctx)
+	out := []ManagedSeat{}
+	for _, s := range seats {
+		if node != "" && s.Node != "" && s.Node != node {
+			continue
+		}
+		out = append(out, m.seatState(ctx, s, mx))
+	}
+	return out, nil
+}
+
+func (m *SeatManager) Update(ctx context.Context, args ...interface{}) (ManagedSeat, error) {
+	node := "local"
+	var s store.Seat
+	for _, a := range args {
+		switch v := a.(type) {
+		case string:
+			if strings.TrimSpace(v) != "" {
+				node = strings.TrimSpace(v)
+			}
+		case store.Seat:
+			s = v
+		}
+	}
+	node = m.nodeDefault(node)
+	s.Node = node
+	if m.Store == nil {
+		return ManagedSeat{}, fmt.Errorf("no store configured")
+	}
+	if err := m.Store.UpdateSeat(ctx, m.actor(), s); err != nil {
+		return ManagedSeat{}, err
+	}
+	got, err := m.Store.GetSeat(ctx, s.Callsign)
+	if err != nil {
+		got = s
+	}
+	mx, _ := m.mux(ctx)
+	return m.seatState(ctx, got, mx), nil
+}
+
+func (m *SeatManager) Delete(ctx context.Context, args ...interface{}) error {
+	strs := []string{}
+	for _, a := range args {
+		if v, ok := a.(string); ok {
+			strs = append(strs, v)
+		}
+	}
+	node := "local"
+	callsign := ""
+	if len(strs) == 1 {
+		callsign = strs[0]
+	} else if len(strs) >= 2 {
+		if strings.TrimSpace(strs[0]) != "" {
+			node = strings.TrimSpace(strs[0])
+		}
+		callsign = strs[1]
+	}
+	node = m.nodeDefault(node)
+	_ = node
+	if m.Store == nil {
+		return fmt.Errorf("no store configured")
+	}
+	s, err := m.Store.GetSeat(ctx, callsign)
+	if err != nil {
+		return err
+	}
+	if err := m.Store.DeleteSeat(ctx, m.actor(), callsign); err != nil {
+		return err
+	}
+	if mx, err := m.mux(ctx); err == nil && strings.TrimSpace(s.Session) != "" {
+		_ = mx.Kill(ctx, s.Session)
+	}
+	m.removeProfile(ctx, s.Profile)
+	_ = m.Store.RetireBackend(ctx, m.actor(), s.Backend)
+	_ = m.Store.DeleteBackend(ctx, m.actor(), s.Backend)
+	return nil
+}
+
+func (m *SeatManager) removeProfile(ctx context.Context, name string) {
+	if m.Store == nil {
+		return
+	}
+	set, err := m.Store.GetSettings(ctx)
+	if err != nil {
+		return
+	}
+	profiles := map[string]json.RawMessage{}
+	if strings.TrimSpace(set.SeatProfiles) != "" {
+		_ = json.Unmarshal([]byte(set.SeatProfiles), &profiles)
+	}
+	delete(profiles, name)
+	b, err := json.Marshal(profiles)
+	if err != nil {
+		return
+	}
+	_ = m.Store.UpdateSettings(ctx, m.actor(), map[string]string{"seat_profiles": string(b)})
+}
+
+func (m *SeatManager) Start(ctx context.Context, args ...interface{}) (ManagedSeat, error) {
+	node, callsign := m.parseNodeCall(args)
+	node = m.nodeDefault(node)
+	if m.Store == nil {
+		return ManagedSeat{}, fmt.Errorf("no store configured")
+	}
+	s, err := m.Store.GetSeat(ctx, callsign)
+	if err != nil {
+		return ManagedSeat{}, err
+	}
+	s.Node = node
+	s.DesiredState = "running"
+	if err := m.Store.UpdateSeat(ctx, m.actor(), s); err != nil {
+		return ManagedSeat{}, err
+	}
+	got, _ := m.Store.GetSeat(ctx, callsign)
+	if got.Callsign == "" {
+		got = s
+	}
+	mx, err := m.mux(ctx)
+	if err != nil {
+		return m.seatState(ctx, got, nil), err
+	}
+	_ = m.startSession(ctx, got, mx)
+	return m.seatState(ctx, got, mx), nil
+}
+
+func (m *SeatManager) Stop(ctx context.Context, args ...interface{}) (ManagedSeat, error) {
+	node, callsign := m.parseNodeCall(args)
+	node = m.nodeDefault(node)
+	if m.Store == nil {
+		return ManagedSeat{}, fmt.Errorf("no store configured")
+	}
+	s, err := m.Store.GetSeat(ctx, callsign)
+	if err != nil {
+		return ManagedSeat{}, err
+	}
+	s.Node = node
+	s.DesiredState = "stopped"
+	if err := m.Store.UpdateSeat(ctx, m.actor(), s); err != nil {
+		return ManagedSeat{}, err
+	}
+	got, _ := m.Store.GetSeat(ctx, callsign)
+	if got.Callsign == "" {
+		got = s
+	}
+	mx, _ := m.mux(ctx)
+	if mx != nil && strings.TrimSpace(got.Session) != "" {
+		_ = mx.Kill(ctx, got.Session)
+	}
+	return m.seatState(ctx, got, mx), nil
+}
+
+func (m *SeatManager) Restart(ctx context.Context, args ...interface{}) (ManagedSeat, error) {
+	node, callsign := m.parseNodeCall(args)
+	node = m.nodeDefault(node)
+	if m.Store == nil {
+		return ManagedSeat{}, fmt.Errorf("no store configured")
+	}
+	s, err := m.Store.GetSeat(ctx, callsign)
+	if err != nil {
+		return ManagedSeat{}, err
+	}
+	s.Node = node
+	s.DesiredState = "running"
+	if err := m.Store.UpdateSeat(ctx, m.actor(), s); err != nil {
+		return ManagedSeat{}, err
+	}
+	got, _ := m.Store.GetSeat(ctx, callsign)
+	if got.Callsign == "" {
+		got = s
+	}
+	mx, err := m.mux(ctx)
+	if err != nil {
+		return m.seatState(ctx, got, nil), err
+	}
+	if strings.TrimSpace(got.Session) != "" {
+		_ = mx.Kill(ctx, got.Session)
+	}
+	_ = m.startSession(ctx, got, mx)
+	return m.seatState(ctx, got, mx), nil
+}
+
+func (m *SeatManager) startSession(ctx context.Context, s store.Seat, mx mux.Multiplexer) error {
+	if mx == nil || strings.TrimSpace(s.Session) == "" {
+		return fmt.Errorf("missing session")
+	}
+	if ok, _ := mx.Has(ctx, s.Session); ok {
+		return nil
+	}
+	if len(s.Command) == 0 {
+		return fmt.Errorf("no launch command")
+	}
+	env := m.allowlistedEnv()
+	return mx.Create(ctx, mux.Spec{
+		Name: s.Session,
+		Dir:  s.Workdir,
+		Argv: s.Command,
+		Env:  env,
+	})
+}
+
+func (m *SeatManager) allowlistedEnv() []string {
+	var out []string
+	for _, k := range []string{"PATH", "HOME", "LANG", "TERM", "COLORTERM"} {
+		if v := os.Getenv(k); v != "" {
+			out = append(out, k+"="+v)
+		}
+	}
+	hasTerm := false
+	for _, e := range out {
+		if strings.HasPrefix(e, "TERM=") {
+			hasTerm = true
+		}
+	}
+	if !hasTerm {
+		out = append(out, "TERM=xterm-256color")
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (m *SeatManager) parseNodeCall(args []interface{}) (string, string) {
+	node := ""
+	callsign := ""
+	strs := []string{}
+	for _, a := range args {
+		if v, ok := a.(string); ok {
+			strs = append(strs, v)
+		}
+	}
+	if len(strs) == 1 {
+		callsign = strs[0]
+	} else if len(strs) >= 2 {
+		node = strs[0]
+		callsign = strs[1]
+	}
+	node = m.nodeDefault(node)
+	return node, callsign
+}
+
+func (m *SeatManager) AdoptExisting(ctx context.Context, args ...interface{}) error {
+	node := "local"
+	for _, a := range args {
+		if v, ok := a.(string); ok && strings.TrimSpace(v) != "" {
+			node = strings.TrimSpace(v)
+		}
+	}
+	node = m.nodeDefault(node)
+	if m.Store == nil {
+		return fmt.Errorf("no store configured")
+	}
+	set, _ := m.Store.GetSettings(ctx)
+	backends, err := m.Store.ListBackends(ctx)
+	if err != nil {
+		return err
+	}
+	for _, b := range backends {
+		if b.APIType != "freebuff_seat" {
+			continue
+		}
+		for _, model := range b.Models {
+			prof := m.profileFromSettings(set, model.Model)
+			if strings.TrimSpace(prof.TmuxSession) == "" {
+				continue
+			}
+			if _, err := m.Store.GetSeat(ctx, b.Name); err == nil {
+				continue
+			}
+			s := store.Seat{
+				Callsign:     b.Name,
+				Node:         node,
+				Provider:     "freebuff",
+				Command:      []string{},
+				Workdir:      "/",
+				Backend:      b.Name,
+				Profile:      model.Model,
+				Session:      prof.TmuxSession,
+				DesiredState: "running",
+			}
+			_ = m.Store.CreateSeat(ctx, m.actor(), s)
+		}
+	}
+	return nil
+}
+
+func (m *SeatManager) profileFromSettings(set store.Settings, name string) seat.Profile {
+	if strings.TrimSpace(set.SeatProfiles) == "" {
+		return seat.Profile{}
+	}
+	var raw map[string]json.RawMessage
+	if json.Unmarshal([]byte(set.SeatProfiles), &raw) != nil {
+		return seat.Profile{}
+	}
+	r, ok := raw[name]
+	if !ok {
+		return seat.Profile{}
+	}
+	var p seat.Profile
+	_ = json.Unmarshal(r, &p)
+	return p
+}
+
+func (m *SeatManager) Reconcile(ctx context.Context, args ...interface{}) error {
+	node := "local"
+	for _, a := range args {
+		if v, ok := a.(string); ok && strings.TrimSpace(v) != "" {
+			node = strings.TrimSpace(v)
+		}
+	}
+	node = m.nodeDefault(node)
+	if m.Store == nil {
+		return fmt.Errorf("no store configured")
+	}
+	seats, err := m.Store.ListSeats(ctx)
+	if err != nil {
+		return err
+	}
+	mx, err := m.mux(ctx)
+	if err != nil {
+		return err
+	}
+	for _, s := range seats {
+		if node != "" && s.Node != "" && s.Node != node {
+			continue
+		}
+		if strings.TrimSpace(s.DesiredState) != "running" {
+			continue
+		}
+		session := strings.TrimSpace(s.Session)
+		if session == "" {
+			continue
+		}
+		exists, _ := mx.Has(ctx, session)
+		if !exists {
+			if m.Backoff > 0 {
+				time.Sleep(m.Backoff)
+			}
+			if len(s.Command) > 0 {
+				_ = m.startSession(ctx, s, mx)
+				_ = m.Store.WithTx(ctx, func(tx *sql.Tx) error {
+					_, err := store.AppendEvent(tx, m.actor(), "seat.session_restarted", "seat", s.Callsign, map[string]any{"callsign": s.Callsign, "session": session})
+					return err
+				})
+			}
+		}
+	}
+	return nil
+}
