@@ -147,6 +147,7 @@ export interface WorkItem {
   backend: string;
   model: string;
   state: string;
+  started?: number;
 }
 
 /** A GET /api/projects row: the overview. progress holds "total" plus a count per task status. */
