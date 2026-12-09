@@ -9,7 +9,7 @@ CONFIG    := ~/.unified-webapp.json
 BUILD_TIME := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS    := -X cmd184psu/unified-webapp/internal/taskmaster/coordinator.BuildTime=$(BUILD_TIME)
 
-.PHONY: run build build-rpi test clean clean-local-test-db init-config web typecheck web-verify gates test-web check install verify
+.PHONY: deploy deploy-local deploy-builder rollback run build build-rpi test clean clean-local-test-db init-config web typecheck web-verify gates test-web check install verify
 
 run:
 	go run $(CMD) -config $(CONFIG)
@@ -97,3 +97,16 @@ install:
 	sudo systemctl daemon-reload
 	sudo systemctl enable unified.service
 	sudo systemctl restart unified.service
+
+# deploy builds the server and installs it here and on the builder; see scripts/deploy.sh.
+deploy:
+	scripts/deploy.sh
+
+deploy-local:
+	scripts/deploy.sh --local
+
+deploy-builder:
+	scripts/deploy.sh --builder
+
+rollback:
+	scripts/deploy.sh rollback
