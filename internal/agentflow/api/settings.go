@@ -54,6 +54,7 @@ func settingsView(s store.Settings) map[string]any {
 		"plan_revise_limit":    s.PlanReviseLimit,
 		"review_repair_limit":  s.ReviewRepairLimit,
 		"stage_home_keep_days": s.StageHomeKeepDays,
+		"log_keep_days":        s.LogKeepDays,
 		"min_free_space_gb":    s.MinFreeSpaceGB,
 		"min_running_efforts":  s.MinRunningEfforts,
 		"stall_minutes":        s.StallMinutes,

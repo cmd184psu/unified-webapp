@@ -353,6 +353,12 @@ func (e *Engine) advancePreparedRelease(ctx context.Context, p store.Project, ef
 	case err != nil:
 		return block("Could not advance the release branch: " + clip(err.Error(), 400))
 	}
+	if status, serr := e.ReleaseStatus(ctx, ef.ID); serr == nil && status != nil && status.State == "blocked" {
+		if rerr := e.noteEffort(ctx, SystemActor, eventReleaseResumed, ef.ID, plan); rerr != nil {
+			return false, rerr
+		}
+		e.changed()
+	}
 	if err := e.noteEffort(ctx, SystemActor, eventReleaseMerged, ef.ID, struct {
 		ReleaseView
 		Verification int64 `json:"verification_stage"`

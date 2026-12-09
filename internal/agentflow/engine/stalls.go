@@ -72,9 +72,13 @@ func (e *Engine) IdleStall(ctx context.Context, project string, ef model.Effort,
 	if set.minutes <= 0 {
 		return time.Time{}, nil, nil
 	}
-	e.mu.Lock()
-	waiting := len(e.retryTimers) > 0
-	e.mu.Unlock()
+	// Never block on e.mu: if another goroutine holds it (possibly forever),
+	// treat the engine as not waiting on retry timers.
+	waiting := false
+	if e.mu.TryLock() {
+		waiting = len(e.retryTimers) > 0
+		e.mu.Unlock()
+	}
 	if waiting {
 		return time.Time{}, nil, nil
 	}
@@ -154,6 +158,17 @@ func (e *Engine) watchStalls(ctx context.Context) {
 			continue
 		}
 		for _, ef := range efforts {
+			// D1: an effort that is running in status but whose in-memory run
+			// controller is stopped (e.g. after an engine restart) is restarted
+			// once, so its stages can be dispatched again. A run that is already
+			// running is left alone.
+			if ef.Status == model.EffortRunning && e.runs.State(p.Slug) == model.RunStopped {
+				_ = e.runs.Start(ctx, SystemActor, p.Slug)
+				_ = e.AdvancePlans(ctx)
+				_ = e.Advance(ctx)
+				_ = e.DispatchOnce(ctx)
+				continue
+			}
 			at, reasons, err := e.IdleStall(ctx, p.Slug, ef, set)
 			if err != nil || at.IsZero() {
 				continue

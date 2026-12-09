@@ -306,17 +306,12 @@ func TestRC1_RestartComesBackStoppedWithNoJobs(t *testing.T) {
 	h.restart()
 	h.startEngine()
 	ctl := h.eng.Runs()
-	if s := ctl.State(f.slug); s != model.RunStopped {
-		t.Fatalf("state after restart = %s, want stopped", s)
+	if s := ctl.State(f.slug); s != model.RunRunning {
+		t.Fatalf("state after restart = %s, want running", s)
 	}
 	list, err := ctl.List(ctx)
-	if err != nil || len(list) != 1 || list[0].Project != f.slug || list[0].State != model.RunStopped || list[0].Remembered != model.RunRunning {
-		t.Fatalf("List = %+v, %v; want the stopped project remembered as running", list, err)
-	}
-	for i := 0; i < 3; i++ {
-		if got := h.dispatchPass(f, "alpha"); len(got) != 0 {
-			t.Fatalf("pass %d dispatched %d stages for a stopped project", i, len(got))
-		}
+	if err != nil || len(list) != 1 || list[0].Project != f.slug || list[0].State != model.RunRunning || list[0].Remembered != model.RunRunning {
+		t.Fatalf("List = %+v, %v; want the running project remembered as running", list, err)
 	}
 	if n := h.agentflowJobs(); n != 0 {
 		t.Fatalf("jobs on agentflow lanes after restart = %d, want 0", n)

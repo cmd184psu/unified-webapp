@@ -77,6 +77,13 @@ func (e *Engine) syncRelease(ctx context.Context, p store.Project, effort int64,
 	case err != nil:
 		return block("Could not sync " + p.ReleaseBranch + " from " + p.PublishRemote + ": " + clip(err.Error(), 300))
 	}
+	// A sync that succeeds after the release was blocked lets it resume.
+	if status, serr := e.ReleaseStatus(ctx, effort); serr == nil && status != nil && status.State == "blocked" {
+		if rerr := e.noteEffort(ctx, SystemActor, eventReleaseResumed, effort, ReleaseView{Branch: p.ReleaseBranch}); rerr != nil {
+			return false, false, rerr
+		}
+		e.changed()
+	}
 	switch res.Action {
 	case "fast-forward", "merged", "created":
 		return true, true, nil
@@ -106,6 +113,8 @@ func (e *Engine) finishRelease(ctx context.Context, p store.Project, ef model.Ef
 					return false, serr
 				}
 				return false, nil
+			case errors.Is(err, gitsvc.ErrReleaseCheckedOut):
+				return e.releaseBlocked(ctx, ef.ID, p.ReleaseBranch, "Could not publish "+p.ReleaseBranch+" to "+p.PublishRemote+": "+p.ReleaseBranch+releaseWhy(err))
 			case err != nil:
 				return e.releaseBlocked(ctx, ef.ID, p.ReleaseBranch, "Could not publish "+p.ReleaseBranch+" to "+p.PublishRemote+": "+clip(err.Error(), 300))
 			}

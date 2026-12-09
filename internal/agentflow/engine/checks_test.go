@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -156,4 +157,109 @@ func TestAF1_RecheckFailingBackendsAtStartup(t *testing.T) {
 	if !v.Results[0].OK {
 		t.Fatalf("model not rechecked: %+v", v.Results[0])
 	}
+}
+
+func TestFR3_PreflightWebDeps(t *testing.T) {
+	setupRepo := func(t *testing.T, fn func(repo string)) (string, *Engine) {
+		t.Helper()
+		h := newHarness(t)
+		h.start()
+		repo := t.TempDir()
+		if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if fn != nil {
+			fn(repo)
+		}
+		slug := "webproj"
+		if err := h.st.CreateProject(context.Background(), "t", store.Project{Slug: slug, RepoPath: repo, ModelScope: "any"}); err != nil {
+			t.Fatal(err)
+		}
+		return slug, h.eng
+	}
+
+	t.Run("missing dependency", func(t *testing.T) {
+		slug, eng := setupRepo(t, func(repo string) {
+			os.MkdirAll(filepath.Join(repo, "web"), 0o755)
+			os.WriteFile(filepath.Join(repo, "web", "package.json"), []byte(`{"dependencies":{"missingdep":"1.0.0"},"devDependencies":{"alsoMissing":"2.0.0"}}`), 0o644)
+		})
+		v, err := eng.Preflight(context.Background(), slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := strings.Join(v.Problems, "\n")
+		if !strings.Contains(all, "missingdep") {
+			t.Fatalf("preflight = %+v", v)
+		}
+	})
+
+	t.Run("present dependency", func(t *testing.T) {
+		slug, eng := setupRepo(t, func(repo string) {
+			os.MkdirAll(filepath.Join(repo, "web", "node_modules", "presentdep"), 0o755)
+			os.MkdirAll(filepath.Join(repo, "web"), 0o755)
+			os.WriteFile(filepath.Join(repo, "web", "package.json"), []byte(`{"dependencies":{"presentdep":"1.0.0"}}`), 0o644)
+		})
+		v, err := eng.Preflight(context.Background(), slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := strings.Join(v.Problems, "\n")
+		if strings.Contains(all, "presentdep") {
+			t.Fatalf("preflight = %+v", v)
+		}
+	})
+
+	t.Run("npm unavailable", func(t *testing.T) {
+		t.Setenv("PATH", "")
+		slug, eng := setupRepo(t, func(repo string) {
+			os.MkdirAll(filepath.Join(repo, "web"), 0o755)
+			os.WriteFile(filepath.Join(repo, "web", "package.json"), []byte(`{}`), 0o644)
+			// tsc available locally
+			os.MkdirAll(filepath.Join(repo, "web", "node_modules", ".bin"), 0o755)
+			os.WriteFile(filepath.Join(repo, "web", "node_modules", ".bin", "tsc"), []byte(""), 0o755)
+		})
+		v, err := eng.Preflight(context.Background(), slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := strings.Join(v.Problems, "\n")
+		if !strings.Contains(all, "npm") {
+			t.Fatalf("preflight = %+v", v)
+		}
+	})
+
+	t.Run("tsc unavailable", func(t *testing.T) {
+		t.Setenv("PATH", "")
+		slug, eng := setupRepo(t, func(repo string) {
+			os.MkdirAll(filepath.Join(repo, "web"), 0o755)
+			os.WriteFile(filepath.Join(repo, "web", "package.json"), []byte(`{}`), 0o644)
+			os.MkdirAll(filepath.Join(repo, "web", "node_modules", ".bin"), 0o755)
+			os.WriteFile(filepath.Join(repo, "web", "node_modules", ".bin", "npm"), []byte(""), 0o755)
+		})
+		v, err := eng.Preflight(context.Background(), slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := strings.Join(v.Problems, "\n")
+		if !strings.Contains(all, "tsc") {
+			t.Fatalf("preflight = %+v", v)
+		}
+	})
+
+	t.Run("all present", func(t *testing.T) {
+		// ensure global tools are found; do not wipe PATH
+		slug, eng := setupRepo(t, func(repo string) {
+			os.MkdirAll(filepath.Join(repo, "web", "node_modules", "dep"), 0o755)
+			os.MkdirAll(filepath.Join(repo, "web"), 0o755)
+			os.WriteFile(filepath.Join(repo, "web", "package.json"), []byte(`{"dependencies":{"dep":"1.0.0"}}`), 0o644)
+		})
+		v, err := eng.Preflight(context.Background(), slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := strings.Join(v.Problems, "\n")
+		if strings.Contains(all, "dep") || strings.Contains(all, "npm") || strings.Contains(all, "tsc") {
+			t.Fatalf("preflight = %+v", v)
+		}
+	})
 }
