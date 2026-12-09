@@ -145,6 +145,8 @@ export interface WorkItem {
   stage: number;
   role: string;
   backend: string;
+  /** Seat callsign when the running stage is worked by a seat, for a terminal link. */
+  seat?: string;
   model: string;
   state: string;
   started?: number;

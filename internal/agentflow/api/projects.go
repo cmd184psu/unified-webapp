@@ -57,6 +57,7 @@ type WorkItem struct {
 	Stage   int64  `json:"stage"`
 	Role    string `json:"role"`
 	Backend string `json:"backend"`
+	Seat    string `json:"seat"`
 	Model   string `json:"model"`
 	State   string `json:"state"`
 	Started int64  `json:"started"`
@@ -206,6 +207,18 @@ func (a *API) currentWork(ctx context.Context, effort int64, statuses map[string
 	if err != nil {
 		return nil, err
 	}
+	// Resolve a stage's backend to the seat callsign that owns its terminal tab,
+	// so a running stage worked by a seat can link to that seat's terminal.
+	seatsByBackend := map[string]string{}
+	if a.deps.Store != nil {
+		if seats, err := a.deps.Store.ListSeats(ctx); err == nil {
+			for _, s := range seats {
+				if _, ok := seatsByBackend[s.Backend]; !ok {
+					seatsByBackend[s.Backend] = s.Callsign
+				}
+			}
+		}
+	}
 	for _, t := range tasks {
 		if statuses[t.Key] != model.StatusRunning {
 			continue
@@ -224,7 +237,16 @@ func (a *API) currentWork(ctx context.Context, effort int64, statuses map[string
 			}
 			for _, st := range stages {
 				if st.State != model.StageDone {
-					out = append(out, WorkItem{Task: t.Key, Attempt: at.N, Stage: st.ID, Role: st.Role, Backend: st.Backend, Model: st.Model, State: st.State, Started: st.Started})
+					seat := seatsByBackend[st.Backend]
+					if seat == "" && a.deps.Store != nil {
+						if b, err := a.deps.Store.GetBackend(ctx, st.Backend); err == nil {
+							switch b.APIType {
+							case "freebuff_seat":
+								seat = st.Backend
+							}
+						}
+					}
+					out = append(out, WorkItem{Task: t.Key, Attempt: at.N, Stage: st.ID, Role: st.Role, Backend: st.Backend, Seat: seat, Model: st.Model, State: st.State, Started: st.Started})
 				}
 			}
 		}
