@@ -253,6 +253,14 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 			return nil, err
 		}
 		// Collect this effort's attempt stages for the stage-stall scan below.
+		// Also remember failed attempts whose fingerprint begins with v: so
+		// the shared-fingerprint scan below does not re-read attempts.
+		type failedVerifyAttempt struct {
+			task    model.Task
+			attempt model.Attempt
+		}
+		var sharedVerifyAttempts []failedVerifyAttempt
+		attemptStages := map[int64][]model.Stage{}
 		for _, t := range tasks {
 			atts, err := e.deps.Store.ListAttempts(ctx, t.ID)
 			if err != nil {
@@ -264,6 +272,10 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 					continue
 				}
 				stageCandidates = append(stageCandidates, sts...)
+				attemptStages[a.ID] = sts
+				if a.Outcome == model.OutcomeFailed && strings.HasPrefix(a.Fingerprint, "v:") {
+					sharedVerifyAttempts = append(sharedVerifyAttempts, failedVerifyAttempt{task: t, attempt: a})
+				}
 			}
 		}
 		resolved, err := e.effortEvents(ctx, ef.ID, eventTaskResolved)
@@ -354,6 +366,76 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 						}
 					}
 				}
+			}
+		}
+		// Shared verify fingerprint: failed attempts whose Fingerprint begins
+		// with v: raised by two or more different tasks of this effort. One
+		// attention item per shared fingerprint, naming the fingerprint, both
+		// task keys and the first failing check from one verify report.
+		{
+			type failedAttempt struct {
+				task    model.Task
+				attempt model.Attempt
+			}
+			byFP := map[string][]failedAttempt{}
+			for _, sva := range sharedVerifyAttempts {
+				byFP[sva.attempt.Fingerprint] = append(byFP[sva.attempt.Fingerprint], failedAttempt{task: sva.task, attempt: sva.attempt})
+			}
+			for fp, attempts := range byFP {
+				taskSet := map[int64]model.Task{}
+				for _, fa := range attempts {
+					taskSet[fa.task.ID] = fa.task
+				}
+				if len(taskSet) < 2 {
+					continue
+				}
+				// First failing check from one verify report.
+				checkName := ""
+				for _, fa := range attempts {
+					sts := attemptStages[fa.attempt.ID]
+					if len(sts) == 0 {
+						sts, _ = e.deps.Store.ListAttemptStages(ctx, fa.attempt.ID)
+					}
+					for i := len(sts) - 1; i >= 0; i-- {
+						if sts[i].Role != "verify" || len(sts[i].Parsed) == 0 {
+							continue
+						}
+						var rep verify.VerifyReport
+						if err := json.Unmarshal(sts[i].Parsed, &rep); err == nil {
+							for _, ch := range rep.Checks {
+								if !ch.Pass {
+									checkName = ch.Name
+									break
+								}
+							}
+						}
+						if checkName == "" {
+							var mrep model.VerifyReport
+							if err := json.Unmarshal(sts[i].Parsed, &mrep); err == nil {
+								for _, ch := range mrep.Checks {
+									if !ch.Pass {
+										checkName = ch.Name
+										break
+									}
+								}
+							}
+						}
+						break
+					}
+					if checkName != "" {
+						break
+					}
+				}
+				keys := make([]string, 0, len(taskSet))
+				for _, t := range taskSet {
+					keys = append(keys, t.Key)
+				}
+				sort.Strings(keys)
+				msg := fmt.Sprintf("shared verify fingerprint %s: %s", fp, strings.Join(keys, ", "))
+				if checkName != "" {
+					msg += ": " + checkName
+				}
+				add("stalled", "", msg, time.Time{})
 			}
 		}
 	}

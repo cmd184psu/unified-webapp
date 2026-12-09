@@ -2,11 +2,15 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
+	"cmd184psu/unified-webapp/internal/agentflow/verify"
 )
 
 func TestAttentionReleaseBlockedCarriesReason(t *testing.T) {
@@ -111,5 +115,92 @@ func TestAttentionStageStallLockHeld(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("stage stalled attention item missing while lock held: %+v", items)
+	}
+}
+
+func TestAttentionSharedVerifyFingerprint(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.start()
+	st := h.st
+	repo := t.TempDir()
+	gitT(t, repo, "init", "-q", "-b", "main")
+	if err := st.CreateProject(ctx, "t", store.Project{Slug: "proj", RepoPath: repo, ModelScope: "any"}); err != nil {
+		t.Fatal(err)
+	}
+	ef, err := st.CreateEffort(ctx, "t", "proj", "e", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := model.EffortRunning
+	if updated, err := st.UpdateEffort(ctx, "t", ef.ID, store.EffortPatch{Status: &status}); err != nil {
+		t.Fatal(err)
+	} else {
+		ef = updated
+	}
+	q, err := st.SaveQueue(ctx, "t", ef.ID, []model.TaskDef{
+		{Key: "T1", Phase: "P", Title: "one", Prompt: "do", Acceptance: []string{"ok"}, FilesTouched: []string{"a.txt"}},
+		{Key: "T2", Phase: "P", Title: "two", Prompt: "do", Acceptance: []string{"ok"}, FilesTouched: []string{"b.txt"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ApproveQueue(ctx, "t", ef.ID, q.Hash); err != nil {
+		t.Fatal(err)
+	}
+	tasks, err := st.ListTasks(ctx, ef.ID)
+	if err != nil || len(tasks) != 2 {
+		t.Fatalf("tasks = %+v, %v", tasks, err)
+	}
+	fp := "v:shared123"
+	report := verify.VerifyReport{Checks: []verify.Check{{Name: "go test", Pass: false, Details: []string{"expected 3, got 4"}}}, Pass: false}
+	raw, _ := json.Marshal(report)
+	for _, tk := range tasks {
+		att, err := st.StartAttempt(ctx, tk.ID, model.AttemptNormal, "", "m1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sg, err := st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "verify", Backend: "b", Model: "m1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.FinishStage(ctx, sg.ID, "repair", "verify failed", raw); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.FinishAttempt(ctx, att.ID, model.OutcomeFailed, fp, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	set, _ := st.EffectiveSettings(ctx, "proj")
+	lim := h.eng.limitsFor(set)
+	items, err := h.eng.effortAttention(ctx, "proj", ef, lim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, it := range items {
+		if it.Kind == "stalled" && strings.Contains(it.Message, fp) {
+			found = true
+			if !strings.Contains(it.Message, "T1") || !strings.Contains(it.Message, "T2") {
+				t.Fatalf("message missing task keys: %q", it.Message)
+			}
+			if !strings.Contains(it.Message, "go test") {
+				t.Fatalf("message missing failing check: %q", it.Message)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("shared verify fingerprint attention item missing: %+v", items)
+	}
+	// Ensure only one item for the shared fingerprint.
+	count := 0
+	for _, it := range items {
+		if it.Kind == "stalled" && strings.Contains(it.Message, fp) {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("shared fingerprint items = %d, want 1", count)
 	}
 }
