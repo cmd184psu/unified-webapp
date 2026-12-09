@@ -32,6 +32,9 @@ type ManagedSeat struct {
 	TerminalLink   string `json:"terminal_link"`
 	TerminalURL    string `json:"terminal_url"`
 	Attach         string `json:"attach"`
+	CurrentStage   int64  `json:"current_stage,omitempty"`
+	Current        string `json:"current,omitempty"`
+	Stage          int64  `json:"stage,omitempty"`
 }
 
 func (m *SeatManager) clock() time.Time {
@@ -176,7 +179,59 @@ func (m *SeatManager) seatState(ctx context.Context, s store.Seat, mx mux.Multip
 	ms.TerminalLink = ms.Terminal
 	ms.TerminalURL = ms.Terminal
 	ms.Attach = ms.Terminal
+	if m.Store != nil {
+		stageID, task := m.currentSeatStage(ctx, s)
+		ms.CurrentStage = stageID
+		ms.Stage = stageID
+		if task != "" {
+			ms.Current = task
+		}
+	}
 	return ms
+}
+
+func (m *SeatManager) currentSeatStage(ctx context.Context, s store.Seat) (int64, string) {
+	if m.Store == nil {
+		return 0, ""
+	}
+	// Open stage on the seat's backend takes precedence.
+	if backend := strings.TrimSpace(s.Backend); backend != "" {
+		if stages, err := m.Store.OpenStages(ctx); err == nil {
+			for _, st := range stages {
+				if st.State == "done" {
+					continue
+				}
+				if strings.TrimSpace(st.Backend) != backend {
+					continue
+				}
+				task := ""
+				if st.Attempt != 0 {
+					if att, err := m.Store.GetAttempt(ctx, st.Attempt); err == nil {
+						if t, err := m.Store.GetTask(ctx, att.Task); err == nil {
+							task = strings.TrimSpace(t.Key)
+						}
+					}
+				}
+				if task == "" && st.Effort != 0 {
+					task = fmt.Sprintf("effort %d", st.Effort)
+				}
+				if task == "" {
+					task = strings.TrimSpace(st.Role)
+				}
+				return st.ID, task
+			}
+		}
+	}
+	// Otherwise a fed seat task names this seat.
+	if tasks, err := m.Store.ListSeatTasks(ctx, "fed", ""); err == nil {
+		for _, t := range tasks {
+			if strings.TrimSpace(t.FedTo) != strings.TrimSpace(s.Callsign) {
+				continue
+			}
+			return t.ID, strings.TrimSpace(t.Title)
+		}
+	}
+	return 0, ""
 }
 
 func (m *SeatManager) Create(ctx context.Context, args ...interface{}) (ManagedSeat, error) {
