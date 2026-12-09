@@ -355,3 +355,87 @@ func TestReleaseStatusPreparedThenBlockedAttention(t *testing.T) {
 	}
 	t.Fatalf("release blocker missing from attention: %+v", items)
 }
+
+func TestReleaseBlockedOnDirtyTrackedPublishTarget(t *testing.T) {
+	ctx := context.Background()
+	fastPoll(t)
+	repo := t.TempDir()
+	gitT(t, repo, "init", "-q", "-b", "main")
+	writeFile(t, filepath.Join(repo, "README"), "start\n")
+	gitT(t, repo, "add", ".")
+	gitT(t, repo, "commit", "-qm", "initial")
+	gitT(t, repo, "branch", releaseTestBranch)
+	// The release branch is the one checked out, with a dirty tracked file.
+	gitT(t, repo, "switch", "-q", releaseTestBranch)
+	writeFile(t, filepath.Join(repo, "README"), "dirty tracked change\n")
+
+	h := newHarness(t)
+	data := t.TempDir()
+	g, err := gitsvc.New(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.tweak = func(d *Deps) { d.Git, d.DataDir = g, data }
+	h.start()
+	f := seedPlanFix(t, h, repo)
+	h.eng.deps.Verify = testReleaseExecutor{eng: h.eng}
+	if _, err := f.st.ApproveDoc(ctx, "owner", f.effort, model.DocFRD, 1); err != nil {
+		t.Fatal(err)
+	}
+	f.standardPool()
+	f.candidates("global", "", "worker", "gpu/m1")
+	f.candidates("global", "", "reviewer", "gpu/m1", "gpu/m2", "gpu/m3")
+	p, err := f.st.GetProject(ctx, f.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.ReleaseBranch = releaseTestBranch
+	p.AllowSameFamilyReview = true
+	p.FeedbackCmds = []string{"test -r README"}
+	if err := f.st.UpdateProject(ctx, "owner", p); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.Script("planner", runner.Step{Reply: planReply})
+	f.fake.Script("compiler", runner.Step{Reply: compileOne})
+	f.fake.Script("worker", runner.Step{Reply: workerOK, Edit: func(r runner.Request) error {
+		return os.WriteFile(filepath.Join(r.Workdir, "a.txt"), []byte("from effort\n"), 0o644)
+	}})
+	f.fake.Script("reviewer",
+		runner.Step{Reply: reviewPass},
+		runner.Step{Reply: acceptOK},
+		runner.Step{Reply: acceptOK},
+	)
+	logReleaseFailure(t, f.st, f.eng, f.effort)
+	f.startEngine()
+	if err := f.eng.SetYOLO(ctx, "owner", f.effort, true, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.eng.GeneratePlan(ctx, "owner", f.effort); err != nil {
+		t.Fatal(err)
+	}
+
+	waitFor(t, "release blocked on dirty tracked file", func() bool {
+		r, _ := f.eng.ReleaseStatus(ctx, f.effort)
+		return r != nil && r.State == "blocked" && strings.Contains(r.Reason, "uncommitted changes")
+	})
+	items, err := f.eng.Attention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, it := range items {
+		if it.Effort == f.effort && it.Kind == "release_blocked" {
+			found = true
+			if !strings.Contains(it.Message, "uncommitted changes") {
+				t.Fatalf("attention message = %q, want git text", it.Message)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("release blocker missing from attention: %+v", items)
+	}
+
+	// Clean the dirty tracked file; the release finishes without a manual step.
+	gitT(t, repo, "checkout", "--", "README")
+	f.waitStatus(model.EffortComplete)
+}
