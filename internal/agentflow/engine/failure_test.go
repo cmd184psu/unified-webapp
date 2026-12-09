@@ -1294,3 +1294,62 @@ func TestRepairHonorsCurrentCoordinatorGuidance(t *testing.T) {
 		}
 	}
 }
+
+// Stage stall: a queued stage past stall_minutes raises one attention item that
+// clears when the stage changes.
+func TestH30_QueuedStagePastStallMinutesClearsOnChange(t *testing.T) {
+	old := stallUnit
+	stallUnit = 20 * time.Millisecond
+	t.Cleanup(func() { stallUnit = old })
+
+	h := newHarness(t)
+	h.start()
+	ctx := context.Background()
+
+	repo := t.TempDir()
+	if err := os.MkdirAll(repo+"/.git", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.CreateProject(ctx, "t", store.Project{Slug: "proj", RepoPath: repo, ModelScope: "any"}); err != nil {
+		t.Fatal(err)
+	}
+	ef, err := h.st.CreateEffort(ctx, "t", "proj", "e", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sg, err := h.st.CreateStage(ctx, store.StageSpec{Effort: ef.ID, Role: "critic", Backend: "b", Model: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h.eng.deps.Clock = func() time.Time { return time.Now().Add(time.Hour) }
+
+	items, err := h.eng.Attention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, it := range items {
+		if it.Kind == "stalled" && it.Stage == sg.ID {
+			found++
+		}
+	}
+	if found != 1 {
+		t.Fatalf("stage stalled items = %d, want 1: %+v", found, items)
+	}
+
+	// Clearing on change: start the stage, which updates last activity.
+	if err := h.st.StartStage(ctx, sg.ID, "job"); err != nil {
+		t.Fatal(err)
+	}
+	h.eng.deps.Clock = time.Now
+	items, err = h.eng.Attention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items {
+		if it.Kind == "stalled" && it.Stage == sg.ID {
+			t.Fatalf("stage stalled item did not clear on change: %+v", items)
+		}
+	}
+}

@@ -196,6 +196,12 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 	later := func(a, b string) bool { return last[a].ID > last[b].ID } // a happened after b (b may never have)
 	var out []AttentionItem
 	var status map[string]model.Status
+	// stageCandidates collects the effort's queued/running stages (effort-level
+	// plus attempt-level) for the stage-stall scan. Free of e.mu.
+	var stageCandidates []model.Stage
+	if es, err := e.deps.Store.ListEffortStages(ctx, ef.ID); err == nil {
+		stageCandidates = append(stageCandidates, es...)
+	}
 	add := func(kind, task, msg string, at time.Time) {
 		var since int64
 		if !at.IsZero() {
@@ -245,6 +251,20 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 		tasks, err := e.deps.Store.ListTasks(ctx, ef.ID)
 		if err != nil {
 			return nil, err
+		}
+		// Collect this effort's attempt stages for the stage-stall scan below.
+		for _, t := range tasks {
+			atts, err := e.deps.Store.ListAttempts(ctx, t.ID)
+			if err != nil {
+				continue
+			}
+			for _, a := range atts {
+				sts, err := e.deps.Store.ListAttemptStages(ctx, a.ID)
+				if err != nil {
+					continue
+				}
+				stageCandidates = append(stageCandidates, sts...)
+			}
 		}
 		resolved, err := e.effortEvents(ctx, ef.ID, eventTaskResolved)
 		if err != nil {
@@ -332,6 +352,27 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 								break notePairs
 							}
 						}
+					}
+				}
+			}
+		}
+	}
+	// Stage stall: a queued or running stage whose effort has had no activity
+	// for stall_minutes raises one attention item per such stage. Distinct from
+	// the effort-wide idle stall above (no Stage field) and from the later
+	// shared verify fingerprint stall. Free of e.mu: no engine lock is taken.
+	if ss, err := e.stallSettingsFor(ctx, project); err == nil && ss.minutes > 0 {
+		if last, err := e.deps.Store.EffortLastActivity(ctx, ef.ID); err == nil && last > 0 {
+			at := time.UnixMilli(last)
+			if e.deps.Clock().Sub(at) >= time.Duration(ss.minutes)*stallUnit {
+				n := int(e.deps.Clock().Sub(at) / stallUnit)
+				for _, stg := range stageCandidates {
+					if stg.State != model.StageQueued && stg.State != model.StageRunning {
+						continue
+					}
+					add("stalled", "", fmt.Sprintf("stage %d (%s) %s for %d minutes", stg.ID, stg.Role, stg.State, n), at)
+					if len(out) > 0 {
+						out[len(out)-1].Stage = stg.ID
 					}
 				}
 			}
