@@ -25,8 +25,6 @@ export interface Line {
   since: number;
   /** Seat callsign when the running stage is worked by a seat, for a terminal link. */
   seat?: string;
-  /** tmux attach command when the running stage is worked by a seat. */
-  attach?: string;
 }
 
 /** describe turns an effort's state into the line shown; tasks is only read while running. */
@@ -73,8 +71,7 @@ export function describe(ef: EffortView, draft: DraftState | null, tasks: TaskVi
         text,
         tab: 'board',
         since: started > 0 ? started : 0,
-        seat: anyCur?.seat ?? anyCur?.callsign ?? anyCur?.terminal_seat,
-        attach: anyCur?.attach,
+        seat: anyCur?.seat,
       };
     }
     case 'paused':
@@ -177,8 +174,8 @@ export class Activity {
       const since = l.since;
       this.ticker = setInterval(() => { if (this.clockEl) this.clockEl.textContent = clock(Date.now() - since); }, 1000);
     }
-    const terminalLink = l.seat || l.attach
-      ? h('a', { class: 'activity-terminal-link', text: 'Open terminal', attrs: { 'data-role': 'open-terminal', href: l.attach ? String(l.attach) : seatTerminalURL(String(l.seat)) } })
+    const terminalLink = l.seat
+      ? h('a', { class: 'activity-terminal-link', text: 'Open terminal', attrs: { 'data-role': 'open-terminal', href: seatTerminalURL(String(l.seat)) } })
       : null;
     replace(this.el,
       h('span', { class: 'activity-dot', attrs: { 'aria-hidden': 'true' } }),
