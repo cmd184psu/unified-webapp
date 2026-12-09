@@ -72,9 +72,13 @@ func (e *Engine) IdleStall(ctx context.Context, project string, ef model.Effort,
 	if set.minutes <= 0 {
 		return time.Time{}, nil, nil
 	}
-	e.mu.Lock()
-	waiting := len(e.retryTimers) > 0
-	e.mu.Unlock()
+	// Never block on e.mu: if another goroutine holds it (possibly forever),
+	// treat the engine as not waiting on retry timers.
+	waiting := false
+	if e.mu.TryLock() {
+		waiting = len(e.retryTimers) > 0
+		e.mu.Unlock()
+	}
 	if waiting {
 		return time.Time{}, nil, nil
 	}
