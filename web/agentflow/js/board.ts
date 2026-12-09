@@ -24,9 +24,8 @@ import { StreamPanel, defaultStreamDeps, type StreamDeps } from './stream.js';
 
 export type BoardDeps = Pick<
   typeof api,
-  'project' | 'efforts' | 'tasks' | 'task' | 'run' | 'retryTask' | 'editTask' | 'overrideTask' | 'abandonEffort' | 'gitCommands' |
-    'reviewDrySpell' | 'reviewDrySpellEffort' | 'drySpell'
-> & Partial<Pick<typeof api, 'applyResolution'>> & {
+  'project' | 'efforts' | 'tasks' | 'task' | 'run' | 'retryTask' | 'editTask' | 'overrideTask' | 'abandonEffort' | 'gitCommands'
+> & Partial<Pick<typeof api, 'applyResolution' | 'reviewDrySpell' | 'reviewDrySpellEffort' | 'drySpell'>> & {
   confirm(message: string, confirmLabel?: string): Promise<boolean>;
   copy(text: string): void;
   notify(message: string): void;
