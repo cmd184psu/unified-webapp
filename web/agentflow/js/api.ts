@@ -145,8 +145,13 @@ export interface WorkItem {
   stage: number;
   role: string;
   backend: string;
+  /** Seat callsign when the running stage is worked by a seat, for a terminal link. */
+  seat?: string;
   model: string;
+  /** The task's latest progress note, when the stage is running. */
+  progress_note?: string;
   state: string;
+  started?: number;
 }
 
 /** A GET /api/projects row: the overview. progress holds "total" plus a count per task status. */
@@ -306,6 +311,36 @@ export interface SeatStage {
   /** `tmux attach -t <name>` for a terminal seat; absent for a BotChat seat */
   attach?: string;
   waiting?: SeatNotice;
+}
+
+/** ManagedSeat is a seat the owner creates and runs (D1-D7); state is derived. */
+export interface ManagedSeat {
+  callsign: string;
+  node: string;
+  provider: string;
+  command?: string[];
+  workdir?: string;
+  backend: string;
+  profile: string;
+  session: string;
+  desired_state: string;
+  created?: number;
+  updated?: number;
+  state: string;
+  status: string;
+  needs_attention: boolean;
+  terminal: string | boolean;
+  terminal_link: string;
+  terminal_url: string;
+  attach: string;
+  /** Current stage the seat is working, when known. */
+  current_stage?: number | string;
+  current?: string;
+  task?: string;
+  stage?: number;
+  effort?: number;
+  role?: string;
+  started?: number;
 }
 
 export interface Health {
@@ -1173,6 +1208,35 @@ export const api = {
   peerSeatCancel: (name: string, stage: number): Promise<{ stage: number; cancelled: boolean }> =>
     send('POST', `/api/peers/${encodeURIComponent(name)}/seat-stages/${stage}/cancel`),
   seats: (o?: FetchOptions): Promise<SeatStage[]> => get('/api/seats', o),
+  // Managed seats (D1-D7)
+  managedSeats: (node = 'local', o?: FetchOptions): Promise<ManagedSeat[]> =>
+    get(`/api/seats/managed${node ? `?node=${enc(node)}` : ''}`, o),
+  listManagedSeats: (node = 'local', o?: FetchOptions): Promise<ManagedSeat[]> =>
+    get(`/api/seats/managed${node ? `?node=${enc(node)}` : ''}`, o),
+  managedSeat: (callsign: string, node = 'local', o?: FetchOptions): Promise<ManagedSeat> =>
+    get(`/api/seats/managed/${enc(callsign)}${node ? `?node=${enc(node)}` : ''}`, o),
+  getManagedSeat: (callsign: string, node = 'local', o?: FetchOptions): Promise<ManagedSeat> =>
+    get(`/api/seats/managed/${enc(callsign)}${node ? `?node=${enc(node)}` : ''}`, o),
+  createManagedSeat: (seat: Partial<ManagedSeat> & { callsign: string }, node = 'local', o?: FetchOptions): Promise<ManagedSeat> =>
+    send('POST', `/api/seats/managed${node ? `?node=${enc(node)}` : ''}`, { ...seat, node }, o),
+  addManagedSeat: (seat: Partial<ManagedSeat> & { callsign: string }, node = 'local', o?: FetchOptions): Promise<ManagedSeat> =>
+    send('POST', `/api/seats/managed${node ? `?node=${enc(node)}` : ''}`, { ...seat, node }, o),
+  updateManagedSeat: (callsign: string, seat: Partial<ManagedSeat>, node = 'local', o?: FetchOptions): Promise<ManagedSeat> =>
+    send('PATCH', `/api/seats/managed/${enc(callsign)}${node ? `?node=${enc(node)}` : ''}`, { ...seat, callsign, node }, o),
+  editManagedSeat: (callsign: string, seat: Partial<ManagedSeat>, node = 'local', o?: FetchOptions): Promise<ManagedSeat> =>
+    send('PATCH', `/api/seats/managed/${enc(callsign)}${node ? `?node=${enc(node)}` : ''}`, { ...seat, callsign, node }, o),
+  patchManagedSeat: (callsign: string, seat: Partial<ManagedSeat>, node = 'local', o?: FetchOptions): Promise<ManagedSeat> =>
+    send('PATCH', `/api/seats/managed/${enc(callsign)}${node ? `?node=${enc(node)}` : ''}`, { ...seat, callsign, node }, o),
+  deleteManagedSeat: (callsign: string, node = 'local', o?: FetchOptions): Promise<void> =>
+    send('DELETE', `/api/seats/managed/${enc(callsign)}${node ? `?node=${enc(node)}` : ''}`, undefined, o),
+  removeManagedSeat: (callsign: string, node = 'local', o?: FetchOptions): Promise<void> =>
+    send('DELETE', `/api/seats/managed/${enc(callsign)}${node ? `?node=${enc(node)}` : ''}`, undefined, o),
+  startManagedSeat: (callsign: string, node = 'local', o?: FetchOptions): Promise<ManagedSeat> =>
+    send('POST', `/api/seats/managed/${enc(callsign)}/start${node ? `?node=${enc(node)}` : ''}`, undefined, o),
+  stopManagedSeat: (callsign: string, node = 'local', o?: FetchOptions): Promise<ManagedSeat> =>
+    send('POST', `/api/seats/managed/${enc(callsign)}/stop${node ? `?node=${enc(node)}` : ''}`, undefined, o),
+  restartManagedSeat: (callsign: string, node = 'local', o?: FetchOptions): Promise<ManagedSeat> =>
+    send('POST', `/api/seats/managed/${enc(callsign)}/restart${node ? `?node=${enc(node)}` : ''}`, undefined, o),
   /** Metadata for the local terminal sub-tab; no terminal bytes are allocated. */
   seatTerminalInfo: (callsign: string, o?: FetchOptions): Promise<SeatTerminalInfo> =>
     get(`/api/seats/${encodeURIComponent(callsign)}/terminal/info`, o),

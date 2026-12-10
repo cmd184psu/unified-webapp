@@ -159,4 +159,20 @@ test("a seat removed from metadata disposes its viewer", () => {
   eq(ws.activeKey, "", "no stale active tab remains");
 });
 
+test("a tab whose terminal flag is a non-empty string allocates a renderer", () => {
+  const { ws, views } = setup();
+  ws.sync([tab({ terminal: "tmux attach -t qsess" as unknown as boolean })]);
+  ws.select("local:solar");
+  eq(views.length, 1, "a managed seat's attach command counts as a terminal");
+});
+
+test("close detaches the viewer without disposing the session", () => {
+  const { ws, views } = setup();
+  ws.sync([tab()]);
+  ws.select("local:solar");
+  ws.close();
+  eq(views[0].disconnected, 1, "close closes only the viewer");
+  eq(views[0].disposed, 0, "close does not dispose the renderer's tmux session");
+});
+
 run("seatsterminals");

@@ -44,6 +44,8 @@ type Deps struct {
 	SSEMaxSubscribers int
 	// Coord is the external seats module (AF-13); nil when it is off (no coord.json).
 	Coord *coord.Service
+	// SeatManager manages managed seats; nil disables the managed seat API.
+	SeatManager *SeatManager
 	// ReviewRunner runs a stored review (AF-14). Nil uses Engine. Tests replace it.
 	ReviewRunner ReviewRunner
 	// DataDir is agentflow's data directory (for peer key files).
@@ -196,6 +198,7 @@ func (a *API) Register(m muxer) {
 	a.registerExport(mux)
 	a.registerSeats(mux)
 	a.registerSeatTerminals(mux)
+	a.registerSeatsManaged(mux)
 	a.registerCoord(mux)
 	a.registerReviews(mux)
 	a.registerPeers(mux)

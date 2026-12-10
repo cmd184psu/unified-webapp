@@ -1358,6 +1358,8 @@ body {
 .activity-dot { flex: 0 0 auto; width: 0.6rem; height: 0.6rem; border-radius: 50%; background: var(--color-text-muted); }
 .activity-strip[data-kind="busy"] .activity-dot { background: var(--color-primary); animation: activity-pulse 1.2s ease-in-out infinite; }
 .activity-strip[data-kind="wait"] .activity-dot { background: var(--color-warning); }
+.activity-strip[data-kind="stalled"] .activity-dot { background: var(--color-danger); }
+.activity-strip[data-kind="stalled"] { border-color: var(--color-danger); }
 @keyframes activity-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.7); } }
 @media (prefers-reduced-motion: reduce) { .activity-strip[data-kind="busy"] .activity-dot { animation: none; } }
 

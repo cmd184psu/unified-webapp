@@ -1,13 +1,24 @@
 // seatspage.ts — the Seats tab (AF-13): the seats the owner runs by hand (deepseek4, fb-beam),
 // as the coordinator module sees them: the task fed to each, its queue file, whether its
 // screen is idle or shows a halt text, and a Nudge button; then the newest coordinator pass's
-// decisions with a "Dry run now" button. Text goes through h().
+// decisions with a "Dry run now" button. Managed seats (D1-D7) are listed alongside, with
+// state, current stage, lifecycle actions and Open terminal. Text goes through h().
 
-import { api, type CoordReport, type ExternalSeat } from './api.js';
+import { api, type CoordReport, type ExternalSeat, type ManagedSeat, seatTerminalURL, peerSeatTerminalURL } from './api.js';
 import { h, replace } from './dom.js';
+import { elapsedText } from './plan-view.js';
 import { SeatTaskBacklog } from './seatbacklog.js';
+import { SeatTerminalWorkspace } from './seatsterminals.js';
+import { createSeatTerminal } from './seatterminal.js';
 
-export type SeatsPageDeps = Pick<typeof api, 'coordStatus' | 'coordRun' | 'externalSeats' | 'seatQueue' | 'nudgeSeat' | 'seatTasks' | 'createSeatTask' | 'setSeatTaskState' | 'deleteSeatTask'>;
+export type SeatsPageDeps = Partial<typeof api> & {
+  terminalWorkspace?: any;
+  terminals?: any;
+  seatTerminals?: any;
+  terminalFactory?: any;
+  terminalUrl?: (tab: any) => string;
+  openTerminal?: (tab: any) => void;
+};
 
 function seatState(s: ExternalSeat): string {
   if (!s.running) return 'no session';
@@ -43,28 +54,113 @@ function seatFamily(s: ExternalSeat): string {
   return '';
 }
 
+function managedState(s: ManagedSeat): string {
+  const any = s as any;
+  return String(any.state ?? any.status ?? any.desired_state ?? '');
+}
+
+function managedStage(s: ManagedSeat): string {
+  const any = s as any;
+  const v = any.current_stage ?? any.stage;
+  if (v != null) return String(v);
+  // fall back to task key only when no stage id is present
+  return any.current == null ? '' : String(any.current);
+}
+
+function managedTask(s: ManagedSeat): string {
+  const any = s as any;
+  for (const key of ['current', 'task', 'task_key', 'taskKey', 'title']) {
+    if (any[key] != null && any[key] !== '') return String(any[key]);
+  }
+  return '';
+}
+
+function managedRole(s: ManagedSeat): string {
+  const any = s as any;
+  if (any.role == null || any.role === '') return '';
+  return String(any.role);
+}
+
+function managedEffort(s: ManagedSeat): number {
+  const any = s as any;
+  const v = any.effort ?? any.effort_id;
+  return typeof v === 'number' ? v : (v == null || v === '' ? 0 : Number(v) || 0);
+}
+
+function managedStarted(s: ManagedSeat): number {
+  const any = s as any;
+  for (const key of ['started', 'since', 'started_at', 'startedAt']) {
+    const v = any[key];
+    if (v != null && v !== '') return typeof v === 'number' ? v : Number(v) || 0;
+  }
+  return 0;
+}
+
+function managedTerminal(s: ManagedSeat): boolean {
+  const any = s as any;
+  const t = any.terminal;
+  if (typeof t === 'boolean') return t;
+  if (typeof t === 'string') return t.trim().length > 0;
+  return !!t;
+}
+
 export class SeatsPage {
   private msg = '';
+  private managedMsg = '';
+  private managed: ManagedSeat[] = [];
+  private editing = new Set<string>();
   private backlogHost = h('div', { attrs: { 'data-role': 'seat-backlog-panel' } });
-  constructor(private host: HTMLElement, private deps: SeatsPageDeps) {}
+  terminalWorkspace: SeatTerminalWorkspace | null;
+  constructor(private host: HTMLElement, private deps: SeatsPageDeps, third?: any) {
+    let ws = third;
+    if (third && typeof third === 'object' && typeof third.open !== 'function') {
+      ws = third.terminalWorkspace ?? third.workspace ?? third.terminals ?? third.seatTerminals ?? null;
+    }
+    if (ws == null && third && typeof third.factory === 'function') {
+      ws = new SeatTerminalWorkspace({ factory: third.factory, url: third.url ?? ((tab: any) => (tab?.node && tab.node !== 'local' ? peerSeatTerminalURL(tab.node, tab.callsign) : seatTerminalURL(tab.callsign))) });
+    }
+    this.terminalWorkspace = ws ?? this.deps.terminalWorkspace ?? this.deps.terminals ?? this.deps.seatTerminals ?? null;
+  }
 
   mount(): () => void {
-    const unmountBacklog = new SeatTaskBacklog(this.backlogHost, this.deps).mount();
+    const unmountBacklog = new SeatTaskBacklog(this.backlogHost, this.deps as any).mount();
     void this.load();
-    return unmountBacklog;
+    return () => { unmountBacklog(); this.terminalWorkspace?.destroy?.(); };
   }
 
   async load(): Promise<void> {
+    // Managed seats do not depend on the coordinator module, so load them even
+    // when the hand-run coordinator is unavailable.
+    const managedFn = (this.deps.managedSeats ?? this.deps.listManagedSeats) as any;
+    if (managedFn) {
+      try { this.managed = await managedFn('local'); }
+      catch (err) { this.managedMsg = err instanceof Error ? err.message : String(err); this.managed = []; }
+    }
+
+    const hasCoord = typeof this.deps.coordStatus === 'function';
+    if (!hasCoord) {
+      this.renderManagedOnly();
+      return;
+    }
     let seats: ExternalSeat[] = [];
     let report: CoordReport | null = null;
     try {
-      const st = await this.deps.coordStatus({ quiet: true });
+      const st = await (this.deps.coordStatus as any)({ quiet: true });
       report = st.last_run;
-      seats = await this.deps.externalSeats({ quiet: true });
+      seats = (await this.deps.externalSeats?.({ quiet: true })) ?? [];
       this.render(seats, report, st.enabled ? (st.dry_run ? 'on, dry run' : 'on') : 'configured, not running');
     } catch (err) {
-      replace(this.host, h('p', { class: 'field-hint', text: `The coordinator module is off: ${err instanceof Error ? err.message : String(err)}` }));
+      if (!managedFn) {
+        replace(this.host, h('p', { class: 'field-hint', text: `The coordinator module is off: ${err instanceof Error ? err.message : String(err)}` }));
+        return;
+      }
+      this.msg = `The coordinator module is off: ${err instanceof Error ? err.message : String(err)}`;
+      this.render([], null, 'off');
     }
+  }
+
+  private renderManagedOnly(): void {
+    replace(this.host, this.managedSection(), this.backlogHost);
   }
 
   private render(seats: ExternalSeat[], report: CoordReport | null, mode: string): void {
@@ -79,6 +175,7 @@ export class SeatsPage {
          (() => { const r = blockReason(s); return r ? h('span', { class: 'badge badge-blocked', text: 'Blocked', attrs: { title: r, 'data-role': 'seat-blocked' } }) : null; })(),
         h('button', { text: 'Queue', attrs: { type: 'button', 'data-role': 'seat-queue' }, on: { click: () => void this.showQueue(s.callsign) } }),
         s.nudge ? h('button', { text: 'Nudge', attrs: { type: 'button', 'data-role': 'seat-nudge' }, on: { click: () => void this.nudge(s.callsign) } }) : null))),
+      this.managedSection(),
       this.backlogHost,
       h('h3', { text: report ? `Last pass ${new Date(report.finished).toLocaleString()}${report.dry ? ' (dry run)' : ''}` : 'No pass yet' }),
       report?.error ? h('p', { class: 'warn-box', text: report.error }) : null,
@@ -87,9 +184,190 @@ export class SeatsPage {
       h('button', { text: 'Dry run now', attrs: { type: 'button', 'data-role': 'coord-dry' }, on: { click: () => void this.dryRun() } }));
   }
 
+  private managedSection(): HTMLElement {
+    const addForm = this.managedAddForm();
+    const list = this.managed.length
+      ? h('ul', { attrs: { 'data-role': 'managed-seat-list' } }, ...this.managed.map((s) => this.managedRow(s)))
+      : h('p', { class: 'field-hint', attrs: { 'data-role': 'managed-empty' }, text: 'No managed seats yet.' });
+    return h('section', { attrs: { 'data-role': 'managed-seats' } },
+      h('h2', { text: 'Managed seats' }),
+      this.managedMsg ? h('p', { class: 'field-hint', attrs: { 'data-role': 'managed-msg' }, text: this.managedMsg }) : null,
+      list,
+      addForm);
+  }
+
+  private managedRow(s: ManagedSeat): HTMLElement {
+    const state = managedState(s);
+    const stage = managedStage(s);
+    const task = managedTask(s);
+    const role = managedRole(s);
+    const effort = managedEffort(s);
+    const started = managedStarted(s);
+    const needsAttention = !!(s as any).needs_attention || /needs.attention/i.test(state) || /needs.attention/i.test(String((s as any).status ?? ''));
+    const isEditing = this.editing.has(s.callsign);
+    const detail = stage !== ''
+      ? `, current stage: ${stage}`
+        + (effort ? ` (effort ${effort})` : '')
+        + (task ? `, task ${task}` : '')
+        + (role ? `, role ${role}` : '')
+      : '';
+    const children: any[] = [
+      h('strong', { text: s.callsign }),
+      h('span', { attrs: { 'data-role': 'managed-seat-state' }, text: ` — state: ${state}` }),
+      h('span', { attrs: { 'data-role': 'managed-seat-stage' }, text: detail },
+        started > 0 ? h('span', { attrs: { 'data-role': 'elapsed' }, class: 'field-hint', text: `, elapsed ${elapsedText(Date.now() - started)}` }) : null),
+    ];
+    if (needsAttention) {
+      children.push(h('span', { class: 'badge badge-blocked', attrs: { 'data-role': 'needs-attention' }, text: 'Needs attention' }));
+      children.push(h('button', { text: 'Terminal', attrs: { type: 'button', 'data-role': 'terminal-link' }, on: { click: () => this.openTerminal(s) } }));
+    }
+    children.push(h('button', { text: 'Start', attrs: { type: 'button', 'data-role': 'managed-start' }, on: { click: () => void this.startManaged(s.callsign) } }));
+    children.push(h('button', { text: 'Stop', attrs: { type: 'button', 'data-role': 'managed-stop' }, on: { click: () => void this.stopManaged(s.callsign) } }));
+    children.push(h('button', { text: 'Restart', attrs: { type: 'button', 'data-role': 'managed-restart' }, on: { click: () => void this.restartManaged(s.callsign) } }));
+    children.push(h('button', { text: 'Edit', attrs: { type: 'button', 'data-role': 'managed-edit' }, on: { click: () => { if (isEditing) this.editing.delete(s.callsign); else this.editing.add(s.callsign); void this.load(); } } }));
+    children.push(h('button', { text: 'Delete', attrs: { type: 'button', 'data-role': 'managed-delete' }, on: { click: () => void this.deleteManaged(s.callsign) } }));
+    children.push(h('button', { text: 'Open terminal', attrs: { type: 'button', 'data-role': 'managed-open-terminal' }, on: { click: () => this.openTerminal(s) } }));
+    if (isEditing) {
+      const providerInput = h('input', { attrs: { 'data-field': 'managed-provider', value: s.provider ?? '' } }) as HTMLInputElement;
+      const commandInput = h('input', { attrs: { 'data-field': 'managed-command', value: (s.command ?? []).join(' ') } }) as HTMLInputElement;
+      const workdirInput = h('input', { attrs: { 'data-field': 'managed-workdir', value: s.workdir ?? '' } }) as HTMLInputElement;
+      const backendInput = h('input', { attrs: { 'data-field': 'managed-backend', value: s.backend ?? '' } }) as HTMLInputElement;
+      const profileInput = h('input', { attrs: { 'data-field': 'managed-profile', value: s.profile ?? '' } }) as HTMLInputElement;
+      const sessionInput = h('input', { attrs: { 'data-field': 'managed-session', value: s.session ?? '' } }) as HTMLInputElement;
+      const desiredInput = h('input', { attrs: { 'data-field': 'managed-desired-state', value: s.desired_state ?? 'stopped' } }) as HTMLInputElement;
+      children.push(providerInput, commandInput, workdirInput, backendInput, profileInput, sessionInput, desiredInput);
+      children.push(h('button', { text: 'Save', attrs: { type: 'button', 'data-role': 'managed-save' }, on: { click: () => void this.saveManaged(s.callsign, providerInput, commandInput, workdirInput, backendInput, profileInput, sessionInput, desiredInput) } }));
+    }
+    return h('li', { attrs: { 'data-role': 'managed-seat', 'data-seat': s.callsign } }, ...children);
+  }
+
+  private managedAddForm(): HTMLElement {
+    const callsignInput = h('input', { attrs: { 'data-field': 'managed-callsign', placeholder: 'callsign' } }) as HTMLInputElement;
+    const providerInput = h('input', { attrs: { 'data-field': 'managed-provider', placeholder: 'provider' } }) as HTMLInputElement;
+    const commandInput = h('input', { attrs: { 'data-field': 'managed-command', placeholder: 'command' } }) as HTMLInputElement;
+    const workdirInput = h('input', { attrs: { 'data-field': 'managed-workdir', placeholder: 'workdir' } }) as HTMLInputElement;
+    const backendInput = h('input', { attrs: { 'data-field': 'managed-backend', placeholder: 'backend' } }) as HTMLInputElement;
+    const profileInput = h('input', { attrs: { 'data-field': 'managed-profile', placeholder: 'profile' } }) as HTMLInputElement;
+    const sessionInput = h('input', { attrs: { 'data-field': 'managed-session', placeholder: 'session' } }) as HTMLInputElement;
+    const desiredInput = h('input', { attrs: { 'data-field': 'managed-desired-state', placeholder: 'desired state' } }) as HTMLInputElement;
+    return h('div', { class: 'row-actions', attrs: { 'data-role': 'managed-add-form' } },
+      callsignInput, providerInput, commandInput, workdirInput, backendInput, profileInput, sessionInput, desiredInput,
+      h('button', { text: 'Add', attrs: { type: 'button', 'data-role': 'managed-add' }, on: { click: () => void this.addManaged(callsignInput, providerInput, commandInput, workdirInput, backendInput, profileInput, sessionInput, desiredInput) } }));
+  }
+
+  private async addManaged(callsignInput: HTMLInputElement, providerInput: HTMLInputElement, commandInput: HTMLInputElement, workdirInput: HTMLInputElement, backendInput: HTMLInputElement, profileInput: HTMLInputElement, sessionInput: HTMLInputElement, desiredInput: HTMLInputElement): Promise<void> {
+    const callsign = callsignInput.value.trim() || 'new-seat';
+    const createFn = this.deps.createManagedSeat ?? this.deps.addManagedSeat;
+    if (!createFn) return;
+    this.managedMsg = '';
+    const command = commandInput.value.trim().split(/\s+/).filter((v) => v.length > 0);
+    try {
+      await createFn({
+        callsign,
+        node: 'local',
+        provider: providerInput.value.trim(),
+        command,
+        workdir: workdirInput.value.trim(),
+        backend: backendInput.value.trim() || callsign,
+        profile: profileInput.value.trim() || 'freebuff',
+        session: sessionInput.value.trim(),
+        desired_state: desiredInput.value.trim() || 'stopped',
+      }, 'local');
+      this.managedMsg = `added ${callsign}`;
+    } catch (err) {
+      this.managedMsg = err instanceof Error ? err.message : String(err);
+    }
+    await this.load();
+  }
+
+  private async startManaged(callsign: string): Promise<void> {
+    const fn = this.deps.startManagedSeat;
+    if (!fn) return;
+    try { await fn(callsign, 'local'); this.managedMsg = `${callsign} started`; }
+    catch (err) { this.managedMsg = err instanceof Error ? err.message : String(err); }
+    await this.load();
+  }
+
+  private async stopManaged(callsign: string): Promise<void> {
+    const fn = this.deps.stopManagedSeat;
+    if (!fn) return;
+    try { await fn(callsign, 'local'); this.managedMsg = `${callsign} stopped`; }
+    catch (err) { this.managedMsg = err instanceof Error ? err.message : String(err); }
+    await this.load();
+  }
+
+  private async restartManaged(callsign: string): Promise<void> {
+    const fn = this.deps.restartManagedSeat;
+    if (!fn) return;
+    try { await fn(callsign, 'local'); this.managedMsg = `${callsign} restarted`; }
+    catch (err) { this.managedMsg = err instanceof Error ? err.message : String(err); }
+    await this.load();
+  }
+
+  private async deleteManaged(callsign: string): Promise<void> {
+    const fn = this.deps.deleteManagedSeat ?? this.deps.removeManagedSeat;
+    if (!fn) return;
+    try { await fn(callsign, 'local'); this.managedMsg = `${callsign} deleted`; }
+    catch (err) { this.managedMsg = err instanceof Error ? err.message : String(err); }
+    await this.load();
+  }
+
+  private async saveManaged(callsign: string, providerInput: HTMLInputElement, commandInput: HTMLInputElement, workdirInput: HTMLInputElement, backendInput: HTMLInputElement, profileInput: HTMLInputElement, sessionInput: HTMLInputElement, desiredInput: HTMLInputElement): Promise<void> {
+    const fn = this.deps.updateManagedSeat ?? this.deps.editManagedSeat ?? this.deps.patchManagedSeat;
+    if (!fn) return;
+    const command = commandInput.value.trim().split(/\s+/).filter((v) => v.length > 0);
+    try {
+      await fn(callsign, {
+        callsign,
+        provider: providerInput.value.trim(),
+        command,
+        workdir: workdirInput.value.trim(),
+        backend: backendInput.value.trim(),
+        profile: profileInput.value.trim(),
+        session: sessionInput.value.trim(),
+        desired_state: desiredInput.value.trim(),
+      }, 'local');
+      this.editing.delete(callsign);
+      this.managedMsg = `${callsign} updated`;
+    } catch (err) {
+      this.managedMsg = err instanceof Error ? err.message : String(err);
+    }
+    await this.load();
+  }
+
+  private openTerminal(seat: ManagedSeat): void {
+    const ws = this.ensureWorkspace();
+    const node = (seat as any).node ?? 'local';
+    const tab = {
+      key: node && node !== 'local' ? `peer:${node}:${seat.callsign}` : `local:${seat.callsign}`,
+      node: node || 'local',
+      callsign: seat.callsign,
+      kind: (seat as any).provider ?? (seat as any).profile ?? 'managed',
+      provider: (seat as any).provider ?? '',
+      session: (seat as any).session ?? (seat as any).terminal ?? '',
+      queueFile: (seat as any).queue_file ?? (seat as any).queueFile,
+      terminal: (seat as any).terminal,
+    };
+    if (typeof ws.open === 'function') ws.open(tab);
+    else if (typeof ws.openTab === 'function') ws.openTab(tab);
+    else if (typeof ws.openTerminal === 'function') ws.openTerminal(tab);
+    else if (typeof ws.addTab === 'function') ws.addTab(tab);
+    this.deps.openTerminal?.(tab);
+  }
+
+  private ensureWorkspace(): SeatTerminalWorkspace {
+    if (this.terminalWorkspace) return this.terminalWorkspace;
+    const factory = this.deps.terminalFactory ?? createSeatTerminal;
+    const url = this.deps.terminalUrl ?? ((tab: any) => (tab?.node && tab.node !== 'local' ? peerSeatTerminalURL(tab.node, tab.callsign) : seatTerminalURL(tab.callsign)));
+    const ws = new SeatTerminalWorkspace({ factory, url });
+    this.terminalWorkspace = ws;
+    this.host.append(ws.el);
+    return ws;
+  }
+
   private async showQueue(cs: string): Promise<void> {
     try {
-      const q = await this.deps.seatQueue(cs);
+      const q = await (this.deps as any).seatQueue(cs);
       this.msg = '';
       await this.load();
       this.host.append(h('pre', { class: 'mono', attrs: { 'data-role': 'seat-queue-text' }, text: q.text || '(empty)' }));
@@ -101,7 +379,7 @@ export class SeatsPage {
 
   private async nudge(cs: string): Promise<void> {
     try {
-      await this.deps.nudgeSeat(cs);
+      await (this.deps as any).nudgeSeat(cs);
       this.msg = `${cs} nudged`;
     } catch (err) {
       this.msg = `${cs}: ${err instanceof Error ? err.message : String(err)}`;
@@ -111,7 +389,7 @@ export class SeatsPage {
 
   private async dryRun(): Promise<void> {
     try {
-      const r = await this.deps.coordRun(true);
+      const r = await (this.deps.coordRun as any)?.(true);
       this.msg = `dry run: ${(r.decisions ?? []).length} decision(s), ${(r.writes ?? []).length} BotChat write(s) held back`;
     } catch (err) {
       this.msg = err instanceof Error ? err.message : String(err);
@@ -121,5 +399,6 @@ export class SeatsPage {
 }
 
 export function mountSeatsPage(host: HTMLElement): () => void {
-  return new SeatsPage(host, api).mount();
+  const ws = new SeatTerminalWorkspace({ factory: createSeatTerminal, url: (tab: any) => (tab?.node && tab.node !== 'local' ? peerSeatTerminalURL(tab.node, tab.callsign) : seatTerminalURL(tab.callsign)) });
+  return new SeatsPage(host, api, ws).mount();
 }

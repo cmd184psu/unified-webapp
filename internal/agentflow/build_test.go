@@ -1,7 +1,9 @@
 package agentflow
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/platform/config"
@@ -268,5 +274,107 @@ func TestFR4_DataDirModuleBoundary(t *testing.T) {
 	buildCmd.Dir = repoRoot
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build ./...: %v\n%s", err, out)
+	}
+}
+
+// FR3/AC3: first load adopts existing queue seats by name without touching sessions.
+func TestBuildAdoptsExistingSeats(t *testing.T) {
+	t.Setenv("AGENTFLOW_SEAT_BACKOFF", "10ms")
+	dataDir := t.TempDir()
+	dbPath := filepath.Join(dataDir, "agentflow.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	profiles := map[string]map[string]string{}
+	for i := 1; i <= 3; i++ {
+		name := fmt.Sprintf("fb-%d", i)
+		b := store.Backend{Name: name, APIType: "freebuff_seat", Slots: 1, Models: []store.BackendModel{{Model: name}}}
+		if err := st.CreateBackend(ctx, "t", b); err != nil {
+			t.Fatal(err)
+		}
+		profiles[name] = map[string]string{"tmux_session": name}
+	}
+	raw, _ := json.Marshal(profiles)
+	if err := st.UpdateSettings(ctx, "t", map[string]string{"seat_profiles": string(raw)}); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+
+	fake := &mux.Fake{}
+	t.Cleanup(func() { fake.KillAll() })
+	for i := 1; i <= 3; i++ {
+		name := fmt.Sprintf("fb-%d", i)
+		if err := fake.Create(ctx, mux.Spec{Name: name, Dir: t.TempDir(), Argv: []string{"/bin/sleep", "30"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	SetSeatMuxFactoryForTest(func(st *store.Store) func(context.Context) (mux.Multiplexer, error) {
+		return func(ctx context.Context) (mux.Multiplexer, error) { return fake, nil }
+	})
+	t.Cleanup(func() { SetSeatMuxFactoryForTest(nil) })
+
+	h, err := buildWith(config.AgentflowConfig{StaticDir: t.TempDir(), DataDir: dataDir, SSEMaxSubscribers: 4}, openHost(t), runner.NewFake())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.(io.Closer).Close()
+
+	code, body := get(t, h, "/api/seats/managed")
+	if code != http.StatusOK {
+		t.Fatalf("list = %d %s", code, body)
+	}
+	var lst []map[string]any
+	if err := json.Unmarshal([]byte(body), &lst); err != nil || len(lst) != 3 {
+		t.Fatalf("adopted = %d (%v) %s", len(lst), err, body)
+	}
+	for i := 1; i <= 3; i++ {
+		name := fmt.Sprintf("fb-%d", i)
+		ok, _ := fake.Has(ctx, name)
+		if !ok {
+			t.Fatalf("session %s killed/started", name)
+		}
+	}
+}
+
+// AC2: a killed desired-running session is restarted after the backoff.
+func TestBuildReconcilesKilledSeat(t *testing.T) {
+	t.Setenv("AGENTFLOW_SEAT_BACKOFF", "10ms")
+	dataDir := t.TempDir()
+	dbPath := filepath.Join(dataDir, "agentflow.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	seat := store.Seat{Callsign: "cs", Provider: "p", Command: []string{"/bin/sleep", "30"}, Workdir: t.TempDir(), Backend: "b", Profile: "freebuff", Session: "sess", DesiredState: "running", Node: "local"}
+	if err := st.CreateSeat(ctx, "t", seat); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+
+	fake := &mux.Fake{}
+	t.Cleanup(func() { fake.KillAll() })
+	SetSeatMuxFactoryForTest(func(st *store.Store) func(context.Context) (mux.Multiplexer, error) {
+		return func(ctx context.Context) (mux.Multiplexer, error) { return fake, nil }
+	})
+	t.Cleanup(func() { SetSeatMuxFactoryForTest(nil) })
+
+	h, err := buildWith(config.AgentflowConfig{StaticDir: t.TempDir(), DataDir: dataDir, SSEMaxSubscribers: 4}, openHost(t), runner.NewFake())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.(io.Closer).Close()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if ok, _ := fake.Has(ctx, "sess"); ok {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if ok, _ := fake.Has(ctx, "sess"); !ok {
+		t.Fatal("session not restarted")
 	}
 }
