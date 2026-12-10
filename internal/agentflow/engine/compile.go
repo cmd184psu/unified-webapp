@@ -5,6 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"path"
+	"path/filepath"
+	"sort"
 	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -25,18 +29,42 @@ const (
 
 // compiledTasks converts the compiler's tasks to queue definitions and
 // validates them: required fields, unique keys, no dangling dependency, no
-// cycle, and no absolute path in a prompt or a touched file.
-func compiledTasks(out schema.CompileOut) ([]model.TaskDef, error) {
+// cycle, and no absolute path in a prompt or a touched file. It also carries
+// the compiler's Reference (the path and name of the nearest existing similar
+// code for a UI or API task) onto the task definition, filling it from the
+// project repository when the compiler left it empty.
+func compiledTasks(args ...interface{}) ([]model.TaskDef, error) {
+	var out schema.CompileOut
+	var repoPath string
+	for _, a := range args {
+		switch v := a.(type) {
+		case schema.CompileOut:
+			out = v
+		case *schema.CompileOut:
+			if v != nil {
+				out = *v
+			}
+		case string:
+			if repoPath == "" {
+				repoPath = v
+			}
+		}
+	}
 	defs := make([]model.TaskDef, len(out.Tasks))
 	for i, t := range out.Tasks {
 		defs[i] = model.TaskDef{
 			Key: t.ID, Phase: t.Phase, Title: t.Title, Prompt: t.Prompt,
 			Acceptance: t.Acceptance, FilesTouched: t.FilesTouched, DependsOn: t.DependsOn,
-			Toolchains: t.Toolchains,
+			Toolchains: t.Toolchains, Reference: t.Reference,
 		}
 		// The compiler's hint can add a toolchain, never remove the one the
 		// files imply: the engine stores and runs the union (AF-6b).
 		defs[i].Toolchains = model.TaskToolchains(defs[i])
+		// Fill the reference for tasks that add UI or API code when the compiler
+		// did not name one, using the nearest existing similar file in the repo.
+		if strings.TrimSpace(defs[i].Reference) == "" && repoPath != "" {
+			defs[i].Reference = nearestSimilarCode(repoPath, defs[i])
+		}
 		for _, f := range append([]string{t.Prompt}, t.FilesTouched...) {
 			if strings.HasPrefix(f, "/") {
 				return nil, fmt.Errorf("task %s contains absolute path %q: use paths relative to the project", t.ID, f)
@@ -345,7 +373,7 @@ func (e *Engine) advanceCompile(ctx context.Context, p store.Project, ef model.E
 	if err != nil {
 		return e.haltCompile(ctx, ef, last, err.Error())
 	}
-	defs, err := compiledTasks(out)
+	defs, err := compiledTasks(p.RepoPath, out)
 	if err != nil {
 		return e.haltCompile(ctx, ef, last, err.Error())
 	}
@@ -381,7 +409,7 @@ func (e *Engine) advanceCompile(ctx context.Context, p store.Project, ef model.E
 			prev := stages[len(stages)-2]
 			if prev.Outcome == OutcomePass {
 				if prevOut, perr := schema.Parse[schema.CompileOut](prev.Parsed); perr == nil {
-					if prevDefs, derr := compiledTasks(prevOut); derr == nil {
+					if prevDefs, derr := compiledTasks(p.RepoPath, prevOut); derr == nil {
 						if ok {
 							prevDefs, _ = model.RepairCoverage(f, prevDefs)
 						}
@@ -615,4 +643,92 @@ func (e *Engine) QueueView(ctx context.Context, effort int64) (QueueView, error)
 	}
 	return QueueView{Effort: effort, EffortStatus: ef.Status, Revision: q.Revision, Hash: q.Hash,
 		Status: q.Status, ApprovedBy: q.ApprovedBy, Tasks: tasks}, nil
+}
+
+// refExts are the file extensions for which a task is treated as adding UI or
+// API code and therefore benefits from a Reference to existing similar code.
+func refExts() map[string]bool {
+	return map[string]bool{
+		".tsx": true, ".jsx": true, ".vue": true, ".svelte": true,
+		".ts": true, ".js": true, ".mjs": true, ".cjs": true,
+		".go": true, ".py": true, ".cs": true, ".rs": true, ".java": true,
+		".html": true,
+	}
+}
+
+func needsReference(def model.TaskDef) bool {
+	for _, f := range def.FilesTouched {
+		if refExts()[strings.ToLower(path.Ext(f))] {
+			return true
+		}
+	}
+	return false
+}
+
+// nearestSimilarCode walks repoPath for an existing file with the same extension
+// as one of the task's UI/API files and returns its repo-relative path. It
+// prefers files in the same directory, then the lexicographically smallest
+// path. It returns "" when no candidate exists.
+func nearestSimilarCode(repoPath string, def model.TaskDef) string {
+	if !needsReference(def) || strings.TrimSpace(repoPath) == "" {
+		return ""
+	}
+	var target string
+	for _, f := range def.FilesTouched {
+		if refExts()[strings.ToLower(path.Ext(f))] {
+			target = f
+			break
+		}
+	}
+	if target == "" {
+		return ""
+	}
+	ext := strings.ToLower(path.Ext(target))
+	targetDir := path.Dir(target)
+
+	var candidates []string
+	skipDirs := map[string]bool{
+		".git": true, "node_modules": true, "vendor": true, "dist": true,
+		"build": true, ".agentflow": true, "tmp": true,
+	}
+	_ = filepath.WalkDir(repoPath, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if skipDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.ToLower(filepath.Ext(p)) != ext {
+			return nil
+		}
+		rel, err := filepath.Rel(repoPath, p)
+		if err != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		if rel == target || strings.HasPrefix(rel, "../") {
+			return nil
+		}
+		candidates = append(candidates, rel)
+		return nil
+	})
+	if len(candidates) == 0 {
+		return ""
+	}
+	// Prefer the same directory.
+	var sameDir []string
+	for _, c := range candidates {
+		if path.Dir(c) == targetDir {
+			sameDir = append(sameDir, c)
+		}
+	}
+	pool := candidates
+	if len(sameDir) > 0 {
+		pool = sameDir
+	}
+	sort.Strings(pool)
+	return pool[0]
 }
