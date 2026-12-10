@@ -189,6 +189,13 @@ type Profile struct {
 	Idle Duration `json:"idle,omitempty"`
 	// IdleMinutes is the same threshold in minutes.
 	IdleMinutes int `json:"idle_minutes,omitempty"`
+
+	// ResetCommand is typed to reset an idle seat to idle before its task (for freebuff, "/new").
+	ResetCommand string `json:"reset_command,omitempty"`
+	// ContextUseLimit is the context-use threshold above which a seat is reset to idle before its task.
+	ContextUseLimit int `json:"context_use_limit,omitempty"`
+	// ContextUsePattern is a regular expression that extracts the seat's current context use from its screen.
+	ContextUsePattern string `json:"context_use_pattern,omitempty"`
 }
 
 // Freebuff is the built-in profile: freebuff in the worktree, given the network.
@@ -208,6 +215,7 @@ func Freebuff() Profile {
 		// One freebuff login has one live session: Enter on this prompt would stop the owner's
 		// own freebuff elsewhere.
 		HaltTexts: []string{"in use elsewhere", "Take over to move it here", "Press ENTER to login"},
+		ResetCommand: "/new",
 		ScreenTexts: map[ScreenState][]string{
 			ScreenStateIdle:       {"Enter a coding task", "Type a message"},
 			ScreenStateWorking:    {"working", "Thinking", "Generating"},
