@@ -40,7 +40,7 @@ func TestEmbeddedMatchesDirectory(t *testing.T) {
 	}
 	n := 0
 	for _, e := range ents {
-		if strings.HasSuffix(e.Name(), ".md") && e.Name() != "standards.md" {
+		if strings.HasSuffix(e.Name(), ".md") && e.Name() != "standards.md" && e.Name() != "critique.md" {
 			n++
 		}
 	}
@@ -50,6 +50,10 @@ func TestEmbeddedMatchesDirectory(t *testing.T) {
 	// standards.md is embedded but is not a role prompt.
 	if _, err := os.Stat("standards.md"); err != nil {
 		t.Fatalf("standards.md missing: %v", err)
+	}
+	// critique.md is embedded but is not a role prompt.
+	if _, err := os.Stat("critique.md"); err != nil {
+		t.Fatalf("critique.md missing: %v", err)
 	}
 	for _, role := range Roles {
 		if _, err := Load(role); err != nil {
