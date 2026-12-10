@@ -16,8 +16,19 @@ import (
 	"sort"
 	"strings"
 
+	agentflowlint "cmd184psu/unified-webapp/internal/agentflow/lint"
+
 	"github.com/BurntSushi/toml"
 	"go.yaml.in/yaml/v3"
+)
+
+// Check names reported by the structural stage for the diff lint.
+const (
+	CheckLint        = "lint"
+	CheckDiffLint    = "lint"
+	CheckLintDiff    = "lint"
+	CheckDiffLinting = "lint"
+	CheckLinting     = "lint"
 )
 
 // maxParseBytes bounds how much of one changed file is read for parsing and
@@ -147,6 +158,17 @@ func Structural(ctx context.Context, in Input) (VerifyReport, error) {
 		}
 	}
 	rep.Checks = append(rep.Checks, parse, markers)
+
+	lintCheck := Check{Name: CheckLint, Pass: true}
+	for _, v := range agentflowlint.LintDiff(changedDiff(ctx, in.GitDir, root, in.BaseCommit, files)) {
+		f := v.File
+		if f == "" {
+			f = v.Path
+		}
+		lintCheck.Pass = false
+		lintCheck.Details = append(lintCheck.Details, fmt.Sprintf("%s:%d: %s", f, v.Line, v.Rule))
+	}
+	rep.Checks = append(rep.Checks, lintCheck)
 
 	rep.Finalize()
 	return rep, nil
@@ -361,4 +383,58 @@ func conflictMarkerLine(data []byte) int {
 		}
 	}
 	return 0
+}
+
+// gitDiff is like git but treats exit status 1 (differences found) as success,
+// because git diff signals differing content with that status.
+func gitDiff(ctx context.Context, gitDir, root string, args ...string) ([]byte, error) {
+	full := append([]string{
+		"--git-dir=" + gitDir, "--work-tree=" + root,
+		"--attr-source=" + emptyTree,
+		"-c", "core.attributesFile=/dev/null",
+		"-c", "core.fsmonitor=false",
+		"-c", "core.quotepath=off",
+	}, args...)
+	cmd := exec.CommandContext(ctx, "git", full...)
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(),
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_ATTR_NOSYSTEM=1",
+		"GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok && ee.ExitCode() == 1 {
+			return out, nil
+		}
+		return nil, fmt.Errorf("verify: git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+	}
+	return out, nil
+}
+
+// changedDiff builds a unified diff covering the changed files, including
+// untracked ones, so the diff lint can inspect the lines a task adds.
+func changedDiff(ctx context.Context, gitDir, root, base string, files []string) string {
+	var b strings.Builder
+	for _, f := range files {
+		tracked := true
+		if _, err := git(ctx, gitDir, root, "ls-files", "--error-unmatch", "--", f); err != nil {
+			tracked = false
+		}
+		var out []byte
+		var err error
+		if tracked {
+			out, err = gitDiff(ctx, gitDir, root, "diff", "--no-ext-diff", "--no-textconv", base, "--", f)
+		} else {
+			out, err = gitDiff(ctx, gitDir, root, "diff", "--no-index", "--no-ext-diff", "--no-textconv", "/dev/null", f)
+		}
+		if err != nil || len(out) == 0 {
+			continue
+		}
+		b.Write(out)
+		if !bytes.HasSuffix(out, []byte("\n")) {
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
 }
