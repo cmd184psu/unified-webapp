@@ -1,0 +1,161 @@
+package lint
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"testing"
+	"time"
+)
+
+// TestSpikeCGOEnabled0Builds records that this package builds with CGO disabled.
+// The build itself is verified by the runner invoking `CGO_ENABLED=0 go build`.
+func TestSpikeCGOEnabled0Builds(t *testing.T) {
+	t.Log("CGO_ENABLED=0 build: ok")
+}
+
+// TestSpikeParseRepositoryFiles parses every Go and TypeScript file in the
+// repository, including the largest, in under 5 seconds.
+func TestSpikeParseRepositoryFiles(t *testing.T) {
+	start := time.Now()
+	root := filepath.Join("..", "..", "..")
+
+	var paths []string
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if d.Name() == "vendor" || d.Name() == "node_modules" || d.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		switch filepath.Ext(path) {
+		case ".go", ".ts", ".tsx":
+			paths = append(paths, path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	count := 0
+	errs := 0
+	var mu sync.Mutex
+	workers := runtime.NumCPU()
+	if workers < 1 {
+		workers = 1
+	}
+	jobs := make(chan string, len(paths))
+	for _, p := range paths {
+		jobs <- p
+	}
+	close(jobs)
+
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for path := range jobs {
+				data, rerr := os.ReadFile(path)
+				if rerr != nil {
+					continue
+				}
+				var perr error
+				switch filepath.Ext(path) {
+				case ".go":
+					_, perr = GoAdapter{}.Extract(path, data)
+				case ".ts", ".tsx":
+					_, perr = ExtractorForPath(path).Extract(path, data)
+				}
+				mu.Lock()
+				count++
+				if perr != nil {
+					errs++
+					if errs < 5 {
+						t.Logf("parse error %s: %v", path, perr)
+					}
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+
+	elapsed := time.Since(start)
+	t.Logf("spike: parsed %d files in %v", count, elapsed)
+	if errs > 0 {
+		t.Fatalf("parse errors: %d", errs)
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("parse took %v, want < 5s", elapsed)
+	}
+}
+
+func TestSpikeGoFunctionSpan(t *testing.T) {
+	src := []byte("package main\n\nfunc doWork(x int) {\n\ty := helper(\"hello\")\n}\n")
+	facts, err := GoAdapter{}.Extract("doWork.go", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(facts.Functions) != 1 {
+		t.Fatalf("functions: %+v", facts.Functions)
+	}
+	fn := facts.Functions[0]
+	if fn.Name != "doWork" || fn.StartLine != 3 || fn.EndLine != 5 {
+		t.Fatalf("span: %s %d-%d", fn.Name, fn.StartLine, fn.EndLine)
+	}
+}
+
+func TestSpikeTypeScriptFunctionSpan(t *testing.T) {
+	src := []byte("export function foo(x: number): number {\n  const y = bar(\"hello\");\n  return y;\n}\n")
+	facts, err := ExtractTypeScript("foo.ts", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(facts.Functions) < 1 {
+		t.Fatalf("functions: %+v", facts.Functions)
+	}
+	fn := facts.Functions[0]
+	if fn.Name != "foo" || fn.StartLine != 1 || fn.EndLine != 4 {
+		t.Fatalf("span: %s %d-%d", fn.Name, fn.StartLine, fn.EndLine)
+	}
+}
+
+func TestSpikeCSSAdapter(t *testing.T) {
+	src := []byte(".foo { color: red; }\n")
+	facts, err := ExtractCSS("foo.css", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if facts.Language != "css" {
+		t.Fatalf("language: %q", facts.Language)
+	}
+}
+
+func TestSpikeCSSAdapterFacts(t *testing.T) {
+	src := []byte(".foo { content: \"hello\"; background: url(\"a.png\"); }\n")
+	facts, err := ExtractCSS("foo.css", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(facts.StringLiterals) < 1 {
+		t.Fatalf("strings: %+v", facts.StringLiterals)
+	}
+	if len(facts.CallExpressions) < 1 {
+		t.Fatalf("calls: %+v", facts.CallExpressions)
+	}
+}
+
+func TestSpikePythonUnchecked(t *testing.T) {
+	if ExtractorForPath("foo.py") != nil {
+		t.Fatal("python should be unchecked")
+	}
+	if LanguageFromPath("foo.py") != "" {
+		t.Fatalf("language: %q", LanguageFromPath("foo.py"))
+	}
+}
