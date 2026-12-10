@@ -131,7 +131,7 @@ test('managed seats show state and current stage, and Open terminal creates a ta
   const host = new FakeEl('DIV');
   const opened: any[] = [];
   const ws = new SeatTerminalWorkspace({ factory: (h, url, status) => ({ url, disposed: 0 } as any), url: (t: any) => `ws://x/${t.callsign}` });
-  const managed = [{ callsign: 'qs', node: 'local', provider: 'p', backend: 'b', profile: 'freebuff', session: 'qsess', desired_state: 'running', state: 'running', status: 'running', needs_attention: false, terminal: 'tmux attach -t qsess', terminal_link: 'tmux attach -t qsess', terminal_url: 'tmux attach -t qsess', attach: 'tmux attach -t qsess', current_stage: 7 } as any];
+  const managed = [{ callsign: 'qs', node: 'local', provider: 'p', backend: 'b', profile: 'freebuff', session: 'qsess', desired_state: 'running', state: 'running', status: 'running', needs_attention: false, terminal: 'tmux attach -t qsess', terminal_link: 'tmux attach -t qsess', terminal_url: 'tmux attach -t qsess', attach: 'tmux attach -t qsess', current_stage: 7, effort: 3, task: 'TASK-444', role: 'reviewer', started: Date.now() - 125000 } as any];
   const p = new SeatsPage(asEl(host), {
     seatTasks: async () => [],
     createSeatTask: async () => { throw new Error('unused'); },
@@ -157,7 +157,13 @@ test('managed seats show state and current stage, and Open terminal creates a ta
   await p.load();
   ok(host.textContent.includes('qs'), host.textContent);
   ok(host.textContent.includes('running'), host.textContent);
-  ok(host.textContent.includes('current stage: 7') || host.textContent.includes('7'), host.textContent);
+  ok(host.textContent.includes('current stage: 7'), host.textContent);
+  ok(host.textContent.includes('task TASK-444'), host.textContent);
+  ok(host.textContent.includes('role reviewer'), host.textContent);
+  ok(/elapsed \d+[ms]/.test(host.textContent), host.textContent);
+  const elapsed = findAll(host, (e) => e.getAttribute('data-role') === 'elapsed');
+  eq(elapsed.length, 1);
+  ok(/elapsed \d+[ms]/.test(elapsed[0].textContent), elapsed[0].textContent);
   const btn = findAll(host, (e) => e.textContent === 'Open terminal')[0];
   ok(!!btn, 'open terminal button');
   btn.click();

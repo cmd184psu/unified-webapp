@@ -6,6 +6,7 @@
 
 import { api, type CoordReport, type ExternalSeat, type ManagedSeat, seatTerminalURL, peerSeatTerminalURL } from './api.js';
 import { h, replace } from './dom.js';
+import { elapsedText } from './plan-view.js';
 import { SeatTaskBacklog } from './seatbacklog.js';
 import { SeatTerminalWorkspace } from './seatsterminals.js';
 import { createSeatTerminal } from './seatterminal.js';
@@ -60,8 +61,39 @@ function managedState(s: ManagedSeat): string {
 
 function managedStage(s: ManagedSeat): string {
   const any = s as any;
-  const v = any.current_stage ?? any.current ?? any.stage;
-  return v == null ? '' : String(v);
+  const v = any.current_stage ?? any.stage;
+  if (v != null) return String(v);
+  // fall back to task key only when no stage id is present
+  return any.current == null ? '' : String(any.current);
+}
+
+function managedTask(s: ManagedSeat): string {
+  const any = s as any;
+  for (const key of ['current', 'task', 'task_key', 'taskKey', 'title']) {
+    if (any[key] != null && any[key] !== '') return String(any[key]);
+  }
+  return '';
+}
+
+function managedRole(s: ManagedSeat): string {
+  const any = s as any;
+  if (any.role == null || any.role === '') return '';
+  return String(any.role);
+}
+
+function managedEffort(s: ManagedSeat): number {
+  const any = s as any;
+  const v = any.effort ?? any.effort_id;
+  return typeof v === 'number' ? v : (v == null || v === '' ? 0 : Number(v) || 0);
+}
+
+function managedStarted(s: ManagedSeat): number {
+  const any = s as any;
+  for (const key of ['started', 'since', 'started_at', 'startedAt']) {
+    const v = any[key];
+    if (v != null && v !== '') return typeof v === 'number' ? v : Number(v) || 0;
+  }
+  return 0;
 }
 
 function managedTerminal(s: ManagedSeat): boolean {
@@ -167,12 +199,23 @@ export class SeatsPage {
   private managedRow(s: ManagedSeat): HTMLElement {
     const state = managedState(s);
     const stage = managedStage(s);
+    const task = managedTask(s);
+    const role = managedRole(s);
+    const effort = managedEffort(s);
+    const started = managedStarted(s);
     const needsAttention = !!(s as any).needs_attention || /needs.attention/i.test(state) || /needs.attention/i.test(String((s as any).status ?? ''));
     const isEditing = this.editing.has(s.callsign);
+    const detail = stage !== ''
+      ? `, current stage: ${stage}`
+        + (effort ? ` (effort ${effort})` : '')
+        + (task ? `, task ${task}` : '')
+        + (role ? `, role ${role}` : '')
+      : '';
     const children: any[] = [
       h('strong', { text: s.callsign }),
       h('span', { attrs: { 'data-role': 'managed-seat-state' }, text: ` — state: ${state}` }),
-      h('span', { attrs: { 'data-role': 'managed-seat-stage' }, text: stage !== '' ? `, current stage: ${stage}` : '' }),
+      h('span', { attrs: { 'data-role': 'managed-seat-stage' }, text: detail },
+        started > 0 ? h('span', { attrs: { 'data-role': 'elapsed' }, class: 'field-hint', text: `, elapsed ${elapsedText(Date.now() - started)}` }) : null),
     ];
     if (needsAttention) {
       children.push(h('span', { class: 'badge badge-blocked', attrs: { 'data-role': 'needs-attention' }, text: 'Needs attention' }));

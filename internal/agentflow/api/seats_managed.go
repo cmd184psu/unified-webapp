@@ -34,7 +34,11 @@ type ManagedSeat struct {
 	Attach         string `json:"attach"`
 	CurrentStage   int64  `json:"current_stage,omitempty"`
 	Current        string `json:"current,omitempty"`
+	Task           string `json:"task,omitempty"`
 	Stage          int64  `json:"stage,omitempty"`
+	Effort         int64  `json:"effort,omitempty"`
+	Role           string `json:"role,omitempty"`
+	Started        int64  `json:"started,omitempty"`
 }
 
 func (m *SeatManager) clock() time.Time {
@@ -180,19 +184,23 @@ func (m *SeatManager) seatState(ctx context.Context, s store.Seat, mx mux.Multip
 	ms.TerminalURL = ms.Terminal
 	ms.Attach = ms.Terminal
 	if m.Store != nil {
-		stageID, task := m.currentSeatStage(ctx, s)
+		stageID, task, effort, role, started := m.currentSeatStage(ctx, s)
 		ms.CurrentStage = stageID
 		ms.Stage = stageID
 		if task != "" {
 			ms.Current = task
+			ms.Task = task
 		}
+		ms.Effort = effort
+		ms.Role = role
+		ms.Started = started
 	}
 	return ms
 }
 
-func (m *SeatManager) currentSeatStage(ctx context.Context, s store.Seat) (int64, string) {
+func (m *SeatManager) currentSeatStage(ctx context.Context, s store.Seat) (int64, string, int64, string, int64) {
 	if m.Store == nil {
-		return 0, ""
+		return 0, "", 0, "", 0
 	}
 	// Open stage on the seat's backend takes precedence.
 	if backend := strings.TrimSpace(s.Backend); backend != "" {
@@ -218,7 +226,7 @@ func (m *SeatManager) currentSeatStage(ctx context.Context, s store.Seat) (int64
 				if task == "" {
 					task = strings.TrimSpace(st.Role)
 				}
-				return st.ID, task
+				return st.ID, task, st.Effort, strings.TrimSpace(st.Role), st.Started
 			}
 		}
 	}
@@ -228,10 +236,10 @@ func (m *SeatManager) currentSeatStage(ctx context.Context, s store.Seat) (int64
 			if strings.TrimSpace(t.FedTo) != strings.TrimSpace(s.Callsign) {
 				continue
 			}
-			return t.ID, strings.TrimSpace(t.Title)
+			return t.ID, strings.TrimSpace(t.Title), 0, "", 0
 		}
 	}
-	return 0, ""
+	return 0, "", 0, "", 0
 }
 
 func (m *SeatManager) Create(ctx context.Context, args ...interface{}) (ManagedSeat, error) {
