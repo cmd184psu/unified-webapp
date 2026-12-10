@@ -27,6 +27,7 @@ You are reviewing an implementation plan against its FRD. You did not write the 
 - "reject" when the plan cannot satisfy the FRD.
 
 {{DELIBERATE_CHECKS}}
+{{STANDARDS}}
 ## Output
 
 Your final message must be exactly one JSON object and nothing else: no markdown fence, no text before or after.
