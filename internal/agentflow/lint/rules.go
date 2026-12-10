@@ -1,7 +1,10 @@
 // Package lint holds agentflow's deterministic, multi-language diff lint.
 package lint
 
-import "strings"
+import (
+	"strings"
+	"unicode"
+)
 
 // Violation is one lint failure. It names the file, line and rule that
 // produced it, as required by FR1.
@@ -231,12 +234,18 @@ func ruleAffixLiteralLists(f FileFacts) []Violation {
 	if len(f.AffixLiterals) > 0 {
 		return []Violation{{Path: f.Path, File: f.Path, Line: firstLine(f), Rule: "affix-literal-lists", Message: "affix-literal list"}}
 	}
-	// heuristic: >=3 string literals sharing a common prefix/suffix of length >=3
-	if len(f.StringLiterals) >= 3 {
+	// heuristic: five or more string literals whose normalized forms (case and
+	// separators removed) share a common prefix or suffix of length >=3, i.e.
+	// literals differing only by case, separator, or affix.
+	if len(f.StringLiterals) >= 5 {
+		normalized := make([]string, len(f.StringLiterals))
+		for i, s := range f.StringLiterals {
+			normalized[i] = normalizeAffixLiteral(s.Value)
+		}
 		// common prefix
-		prefix := f.StringLiterals[0].Value
-		for _, s := range f.StringLiterals[1:] {
-			for !strings.HasPrefix(s.Value, prefix) && len(prefix) > 0 {
+		prefix := normalized[0]
+		for _, v := range normalized[1:] {
+			for !strings.HasPrefix(v, prefix) && len(prefix) > 0 {
 				prefix = prefix[:len(prefix)-1]
 			}
 		}
@@ -244,9 +253,9 @@ func ruleAffixLiteralLists(f FileFacts) []Violation {
 			return []Violation{{Path: f.Path, File: f.Path, Line: f.StringLiterals[0].Line, Rule: "affix-literal-lists", Message: "affix-literal list"}}
 		}
 		// common suffix
-		suffix := f.StringLiterals[0].Value
-		for _, s := range f.StringLiterals[1:] {
-			for !strings.HasSuffix(s.Value, suffix) && len(suffix) > 0 {
+		suffix := normalized[0]
+		for _, v := range normalized[1:] {
+			for !strings.HasSuffix(v, suffix) && len(suffix) > 0 {
 				if len(suffix) == 0 {
 					break
 				}
@@ -258,6 +267,19 @@ func ruleAffixLiteralLists(f FileFacts) []Violation {
 		}
 	}
 	return nil
+}
+
+// normalizeAffixLiteral lowercases a literal and drops separator characters so
+// that values differing only by case or separator compare equal.
+func normalizeAffixLiteral(s string) string {
+	low := strings.ToLower(s)
+	var b strings.Builder
+	for _, r := range low {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func ruleMultiShapeRetry(f FileFacts) []Violation {
