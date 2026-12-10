@@ -1,0 +1,8 @@
+freebuff 0.2.4
+ERROR: failed to reach the model backend: connection refused (127.0.0.1:8080)
+stack:
+    at Client.request (/opt/homebrew/lib/node_modules/freebuff/client.js:42:11)
+    at async runStage (/opt/homebrew/lib/node_modules/freebuff/index.js:118:5)
+    at processTicksAndRejections (node:internal/process/task_queues:95:5)
+The session could not continue. Press Enter to retry or q to quit.
+> 
