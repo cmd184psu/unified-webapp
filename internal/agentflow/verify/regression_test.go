@@ -37,3 +37,18 @@ func TestGoRegressionEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestGoRegressionReason(t *testing.T) {
+	run := `{"Action":"run","Test":"TestBeakers"}` + "\n"
+	base := run + `{"Action":"output","Test":"TestBeakers","Output":"    beakers_test.go:12: got 2, want 1"}` + "\n" + `{"Action":"fail","Test":"TestBeakers"}` + "\n" + `{"Action":"fail"}`
+	head := run + `{"Action":"pass","Test":"TestBeakers"}` + "\n" + `{"Action":"pass"}`
+	proof := model.RegressionProof{File: "city/beakers_test.go", Test: "TestBeakers", Failure: "got 2, want 1"}
+	err := CheckGoRegression(CommandResult{Output: head, ExitCode: 0}, proof, true)
+	if err == nil || !strings.Contains(err.Error(), "green at base") {
+		t.Fatal("bug-fix proof: green at base did not report reason")
+	}
+	err = CheckGoRegression(CommandResult{Output: base, ExitCode: 1}, proof, false)
+	if err == nil || !strings.Contains(err.Error(), "red at head") {
+		t.Fatal("bug-fix proof: red at head did not report reason")
+	}
+}
