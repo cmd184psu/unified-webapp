@@ -79,3 +79,17 @@ func TestParseReport_MalformedReportBadStatus(t *testing.T) {
 		t.Fatalf("malformed error should list allowed statuses: %v", err)
 	}
 }
+
+func TestAGapsAnswerFromAReviewingSeatReadsAsARepair(t *testing.T) {
+	r, err := ParseReport([]byte(`{"status":"done","verdict":"gaps","summary":"s","gaps":[{"requirement":"FR1","evidence":"a.ts:3","problem":"p","fix":"f"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	final, err := Final("reviewer", r)
+	if err != nil {
+		t.Fatalf("a gaps verdict was refused: %v", err)
+	}
+	if !strings.Contains(final, `"verdict":"repair"`) || !strings.Contains(final, "FR1: p (a.ts:3) Fix: f") {
+		t.Fatalf("final = %s", final)
+	}
+}

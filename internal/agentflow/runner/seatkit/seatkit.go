@@ -46,8 +46,27 @@ type Report struct {
 	Verdict      string  `json:"verdict,omitempty"`
 	Issues       []Issue `json:"issues,omitempty"`
 	RepairPrompt string  `json:"repair_prompt,omitempty"`
+	// Gaps is the answer shape of an acceptance or release review; it reads as issues.
+	Gaps []Gap `json:"gaps,omitempty"`
 	// Output is the role's whole final object, for roles other than worker and reviewer.
 	Output json.RawMessage `json:"output,omitempty"`
+}
+
+// Gap is one finding of an acceptance or release review.
+type Gap struct {
+	Requirement string `json:"requirement"`
+	Evidence    string `json:"evidence"`
+	Problem     string `json:"problem"`
+	Fix         string `json:"fix"`
+}
+
+// reviewIssues is the issues of a review answer: its issues, then its gaps as issues.
+func reviewIssues(r Report) []Issue {
+	issues := append([]Issue{}, r.Issues...)
+	for _, g := range r.Gaps {
+		issues = append(issues, Issue{Description: g.Requirement + ": " + g.Problem + " (" + g.Evidence + ") Fix: " + g.Fix, Severity: "major"})
+	}
+	return issues
 }
 
 // ParseReport reads a seat report. Unknown fields are allowed so a seat can leave notes.
@@ -122,8 +141,9 @@ func Final(role string, r Report) (string, error) {
 		}
 		out = w
 	case "reviewer":
-		issues := make([]map[string]any, 0, len(r.Issues))
-		for _, i := range r.Issues {
+		found := reviewIssues(r)
+		issues := make([]map[string]any, 0, len(found))
+		for _, i := range found {
 			sev := strings.ToLower(strings.TrimSpace(i.Severity))
 			switch sev {
 			case "minor", "major", "blocker":
@@ -149,7 +169,7 @@ func Final(role string, r Report) (string, error) {
 		verdict := strings.ToLower(strings.TrimSpace(r.Verdict))
 		switch {
 		case verdict == "pass":
-		case verdict == "repair" || strings.HasPrefix(verdict, "changes"):
+		case verdict == "repair" || verdict == "gaps" || strings.HasPrefix(verdict, "changes"):
 			verdict = "repair"
 		default:
 			return "", fmt.Errorf("seat review: verdict must be pass or repair, got %q", r.Verdict)
@@ -159,7 +179,7 @@ func Final(role string, r Report) (string, error) {
 		if verdict == "repair" && repair == "" {
 			var b strings.Builder
 			b.WriteString("Fix what the reviewing seat found: " + summary)
-			for _, i := range r.Issues {
+			for _, i := range found {
 				b.WriteString("\n- " + i.Description)
 			}
 			repair = b.String()
