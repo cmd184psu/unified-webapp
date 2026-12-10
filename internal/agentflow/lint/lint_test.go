@@ -297,7 +297,7 @@ func TestLintDiffCheckboxFailing(t *testing.T) {
 }
 
 func TestLintDiffTwoWordButtonLabelPassing(t *testing.T) {
-	facts := FileFacts{Path: "a.tsx", Controls: []Control{{Kind: "button", Label: "Save", Line: 1}}}
+	facts := FileFacts{Path: "a.tsx", Controls: []Control{{Kind: "button", Label: "Save Now", Line: 1}}}
 	got := Lint(facts)
 	for _, v := range got {
 		if v.Rule == "two-word-button-label" {
@@ -307,7 +307,7 @@ func TestLintDiffTwoWordButtonLabelPassing(t *testing.T) {
 }
 
 func TestLintDiffTwoWordButtonLabelFailing(t *testing.T) {
-	facts := FileFacts{Path: "a.tsx", Controls: []Control{{Kind: "button", Label: "Save Now", Line: 1}}}
+	facts := FileFacts{Path: "a.tsx", Controls: []Control{{Kind: "button", Label: "Save Progress Now", Line: 1}}}
 	got := Lint(facts)
 	found := false
 	for _, v := range got {
