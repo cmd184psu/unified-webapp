@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -319,4 +320,125 @@ func TestCleanSummaryIsStoredOnce(t *testing.T) {
 	if err != nil || got.BytesFreed != 42 || got.EffortID != 9 || len(got.Leftovers) != 1 || got.Mode != "live" {
 		t.Fatalf("read back %+v, %v", got, err)
 	}
+}
+
+func projName(t *testing.T, h *harness) string {
+	t.Helper()
+	ctx := context.Background()
+	proj, err := h.st.GetProject(ctx, "proj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return proj.Slug
+}
+
+func TestCleanSummaryNamesTaskModelsAndVerdicts(t *testing.T) {
+	ctx := context.Background()
+	h, effort, _ := obsoleteMergedFixture(t)
+	st := h.st
+	if err := st.UpdateSettings(ctx, "t", map[string]string{"cleanup_after_merge": "on", "cleaner_mode": "live"}); err != nil {
+		t.Fatal(err)
+	}
+
+	tasks, err := st.ListTasks(ctx, effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tasks) != 1 {
+		t.Fatalf("expected one task, got %d", len(tasks))
+	}
+	task := tasks[0]
+
+	attempts, err := st.ListAttempts(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(attempts) != 1 {
+		t.Fatalf("expected one attempt from fixture, got %d", len(attempts))
+	}
+	att1 := attempts[0]
+
+	// Seed worker/reviewer stages on the fixture's existing attempt.
+	wStage, err := st.CreateStage(ctx, store.StageSpec{Attempt: att1.ID, Role: "worker", Backend: "worker-backend-a", Model: "worker-model-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.StartStage(ctx, wStage.ID, "job"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.FinishStage(ctx, wStage.ID, model.OutcomePassed, `{}`, nil); err != nil {
+		t.Fatal(err)
+	}
+	rStage, err := st.CreateStage(ctx, store.StageSpec{Attempt: att1.ID, Role: "reviewer", Backend: "reviewer-backend-a", Model: "reviewer-model-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.StartStage(ctx, rStage.ID, "job"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.FinishStage(ctx, rStage.ID, model.OutcomePassed, `{"verdict":"PASS","issues":[]}`, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Second repair attempt with its own worker/reviewer stages.
+	att2, err := st.StartAttempt(ctx, task.ID, model.AttemptRepair, "", "worker-backend-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wStage2, err := st.CreateStage(ctx, store.StageSpec{Attempt: att2.ID, Role: "worker", Backend: "worker-backend-b", Model: "worker-model-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.StartStage(ctx, wStage2.ID, "job"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.FinishStage(ctx, wStage2.ID, model.OutcomePassed, `{}`, nil); err != nil {
+		t.Fatal(err)
+	}
+	rStage2, err := st.CreateStage(ctx, store.StageSpec{Attempt: att2.ID, Role: "reviewer", Backend: "reviewer-backend-b", Model: "reviewer-model-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.StartStage(ctx, rStage2.ID, "job"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.FinishStage(ctx, rStage2.ID, model.OutcomePassed, `{"verdict":"CHANGES-REQUESTED","issues":[{"description":"broken","severity":"major","file":"x.go","line":1}]}`, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.FinishAttempt(ctx, att2.ID, model.OutcomePassed, "", "reviewer-model-b"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.eng.cleanEffort(ctx, effort); err != nil {
+		t.Fatalf("cleanEffort: %v", err)
+	}
+
+	sum, err := h.eng.CleanSummary(ctx, effort)
+	if err != nil {
+		t.Fatalf("CleanSummary: %v", err)
+	}
+	if len(sum.Audit) != 1 {
+		t.Fatalf("expected one task audit, got %d", len(sum.Audit))
+	}
+	audit := sum.Audit[0]
+	if audit.TaskKey != "T1" {
+		t.Fatalf("task_key = %q, want T1", audit.TaskKey)
+	}
+	if audit.Prompt != "p" {
+		t.Fatalf("prompt = %q, want p", audit.Prompt)
+	}
+	if len(audit.Attempts) != 2 {
+		t.Fatalf("expected two attempts, got %d", len(audit.Attempts))
+	}
+	if audit.Attempts[0].N != 1 || audit.Attempts[0].WorkerModel != "worker-model-a" || audit.Attempts[0].ReviewerModel != "reviewer-model-a" || audit.Attempts[0].Verdict != "PASS" {
+		t.Fatalf("attempt 1 = %+v", audit.Attempts[0])
+	}
+	if audit.Attempts[1].N != 2 || audit.Attempts[1].WorkerModel != "worker-model-b" || audit.Attempts[1].ReviewerModel != "reviewer-model-b" || audit.Attempts[1].Verdict != "CHANGES-REQUESTED" || len(audit.Attempts[1].Issues) != 1 {
+		t.Fatalf("attempt 2 = %+v", audit.Attempts[1])
+	}
+	b, err := json.Marshal(sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("summary = %s", b)
 }
