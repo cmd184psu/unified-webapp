@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -553,7 +554,12 @@ func (e *Engine) releaseReviewPrompt(ctx context.Context, st model.Stage) (strin
 		return "", err
 	}
 	text = strings.ReplaceAll(text, "{{STANDARDS}}", standards)
-	return fmt.Sprintf("Review release candidate %s for local branch %s. The destination previously pointed to %s; the effort tip is %s. Check the combined tree for integration regressions.\n\n", plan.Candidate.Commit, plan.Branch, plan.Candidate.Base, plan.Candidate.Source) + text, nil
+	summary := "Diff summary unavailable."
+	if s, err := e.releaseDiffSummary(ctx, plan); err == nil && strings.TrimSpace(s) != "" {
+		summary = s
+	}
+	prefix := fmt.Sprintf("Review release candidate %s for local branch %s. The destination previously pointed to %s; the effort tip is %s. Check the combined tree for integration regressions.\n\n", plan.Candidate.Commit, plan.Branch, plan.Candidate.Base, plan.Candidate.Source)
+	return prefix + "## One-page diff summary\n\n" + summary + "\n\n" + text, nil
 }
 
 // releaseWhy adds the reason a release checkout was refused, when there is one a person can act on.
@@ -577,4 +583,343 @@ func reparsedReview(st model.Stage) model.Stage {
 	st.Parsed = raw
 	st.Outcome = outcome
 	return st
+}
+
+// releaseDiffSummary builds a one-page summary of the release candidate's diff:
+// files with lines added and removed per file, new exported names, new routes
+// and new controls per view. The reviewer compares it with the FRD.
+func (e *Engine) releaseDiffSummary(ctx context.Context, plan releasePlan) (string, error) {
+	if e.deps.Git == nil {
+		return "", fmt.Errorf("no git service")
+	}
+	diff, err := e.deps.Git.DiffRefs(ctx, plan.Repo, plan.Candidate.Base, plan.Candidate.Commit, 200000)
+	if err != nil {
+		return "", err
+	}
+	files := parseReleaseDiff(diff)
+	var b strings.Builder
+	fmt.Fprintf(&b, "Diff summary (base %s -> candidate %s)\n", shortSHA(plan.Candidate.Base), shortSHA(plan.Candidate.Commit))
+	fmt.Fprintf(&b, "Files changed: %d\n", len(files))
+	fmt.Fprintln(&b, "Lines added and removed per file:")
+	totalAdded, totalRemoved := 0, 0
+	for _, f := range files {
+		totalAdded += f.added
+		totalRemoved += f.removed
+		fmt.Fprintf(&b, "- %s: +%d -%d\n", f.path, f.added, f.removed)
+	}
+	fmt.Fprintf(&b, "Lines: +%d -%d\n\n", totalAdded, totalRemoved)
+
+	exports := collectNewExports(files)
+	fmt.Fprintln(&b, "New exported names:")
+	if len(exports) == 0 {
+		fmt.Fprintln(&b, "(none)")
+	} else {
+		for _, n := range exports {
+			fmt.Fprintf(&b, "- %s\n", n)
+		}
+	}
+	fmt.Fprintln(&b)
+
+	routes := collectNewRoutes(files)
+	fmt.Fprintln(&b, "New routes:")
+	if len(routes) == 0 {
+		fmt.Fprintln(&b, "(none)")
+	} else {
+		for _, r := range routes {
+			fmt.Fprintf(&b, "- %s\n", r)
+		}
+	}
+	fmt.Fprintln(&b)
+
+	fmt.Fprintln(&b, "New controls per view:")
+	controls := collectNewControls(files)
+	if len(controls) == 0 {
+		fmt.Fprintln(&b, "(none)")
+	} else {
+		for _, c := range controls {
+			fmt.Fprintf(&b, "- %s\n", c)
+		}
+	}
+	fmt.Fprintln(&b)
+	fmt.Fprintln(&b, "Compare this summary with the FRD.")
+	return strings.TrimSpace(b.String()), nil
+}
+
+type releaseDiffFile struct {
+	path       string
+	added      int
+	removed    int
+	addedLines []string
+}
+
+func parseReleaseDiff(diff string) []releaseDiffFile {
+	var files []releaseDiffFile
+	var cur *releaseDiffFile
+	flush := func() {
+		if cur != nil && cur.path != "" {
+			files = append(files, *cur)
+		}
+	}
+	for _, line := range strings.Split(diff, "\n") {
+		if strings.HasPrefix(line, "diff --git ") {
+			flush()
+			cur = &releaseDiffFile{}
+			continue
+		}
+		if cur == nil {
+			continue
+		}
+		if strings.HasPrefix(line, "+++ ") {
+			p := strings.TrimSpace(strings.TrimPrefix(line, "+++ "))
+			p = strings.TrimPrefix(p, "b/")
+			if p != "/dev/null" && p != "" {
+				cur.path = p
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "--- ") {
+			if cur.path == "" {
+				p := strings.TrimSpace(strings.TrimPrefix(line, "--- "))
+				p = strings.TrimPrefix(p, "a/")
+				if p != "/dev/null" && p != "" {
+					cur.path = p
+				}
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
+			cur.added++
+			cur.addedLines = append(cur.addedLines, strings.TrimPrefix(line, "+"))
+		} else if strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---") {
+			cur.removed++
+		}
+	}
+	flush()
+	return files
+}
+
+func shortSHA(s string) string {
+	if len(s) > 7 {
+		return s[:7]
+	}
+	return s
+}
+
+func collectNewExports(files []releaseDiffFile) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, f := range files {
+		for _, line := range f.addedLines {
+			for _, name := range exportedNamesFromLine(line) {
+				if name == "" || seen[name] {
+					continue
+				}
+				seen[name] = true
+				out = append(out, name)
+				if len(out) >= 40 {
+					return out
+				}
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func exportedNamesFromLine(line string) []string {
+	s := strings.TrimSpace(line)
+	var out []string
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name != "" {
+			out = append(out, name)
+		}
+	}
+	for _, kw := range []string{"func ", "type ", "var ", "const "} {
+		if strings.HasPrefix(s, kw) {
+			rest := strings.TrimPrefix(s, kw)
+			if kw == "func " && strings.HasPrefix(rest, "(") {
+				if i := strings.Index(rest, ")"); i >= 0 {
+					rest = strings.TrimSpace(rest[i+1:])
+				}
+			}
+			name := leadingIdent(rest)
+			if name != "" && isUpperASCII(name[:1]) {
+				add(name)
+			}
+		}
+	}
+	if strings.HasPrefix(s, "export ") {
+		rest := strings.TrimSpace(strings.TrimPrefix(s, "export "))
+		rest = strings.TrimSpace(strings.TrimPrefix(rest, "default "))
+		for _, kw := range []string{"function ", "const ", "let ", "var ", "class ", "interface ", "type ", "enum "} {
+			if strings.HasPrefix(rest, kw) {
+				name := leadingIdent(strings.TrimPrefix(rest, kw))
+				if name != "" {
+					add(name)
+				}
+			}
+		}
+		if i := strings.Index(rest, "{"); i >= 0 {
+			if j := strings.Index(rest, "}"); j > i {
+				for _, part := range strings.Split(rest[i+1:j], ",") {
+					part = strings.TrimSpace(part)
+					if part == "" {
+						continue
+					}
+					if idx := strings.Index(strings.ToLower(part), " as "); idx >= 0 {
+						part = strings.TrimSpace(part[idx+4:])
+					}
+					name := leadingIdent(part)
+					if name != "" {
+						add(name)
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+func leadingIdent(s string) string {
+	s = strings.TrimLeft(s, " \t*")
+	var b strings.Builder
+	runes := []rune(s)
+	for i, r := range runes {
+		if i == 0 {
+			if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_') {
+				return b.String()
+			}
+		} else {
+			if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_') {
+				break
+			}
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func isUpperASCII(s string) bool {
+	if s == "" {
+		return false
+	}
+	r := s[0]
+	return r >= 'A' && r <= 'Z'
+}
+
+func collectNewRoutes(files []releaseDiffFile) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(v string) {
+		v = strings.TrimSpace(v)
+		if v == "" || seen[v] {
+			return
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	routeish := func(line string) bool {
+		l := strings.ToLower(line)
+		return strings.Contains(l, "handlefunc") ||
+			strings.Contains(l, "handle(") ||
+			strings.Contains(l, "route(") ||
+			strings.Contains(l, "router.") ||
+			strings.Contains(l, ".get(") ||
+			strings.Contains(l, ".post(") ||
+			strings.Contains(l, ".put(") ||
+			strings.Contains(l, ".delete(") ||
+			strings.Contains(l, ".patch(")
+	}
+	for _, f := range files {
+		for _, line := range f.addedLines {
+			if !routeish(line) {
+				continue
+			}
+			for _, q := range quotedStrings(line) {
+				if strings.Contains(q, "/") {
+					add(q)
+				}
+			}
+		}
+	}
+	if len(out) > 40 {
+		out = out[:40]
+	}
+	return out
+}
+
+func quotedStrings(s string) []string {
+	var out []string
+	i := 0
+	for i < len(s) {
+		c := s[i]
+		if c != '"' && c != '\'' && c != '`' {
+			i++
+			continue
+		}
+		quote := c
+		i++
+		var b strings.Builder
+		for i < len(s) && s[i] != quote {
+			b.WriteByte(s[i])
+			i++
+		}
+		if i < len(s) {
+			i++
+		}
+		out = append(out, b.String())
+	}
+	return out
+}
+
+func collectNewControls(files []releaseDiffFile) []string {
+	controlish := func(line string) bool {
+		l := strings.ToLower(line)
+		return strings.Contains(l, "<button") ||
+			strings.Contains(l, "<input") ||
+			strings.Contains(l, "<select") ||
+			strings.Contains(l, "<textarea") ||
+			strings.Contains(l, "role=\"button\"") ||
+			strings.Contains(l, "role='button'") ||
+			strings.Contains(l, "button") ||
+			strings.Contains(l, "input") ||
+			strings.Contains(l, "control")
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, f := range files {
+		var fileControls []string
+		fileSeen := map[string]bool{}
+		for _, line := range f.addedLines {
+			if !controlish(line) {
+				continue
+			}
+			snippet := strings.TrimSpace(line)
+			if len(snippet) > 120 {
+				snippet = snippet[:120]
+			}
+			if snippet == "" || fileSeen[snippet] {
+				continue
+			}
+			fileSeen[snippet] = true
+			fileControls = append(fileControls, snippet)
+			if len(fileControls) >= 5 {
+				break
+			}
+		}
+		if len(fileControls) == 0 {
+			continue
+		}
+		entry := f.path + ": " + strings.Join(fileControls, " | ")
+		if seen[entry] {
+			continue
+		}
+		seen[entry] = true
+		out = append(out, entry)
+		if len(out) >= 40 {
+			break
+		}
+	}
+	return out
 }
