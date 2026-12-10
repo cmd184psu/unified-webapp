@@ -548,6 +548,11 @@ func (e *Engine) releaseReviewPrompt(ctx context.Context, st model.Stage) (strin
 	checks := "The configured release verifications passed on the exact candidate. The release can proceed only when the FRD is met and the combined tree has no blocking regression."
 	text = strings.ReplaceAll(text, "{{ENGINE_CHECKS}}", checks)
 	text = strings.ReplaceAll(text, "{{FRD_JSON}}", compactJSON(doc.JSON))
+	standards, err := prompts.Load("standards")
+	if err != nil {
+		return "", err
+	}
+	text = strings.ReplaceAll(text, "{{STANDARDS}}", standards)
 	return fmt.Sprintf("Review release candidate %s for local branch %s. The destination previously pointed to %s; the effort tip is %s. Check the combined tree for integration regressions.\n\n", plan.Candidate.Commit, plan.Branch, plan.Candidate.Base, plan.Candidate.Source) + text, nil
 }
 
