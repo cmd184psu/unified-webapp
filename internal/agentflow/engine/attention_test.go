@@ -204,3 +204,58 @@ func TestAttentionSharedVerifyFingerprint(t *testing.T) {
 		t.Fatalf("shared fingerprint items = %d, want 1", count)
 	}
 }
+
+func TestAttentionSizeOutlier(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.start()
+	st := h.st
+	repo := t.TempDir()
+	gitT(t, repo, "init", "-q", "-b", "main")
+	if err := st.CreateProject(ctx, "t", store.Project{Slug: "proj", RepoPath: repo, ModelScope: "any"}); err != nil {
+		t.Fatal(err)
+	}
+	ef, err := st.CreateEffort(ctx, "t", "proj", "e", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := model.EffortRunning
+	if updated, err := st.UpdateEffort(ctx, "t", ef.ID, store.EffortPatch{Status: &status}); err != nil {
+		t.Fatal(err)
+	} else {
+		ef = updated
+	}
+	q, err := st.SaveQueue(ctx, "t", ef.ID, []model.TaskDef{
+		{Key: "T1", Phase: "P", Title: "small one", Prompt: strings.Repeat("x\n", 10), Acceptance: []string{"ok"}, FilesTouched: []string{"a.txt"}},
+		{Key: "T2", Phase: "P", Title: "small two", Prompt: strings.Repeat("y\n", 10), Acceptance: []string{"ok"}, FilesTouched: []string{"b.txt"}},
+		{Key: "T3", Phase: "P", Title: "huge", Prompt: strings.Repeat("z\n", 200), Acceptance: []string{"ok"}, FilesTouched: []string{"c.txt"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ApproveQueue(ctx, "t", ef.ID, q.Hash); err != nil {
+		t.Fatal(err)
+	}
+
+	set, _ := st.EffectiveSettings(ctx, "proj")
+	lim := h.eng.limitsFor(set)
+	items, err := h.eng.effortAttention(ctx, "proj", ef, lim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, it := range items {
+		if it.Kind == "size_outlier" {
+			if it.Task != "T3" {
+				t.Fatalf("unexpected size_outlier task %s: %+v", it.Task, it)
+			}
+			found = true
+			if !strings.Contains(it.Message, "200") {
+				t.Fatalf("message missing added-line count: %q", it.Message)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("size_outlier attention item missing: %+v", items)
+	}
+}

@@ -439,6 +439,42 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 				add("stalled", "", msg, time.Time{})
 			}
 		}
+		// Size outlier: a task whose added lines exceed three times the median of
+		// the effort's tasks and at least 150 lines raises one attention item.
+		{
+			addedLines := func(t model.Task) int {
+				p := t.Prompt
+				if p == "" {
+					return 0
+				}
+				n := strings.Count(p, "\n")
+				if !strings.HasSuffix(p, "\n") {
+					n++
+				}
+				return n
+			}
+			vals := make([]int, 0, len(tasks))
+			for _, t := range tasks {
+				vals = append(vals, addedLines(t))
+			}
+			sort.Ints(vals)
+			median := 0
+			if n := len(vals); n > 0 {
+				if n%2 == 1 {
+					median = vals[n/2]
+				} else {
+					median = (vals[n/2-1] + vals[n/2]) / 2
+				}
+			}
+			if median > 0 {
+				for _, t := range tasks {
+					al := addedLines(t)
+					if al >= 150 && al > 3*median {
+						add("size_outlier", t.Key, fmt.Sprintf("%s %q is %d added lines, over 3x the median (%d)", t.Key, t.Title, al, median), time.Time{})
+					}
+				}
+			}
+		}
 	}
 	// Stage stall: a queued or running stage whose effort has had no activity
 	// for stall_minutes raises one attention item per such stage. Distinct from
