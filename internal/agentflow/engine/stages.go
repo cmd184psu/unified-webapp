@@ -336,7 +336,7 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 	}
 	if st.Role == "reviewer" || st.Role == "critique" {
 		b.WriteString(e.reviewFiles(ctx, att, task))
-		stages, err := e.deps.Store.ListAttemptStages(ctx, att.ID)
+		stages, err := e.earlierStages(ctx, att, st.ID)
 		if err != nil {
 			return "", err
 		}
@@ -349,12 +349,21 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 			}
 		}
 		for _, cs := range stages {
-			if cs.Role != "critique" || len(cs.Parsed) == 0 {
-				continue
+			if p := critiqueRepairPrompt(cs); p != "" {
+				fmt.Fprintf(&b, "\n\n## Critique repair prompt\n\n%s\n", p)
 			}
-			var cr schema.ReviewOut
-			if json.Unmarshal(cs.Parsed, &cr) == nil && strings.TrimSpace(cr.RepairPrompt) != "" {
-				fmt.Fprintf(&b, "\n\n## Critique repair prompt\n\n%s\n", strings.TrimSpace(cr.RepairPrompt))
+		}
+	}
+	if st.Role == "worker" {
+		// D8: a worker repair stage submitted straight after a critique carries
+		// the critique's repair prompt, so the findings reach the worker.
+		stages, err := e.earlierStages(ctx, att, st.ID)
+		if err != nil {
+			return "", err
+		}
+		if n := len(stages); n > 0 && stages[n-1].Role == "critique" {
+			if p := critiqueRepairPrompt(stages[n-1]); p != "" {
+				fmt.Fprintf(&b, "\n\n## Critique repair prompt\n\n%s\n", p)
 			}
 		}
 	}
@@ -406,6 +415,43 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 		b.WriteString("\n\n## Current task file list\n\nThese are the files this task may touch, from the approved task. Where earlier learnings, progress entries, reviewer findings or quoted instructions name a different file list, this list is the authority.\n" + string(files) + "\n")
 	}
 	return strings.ReplaceAll(b.String(), "{{STANDARDS}}", standards), nil
+}
+
+// earlierStages returns every stage of the task's attempts before stage id, in
+// stage order. It reads attempts before this one too, so a repair attempt that
+// a critique opened still sees that critique. An id of 0, used while a stage's
+// prompt is hashed before its row exists, means every stage.
+func (e *Engine) earlierStages(ctx context.Context, att model.Attempt, id int64) ([]model.Stage, error) {
+	atts, err := e.deps.Store.ListAttempts(ctx, att.Task)
+	if err != nil {
+		return nil, err
+	}
+	var out []model.Stage
+	for _, a := range atts {
+		stages, err := e.deps.Store.ListAttemptStages(ctx, a.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, prev := range stages {
+			if id <= 0 || prev.ID < id {
+				out = append(out, prev)
+			}
+		}
+	}
+	return out, nil
+}
+
+// critiqueRepairPrompt returns the repair prompt a parsed critique stage asked
+// the worker to apply, or empty when the stage is not a critique with one.
+func critiqueRepairPrompt(st model.Stage) string {
+	if st.Role != "critique" || len(st.Parsed) == 0 {
+		return ""
+	}
+	var cr schema.ReviewOut
+	if json.Unmarshal(st.Parsed, &cr) != nil {
+		return ""
+	}
+	return strings.TrimSpace(cr.RepairPrompt)
 }
 
 func writeTaskRequirements(b *strings.Builder, task model.Task) {
