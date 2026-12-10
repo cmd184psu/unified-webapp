@@ -328,12 +328,12 @@ func wordCount(s string) int {
 func ruleTwoWordButtonLabel(f FileFacts) []Violation {
 	var out []Violation
 	for _, c := range f.Controls {
-		if strings.EqualFold(c.Kind, "button") && wordCount(c.Label) == 2 {
+		if strings.EqualFold(c.Kind, "button") && wordCount(c.Label) > 2 {
 			line := c.Line
 			if line == 0 {
 				line = 1
 			}
-			out = append(out, Violation{Path: f.Path, File: f.Path, Line: line, Rule: "two-word-button-label", Message: "2-word button label"})
+			out = append(out, Violation{Path: f.Path, File: f.Path, Line: line, Rule: "two-word-button-label", Message: "button label exceeds two words"})
 		}
 	}
 	return out
