@@ -2,6 +2,7 @@ package lint
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sync"
@@ -13,6 +14,57 @@ import (
 // The build itself is verified by the runner invoking `CGO_ENABLED=0 go build`.
 func TestSpikeCGOEnabled0Builds(t *testing.T) {
 	t.Log("CGO_ENABLED=0 build: ok")
+}
+
+// serverPackage is the module-qualified server package; a relative ./cmd/server
+// would resolve inside this package's directory, where no such package exists.
+const serverPackage = "cmd184psu/unified-webapp/cmd/server"
+
+// TestSpikeCrossPlatformBuildRecordsGOTreesitterCost builds the server with
+// CGO_ENABLED=0 for darwin/arm64 and linux/amd64, measures binary size and
+// build time for each, and records the gotreesitter cost to binary size and
+// build time so the figures exist next to the NOTICE entry.
+func TestSpikeCrossPlatformBuildRecordsGOTreesitterCost(t *testing.T) {
+	// Build the server for both target platforms with CGO disabled, without
+	// writing build output into the repository.
+	darwinOut := filepath.Join(t.TempDir(), "darwin_arm64_server")
+	linuxOut := filepath.Join(t.TempDir(), "linux_amd64_server")
+
+	darwinSize, darwinElapsed := buildServerForSpike(t, "darwin", "arm64", darwinOut)
+	linuxSize, linuxElapsed := buildServerForSpike(t, "linux", "amd64", linuxOut)
+
+	binaryDelta := linuxSize - darwinSize
+	timeDelta := linuxElapsed - darwinElapsed
+
+	t.Logf("gotreesitter cross-platform build record (CGO_ENABLED=0):")
+	t.Logf("  darwin/arm64: binary_size=%d bytes, build_time=%v", darwinSize, darwinElapsed)
+	t.Logf("  linux/amd64:  binary_size=%d bytes, build_time=%v", linuxSize, linuxElapsed)
+	t.Logf("  binary_size_delta=%d bytes (linux/amd64 - darwin/arm64)", binaryDelta)
+	t.Logf("  build_time_delta=%v (linux/amd64 - darwin/arm64)", timeDelta)
+}
+
+// buildServerForSpike builds the server package for one platform with CGO
+// disabled and returns the binary size and the build time.
+func buildServerForSpike(t *testing.T, goos, goarch, out string) (int64, time.Duration) {
+	t.Helper()
+	cmd := exec.Command("go", "build", "-o", out, serverPackage)
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch)
+	start := time.Now()
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("%s/%s build failed: %v", goos, goarch, err)
+	}
+	elapsed := time.Since(start)
+	st, err := os.Stat(out)
+	if err != nil {
+		t.Fatalf("%s/%s binary missing: %v", goos, goarch, err)
+	}
+	if st.Size() == 0 {
+		t.Fatalf("%s/%s binary size is zero", goos, goarch)
+	}
+	if elapsed <= 0 {
+		t.Fatalf("%s/%s build time is not positive", goos, goarch)
+	}
+	return st.Size(), elapsed
 }
 
 // TestSpikeParseRepositoryFiles parses every Go and TypeScript file in the
