@@ -118,6 +118,9 @@ func TestNativeReleaseFromApprovedFRD(t *testing.T) {
 	if !strings.Contains(last.Prompt, receipt.Candidate.Commit) || !strings.Contains(last.Prompt, "FRD-T") {
 		t.Fatalf("release review prompt did not bind the exact commit and approved FRD: %.240q", last.Prompt)
 	}
+	if !strings.Contains(last.Prompt, "Diff summary") || !strings.Contains(last.Prompt, "a.txt") {
+		t.Fatalf("release review prompt missing diff summary: %.240q", last.Prompt)
+	}
 	if _, err := os.Stat(last.Request.Workdir); !os.IsNotExist(err) {
 		t.Fatalf("release review checkout was not removed: %v", err)
 	}
@@ -442,6 +445,17 @@ func TestReleaseBlockedOnDirtyTrackedPublishTarget(t *testing.T) {
 
 // Scenario 1 (FR7): authors in family A, with task reviewers only in family B,
 // picks the family-B reviewer as independent (no block).
+func TestReleaseDiffSummaryParsesFiles(t *testing.T) {
+	diff := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1,2 +1,2 @@\n-package x\n+package y\n-func old() {}\n+func NewExport() {}\n"
+	files := parseReleaseDiff(diff)
+	if len(files) != 1 || files[0].path != "a.go" || files[0].added != 2 || files[0].removed != 2 {
+		t.Fatalf("parsed files = %+v", files)
+	}
+	if got := collectNewExports(files); len(got) != 1 || got[0] != "NewExport" {
+		t.Fatalf("exports = %v", got)
+	}
+}
+
 func TestPickReleaseReviewerIndependentReviewerFamily(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
