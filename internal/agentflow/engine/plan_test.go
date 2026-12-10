@@ -795,6 +795,17 @@ func TestCompilerUsesFRDOfApprovedNativePlan(t *testing.T) {
 			t.Fatalf("the critic's model prompt also carries D0 rule 20: %s", call.Prompt)
 		}
 	}
+	// AC0 also covers the critique prompt. The critique role prompt is built by
+	// EffortPrompt -- prompts.Load("critique") followed by the {{STANDARDS}}
+	// substitution -- so build that role prompt here and assert it carries all
+	// twenty D0 rules with no raw placeholder. The critique role prompt is what
+	// the engine substitutes {{STANDARDS}} into, and that is the prompt that was
+	// missing the standards.
+	critiqueText, err := f.eng.EffortPrompt(ctx, model.Stage{Role: "critique", Effort: f.effort})
+	if err != nil {
+		t.Fatalf("EffortPrompt(critique role) = %v", err)
+	}
+	checkRules("critique", critiqueText)
 }
 
 func TestImportedCompilerPlanPinsLocalFRD(t *testing.T) {
