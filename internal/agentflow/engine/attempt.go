@@ -452,6 +452,14 @@ func (e *Engine) submitCritique(ctx context.Context, c *chain, last model.Stage)
 	return true, nil
 }
 
+// submitCritiqueRepair ends the attempt so the dispatcher opens a repair
+// attempt whose worker carries the critique repair prompt (D8: the critique's
+// findings go to the worker for one repair before the reviewer sees the work).
+// A repair attempt reuses the worktree, exactly as a reviewer repair does.
+func (e *Engine) submitCritiqueRepair(ctx context.Context, c *chain, last model.Stage) (bool, error) {
+	return true, e.fail(ctx, c, Failure{Kind: FailReview, Stage: last})
+}
+
 // submitReviewAfterCritique submits the reviewer now that any required
 // critique has passed (or was not required). Only a green verify gets here.
 // When no reviewer is eligible the reason is on the task and the next Advance
@@ -509,10 +517,9 @@ func (e *Engine) acceptGapDone(ctx context.Context, c *chain, last model.Stage) 
 	return true, e.completeNoChanges(ctx, c, c.noChangesReason())
 }
 
-
-
 // afterCritique takes the step after a passing critique: straight to review
-// when the critique was clean, or to a repair prompt when it listed findings.
+// when the critique was clean, or to a worker repair stage that carries the
+// critique repair prompt (D8) when it listed findings.
 func (e *Engine) afterCritique(ctx context.Context, c *chain, last model.Stage) (bool, error) {
 	if last.Outcome != OutcomePass && last.Outcome != OutcomeRepair {
 		return true, e.fail(ctx, c, failureOf(last))
@@ -523,7 +530,7 @@ func (e *Engine) afterCritique(ctx context.Context, c *chain, last model.Stage) 
 	if err := e.setCritiqueRepairPrompt(ctx, c, last); err != nil {
 		return false, err
 	}
-	return e.submitReviewer(ctx, c, last)
+	return e.submitCritiqueRepair(ctx, c, last)
 }
 
 // critiqueClean reports whether a passing critique asked for no changes.
@@ -554,8 +561,6 @@ func (e *Engine) setCritiqueRepairPrompt(ctx context.Context, c *chain, last mod
 	}
 	return nil
 }
-
-
 
 // submitReview picks the reviewer now that the work stage has closed (MB6,
 // AT3) and submits the review. Only a green verify gets here (V6). When no
