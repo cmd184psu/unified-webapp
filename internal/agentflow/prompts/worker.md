@@ -23,6 +23,10 @@ Acceptance criteria:
 6. Do not suggest next steps or advice for a human.
 7. Never leave compiled binaries or other build output in the repository. To check that code compiles, write the output to /dev/null.
 
+## Standards
+
+{{STANDARDS}}
+
 ## A file outside your list
 
 If you cannot finish without changing a file the task does not name (a new field in a model or state file, a save loader that must read it), do not change that file. Finish what you can within your files, then name each file you need in `needs_files` with one sentence on why: `[{"path":"src/game/state.go","reason":"the truce needs a TruceTurns field on State"}]`. The owner can allow them, and the task then continues in this same worktree with those files added. Use `needs_files` instead of `blocked` for this.
