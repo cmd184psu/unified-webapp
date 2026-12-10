@@ -129,6 +129,7 @@ var migrations = []migration{
 	{78, migration78SQL},
 	{79, migration79SQL},
 	{80, migration80SQL},
+	{81, migration81SQL},
 }
 
 // migration78SQL (AF-??) adds the effort review-dry-spell column: the family
@@ -1467,4 +1468,11 @@ CREATE TABLE seats (
   created INTEGER NOT NULL,
   updated INTEGER NOT NULL
 );
+`
+
+// migration81SQL adds the tasks.reference column: the path and name of the
+// nearest existing code that does a similar job, filled by the compiler for
+// tasks that add UI or API code (D7).
+const migration81SQL = `
+ALTER TABLE tasks ADD COLUMN reference TEXT NOT NULL DEFAULT '';
 `
