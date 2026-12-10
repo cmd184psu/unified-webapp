@@ -36,6 +36,75 @@ func TestFileFactsFixture(t *testing.T) {
 	}
 }
 
+// Adapter checks for the TypeScript/TSX/JavaScript adapter.
+func TestTSAdapterTypeScript(t *testing.T) {
+	src := []byte(`export function foo(x: number): number {
+  const y = bar("hello");
+  return y;
+}
+const arrow = (a: any) => { baz(); };
+`)
+	facts, err := ExtractTypeScript("foo.ts", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if facts.Language != "typescript" {
+		t.Fatalf("language: %q", facts.Language)
+	}
+	if len(facts.Functions) < 1 {
+		t.Fatalf("expected function, got %+v", facts.Functions)
+	}
+	if len(facts.Closures) < 1 {
+		t.Fatalf("expected closure, got %+v", facts.Closures)
+	}
+	if len(facts.StringLiterals) != 1 || facts.StringLiterals[0].Value != "hello" {
+		t.Fatalf("strings: %+v", facts.StringLiterals)
+	}
+	if len(facts.CallExpressions) < 1 {
+		t.Fatalf("calls: %+v", facts.CallExpressions)
+	}
+}
+
+func TestTSAdapterTSXControls(t *testing.T) {
+	src := []byte(`function Cmp() {
+  return <button onClick={handleClick}>Save</button>;
+}
+`)
+	facts, err := ExtractTSX("cmp.tsx", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(facts.Controls) != 1 {
+		t.Fatalf("controls: %+v", facts.Controls)
+	}
+	if facts.Controls[0].Kind != "button" || facts.Controls[0].Handler != "handleClick" {
+		t.Fatalf("control: %+v", facts.Controls[0])
+	}
+}
+
+func TestTSAdapterJavaScript(t *testing.T) {
+	src := []byte(`function run() { console.log("hi"); }
+`)
+	facts, err := ExtractJavaScript("run.js", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(facts.Functions) != 1 {
+		t.Fatalf("funcs: %+v", facts.Functions)
+	}
+	if len(facts.CallExpressions) < 1 {
+		t.Fatalf("calls: %+v", facts.CallExpressions)
+	}
+}
+
+func TestTSExtractorInterface(t *testing.T) {
+	var e Extractor = TypeScriptExtractor
+	facts, err := e.Extract("x.ts", []byte(`const a = 1;`))
+	if err != nil || facts.Language != "typescript" {
+		t.Fatalf("extractor: %+v %v", facts, err)
+	}
+}
+
 // Compile-time check that a type can satisfy Extractor.
 type fakeExtractor struct{}
 
