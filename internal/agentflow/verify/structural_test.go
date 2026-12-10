@@ -456,3 +456,69 @@ func TestScopeAllowsAFileTheTaskListsEvenIfOthersDo(t *testing.T) {
 		t.Fatalf("scope details %q: peace.go is the task's own, war.go is not", d)
 	}
 }
+
+// longFunctionGo is a Go file whose single function starts on line 3 and spans
+// more than the long-function threshold, so the diff lint reports it at line 3.
+func longFunctionGo() string {
+	return "package a\n\nfunc f() {\n" + strings.Repeat("\n", 62) + "}\n"
+}
+
+// commitExceptions writes the exceptions list and the file it covers and
+// commits them, returning the new base commit.
+func commitExceptions(t *testing.T, dir, exceptions string) string {
+	t.Helper()
+	if exceptions != "" {
+		write(t, dir, "exceptions.txt", exceptions)
+	}
+	run(t, dir, "add", "-A")
+	run(t, dir, "commit", "-q", "-m", "fixture")
+	return run(t, dir, "rev-parse", "HEAD")
+}
+
+// FR10: a violation the exceptions list names is not reported.
+func TestLintIgnoresListedViolation(t *testing.T) {
+	dir, _ := newRepo(t)
+	write(t, dir, "a.go", "package a\n")
+	base := commitExceptions(t, dir, "a.go 1 3\n")
+	write(t, dir, "a.go", longFunctionGo())
+	rep := check(t, dir, base, "a.go")
+	if rep.Failed(CheckLint) {
+		t.Fatalf("a listed violation must be ignored, got %+v", details(rep, CheckLint))
+	}
+}
+
+// FR10: an entry whose violation this change removed is stale and fails.
+func TestLintFailsStaleExceptionEntry(t *testing.T) {
+	dir, _ := newRepo(t)
+	write(t, dir, "a.go", longFunctionGo())
+	base := commitExceptions(t, dir, "a.go 1 3\n")
+	write(t, dir, "a.go", "package a\n")
+	rep := check(t, dir, base, "a.go")
+	if !rep.Failed(CheckLint) || !strings.Contains(details(rep, CheckLint), "stale exception entry") {
+		t.Fatalf("a stale entry must fail the lint check, got %+v", details(rep, CheckLint))
+	}
+}
+
+// FR10: an entry the change itself adds is rejected unless the owner approved it.
+func TestLintRejectsAddedExceptionEntry(t *testing.T) {
+	dir, _ := newRepo(t)
+	write(t, dir, "a.go", longFunctionGo())
+	base := commitExceptions(t, dir, "")
+	write(t, dir, "exceptions.txt", "a.go 1 3\n")
+	rep := check(t, dir, base, "a.go", "exceptions.txt")
+	if !rep.Failed(CheckLint) || !strings.Contains(details(rep, CheckLint), "exception entry without owner approval") {
+		t.Fatalf("an added entry must fail the lint check, got %+v", details(rep, CheckLint))
+	}
+}
+
+// FR10: an added entry the owner approved is allowed.
+func TestLintAllowsApprovedAddedExceptionEntry(t *testing.T) {
+	dir, _ := newRepo(t)
+	write(t, dir, "a.go", longFunctionGo())
+	base := commitExceptions(t, dir, "")
+	write(t, dir, "exceptions.txt", "a.go 1 3 # owner approved\n")
+	rep := check(t, dir, base, "a.go", "exceptions.txt")
+	if rep.Failed(CheckLint) {
+		t.Fatalf("an approved added entry must pass, got %+v", details(rep, CheckLint))
+	}
+}
