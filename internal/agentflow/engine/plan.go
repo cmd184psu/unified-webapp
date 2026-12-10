@@ -927,6 +927,11 @@ func (e *Engine) EffortPrompt(ctx context.Context, st model.Stage) (string, erro
 	for k, v := range rep {
 		text = strings.ReplaceAll(text, k, v)
 	}
+	standards, err := e.loadedStandards()
+	if err != nil {
+		return "", err
+	}
+	text = strings.ReplaceAll(text, "{{STANDARDS}}", standards)
 	if (st.Role == "planner" || st.Role == "compiler") && frd != "null" {
 		var f model.FRD
 		if json.Unmarshal([]byte(frd), &f) == nil {
@@ -941,6 +946,14 @@ func (e *Engine) EffortPrompt(ctx context.Context, st model.Stage) (string, erro
 		}
 	}
 	return text, nil
+}
+
+func (e *Engine) loadedStandards() (string, error) {
+	s, err := prompts.Load("standards")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(s), nil
 }
 
 func compactJSON(raw []byte) string {
