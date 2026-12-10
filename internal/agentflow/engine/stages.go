@@ -318,7 +318,7 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 	var b strings.Builder
 	if st.Role == "reviewer" || st.Role == "critique" {
 		taskJSON, _ := json.Marshal(map[string]any{"key": task.Key, "title": task.Title, "prompt": task.Prompt,
-			"acceptance": task.Acceptance, "files_touched": task.FilesTouched})
+			"acceptance": task.Acceptance, "files_touched": task.FilesTouched, "reference": task.Reference})
 		text = strings.ReplaceAll(text, "{{TASK_JSON}}", string(taskJSON))
 	}
 	b.WriteString(text)
@@ -456,6 +456,9 @@ func critiqueRepairPrompt(st model.Stage) string {
 
 func writeTaskRequirements(b *strings.Builder, task model.Task) {
 	fmt.Fprintf(b, "\n\n## Task: %s\n\n%s\n", task.Title, task.Prompt)
+	if task.Reference != "" {
+		b.WriteString(fmt.Sprintf("\n## Reference\n\n%s\n", task.Reference))
+	}
 	if len(task.Acceptance) > 0 {
 		b.WriteString("\n## Acceptance criteria\n")
 		for _, a := range task.Acceptance {
