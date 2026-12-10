@@ -6,6 +6,7 @@
   af.py issue TITLE [DESCRIPTION]     file a weak-point issue under the AF weak-points story
   af.py watch [MINUTES]               print a line when something needs a person (halt, block, merge, stall)
   af.py wait                          block until something needs a person, print why, exit (run it in the background)
+  af.py notify TMUX_TARGET            run forever; type an alert line into that tmux pane when something needs a person
   af.py retry EFFORT TASK             retry a task without cleaning its worktree
   af.py candidates ROLE               show the project's candidates for a role
   af.py first ROLE BACKEND...         move these backends to the front of the project's candidates for a role
@@ -15,6 +16,7 @@ Settings come from the environment (AF_URL, AF_HOST, AF_PROJECT, TRACKER_HOST, A
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import time
 import urllib.error
@@ -121,13 +123,7 @@ QUIET_KINDS = ("stalled", "task_resolved")
 SETTLE_SECONDS = 600
 NO_PROGRESS_SECONDS = 2700
 POLL_SECONDS = 30
-
-
-def hot_event(c, last):
-    for ev in c.execute("select id,action,substr(detail_json,1,200) d from events where id>? order by id", (last,)):
-        if ev["action"] in HOT or "exhaust" in ev["action"]:
-            return ev["id"], f"{ev['action']} {ev['d']}"
-    return None, ""
+TMUX = os.environ.get("TMUX_BIN", "tmux")
 
 
 def person_items():
@@ -142,31 +138,70 @@ def stage_state(c):
     return rows, c.execute("select max(id) from stages").fetchone()[0]
 
 
-def wait(args):
+def new_watch():
     c = db()
-    last = c.execute("select coalesce(max(id),0) from events").fetchone()[0]
-    first_seen, prev_stages, unchanged_since = {}, None, time.time()
+    return {"last": c.execute("select coalesce(max(id),0) from events").fetchone()[0],
+            "first_seen": {}, "sent": set(), "stages": None, "unchanged": time.time()}
+
+
+def hot_alert(c, state):
+    for ev in c.execute("select id,action,substr(detail_json,1,160) d from events where id>? order by id", (state["last"],)):
+        state["last"] = ev["id"]
+        if ev["action"] in HOT or "exhaust" in ev["action"]:
+            return f"{ev['action']} {ev['d']}"
+    return ""
+
+
+def attention_alert(state, now):
+    items = person_items()
+    state["first_seen"] = {k: state["first_seen"].get(k, now) for k in items}
+    for key, since in state["first_seen"].items():
+        if now - since >= SETTLE_SECONDS and key not in state["sent"]:
+            state["sent"].add(key)
+            return f"attention {int((now - since) / 60)} min: {items[key].get('kind')} {items[key].get('message', '')[:160]}"
+    return ""
+
+
+def progress_alert(c, state, now):
+    stages = stage_state(c)
+    active = c.execute("select count(*) from efforts where status not in ('complete','abandoned')").fetchone()[0]
+    if stages != state["stages"] or not active:
+        state["stages"], state["unchanged"] = stages, now
+        return ""
+    if now - state["unchanged"] < NO_PROGRESS_SECONDS:
+        return ""
+    state["unchanged"] = now
+    return f"no progress for {int(NO_PROGRESS_SECONDS / 60)} min: open stages {stages[0]}"
+
+
+def next_alert(state):
+    c = db()
+    now = time.time()
+    return hot_alert(c, state) or attention_alert(state, now) or progress_alert(c, state, now)
+
+
+def wait(args):
+    state = new_watch()
     while True:
-        c = db()
-        found, why = hot_event(c, last)
-        if found:
-            print(f"EVENT: {why}")
+        alert = next_alert(state)
+        if alert:
+            print(alert)
             return
-        last = c.execute("select coalesce(max(id),0) from events").fetchone()[0]
-        now = time.time()
-        items = person_items()
-        first_seen = {k: first_seen.get(k, now) for k in items}
-        for key, since in first_seen.items():
-            if now - since >= SETTLE_SECONDS:
-                print(f"ATTENTION for {int((now - since) / 60)} min: {items[key].get('kind')} {items[key].get('message', '')[:200]}")
-                return
-        stages = stage_state(c)
-        active = c.execute("select count(*) from efforts where status not in ('complete','abandoned')").fetchone()[0]
-        if stages != prev_stages or not active:
-            prev_stages, unchanged_since = stages, now
-        elif now - unchanged_since >= NO_PROGRESS_SECONDS:
-            print(f"NO PROGRESS for {int((now - unchanged_since) / 60)} min: open stages {stages[0]}")
-            return
+        time.sleep(POLL_SECONDS)
+
+
+def type_into(target, text):
+    line = "[AF alert, automated] " + " ".join(text.split())[:300]
+    subprocess.run([TMUX, "send-keys", "-t", target, "-l", line], check=True)
+    subprocess.run([TMUX, "send-keys", "-t", target, "Enter"], check=True)
+
+
+def notify(args):
+    state = new_watch()
+    while True:
+        alert = next_alert(state)
+        if alert:
+            type_into(args[0], alert)
         time.sleep(POLL_SECONDS)
 
 
@@ -196,7 +231,7 @@ def first(args):
 
 
 def main():
-    cmds = {"first": first, "submit": submit, "status": status, "issue": issue, "watch": watch, "wait": wait, "retry": retry, "candidates": candidates}
+    cmds = {"first": first, "submit": submit, "status": status, "issue": issue, "watch": watch, "wait": wait, "notify": notify, "retry": retry, "candidates": candidates}
     if len(sys.argv) < 2 or sys.argv[1] not in cmds:
         print(__doc__)
         sys.exit(2)
