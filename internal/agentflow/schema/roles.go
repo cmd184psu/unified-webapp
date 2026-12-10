@@ -131,6 +131,10 @@ type CompileTask struct {
 	// "dotnet". The engine infers them from files_touched as well and acts on
 	// the union (AF-6b).
 	Toolchains []string `json:"toolchains,omitempty"`
+	// Reference is the path and name of the nearest existing code that does a
+	// similar job, filled by the compiler for tasks that add UI or API code
+	// (D7). The worker names what it reused from it, or why nothing fit.
+	Reference string `json:"reference,omitempty"`
 }
 
 // CompileOut is the compiler's final message.
