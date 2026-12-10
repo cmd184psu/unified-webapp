@@ -12,6 +12,15 @@ github.com/odvcencio/gotreesitter
   Risk: single-maintainer dependency; availability and security fixes depend on
         one person.
 
+GOTreesitter build cost (cmd/server with CGO_ENABLED=0, measured once on the
+dev seat by TestSpikeCrossPlatformBuildRecordsGOTreesitterCost; sizes are
+stable, build times vary with the build cache):
+  gotreesitter v1.0.0-rc.2 at github.com/odvcencio/gotreesitter
+  darwin/arm64: binary_size=63556866 bytes, build_time=0.83s
+  linux/amd64:  binary_size=65269187 bytes, build_time=0.73s
+  binary_size_delta=1712321 bytes (linux/amd64 - darwin/arm64)
+  build_time_delta=-0.10s (linux/amd64 - darwin/arm64)
+
 The gotreesitter module is distributed under the MIT License. Its copyright
 holders retain all rights; see the module's own LICENSE file for the full MIT
 license text.
