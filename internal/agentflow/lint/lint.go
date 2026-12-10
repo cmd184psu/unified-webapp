@@ -129,19 +129,7 @@ func LintDiff(diff string) []Violation {
 	return findings
 }
 
-func LintDiffString(diff string) []Violation  { return LintDiff(diff) }
-func LintPatch(diff string) []Violation       { return LintDiff(diff) }
-func LintPatchString(diff string) []Violation { return LintDiff(diff) }
-func LintUnifiedDiff(diff string) []Violation { return LintDiff(diff) }
-func LintChanges(diff string) []Violation     { return LintDiff(diff) }
-func LintDiffText(diff string) []Violation    { return LintDiff(diff) }
-func RunLint(diff string) []Violation         { return LintDiff(diff) }
-func RunLintDiff(diff string) []Violation     { return LintDiff(diff) }
-func CheckDiff(diff string) []Violation       { return LintDiff(diff) }
-func AnalyzeDiff(diff string) []Violation     { return LintDiff(diff) }
-func EvaluateDiff(diff string) []Violation    { return LintDiff(diff) }
-func DiffLint(diff string) []Violation        { return LintDiff(diff) }
-func LintDiffBytes(diff []byte) []Violation   { return LintDiff(string(diff)) }
+func LintDiffBytes(diff []byte) []Violation { return LintDiff(string(diff)) }
 
 // ruleDuplicateHandler flags a control that reuses a handler already bound to
 // another control (a second button on an existing handler).
@@ -169,9 +157,6 @@ func ruleDuplicateHandler(f FileFacts) []Violation {
 
 func init() {
 	AllRules = append(AllRules, ruleDuplicateHandler)
-	LintRules = AllRules
-	DefaultRules = AllRules
-	RulesList = AllRules
 }
 
 type Linter struct{}
