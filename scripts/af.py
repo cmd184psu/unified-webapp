@@ -7,6 +7,7 @@
   af.py watch [MINUTES]               print a line when something needs a person (halt, block, merge, stall)
   af.py retry EFFORT TASK             retry a task without cleaning its worktree
   af.py candidates ROLE               show the project's candidates for a role
+  af.py first ROLE BACKEND...         move these backends to the front of the project's candidates for a role
 
 Settings come from the environment (AF_URL, AF_HOST, AF_PROJECT, TRACKER_HOST, AF_DB); the defaults are this machine's.
 """
@@ -125,8 +126,22 @@ def candidates(args):
             print(x["scope"], x["position"], x["backend"], x["model"])
 
 
+def first(args):
+    role, front = args[0], args[1:]
+    rows = [x for x in call("GET", "/api/candidates") if x["role"] == role and x["scope"] == "project" and x.get("project") == PROJECT]
+    rows.sort(key=lambda x: x["position"])
+    moved = [x for x in rows if x["backend"] in front]
+    kept = [x for x in rows if x["backend"] not in front]
+    moved.sort(key=lambda x: front.index(x["backend"]))
+    order = [{"backend": x["backend"], "model": x["model"]} for x in moved + kept]
+    result = call("PUT", f"{P}/candidates/{role}", {"candidates": order})
+    if isinstance(result, dict):
+        sys.exit(result.get("error", "failed"))
+    print(" ".join(x["backend"] for x in moved + kept))
+
+
 def main():
-    cmds = {"submit": submit, "status": status, "issue": issue, "watch": watch, "retry": retry, "candidates": candidates}
+    cmds = {"first": first, "submit": submit, "status": status, "issue": issue, "watch": watch, "retry": retry, "candidates": candidates}
     if len(sys.argv) < 2 or sys.argv[1] not in cmds:
         print(__doc__)
         sys.exit(2)
