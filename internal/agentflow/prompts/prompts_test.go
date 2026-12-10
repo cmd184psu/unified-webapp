@@ -1,6 +1,7 @@
 package prompts
 
 import (
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
@@ -39,12 +40,16 @@ func TestEmbeddedMatchesDirectory(t *testing.T) {
 	}
 	n := 0
 	for _, e := range ents {
-		if strings.HasSuffix(e.Name(), ".md") {
+		if strings.HasSuffix(e.Name(), ".md") && e.Name() != "standards.md" {
 			n++
 		}
 	}
 	if n != len(Roles) {
 		t.Fatalf("%d md files, %d roles", n, len(Roles))
+	}
+	// standards.md is embedded but is not a role prompt.
+	if _, err := os.Stat("standards.md"); err != nil {
+		t.Fatalf("standards.md missing: %v", err)
 	}
 	for _, role := range Roles {
 		if _, err := Load(role); err != nil {
@@ -99,6 +104,24 @@ func TestPlanReviewersDoNotFileMissingBehaviorAsADefect(t *testing.T) {
 		s, err := Load(role)
 		if err != nil || !strings.Contains(s, "Never file an issue because the current code lacks the behavior") {
 			t.Fatalf("%s prompt must say that missing behavior is the work, not a defect: %v", role, err)
+		}
+	}
+}
+
+// standards.md carries the twenty rules of D0; it must exist and contain all of them.
+// A missing or incomplete standards document fails this test.
+func TestStandardsDocumentHasTwentyRules(t *testing.T) {
+	b, err := os.ReadFile("standards.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	standards := strings.TrimSpace(string(b))
+	if standards == "" {
+		t.Fatal("standards.md is missing its text")
+	}
+	for i := 1; i <= 20; i++ {
+		if !strings.Contains(standards, fmt.Sprintf("%d.", i)) {
+			t.Fatalf("standards.md lacks numbered rule %d", i)
 		}
 	}
 }
