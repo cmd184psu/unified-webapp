@@ -5,6 +5,7 @@
   af.py status [EFFORT]               efforts, open stages, task table, attention, last events
   af.py issue TITLE [DESCRIPTION]     file a weak-point issue under the AF weak-points story
   af.py watch [MINUTES]               print a line when something needs a person (halt, block, merge, stall)
+  af.py wait                          block until something needs a person, print why, exit (run it in the background)
   af.py retry EFFORT TASK             retry a task without cleaning its worktree
   af.py candidates ROLE               show the project's candidates for a role
   af.py first ROLE BACKEND...         move these backends to the front of the project's candidates for a role
@@ -115,6 +116,60 @@ def watch(args):
         time.sleep(30)
 
 
+HOT = ("plan.halted", "compile.halted", "run.halted", "release.published", "run.complete")
+QUIET_KINDS = ("stalled", "task_resolved")
+SETTLE_SECONDS = 600
+NO_PROGRESS_SECONDS = 2700
+POLL_SECONDS = 30
+
+
+def hot_event(c, last):
+    for ev in c.execute("select id,action,substr(detail_json,1,200) d from events where id>? order by id", (last,)):
+        if ev["action"] in HOT or "exhaust" in ev["action"]:
+            return ev["id"], f"{ev['action']} {ev['d']}"
+    return None, ""
+
+
+def person_items():
+    items = call("GET", "/api/attention")
+    if not isinstance(items, list):
+        return {}
+    return {f"{i.get('kind')}|{i.get('task')}|{i.get('message', '')[:80]}": i for i in items if i.get("kind") not in QUIET_KINDS}
+
+
+def stage_state(c):
+    rows = tuple(r[0] for r in c.execute("select id||state||outcome from stages where state<>'done'"))
+    return rows, c.execute("select max(id) from stages").fetchone()[0]
+
+
+def wait(args):
+    c = db()
+    last = c.execute("select coalesce(max(id),0) from events").fetchone()[0]
+    first_seen, prev_stages, unchanged_since = {}, None, time.time()
+    while True:
+        c = db()
+        found, why = hot_event(c, last)
+        if found:
+            print(f"EVENT: {why}")
+            return
+        last = c.execute("select coalesce(max(id),0) from events").fetchone()[0]
+        now = time.time()
+        items = person_items()
+        first_seen = {k: first_seen.get(k, now) for k in items}
+        for key, since in first_seen.items():
+            if now - since >= SETTLE_SECONDS:
+                print(f"ATTENTION for {int((now - since) / 60)} min: {items[key].get('kind')} {items[key].get('message', '')[:200]}")
+                return
+        stages = stage_state(c)
+        active = c.execute("select count(*) from efforts where status not in ('complete','abandoned')").fetchone()[0]
+        if stages != prev_stages or not active:
+            prev_stages, unchanged_since = stages, now
+        elif now - unchanged_since >= NO_PROGRESS_SECONDS:
+            print(f"NO PROGRESS for {int((now - unchanged_since) / 60)} min: open stages {stages[0]}")
+            return
+        time.sleep(POLL_SECONDS)
+
+
 def retry(args):
     r = call("POST", f"{P}/efforts/{args[0]}/tasks/{args[1]}/retry", {"clean": False})
     print(r.get("status") or r)
@@ -141,7 +196,7 @@ def first(args):
 
 
 def main():
-    cmds = {"first": first, "submit": submit, "status": status, "issue": issue, "watch": watch, "retry": retry, "candidates": candidates}
+    cmds = {"first": first, "submit": submit, "status": status, "issue": issue, "watch": watch, "wait": wait, "retry": retry, "candidates": candidates}
     if len(sys.argv) < 2 or sys.argv[1] not in cmds:
         print(__doc__)
         sys.exit(2)
