@@ -106,6 +106,7 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 		rep.Checks = append(rep.Checks, check)
 		rep.Finalize()
 	}
+	rep.Finalize()
 	return e.reportResult(ctx, p, rep, requested, hostOutput)
 }
 

@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 
+	agentflowlint "cmd184psu/unified-webapp/internal/agentflow/lint"
+
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
@@ -74,7 +76,7 @@ func (x mergeExecutor) Execute(ctx context.Context, rc golane.RunContext, st mod
 		return StageResult{}, err
 	}
 
-	rep, results, err := x.verifyMerged(ctx, rc, c, st, intWT, set)
+	rep, results, err := x.verifyMerged(ctx, rc, c, st, intWT, set, before.Commit)
 	if err == nil && reportOK(rep) {
 		if err := e.saveBaseline(ctx, p.Effort, baselineFrom(merged, results)); err != nil {
 			return StageResult{}, err
@@ -164,7 +166,7 @@ func (e *Engine) undoLostMerge(ctx context.Context, stage int64) error {
 
 // verifyMerged runs the feedback commands on the integrated tree against the
 // baseline, with verify_timeout.
-func (x mergeExecutor) verifyMerged(ctx context.Context, rc golane.RunContext, c *chain, st model.Stage, intWT string, set store.Settings) (verify.VerifyReport, []verify.CommandResult, error) {
+func (x mergeExecutor) verifyMerged(ctx context.Context, rc golane.RunContext, c *chain, st model.Stage, intWT string, set store.Settings, baseCommit string) (verify.VerifyReport, []verify.CommandResult, error) {
 	e := x.e
 	ctx, cancel := withTimeout(ctx, set.VerifyTimeout)
 	defer cancel()
@@ -176,6 +178,21 @@ func (x mergeExecutor) verifyMerged(ctx context.Context, rc golane.RunContext, c
 	toolchains := model.MergeToolchains(c.proj.Toolchains, model.TaskToolchains(c.task.TaskDef))
 	dotnet := model.HasToolchain(c.task.TaskDef, model.ToolchainDotnet)
 	results, err := e.feedback(ctx, c, &rep, intWT, admin, filepath.Join(e.StageDir(st.ID), "home"), st.ID, set, c.touchedFiles(), toolchains, dotnet)
+	// Carry diff-lint findings on the merged tree into the report, with file,
+	// line and rule, so a post-merge repair prompt names them.
+	if diff, derr := e.deps.Git.Diff(ctx, c.proj.RepoPath, intWT, baseCommit, 0); derr == nil {
+		lintCheck := verify.Check{Name: verify.CheckLint, Pass: true}
+		for _, v := range agentflowlint.LintDiff(diff) {
+			f := v.File
+			if f == "" {
+				f = v.Path
+			}
+			lintCheck.Pass = false
+			lintCheck.Details = append(lintCheck.Details, fmt.Sprintf("%s:%d: %s", f, v.Line, v.Rule))
+		}
+		rep.Checks = append(rep.Checks, lintCheck)
+	}
+	rep.Finalize()
 	return rep, results, err
 }
 
