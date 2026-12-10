@@ -245,7 +245,7 @@ func roleTimeout(set store.Settings, role string) time.Duration {
 	switch role {
 	case "worker", "cleanup":
 		return set.WorkerTimeout
-	case "reviewer":
+	case "reviewer", "critique":
 		return set.ReviewTimeout
 	case "verify":
 		return set.VerifyTimeout
@@ -294,7 +294,7 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 		}
 		return strings.ReplaceAll(text, "{{STANDARDS}}", standards), nil
 	}
-	if st.Role == "reviewer" {
+	if st.Role == "reviewer" || st.Role == "critique" {
 		ev, err := e.reviewEvidence(ctx, st.Attempt)
 		if err != nil {
 			return "", err
@@ -316,7 +316,7 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 		text += "\n\n" + h
 	}
 	var b strings.Builder
-	if st.Role == "reviewer" {
+	if st.Role == "reviewer" || st.Role == "critique" {
 		taskJSON, _ := json.Marshal(map[string]any{"key": task.Key, "title": task.Title, "prompt": task.Prompt,
 			"acceptance": task.Acceptance, "files_touched": task.FilesTouched})
 		text = strings.ReplaceAll(text, "{{TASK_JSON}}", string(taskJSON))
@@ -326,7 +326,7 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 	if !repair {
 		writeTaskRequirements(&b, task)
 	}
-	if st.Role == "worker" || st.Role == "reviewer" {
+	if st.Role == "worker" || st.Role == "reviewer" || st.Role == "critique" {
 		b.WriteString(e.frdSection(ctx, task))
 		dod, err := e.dodSection(ctx, st.Role, project, att)
 		if err != nil {
@@ -334,17 +334,28 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 		}
 		b.WriteString(dod)
 	}
-	if st.Role == "reviewer" {
+	if st.Role == "reviewer" || st.Role == "critique" {
 		b.WriteString(e.reviewFiles(ctx, att, task))
 		stages, err := e.deps.Store.ListAttemptStages(ctx, att.ID)
 		if err != nil {
 			return "", err
 		}
-		if reason := (&chain{stages: stages}).noChangesReason(); reason != "" {
-			fmt.Fprintf(&b, "\n## The worker says nothing needs changing\n\nThe worker reports: %s\n\nJudge whether the FILES section already satisfies every acceptance criterion. If it does, the verdict is \"pass\" and the summary cites the evidence (file and symbol). If not, the verdict is \"repair\" and the repair prompt lists the exact missing items.\n", reason)
+		if st.Role == "reviewer" {
+			if reason := (&chain{stages: stages}).noChangesReason(); reason != "" {
+				fmt.Fprintf(&b, "\n## The worker says nothing needs changing\n\nThe worker reports: %s\n\nJudge whether the FILES section already satisfies every acceptance criterion. If it does, the verdict is \"pass\" and the summary cites the evidence (file and symbol). If not, the verdict is \"repair\" and the repair prompt lists the exact missing items.\n", reason)
+			}
+			if fig := e.sizeOutlierFigure(ctx, att, task); fig != "" {
+				b.WriteString(fig)
+			}
 		}
-		if fig := e.sizeOutlierFigure(ctx, att, task); fig != "" {
-			b.WriteString(fig)
+		for _, cs := range stages {
+			if cs.Role != "critique" || len(cs.Parsed) == 0 {
+				continue
+			}
+			var cr schema.ReviewOut
+			if json.Unmarshal(cs.Parsed, &cr) == nil && strings.TrimSpace(cr.RepairPrompt) != "" {
+				fmt.Fprintf(&b, "\n\n## Critique repair prompt\n\n%s\n", strings.TrimSpace(cr.RepairPrompt))
+			}
 		}
 	}
 	if st.Role == "worker" {
