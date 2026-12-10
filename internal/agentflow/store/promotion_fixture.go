@@ -280,7 +280,7 @@ CREATE TABLE reviews (
 CREATE TABLE "role_candidates" (
   scope TEXT NOT NULL CHECK (scope IN ('global', 'project')),
   project_id TEXT NOT NULL DEFAULT '',
-  role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer', 'planner', 'architect', 'critic', 'compiler', 'resolver', 'merger', 'coordinator')),
+  role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer', 'planner', 'architect', 'critic', 'compiler', 'resolver', 'merger', 'coordinator', 'critique')),
   position INTEGER NOT NULL CHECK (position >= 0),
   backend TEXT NOT NULL REFERENCES backends(name),
   model TEXT NOT NULL,
@@ -317,7 +317,7 @@ CREATE TABLE "stages" (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   attempt INTEGER REFERENCES attempts(id) ON DELETE CASCADE,
   effort INTEGER REFERENCES efforts(id) ON DELETE CASCADE,
-  role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer', 'planner', 'architect', 'critic', 'compiler', 'verify', 'merge', 'cleanup', 'merger', 'coordinator')),
+  role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer', 'planner', 'architect', 'critic', 'compiler', 'verify', 'merge', 'cleanup', 'merger', 'coordinator', 'critique')),
   backend TEXT NOT NULL DEFAULT '',
   model TEXT NOT NULL DEFAULT '',
   lane_job_id TEXT NOT NULL DEFAULT '',

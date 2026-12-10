@@ -297,7 +297,10 @@ func (e *Engine) advanceAttempt(ctx context.Context, c *chain) (bool, error) {
 			return true, err
 		}
 	}
-	if last.Outcome != OutcomePass {
+	// A critique that listed findings is a repair prompt fed to the review, not
+	// a failed attempt: only non-repair, non-pass outcomes (including blocked
+	// and infra) close the attempt here.
+	if last.Outcome != OutcomePass && !(last.Role == "critique" && last.Outcome == OutcomeRepair) {
 		return true, e.fail(ctx, c, failureOf(last))
 	}
 	switch last.Role {
@@ -326,7 +329,10 @@ func (e *Engine) advanceAttempt(ctx context.Context, c *chain) (bool, error) {
 	case "cleanup":
 		return e.afterCleanup(ctx, c, last)
 	case "verify":
-		return e.submitReview(ctx, c, last)
+		if e.shouldCritique(ctx, c) {
+			return e.submitCritique(ctx, c, last)
+		}
+		return e.submitReviewAfterCritique(ctx, c, last)
 	case "reviewer":
 		if isMergeReview(last) {
 			return true, e.afterMergeReview(ctx, c, last)
@@ -336,6 +342,8 @@ func (e *Engine) advanceAttempt(ctx context.Context, c *chain) (bool, error) {
 		return true, e.completeAttempt(ctx, c)
 	case "merger":
 		return e.afterMerger(ctx, c, last)
+	case "critique":
+		return e.afterCritique(ctx, c, last)
 	}
 	return false, fmt.Errorf("stage %d: unexpected role %q in an attempt", last.ID, last.Role)
 }
@@ -398,6 +406,156 @@ func (e *Engine) submitMerge(ctx context.Context, c *chain, last model.Stage) er
 		c.payload(last.QueueHash))
 	return err
 }
+
+// shouldCritique reports whether the task's diff is large enough to earn a
+// critique stage: more than 40 added lines.
+func (e *Engine) shouldCritique(ctx context.Context, c *chain) bool {
+	if e.deps.Git == nil {
+		return false
+	}
+	base, err := os.ReadFile(e.baseCommitFile(c.att.Task))
+	if err != nil {
+		return false
+	}
+	diff, err := e.deps.Git.Diff(ctx, c.proj.RepoPath, c.att.Worktree, strings.TrimSpace(string(base)), 0)
+	if err != nil {
+		return false
+	}
+	added := 0
+	for _, line := range strings.Split(diff, "\n") {
+		if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
+			added++
+		}
+	}
+	return added > 40
+}
+
+// submitCritique queues a critique stage between verify and review for tasks
+// large enough to earn one. Only a green verify gets here.
+func (e *Engine) submitCritique(ctx context.Context, c *chain, last model.Stage) (bool, error) {
+	if !verifyPassed(last) {
+		return true, e.fail(ctx, c, Failure{Kind: FailVerify, Stage: last})
+	}
+	if done, err := e.acceptGapDone(ctx, c, last); err != nil || done {
+		return done, err
+	}
+	pk, reason, err := e.pickBackend(ctx, "critique", c.task, c.proj, c.workerBackend(), c.workerModel())
+	if err != nil || reason != "" {
+		return false, err
+	}
+	if err := e.submit(ctx, c, BackendLane(pk.Backend), "critique", pk.Backend, pk.Model, last.QueueHash); err != nil {
+		return false, err
+	}
+	if c.task.WaitingReason != "" {
+		return true, e.deps.Store.SetWaitingReason(ctx, c.task.ID, "")
+	}
+	return true, nil
+}
+
+// submitReviewAfterCritique submits the reviewer now that any required
+// critique has passed (or was not required). Only a green verify gets here.
+// When no reviewer is eligible the reason is on the task and the next Advance
+// tries again.
+func (e *Engine) submitReviewAfterCritique(ctx context.Context, c *chain, last model.Stage) (bool, error) {
+	if !verifyPassed(last) {
+		return true, e.fail(ctx, c, Failure{Kind: FailVerify, Stage: last})
+	}
+	if done, err := e.acceptGapDone(ctx, c, last); err != nil || done {
+		return done, err
+	}
+	pk, reason, err := e.pickBackend(ctx, "reviewer", c.task, c.proj, c.workerBackend(), c.workerModel())
+	if err != nil || reason != "" {
+		return false, err
+	}
+	if err := e.submit(ctx, c, BackendLane(pk.Backend), "reviewer", pk.Backend, pk.Model, last.QueueHash); err != nil {
+		return false, err
+	}
+	if c.task.WaitingReason != "" {
+		return true, e.deps.Store.SetWaitingReason(ctx, c.task.ID, "")
+	}
+	return true, nil
+}
+
+// submitReviewer queues the reviewer stage for an attempt whose verify (and, when
+// applicable, critique) has already passed. It does not re-check verify, since
+// the caller has already established that.
+func (e *Engine) submitReviewer(ctx context.Context, c *chain, last model.Stage) (bool, error) {
+	pk, reason, err := e.pickBackend(ctx, "reviewer", c.task, c.proj, c.workerBackend(), c.workerModel())
+	if err != nil || reason != "" {
+		return false, err
+	}
+	if err := e.submit(ctx, c, BackendLane(pk.Backend), "reviewer", pk.Backend, pk.Model, last.QueueHash); err != nil {
+		return false, err
+	}
+	if c.task.WaitingReason != "" {
+		return true, e.deps.Store.SetWaitingReason(ctx, c.task.ID, "")
+	}
+	return true, nil
+}
+
+// acceptGapDone reports whether a passing verify on a no-changes acceptance
+// gap task means the task is complete without a reviewer.
+func (e *Engine) acceptGapDone(ctx context.Context, c *chain, last model.Stage) (bool, error) {
+	if c.task.Phase != acceptancePhase || c.noChangesReason() == "" {
+		return false, nil
+	}
+	none, err := e.deps.Git.CleanAt(ctx, c.proj.RepoPath, c.att.Worktree, c.eff.IntegrationBranch)
+	if err != nil {
+		return false, err
+	}
+	if !none {
+		return false, nil
+	}
+	return true, e.completeNoChanges(ctx, c, c.noChangesReason())
+}
+
+
+
+// afterCritique takes the step after a passing critique: straight to review
+// when the critique was clean, or to a repair prompt when it listed findings.
+func (e *Engine) afterCritique(ctx context.Context, c *chain, last model.Stage) (bool, error) {
+	if last.Outcome != OutcomePass && last.Outcome != OutcomeRepair {
+		return true, e.fail(ctx, c, failureOf(last))
+	}
+	if c.critiqueClean(last) {
+		return e.submitReviewer(ctx, c, last)
+	}
+	if err := e.setCritiqueRepairPrompt(ctx, c, last); err != nil {
+		return false, err
+	}
+	return e.submitReviewer(ctx, c, last)
+}
+
+// critiqueClean reports whether a passing critique asked for no changes.
+func (c *chain) critiqueClean(last model.Stage) bool {
+	var out struct {
+		Verdict string `json:"verdict"`
+		Issues  []any  `json:"issues"`
+	}
+	if json.Unmarshal(last.Parsed, &out) != nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(out.Verdict), "pass") && len(out.Issues) == 0
+}
+
+// setCritiqueRepairPrompt validates the critique's repair prompt.
+func (e *Engine) setCritiqueRepairPrompt(ctx context.Context, c *chain, last model.Stage) error {
+	_ = ctx
+	_ = c
+	var out struct {
+		Verdict      string `json:"verdict"`
+		RepairPrompt string `json:"repair_prompt"`
+	}
+	if json.Unmarshal(last.Parsed, &out) != nil || !strings.EqualFold(strings.TrimSpace(out.Verdict), "repair") {
+		return fmt.Errorf("critique stage did not produce a repair prompt")
+	}
+	if strings.TrimSpace(out.RepairPrompt) == "" {
+		return fmt.Errorf("critique stage repair_prompt is empty")
+	}
+	return nil
+}
+
+
 
 // submitReview picks the reviewer now that the work stage has closed (MB6,
 // AT3) and submits the review. Only a green verify gets here (V6). When no
