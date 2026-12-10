@@ -336,7 +336,11 @@ export interface ManagedSeat {
   /** Current stage the seat is working, when known. */
   current_stage?: number | string;
   current?: string;
+  task?: string;
   stage?: number;
+  effort?: number;
+  role?: string;
+  started?: number;
 }
 
 export interface Health {
