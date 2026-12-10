@@ -451,7 +451,7 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64, opts ...any) err
 
 	// Compute the per-task audit before rows are deleted by CleanDeleteRows, so
 	// the store still has the task/attempt/stage rows to read.
-	audit := auditForEffort(ctx, st, tasks)
+	audit := e.auditForEffort(ctx, st, tasks, proj)
 	for i := range audit {
 		audit[i].FinalCommit = releaseCommit
 	}
@@ -595,7 +595,7 @@ func (e *Engine) effortHasRunningStage(ctx context.Context, effort int64) (bool,
 // auditForEffort builds the per-task audit records for a cleaned effort's
 // summary (FR6/AC5). It is best-effort: if a task, attempt or stage cannot be
 // read it is skipped so the cleanup pass still completes.
-func auditForEffort(ctx context.Context, st *store.Store, tasks []model.Task) []CleanTaskAudit {
+func (e *Engine) auditForEffort(ctx context.Context, st *store.Store, tasks []model.Task, proj store.Project) []CleanTaskAudit {
 	out := make([]CleanTaskAudit, 0, len(tasks))
 	for _, t := range tasks {
 		ta, err := st.GetTask(ctx, t.ID)
@@ -624,7 +624,7 @@ func auditForEffort(ctx context.Context, st *store.Store, tasks []model.Task) []
 			}
 			var reviewerBackend, reviewerModel, verdict string
 			var issues []model.Issue
-			var linesAdded int
+			var mergeStage *model.Stage
 			for _, stage := range chain {
 				switch stage.Role {
 				case "worker":
@@ -657,16 +657,17 @@ func auditForEffort(ctx context.Context, st *store.Store, tasks []model.Task) []
 						reviewerModel = att.ReviewerModel
 					}
 				case "merge":
-					// lines added are derived from the merge stage payload when
-					// available; the summary otherwise leaves this zero.
-					_ = stage
+					// The merge stage is where this attempt's work landed, so it is
+					// what the added-line count is derived from below.
+					m := stage
+					mergeStage = &m
 				}
 			}
 			aa.ReviewerBackend = reviewerBackend
 			aa.ReviewerModel = reviewerModel
 			aa.Verdict = verdict
 			aa.Issues = issues
-			aa.LinesAdded = linesAdded
+			aa.LinesAdded = e.attemptLinesAdded(ctx, proj, t.ID, att, mergeStage)
 			audit.Attempts = append(audit.Attempts, aa)
 		}
 		out = append(out, audit)
@@ -674,9 +675,80 @@ func auditForEffort(ctx context.Context, st *store.Store, tasks []model.Task) []
 	return out
 }
 
-// doggedCheck keeps auditForEffort and its helpers reachable so the build
-// retains the import paths the summary uses.
-var _ = auditForEffort
+// attemptLinesAdded is the lines-added-per-attempt datum FR6 stores (AC5): the
+// lines the attempt added, taken from its merge stage payload when that carries
+// a count and otherwise from the merged diff of the attempt's worktree against
+// the integration commit its merge started from. It is best-effort, so a
+// missing worktree, base record or git service leaves the count zero rather
+// than failing the cleanup pass.
+func (e *Engine) attemptLinesAdded(ctx context.Context, proj store.Project, taskID int64, att model.Attempt, merge *model.Stage) int {
+	if merge != nil {
+		if n, ok := mergePayloadLinesAdded(*merge); ok {
+			return n
+		}
+	}
+	if e.deps.Git == nil || strings.TrimSpace(att.Worktree) == "" {
+		return 0
+	}
+	base := e.attemptMergeBase(taskID, merge)
+	if base == "" {
+		return 0
+	}
+	diff, err := e.deps.Git.Diff(ctx, proj.RepoPath, att.Worktree, base, 0)
+	if err != nil {
+		return 0
+	}
+	return countAddedLines(diff)
+}
+
+// attemptMergeBase returns the integration commit the attempt's merge started
+// from: the merge stage's pre_merge.json record when it has one, else the
+// commit the task's worktree was forked from.
+func (e *Engine) attemptMergeBase(taskID int64, merge *model.Stage) string {
+	if merge != nil {
+		if b, err := os.ReadFile(e.preMergeFile(merge.ID)); err == nil {
+			var pm preMerge
+			if json.Unmarshal(b, &pm) == nil && strings.TrimSpace(pm.Commit) != "" {
+				return strings.TrimSpace(pm.Commit)
+			}
+		}
+	}
+	if b, err := os.ReadFile(e.baseCommitFile(taskID)); err == nil {
+		return strings.TrimSpace(string(b))
+	}
+	return ""
+}
+
+// mergePayloadLinesAdded reads a lines_added count out of a merge stage's
+// parsed payload (or its raw output when the parsed payload is empty).
+func mergePayloadLinesAdded(st model.Stage) (int, bool) {
+	payload := st.Parsed
+	if len(payload) == 0 && strings.TrimSpace(st.RawOutput) != "" {
+		payload = json.RawMessage(st.RawOutput)
+	}
+	if len(payload) == 0 {
+		return 0, false
+	}
+	var m struct {
+		LinesAdded int `json:"lines_added"`
+	}
+	if json.Unmarshal(payload, &m) != nil || m.LinesAdded <= 0 {
+		return 0, false
+	}
+	return m.LinesAdded, true
+}
+
+// countAddedLines counts a unified diff's added lines: the "+" lines that are
+// not the "+++" file header, the same measure shouldCritique uses.
+func countAddedLines(diff string) int {
+	added := 0
+	for _, line := range strings.Split(diff, "\n") {
+		if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
+			added++
+		}
+	}
+	return added
+}
 
 // CleanEffortOptions carries an explicit manual-clean request.
 type CleanEffortOptions struct {
