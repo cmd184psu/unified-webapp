@@ -1,0 +1,124 @@
+package seat
+
+import (
+	"context"
+	"os"
+	"testing"
+
+	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
+)
+
+func TestIdleStateClassifiesScreens(t *testing.T) {
+	prof := Freebuff()
+	idleScreen, _ := osReadFile(t, "testdata/screens/idle.txt")
+	workingScreen, _ := osReadFile(t, "testdata/screens/working.txt")
+	if !IdleState(prof, idleScreen) {
+		t.Fatal("idle screen should be idle")
+	}
+	if IdleState(prof, workingScreen) {
+		t.Fatal("working screen should not be idle")
+	}
+}
+
+func TestContextUseParsesAndReports(t *testing.T) {
+	prof := Profile{ContextUsePattern: `context:\s*(\d+)%`}
+	if got, ok := ContextUse(prof, "status\ncontext: 85%\n"); !ok || got != 85 {
+		t.Fatalf("got %d %v, want 85 true", got, ok)
+	}
+	if _, ok := ContextUse(prof, "no context here"); ok {
+		t.Fatal("expected no match")
+	}
+	if _, ok := ContextUse(Profile{}, "context: 85%"); ok {
+		t.Fatal("empty pattern should not match")
+	}
+}
+
+func TestResetToIdleSendsResetWhenIdle(t *testing.T) {
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	ctx := context.Background()
+	if err := fm.Create(ctx, mux.Spec{Name: "s", Argv: []string{"/bin/sh", "-c", "printf 'Enter a coding task\\n'; sleep 30"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "idle screen", func() bool {
+		s, _ := fm.Capture(ctx, "s", 0)
+		return IdleState(Freebuff(), s)
+	})
+	prof := Freebuff() // ResetCommand "/new", ContextUseLimit 0
+	if err := ResetToIdle(ctx, fm, "s", prof); err != nil {
+		t.Fatal(err)
+	}
+	typed := fm.TypedInto("s")
+	if len(typed) < 2 || typed[0] != "/new" || typed[1] != "<Enter>" {
+		t.Fatalf("typed %v, want /new then Enter", typed)
+	}
+}
+
+func TestResetToIdleSendsNothingWhenWorking(t *testing.T) {
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	ctx := context.Background()
+	if err := fm.Create(ctx, mux.Spec{Name: "s", Argv: []string{"/bin/sh", "-c", "printf 'working...   12s   Esc\\n'; sleep 30"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "working screen", func() bool {
+		s, _ := fm.Capture(ctx, "s", 0)
+		return s != ""
+	})
+	prof := Freebuff()
+	if err := ResetToIdle(ctx, fm, "s", prof); err != nil {
+		t.Fatal(err)
+	}
+	if typed := fm.TypedInto("s"); len(typed) != 0 {
+		t.Fatalf("typed %v into a working seat", typed)
+	}
+}
+
+func TestResetToIdleRespectsContextUseLimit(t *testing.T) {
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	ctx := context.Background()
+	if err := fm.Create(ctx, mux.Spec{Name: "s", Argv: []string{"/bin/sh", "-c", "printf 'Enter a coding task\\ncontext: 90%%\\n'; sleep 30"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "idle screen", func() bool {
+		s, _ := fm.Capture(ctx, "s", 0)
+		return IdleState(Freebuff(), s)
+	})
+	prof := Freebuff()
+	prof.ContextUsePattern = `context:\s*(\d+)%`
+	prof.ContextUseLimit = 50
+	if err := ResetToIdle(ctx, fm, "s", prof); err != nil {
+		t.Fatal(err)
+	}
+	if typed := fm.TypedInto("s"); len(typed) == 0 {
+		t.Fatal("expected a reset when context use is over the limit")
+	}
+
+	// under the limit: no reset
+	fm2 := &mux.Fake{}
+	t.Cleanup(fm2.KillAll)
+	if err := fm2.Create(ctx, mux.Spec{Name: "s2", Argv: []string{"/bin/sh", "-c", "printf 'Enter a coding task\\ncontext: 10%%\\n'; sleep 30"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "idle screen", func() bool {
+		s, _ := fm2.Capture(ctx, "s2", 0)
+		return IdleState(Freebuff(), s)
+	})
+	prof2 := prof
+	if err := ResetToIdle(ctx, fm2, "s2", prof2); err != nil {
+		t.Fatal(err)
+	}
+	if typed := fm2.TypedInto("s2"); len(typed) != 0 {
+		t.Fatalf("typed %v under the limit", typed)
+	}
+}
+
+func osReadFile(t *testing.T, p string) (string, error) {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b), nil
+}
