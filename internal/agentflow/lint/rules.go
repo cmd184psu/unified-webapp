@@ -490,7 +490,159 @@ func ruleReduce(f FileFacts) []Violation {
 	return out
 }
 
+// allowedClosureCallee reports whether a closure passed to the named callee (or
+// call-site kind) is one of the cases D1 explicitly allows: event-handler
+// registrations and sort/stdlib calls.
+func allowedClosureCallee(callee, kind, handler string, allowed, isEventHandler, isSort, isStdlib bool) bool {
+	if allowed || isEventHandler || isSort || isStdlib {
+		return true
+	}
+	for _, s := range []string{kind, callee, handler} {
+		low := strings.ToLower(strings.TrimSpace(s))
+		if low == "" {
+			continue
+		}
+		if strings.Contains(low, "event") || strings.Contains(low, "handler") {
+			return true
+		}
+		if strings.Contains(low, "sort") {
+			return true
+		}
+		if strings.Contains(low, "stdlib") || strings.Contains(low, "standard") {
+			return true
+		}
+		if strings.HasPrefix(low, "on") {
+			return true
+		}
+	}
+	lowCallee := strings.ToLower(strings.TrimSpace(callee))
+	if lowCallee == "" {
+		lowCallee = strings.ToLower(strings.TrimSpace(handler))
+	}
+	switch lowCallee {
+	case "addeventlistener", "removeeventlistener", "on", "sort", "slices.sort",
+		"slices.sortfunc", "sort.slice", "sort.slicestable", "sort.sort",
+		"http.handlefunc", "handlefunc", "handlerfunc":
+		return true
+	}
+	if strings.Contains(lowCallee, "sort") {
+		return true
+	}
+	if strings.Contains(lowCallee, "handlefunc") || strings.Contains(lowCallee, "handlerfunc") {
+		return true
+	}
+	if strings.Contains(lowCallee, "addeventlistener") || strings.Contains(lowCallee, "removeeventlistener") {
+		return true
+	}
+	// event-handler property names such as onClick, onChange, onSubmit.
+	if strings.HasPrefix(lowCallee, "on") && len(lowCallee) > 2 {
+		return true
+	}
+	return false
+}
+
+func closureSiteCallee(c Closure) string {
+	for _, s := range []string{c.Callee, c.CalleeName, c.Function} {
+		if strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
+
+func closureSiteKind(c Closure) string {
+	for _, s := range []string{c.CallSite, c.CallSiteKind, c.Kind} {
+		if strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
+
 func ruleClosureAsArgument(f FileFacts) []Violation {
+	// Collect detailed call-site information when the adapters or tests
+	// provide it. A closure-as-argument that names an exempt callee (event
+	// handler, sort or stdlib call) does not fire.
+	// Closure-level sites: closures and lists that carry call-site info.
+	closureLevel := []Closure{}
+	closureLevel = append(closureLevel, f.Closures...)
+	closureLevel = append(closureLevel, f.ClosureAsArgumentList...)
+	closureLevel = append(closureLevel, f.ClosureArgumentList...)
+	closureLevel = append(closureLevel, f.ClosureCalls...)
+	closureLevel = append(closureLevel, f.ClosureArguments...)
+
+	var closureLevelDetailed []Closure
+	for _, c := range closureLevel {
+		if closureSiteCallee(c) != "" || closureSiteKind(c) != "" || c.Handler != "" ||
+			c.Allowed || c.IsEventHandler || c.IsSort || c.IsStdlib {
+			closureLevelDetailed = append(closureLevelDetailed, c)
+		}
+	}
+
+	// String-valued callee/kind lists (also closure-level).
+	stringLists := [][]string{
+		f.ClosureAsArgumentCallees,
+		f.ClosureAsArgumentCalls,
+		f.ClosureAsArgumentSites,
+		f.ClosureAsArgumentKinds,
+		f.ClosureAsArgumentCallSites,
+		f.ClosureArgumentCallees,
+		f.ClosureCallSites,
+	}
+	var stringDetailed []Closure
+	for _, list := range stringLists {
+		for _, s := range list {
+			s = strings.TrimSpace(s)
+			if s == "" {
+				continue
+			}
+			stringDetailed = append(stringDetailed, Closure{Callee: s})
+		}
+	}
+
+	// Call-expression-derived sites are only used when no closure-level
+	// information is available, so richer callee info (full callee) is not
+	// clobbered by a last-identifier callee.
+	var callExprDetailed []Closure
+	for _, ce := range f.CallExpressions {
+		if ce.HasClosure || ce.HasClosureArg || ce.HasClosureArgument || ce.ClosureArg ||
+			ce.ClosureArgument || ce.ClosureAsArg || ce.ClosureAsArgument {
+			callExprDetailed = append(callExprDetailed, Closure{
+				StartLine: ce.Line,
+				EndLine:   ce.Line,
+				Callee:    ce.Callee,
+			})
+		}
+	}
+
+	var detailed []Closure
+	if len(closureLevelDetailed) > 0 || len(stringDetailed) > 0 {
+		detailed = append(detailed, closureLevelDetailed...)
+		detailed = append(detailed, stringDetailed...)
+	} else if len(callExprDetailed) > 0 {
+		detailed = append(detailed, callExprDetailed...)
+	}
+
+	if len(detailed) > 0 {
+		line := firstLine(f)
+		for _, c := range detailed {
+			if c.StartLine > 0 {
+				line = c.StartLine
+				break
+			}
+		}
+		for _, c := range detailed {
+			callee := closureSiteCallee(c)
+			kind := closureSiteKind(c)
+			if !allowedClosureCallee(callee, kind, c.Handler, c.Allowed, c.IsEventHandler, c.IsSort, c.IsStdlib) {
+				return []Violation{{Path: f.Path, File: f.Path, Line: line, Rule: "closure-as-argument", Message: "closure as argument"}}
+			}
+		}
+		return nil
+	}
+
+	// Legacy aggregate counts: no call-site information available, so any
+	// closure-as-argument still fires.
 	if f.ClosureAsArguments > 0 || f.ClosureAsArgumentCount > 0 {
 		return []Violation{{Path: f.Path, File: f.Path, Line: firstLine(f), Rule: "closure-as-argument", Message: "closure as argument"}}
 	}

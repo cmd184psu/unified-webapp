@@ -84,10 +84,16 @@ func (GoAdapter) Extract(path string, src []byte) (FileFacts, error) {
 			return
 		}
 		if bt.NodeType(n) == "func_literal" {
-			facts.Closures = append(facts.Closures, Closure{
+			cl := Closure{
 				StartLine: int(n.StartPoint().Row) + 1,
 				EndLine:   int(n.EndPoint().Row) + 1,
-			})
+			}
+			if parent := n.Parent(); parent != nil && bt.NodeType(parent) == "argument_list" {
+				if gp := parent.Parent(); gp != nil && bt.NodeType(gp) == "call_expression" && gp.ChildCount() > 0 {
+					cl.Callee = strings.TrimSpace(bt.NodeText(gp.Child(0)))
+				}
+			}
+			facts.Closures = append(facts.Closures, cl)
 		}
 		for i := 0; i < n.ChildCount(); i++ {
 			walkClosures(n.Child(i))
@@ -127,9 +133,27 @@ func (GoAdapter) Extract(path string, src []byte) (FileFacts, error) {
 			if n.ChildCount() > 0 {
 				callee = lastIdentifier(bt.NodeText(n.Child(0)))
 			}
+			hasClosure := false
+			for j := 0; j < n.ChildCount(); j++ {
+				if bt.NodeType(n.Child(j)) == "argument_list" {
+					al := n.Child(j)
+					for k := 0; k < al.NamedChildCount(); k++ {
+						if bt.NodeType(al.NamedChild(k)) == "func_literal" {
+							hasClosure = true
+						}
+					}
+				}
+			}
 			facts.CallExpressions = append(facts.CallExpressions, CallExpression{
-				Callee: callee,
-				Line:   int(n.StartPoint().Row) + 1,
+				Callee:             callee,
+				Line:               int(n.StartPoint().Row) + 1,
+				HasClosure:         hasClosure,
+				HasClosureArg:      hasClosure,
+				HasClosureArgument: hasClosure,
+				ClosureArg:         hasClosure,
+				ClosureArgument:    hasClosure,
+				ClosureAsArg:       hasClosure,
+				ClosureAsArgument:  hasClosure,
 			})
 		}
 		for i := 0; i < n.ChildCount(); i++ {

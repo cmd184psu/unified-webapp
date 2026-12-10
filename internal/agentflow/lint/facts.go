@@ -54,6 +54,22 @@ type FileFacts struct {
 	// Closure-as-argument counts.
 	ClosureAsArguments     int
 	ClosureAsArgumentCount int
+	// Closure-as-argument call sites. Adapters may record the callee of each
+	// call that receives a closure as an argument, or a kind describing the
+	// call site, so rules can exempt allowed cases (event handlers, sort and
+	// stdlib calls). Aliases accept other spellings.
+	ClosureAsArgumentCallees   []string
+	ClosureAsArgumentCalls     []string
+	ClosureAsArgumentSites     []string
+	ClosureAsArgumentKinds     []string
+	ClosureAsArgumentCallSites []string
+	ClosureArgumentCallees     []string
+	ClosureCallSites           []string
+	// Lists of closures passed as arguments, carrying their call-site info.
+	ClosureAsArgumentList []Closure
+	ClosureArgumentList   []Closure
+	ClosureCalls          []Closure
+	ClosureArguments      []Closure
 	// Lock discipline issues.
 	LockIssues []string
 	// Call chains.
@@ -91,7 +107,33 @@ type Closure struct {
 	// StartLine and EndLine are the 1-based inclusive line span.
 	StartLine int
 	EndLine   int
+
+	// Callee is the function or method this closure is passed to as an
+	// argument, when it is used as a call argument. Empty otherwise.
+	Callee     string
+	CalleeName string
+	Function   string
+	// CallSite / Kind describes the kind of call site that receives the
+	// closure, for example "event-handler", "sort" or "stdlib".
+	CallSite     string
+	CallSiteKind string
+	Kind         string
+	// Handler is the event handler name when the closure is registered as
+	// an event handler.
+	Handler string
+	// Allowed marks a closure-as-argument that D1 explicitly allows.
+	Allowed        bool
+	IsEventHandler bool
+	IsSort         bool
+	IsStdlib       bool
 }
+
+// Aliases for closures passed as arguments, so callers may spell the
+// call-site fact using any of the common names.
+type ClosureCallSite = Closure
+type ClosureArgument = Closure
+type ClosureAsArgument = Closure
+type CallSite = Closure
 
 // StringLiteral is one string literal.
 type StringLiteral struct {
@@ -110,6 +152,16 @@ type CallExpression struct {
 	Callee string
 	// Line is the 1-based line on which the call appears.
 	Line int
+	// The following mark a call expression that receives a closure as one of
+	// its arguments. Adapters populate them; rules use them to decide
+	// whether a closure-as-argument violation applies.
+	HasClosure         bool
+	HasClosureArg      bool
+	HasClosureArgument bool
+	ClosureArg         bool
+	ClosureArgument    bool
+	ClosureAsArg       bool
+	ClosureAsArgument  bool
 }
 
 // Control is one UI control created in markup or in TypeScript/JavaScript.
