@@ -16,6 +16,8 @@ Answer three questions an experienced engineer would ask of this change:
 
 ## Rules
 
+{{STANDARDS}}
+
 - The runner's verification report is ground truth for what it checked. Never claim a defect a passing check directly refutes.
 - Wording and style preferences are "minor" and never a reason to repair on their own.
 - Back every point with evidence: quote the exact line from the FILES section. If you cannot quote it, it is not a finding.
