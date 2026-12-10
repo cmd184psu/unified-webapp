@@ -159,14 +159,50 @@ func Structural(ctx context.Context, in Input) (VerifyReport, error) {
 	}
 	rep.Checks = append(rep.Checks, parse, markers)
 
+	// FR10: the lint stage applies the worktree's exceptions list (listed
+	// violations are ignored), fails when the list has gone stale, and refuses
+	// a task that adds an entry without owner approval.
+	violations := agentflowlint.LintDiff(changedDiff(ctx, in.GitDir, root, in.BaseCommit, files))
+	exceptionsRel := exceptionsFile(root)
+	worktreeExceptions := headExceptions(root, exceptionsRel)
+	baseList := baseExceptions(ctx, in.GitDir, root, in.BaseCommit, exceptionsRel)
+	relevantList := relevantExceptions(worktreeExceptions, files)
+
 	lintCheck := Check{Name: CheckLint, Pass: true}
-	for _, v := range agentflowlint.LintDiff(changedDiff(ctx, in.GitDir, root, in.BaseCommit, files)) {
+	reported := violations
+	if len(worktreeExceptions) > 0 {
+		reported = agentflowlint.ApplyExceptions(violations, worktreeExceptions)
+	}
+	for _, v := range reported {
 		f := v.File
 		if f == "" {
 			f = v.Path
 		}
 		lintCheck.Pass = false
 		lintCheck.Details = append(lintCheck.Details, fmt.Sprintf("%s:%d: %s", f, v.Line, v.Rule))
+	}
+	if len(relevantList) > 0 {
+		// An entry that was already stale at base is not this attempt's
+		// doing; only the ones its change made stale are failed.
+		alreadyStale := map[string]bool{}
+		for _, e := range agentflowlint.StaleExceptions(baseFileViolations(ctx, in.GitDir, root, in.BaseCommit, files), relevantList) {
+			alreadyStale[e.Identity()] = true
+		}
+		for _, e := range agentflowlint.StaleExceptions(worktreeFileViolations(root, files), relevantList) {
+			if alreadyStale[e.Identity()] {
+				continue
+			}
+			lintCheck.Pass = false
+			lintCheck.Details = append(lintCheck.Details, "stale exception entry: "+e.Raw)
+		}
+	}
+	if agentflowlint.RejectsAddedEntries(baseList, worktreeExceptions) {
+		lintCheck.Pass = false
+		if err := agentflowlint.CheckExceptionChanges(baseList, worktreeExceptions); err != nil {
+			lintCheck.Details = append(lintCheck.Details, err.Error())
+		} else {
+			lintCheck.Details = append(lintCheck.Details, "the task adds an exception entry without owner approval")
+		}
 	}
 	rep.Checks = append(rep.Checks, lintCheck)
 
@@ -437,4 +473,105 @@ func changedDiff(ctx context.Context, gitDir, root, base string, files []string)
 		}
 	}
 	return b.String()
+}
+
+// The two places a worktree's exceptions list may live; the root one wins.
+const (
+	exceptionsAtRoot = "exceptions.txt"
+	exceptionsInLint = "internal/agentflow/lint/exceptions.txt"
+)
+
+// exceptionsFile returns the worktree-relative path of the exceptions list,
+// preferring one at the worktree root.
+func exceptionsFile(root string) string {
+	if fi, err := os.Stat(filepath.Join(root, filepath.FromSlash(exceptionsAtRoot))); err == nil && !fi.IsDir() {
+		return exceptionsAtRoot
+	}
+	return exceptionsInLint
+}
+
+// headExceptions loads the exceptions list as the worktree has it. An absent or
+// unreadable list means no exceptions, which is not an error here.
+func headExceptions(root, rel string) agentflowlint.Exceptions {
+	ex, err := agentflowlint.LoadExceptions(filepath.Join(root, filepath.FromSlash(rel)))
+	if err != nil {
+		return agentflowlint.Exceptions{}
+	}
+	return agentflowlint.Exceptions(ex)
+}
+
+// baseExceptions loads the exceptions list as it was at base. A file absent at
+// base means the base had no exceptions.
+func baseExceptions(ctx context.Context, gitDir, root, base, rel string) agentflowlint.Exceptions {
+	out, err := git(ctx, gitDir, root, "show", base+":"+rel)
+	if err != nil {
+		return agentflowlint.Exceptions{}
+	}
+	return agentflowlint.Exceptions(agentflowlint.ParseExceptions(string(out)))
+}
+
+// baseFileViolations lints the base version of each changed file in full, so
+// the exceptions that attempt receives can be judged stale only when its own
+// change made them so.
+func baseFileViolations(ctx context.Context, gitDir, root, base string, files []string) []agentflowlint.Violation {
+	var out []agentflowlint.Violation
+	for _, f := range files {
+		ex := agentflowlint.ExtractorForPath(f)
+		if ex == nil {
+			continue
+		}
+		src, err := git(ctx, gitDir, root, "show", base+":"+f)
+		if err != nil {
+			continue
+		}
+		facts, err := ex.Extract(f, src)
+		if err != nil {
+			continue
+		}
+		out = append(out, agentflowlint.Lint(facts)...)
+	}
+	return out
+}
+
+// worktreeFileViolations lints the changed files as the worktree has them, the
+// head side of the same comparison.
+func worktreeFileViolations(root string, files []string) []agentflowlint.Violation {
+	var out []agentflowlint.Violation
+	for _, f := range files {
+		ex := agentflowlint.ExtractorForPath(f)
+		if ex == nil {
+			continue
+		}
+		data, ok, _ := readCapped(filepath.Join(root, filepath.FromSlash(f)))
+		if !ok {
+			continue
+		}
+		facts, err := ex.Extract(f, data)
+		if err != nil {
+			continue
+		}
+		out = append(out, agentflowlint.Lint(facts)...)
+	}
+	return out
+}
+
+// relevantExceptions keeps the entries naming a file this attempt changed: the
+// diff lint reports nothing about untouched files, so only these can be judged
+// stale.
+func relevantExceptions(entries agentflowlint.Exceptions, files []string) agentflowlint.Exceptions {
+	changed := make(map[string]bool, len(files))
+	for _, f := range files {
+		changed[f] = true
+	}
+	out := agentflowlint.Exceptions{}
+	for _, e := range entries {
+		path := e.Path
+		if path == "" {
+			path = e.File
+		}
+		if changed[path] {
+			out = append(out, e)
+		}
+	}
+	return out
 }
