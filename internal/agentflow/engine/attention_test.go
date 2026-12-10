@@ -3,15 +3,58 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 	"cmd184psu/unified-webapp/internal/agentflow/verify"
 )
+
+// sizeOutlierBase creates a repository with one commit and gives the engine a
+// real git service over a fresh data dir, so size figures come from task diffs.
+func sizeOutlierBase(t *testing.T, h *harness) string {
+	t.Helper()
+	repo := t.TempDir()
+	gitT(t, repo, "init", "-q", "-b", "main")
+	writeFile(t, filepath.Join(repo, "README"), "readme\n")
+	gitT(t, repo, "add", "-A")
+	gitT(t, repo, "commit", "-q", "-m", "initial")
+	dataDir := t.TempDir()
+	git, err := gitsvc.New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.tweak = func(d *Deps) { d.Git, d.DataDir = git, dataDir }
+	h.start()
+	t.Cleanup(h.eng.Close)
+	return repo
+}
+
+// taskDiffWorktree gives a task a detached worktree whose only change is the
+// added file content, and records it as the task's attempt worktree with the
+// commit it was forked from as its base.
+func taskDiffWorktree(t *testing.T, h *harness, repo string, task model.Task, content string) {
+	t.Helper()
+	ctx := context.Background()
+	wt := filepath.Join(h.eng.deps.Git.WorktreeRoot(), fmt.Sprintf("size-%d", task.ID))
+	gitT(t, repo, "worktree", "add", "-q", "--detach", wt, "HEAD")
+	writeFile(t, filepath.Join(wt, "added.txt"), content)
+	if _, err := h.st.StartAttempt(ctx, task.ID, model.AttemptNormal, wt, "m1"); err != nil {
+		t.Fatal(err)
+	}
+	base := gitT(t, repo, "rev-parse", "HEAD")
+	path := h.eng.baseCommitFile(task.ID)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, path, base+"\n")
+}
 
 func TestAttentionReleaseBlockedCarriesReason(t *testing.T) {
 	ctx := context.Background()
@@ -208,10 +251,8 @@ func TestAttentionSharedVerifyFingerprint(t *testing.T) {
 func TestAttentionSizeOutlier(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
-	h.start()
+	repo := sizeOutlierBase(t, h)
 	st := h.st
-	repo := t.TempDir()
-	gitT(t, repo, "init", "-q", "-b", "main")
 	if err := st.CreateProject(ctx, "t", store.Project{Slug: "proj", RepoPath: repo, ModelScope: "any"}); err != nil {
 		t.Fatal(err)
 	}
@@ -235,6 +276,20 @@ func TestAttentionSizeOutlier(t *testing.T) {
 	}
 	if _, err := st.ApproveQueue(ctx, "t", ef.ID, q.Hash); err != nil {
 		t.Fatal(err)
+	}
+	tasks, err := st.ListTasks(ctx, ef.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tk := range tasks {
+		switch tk.Key {
+		case "T1":
+			taskDiffWorktree(t, h, repo, tk, strings.Repeat("x\n", 10))
+		case "T2":
+			taskDiffWorktree(t, h, repo, tk, strings.Repeat("y\n", 10))
+		case "T3":
+			taskDiffWorktree(t, h, repo, tk, strings.Repeat("z\n", 200))
+		}
 	}
 
 	set, _ := st.EffectiveSettings(ctx, "proj")

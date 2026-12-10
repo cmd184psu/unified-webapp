@@ -2,8 +2,6 @@ package engine
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -57,15 +55,11 @@ func TestAnUnparseableSeatReviewIsReadAgain(t *testing.T) {
 // figure and asks what could be deleted.
 func TestReviewerPromptCarriesSizeOutlierFigure(t *testing.T) {
 	h := newHarness(t)
-	h.start()
+	repo := sizeOutlierBase(t, h)
 	ctx := context.Background()
 	if _, err := h.st.GetBackend(ctx, "alpha"); err != nil {
 		h.mustAdd("alpha", 1)
 		h.mustResume()
-	}
-	repo := t.TempDir()
-	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
-		t.Fatal(err)
 	}
 	slug := "sizetest"
 	if err := h.st.CreateProject(ctx, "t", store.Project{Slug: slug, RepoPath: repo, ModelScope: "any"}); err != nil {
@@ -92,15 +86,21 @@ func TestReviewerPromptCarriesSizeOutlierFigure(t *testing.T) {
 	}
 	var huge model.Task
 	for _, tk := range tasks {
-		if tk.Key == "T3" {
+		switch tk.Key {
+		case "T1":
+			taskDiffWorktree(t, h, repo, tk, strings.Repeat("x\n", 10))
+		case "T2":
+			taskDiffWorktree(t, h, repo, tk, strings.Repeat("y\n", 10))
+		case "T3":
 			huge = tk
+			taskDiffWorktree(t, h, repo, tk, strings.Repeat("z\n", 200))
 		}
 	}
-	wt := t.TempDir()
-	att, err := h.st.StartAttempt(ctx, huge.ID, model.AttemptNormal, wt, "m1")
-	if err != nil {
-		t.Fatal(err)
+	atts, err := h.st.ListAttempts(ctx, huge.ID)
+	if err != nil || len(atts) == 0 {
+		t.Fatalf("attempts = %v, %v", atts, err)
 	}
+	att := atts[len(atts)-1]
 	sg, err := h.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "reviewer", Backend: "alpha", Model: "m1", QueueHash: q.Hash})
 	if err != nil {
 		t.Fatal(err)

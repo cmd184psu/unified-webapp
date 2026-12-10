@@ -818,20 +818,16 @@ func (e *Engine) sizeOutlierFigure(ctx context.Context, att model.Attempt, task 
 	if err != nil {
 		return ""
 	}
-	addedLines := func(t model.Task) int {
-		p := t.Prompt
-		if p == "" {
-			return 0
-		}
-		n := strings.Count(p, "\n")
-		if !strings.HasSuffix(p, "\n") {
-			n++
-		}
-		return n
+	project, err := e.deps.Store.GetEffortProject(ctx, effort)
+	if err != nil {
+		return ""
+	}
+	addedLinesFromDiff := func(t model.Task) int {
+		return e.taskAddedDiffLines(ctx, project, effort, t)
 	}
 	vals := make([]int, 0, len(tasks))
 	for _, t := range tasks {
-		vals = append(vals, addedLines(t))
+		vals = append(vals, addedLinesFromDiff(t))
 	}
 	sort.Ints(vals)
 	median := 0
@@ -845,7 +841,7 @@ func (e *Engine) sizeOutlierFigure(ctx context.Context, att model.Attempt, task 
 	if median <= 0 {
 		return ""
 	}
-	al := addedLines(task)
+	al := addedLinesFromDiff(task)
 	if al < 150 || !(al > 3*median) {
 		return ""
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,6 +16,49 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 	"cmd184psu/unified-webapp/internal/agentflow/verify"
 )
+
+// taskAddedDiffLines counts the lines task t added, from its worktree's diff
+// against the base commit it was forked from. The worktree is the task's last
+// attempt worktree, falling back to its task worktree path. It returns 0 when
+// the figure cannot be computed (no git service, no base commit, diff error).
+func (e *Engine) taskAddedDiffLines(ctx context.Context, project string, effort int64, t model.Task) int {
+	if e.deps.Git == nil {
+		return 0
+	}
+	baseBytes, err := os.ReadFile(e.baseCommitFile(t.ID))
+	base := strings.TrimSpace(string(baseBytes))
+	if err != nil || base == "" {
+		base = ""
+		if f, ferr := e.deps.Store.GetEffort(ctx, effort); ferr == nil {
+			base = f.BaseCommit
+		}
+	}
+	if base == "" {
+		return 0
+	}
+	proj, err := e.deps.Store.GetProject(ctx, project)
+	if err != nil {
+		return 0
+	}
+	var worktree string
+	if atts, aerr := e.deps.Store.ListAttempts(ctx, t.ID); aerr == nil && len(atts) > 0 {
+		worktree = atts[len(atts)-1].Worktree
+	}
+	if worktree == "" {
+		worktree = e.taskWorktreePath(project, effort, t)
+	}
+	diff, err := e.deps.Git.Diff(ctx, proj.RepoPath, worktree, base, 0)
+	if err != nil {
+		return 0
+	}
+	var n int
+	for _, line := range strings.Split(diff, "\n") {
+		if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
+			n++
+		}
+	}
+	return n
+}
 
 // AttentionItem is one thing that has stopped on its own and needs the owner:
 // a draft, plan or compile that gave up, a task that exhausted its attempts, a
@@ -439,23 +483,15 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 				add("stalled", "", msg, time.Time{})
 			}
 		}
-		// Size outlier: a task whose added lines exceed three times the median of
+		// Size outlier: a task whose added diff lines exceed three times the median of
 		// the effort's tasks and at least 150 lines raises one attention item.
 		{
-			addedLines := func(t model.Task) int {
-				p := t.Prompt
-				if p == "" {
-					return 0
-				}
-				n := strings.Count(p, "\n")
-				if !strings.HasSuffix(p, "\n") {
-					n++
-				}
-				return n
+			addedLinesFromDiff := func(t model.Task) int {
+				return e.taskAddedDiffLines(ctx, project, ef.ID, t)
 			}
 			vals := make([]int, 0, len(tasks))
 			for _, t := range tasks {
-				vals = append(vals, addedLines(t))
+				vals = append(vals, addedLinesFromDiff(t))
 			}
 			sort.Ints(vals)
 			median := 0
@@ -468,7 +504,7 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 			}
 			if median > 0 {
 				for _, t := range tasks {
-					al := addedLines(t)
+					al := addedLinesFromDiff(t)
 					if al >= 150 && al > 3*median {
 						add("size_outlier", t.Key, fmt.Sprintf("%s %q is %d added lines, over 3x the median (%d)", t.Key, t.Title, al, median), time.Time{})
 					}
