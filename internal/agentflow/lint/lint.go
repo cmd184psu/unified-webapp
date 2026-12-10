@@ -2,6 +2,7 @@
 package lint
 
 import (
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -40,6 +41,14 @@ func LintDiff(diff string) []Violation {
 			if err == nil {
 				findings = append(findings, Lint(facts)...)
 			}
+		} else if currentPath != "" && IsUncheckedPath(currentPath) && isLintCodePath(currentPath) {
+			findings = append(findings, Violation{
+				Path:    currentPath,
+				File:    currentPath,
+				Line:    1,
+				Rule:    "unchecked",
+				Message: "unchecked",
+			})
 		}
 		currentPath = ""
 		content = nil
@@ -130,6 +139,19 @@ func LintDiff(diff string) []Violation {
 }
 
 func LintDiffBytes(diff []byte) []Violation { return LintDiff(string(diff)) }
+
+// isLintCodePath reports whether path is a source-code file that the lint
+// considers in scope for unchecked reporting: a code file with no grammar
+// adapter. Non-code files (docs, config, data) are ignored, not unchecked.
+func isLintCodePath(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".go", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".mts",
+		".py", ".cs", ".rs", ".java", ".kt", ".swift", ".rb", ".php",
+		".c", ".cpp", ".cc", ".h", ".hpp":
+		return true
+	}
+	return false
+}
 
 // ruleDuplicateHandler flags a control that reuses a handler already bound to
 // another control (a second button on an existing handler).

@@ -158,4 +158,18 @@ func TestSpikePythonUnchecked(t *testing.T) {
 	if LanguageFromPath("foo.py") != "" {
 		t.Fatalf("language: %q", LanguageFromPath("foo.py"))
 	}
+	diff := "diff --git a/foo.py b/foo.py\n--- /dev/null\n+++ b/foo.py\n@@ -0,0 +1 @@\n+print('hi')\n"
+	got := LintDiff(diff)
+	if len(got) == 0 {
+		t.Fatal("python file should be reported unchecked")
+	}
+	found := false
+	for _, v := range got {
+		if v.Rule == "unchecked" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("unchecked violation missing: %+v", got)
+	}
 }
