@@ -174,13 +174,12 @@ func extractTS(path string, src []byte, language string) (FileFacts, error) {
 		}
 
 		// Controls with handlers (TSX/JSX).
-		if kind, handler, label, ok := jsxControl(n, lang, src); ok {
-			facts.Controls = append(facts.Controls, Control{
-				Kind:    kind,
-				Handler: handler,
-				Label:   label,
-				Line:    startLine,
-			})
+		if control, ok := jsxControl(n, lang, src); ok {
+			control.Line = startLine
+			facts.Controls = append(facts.Controls, control)
+			if control.Style != "" {
+				facts.StyleAttributes = append(facts.StyleAttributes, control.Style)
+			}
 		}
 
 		for i := 0; i < n.ChildCount(); i++ {
@@ -267,13 +266,12 @@ func extractTS(path string, src []byte, language string) (FileFacts, error) {
 			}
 		}
 
-		if kind, handler, label, ok := jsxControl(n, lang, src); ok {
-			facts.Controls = append(facts.Controls, Control{
-				Kind:    kind,
-				Handler: handler,
-				Label:   label,
-				Line:    startLine,
-			})
+		if control, ok := jsxControl(n, lang, src); ok {
+			control.Line = startLine
+			facts.Controls = append(facts.Controls, control)
+			if control.Style != "" {
+				facts.StyleAttributes = append(facts.StyleAttributes, control.Style)
+			}
 		}
 
 		for i := 0; i < n.ChildCount(); i++ {
@@ -344,51 +342,84 @@ func stripQuotes(s string) string {
 	return s
 }
 
-func jsxControl(n *gts.Node, lang *gts.Language, src []byte) (string, string, string, bool) {
+// jsxControl turns one JSX opening or self-closing element into a Control. It
+// reads the element name, maps <input type="checkbox"> to the checkbox kind,
+// the bound handler, the visible text label and any inline style attribute, so
+// the checkbox, button-label and style-attribute rules fire on real TSX diffs.
+func jsxControl(n *gts.Node, lang *gts.Language, src []byte) (Control, bool) {
 	t := n.Type(lang)
 	if t != "jsx_opening_element" && t != "jsx_self_closing_element" {
-		return "", "", "", false
+		return Control{}, false
 	}
-	// element name
 	name := ""
 	if n.NamedChildCount() > 0 {
 		name = strings.ToLower(strings.TrimSpace(n.NamedChild(0).Text(src)))
 	}
 	if name != "button" && name != "input" && name != "select" && name != "textarea" {
-		return "", "", "", false
+		return Control{}, false
 	}
-	// handler
 	handler := ""
-	label := ""
-	// search attributes
+	style := ""
+	inputType := ""
 	for i := 0; i < n.ChildCount(); i++ {
-		c := n.Child(i)
-		ct := c.Type(lang)
-		if ct == "jsx_attribute" {
-			aname := ""
-			if c.NamedChildCount() > 0 {
-				aname = strings.TrimSpace(c.NamedChild(0).Text(src))
+		attr := n.Child(i)
+		if attr.Type(lang) != "jsx_attribute" || attr.NamedChildCount() == 0 {
+			continue
+		}
+		aname := strings.ToLower(strings.TrimSpace(attr.NamedChild(0).Text(src)))
+		switch {
+		case aname == "type":
+			if inputType == "" {
+				inputType = jsxAttributeValue(attr, src)
 			}
-			if strings.HasPrefix(strings.ToLower(aname), "on") {
-				hv := ""
-				if c.NamedChildCount() > 1 {
-					hv = strings.TrimSpace(c.NamedChild(c.NamedChildCount() - 1).Text(src))
-				hv = strings.TrimPrefix(hv, "{")
-				hv = strings.TrimSuffix(hv, "}")
-				hv = strings.TrimSpace(hv)
-				}
-				if handler == "" {
-					handler = hv
-				}
+		case aname == "style":
+			if style == "" {
+				style = jsxAttributeValue(attr, src)
+			}
+		case strings.HasPrefix(aname, "on"):
+			if handler == "" {
+				handler = jsxAttributeValue(attr, src)
 			}
 		}
 	}
-	// label from children? best effort: none
 	if handler == "" {
-		// no handler -> not a control with handler? Acceptance says controls with handlers.
-		// We still record only if handler present.
-		return "", "", "", false
+		return Control{}, false
 	}
-	return name, handler, label, true
+	kind := name
+	if name == "input" && strings.EqualFold(inputType, "checkbox") {
+		kind = "checkbox"
+	}
+	return Control{Kind: kind, Handler: handler, Label: jsxLabel(n, lang, src), Style: style}, true
 }
 
+// jsxAttributeValue returns an attribute's value without its wrapping braces and
+// quotes: onClick={() => {}} gives "() => {}", type="checkbox" gives "checkbox".
+func jsxAttributeValue(attr *gts.Node, src []byte) string {
+	if attr.NamedChildCount() < 2 {
+		return ""
+	}
+	v := strings.TrimSpace(attr.NamedChild(attr.NamedChildCount() - 1).Text(src))
+	v = strings.TrimPrefix(v, "{")
+	v = strings.TrimSuffix(v, "}")
+	return stripQuotes(strings.TrimSpace(v))
+}
+
+// jsxLabel returns a JSX element's visible text by joining its direct jsx_text
+// children, which is where <button>Save Progress</button> keeps its label.
+func jsxLabel(n *gts.Node, lang *gts.Language, src []byte) string {
+	element := n.Parent()
+	if element == nil || element.Type(lang) != "jsx_element" {
+		return ""
+	}
+	parts := []string{}
+	for i := 0; i < element.ChildCount(); i++ {
+		c := element.Child(i)
+		if c.Type(lang) != "jsx_text" {
+			continue
+		}
+		if text := strings.TrimSpace(c.Text(src)); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, " ")
+}
