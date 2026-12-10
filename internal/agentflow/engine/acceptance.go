@@ -64,6 +64,10 @@ func (e *Engine) acceptancePrompt(ctx context.Context, st model.Stage) (string, 
 	if err != nil {
 		return "", err
 	}
+	standards, err := prompts.Load("standards")
+	if err != nil {
+		return "", err
+	}
 	frd := "null"
 	if d, err := e.deps.Store.GetDoc(ctx, st.Effort, model.DocFRD, 0); err == nil {
 		frd = compactJSON(d.JSON)
@@ -72,6 +76,7 @@ func (e *Engine) acceptancePrompt(ctx context.Context, st model.Stage) (string, 
 	if err != nil {
 		return "", err
 	}
+	text = strings.ReplaceAll(text, "{{STANDARDS}}", standards)
 	text = strings.ReplaceAll(text, "{{ENGINE_CHECKS}}", engineChecksSection(rep, ok))
 	return strings.ReplaceAll(text, "{{FRD_JSON}}", frd), nil
 }
