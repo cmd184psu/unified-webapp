@@ -32,6 +32,8 @@ Your working directory is the merged result. Read the files; do not guess.
 - `files` lists the files the fix touches, relative to the project root.
 - If every requirement is met, the verdict is "pass" and `gaps` is `[]`.
 
+{{STANDARDS}}
+
 ## Output
 
 Your final message must be exactly one JSON object and nothing else: no markdown fence, no text before or after.
