@@ -55,11 +55,19 @@ open_stages() {
   sqlite3 "$DB" "select count(*) from stages where state <> 'done'" 2>/dev/null || echo 0
 }
 
+pending_cleanups() {
+  sqlite3 "$DB" "select count(*) from efforts where status in ('complete','abandoned')" 2>/dev/null || echo 0
+}
+
 check_open_stages() {
-  local n
+  local n c
   n=$(open_stages)
   if [ "$n" != 0 ] && [ "$force" = 0 ]; then
     die "$n stage(s) are running; wait for them or pass --force"
+  fi
+  c=$(pending_cleanups)
+  if [ "$c" != 0 ] && [ "$force" = 0 ]; then
+    die "$c finished effort(s) are not cleaned up yet; a restart would interrupt the cleaner (wait, or pass --force)"
   fi
 }
 
