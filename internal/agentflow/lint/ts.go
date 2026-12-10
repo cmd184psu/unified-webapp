@@ -254,6 +254,34 @@ func extractTS(path string, src []byte, language string) (FileFacts, error) {
 				if len(fnStack) > 0 {
 					idx := fnStack[len(fnStack)-1]
 					facts.Functions[idx].Calls = append(facts.Functions[idx].Calls, callee)
+					// collect argument expressions
+					args := []string{}
+					// find arguments node
+					var argsNode *gts.Node
+					if an := n.ChildByFieldName("arguments", lang); an != nil {
+						argsNode = an
+					} else {
+						for i := 0; i < n.ChildCount(); i++ {
+							if n.Child(i).Type(lang) == "arguments" {
+								argsNode = n.Child(i)
+								break
+							}
+						}
+					}
+					if argsNode != nil {
+						for i := 0; i < argsNode.NamedChildCount(); i++ {
+							c := argsNode.NamedChild(i)
+							txt := strings.TrimSpace(c.Text(src))
+							if txt != "" {
+								args = append(args, txt)
+							}
+						}
+					}
+					if len(facts.Functions[idx].Calls) == 1 {
+						facts.Functions[idx].Arguments = args
+					} else {
+						facts.Functions[idx].Arguments = nil
+					}
 				}
 			}
 		case "assignment_expression":

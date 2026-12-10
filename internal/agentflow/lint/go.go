@@ -327,6 +327,7 @@ func attachGoCallsAndAssignments(bt *gts.BoundTree, root *gts.Node, fns []Functi
 			continue
 		}
 		calls := []string{}
+		callArgs := [][]string{}
 		assigned := []string{}
 		var collect func(n *gts.Node)
 		collect = func(n *gts.Node) {
@@ -342,6 +343,21 @@ func attachGoCallsAndAssignments(bt *gts.BoundTree, root *gts.Node, fns []Functi
 			}
 			if t == "call_expression" && n.ChildCount() > 0 {
 				calls = append(calls, lastIdentifier(bt.NodeText(n.Child(0))))
+				args := []string{}
+				for j := 0; j < n.ChildCount(); j++ {
+					if bt.NodeType(n.Child(j)) == "argument_list" {
+						al := n.Child(j)
+						for k := 0; k < al.NamedChildCount(); k++ {
+							c := al.NamedChild(k)
+							txt := strings.TrimSpace(bt.NodeText(c))
+							if txt != "" {
+								args = append(args, txt)
+							}
+						}
+						break
+					}
+				}
+				callArgs = append(callArgs, args)
 			}
 			if t == "assignment_statement" || t == "short_var_declaration" || t == "inc_statement" || t == "dec_statement" {
 				found := false
@@ -385,6 +401,9 @@ func attachGoCallsAndAssignments(bt *gts.BoundTree, root *gts.Node, fns []Functi
 		collect(target)
 		// Remove the function's own call? none.
 		fns[i].Calls = calls
+		if len(calls) == 1 && len(callArgs) == 1 {
+			fns[i].Arguments = callArgs[0]
+		}
 		fns[i].Assigned = assigned
 	}
 }

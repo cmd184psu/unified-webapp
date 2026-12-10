@@ -386,12 +386,49 @@ func ruleStyleAttribute(f FileFacts) []Violation {
 	return nil
 }
 
+func paramName(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	// Take the leading identifier, dropping type information and
+	// punctuation so "x int", "x: number" and "x" all yield "x".
+	fields := strings.FieldsFunc(p, func(r rune) bool {
+		return r == ' ' || r == ':' || r == ',' || r == '(' || r == ')' || r == '[' || r == ']' || r == '*' || r == '.' || r == '{' || r == '}'
+	})
+	if len(fields) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(fields[0])
+}
+
 func ruleSingleCallWrapper(f FileFacts) []Violation {
 	var out []Violation
 	for _, fn := range f.Functions {
-		if len(fn.Calls) == 1 {
-			out = append(out, Violation{Path: f.Path, File: f.Path, Line: fn.StartLine, Rule: "single-call-wrapper", Message: "single-call wrapper"})
+		if len(fn.Calls) != 1 {
+			continue
 		}
+		// D1 requires the body to call another function with the same
+		// arguments: the forwarded argument list must equal the function's
+		// parameter list. Without argument information (or a mismatch) there
+		// is no violation.
+		if fn.Arguments == nil {
+			continue
+		}
+		if len(fn.Parameters) != len(fn.Arguments) {
+			continue
+		}
+		ok := true
+		for i := range fn.Parameters {
+			if paramName(fn.Parameters[i]) != strings.TrimSpace(fn.Arguments[i]) {
+				ok = false
+				break
+			}
+		}
+		if !ok {
+			continue
+		}
+		out = append(out, Violation{Path: f.Path, File: f.Path, Line: fn.StartLine, Rule: "single-call-wrapper", Message: "single-call wrapper"})
 	}
 	return out
 }
