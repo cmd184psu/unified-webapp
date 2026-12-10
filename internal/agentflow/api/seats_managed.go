@@ -521,6 +521,23 @@ func (m *SeatManager) Start(ctx context.Context, args ...interface{}) (ManagedSe
 		return ManagedSeat{}, err
 	}
 	s.Node = node
+	// A seat with no launch command cannot be started when its session is
+	// missing; refuse before touching the session so the API reports 400.
+	if len(s.Command) == 0 {
+		mx, mxErr := m.mux(ctx)
+		if mxErr == nil {
+			session := strings.TrimSpace(s.Session)
+			missing := session == ""
+			if !missing {
+				if ok, _ := mx.Has(ctx, session); !ok {
+					missing = true
+				}
+			}
+			if missing {
+				return ManagedSeat{}, store.Invalid("command", "no launch command")
+			}
+		}
+	}
 	s.DesiredState = "running"
 	if err := m.Store.UpdateSeat(ctx, m.actor(), s); err != nil {
 		return ManagedSeat{}, err
@@ -572,6 +589,10 @@ func (m *SeatManager) Restart(ctx context.Context, args ...interface{}) (Managed
 	s, err := m.Store.GetSeat(ctx, callsign)
 	if err != nil {
 		return ManagedSeat{}, err
+	}
+	// Refuse before killing/relaunching when there is no launch command.
+	if len(s.Command) == 0 {
+		return ManagedSeat{}, store.Invalid("command", "no launch command")
 	}
 	s.Node = node
 	s.DesiredState = "running"
@@ -754,6 +775,23 @@ func (m *SeatManager) Reconcile(ctx context.Context, args ...interface{}) error 
 					_, err := store.AppendEvent(tx, m.actor(), "seat.session_restarted", "seat", s.Callsign, map[string]any{"callsign": s.Callsign, "session": session})
 					return err
 				})
+			} else {
+				// Command-less (adopted) seat cannot be relaunched; record a
+				// backoff event once so the ticker does not spam.
+				evs, _ := m.Store.ListEvents(ctx, "seat", s.Callsign, 100)
+				already := false
+				for _, e := range evs {
+					if e.Action == "seat.session_missing" {
+						already = true
+						break
+					}
+				}
+				if !already {
+					_ = m.Store.WithTx(ctx, func(tx *sql.Tx) error {
+						_, err := store.AppendEvent(tx, m.actor(), "seat.session_missing", "seat", s.Callsign, map[string]any{"callsign": s.Callsign, "session": session})
+						return err
+					})
+				}
 			}
 		}
 	}
