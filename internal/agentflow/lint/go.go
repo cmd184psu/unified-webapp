@@ -1,0 +1,390 @@
+package lint
+
+import (
+	"strings"
+
+	gts "github.com/odvcencio/gotreesitter"
+	"github.com/odvcencio/gotreesitter/grammars"
+)
+
+// GoAdapter maps gotreesitter Go syntax trees to language-neutral FileFacts.
+type GoAdapter struct{}
+
+// Common aliases for the Go adapter.
+type (
+	Go            = GoAdapter
+	GoExtractor   = GoAdapter
+	GoParser      = GoAdapter
+	GoLintAdapter = GoAdapter
+)
+
+func NewGoAdapter() GoAdapter     { return GoAdapter{} }
+func NewGo() GoAdapter            { return GoAdapter{} }
+func NewGoExtractor() GoAdapter   { return GoAdapter{} }
+func NewGoParser() GoAdapter      { return GoAdapter{} }
+func NewGoLintAdapter() GoAdapter { return GoAdapter{} }
+
+func ExtractGo(path string, src []byte) (FileFacts, error) {
+	return GoAdapter{}.Extract(path, src)
+}
+func ExtractGoFacts(path string, src []byte) (FileFacts, error) {
+	return GoAdapter{}.Extract(path, src)
+}
+func ParseGoFacts(path string, src []byte) (FileFacts, error) {
+	return GoAdapter{}.Extract(path, src)
+}
+func ParseGo(path string, src []byte) (FileFacts, error) {
+	return GoAdapter{}.Extract(path, src)
+}
+func GoFileFacts(path string, src []byte) (FileFacts, error) {
+	return GoAdapter{}.Extract(path, src)
+}
+
+// Package-level convenience instance.
+var GoInstance = GoAdapter{}
+
+func (GoAdapter) Extract(path string, src []byte) (FileFacts, error) {
+	facts := FileFacts{Path: path, Language: "go"}
+
+	lang := grammars.GoLanguage()
+	parser := gts.NewParser(lang)
+	tree, err := parser.Parse(src)
+	if err != nil {
+		return facts, err
+	}
+	bt := gts.Bind(tree)
+	defer bt.Release()
+
+	root := bt.RootNode()
+	if root == nil {
+		return facts, nil
+	}
+
+	// Functions / methods.
+	var walkFuncs func(n *gts.Node)
+	walkFuncs = func(n *gts.Node) {
+		if n == nil {
+			return
+		}
+		switch bt.NodeType(n) {
+		case "function_declaration", "method_declaration":
+			fn := extractGoFunction(bt, n)
+			facts.Functions = append(facts.Functions, fn)
+		}
+		for i := 0; i < n.ChildCount(); i++ {
+			walkFuncs(n.Child(i))
+		}
+	}
+	walkFuncs(root)
+
+	// Closures.
+	var walkClosures func(n *gts.Node)
+	walkClosures = func(n *gts.Node) {
+		if n == nil {
+			return
+		}
+		if bt.NodeType(n) == "func_literal" {
+			facts.Closures = append(facts.Closures, Closure{
+				StartLine: int(n.StartPoint().Row) + 1,
+				EndLine:   int(n.EndPoint().Row) + 1,
+			})
+		}
+		for i := 0; i < n.ChildCount(); i++ {
+			walkClosures(n.Child(i))
+		}
+	}
+	walkClosures(root)
+
+	// String literals.
+	var walkStrings func(n *gts.Node)
+	walkStrings = func(n *gts.Node) {
+		if n == nil {
+			return
+		}
+		t := bt.NodeType(n)
+		if t == "interpreted_string_literal" || t == "raw_string_literal" {
+			value := goStringLiteralValue(bt, n)
+			facts.StringLiterals = append(facts.StringLiterals, StringLiteral{
+				Value:  value,
+				Length: len([]rune(value)),
+				Line:   int(n.StartPoint().Row) + 1,
+			})
+		}
+		for i := 0; i < n.ChildCount(); i++ {
+			walkStrings(n.Child(i))
+		}
+	}
+	walkStrings(root)
+
+	// Call expressions.
+	var walkCalls func(n *gts.Node)
+	walkCalls = func(n *gts.Node) {
+		if n == nil {
+			return
+		}
+		if bt.NodeType(n) == "call_expression" {
+			callee := ""
+			if n.ChildCount() > 0 {
+				callee = lastIdentifier(bt.NodeText(n.Child(0)))
+			}
+			facts.CallExpressions = append(facts.CallExpressions, CallExpression{
+				Callee: callee,
+				Line:   int(n.StartPoint().Row) + 1,
+			})
+		}
+		for i := 0; i < n.ChildCount(); i++ {
+			walkCalls(n.Child(i))
+		}
+	}
+	walkCalls(root)
+
+	// Attribute calls/assignments to enclosing functions.
+	attachGoCallsAndAssignments(bt, root, facts.Functions)
+
+	return facts, nil
+}
+
+func extractGoFunction(bt *gts.BoundTree, n *gts.Node) Function {
+	fn := Function{
+		StartLine: int(n.StartPoint().Row) + 1,
+		EndLine:   int(n.EndPoint().Row) + 1,
+	}
+
+	isMethod := bt.NodeType(n) == "method_declaration"
+
+	// Name.
+	if isMethod {
+		for i := 0; i < n.ChildCount(); i++ {
+			if bt.NodeType(n.Child(i)) == "field_identifier" {
+				fn.Name = bt.NodeText(n.Child(i))
+				break
+			}
+		}
+	} else {
+		for i := 0; i < n.ChildCount(); i++ {
+			if bt.NodeType(n.Child(i)) == "identifier" {
+				fn.Name = bt.NodeText(n.Child(i))
+				break
+			}
+		}
+	}
+
+	// Parameter lists.
+	var paramLists []*gts.Node
+	for i := 0; i < n.ChildCount(); i++ {
+		if bt.NodeType(n.Child(i)) == "parameter_list" {
+			paramLists = append(paramLists, n.Child(i))
+		}
+	}
+
+	if isMethod && len(paramLists) >= 1 {
+		recv := strings.TrimSpace(bt.NodeText(paramLists[0]))
+		recv = strings.TrimPrefix(recv, "(")
+		recv = strings.TrimSuffix(recv, ")")
+		recv = strings.TrimSpace(recv)
+		fn.Receiver = recv
+	}
+
+	// params list: for methods, the list after the receiver (index 1);
+	// for functions, the first list. Result lists (if any) come after and
+	// are ignored.
+	var paramsNode *gts.Node
+	if isMethod {
+		if len(paramLists) >= 2 {
+			paramsNode = paramLists[1]
+		}
+	} else {
+		if len(paramLists) >= 1 {
+			paramsNode = paramLists[0]
+		}
+	}
+	if paramsNode != nil {
+		fn.Parameters = extractGoParameters(bt, paramsNode)
+	}
+
+	return fn
+}
+
+func extractGoParameters(bt *gts.BoundTree, pl *gts.Node) []string {
+	var out []string
+	for i := 0; i < pl.ChildCount(); i++ {
+		c := pl.Child(i)
+		nt := bt.NodeType(c)
+		variadic := nt == "variadic_parameter_declaration"
+		if nt != "parameter_declaration" && !variadic {
+			continue
+		}
+		if variadic {
+			var names []string
+			var typeText string
+			for j := 0; j < c.ChildCount(); j++ {
+				child := c.Child(j)
+				t := bt.NodeType(child)
+				if t == "identifier" {
+					names = append(names, bt.NodeText(child))
+				} else if t != "..." && t != "," {
+					typeText = bt.NodeText(child)
+				}
+			}
+			if len(names) == 0 {
+				if typeText != "" {
+					out = append(out, "..."+typeText)
+				}
+				continue
+			}
+			for _, name := range names {
+				if typeText != "" {
+					out = append(out, name+" ..."+typeText)
+				} else {
+					out = append(out, name)
+				}
+			}
+			continue
+		}
+		// collect name identifiers
+		var names []string
+		var typeText string
+		for j := 0; j < c.ChildCount(); j++ {
+			child := c.Child(j)
+			t := bt.NodeType(child)
+			if t == "identifier" {
+				names = append(names, bt.NodeText(child))
+			} else if c.FieldNameForChild(j, bt.Language()) == "type" {
+				typeText = bt.NodeText(child)
+			} else if t != "," && typeText == "" {
+				// fallback for variadic/other type nodes
+				typeText = bt.NodeText(child)
+			}
+		}
+		// fallback: if no typeText, use last child text
+		if typeText == "" && c.ChildCount() > 0 {
+			typeText = bt.NodeText(c.Child(c.ChildCount() - 1))
+		}
+		if len(names) == 0 {
+			if typeText != "" {
+				out = append(out, typeText)
+			}
+			continue
+		}
+		for _, name := range names {
+			if typeText != "" {
+				out = append(out, name+" "+typeText)
+			} else {
+				out = append(out, name)
+			}
+		}
+	}
+	return out
+}
+
+func goStringLiteralValue(bt *gts.BoundTree, n *gts.Node) string {
+	text := bt.NodeText(n)
+	if len(text) >= 2 {
+		// strip surrounding quotes/backticks
+		first := text[0]
+		last := text[len(text)-1]
+		if (first == '"' && last == '"') || (first == '`' && last == '`') || (first == '\'' && last == '\'') {
+			return text[1 : len(text)-1]
+		}
+	}
+	return text
+}
+
+func lastIdentifier(s string) string {
+	s = strings.TrimSpace(s)
+	// remove trailing parentheses if any
+	// find last dot
+	if idx := strings.LastIndex(s, "."); idx >= 0 {
+		s = s[idx+1:]
+	}
+	// remove generic/type args? keep as is
+	return strings.TrimSpace(s)
+}
+
+func attachGoCallsAndAssignments(bt *gts.BoundTree, root *gts.Node, fns []Function) {
+	// For each function, collect calls and assigned variables in its subtree,
+	// skipping nested function/method declarations and func literals.
+	for i := range fns {
+		// find node with matching span
+		var target *gts.Node
+		var find func(n *gts.Node)
+		find = func(n *gts.Node) {
+			if n == nil || target != nil {
+				return
+			}
+			if (bt.NodeType(n) == "function_declaration" || bt.NodeType(n) == "method_declaration") &&
+				int(n.StartPoint().Row)+1 == fns[i].StartLine &&
+				int(n.EndPoint().Row)+1 == fns[i].EndLine {
+				target = n
+				return
+			}
+			for j := 0; j < n.ChildCount(); j++ {
+				find(n.Child(j))
+			}
+		}
+		find(root)
+		if target == nil {
+			continue
+		}
+		calls := []string{}
+		assigned := []string{}
+		var collect func(n *gts.Node)
+		collect = func(n *gts.Node) {
+			if n == nil {
+				return
+			}
+			t := bt.NodeType(n)
+			// skip nested functions/closures
+			if t == "function_declaration" || t == "method_declaration" || t == "func_literal" {
+				if n != target {
+					return
+				}
+			}
+			if t == "call_expression" && n.ChildCount() > 0 {
+				calls = append(calls, lastIdentifier(bt.NodeText(n.Child(0))))
+			}
+			if t == "assignment_statement" || t == "short_var_declaration" || t == "inc_statement" || t == "dec_statement" {
+				found := false
+				for j := 0; j < n.ChildCount(); j++ {
+					if bt.NodeType(n.Child(j)) == "expression_list" {
+						el := n.Child(j)
+						for k := 0; k < el.ChildCount(); k++ {
+							ec := el.Child(k)
+							if bt.NodeType(ec) == "," {
+								continue
+							}
+							txt := strings.TrimSpace(bt.NodeText(ec))
+							if txt != "" && txt != "_" {
+								assigned = append(assigned, txt)
+							}
+						}
+						found = true
+						break
+					}
+				}
+				if !found {
+					// inc/dec or simple assignment without expression_list
+					for j := 0; j < n.ChildCount(); j++ {
+						c := n.Child(j)
+						nt := bt.NodeType(c)
+						if nt == "++" || nt == "--" {
+							continue
+						}
+						txt := strings.TrimSpace(bt.NodeText(c))
+						if txt != "" && txt != "_" && nt != "," {
+							assigned = append(assigned, txt)
+							break
+						}
+					}
+				}
+			}
+			for j := 0; j < n.ChildCount(); j++ {
+				collect(n.Child(j))
+			}
+		}
+		collect(target)
+		// Remove the function's own call? none.
+		fns[i].Calls = calls
+		fns[i].Assigned = assigned
+	}
+}

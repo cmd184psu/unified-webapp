@@ -14,10 +14,10 @@ func TestFileFactsFixture(t *testing.T) {
 			Calls:      []string{"helper"},
 			Assigned:   []string{"y"},
 		}},
-		Closures: []Closure{{StartLine: 2, EndLine: 3}},
-		StringLiterals: []StringLiteral{{Value: "hello", Length: 5, Line: 2}},
+		Closures:        []Closure{{StartLine: 2, EndLine: 3}},
+		StringLiterals:  []StringLiteral{{Value: "hello", Length: 5, Line: 2}},
 		CallExpressions: []CallExpression{{Callee: "helper", Line: 3}},
-		Controls: []Control{{Kind: "button", Handler: "onClick", Label: "Save", Line: 5}},
+		Controls:        []Control{{Kind: "button", Handler: "onClick", Label: "Save", Line: 5}},
 	}
 	if len(facts.Functions) != 1 || facts.Functions[0].Name != "doWork" {
 		t.Fatalf("functions not recorded: %+v", facts.Functions)
@@ -117,5 +117,73 @@ func TestExtractorInterface(t *testing.T) {
 	got, err := e.Extract("x", []byte("y"))
 	if err != nil || got.Path != "x" {
 		t.Fatalf("extractor: %+v %v", got, err)
+	}
+}
+
+func TestGoAdapterFunctionSpans(t *testing.T) {
+	src := []byte("package main\n\nfunc doWork(x int) {\n\ty := helper(\"hello\")\n}\n")
+	facts, err := GoAdapter{}.Extract("doWork.go", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if facts.Language != "go" || facts.Path != "doWork.go" {
+		t.Fatalf("facts header: %+v", facts)
+	}
+	if len(facts.Functions) != 1 {
+		t.Fatalf("functions: %+v", facts.Functions)
+	}
+	fn := facts.Functions[0]
+	if fn.Name != "doWork" {
+		t.Fatalf("name: %q", fn.Name)
+	}
+	if fn.StartLine != 3 || fn.EndLine != 5 {
+		t.Fatalf("span: %d-%d", fn.StartLine, fn.EndLine)
+	}
+	if len(fn.Parameters) != 1 || fn.Parameters[0] != "x int" {
+		t.Fatalf("params: %+v", fn.Parameters)
+	}
+	if len(fn.Calls) != 1 || fn.Calls[0] != "helper" {
+		t.Fatalf("calls: %+v", fn.Calls)
+	}
+	if len(fn.Assigned) != 1 || fn.Assigned[0] != "y" {
+		t.Fatalf("assigned: %+v", fn.Assigned)
+	}
+	if len(facts.StringLiterals) != 1 || facts.StringLiterals[0].Value != "hello" || facts.StringLiterals[0].Length != 5 || facts.StringLiterals[0].Line != 4 {
+		t.Fatalf("strings: %+v", facts.StringLiterals)
+	}
+	if len(facts.CallExpressions) != 1 || facts.CallExpressions[0].Callee != "helper" || facts.CallExpressions[0].Line != 4 {
+		t.Fatalf("callsites: %+v", facts.CallExpressions)
+	}
+}
+
+func TestGoAdapterClosures(t *testing.T) {
+	src := []byte("package main\n\nfunc outer() {\n\t_ = func() { }\n}\n")
+	facts, err := NewGoExtractor().Extract("c.go", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(facts.Closures) != 1 {
+		t.Fatalf("closures: %+v", facts.Closures)
+	}
+	if facts.Closures[0].StartLine != 4 || facts.Closures[0].EndLine != 4 {
+		t.Fatalf("closure span: %+v", facts.Closures[0])
+	}
+}
+
+func TestGoAdapterMethodReceiver(t *testing.T) {
+	src := []byte("package main\n\ntype T struct{}\n\nfunc (t *T) M(x int) int { return x }\n")
+	facts, err := ParseGo("m.go", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(facts.Functions) != 1 {
+		t.Fatalf("funcs: %+v", facts.Functions)
+	}
+	fn := facts.Functions[0]
+	if fn.Name != "M" || fn.Receiver != "t *T" {
+		t.Fatalf("method: %+v", fn)
+	}
+	if fn.StartLine != 5 || fn.EndLine != 5 {
+		t.Fatalf("span: %d-%d", fn.StartLine, fn.EndLine)
 	}
 }
