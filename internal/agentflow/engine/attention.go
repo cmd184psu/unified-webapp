@@ -210,7 +210,8 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 		out = append(out, AttentionItem{Project: project, Effort: ef.ID, Task: task, Kind: kind, Message: msg, Since: since})
 	}
 	if blockedEv, ok := last[eventReleaseBlocked]; ok && blockedEv.ID != 0 &&
-		later(eventReleaseBlocked, eventReleasePrepared) && later(eventReleaseBlocked, eventReleaseMerged) && later(eventReleaseBlocked, eventReleaseResumed) {
+		later(eventReleaseBlocked, eventReleasePrepared) && later(eventReleaseBlocked, eventReleaseMerged) && later(eventReleaseBlocked, eventReleaseResumed) &&
+		later(eventReleaseBlocked, eventAcceptanceFound) && later(eventReleaseBlocked, eventAcceptancePassed) {
 		add("release_blocked", "", reasonOf(blockedEv), blockedEv.TS)
 	}
 	if ss, err := e.stallSettingsFor(ctx, project); err == nil {

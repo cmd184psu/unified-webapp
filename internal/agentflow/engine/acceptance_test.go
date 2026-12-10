@@ -169,3 +169,21 @@ func TestH31_RaisingTheLimitTakesLeftoverGapsUpAgain(t *testing.T) {
 		t.Fatalf("tasks = %+v, want the second round's follow-up added", tasks)
 	}
 }
+
+// A release block that waited on the acceptance check is not shown once a later round took the findings up.
+func TestH31_ALaterAcceptanceRoundEndsTheReleaseBlock(t *testing.T) {
+	ctx := context.Background()
+	c := newChainRun(t, nil, chainDefs()[:1])
+	if err := c.eng.noteEffort(ctx, SystemActor, eventReleaseBlocked, c.effort, ReleaseView{Branch: "dev", Reason: "The effort has unresolved final acceptance findings."}); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := c.eng.ReleaseStatus(ctx, c.effort); v == nil || v.State != "blocked" {
+		t.Fatalf("release = %+v, want blocked", v)
+	}
+	if err := c.eng.noteEffort(ctx, SystemActor, eventAcceptanceFound, c.effort, map[string]any{"round": 3}); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := c.eng.ReleaseStatus(ctx, c.effort); v != nil {
+		t.Fatalf("release = %+v, want none once a later round took the findings up", v)
+	}
+}

@@ -79,6 +79,16 @@ func (e *Engine) ReleaseStatus(ctx context.Context, effort int64) (*ReleaseView,
 	if ev.ID == 0 {
 		return nil, nil
 	}
+	// A block that waited on the acceptance check is over once a later round took the findings up.
+	if ev.Action == eventReleaseBlocked {
+		for _, a := range []string{eventAcceptanceFound, eventAcceptancePassed} {
+			if got, err := e.deps.Store.LatestEffortEvent(ctx, effort, a); err != nil {
+				return nil, err
+			} else if got.ID > ev.ID {
+				return nil, nil
+			}
+		}
+	}
 	var out ReleaseView
 	if err := json.Unmarshal([]byte(ev.DetailJSON), &out); err != nil {
 		return nil, err
@@ -259,6 +269,9 @@ func (e *Engine) advancePreparedRelease(ctx context.Context, p store.Project, ef
 	}
 	block := func(reason string) (bool, error) {
 		return e.releaseBlocked(ctx, ef.ID, p.ReleaseBranch, reason)
+	}
+	if n := len(reviews); n > 0 {
+		reviews[n-1] = reparsedReview(reviews[n-1])
 	}
 	for _, group := range [][]model.Stage{verifications, reviews} {
 		for _, st := range group {
@@ -544,4 +557,19 @@ func releaseWhy(err error) string {
 		return " (" + clip(strings.TrimPrefix(err.Error(), gitsvc.ErrReleaseCheckedOut.Error()+": "), 300) + "). Commit or stash the changes; the release resumes by itself."
 	}
 	return ""
+}
+
+// reparsedReview reads an unparseable review's stored answer again with the
+// current parser: a seat's task-review-shaped answer is a valid release review.
+func reparsedReview(st model.Stage) model.Stage {
+	if st.Outcome != OutcomeInfraUnparseable || st.State != model.StageDone {
+		return st
+	}
+	raw, outcome, err := parseAcceptance(st.RawOutput)
+	if err != nil {
+		return st
+	}
+	st.Parsed = raw
+	st.Outcome = outcome
+	return st
 }

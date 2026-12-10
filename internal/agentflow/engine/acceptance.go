@@ -49,7 +49,11 @@ func parseAcceptance(final string) (json.RawMessage, string, error) {
 		return nil, "", err
 	}
 	if _, err := schema.Parse[schema.AcceptanceOut](raw); err != nil {
-		return nil, "", err
+		converted, convErr := acceptanceFromReview(raw)
+		if convErr != nil {
+			return nil, "", err
+		}
+		return converted, OutcomePass, nil
 	}
 	return raw, OutcomePass, nil
 }
