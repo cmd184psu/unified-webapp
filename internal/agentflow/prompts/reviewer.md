@@ -29,6 +29,10 @@ A project may set `rulings_file` (default `docs/rulings/RULINGS.md`; empty means
 
 When a ruling is injected and a finding you would make contradicts a ruling — in substance, not merely in wording — that finding is invalid and you must not propose it as a repair. Instead, say in your summary that the ruling looks wrong and let the coordinator record it as a note for the owner. Do not block or repair only because a ruling disagrees with you: a ruling is authority, and contesting it is the owner's job, not the reviewer's.
 
+## Standards
+
+{{STANDARDS}}
+
 ## Output
 
 Your final message must be exactly one JSON object and nothing else: no markdown fence, no text before or after.
