@@ -97,7 +97,6 @@ const (
 	ScreenError      = ScreenStateError
 	ScreenUnknown    = ScreenStateUnknown
 
-	IdleState    = ScreenStateIdle
 	WorkingState = ScreenStateWorking
 	RefusedState = ScreenStateRefused
 	NeedsLoginState = ScreenStateNeedsLogin
