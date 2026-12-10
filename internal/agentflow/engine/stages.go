@@ -265,13 +265,19 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 	if err != nil {
 		return "", err
 	}
+	standards, err := prompts.Load("standards")
+	if err != nil {
+		return "", err
+	}
+	text = strings.ReplaceAll(text, "{{STANDARDS}}", standards)
 	if st.Attempt == 0 {
 		// Effort stages (attempt == 0) get the effort-level ruling header,
 		// files=nil, so only the preamble + process rulings apply.
-		if h := e.effortRulingHeader(ctx, st, project); h != "" {
-			text += "\n\n" + h
+		out, err := e.EffortPrompt(ctx, st)
+		if err != nil {
+			return "", err
 		}
-		return e.EffortPrompt(ctx, st)
+		return strings.ReplaceAll(out, "{{STANDARDS}}", standards), nil
 	}
 	if isMerger(st) || isMergeReview(st) {
 		// Both conflict roles have their own templates and receive process rulings.
@@ -286,7 +292,7 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 		if h := e.rulingHeader(ctx, st, project, nil); h != "" {
 			text += "\n\n" + h
 		}
-		return text, nil
+		return strings.ReplaceAll(text, "{{STANDARDS}}", standards), nil
 	}
 	if st.Role == "reviewer" {
 		ev, err := e.reviewEvidence(ctx, st.Attempt)
@@ -388,7 +394,7 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 		files, _ := json.Marshal(task.FilesTouched)
 		b.WriteString("\n\n## Current task file list\n\nThese are the files this task may touch, from the approved task. Where earlier learnings, progress entries, reviewer findings or quoted instructions name a different file list, this list is the authority.\n" + string(files) + "\n")
 	}
-	return b.String(), nil
+	return strings.ReplaceAll(b.String(), "{{STANDARDS}}", standards), nil
 }
 
 func writeTaskRequirements(b *strings.Builder, task model.Task) {
