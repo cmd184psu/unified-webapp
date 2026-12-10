@@ -8,6 +8,7 @@ import (
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
+	"cmd184psu/unified-webapp/internal/agentflow/schema"
 )
 
 const (
@@ -185,5 +186,23 @@ func TestH31_ALaterAcceptanceRoundEndsTheReleaseBlock(t *testing.T) {
 	}
 	if v, _ := c.eng.ReleaseStatus(ctx, c.effort); v != nil {
 		t.Fatalf("release = %+v, want none once a later round took the findings up", v)
+	}
+}
+
+// FR4: acceptance and release gap repairs forbid variants in their follow-up text.
+func TestFollowUpTasksForbidVariants(t *testing.T) {
+	gaps := []schema.Gap{{Requirement: "R1", Evidence: "a.txt line 1", Problem: "the page does the sums itself", Fix: "call the API", Files: []string{"fix.txt"}}}
+	defs := followUpTasksKeyed("A", 1, gaps)
+	if len(defs) != 1 {
+		t.Fatalf("defs = %d, want 1", len(defs))
+	}
+	for _, want := range []string{"repairs add the asked behaviour only", "remove rather than add variants", "wording gaps remove or rename", "forbids variants"} {
+		if !strings.Contains(defs[0].Prompt, want) {
+			t.Fatalf("follow-up prompt lacks %q:\n%s", want, defs[0].Prompt)
+		}
+	}
+	rdefs := followUpTasksKeyed("R", 1, gaps)
+	if len(rdefs) != 1 || !strings.Contains(rdefs[0].Prompt, "forbids variants") {
+		t.Fatalf("release follow-up prompt missing variant ban: %+v", rdefs)
 	}
 }

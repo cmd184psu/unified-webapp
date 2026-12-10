@@ -25,10 +25,10 @@ const eventCleanupSkipped = "cleanup.skipped"
 // so the pass is idempotent and safe to repeat.
 func (e *Engine) cleanEffort(ctx context.Context, effort int64, opts ...any) error {
 	manual := manualCleanRequested(opts...)
-	s := e.deps.Store
+	st := e.deps.Store
 
 	// Already cleaned (rows gone): nothing to do.
-	if _, err := s.GetEffort(ctx, effort); err != nil {
+	if _, err := st.GetEffort(ctx, effort); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil
 		}
@@ -52,13 +52,13 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64, opts ...any) err
 
 	if !manual {
 		// Read the effective cleanup_after_merge setting (global/project/effort).
-		cam, err := s.ResolveCleanupAfterMerge(ctx, effort)
+		cam, err := st.ResolveCleanupAfterMerge(ctx, effort)
 		if err != nil {
-			st, lerr := s.ResolveCleanupSettings(ctx, effort)
+			stgs, lerr := st.ResolveCleanupSettings(ctx, effort)
 			if lerr != nil {
 				return lerr
 			}
-			cam = st.CleanupAfterMerge
+			cam = stgs.CleanupAfterMerge
 		}
 		if !cam {
 			_ = e.noteEffort(ctx, SystemActor, eventCleanupSkipped, effort, map[string]any{"reason": "cleanup_after_merge is off"})
@@ -68,16 +68,16 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64, opts ...any) err
 		}
 	}
 
-	ef, err := s.GetEffort(ctx, effort)
+	ef, err := st.GetEffort(ctx, effort)
 	if err != nil {
 		return err
 	}
 	abandoned := ef.Status == model.EffortAbandoned
-	proj, err := s.GetProject(ctx, ef.Project)
+	proj, err := st.GetProject(ctx, ef.Project)
 	if err != nil {
 		return err
 	}
-	tasks, err := s.ListTasks(ctx, effort)
+	tasks, err := st.ListTasks(ctx, effort)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
@@ -85,7 +85,7 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64, opts ...any) err
 	// Release commit + branch for the merge-base guard.
 	releaseBranch := proj.ReleaseBranch
 	releaseCommit := ""
-	if ev, err := s.LatestReleaseEvent(ctx, effort, eventReleaseMerged); err == nil && ev.ID != 0 {
+	if ev, err := st.LatestReleaseEvent(ctx, effort, eventReleaseMerged); err == nil && ev.ID != 0 {
 		var view ReleaseView
 		if json.Unmarshal([]byte(ev.DetailJSON), &view) == nil {
 			if view.Branch != "" {
@@ -402,15 +402,15 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64, opts ...any) err
 			// An abandoned effort no longer keeps its row as live API state;
 			// its rows are deleted like a merged effort's. An already-cleaned
 			// effort (rows gone) has nothing to delete.
-			if _, err := s.GetEffort(ctx, effort); errors.Is(err, store.ErrNotFound) {
+			if _, err := st.GetEffort(ctx, effort); errors.Is(err, store.ErrNotFound) {
 				return nil
 			}
-			row, _ := loadTrackerOutbox(ctx, s, effort)
-			if err := s.DeleteEffortRows(ctx, effort); err != nil {
+			row, _ := loadTrackerOutbox(ctx, st, effort)
+			if err := st.DeleteEffortRows(ctx, effort); err != nil {
 				return err
 			}
 			if row != nil {
-				_ = recordTrackerOutbox(ctx, s, effort, row.issue, row.body, row.state, row.attempts)
+				_ = recordTrackerOutbox(ctx, st, effort, row.issue, row.body, row.state, row.attempts)
 			}
 			return nil
 		},
@@ -449,6 +449,13 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64, opts ...any) err
 	// The cleaner runs in process with the plan's guards; there is no script.
 	mode := "live"
 
+	// Compute the per-task audit before rows are deleted by CleanDeleteRows, so
+	// the store still has the task/attempt/stage rows to read.
+	audit := e.auditForEffort(ctx, st, tasks, proj)
+	for i := range audit {
+		audit[i].FinalCommit = releaseCommit
+	}
+
 	// Execute the plan in process with the plan's guards.
 	res, err := e.runCleanPlanResult(ctx, e.deps.DataDir, plan)
 	if err != nil {
@@ -461,6 +468,7 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64, opts ...any) err
 		Leftovers:  res.Leftovers,
 		Removed:    removedPaths,
 		Mode:       mode,
+		Audit:      audit,
 	}
 	// Best-effort persistence so the effort page can read it later.
 	_ = e.StoreCleanSummary(ctx, effort, cs)
@@ -489,6 +497,30 @@ type CleanSummary struct {
 	Leftovers  []CleanPlanLeftover `json:"leftovers"`
 	Removed    []string            `json:"removed"`
 	Mode       string              `json:"mode"`
+	Audit      []CleanTaskAudit     `json:"audit,omitempty"`
+}
+
+// CleanTaskAudit is a per-task audit record stored in a cleaned effort's summary
+// (FR6/AC5): the task prompt, each attempt's worker and review chain, lines added
+// per attempt, and the final commit that the cleanup pass removed.
+type CleanTaskAudit struct {
+	TaskKey      string                       `json:"task_key"`
+	Prompt       string                       `json:"prompt"`
+	Attempts     []CleanAttemptAudit          `json:"attempts"`
+	FinalCommit  string                       `json:"final_commit,omitempty"`
+}
+
+// CleanAttemptAudit is one attempt's audit footprint embedded in a task audit.
+type CleanAttemptAudit struct {
+	N               int      `json:"n"`
+	Kind            string   `json:"kind"`
+	WorkerBackend   string   `json:"worker_backend"`
+	WorkerModel     string   `json:"worker_model"`
+	ReviewerBackend string   `json:"reviewer_backend,omitempty"`
+	ReviewerModel   string   `json:"reviewer_model,omitempty"`
+	Verdict         string   `json:"verdict,omitempty"`
+	Issues          []model.Issue  `json:"issues,omitempty"`
+	LinesAdded      int      `json:"lines_added"`
 }
 
 // CleanSummaryPath returns the file storing an effort's CleanSummary.
@@ -558,6 +590,164 @@ func (e *Engine) effortHasRunningStage(ctx context.Context, effort int64) (bool,
 		}
 	}
 	return false, nil
+}
+
+// auditForEffort builds the per-task audit records for a cleaned effort's
+// summary (FR6/AC5). It is best-effort: if a task, attempt or stage cannot be
+// read it is skipped so the cleanup pass still completes.
+func (e *Engine) auditForEffort(ctx context.Context, st *store.Store, tasks []model.Task, proj store.Project) []CleanTaskAudit {
+	out := make([]CleanTaskAudit, 0, len(tasks))
+	for _, t := range tasks {
+		ta, err := st.GetTask(ctx, t.ID)
+		if err != nil {
+			continue
+		}
+		audit := CleanTaskAudit{
+			TaskKey: t.Key,
+			Prompt:  ta.Prompt,
+		}
+		attempts, err := st.ListAttempts(ctx, t.ID)
+		if err != nil {
+			out = append(out, audit)
+			continue
+		}
+		for _, att := range attempts {
+			chain, err := st.ListAttemptStages(ctx, att.ID)
+			if err != nil {
+				continue
+			}
+			aa := CleanAttemptAudit{
+				N:               att.N,
+				Kind:            att.Kind,
+				WorkerBackend:   att.WorkerModel,
+				WorkerModel:     att.WorkerModel,
+			}
+			var reviewerBackend, reviewerModel, verdict string
+			var issues []model.Issue
+			var mergeStage *model.Stage
+			for _, stage := range chain {
+				switch stage.Role {
+				case "worker":
+					aa.WorkerBackend = stage.Backend
+					aa.WorkerModel = stage.Model
+				case "verify":
+					// kept for completeness; the audit prefers the attempt's
+					// reviewer fields where set.
+					_ = stage
+				case "reviewer":
+					reviewerBackend = stage.Backend
+					reviewerModel = stage.Model
+					if stage.Outcome == model.OutcomePassed {
+						payload := stage.Parsed
+						if len(payload) == 0 && strings.TrimSpace(stage.RawOutput) != "" {
+							payload = json.RawMessage(stage.RawOutput)
+						}
+						if len(payload) > 0 {
+							var rr model.ReviewResult
+							if json.Unmarshal(payload, &rr) == nil {
+								verdict = rr.Verdict
+								issues = rr.Issues
+							}
+						}
+					}
+					if strings.TrimSpace(reviewerBackend) == "" {
+						reviewerBackend = att.ReviewerModel
+					}
+					if strings.TrimSpace(reviewerModel) == "" {
+						reviewerModel = att.ReviewerModel
+					}
+				case "merge":
+					// The merge stage is where this attempt's work landed, so it is
+					// what the added-line count is derived from below.
+					m := stage
+					mergeStage = &m
+				}
+			}
+			aa.ReviewerBackend = reviewerBackend
+			aa.ReviewerModel = reviewerModel
+			aa.Verdict = verdict
+			aa.Issues = issues
+			aa.LinesAdded = e.attemptLinesAdded(ctx, proj, t.ID, att, mergeStage)
+			audit.Attempts = append(audit.Attempts, aa)
+		}
+		out = append(out, audit)
+	}
+	return out
+}
+
+// attemptLinesAdded is the lines-added-per-attempt datum FR6 stores (AC5): the
+// lines the attempt added, taken from its merge stage payload when that carries
+// a count and otherwise from the merged diff of the attempt's worktree against
+// the integration commit its merge started from. It is best-effort, so a
+// missing worktree, base record or git service leaves the count zero rather
+// than failing the cleanup pass.
+func (e *Engine) attemptLinesAdded(ctx context.Context, proj store.Project, taskID int64, att model.Attempt, merge *model.Stage) int {
+	if merge != nil {
+		if n, ok := mergePayloadLinesAdded(*merge); ok {
+			return n
+		}
+	}
+	if e.deps.Git == nil || strings.TrimSpace(att.Worktree) == "" {
+		return 0
+	}
+	base := e.attemptMergeBase(taskID, merge)
+	if base == "" {
+		return 0
+	}
+	diff, err := e.deps.Git.Diff(ctx, proj.RepoPath, att.Worktree, base, 0)
+	if err != nil {
+		return 0
+	}
+	return countAddedLines(diff)
+}
+
+// attemptMergeBase returns the integration commit the attempt's merge started
+// from: the merge stage's pre_merge.json record when it has one, else the
+// commit the task's worktree was forked from.
+func (e *Engine) attemptMergeBase(taskID int64, merge *model.Stage) string {
+	if merge != nil {
+		if b, err := os.ReadFile(e.preMergeFile(merge.ID)); err == nil {
+			var pm preMerge
+			if json.Unmarshal(b, &pm) == nil && strings.TrimSpace(pm.Commit) != "" {
+				return strings.TrimSpace(pm.Commit)
+			}
+		}
+	}
+	if b, err := os.ReadFile(e.baseCommitFile(taskID)); err == nil {
+		return strings.TrimSpace(string(b))
+	}
+	return ""
+}
+
+// mergePayloadLinesAdded reads a lines_added count out of a merge stage's
+// parsed payload (or its raw output when the parsed payload is empty).
+func mergePayloadLinesAdded(st model.Stage) (int, bool) {
+	payload := st.Parsed
+	if len(payload) == 0 && strings.TrimSpace(st.RawOutput) != "" {
+		payload = json.RawMessage(st.RawOutput)
+	}
+	if len(payload) == 0 {
+		return 0, false
+	}
+	var m struct {
+		LinesAdded int `json:"lines_added"`
+	}
+	if json.Unmarshal(payload, &m) != nil || m.LinesAdded <= 0 {
+		return 0, false
+	}
+	return m.LinesAdded, true
+}
+
+// countAddedLines counts a unified diff's added lines: the "+" lines that are
+// not the "+++" file header, the same measure shouldCritique uses.
+func countAddedLines(diff string) int {
+	added := 0
+	for _, line := range strings.Split(diff, "\n") {
+		if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
+			added++
+		}
+	}
+	return added
 }
 
 // CleanEffortOptions carries an explicit manual-clean request.

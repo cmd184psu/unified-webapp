@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/prompts"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 	"cmd184psu/unified-webapp/internal/taskmaster/worker"
@@ -739,6 +740,72 @@ func TestCompilerUsesFRDOfApprovedNativePlan(t *testing.T) {
 	if err != nil || strings.Contains(string(raw), "R567") || len(f.fake.CallsFor("compiler")) != 1 {
 		t.Fatalf("queue lost approved plan scope: %s %v", raw, err)
 	}
+	// AC0: every built effort-stage prompt -- worker, reviewer, critic, the real
+	// acceptance check and the real release review -- substitutes the loaded D0
+	// standards for {{STANDARDS}}, so each prompt carries all twenty numbered
+	// rules and no raw placeholder reaches the model.
+	if err = f.eng.noteEffort(ctx, SystemActor, eventReleasePrepared, f.effort, map[string]any{
+		"branch":        "dev",
+		"source_branch": "effort-120",
+		"repo":          f.slug,
+		"frd_revision":  0,
+		"candidate":     map[string]any{"commit": "cafe1234", "base": "beef5678", "source": "tip1234"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ev, err := f.st.LatestReleaseEvent(ctx, f.effort, eventReleasePrepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRules := func(name, text string) {
+		t.Helper()
+		if strings.Contains(text, "{{STANDARDS}}") {
+			t.Fatalf("the %s prompt still carries the raw standards placeholder", name)
+		}
+		for n := 1; n <= 20; n++ {
+			if !strings.Contains(text, strconv.Itoa(n)+". ") {
+				t.Fatalf("the %s prompt is missing D0 rule %d: %s", name, n, text)
+			}
+		}
+	}
+	for _, s := range []struct {
+		name string
+		st   model.Stage
+	}{
+		{"worker", model.Stage{Role: "worker", Effort: f.effort}},
+		{"reviewer", model.Stage{Role: "reviewer", Effort: f.effort}},
+		{"critic", model.Stage{Role: "critic", Effort: f.effort}},
+		{"acceptance", model.Stage{Role: "reviewer", PromptRef: acceptanceRef, Effort: f.effort}},
+	} {
+		text, err := f.eng.EffortPrompt(ctx, s.st)
+		if err != nil {
+			t.Fatalf("EffortPrompt(%s) = %v", s.name, err)
+		}
+		checkRules(s.name, text)
+	}
+	// EffortPrompt returns the release review's own prompt unchanged apart from
+	// the ruling header, so releasing the built release-review prompt covers it.
+	releaseText, err := f.eng.releaseReviewPrompt(ctx, model.Stage{Role: "reviewer", PromptRef: releaseReviewPrefix + strconv.FormatInt(ev.ID, 10), Effort: f.effort})
+	if err != nil {
+		t.Fatalf("releaseReviewPrompt = %v", err)
+	}
+	checkRules("release-review", releaseText)
+	for _, call := range f.fake.CallsFor("critic") {
+		if !strings.Contains(call.Prompt, "20. ") {
+			t.Fatalf("the critic's model prompt also carries D0 rule 20: %s", call.Prompt)
+		}
+	}
+	// AC0 also covers the critique prompt. The critique role prompt is built by
+	// EffortPrompt -- prompts.Load("critique") followed by the {{STANDARDS}}
+	// substitution -- so build that role prompt here and assert it carries all
+	// twenty D0 rules with no raw placeholder. The critique role prompt is what
+	// the engine substitutes {{STANDARDS}} into, and that is the prompt that was
+	// missing the standards.
+	critiqueText, err := f.eng.EffortPrompt(ctx, model.Stage{Role: "critique", Effort: f.effort})
+	if err != nil {
+		t.Fatalf("EffortPrompt(critique role) = %v", err)
+	}
+	checkRules("critique", critiqueText)
 }
 
 func TestImportedCompilerPlanPinsLocalFRD(t *testing.T) {
@@ -1122,4 +1189,71 @@ func TestReopenPlanRefusesPlainDraft(t *testing.T) {
 	if f.status() != model.EffortDraft {
 		t.Fatalf("status = %s, want %s", f.status(), model.EffortDraft)
 	}
+}
+
+// FR3: the simplicity rubric (D3) is present in each acceptance-template prompt
+// so it cannot be deleted or weakened without failing a test. The reviewer and
+// acceptance prompts carry the section directly; the release-review prompt
+// inherits it from the acceptance template at release.go:545.
+func TestRubricPresentInAllThreeAcceptanceTemplatePrompts(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	f.fake.Script("planner", runner.Step{Reply: planReply})
+	f.fake.Script("architect", runner.Step{Reply: approveReply})
+	f.fake.Script("critic", runner.Step{Reply: approveReply})
+	f.startEngine()
+	ctx := context.Background()
+	if err := f.eng.GeneratePlan(ctx, "owner", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(model.EffortPlanReady)
+
+	reviewerText, err := prompts.Load("reviewer")
+	if err != nil {
+		t.Fatalf("prompts.Load(reviewer) = %v", err)
+	}
+	acceptanceText, err := prompts.Load("acceptance")
+	if err != nil {
+		t.Fatalf("prompts.Load(acceptance) = %v", err)
+	}
+
+	// The release-review prompt needs a prepared release event to build its
+	// candidate context; note one like TestCompilerUsesFRDOfApprovedNativePlan does.
+	if err = f.eng.noteEffort(ctx, SystemActor, eventReleasePrepared, f.effort, map[string]any{
+		"branch":        "dev",
+		"source_branch": "effort-120",
+		"repo":          f.slug,
+		"frd_revision":  0,
+		"candidate":     map[string]any{"commit": "cafe1234", "base": "beef5678", "source": "tip1234"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ev, err := f.st.LatestReleaseEvent(ctx, f.effort, eventReleasePrepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseText, err := f.eng.releaseReviewPrompt(ctx, model.Stage{
+		Role: "reviewer", PromptRef: releaseReviewPrefix + strconv.FormatInt(ev.ID, 10), Effort: f.effort,
+	})
+	if err != nil {
+		t.Fatalf("releaseReviewPrompt = %v", err)
+	}
+
+	rules := []string{
+		"## Simplicity rubric (D3)",
+		"Name the smallest code per requirement",
+		"excess code is a major defect",
+		"Check-only code is a major defect",
+	}
+	checkRubric := func(name, text string) {
+		t.Helper()
+		for _, r := range rules {
+			if !strings.Contains(text, r) {
+				t.Fatalf("the %s prompt lacks the D3 simplicity rubric: %s", name, r)
+			}
+		}
+	}
+	checkRubric("reviewer", reviewerText)
+	checkRubric("acceptance", acceptanceText)
+	checkRubric("release-review", releaseText)
 }

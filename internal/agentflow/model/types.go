@@ -91,7 +91,7 @@ const (
 )
 
 // StageRoles lists the roles a stage can have.
-var StageRoles = []string{"worker", "reviewer", "planner", "architect", "critic", "compiler", "verify", "merge", "cleanup", "merger", "coordinator"}
+var StageRoles = []string{"worker", "reviewer", "planner", "architect", "critic", "compiler", "verify", "merge", "cleanup", "merger", "coordinator", "critique"}
 
 // Effort is one unit of work on a project: FRD, plan, queue and run.
 type Effort struct {
@@ -180,6 +180,10 @@ type TaskDef struct {
 	// Risk is normal (the zero value) or risky (AF-26); RiskReason says why.
 	Risk       string `json:"risk,omitempty"`
 	RiskReason string `json:"risk_reason,omitempty"`
+	// Reference is the path and name of the nearest existing code that does a
+	// similar job, filled by the compiler for tasks that add UI or API code
+	// (D7). The worker names what it reused from it, or why nothing fit.
+	Reference string `json:"reference,omitempty"`
 }
 
 // Queue is an effort's task queue. Hash covers the task definitions.

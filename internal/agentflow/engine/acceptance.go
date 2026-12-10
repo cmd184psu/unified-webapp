@@ -64,6 +64,10 @@ func (e *Engine) acceptancePrompt(ctx context.Context, st model.Stage) (string, 
 	if err != nil {
 		return "", err
 	}
+	standards, err := prompts.Load("standards")
+	if err != nil {
+		return "", err
+	}
 	frd := "null"
 	if d, err := e.deps.Store.GetDoc(ctx, st.Effort, model.DocFRD, 0); err == nil {
 		frd = compactJSON(d.JSON)
@@ -72,6 +76,7 @@ func (e *Engine) acceptancePrompt(ctx context.Context, st model.Stage) (string, 
 	if err != nil {
 		return "", err
 	}
+	text = strings.ReplaceAll(text, "{{STANDARDS}}", standards)
 	text = strings.ReplaceAll(text, "{{ENGINE_CHECKS}}", engineChecksSection(rep, ok))
 	return strings.ReplaceAll(text, "{{FRD_JSON}}", frd), nil
 }
@@ -224,6 +229,7 @@ func followUpTasksKeyed(prefix string, round int, gaps []schema.Gap) []model.Tas
 			Phase: acceptancePhase,
 			Title: "Close gap in " + g.Requirement + ": " + clip(g.Problem, 80),
 			Prompt: fmt.Sprintf("A check of the finished work against the approved requirements found a gap. Close it, and change nothing else: every other task is done and passed.\n\nRequirement: %s\n\nWhat is wrong: %s\n\nEvidence: %s\n\nWhat to change: %s\n\n"+
+				"Note: repairs add the asked behaviour only and remove rather than add variants, and wording gaps remove or rename. The follow-up text forbids variants.\n\n"+
 				"The engine builds, vets, formats-checks and tests the result itself after you finish; do not stop or ask for input because you cannot run those commands. If the files already meet the requirement, change nothing and say why in no_changes_reason.\n",
 				g.Requirement, g.Problem, g.Evidence, g.Fix),
 			Acceptance: []string{g.Requirement + ": the gap is closed: " + g.Problem},

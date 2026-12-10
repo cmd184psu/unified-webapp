@@ -22,6 +22,11 @@ Acceptance criteria:
 5. If a connection, API, or timeout error prevents implementation, put the reason in `blocked`. Leave runner-owned check failures and unavailable check execution to the runner. Do not invent results.
 6. Do not suggest next steps or advice for a human.
 7. Never leave compiled binaries or other build output in the repository. To check that code compiles, write the output to /dev/null.
+8. Use the task's Reference when it is given: it names the nearest existing code that does a similar job. Reuse that code (adapt it) instead of rewriting working code from scratch. Your summary must name what you reused from it, or why nothing fit.
+
+## Standards
+
+{{STANDARDS}}
 
 ## A file outside your list
 

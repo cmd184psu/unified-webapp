@@ -469,3 +469,19 @@ func TestAC5_ImportedApprovedFRDReachesRunStart(t *testing.T) {
 		return f.eng.Runs().State(f.slug) == model.RunRunning
 	})
 }
+
+// FR7: a compiled UI task carries a reference to an existing similar component.
+func TestFR7_CompiledUITaskCarriesReference(t *testing.T) {
+	task := schema.CompileTask{
+		ID: "T001", Phase: "P1", Title: "add button", Prompt: "add button",
+		Acceptance: []string{"R1: button"}, FilesTouched: []string{"web/app/Button.tsx"},
+		Reference: "web/shared/Button.tsx",
+	}
+	defs, err := compiledTasks(schema.CompileOut{Tasks: []schema.CompileTask{task}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(defs) != 1 || defs[0].Reference != "web/shared/Button.tsx" {
+		t.Fatalf("reference = %q, want web/shared/Button.tsx", defs[0].Reference)
+	}
+}

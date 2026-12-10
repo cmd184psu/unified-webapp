@@ -139,6 +139,17 @@ func parseFinal(role, final string, deliberate bool) (json.RawMessage, string, e
 		case r.Verdict == "repair" && !onlyMinorIssues(r.Issues):
 			return raw, OutcomeRepair, nil
 		}
+	case "critique":
+		r, err := schema.Parse[schema.ReviewOut](raw)
+		if err != nil {
+			return nil, "", err
+		}
+		switch {
+		case r.Blocked != "":
+			return raw, OutcomeBlocked, nil
+		case r.Verdict == "repair":
+			return raw, OutcomeRepair, nil
+		}
 		// A repair whose issues are all minor passes: the reviewer prompt
 		// already says style and wording are never a reason to repair alone,
 		// and a model that inflates a nit into a repair costs a full worker

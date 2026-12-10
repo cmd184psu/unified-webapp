@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -244,7 +245,7 @@ func roleTimeout(set store.Settings, role string) time.Duration {
 	switch role {
 	case "worker", "cleanup":
 		return set.WorkerTimeout
-	case "reviewer":
+	case "reviewer", "critique":
 		return set.ReviewTimeout
 	case "verify":
 		return set.VerifyTimeout
@@ -264,13 +265,19 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 	if err != nil {
 		return "", err
 	}
+	standards, err := prompts.Load("standards")
+	if err != nil {
+		return "", err
+	}
+	text = strings.ReplaceAll(text, "{{STANDARDS}}", standards)
 	if st.Attempt == 0 {
 		// Effort stages (attempt == 0) get the effort-level ruling header,
 		// files=nil, so only the preamble + process rulings apply.
-		if h := e.effortRulingHeader(ctx, st, project); h != "" {
-			text += "\n\n" + h
+		out, err := e.EffortPrompt(ctx, st)
+		if err != nil {
+			return "", err
 		}
-		return e.EffortPrompt(ctx, st)
+		return strings.ReplaceAll(out, "{{STANDARDS}}", standards), nil
 	}
 	if isMerger(st) || isMergeReview(st) {
 		// Both conflict roles have their own templates and receive process rulings.
@@ -285,9 +292,9 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 		if h := e.rulingHeader(ctx, st, project, nil); h != "" {
 			text += "\n\n" + h
 		}
-		return text, nil
+		return strings.ReplaceAll(text, "{{STANDARDS}}", standards), nil
 	}
-	if st.Role == "reviewer" {
+	if st.Role == "reviewer" || st.Role == "critique" {
 		ev, err := e.reviewEvidence(ctx, st.Attempt)
 		if err != nil {
 			return "", err
@@ -309,9 +316,9 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 		text += "\n\n" + h
 	}
 	var b strings.Builder
-	if st.Role == "reviewer" {
+	if st.Role == "reviewer" || st.Role == "critique" {
 		taskJSON, _ := json.Marshal(map[string]any{"key": task.Key, "title": task.Title, "prompt": task.Prompt,
-			"acceptance": task.Acceptance, "files_touched": task.FilesTouched})
+			"acceptance": task.Acceptance, "files_touched": task.FilesTouched, "reference": task.Reference})
 		text = strings.ReplaceAll(text, "{{TASK_JSON}}", string(taskJSON))
 	}
 	b.WriteString(text)
@@ -319,7 +326,7 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 	if !repair {
 		writeTaskRequirements(&b, task)
 	}
-	if st.Role == "worker" || st.Role == "reviewer" {
+	if st.Role == "worker" || st.Role == "reviewer" || st.Role == "critique" {
 		b.WriteString(e.frdSection(ctx, task))
 		dod, err := e.dodSection(ctx, st.Role, project, att)
 		if err != nil {
@@ -327,14 +334,37 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 		}
 		b.WriteString(dod)
 	}
-	if st.Role == "reviewer" {
+	if st.Role == "reviewer" || st.Role == "critique" {
 		b.WriteString(e.reviewFiles(ctx, att, task))
-		stages, err := e.deps.Store.ListAttemptStages(ctx, att.ID)
+		stages, err := e.earlierStages(ctx, att, st.ID)
 		if err != nil {
 			return "", err
 		}
-		if reason := (&chain{stages: stages}).noChangesReason(); reason != "" {
-			fmt.Fprintf(&b, "\n## The worker says nothing needs changing\n\nThe worker reports: %s\n\nJudge whether the FILES section already satisfies every acceptance criterion. If it does, the verdict is \"pass\" and the summary cites the evidence (file and symbol). If not, the verdict is \"repair\" and the repair prompt lists the exact missing items.\n", reason)
+		if st.Role == "reviewer" {
+			if reason := (&chain{stages: stages}).noChangesReason(); reason != "" {
+				fmt.Fprintf(&b, "\n## The worker says nothing needs changing\n\nThe worker reports: %s\n\nJudge whether the FILES section already satisfies every acceptance criterion. If it does, the verdict is \"pass\" and the summary cites the evidence (file and symbol). If not, the verdict is \"repair\" and the repair prompt lists the exact missing items.\n", reason)
+			}
+			if fig := e.sizeOutlierFigure(ctx, att, task); fig != "" {
+				b.WriteString(fig)
+			}
+		}
+		for _, cs := range stages {
+			if p := critiqueRepairPrompt(cs); p != "" {
+				fmt.Fprintf(&b, "\n\n## Critique repair prompt\n\n%s\n", p)
+			}
+		}
+	}
+	if st.Role == "worker" {
+		// D8: a worker repair stage submitted straight after a critique carries
+		// the critique's repair prompt, so the findings reach the worker.
+		stages, err := e.earlierStages(ctx, att, st.ID)
+		if err != nil {
+			return "", err
+		}
+		if n := len(stages); n > 0 && stages[n-1].Role == "critique" {
+			if p := critiqueRepairPrompt(stages[n-1]); p != "" {
+				fmt.Fprintf(&b, "\n\n## Critique repair prompt\n\n%s\n", p)
+			}
 		}
 	}
 	if st.Role == "worker" {
@@ -384,11 +414,51 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 		files, _ := json.Marshal(task.FilesTouched)
 		b.WriteString("\n\n## Current task file list\n\nThese are the files this task may touch, from the approved task. Where earlier learnings, progress entries, reviewer findings or quoted instructions name a different file list, this list is the authority.\n" + string(files) + "\n")
 	}
-	return b.String(), nil
+	return strings.ReplaceAll(b.String(), "{{STANDARDS}}", standards), nil
+}
+
+// earlierStages returns every stage of the task's attempts before stage id, in
+// stage order. It reads attempts before this one too, so a repair attempt that
+// a critique opened still sees that critique. An id of 0, used while a stage's
+// prompt is hashed before its row exists, means every stage.
+func (e *Engine) earlierStages(ctx context.Context, att model.Attempt, id int64) ([]model.Stage, error) {
+	atts, err := e.deps.Store.ListAttempts(ctx, att.Task)
+	if err != nil {
+		return nil, err
+	}
+	var out []model.Stage
+	for _, a := range atts {
+		stages, err := e.deps.Store.ListAttemptStages(ctx, a.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, prev := range stages {
+			if id <= 0 || prev.ID < id {
+				out = append(out, prev)
+			}
+		}
+	}
+	return out, nil
+}
+
+// critiqueRepairPrompt returns the repair prompt a parsed critique stage asked
+// the worker to apply, or empty when the stage is not a critique with one.
+func critiqueRepairPrompt(st model.Stage) string {
+	if st.Role != "critique" || len(st.Parsed) == 0 {
+		return ""
+	}
+	var cr schema.ReviewOut
+	if json.Unmarshal(st.Parsed, &cr) != nil {
+		return ""
+	}
+	return strings.TrimSpace(cr.RepairPrompt)
 }
 
 func writeTaskRequirements(b *strings.Builder, task model.Task) {
 	fmt.Fprintf(b, "\n\n## Task: %s\n\n%s\n", task.Title, task.Prompt)
+	if task.Reference != "" {
+		b.WriteString(fmt.Sprintf("\n## Reference\n\n%s\n", task.Reference))
+	}
 	if len(task.Acceptance) > 0 {
 		b.WriteString("\n## Acceptance criteria\n")
 		for _, a := range task.Acceptance {
@@ -782,6 +852,49 @@ func (e *Engine) reviewFiles(ctx context.Context, att model.Attempt, task model.
 		}
 	}
 	return b.String()
+}
+
+// sizeOutlierFigure reports, for a reviewer prompt, the task's added-line count
+// and the effort median when the task is a size outlier, and asks what could be
+// deleted. It mirrors the size_outlier attention rule (T015). Empty when the
+// task is not an outlier or the figure cannot be computed.
+func (e *Engine) sizeOutlierFigure(ctx context.Context, att model.Attempt, task model.Task) string {
+	effort, err := e.deps.Store.QueueEffort(ctx, task.Queue)
+	if err != nil {
+		return ""
+	}
+	tasks, err := e.deps.Store.ListTasks(ctx, effort)
+	if err != nil {
+		return ""
+	}
+	project, err := e.deps.Store.GetEffortProject(ctx, effort)
+	if err != nil {
+		return ""
+	}
+	addedLinesFromDiff := func(t model.Task) int {
+		return e.taskAddedDiffLines(ctx, project, effort, t)
+	}
+	vals := make([]int, 0, len(tasks))
+	for _, t := range tasks {
+		vals = append(vals, addedLinesFromDiff(t))
+	}
+	sort.Ints(vals)
+	median := 0
+	if n := len(vals); n > 0 {
+		if n%2 == 1 {
+			median = vals[n/2]
+		} else {
+			median = (vals[n/2-1] + vals[n/2]) / 2
+		}
+	}
+	if median <= 0 {
+		return ""
+	}
+	al := addedLinesFromDiff(task)
+	if al < 150 || !(al > 3*median) {
+		return ""
+	}
+	return fmt.Sprintf("\n\n## Size outlier\n\nThis task is a size outlier: it adds %d lines, over 3x the effort median (%d). What could be deleted? what could be deleted?\n", al, median)
 }
 
 // otherTaskFiles lists the files other tasks of this task's effort that have

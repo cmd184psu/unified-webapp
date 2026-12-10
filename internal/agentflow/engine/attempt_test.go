@@ -449,3 +449,215 @@ func TestLifecycle_RemoveTaskWorkKeepsUncommittedFiles(t *testing.T) {
 		t.Fatalf("a committed task's worktree should be gone: %v", err)
 	}
 }
+
+func runCritiqueScenario(t *testing.T, big bool) {
+	t.Helper()
+	worker.SetPollIntervalForTest(20 * time.Millisecond)
+	t.Cleanup(func() { worker.SetPollIntervalForTest(5 * time.Second) })
+	repo := t.TempDir()
+	gitT(t, repo, "init", "-q", "-b", "main")
+	os.WriteFile(filepath.Join(repo, "README"), []byte("readme\n"), 0o644)
+	gitT(t, repo, "add", "-A")
+	gitT(t, repo, "commit", "-q", "-m", "initial")
+
+	h := newHarness(t)
+	dataDir := t.TempDir()
+	git, err := gitsvc.New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.tweak = func(d *Deps) { d.Git, d.DataDir = git, dataDir }
+	h.start()
+	t.Cleanup(h.eng.Close)
+	h.addBackend("gpu", 2, false, false, "m1", "m2")
+	h.addBackend("cpu", 1, false, false, "n1")
+	h.candidates("global", "", "worker", "gpu/m1")
+	h.candidates("global", "", "reviewer", "gpu/m2")
+	h.candidates("global", "", "critique", "cpu/n1")
+
+	ctx := context.Background()
+	slug := "proj"
+	if err := h.st.CreateProject(ctx, "t", store.Project{Slug: slug, RepoPath: repo, ModelScope: "any"}); err != nil {
+		t.Fatal(err)
+	}
+	ef, err := h.st.CreateEffort(ctx, "t", slug, "e", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defs := []model.TaskDef{{Key: "T1", Phase: "P", Title: "first", Prompt: "do", Acceptance: []string{"ok"}, FilesTouched: []string{"T1.txt"}}}
+	q, err := h.st.SaveQueue(ctx, "t", ef.ID, defs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.st.ApproveQueue(ctx, "t", ef.ID, q.Hash); err != nil {
+		t.Fatal(err)
+	}
+
+	if big {
+		h.fake.Script("worker", runner.Step{Reply: `{"summary":"done","files_changed":["T1.txt"],"learnings":[]}`, Edit: func(r runner.Request) error {
+			f, _ := os.Create(filepath.Join(r.Workdir, "T1.txt"))
+			for i := 0; i < 50; i++ {
+				f.WriteString("line\n")
+			}
+			f.Close()
+			return nil
+		}})
+		h.fake.Script("worker", runner.Step{Reply: `{"summary":"done","files_changed":["T1.txt"],"learnings":[]}`, Edit: func(r runner.Request) error {
+			os.WriteFile(filepath.Join(r.Workdir, "T1.txt"), []byte("small\n"), 0o644)
+			return nil
+		}})
+		h.fake.Script("critique", runner.Step{Reply: `{"verdict":"repair","summary":"too big","issues":[{"description":"bloat","severity":"major","file":"T1.txt","line":1}],"repair_prompt":"trim it"}`})
+		h.fake.Script("reviewer", runner.Step{Reply: `{"verdict":"pass","summary":"fine","issues":[],"repair_prompt":""}`})
+		h.fake.Script("reviewer", runner.Step{Reply: `{"verdict":"pass","summary":"fine","issues":[],"repair_prompt":""}`})
+	} else {
+		h.fake.Script("worker", runner.Step{Reply: `{"summary":"done","files_changed":["T1.txt"],"learnings":[]}`, Edit: func(r runner.Request) error {
+			os.WriteFile(filepath.Join(r.Workdir, "T1.txt"), []byte("small\n"), 0o644)
+			return nil
+		}})
+		h.fake.Script("reviewer", runner.Step{Reply: `{"verdict":"pass","summary":"fine","issues":[],"repair_prompt":""}`})
+	}
+
+	if err := h.eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.eng.Runs().Start(ctx, "t", slug); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "effort complete", func() bool {
+		ef2, err := h.st.GetEffort(ctx, ef.ID)
+		return err == nil && ef2.Status == model.EffortComplete
+	})
+	if big {
+		if len(h.fake.CallsFor("critique")) != 1 {
+			t.Fatalf("critique calls = %d, want 1", len(h.fake.CallsFor("critique")))
+		}
+		if len(h.fake.CallsFor("reviewer")) == 0 {
+			t.Fatalf("reviewer not called after critique")
+		}
+		raw, err := os.ReadFile(h.fake.CallsFor("reviewer")[0].Request.PromptPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), "Critique repair prompt") || !strings.Contains(string(raw), "trim it") {
+			t.Fatalf("reviewer prompt lacks the critique repair prompt:\n%s", raw)
+		}
+	} else {
+		if len(h.fake.CallsFor("critique")) != 0 {
+			t.Fatalf("critique calls = %d, want 0", len(h.fake.CallsFor("critique")))
+		}
+	}
+}
+
+// D8: a critique that asks for repair runs a worker repair stage carrying the
+// critique repair prompt before the reviewer, and the reviewer only sees the
+// work once that repair attempt verifies.
+func TestC6_CritiqueRepairRunsWorkerBeforeReviewer(t *testing.T) {
+	worker.SetPollIntervalForTest(20 * time.Millisecond)
+	t.Cleanup(func() { worker.SetPollIntervalForTest(5 * time.Second) })
+	repo := t.TempDir()
+	gitT(t, repo, "init", "-q", "-b", "main")
+	os.WriteFile(filepath.Join(repo, "README"), []byte("readme\n"), 0o644)
+	gitT(t, repo, "add", "-A")
+	gitT(t, repo, "commit", "-q", "-m", "initial")
+
+	h := newHarness(t)
+	dataDir := t.TempDir()
+	git, err := gitsvc.New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.tweak = func(d *Deps) { d.Git, d.DataDir = git, dataDir }
+	h.start()
+	t.Cleanup(h.eng.Close)
+	h.addBackend("gpu", 2, false, false, "m1", "m2")
+	h.addBackend("cpu", 1, false, false, "n1")
+	h.candidates("global", "", "worker", "gpu/m1")
+	h.candidates("global", "", "reviewer", "gpu/m2")
+	h.candidates("global", "", "critique", "cpu/n1")
+
+	ctx := context.Background()
+	slug := "proj"
+	if err := h.st.CreateProject(ctx, "t", store.Project{Slug: slug, RepoPath: repo, ModelScope: "any"}); err != nil {
+		t.Fatal(err)
+	}
+	ef, err := h.st.CreateEffort(ctx, "t", slug, "e", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defs := []model.TaskDef{{Key: "T1", Phase: "P", Title: "first", Prompt: "do", Acceptance: []string{"ok"}, FilesTouched: []string{"T1.txt"}}}
+	q, err := h.st.SaveQueue(ctx, "t", ef.ID, defs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.st.ApproveQueue(ctx, "t", ef.ID, q.Hash); err != nil {
+		t.Fatal(err)
+	}
+
+	h.fake.Script("worker", runner.Step{Reply: `{"summary":"done","files_changed":["T1.txt"],"learnings":[]}`, Edit: func(r runner.Request) error {
+		f, _ := os.Create(filepath.Join(r.Workdir, "T1.txt"))
+		for i := 0; i < 50; i++ {
+			f.WriteString("line\n")
+		}
+		f.Close()
+		return nil
+	}})
+	h.fake.Script("worker", runner.Step{Reply: `{"summary":"done","files_changed":["T1.txt"],"learnings":[]}`, Edit: func(r runner.Request) error {
+		os.WriteFile(filepath.Join(r.Workdir, "T1.txt"), []byte("small\n"), 0o644)
+		return nil
+	}})
+	h.fake.Script("critique", runner.Step{Reply: `{"verdict":"repair","summary":"too big","issues":[{"description":"bloat","severity":"major","file":"T1.txt","line":1}],"repair_prompt":"trim it"}`})
+	h.fake.Script("worker", runner.Step{Reply: `{"summary":"done","files_changed":[],"learnings":[]}`})
+	h.fake.Script("reviewer", runner.Step{Reply: `{"verdict":"pass","summary":"fine","issues":[],"repair_prompt":""}`})
+
+	if err := h.eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.eng.Runs().Start(ctx, "t", slug); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "effort complete", func() bool {
+		ef2, err := h.st.GetEffort(ctx, ef.ID)
+		return err == nil && ef2.Status == model.EffortComplete
+	})
+
+	calls := h.fake.Calls()
+	critiqueAt := -1
+	for i, call := range calls {
+		if call.Request.Role == "critique" {
+			critiqueAt = i
+		}
+	}
+	if critiqueAt < 0 {
+		t.Fatalf("critique never called")
+	}
+	workerAt := -1
+	for i := critiqueAt + 1; i < len(calls); i++ {
+		if calls[i].Request.Role == "worker" {
+			workerAt = i
+			break
+		}
+	}
+	if workerAt < 0 {
+		t.Fatalf("no worker repair stage after the critique")
+	}
+	reviewerAt := -1
+	for i := workerAt + 1; i < len(calls); i++ {
+		if calls[i].Request.Role == "reviewer" {
+			reviewerAt = i
+			break
+		}
+	}
+	if reviewerAt < 0 {
+		t.Fatalf("reviewer never called after the critique repair")
+	}
+	if !strings.Contains(calls[workerAt].Prompt, "Critique repair prompt") || !strings.Contains(calls[workerAt].Prompt, "trim it") {
+		t.Fatalf("critique repair worker prompt lacks the critique repair prompt:\n%s", calls[workerAt].Prompt)
+	}
+}
+
+func TestC6_CritiqueBloatedDiff(t *testing.T) {
+	runCritiqueScenario(t, true)
+}
+func TestC6_CritiqueCleanDiff(t *testing.T) {
+	runCritiqueScenario(t, false)
+}
