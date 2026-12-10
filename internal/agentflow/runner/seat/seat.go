@@ -71,6 +71,59 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 // MarshalJSON writes the Go duration string.
 func (d Duration) MarshalJSON() ([]byte, error) { return json.Marshal(time.Duration(d).String()) }
 
+// ScreenState is a classification of what a seat's screen is currently showing.
+type ScreenState string
+
+// Screen states a seat's screen can be in.
+const (
+	ScreenStateIdle       ScreenState = "idle"
+	ScreenStateWorking    ScreenState = "working"
+	ScreenStateRefused    ScreenState = "refused"
+	ScreenStateNeedsLogin ScreenState = "needs_login"
+	ScreenStateAdOrBanner ScreenState = "ad_or_banner"
+	ScreenStateError      ScreenState = "error"
+	ScreenStateUnknown    ScreenState = "unknown"
+)
+
+// Aliases for the screen states, so callers can use either naming.
+const (
+	ScreenIdle       = ScreenStateIdle
+	ScreenWorking    = ScreenStateWorking
+	ScreenRefused    = ScreenStateRefused
+	ScreenNeedsLogin = ScreenStateNeedsLogin
+	ScreenAdOrBanner = ScreenStateAdOrBanner
+	ScreenAdBanner   = ScreenStateAdOrBanner
+	ScreenBanner     = ScreenStateAdOrBanner
+	ScreenError      = ScreenStateError
+	ScreenUnknown    = ScreenStateUnknown
+
+	IdleState    = ScreenStateIdle
+	WorkingState = ScreenStateWorking
+	RefusedState = ScreenStateRefused
+	NeedsLoginState = ScreenStateNeedsLogin
+	AdOrBannerState = ScreenStateAdOrBanner
+	ErrorState   = ScreenStateError
+	UnknownState = ScreenStateUnknown
+
+	StateIdle       = ScreenStateIdle
+	StateWorking    = ScreenStateWorking
+	StateRefused    = ScreenStateRefused
+	StateNeedsLogin = ScreenStateNeedsLogin
+	StateAdOrBanner = ScreenStateAdOrBanner
+	StateError      = ScreenStateError
+	StateUnknown    = ScreenStateUnknown
+
+	Idle       = ScreenStateIdle
+	Working    = ScreenStateWorking
+	Refused    = ScreenStateRefused
+	NeedsLogin = ScreenStateNeedsLogin
+	AdOrBanner = ScreenStateAdOrBanner
+	AdBanner   = ScreenStateAdOrBanner
+	Banner     = ScreenStateAdOrBanner
+	Error      = ScreenStateError
+	Unknown    = ScreenStateUnknown
+)
+
 // Profile is how to run one interactive program as a seat.
 type Profile struct {
 	// Command is the program and arguments; "{workdir}" becomes the stage's worktree.
@@ -130,6 +183,8 @@ type Profile struct {
 	// BlockedTexts are screen texts that mean the seat is stuck and needs the owner; a compacted screen containing one
 	// raises a SeatBlocked notice at once.
 	BlockedTexts []string `json:"blocked_texts,omitempty"`
+	// ScreenTexts map each screen state to the screen texts that indicate it.
+	ScreenTexts map[ScreenState][]string `json:"screen_texts,omitempty"`
 	// Idle is how long an interactive seat may show no screen or report change before it is reported blocked.
 	Idle Duration `json:"idle,omitempty"`
 	// IdleMinutes is the same threshold in minutes.
@@ -153,6 +208,15 @@ func Freebuff() Profile {
 		// One freebuff login has one live session: Enter on this prompt would stop the owner's
 		// own freebuff elsewhere.
 		HaltTexts: []string{"in use elsewhere", "Take over to move it here", "Press ENTER to login"},
+		ScreenTexts: map[ScreenState][]string{
+			ScreenStateIdle:       {"Enter a coding task", "Type a message"},
+			ScreenStateWorking:    {"working", "Thinking", "Generating"},
+			ScreenStateRefused:    {"refused", "I can't", "cannot"},
+			ScreenStateNeedsLogin: {"Press ENTER to login", "login"},
+			ScreenStateAdOrBanner: {"ad", "banner", "sponsor"},
+			ScreenStateError:      {"error", "Error"},
+			ScreenStateUnknown:    {"unknown"},
+		},
 	}
 }
 
