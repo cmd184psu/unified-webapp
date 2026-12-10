@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -335,6 +336,9 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 		}
 		if reason := (&chain{stages: stages}).noChangesReason(); reason != "" {
 			fmt.Fprintf(&b, "\n## The worker says nothing needs changing\n\nThe worker reports: %s\n\nJudge whether the FILES section already satisfies every acceptance criterion. If it does, the verdict is \"pass\" and the summary cites the evidence (file and symbol). If not, the verdict is \"repair\" and the repair prompt lists the exact missing items.\n", reason)
+		}
+		if fig := e.sizeOutlierFigure(ctx, att, task); fig != "" {
+			b.WriteString(fig)
 		}
 	}
 	if st.Role == "worker" {
@@ -782,6 +786,53 @@ func (e *Engine) reviewFiles(ctx context.Context, att model.Attempt, task model.
 		}
 	}
 	return b.String()
+}
+
+// sizeOutlierFigure reports, for a reviewer prompt, the task's added-line count
+// and the effort median when the task is a size outlier, and asks what could be
+// deleted. It mirrors the size_outlier attention rule (T015). Empty when the
+// task is not an outlier or the figure cannot be computed.
+func (e *Engine) sizeOutlierFigure(ctx context.Context, att model.Attempt, task model.Task) string {
+	effort, err := e.deps.Store.QueueEffort(ctx, task.Queue)
+	if err != nil {
+		return ""
+	}
+	tasks, err := e.deps.Store.ListTasks(ctx, effort)
+	if err != nil {
+		return ""
+	}
+	addedLines := func(t model.Task) int {
+		p := t.Prompt
+		if p == "" {
+			return 0
+		}
+		n := strings.Count(p, "\n")
+		if !strings.HasSuffix(p, "\n") {
+			n++
+		}
+		return n
+	}
+	vals := make([]int, 0, len(tasks))
+	for _, t := range tasks {
+		vals = append(vals, addedLines(t))
+	}
+	sort.Ints(vals)
+	median := 0
+	if n := len(vals); n > 0 {
+		if n%2 == 1 {
+			median = vals[n/2]
+		} else {
+			median = (vals[n/2-1] + vals[n/2]) / 2
+		}
+	}
+	if median <= 0 {
+		return ""
+	}
+	al := addedLines(task)
+	if al < 150 || !(al > 3*median) {
+		return ""
+	}
+	return fmt.Sprintf("\n\n## Size outlier\n\nThis task is a size outlier: it adds %d lines, over 3x the effort median (%d). What could be deleted? what could be deleted?\n", al, median)
 }
 
 // otherTaskFiles lists the files other tasks of this task's effort that have
