@@ -27,6 +27,37 @@ type FileFacts struct {
 	// Controls are the UI controls (buttons, inputs and the like) created in
 	// markup or in TypeScript/JavaScript, each with its handler.
 	Controls []Control
+
+	// ExportedAliases lists exported alias declarations (one-name-per-thing).
+	Aliases         []string
+	ExportedAliases []string
+	TypeAliases     []string
+	// AffixLiterals lists string-literal groups sharing an affix.
+	AffixLiterals []string
+	// Retries / RetryShapes describe multi-shape retry attempts.
+	Retries     []string
+	RetryShapes []string
+	// GlobalAssignments / PackageGlobals list assignments to globals.
+	GlobalAssignments []string
+	PackageGlobals    []string
+	// StyleAttributes lists inline style attributes.
+	StyleAttributes []string
+	// Line counts for the file.
+	Lines      int
+	LineCount  int
+	TotalLines int
+	FileLines  int
+	NLines     int
+	// Nested ternary counts.
+	NestedTernaryCount int
+	NestedTernaries    int
+	// Closure-as-argument counts.
+	ClosureAsArguments     int
+	ClosureAsArgumentCount int
+	// Lock discipline issues.
+	LockIssues []string
+	// Call chains.
+	CallChains []string
 }
 
 // Function is one declared function or method.
@@ -83,6 +114,8 @@ type Control struct {
 	Handler string
 	// Label is the control's visible label or text, when one is.
 	Label string
+	// Style is an inline style attribute, when present.
+	Style string
 	// Line is the 1-based line on which the control appears.
 	Line int
 }
