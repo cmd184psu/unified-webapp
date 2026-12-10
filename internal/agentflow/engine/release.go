@@ -137,10 +137,21 @@ func (e *Engine) completeRelease(ctx context.Context, p store.Project, ef model.
 			return block("Release requires every task to pass verification and review, including overridden tasks.")
 		}
 	}
-	if ev, err := s.LatestEffortEvent(ctx, ef.ID, eventAcceptanceLeft); err != nil {
+	if left, err := s.LatestEffortEvent(ctx, ef.ID, eventAcceptanceLeft); err != nil {
 		return false, err
-	} else if ev.ID != 0 {
-		return block("The effort has unresolved final acceptance findings.")
+	} else if left.ID != 0 {
+		// Findings that a later round took up, or that later passed, no longer block.
+		newer := false
+		for _, a := range []string{eventAcceptanceFound, eventAcceptancePassed} {
+			if ev, err := s.LatestEffortEvent(ctx, ef.ID, a); err != nil {
+				return false, err
+			} else if ev.ID > left.ID {
+				newer = true
+			}
+		}
+		if !newer {
+			return block("The effort has unresolved final acceptance findings.")
+		}
 	}
 	// A skipped or disabled effort check has no findings to carry forward.
 	// The exact release candidate still needs its own passing FRD review.

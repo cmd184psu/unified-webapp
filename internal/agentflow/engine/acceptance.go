@@ -86,14 +86,22 @@ func (e *Engine) acceptance(ctx context.Context, proj store.Project, ef model.Ef
 	if _, ok, err := e.effortFRD(ctx, ef.ID); err != nil || !ok {
 		return true, err
 	}
-	for _, a := range []string{eventAcceptancePassed, eventAcceptanceLeft, eventAcceptanceSkipped} {
-		if evs, err := e.effortEvents(ctx, ef.ID, a); err != nil || len(evs) > 0 {
-			return err == nil, err
-		}
-	}
 	found, err := e.effortEvents(ctx, ef.ID, eventAcceptanceFound)
 	if err != nil {
 		return false, err
+	}
+	for _, a := range []string{eventAcceptancePassed, eventAcceptanceLeft, eventAcceptanceSkipped} {
+		evs, err := e.effortEvents(ctx, ef.ID, a)
+		if err != nil {
+			return false, err
+		}
+		// Gaps left when the limit was reached are open again once the limit is raised.
+		if a == eventAcceptanceLeft && len(found) < set.AcceptanceRounds {
+			continue
+		}
+		if len(evs) > 0 {
+			return true, nil
+		}
 	}
 	round := len(found)
 	floor, err := e.eventFloor(ctx, ef.ID, eventAcceptanceFound)

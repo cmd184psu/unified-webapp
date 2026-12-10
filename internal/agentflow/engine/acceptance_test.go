@@ -136,3 +136,36 @@ func TestH31_ACheckThatCannotRunIsSkippedAndTheEffortCompletes(t *testing.T) {
 		t.Fatalf("skipped events = %d", len(evs))
 	}
 }
+
+// Gaps left at the round limit are taken up again when the limit is raised, and
+// a later round supersedes them at the release gate.
+func TestH31_RaisingTheLimitTakesLeftoverGapsUpAgain(t *testing.T) {
+	ctx := context.Background()
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.frd()
+	c.acceptanceRounds("1")
+	c.script(1, reviewPass, nil)
+	c.fake.Script("reviewer", runner.Step{Reply: acceptGap})
+	c.script(1, reviewPass, nil)
+	c.fake.Script("reviewer", runner.Step{Reply: acceptGap})
+	c.run()
+	c.waitComplete()
+	if evs, _ := c.eng.effortEvents(ctx, c.effort, eventAcceptanceLeft); len(evs) != 1 {
+		t.Fatalf("gaps_left events = %d, want 1", len(evs))
+	}
+	c.acceptanceRounds("3")
+	ef, err := c.st.GetEffort(ctx, c.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj, err := c.st.GetProject(ctx, c.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done, err := c.eng.acceptance(ctx, proj, ef); err != nil || done {
+		t.Fatalf("acceptance after raising the limit = %v, %v; want follow-up tasks added", done, err)
+	}
+	if tasks, _ := c.st.ListTasks(ctx, c.effort); len(tasks) != 3 || tasks[2].Key != "A2-1" {
+		t.Fatalf("tasks = %+v, want the second round's follow-up added", tasks)
+	}
+}
