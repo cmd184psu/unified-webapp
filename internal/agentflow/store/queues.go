@@ -51,8 +51,8 @@ func validateTaskRisk(defs []model.TaskDef) error {
 func insertTasks(ctx context.Context, tx *sql.Tx, queue int64, defs []model.TaskDef) error {
 	ids := map[string]int64{}
 	for _, d := range defs {
-		res, err := tx.ExecContext(ctx, `INSERT INTO tasks (queue, task_key, phase, title, prompt, acceptance_json, files_touched_json, toolchains_json, risk, risk_reason)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, queue, d.Key, d.Phase, d.Title, d.Prompt, jsonList(d.Acceptance), jsonList(d.FilesTouched), jsonList(d.Toolchains), d.Risk, d.RiskReason)
+		res, err := tx.ExecContext(ctx, `INSERT INTO tasks (queue, task_key, phase, title, prompt, acceptance_json, files_touched_json, toolchains_json, risk, risk_reason, reference)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, queue, d.Key, d.Phase, d.Title, d.Prompt, jsonList(d.Acceptance), jsonList(d.FilesTouched), jsonList(d.Toolchains), d.Risk, d.RiskReason, d.Reference)
 		if err != nil {
 			return err
 		}
@@ -92,7 +92,7 @@ func loadQueue(ctx context.Context, q querier, effort int64) (model.Queue, int64
 
 // loadTasks returns a queue's tasks in insertion order with dependency keys.
 func loadTasks(ctx context.Context, q querier, queue int64) ([]model.Task, error) {
-	rows, err := q.QueryContext(ctx, `SELECT id, task_key, phase, title, prompt, acceptance_json, files_touched_json, toolchains_json, waiting_reason, needs_repair_reason, risk, risk_reason
+	rows, err := q.QueryContext(ctx, `SELECT id, task_key, phase, title, prompt, acceptance_json, files_touched_json, toolchains_json, waiting_reason, needs_repair_reason, risk, risk_reason, reference
 		FROM tasks WHERE queue = ? ORDER BY id`, queue)
 	if err != nil {
 		return nil, err
@@ -101,7 +101,7 @@ func loadTasks(ctx context.Context, q querier, queue int64) ([]model.Task, error
 	for rows.Next() {
 		t := model.Task{Queue: queue}
 		var acc, files, toolchains string
-		if err := rows.Scan(&t.ID, &t.Key, &t.Phase, &t.Title, &t.Prompt, &acc, &files, &toolchains, &t.WaitingReason, &t.NeedsRepairReason, &t.Risk, &t.RiskReason); err != nil {
+		if err := rows.Scan(&t.ID, &t.Key, &t.Phase, &t.Title, &t.Prompt, &acc, &files, &toolchains, &t.WaitingReason, &t.NeedsRepairReason, &t.Risk, &t.RiskReason, &t.Reference); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -258,8 +258,8 @@ func (s *Store) EditTask(ctx context.Context, actor string, effort int64, def mo
 			return err
 		}
 		def = defs[found]
-		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET phase = ?, title = ?, prompt = ?, acceptance_json = ?, files_touched_json = ?, toolchains_json = ?, risk = ?, risk_reason = ?
-			WHERE queue = ? AND task_key = ?`, def.Phase, def.Title, def.Prompt, jsonList(def.Acceptance), jsonList(def.FilesTouched), jsonList(def.Toolchains), def.Risk, def.RiskReason, qid, def.Key); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET phase = ?, title = ?, prompt = ?, acceptance_json = ?, files_touched_json = ?, toolchains_json = ?, risk = ?, risk_reason = ?, reference = ?
+			WHERE queue = ? AND task_key = ?`, def.Phase, def.Title, def.Prompt, jsonList(def.Acceptance), jsonList(def.FilesTouched), jsonList(def.Toolchains), def.Risk, def.RiskReason, def.Reference, qid, def.Key); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM task_deps WHERE task IN (SELECT id FROM tasks WHERE queue = ? AND task_key = ?)`, qid, def.Key); err != nil {
