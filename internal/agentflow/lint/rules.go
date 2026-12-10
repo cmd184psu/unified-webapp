@@ -212,10 +212,4 @@ func RunFiles(facts []FileFacts) []Violation { return LintFiles(facts) }
 // Analyze is an alias for LintFiles.
 func Analyze(facts []FileFacts) []Violation { return LintFiles(facts) }
 
-// LintDiff is a best-effort helper that runs the lint over the file contents
-// of a unified diff's added side. It is not the primary entry point.
-func LintDiff(diff string) []Violation {
-	// Minimal: no parsing; return nil. The rules are over FileFacts only.
-	_ = diff
-	return nil
-}
+// LintDiff is implemented in lint.go.
