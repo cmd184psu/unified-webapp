@@ -142,7 +142,17 @@ func extractTS(path string, src []byte, language string) (FileFacts, error) {
 			currentFn = len(facts.Functions) - 1
 			openedFn = true
 		case "arrow_function", "function_expression", "function":
-			facts.Closures = append(facts.Closures, Closure{StartLine: startLine, EndLine: endLine})
+			cl := Closure{StartLine: startLine, EndLine: endLine}
+			if parent := n.Parent(); parent != nil && parent.Type(lang) == "arguments" {
+				if gp := parent.Parent(); gp != nil && gp.Type(lang) == "call_expression" {
+					if fc := gp.ChildByFieldName("function", lang); fc != nil {
+						cl.Callee = strings.TrimSpace(fc.Text(src))
+					} else if gp.NamedChildCount() > 0 {
+						cl.Callee = strings.TrimSpace(gp.NamedChild(0).Text(src))
+					}
+				}
+			}
+			facts.Closures = append(facts.Closures, cl)
 		case "string", "template_string":
 			val := stripQuotes(n.Text(src))
 			facts.StringLiterals = append(facts.StringLiterals, StringLiteral{
@@ -157,8 +167,38 @@ func extractTS(path string, src []byte, language string) (FileFacts, error) {
 			} else if n.NamedChildCount() > 0 {
 				callee = strings.TrimSpace(n.NamedChild(0).Text(src))
 			}
+			hasClosure := false
+			if an := n.ChildByFieldName("arguments", lang); an != nil {
+				for i := 0; i < an.NamedChildCount(); i++ {
+					tt := an.NamedChild(i).Type(lang)
+					if tt == "arrow_function" || tt == "function_expression" || tt == "function" {
+						hasClosure = true
+					}
+				}
+			} else {
+				for i := 0; i < n.ChildCount(); i++ {
+					if n.Child(i).Type(lang) == "arguments" {
+						for j := 0; j < n.Child(i).NamedChildCount(); j++ {
+							tt := n.Child(i).NamedChild(j).Type(lang)
+							if tt == "arrow_function" || tt == "function_expression" || tt == "function" {
+								hasClosure = true
+							}
+						}
+					}
+				}
+			}
 			if callee != "" {
-				facts.CallExpressions = append(facts.CallExpressions, CallExpression{Callee: callee, Line: startLine})
+				facts.CallExpressions = append(facts.CallExpressions, CallExpression{
+					Callee:             callee,
+					Line:               startLine,
+					HasClosure:         hasClosure,
+					HasClosureArg:      hasClosure,
+					HasClosureArgument: hasClosure,
+					ClosureArg:         hasClosure,
+					ClosureArgument:    hasClosure,
+					ClosureAsArg:       hasClosure,
+					ClosureAsArgument:  hasClosure,
+				})
 				if currentFn >= 0 {
 					facts.Functions[currentFn].Calls = append(facts.Functions[currentFn].Calls, callee)
 				}
@@ -234,7 +274,17 @@ func extractTS(path string, src []byte, language string) (FileFacts, error) {
 			fnStack = append(fnStack, len(facts.Functions)-1)
 			openedFn = true
 		case "arrow_function", "function_expression", "function":
-			facts.Closures = append(facts.Closures, Closure{StartLine: startLine, EndLine: endLine})
+			cl := Closure{StartLine: startLine, EndLine: endLine}
+			if parent := n.Parent(); parent != nil && parent.Type(lang) == "arguments" {
+				if gp := parent.Parent(); gp != nil && gp.Type(lang) == "call_expression" {
+					if fc := gp.ChildByFieldName("function", lang); fc != nil {
+						cl.Callee = strings.TrimSpace(fc.Text(src))
+					} else if gp.NamedChildCount() > 0 {
+						cl.Callee = strings.TrimSpace(gp.NamedChild(0).Text(src))
+					}
+				}
+			}
+			facts.Closures = append(facts.Closures, cl)
 		case "string", "template_string":
 			val := stripQuotes(n.Text(src))
 			facts.StringLiterals = append(facts.StringLiterals, StringLiteral{
@@ -249,25 +299,43 @@ func extractTS(path string, src []byte, language string) (FileFacts, error) {
 			} else if n.NamedChildCount() > 0 {
 				callee = strings.TrimSpace(n.NamedChild(0).Text(src))
 			}
+			hasClosure := false
+			var argsNode *gts.Node
+			if an := n.ChildByFieldName("arguments", lang); an != nil {
+				argsNode = an
+			} else {
+				for i := 0; i < n.ChildCount(); i++ {
+					if n.Child(i).Type(lang) == "arguments" {
+						argsNode = n.Child(i)
+						break
+					}
+				}
+			}
+			if argsNode != nil {
+				for i := 0; i < argsNode.NamedChildCount(); i++ {
+					tt := argsNode.NamedChild(i).Type(lang)
+					if tt == "arrow_function" || tt == "function_expression" || tt == "function" {
+						hasClosure = true
+					}
+				}
+			}
 			if callee != "" {
-				facts.CallExpressions = append(facts.CallExpressions, CallExpression{Callee: callee, Line: startLine})
+				facts.CallExpressions = append(facts.CallExpressions, CallExpression{
+					Callee:             callee,
+					Line:               startLine,
+					HasClosure:         hasClosure,
+					HasClosureArg:      hasClosure,
+					HasClosureArgument: hasClosure,
+					ClosureArg:         hasClosure,
+					ClosureArgument:    hasClosure,
+					ClosureAsArg:       hasClosure,
+					ClosureAsArgument:  hasClosure,
+				})
 				if len(fnStack) > 0 {
 					idx := fnStack[len(fnStack)-1]
 					facts.Functions[idx].Calls = append(facts.Functions[idx].Calls, callee)
 					// collect argument expressions
 					args := []string{}
-					// find arguments node
-					var argsNode *gts.Node
-					if an := n.ChildByFieldName("arguments", lang); an != nil {
-						argsNode = an
-					} else {
-						for i := 0; i < n.ChildCount(); i++ {
-							if n.Child(i).Type(lang) == "arguments" {
-								argsNode = n.Child(i)
-								break
-							}
-						}
-					}
 					if argsNode != nil {
 						for i := 0; i < argsNode.NamedChildCount(); i++ {
 							c := argsNode.NamedChild(i)
