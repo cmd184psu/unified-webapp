@@ -55,10 +55,10 @@ func CheckGoRegression(r CommandResult, p model.RegressionProof, base bool) erro
 	}
 	if base {
 		if r.ExitCode != 1 || !ran || action != "fail" || packageAction != "fail" || failures != 1 || !assertion {
-			return fmt.Errorf("%s did not fail on base with the expected assertion %q (exit %d, test %q, package %q)", p.Test, p.Failure, r.ExitCode, action, packageAction)
+			return fmt.Errorf("%s did not fail on base with the expected assertion %q (exit %d, test %q, package %q): green at base", p.Test, p.Failure, r.ExitCode, action, packageAction)
 		}
 	} else if r.Failed() || !ran || action != "pass" || packageAction != "pass" {
-		return fmt.Errorf("%s did not run and pass on head (exit %d, test %q, package %q)", p.Test, r.ExitCode, action, packageAction)
+		return fmt.Errorf("%s did not run and pass on head (exit %d, test %q, package %q): red at head", p.Test, r.ExitCode, action, packageAction)
 	}
 	return nil
 }
