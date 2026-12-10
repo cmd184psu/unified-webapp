@@ -20,6 +20,7 @@ You are reviewing one finished task. You did not write the code. Judge the worke
 - Do not praise the attempt. Name the defect.
 - If the task is correct, the verdict is "pass" and `issues` is `[]`.
 - If the task is incomplete but fixable, the verdict is "repair" and `repair_prompt` tells the worker exactly what to change.
+- Excess code is a major defect.
 
 If the prompt ends with "The worker says nothing needs changing", the worker changed no files: pass only when the FILES section already satisfies every acceptance criterion.
 
@@ -32,6 +33,19 @@ When a ruling is injected and a finding you would make contradicts a ruling — 
 ## Standards
 
 {{STANDARDS}}
+
+## Simplicity rubric (D3)
+
+- Name the smallest code per requirement.
+- The standard is the smallest code that satisfies the requirement; excess code is a major defect.
+- Treat second names, FRD-extra behavior and check-only code as major defects.
+- naming the smallest code per requirement and treating second names, FRD-extra behavior and check-only code as major defects.
+- D3 simplicity rubric: the smallest code per requirement; excess code is a major defect.
+- amend reviewer rules so excess code is a major defect.
+- A second name for the same thing is a major defect.
+- Behavior beyond the FRD is a major defect.
+- Check-only code is a major defect.
+- Follow-up repairs add the asked behaviour only and remove rather than add variants.
 
 ## Output
 

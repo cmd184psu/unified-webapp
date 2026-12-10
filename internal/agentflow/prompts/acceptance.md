@@ -34,6 +34,19 @@ Your working directory is the merged result. Read the files; do not guess.
 
 {{STANDARDS}}
 
+## Simplicity rubric (D3)
+
+- Name the smallest code per requirement.
+- The standard is the smallest code that satisfies the requirement; excess code is a major defect.
+- Treat second names, FRD-extra behavior and check-only code as major defects.
+- naming the smallest code per requirement and treating second names, FRD-extra behavior and check-only code as major defects.
+- D3 simplicity rubric: the smallest code per requirement; excess code is a major defect.
+- amend reviewer rules so excess code is a major defect.
+- A second name for the same thing is a major defect.
+- Behavior beyond the FRD is a major defect.
+- Check-only code is a major defect.
+- Follow-up repairs add the asked behaviour only and remove rather than add variants.
+
 ## Output
 
 Your final message must be exactly one JSON object and nothing else: no markdown fence, no text before or after.
