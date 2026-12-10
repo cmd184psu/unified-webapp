@@ -739,6 +739,61 @@ func TestCompilerUsesFRDOfApprovedNativePlan(t *testing.T) {
 	if err != nil || strings.Contains(string(raw), "R567") || len(f.fake.CallsFor("compiler")) != 1 {
 		t.Fatalf("queue lost approved plan scope: %s %v", raw, err)
 	}
+	// AC0: every built effort-stage prompt -- worker, reviewer, critic, the real
+	// acceptance check and the real release review -- substitutes the loaded D0
+	// standards for {{STANDARDS}}, so each prompt carries all twenty numbered
+	// rules and no raw placeholder reaches the model.
+	if err = f.eng.noteEffort(ctx, SystemActor, eventReleasePrepared, f.effort, map[string]any{
+		"branch":        "dev",
+		"source_branch": "effort-120",
+		"repo":          f.slug,
+		"frd_revision":  0,
+		"candidate":     map[string]any{"commit": "cafe1234", "base": "beef5678", "source": "tip1234"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ev, err := f.st.LatestReleaseEvent(ctx, f.effort, eventReleasePrepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRules := func(name, text string) {
+		t.Helper()
+		if strings.Contains(text, "{{STANDARDS}}") {
+			t.Fatalf("the %s prompt still carries the raw standards placeholder", name)
+		}
+		for n := 1; n <= 20; n++ {
+			if !strings.Contains(text, strconv.Itoa(n)+". ") {
+				t.Fatalf("the %s prompt is missing D0 rule %d: %s", name, n, text)
+			}
+		}
+	}
+	for _, s := range []struct {
+		name string
+		st   model.Stage
+	}{
+		{"worker", model.Stage{Role: "worker", Effort: f.effort}},
+		{"reviewer", model.Stage{Role: "reviewer", Effort: f.effort}},
+		{"critic", model.Stage{Role: "critic", Effort: f.effort}},
+		{"acceptance", model.Stage{Role: "reviewer", PromptRef: acceptanceRef, Effort: f.effort}},
+	} {
+		text, err := f.eng.EffortPrompt(ctx, s.st)
+		if err != nil {
+			t.Fatalf("EffortPrompt(%s) = %v", s.name, err)
+		}
+		checkRules(s.name, text)
+	}
+	// EffortPrompt returns the release review's own prompt unchanged apart from
+	// the ruling header, so releasing the built release-review prompt covers it.
+	releaseText, err := f.eng.releaseReviewPrompt(ctx, model.Stage{Role: "reviewer", PromptRef: releaseReviewPrefix + strconv.FormatInt(ev.ID, 10), Effort: f.effort})
+	if err != nil {
+		t.Fatalf("releaseReviewPrompt = %v", err)
+	}
+	checkRules("release-review", releaseText)
+	for _, call := range f.fake.CallsFor("critic") {
+		if !strings.Contains(call.Prompt, "20. ") {
+			t.Fatalf("the critic's model prompt also carries D0 rule 20: %s", call.Prompt)
+		}
+	}
 }
 
 func TestImportedCompilerPlanPinsLocalFRD(t *testing.T) {
