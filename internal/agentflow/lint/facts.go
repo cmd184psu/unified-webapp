@@ -76,6 +76,12 @@ type Function struct {
 	EndLine   int
 	// Calls are the names of the functions and methods the function calls.
 	Calls []string
+	// Arguments holds the argument expressions of the function's single call
+	// when it makes exactly one call, in source order. Adapters populate it;
+	// rules that need call arguments (such as single-call-wrapper) read it.
+	// It is nil when the adapter did not record call arguments or the
+	// function makes more than one call.
+	Arguments []string
 	// Assigned are the variables the function assigns to.
 	Assigned []string
 }
