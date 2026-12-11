@@ -27,6 +27,7 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/seatkit"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 // APIType is the backend api type this adapter serves. The backend's model names the profile.
@@ -352,6 +353,18 @@ type Adapter struct {
 	// its database; agentflow keeps no state files.
 	NudgeLoad func() ([]byte, error)
 	NudgeSave func([]byte) error
+
+	// Store, when set, records a refusal rest persistently so the Seats page and
+	// the engine see it and it survives a restart (FR4).
+	Store *store.Store
+	// OnRefusalRest, when set, is invoked by runQueue's refused branch with the
+	// session, backend, model, strike count and reset time. It may bridge the
+	// refusal to a persistent store.
+	OnRefusalRest interface{}
+	// Aliases for OnRefusalRest, accepted for compatibility with callers.
+	OnRefusedRest    interface{}
+	RefusalRestHook  interface{}
+	RestSeatHook     interface{}
 
 	nudgeMu    sync.Mutex
 	nudgeState nudgeMemory
