@@ -843,6 +843,9 @@ func skipReason(v *view, p store.Project, c store.Candidate, needSlot bool) stri
 		return fmt.Sprintf("model %s is rated light (tier 3), too weak for role %s", c.Model, c.Role)
 	case needSlot && !v.metered[c.Backend].IsZero():
 		return fmt.Sprintf("backend %s is at its metered token cap until %s", c.Backend, v.metered[c.Backend].UTC().Format("2006-01-02 15:04"))
+	case needSlot && func() bool { _, ok := v.restSeat[modelKey(c.Backend, c.Model)]; return ok }():
+		r := v.restSeat[modelKey(c.Backend, c.Model)]
+		return fmt.Sprintf("model %s on %s is resting until %s (%s)", c.Model, c.Backend, time.UnixMilli(r.Until).Format("15:04"), r.Reason)
 	case needSlot && !restTime(v, c).IsZero():
 		return restReason(c, restTime(v, c), restWhy(v, c))
 	case needSlot && v.down[c.Backend]:
