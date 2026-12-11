@@ -98,12 +98,12 @@ const (
 	ScreenError      = ScreenStateError
 	ScreenUnknown    = ScreenStateUnknown
 
-	WorkingState = ScreenStateWorking
-	RefusedState = ScreenStateRefused
+	WorkingState    = ScreenStateWorking
+	RefusedState    = ScreenStateRefused
 	NeedsLoginState = ScreenStateNeedsLogin
 	AdOrBannerState = ScreenStateAdOrBanner
-	ErrorState   = ScreenStateError
-	UnknownState = ScreenStateUnknown
+	ErrorState      = ScreenStateError
+	UnknownState    = ScreenStateUnknown
 
 	StateIdle       = ScreenStateIdle
 	StateWorking    = ScreenStateWorking
@@ -214,7 +214,7 @@ func Freebuff() Profile {
 		HideDirs:    []string{"~/.config"},
 		// One freebuff login has one live session: Enter on this prompt would stop the owner's
 		// own freebuff elsewhere.
-		HaltTexts: []string{"in use elsewhere", "Take over to move it here", "Press ENTER to login"},
+		HaltTexts:    []string{"in use elsewhere", "Take over to move it here", "Press ENTER to login"},
 		ResetCommand: "/new",
 		ScreenTexts: map[ScreenState][]string{
 			ScreenStateIdle:       {"Enter a coding task", "Type a message"},
@@ -362,9 +362,9 @@ type Adapter struct {
 	// refusal to a persistent store.
 	OnRefusalRest interface{}
 	// Aliases for OnRefusalRest, accepted for compatibility with callers.
-	OnRefusedRest    interface{}
-	RefusalRestHook  interface{}
-	RestSeatHook     interface{}
+	OnRefusedRest   interface{}
+	RefusalRestHook interface{}
+	RestSeatHook    interface{}
 
 	nudgeMu    sync.Mutex
 	nudgeState nudgeMemory
@@ -557,6 +557,9 @@ func (a *Adapter) run(ctx context.Context, req runner.Request) (runner.Result, e
 		return failed(runner.ErrCrash, fmt.Sprintf("seat: stage was queued to %s but profile %q is no longer a queue seat", q.Session, req.Model), err)
 	}
 	name := SessionName(req.Job)
+	if info := a.refusalRest(name); info != nil && a.now().Before(info.until) {
+		return runner.Result{Incomplete: true}, context.Canceled
+	}
 	home := HomeDir(req.StageDir)
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return failed(runner.ErrCrash, "seat: stage home", err)
@@ -771,12 +774,13 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 	}
 	lastScreen, lastChange := "", a.now()
 	silent, haltedNow := false, false
+	refused := false
 	// reportedWrongShape remembers that the current wrong-shaped RESULT file has already been
 	// answered, so a file that survives a poll (or is polled more than once) is not answered
 	// again; it is cleared when a later poll reads an accepted (or no) result file.
 	reportedWrongShape := false
 	defer func() {
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && !refused {
 			board.Clear(stage)
 		}
 	}()
@@ -866,6 +870,64 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 		prof, _ := a.profile(ctx, st.Profile)
 		blockedNow := ""
 		if screen, err := m.Capture(ctx, name, 200); err == nil {
+			screenState := ReadScreenState(prof, screen)
+			// Report the seat's screen state on every poll.
+			noResult := true
+			if _, err := os.Stat(filepath.Join(home, ResultFile)); err == nil {
+				noResult = false
+			}
+			if req.OnEvent != nil {
+				text := string(screenState)
+				switch screenState {
+				case ScreenStateWorking:
+					text = fmt.Sprintf("working for %d minutes", int(a.now().Sub(lastChange)/time.Minute))
+				case ScreenStateIdle:
+					if noResult {
+						text = "idle with no result"
+					}
+				case ScreenStateRefused:
+					text = "refused"
+				}
+				req.OnEvent(runner.Event{Type: "seat.state", Text: text})
+			}
+			// A refused screen cancels this stage, records the rest, and re-picks.
+			if screenState == ScreenStateRefused {
+				strike := RefusedStrike(screen)
+				if strike <= 0 {
+					strike = 1
+				}
+				reset := parseRefusalReset(screen, a.now())
+				_ = m.Kill(context.WithoutCancel(ctx), name)
+				a.forgetLogin(ctx, st, home)
+				a.recordRefusalRest(name, strike, reset, a.now())
+				until := reset
+				info := a.refusalRest(name)
+				finalStrike := strike
+				if info != nil {
+					if info.strike > 0 {
+						finalStrike = info.strike
+					}
+					if !info.until.IsZero() {
+						until = info.until
+					}
+				}
+				backend := req.Backend.Name
+				model := req.Model
+				if a.Store != nil {
+					_, _ = a.Store.RestSeat(ctx, backend, model, "refused", finalStrike, a.now(), until)
+				}
+				for _, hook := range []interface{}{a.OnRefusalRest, a.OnRefusedRest, a.RefusalRestHook, a.RestSeatHook} {
+					invokeRefusalRestHook(ctx, hook, name, backend, model, finalStrike, until, a.now())
+				}
+				board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatBlocked,
+					Message: fmt.Sprintf("%s refused the message (strike %d); resting until %s. Attach with `%s`", name, strike, until.Format(time.RFC3339), attach),
+					Since:   a.now(), Session: name, Attach: attach})
+				if req.OnEvent != nil {
+					req.OnEvent(runner.Event{Type: "seat.refused", Text: fmt.Sprintf("%s refused the message (strike %d); resting until %s", name, strike, until.Format(time.RFC3339))})
+				}
+				refused = true
+				return runner.Result{Incomplete: true}, context.Canceled
+			}
 			if h := halted(prof, screen); h != "" {
 				board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatQuestion, Since: a.now(), Session: name, Attach: attach,
 					Message: fmt.Sprintf("The seat program shows %q and needs the owner; agentflow types nothing until it is gone. Attach with `%s`", h, attach)})
