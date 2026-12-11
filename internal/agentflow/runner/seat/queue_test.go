@@ -869,3 +869,146 @@ func TestBusySeatIsNotNudgedUntilItIsIdle(t *testing.T) {
 	cancel()
 	get(t, ch)
 }
+
+// State reporting: a working seat reports "working for N minutes" through seat.state.
+func TestQueueSeatReportsWorkingState(t *testing.T) {
+	a, _, queue := queueSeat(t, "react")
+	a.Clock = func() time.Time { return time.Date(2026, 12, 10, 12, 0, 0, 0, time.Local) }
+	a.Profiles = func(context.Context) map[string]Profile {
+		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+			ScreenTexts: map[ScreenState][]string{ScreenStateWorking: {"owner seat idle"}},
+			HaltTexts:   []string{"in use elsewhere"}}}
+	}
+	events := []string{}
+	req := queueReq(t, "worker")
+	req.OnEvent = func(e runner.Event) {
+		if e.Type == "seat.state" {
+			events = append(events, e.Text)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := a.Run(ctx, req); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	found := false
+	for _, e := range events {
+		if strings.HasPrefix(e, "working for ") && strings.HasSuffix(e, " minutes") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no working-for state event: %v", events)
+	}
+}
+
+// State reporting: an idle seat with no result reports "idle with no result".
+func TestQueueSeatReportsIdleState(t *testing.T) {
+	a, _, queue := queueSeat(t, "deaf")
+	a.Profiles = func(context.Context) map[string]Profile {
+		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+			ScreenTexts: map[ScreenState][]string{ScreenStateIdle: {"owner seat idle"}},
+			HaltTexts:   []string{"in use elsewhere"}}}
+	}
+	events := []string{}
+	req := queueReq(t, "worker")
+	req.OnEvent = func(e runner.Event) {
+		if e.Type == "seat.state" {
+			events = append(events, e.Text)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := runAsync(a, ctx, req)
+	waitFor(t, "idle state event", func() bool {
+		for _, e := range events {
+			if e == "idle with no result" {
+				return true
+			}
+		}
+		return false
+	})
+	cancel()
+	get(t, ch)
+}
+
+// State reporting: a refused seat reports "refused".
+func TestQueueSeatReportsRefusedState(t *testing.T) {
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	queue := filepath.Join(t.TempDir(), "seat.md")
+	if err := os.WriteFile(queue, []byte("# The owner's brief\n\nKeep this.\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(t.TempDir(), "q.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'Freebuff refused to send this message.'\necho 'Strike count: 1'\necho 'Try again at 14:30:00'\nwhile read -r line; do :; done\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := fm.Create(context.Background(), mux.Spec{Name: ownerSession, Argv: []string{"/bin/sh", script},
+		Env: []string{"QUEUE_FILE=" + queue, "PATH=/usr/bin:/bin"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the owner's session", func() bool {
+		s, _ := fm.Capture(context.Background(), ownerSession, 0)
+		return strings.Contains(s, "refused")
+	})
+	a := &Adapter{
+		Mux: func(context.Context) (mux.Multiplexer, error) { return fm, nil },
+		Profiles: func(context.Context) map[string]Profile {
+			return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+				ScreenTexts: map[ScreenState][]string{ScreenStateRefused: {"refused"}},
+				HaltTexts:   []string{"in use elsewhere"}}}
+		},
+		Instance: "test-instance",
+		Board:    &runner.SeatBoard{},
+		Poll:     5 * time.Millisecond,
+		NudgeGap: time.Millisecond,
+	}
+	events := []string{}
+	req := queueReq(t, "worker")
+	req.OnEvent = func(e runner.Event) {
+		if e.Type == "seat.state" {
+			events = append(events, e.Text)
+		}
+	}
+	o := get(t, runAsync(a, context.Background(), req))
+	if !errors.Is(o.err, context.Canceled) {
+		t.Fatalf("err = %v", o.err)
+	}
+	found := false
+	for _, e := range events {
+		if e == "refused" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no refused state event: %v", events)
+	}
+}
+
+// Single nudge then cancel/re-pick after the profile's limit.
+func TestQueueSeatSingleNudgeThenCancelRepick(t *testing.T) {
+	a, fm, queue := queueSeat(t, "deaf")
+	a.IdleTimeout = 100 * time.Millisecond
+	a.Profiles = func(context.Context) map[string]Profile {
+		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+			ScreenTexts: map[ScreenState][]string{ScreenStateIdle: {"owner seat idle"}},
+			HaltTexts:   []string{"in use elsewhere"}}}
+	}
+	req := queueReq(t, "worker")
+	o := get(t, runAsync(a, context.Background(), req))
+	if !errors.Is(o.err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", o.err)
+	}
+	if got := readFile(t, queue); strings.Contains(got, "agentflow stage") {
+		t.Fatalf("queue block not removed: %q", got)
+	}
+	count := 0
+	for _, s := range fm.TypedInto(ownerSession) {
+		if strings.Contains(s, "queue") {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("typed nudges = %d, want 1: %v", count, fm.TypedInto(ownerSession))
+	}
+}

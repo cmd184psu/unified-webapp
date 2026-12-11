@@ -585,6 +585,28 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				blockedNow = bt
 				notice(runner.SeatBlocked, fmt.Sprintf("The seat screen shows %q and needs the owner; attach with `%s`", bt, attach))
 			}
+			// Report the seat's screen state on every poll, with how long it has
+			// been in that state, so the stage line and event stream reflect it.
+			screenState := ReadScreenState(prof, screen)
+			noResult := true
+			if _, err := os.Stat(st.Result); err == nil {
+				noResult = false
+			}
+			limit := a.idleThreshold(prof, req)
+			if req.OnEvent != nil {
+				text := string(screenState)
+				switch screenState {
+				case ScreenStateWorking:
+					text = fmt.Sprintf("working for %d minutes", int(a.now().Sub(lastChange)/time.Minute))
+				case ScreenStateIdle:
+					if noResult {
+						text = "idle with no result"
+					}
+				case ScreenStateRefused:
+					text = "refused"
+				}
+				req.OnEvent(runner.Event{Type: "seat.state", Text: text})
+			}
 			// A refused screen (freebuff declined the message) cancels this queue task, re-picks the
 			// stage without counting against it, records the strike count, and rests the seat.
 			if ReadScreenState(prof, screen) == ScreenStateRefused {
@@ -690,6 +712,23 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				break
 			}
 			if st.Nudges >= maxNudges {
+				// After the profile's idle limit with no result, cancel and re-pick
+				// the stage and reset the seat instead of leaving it blocked.
+				if screenState == ScreenStateIdle && noResult && limit > 0 && a.now().Sub(lastChange) >= limit {
+					_ = ResetToIdle(ctx, m, st.Session, prof)
+					st.Cancelled = true
+					_ = writeQueueState(req.StageDir, st)
+					if st.QueueFile != "" {
+						_ = dropBlock(st.QueueFile, stage)
+					}
+					if a.Board != nil {
+						a.Board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatBlocked, Message: fmt.Sprintf("%s cancelled after %s idle with no result; re-picking. Attach with `%s`", st.Session, limit.Round(time.Second), attach), Since: a.now(), Session: st.Session, Attach: attach})
+					}
+					if req.OnEvent != nil {
+						req.OnEvent(runner.Event{Type: "seat.cancelled", Text: fmt.Sprintf("cancelled %s after %s idle with no result; re-picking", st.Session, limit.Round(time.Second))})
+					}
+					return runner.Result{Incomplete: true}, context.Canceled
+				}
 				notice(runner.SeatBlocked, fmt.Sprintf("The seat was nudged %d times and its screen never changed; attach with `%s`", st.Nudges, attach))
 				break
 			}
@@ -708,6 +747,11 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			a.noteNudge(st.Session)
 			st.Nudges++
 			st.LastNudge = a.now()
+			// A seat that is idle with no result gets at most one nudge before the
+			// profile's limit cancels and re-picks it.
+			if screenState == ScreenStateIdle && noResult && limit > 0 {
+				st.Nudges = maxNudges
+			}
 			_ = saveQueueState(req.StageDir, &st)
 			if req.OnEvent != nil {
 				req.OnEvent(runner.Event{Type: "seat.nudged", Text: fmt.Sprintf("nudged %s (%d of %d)", st.Session, st.Nudges, maxNudges)})
