@@ -178,8 +178,8 @@ func Structural(ctx context.Context, in Input) (VerifyReport, error) {
 		if f == "" {
 			f = v.Path
 		}
-		lintCheck.Pass = false
-		lintCheck.Details = append(lintCheck.Details, fmt.Sprintf("%s:%d: %s", f, v.Line, v.Rule))
+		// Warn only until the rules are tuned (frd-linttune); never fail on them.
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("lint %s:%d: %s", f, v.Line, v.Rule))
 	}
 	if len(relevantList) > 0 {
 		// An entry that was already stale at base is not this attempt's
