@@ -600,6 +600,43 @@ func TestInteractiveSeatReportsMalformedResultOnce(t *testing.T) {
 	_ = get(t, ch)
 }
 
+// A wrong-shaped interactive RESULT is answered once, and a second one cancels the stage.
+func TestInteractiveSeatCancelsOnSecondWrongShapedResult(t *testing.T) {
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	a := fakeSeat(t, fm, "silent", nil)
+	req := seatReq(t, "reviewer")
+	name := SessionName(req.Job)
+	ch := runAsync(a, context.Background(), req)
+	waitFor(t, "the session", func() bool { return len(fm.TypedInto(name)) == 2 })
+	home := HomeDir(req.StageDir)
+	wrong := []byte(`{"status":"done","summary":"did it"}`)
+	if err := os.WriteFile(filepath.Join(home, ResultFile), wrong, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the rejected result", func() bool {
+		_, err := os.Stat(filepath.Join(home, ResultFile))
+		return err != nil
+	})
+	time.Sleep(100 * time.Millisecond)
+	count := 0
+	for _, s := range fm.TypedInto(name) {
+		if strings.Contains(s, "rejected RESULT.json") {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("wrong-shape replies = %d, want 1; typed=%v", count, fm.TypedInto(name))
+	}
+	if err := os.WriteFile(filepath.Join(home, ResultFile), wrong, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o := get(t, ch)
+	if !errors.Is(o.err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", o.err)
+	}
+}
+
 // An interactive seat that keeps writing malformed results keeps only the
 // newest rejected files (the UNIFIED-22 pile-up), as a queue seat does.
 func TestInteractiveSeatCapsRejectedResults(t *testing.T) {
@@ -611,7 +648,7 @@ func TestInteractiveSeatCapsRejectedResults(t *testing.T) {
 	ch := runAsync(a, context.Background(), req)
 	waitFor(t, "the session", func() bool { return len(fm.TypedInto(name)) == 2 })
 	home := HomeDir(req.StageDir)
-	for i := 0; i < rejectedResultsKept+4; i++ {
+	for i := 0; i < 2; i++ {
 		if err := os.WriteFile(filepath.Join(home, ResultFile), []byte("{bad"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -620,13 +657,12 @@ func TestInteractiveSeatCapsRejectedResults(t *testing.T) {
 			return err != nil
 		})
 	}
-	time.Sleep(100 * time.Millisecond)
+	o := get(t, ch)
+	if !errors.Is(o.err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled after the second wrong answer", o.err)
+	}
 	rejected, _ := filepath.Glob(filepath.Join(home, "RESULT.rejected.*.json"))
 	if len(rejected) > rejectedResultsKept {
 		t.Fatalf("kept %d rejected results, want at most %d", len(rejected), rejectedResultsKept)
 	}
-	if err := a.Kill(context.Background(), 42, req.StageDir); err != nil {
-		t.Fatal(err)
-	}
-	_ = get(t, ch)
 }
