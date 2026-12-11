@@ -183,7 +183,7 @@ def next_alert(state):
 def wait(args):
     state = new_watch()
     while True:
-        alert = next_alert(state)
+        alert = safe_next_alert(state)
         if alert:
             print(alert)
             return
@@ -196,10 +196,18 @@ def type_into(target, text):
     subprocess.run([TMUX, "send-keys", "-t", target, "Enter"], check=True)
 
 
+def safe_next_alert(state):
+    try:
+        return next_alert(state)
+    except (urllib.error.URLError, sqlite3.Error, OSError) as err:
+        print("watch: AF not answering, will retry:", err, flush=True)
+        return ""
+
+
 def notify(args):
     state = new_watch()
     while True:
-        alert = next_alert(state)
+        alert = safe_next_alert(state)
         if alert:
             type_into(args[0], alert)
         time.sleep(POLL_SECONDS)
