@@ -286,6 +286,10 @@ func halted(prof Profile, screen string) string {
 // errHalted: the program shows a halt text; nothing may be typed until the owner acts.
 var errHalted = errors.New("the seat waits for the owner")
 
+// errWorking: the seat is working on something; the task is not typed now, and
+// the send is retried once the seat is idle again.
+var errWorking = errors.New("the seat is working")
+
 // Launch is a sandboxed command ready to run, and the stage home as the program sees it.
 type Launch struct {
 	Argv []string
@@ -614,7 +618,7 @@ func (a *Adapter) run(ctx context.Context, req runner.Request) (runner.Result, e
 		}
 	}
 	if !st.PromptSent {
-		if err := a.sendPrompt(ctx, m, name, req, st.Home); err != nil && !errors.Is(err, errHalted) {
+		if err := a.sendPrompt(ctx, m, name, req, st.Home); err != nil && !errors.Is(err, errHalted) && !errors.Is(err, errWorking) {
 			if ctx.Err() != nil {
 				return stopped(ctx, m, name)
 			}
@@ -735,6 +739,18 @@ func (a *Adapter) sendPrompt(ctx context.Context, m mux.Multiplexer, name string
 	}
 	if seenHome == "" {
 		seenHome = HomeDir(req.StageDir)
+	}
+	// Read the screen first: a working seat gets nothing, and an idle seat is
+	// reset to idle (/new) before it is given the task (D2/AC2).
+	if screen, err := m.Capture(ctx, name, 200); err == nil {
+		if ReadScreenState(prof, screen) == ScreenStateWorking {
+			return errWorking
+		}
+		if IdleState(prof, screen) {
+			if rerr := resetToIdle(ctx, m, name, prof, true); rerr != nil {
+				return rerr
+			}
+		}
 	}
 	task := filepath.Join(seenHome, TaskFile)
 	line := fmt.Sprintf("Read the file %s and do exactly what it says. When you stop, write %s as that file describes.",
