@@ -525,6 +525,94 @@ func TestQueueSeatBlockedOnBlockedText(t *testing.T) {
 	get(t, ch)
 }
 
+// An idle queue seat is reset to idle (/new) before it is given the task.
+func TestQueueIdleSeatGetsResetThenTask(t *testing.T) {
+	a, fm, queue := queueSeat(t, "react")
+	a.Profiles = func(context.Context) map[string]Profile {
+		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+			ResetCommand: "/new", SubmitKeys: []string{"Enter"},
+			ScreenTexts: map[ScreenState][]string{ScreenStateIdle: {"owner seat idle"}},
+			HaltTexts:   []string{"in use elsewhere"}}}
+	}
+	if _, err := a.Run(context.Background(), queueReq(t, "worker")); err != nil {
+		t.Fatal(err)
+	}
+	typed := fm.TypedInto(ownerSession)
+	if len(typed) < 5 || typed[0] != "/new" || typed[1] != "<Enter>" {
+		t.Fatalf("typed %v, want /new then Enter before the task", typed)
+	}
+	if !strings.Contains(typed[2], "check your queue") {
+		t.Fatalf("typed %v, want the nudge after the reset", typed)
+	}
+}
+
+// A working queue seat is not reset and gets no task.
+func TestQueueWorkingSeatGetsNoResetOrTask(t *testing.T) {
+	a, fm, queue := queueSeat(t, "react")
+	a.Profiles = func(context.Context) map[string]Profile {
+		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+			ResetCommand: "/new", SubmitKeys: []string{"Enter"},
+			ScreenTexts: map[ScreenState][]string{ScreenStateWorking: {"owner seat idle"}},
+			BusyTexts:   []string{"owner seat idle"},
+			HaltTexts:   []string{"in use elsewhere"}}}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := runAsync(a, ctx, queueReq(t, "worker"))
+	waitFor(t, "the block", func() bool { return strings.Contains(readFile(t, queue), "agentflow stage 42 begin") })
+	time.Sleep(200 * time.Millisecond)
+	if typed := fm.TypedInto(ownerSession); len(typed) != 0 {
+		t.Fatalf("a working seat was reset or nudged: %v", typed)
+	}
+	cancel()
+	get(t, ch)
+}
+
+// A queue seat with context use over the limit is reset during polling.
+func TestQueueSeatResetOnContextUseOverLimit(t *testing.T) {
+	// Build a queue seat whose screen carries a context-use figure above the limit.
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	queue := filepath.Join(t.TempDir(), "seat.md")
+	if err := os.WriteFile(queue, []byte("# The owner's brief\n\nKeep this.\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(t.TempDir(), "q.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'owner seat idle'\necho 'context: 90%'\nwhile read -r line; do\n  [ -z \"$line\" ] && continue\n  case \"$line\" in\n  \"check your queue\"*)\n    result=$(sed -n 's/.*write the file `\\(.*RESULT\\.json\\)`.*/\\1/p' \"$QUEUE_FILE\" | head -1)\n    printf '{\"status\":\"done\",\"summary\":\"queue task done\"}' > \"$result\"\n    ;;\n  *) echo \"got: $line\" ;;\n  esac\ndone\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := fm.Create(context.Background(), mux.Spec{Name: ownerSession, Argv: []string{"/bin/sh", script},
+		Env: []string{"QUEUE_FILE=" + queue, "PATH=/usr/bin:/bin"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the owner's session", func() bool {
+		s, _ := fm.Capture(context.Background(), ownerSession, 0)
+		return strings.Contains(s, "owner seat idle")
+	})
+	a := &Adapter{
+		Mux: func(context.Context) (mux.Multiplexer, error) { return fm, nil },
+		Profiles: func(context.Context) map[string]Profile {
+			return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+				ResetCommand: "/new", SubmitKeys: []string{"Enter"},
+				ContextUsePattern: `context:\\s*(\\d+)%`,
+				ContextUseLimit:   50,
+				ScreenTexts:       map[ScreenState][]string{ScreenStateIdle: {"owner seat idle"}},
+				HaltTexts:         []string{"in use elsewhere"}}}
+		},
+		Instance: "test-instance",
+		Board:    &runner.SeatBoard{},
+		Poll:     5 * time.Millisecond,
+		NudgeGap: time.Millisecond,
+	}
+	if _, err := a.Run(context.Background(), queueReq(t, "worker")); err != nil {
+		t.Fatal(err)
+	}
+	typed := fm.TypedInto(ownerSession)
+	joined := strings.Join(typed, "|")
+	if !strings.Contains(joined, "/new") {
+		t.Fatalf("typed %v, want a reset on high context use", typed)
+	}
+}
+
 // A queue seat with repeated rejected RESULT files raises a SeatBlocked notice.
 func TestQueueSeatBlockedOnRepeatedRejectedResults(t *testing.T) {
 	a, _, _ := queueSeat(t, "deaf")
