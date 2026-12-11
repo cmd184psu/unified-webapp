@@ -219,7 +219,7 @@ func Freebuff() Profile {
 		ScreenTexts: map[ScreenState][]string{
 			ScreenStateIdle:       {"Enter a coding task", "Type a message"},
 			ScreenStateWorking:    {"working", "Thinking", "Generating"},
-			ScreenStateRefused:    {"refused", "I can't", "cannot"},
+			ScreenStateRefused:    {"refused", "I can't", "cannot", "did not send this message"},
 			ScreenStateNeedsLogin: {"Press ENTER to login", "login"},
 			ScreenStateAdOrBanner: {"ad", "banner", "sponsor"},
 			ScreenStateError:      {"error", "Error"},
