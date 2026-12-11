@@ -216,6 +216,7 @@ func Freebuff() Profile {
 		// own freebuff elsewhere.
 		HaltTexts:    []string{"in use elsewhere", "Take over to move it here", "Press ENTER to login"},
 		ResetCommand: "/new",
+		Idle:         Duration(5 * time.Minute),
 		ScreenTexts: map[ScreenState][]string{
 			ScreenStateIdle:       {"Enter a coding task", "Type a message"},
 			ScreenStateWorking:    {"working", "Thinking", "Generating"},
@@ -395,7 +396,18 @@ func (a *Adapter) idleThreshold(prof Profile, req runner.Request) time.Duration 
 	if prof.IdleMinutes > 0 {
 		return time.Duration(prof.IdleMinutes) * time.Minute
 	}
-	return 0
+	// Queue seats fall back to their nudge wait, so an idle seat with no result
+	// is cancelled and re-picked instead of sitting blocked forever.
+	if prof.TmuxSession != "" {
+		if nw := nudgeWait(prof); nw > 0 {
+			return nw
+		}
+	}
+	// Interactive seats fall back to the role's budget, then to the default nudge wait.
+	if req.Budget > 0 {
+		return req.Budget
+	}
+	return defaultNudgeWait
 }
 
 // compactScreen collapses whitespace in a screen so blocked texts can be matched loosely.
