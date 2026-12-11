@@ -168,10 +168,10 @@ def progress_alert(c, state, now):
     if stages != state["stages"] or not active:
         state["stages"], state["unchanged"] = stages, now
         return ""
-    if now - state["unchanged"] < NO_PROGRESS_SECONDS:
+    if now - state["unchanged"] < NO_PROGRESS_SECONDS or state.get("told_stages") == stages:
         return ""
-    state["unchanged"] = now
-    return f"no progress for {int(NO_PROGRESS_SECONDS / 60)} min: open stages {stages[0]}"
+    state["told_stages"] = stages
+    return f"no progress for {int(NO_PROGRESS_SECONDS / 60)} min: open stages {stages[0]} (said once until something changes)"
 
 
 def next_alert(state):
