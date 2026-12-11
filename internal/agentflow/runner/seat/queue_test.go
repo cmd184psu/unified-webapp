@@ -668,6 +668,35 @@ func TestQueueSeatParseErrorAnnouncedOnce(t *testing.T) {
 	get(t, ch)
 }
 
+// queueTask builds its block with the per-stage message builder.
+func TestQueueTaskUsesBuildStageMessage(t *testing.T) {
+	req := seatReq(t, "worker")
+	body, err := queueTask(req, "/tmp/result.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, BuildStageMessage(req, "/tmp/result.json")) {
+		t.Fatalf("queue task block does not contain the stage message: %q", body)
+	}
+}
+
+// A repeated stage message is refused by the recent-message rule.
+func TestQueueRecentMessageRefused(t *testing.T) {
+	a := &Adapter{}
+	session := ownerSession
+	req := seatReq(t, "worker")
+	body, err := queueTask(req, "/tmp/result.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.AllowMessage(session, body) {
+		t.Fatal("the first message should be allowed")
+	}
+	if a.AllowMessage(session, body) {
+		t.Fatal("a repeated message should be refused")
+	}
+}
+
 // Rejected RESULT files beyond the cap are removed, keeping the newest.
 func TestRejectedResultFilesAreCapped(t *testing.T) {
 	dir := t.TempDir()

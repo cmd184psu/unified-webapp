@@ -207,7 +207,8 @@ func queueTask(req runner.Request, result string) (string, error) {
 		prompt = string(b)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "# agentflow task: %s effort %d, task %s, stage %d (%s)\n\n", req.Job.Project, req.Job.Effort, req.Job.Task, req.Job.Stage, req.Role)
+	b.WriteString(BuildStageMessage(req, result))
+	b.WriteString("\n\n")
 	fmt.Fprintf(&b, "Work only in the directory `%s` (a git worktree agentflow made for this task).", req.Workdir)
 	if req.Role != "worker" && req.Role != "cleanup" {
 		b.WriteString(" Do not change any file there: this is a review.")
@@ -475,6 +476,9 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 		body, err := queueTask(req, st.Result)
 		if err != nil {
 			return failed(runner.ErrCrash, "seat: "+err.Error(), err)
+		}
+		if !a.AllowMessage(st.Session, body) {
+			return failed(runner.ErrCrash, "seat: recent message refused", nil)
 		}
 		if err := putBlock(file, stage, body); err != nil {
 			return failed(runner.ErrCrash, "seat: write the queue file: "+err.Error(), err)
