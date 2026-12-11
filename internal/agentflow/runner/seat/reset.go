@@ -66,6 +66,12 @@ func ContextUse(prof Profile, screen string) (int, bool) {
 // the reset happens only when the current context use is over that limit; an
 // unset (zero) limit resets any idle seat.
 func ResetToIdle(ctx context.Context, m mux.Multiplexer, session string, prof Profile) error {
+	return resetToIdle(ctx, m, session, prof, false)
+}
+
+// resetToIdle is ResetToIdle with an explicit bypass for the ContextUseLimit
+// gate. With bypassLimit true, any idle seat is reset regardless of context use.
+func resetToIdle(ctx context.Context, m mux.Multiplexer, session string, prof Profile, bypassLimit bool) error {
 	screen, err := m.Capture(ctx, session, 0)
 	if err != nil {
 		return err
@@ -74,7 +80,7 @@ func ResetToIdle(ctx context.Context, m mux.Multiplexer, session string, prof Pr
 		return nil
 	}
 	needReset := true
-	if prof.ContextUseLimit > 0 {
+	if !bypassLimit && prof.ContextUseLimit > 0 {
 		if use, ok := ContextUse(prof, screen); ok {
 			needReset = use > prof.ContextUseLimit
 		}

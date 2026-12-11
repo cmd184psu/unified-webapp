@@ -459,7 +459,9 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				return runner.Result{Incomplete: true}, context.Canceled
 			}
 			if IdleState(prof, screen) {
-				if rerr := ResetToIdle(ctx, m, prof.TmuxSession, prof); rerr != nil {
+				// Before a stage, an idle seat always gets /new (D2/AC2); the
+				// ContextUseLimit gate applies only to between-message resets.
+				if rerr := resetToIdle(ctx, m, prof.TmuxSession, prof, true); rerr != nil {
 					if ctx.Err() != nil {
 						return a.queueStopped(ctx, req.StageDir)
 					}
