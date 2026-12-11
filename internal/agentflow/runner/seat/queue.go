@@ -521,17 +521,40 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 	}
 	lastScreen, lastChange := "", a.now()
 	silent := false
+	// reportedWrongShape remembers that the current wrong-shaped RESULT file has
+	// already been answered, so a file that survives a poll is not answered again;
+	// it is cleared when a later poll reads an accepted (or no) result file.
+	reportedWrongShape := false
 	for {
 		if rep, ok, err := readReport(resDir); err != nil {
 			if rerr := os.Rename(st.Result, filepath.Join(resDir, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano()))); rerr == nil {
 				capRejectedResults(resDir)
 				if rejectedResultCount(resDir) >= 2 {
 					notice(runner.SeatBlocked, fmt.Sprintf("The seat wrote %d rejected RESULT files; attach with `%s`", rejectedResultCount(resDir), attach))
+					st.Cancelled = true
+					_ = writeQueueState(req.StageDir, st)
+					if st.QueueFile != "" {
+						_ = dropBlock(st.QueueFile, stage)
+					}
+					if a.Board != nil {
+						a.Board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatBlocked, Message: fmt.Sprintf("The seat wrote %d rejected RESULT files; attach with `%s`", rejectedResultCount(resDir), attach), Since: a.now(), Session: st.Session, Attach: attach})
+					}
+					if req.OnEvent != nil {
+						req.OnEvent(runner.Event{Type: "seat.cancelled", Text: fmt.Sprintf("cancelled %s after %d rejected RESULT files; re-picking", st.Session, rejectedResultCount(resDir))})
+					}
+					return runner.Result{Incomplete: true}, context.Canceled
 				} else {
 					notice(runner.SeatQuestion, fmt.Sprintf("The seat wrote an unreadable %s (%s); it was set aside. Attach with `%s`", st.Result, oneLine(err.Error()), attach))
 				}
+				if !reportedWrongShape {
+					_ = m.SendText(ctx, st.Session, "agentflow could not read RESULT.json ("+oneLine(err.Error())+"); required shape: "+resultSchema(req.Role)+". Write it again as TASK.md describes.")
+					_ = m.SendKeys(ctx, st.Session, "Enter")
+					reportedWrongShape = true
+				}
 			}
-		} else if ok {
+		} else {
+			reportedWrongShape = false
+			if ok {
 			if n, ok := board.Get(stage); ok && n.Kind == runner.SeatBlocked {
 				board.Clear(stage)
 			}
@@ -549,8 +572,25 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 						capRejectedResults(resDir)
 						if rejectedResultCount(resDir) >= 2 {
 							notice(runner.SeatBlocked, fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach))
+							st.Cancelled = true
+							_ = writeQueueState(req.StageDir, st)
+							if st.QueueFile != "" {
+								_ = dropBlock(st.QueueFile, stage)
+							}
+							if a.Board != nil {
+								a.Board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatBlocked, Message: fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach), Since: a.now(), Session: st.Session, Attach: attach})
+							}
+							if req.OnEvent != nil {
+								req.OnEvent(runner.Event{Type: "seat.cancelled", Text: fmt.Sprintf("cancelled %s after rejected RESULT.json; re-picking", st.Session)})
+							}
+							return runner.Result{Incomplete: true}, context.Canceled
 						} else {
 							notice(runner.SeatQuestion, fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach))
+						}
+						if !reportedWrongShape {
+							_ = m.SendText(ctx, st.Session, "agentflow rejected RESULT.json: "+oneLine(ferr.Error())+"; required shape: "+resultSchema(req.Role)+". Write it again as TASK.md describes.")
+							_ = m.SendKeys(ctx, st.Session, "Enter")
+							reportedWrongShape = true
 						}
 					}
 					break
@@ -558,6 +598,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				_ = os.Rename(st.Result, filepath.Join(resDir, "RESULT.final.json"))
 				finish()
 				return runner.Result{Final: final}, nil
+			}
 			}
 		}
 		questionOpen := false

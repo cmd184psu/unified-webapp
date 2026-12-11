@@ -668,6 +668,105 @@ func TestQueueSeatParseErrorAnnouncedOnce(t *testing.T) {
 	get(t, ch)
 }
 
+// A queue seat answers exactly one wrong-shaped RESULT per wrong file, and cancels after the second.
+func TestQueueSeatWrongShapeRepliedOnceAndCancelledOnSecondUnreadable(t *testing.T) {
+	a, fm, _ := queueSeat(t, "deaf")
+	req := queueReq(t, "worker")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch := runAsync(a, ctx, req)
+	waitFor(t, "the queue state", func() bool {
+		_, ok := readQueueState(req.StageDir)
+		return ok
+	})
+	st, _ := readQueueState(req.StageDir)
+	// An unreadable file: neither parseable nor schema-valid.
+	if err := os.WriteFile(st.Result, []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the first rejected result", func() bool {
+		_, err := os.Stat(st.Result)
+		return err != nil
+	})
+	time.Sleep(100 * time.Millisecond)
+	schema := resultSchema(req.Role)
+	typed := strings.Join(fm.TypedInto(ownerSession), "|")
+	if !strings.Contains(typed, "could not read RESULT.json") || !strings.Contains(typed, "required shape: "+schema) {
+		t.Fatalf("expected one 'could not read RESULT.json' reply with the schema; typed=%v", typed)
+	}
+	if strings.Count(typed, "required shape: "+schema) != 1 {
+		t.Fatalf("expected exactly one 'required shape: ' message; typed=%v", typed)
+	}
+	if err := os.WriteFile(st.Result, []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o := get(t, ch)
+	if !errors.Is(o.err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", o.err)
+	}
+	if !o.res.Incomplete {
+		t.Fatal("expected incomplete result")
+	}
+	if n, ok := a.Board.Get(42); !ok || n.Kind != runner.SeatBlocked {
+		t.Fatalf("board notice = %+v, want SeatBlocked", n)
+	}
+	// After cancel there is still only one wrong-shape reply.
+	typed = strings.Join(fm.TypedInto(ownerSession), "|")
+	if strings.Count(typed, "required shape: "+schema) != 1 {
+		t.Fatalf("wrong-shape replies after cancel = %d, want 1; typed=%v", strings.Count(typed, "required shape: "+schema), typed)
+	}
+}
+
+// A queue seat answers exactly one schema-invalid RESULT per wrong file, and cancels after the second.
+func TestQueueSeatWrongShapeRepliedOnceAndCancelledOnSecondSchemaInvalid(t *testing.T) {
+	a, fm, _ := queueSeat(t, "deaf")
+	req := queueReq(t, "reviewer")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch := runAsync(a, ctx, req)
+	waitFor(t, "the queue state", func() bool {
+		_, ok := readQueueState(req.StageDir)
+		return ok
+	})
+	st, _ := readQueueState(req.StageDir)
+	// Schema-invalid but parseable: the seat rejects it via Final().
+	wrong := []byte(`{"status":"done","summary":"did it"}`)
+	if err := os.WriteFile(st.Result, wrong, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the first rejected result", func() bool {
+		_, err := os.Stat(st.Result)
+		return err != nil
+	})
+	time.Sleep(100 * time.Millisecond)
+	schema := resultSchema(req.Role)
+	typed := strings.Join(fm.TypedInto(ownerSession), "|")
+	if !strings.Contains(typed, "rejected RESULT.json") || !strings.Contains(typed, "required shape: "+schema) {
+		t.Fatalf("expected one 'rejected RESULT.json' reply with the schema; typed=%v", typed)
+	}
+	if strings.Count(typed, "required shape: "+schema) != 1 {
+		t.Fatalf("expected exactly one 'required shape: ' message; typed=%v", typed)
+	}
+	if err := os.WriteFile(st.Result, wrong, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o := get(t, ch)
+	if !errors.Is(o.err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", o.err)
+	}
+	if !o.res.Incomplete {
+		t.Fatal("expected incomplete result")
+	}
+	if n, ok := a.Board.Get(42); !ok || n.Kind != runner.SeatBlocked {
+		t.Fatalf("board notice = %+v, want SeatBlocked", n)
+	}
+	// After cancel there is still only one wrong-shape reply.
+	typed = strings.Join(fm.TypedInto(ownerSession), "|")
+	if strings.Count(typed, "required shape: "+schema) != 1 {
+		t.Fatalf("wrong-shape replies after cancel = %d, want 1; typed=%v", strings.Count(typed, "required shape: "+schema), typed)
+	}
+}
+
 // queueTask builds its block with the per-stage message builder.
 func TestQueueTaskUsesBuildStageMessage(t *testing.T) {
 	req := seatReq(t, "worker")
