@@ -821,6 +821,7 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 	lastScreen, lastChange := "", a.now()
 	silent, haltedNow := false, false
 	refused := false
+	nudged := false
 	// reportedWrongShape remembers that the current wrong-shaped RESULT file has already been
 	// answered, so a file that survives a poll (or is polled more than once) is not answered
 	// again; it is cleared when a later poll reads an accepted (or no) result file.
@@ -990,6 +991,33 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 					board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatBlocked,
 						Message: fmt.Sprintf("The seat screen shows %q and needs the owner; attach with `%s`", bt, attach),
 						Since:   a.now(), Session: name, Attach: attach})
+				}
+			}
+			// FR5: an idle-with-no-result interactive seat gets one reworded nudge,
+			// then cancel/re-pick and reset after the idle limit.
+			if screenState == ScreenStateIdle && noResult && !haltedNow {
+				if !nudged {
+					if err := a.sendPrompt(ctx, m, name, req, st.Home); err == nil {
+						nudged = true
+						if s, err := m.Capture(ctx, name, 200); err == nil {
+							lastScreen, lastChange = stillView(prof, s), a.now()
+						}
+						if req.OnEvent != nil {
+							req.OnEvent(runner.Event{Type: "seat.nudged", Text: fmt.Sprintf("nudged %s (1 of 1)", name)})
+						}
+					}
+				} else {
+					limit := a.idleThreshold(prof, req)
+					if limit > 0 && a.now().Sub(lastChange) >= limit {
+						_ = resetToIdle(ctx, m, name, prof, true)
+						board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatBlocked,
+							Message: fmt.Sprintf("%s cancelled after %s idle with no result; re-picking. Attach with `%s`", name, limit.Round(time.Second), attach),
+							Since:   a.now(), Session: name, Attach: attach})
+						if req.OnEvent != nil {
+							req.OnEvent(runner.Event{Type: "seat.cancelled", Text: fmt.Sprintf("cancelled %s after %s idle with no result; re-picking", name, limit.Round(time.Second))})
+						}
+						return runner.Result{Incomplete: true}, context.Canceled
+					}
 				}
 			}
 			if !haltedNow && !st.PromptSent {
