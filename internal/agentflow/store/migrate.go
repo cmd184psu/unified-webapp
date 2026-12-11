@@ -130,6 +130,7 @@ var migrations = []migration{
 	{79, migration79SQL},
 	{80, migration80SQL},
 	{81, migration81SQL},
+	{82, migration82SQL},
 }
 
 // migration78SQL (AF-??) adds the effort review-dry-spell column: the family
@@ -1475,4 +1476,19 @@ CREATE TABLE seats (
 // tasks that add UI or API code (D7).
 const migration81SQL = `
 ALTER TABLE tasks ADD COLUMN reference TEXT NOT NULL DEFAULT '';
+`
+
+// migration82SQL (AF-??) creates the seat_rest table: a seat (backend/model)
+// that is resting is given no new stage until Until. Strike counts the failures
+// in a row, and each one lengthens the rest.
+const migration82SQL = `
+CREATE TABLE seat_rest (
+  backend TEXT NOT NULL,
+  model TEXT NOT NULL,
+  until INTEGER NOT NULL,
+  strike INTEGER NOT NULL DEFAULT 1,
+  since INTEGER NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (backend, model)
+);
 `
