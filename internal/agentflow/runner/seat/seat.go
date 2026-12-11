@@ -758,10 +758,10 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 	}
 	lastScreen, lastChange := "", a.now()
 	silent, haltedNow := false, false
-	// reportedParseError remembers that the current unreadable RESULT file has already been
-	// announced, so a file that survives a poll (or is polled more than once) is not announced
+	// reportedWrongShape remembers that the current wrong-shaped RESULT file has already been
+	// answered, so a file that survives a poll (or is polled more than once) is not answered
 	// again; it is cleared when a later poll reads an accepted (or no) result file.
-	reportedParseError := false
+	reportedWrongShape := false
 	defer func() {
 		if ctx.Err() == nil {
 			board.Clear(stage)
@@ -773,16 +773,23 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 			if n, ok := board.Get(stage); ok && n.Kind == runner.SeatBlocked {
 				board.Clear(stage)
 			}
-			// A half-written or malformed file: tell the seat once, keep waiting.
+			// A half-written or malformed file: tell the seat once, keep waiting;
+			// a second wrong answer cancels and re-picks the stage.
 			_ = os.Rename(filepath.Join(home, ResultFile), filepath.Join(home, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano())))
 			capRejectedResults(home)
-			if !reportedParseError {
-				_ = m.SendText(ctx, name, "agentflow could not read RESULT.json ("+oneLine(err.Error())+"). Write it again as TASK.md describes.")
+			if rejectedResultCount(home) >= 2 {
+				_ = m.Kill(context.WithoutCancel(ctx), name)
+				a.forgetLogin(ctx, st, home)
+				board.Clear(stage)
+				return runner.Result{Incomplete: true}, context.Canceled
+			}
+			if !reportedWrongShape {
+				_ = m.SendText(ctx, name, "agentflow could not read RESULT.json ("+oneLine(err.Error())+"); required shape: "+resultSchema(req.Role)+". Write it again as TASK.md describes.")
 				_ = m.SendKeys(ctx, name, "Enter")
-				reportedParseError = true
+				reportedWrongShape = true
 			}
 		} else {
-			reportedParseError = false
+			reportedWrongShape = false
 			if ok {
 				lastChange = a.now()
 				if n, ok := board.Get(stage); ok && n.Kind == runner.SeatBlocked {
@@ -799,8 +806,17 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 					if ferr != nil {
 						_ = os.Rename(filepath.Join(home, ResultFile), filepath.Join(home, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano())))
 						capRejectedResults(home)
-						_ = m.SendText(ctx, name, "agentflow rejected RESULT.json: "+oneLine(ferr.Error())+". Write it again as TASK.md describes.")
-						_ = m.SendKeys(ctx, name, "Enter")
+						if rejectedResultCount(home) >= 2 {
+							_ = m.Kill(context.WithoutCancel(ctx), name)
+							a.forgetLogin(ctx, st, home)
+							board.Clear(stage)
+							return runner.Result{Incomplete: true}, context.Canceled
+						}
+						if !reportedWrongShape {
+							_ = m.SendText(ctx, name, "agentflow rejected RESULT.json: "+oneLine(ferr.Error())+"; required shape: "+resultSchema(req.Role)+". Write it again as TASK.md describes.")
+							_ = m.SendKeys(ctx, name, "Enter")
+							reportedWrongShape = true
+						}
 						break
 					}
 					screen, _ := m.Capture(ctx, name, 2000)
@@ -1177,6 +1193,18 @@ func tail(s string, n int) string {
 
 func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
+}
+
+// resultSchema is the RESULT.json shape a seat must write for the stage's role.
+func resultSchema(role string) string {
+	switch role {
+	case "reviewer", "critique":
+		return `{"status":"done","verdict":"pass|repair","summary":"...","issues":[],"repair_prompt":"..."}`
+	case "worker", "cleanup":
+		return `{"status":"done","summary":"...","files_changed":["..."],"learnings":[]}`
+	default:
+		return `{"status":"done","output":{...}}`
+	}
 }
 
 // forgetLogin removes the stage's copy of the seat's login.
