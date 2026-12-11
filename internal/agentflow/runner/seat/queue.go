@@ -566,50 +566,50 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 		} else {
 			reportedWrongShape = false
 			if ok {
-			if n, ok := board.Get(stage); ok && n.Kind == runner.SeatBlocked {
-				board.Clear(stage)
-			}
-			switch rep.Status {
-			case seatkit.StatusQuestion:
-				st.Questions++
-				st.Engaged = true // it has the task: never nudge it again
-				_ = os.Rename(st.Result, filepath.Join(resDir, fmt.Sprintf("QUESTION.%d.json", st.Questions)))
-				_ = os.WriteFile(filepath.Join(resDir, "QUESTION.open"), []byte(rep.Question), 0o600)
-				_ = saveQueueState(req.StageDir, &st)
-			default:
-				final, ferr := seatkit.Final(req.Role, rep)
-				if ferr != nil {
-					if rerr := os.Rename(st.Result, filepath.Join(resDir, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano()))); rerr == nil {
-						capRejectedResults(resDir)
-						if rejectedResultCount(resDir) >= 2 {
-							notice(runner.SeatBlocked, fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach))
-							st.Cancelled = true
-							_ = writeQueueState(req.StageDir, st)
-							if st.QueueFile != "" {
-								_ = dropBlock(st.QueueFile, stage)
-							}
-							if a.Board != nil {
-								a.Board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatBlocked, Message: fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach), Since: a.now(), Session: st.Session, Attach: attach})
-							}
-							if req.OnEvent != nil {
-								req.OnEvent(runner.Event{Type: "seat.cancelled", Text: fmt.Sprintf("cancelled %s after rejected RESULT.json; re-picking", st.Session)})
-							}
-							return runner.Result{Incomplete: true}, context.Canceled
-						} else {
-							notice(runner.SeatQuestion, fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach))
-						}
-						if !reportedWrongShape {
-							_ = m.SendText(ctx, st.Session, "agentflow rejected RESULT.json: "+oneLine(ferr.Error())+"; required shape: "+resultSchema(req.Role)+". Write it again as TASK.md describes.")
-							_ = m.SendKeys(ctx, st.Session, "Enter")
-							reportedWrongShape = true
-						}
-					}
-					break
+				if n, ok := board.Get(stage); ok && n.Kind == runner.SeatBlocked {
+					board.Clear(stage)
 				}
-				_ = os.Rename(st.Result, filepath.Join(resDir, "RESULT.final.json"))
-				finish()
-				return runner.Result{Final: final}, nil
-			}
+				switch rep.Status {
+				case seatkit.StatusQuestion:
+					st.Questions++
+					st.Engaged = true // it has the task: never nudge it again
+					_ = os.Rename(st.Result, filepath.Join(resDir, fmt.Sprintf("QUESTION.%d.json", st.Questions)))
+					_ = os.WriteFile(filepath.Join(resDir, "QUESTION.open"), []byte(rep.Question), 0o600)
+					_ = saveQueueState(req.StageDir, &st)
+				default:
+					final, ferr := seatkit.Final(req.Role, rep)
+					if ferr != nil {
+						if rerr := os.Rename(st.Result, filepath.Join(resDir, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano()))); rerr == nil {
+							capRejectedResults(resDir)
+							if rejectedResultCount(resDir) >= 2 {
+								notice(runner.SeatBlocked, fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach))
+								st.Cancelled = true
+								_ = writeQueueState(req.StageDir, st)
+								if st.QueueFile != "" {
+									_ = dropBlock(st.QueueFile, stage)
+								}
+								if a.Board != nil {
+									a.Board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatBlocked, Message: fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach), Since: a.now(), Session: st.Session, Attach: attach})
+								}
+								if req.OnEvent != nil {
+									req.OnEvent(runner.Event{Type: "seat.cancelled", Text: fmt.Sprintf("cancelled %s after rejected RESULT.json; re-picking", st.Session)})
+								}
+								return runner.Result{Incomplete: true}, context.Canceled
+							} else {
+								notice(runner.SeatQuestion, fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach))
+							}
+							if !reportedWrongShape {
+								_ = m.SendText(ctx, st.Session, "agentflow rejected RESULT.json: "+oneLine(ferr.Error())+"; required shape: "+resultSchema(req.Role)+". Write it again as TASK.md describes.")
+								_ = m.SendKeys(ctx, st.Session, "Enter")
+								reportedWrongShape = true
+							}
+						}
+						break
+					}
+					_ = os.Rename(st.Result, filepath.Join(resDir, "RESULT.final.json"))
+					finish()
+					return runner.Result{Final: final}, nil
+				}
 			}
 		}
 		questionOpen := false
@@ -784,7 +784,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				// After the profile's idle limit with no result, cancel and re-pick
 				// the stage and reset the seat instead of leaving it blocked.
 				if screenState == ScreenStateIdle && noResult && limit > 0 && a.now().Sub(lastChange) >= limit {
-					_ = ResetToIdle(ctx, m, st.Session, prof)
+					_ = resetToIdle(ctx, m, st.Session, prof, true)
 					st.Cancelled = true
 					_ = writeQueueState(req.StageDir, st)
 					if st.QueueFile != "" {
