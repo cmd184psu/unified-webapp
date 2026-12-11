@@ -451,16 +451,23 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 		have = false
 	}
 	if !have {
-		if screen, err := m.Capture(ctx, prof.TmuxSession, 200); err == nil && IdleState(prof, screen) {
-			if err := ResetToIdle(ctx, m, prof.TmuxSession, prof); err != nil {
-				if ctx.Err() != nil {
-					return a.queueStopped(ctx, req.StageDir)
-				}
-			} else {
-				stageResetDone = true
-				if prof.ContextUseLimit > 0 {
-					if use, ok := ContextUse(prof, screen); ok && use > prof.ContextUseLimit {
-						contextResetDone = true
+		if screen, err := m.Capture(ctx, prof.TmuxSession, 200); err == nil {
+			if ReadScreenState(prof, screen) == ScreenStateWorking {
+				// A working seat takes no task: write nothing (no block, no state) so the
+				// engine re-picks the stage later.
+				return runner.Result{Incomplete: true}, context.Canceled
+			}
+			if IdleState(prof, screen) {
+				if rerr := ResetToIdle(ctx, m, prof.TmuxSession, prof); rerr != nil {
+					if ctx.Err() != nil {
+						return a.queueStopped(ctx, req.StageDir)
+					}
+				} else {
+					stageResetDone = true
+					if prof.ContextUseLimit > 0 {
+						if use, ok := ContextUse(prof, screen); ok && use > prof.ContextUseLimit {
+							contextResetDone = true
+						}
 					}
 				}
 			}
