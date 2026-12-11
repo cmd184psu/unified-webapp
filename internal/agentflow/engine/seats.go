@@ -47,6 +47,8 @@ type SeatStage struct {
 	Effort  int64  `json:"effort"`
 	Task    string `json:"task,omitempty"`
 	Role    string `json:"role"`
+	// State is the seat's current screen state.
+	State   string `json:"state"`
 	Backend string `json:"backend"`
 	APIType string `json:"api_type"`
 	Model   string `json:"model"`
@@ -251,7 +253,7 @@ func (e *Engine) SeatStages(ctx context.Context) ([]SeatStage, error) {
 			family = ""
 		}
 		ss := SeatStage{Stage: st.ID, Project: project, Effort: effort, Task: task, Role: st.Role,
-			Backend: st.Backend, APIType: t, Model: st.Model, Family: family,
+			State: st.State, Backend: st.Backend, APIType: t, Model: st.Model, Family: family,
 			Attach: e.deps.Seats.Attach(ctx, t, st.ID, e.StageDir(st.ID))}
 		if n, ok := notices[st.ID]; ok {
 			n := n
