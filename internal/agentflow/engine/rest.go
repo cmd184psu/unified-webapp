@@ -73,9 +73,14 @@ func (e *Engine) noteRest(ctx context.Context, stage int64, outcome string) erro
 	return err
 }
 
-// restingUntil is when the candidate's model may take work again, or the zero time.
+// restingUntil is when the candidate's model or seat may take work again, or the
+// zero time.
 func restingUntil(v *view, c store.Candidate) (time.Time, string) {
-	if r, ok := v.restModel[modelKey(c.Backend, c.Model)]; ok {
+	k := modelKey(c.Backend, c.Model)
+	if r, ok := v.restModel[k]; ok {
+		return time.UnixMilli(r.Until), r.Reason
+	}
+	if r, ok := v.restSeat[k]; ok {
 		return time.UnixMilli(r.Until), r.Reason
 	}
 	return time.Time{}, ""
@@ -96,7 +101,9 @@ func (v *view) candidates(role, slug string) []store.Candidate {
 	all := v.snap.CandidatesFor(role, slug)
 	for i, c := range all {
 		k := modelKey(c.Backend, c.Model)
-		if _, resting := v.restModel[k]; resting && v.held[k] {
+		_, restingModel := v.restModel[k]
+		_, restingSeat := v.restSeat[k]
+		if (restingModel || restingSeat) && v.held[k] {
 			// A forbidden coordinator must never hold up its eligible successors.
 			if role == "coordinator" {
 				b := v.candidateBackend(c.Backend)
