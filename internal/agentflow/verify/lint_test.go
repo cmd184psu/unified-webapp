@@ -16,21 +16,14 @@ func TestLintFindingsInVerify(t *testing.T) {
 	write(t, dir, "long.go", b.String())
 
 	rep := check(t, dir, base, "long.go")
-	if rep.Pass {
-		t.Fatalf("want lint failure, got pass: %+v", rep)
+	if !rep.Pass || rep.Failed(CheckLint) {
+		t.Fatalf("lint only warns for now, got %+v", rep)
 	}
-	if !rep.Failed(CheckLint) {
-		t.Fatalf("want lint check failed: %+v", rep)
-	}
-	d := details(rep, CheckLint)
-	if !strings.Contains(d, "long.go") {
-		t.Fatalf("finding missing file: %s", d)
-	}
-	if !strings.Contains(d, "long-function") {
-		t.Fatalf("finding missing rule: %s", d)
-	}
-	if !strings.Contains(d, ":3:") {
-		t.Fatalf("finding missing line: %s", d)
+	w := strings.Join(rep.Warnings, "\n")
+	for _, want := range []string{"long.go", "long-function", ":3:"} {
+		if !strings.Contains(w, want) {
+			t.Fatalf("warning missing %q: %s", want, w)
+		}
 	}
 }
 
