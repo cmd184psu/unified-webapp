@@ -753,8 +753,26 @@ func (a *Adapter) sendPrompt(ctx context.Context, m mux.Multiplexer, name string
 		}
 	}
 	task := filepath.Join(seenHome, TaskFile)
-	line := fmt.Sprintf("Read the file %s and do exactly what it says. When you stop, write %s as that file describes.",
-		task, filepath.Join(seenHome, ResultFile))
+	result := filepath.Join(seenHome, ResultFile)
+	// Build the interactive prompt through the per-stage message builder, so
+	// consecutive tasks to this seat do not share one template (D3/AC3). The
+	// recent-message rule gates it; on a refusal the variant is bumped and
+	// rebuilt until an allowed shape is found.
+	seatKey := "interactive"
+	sent := a.messageSendCount(seatKey)
+	var line string
+	for {
+		header := a.BuildStageMessage(seatKey, req, result, sent)
+		line = fmt.Sprintf("%s Read the file %s and do exactly what it says. When you stop, write %s as that file describes.",
+			header, task, result)
+		if a.AllowMessage(seatKey, line) {
+			break
+		}
+		sent++
+		if sent > 100 {
+			break
+		}
+	}
 	// A TUI that is still drawing can drop what is typed: the line counts as sent once the
 	// screen shows it, and is typed again (at most three times) when it does not.
 	for try := 0; try < 3; try++ {
