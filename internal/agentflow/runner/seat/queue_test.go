@@ -714,6 +714,144 @@ func TestRejectedResultFilesAreCapped(t *testing.T) {
 	}
 }
 
+// A refused screen cancels the queue task, records the strike count, and rests the seat.
+func TestQueueSeatRefusedRestsAndCancels(t *testing.T) {
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	queue := filepath.Join(t.TempDir(), "seat.md")
+	if err := os.WriteFile(queue, []byte("# The owner's brief\n\nKeep this.\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(t.TempDir(), "q.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'Freebuff refused to send this message.'\necho 'Strike count: 2'\nwhile read -r line; do :; done\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := fm.Create(context.Background(), mux.Spec{Name: ownerSession, Argv: []string{"/bin/sh", script},
+		Env: []string{"QUEUE_FILE=" + queue, "PATH=/usr/bin:/bin"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the owner's session", func() bool {
+		s, _ := fm.Capture(context.Background(), ownerSession, 0)
+		return strings.Contains(s, "refused")
+	})
+	a := &Adapter{
+		Mux: func(context.Context) (mux.Multiplexer, error) { return fm, nil },
+		Profiles: func(context.Context) map[string]Profile {
+			return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+				ScreenTexts: map[ScreenState][]string{ScreenStateRefused: {"refused"}},
+				HaltTexts:   []string{"in use elsewhere"}}}
+		},
+		Instance: "test-instance",
+		Board:    &runner.SeatBoard{},
+		Poll:     5 * time.Millisecond,
+		NudgeGap: time.Millisecond,
+	}
+	req := queueReq(t, "worker")
+	events := []string{}
+	req.OnEvent = func(e runner.Event) { events = append(events, e.Type+":"+e.Text) }
+	o := get(t, runAsync(a, context.Background(), req))
+	if !errors.Is(o.err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", o.err)
+	}
+	if !o.res.Incomplete {
+		t.Fatal("expected incomplete result")
+	}
+	if got := readFile(t, queue); strings.Contains(got, "agentflow stage") {
+		t.Fatalf("queue block not removed: %q", got)
+	}
+	foundEvent := false
+	for _, e := range events {
+		if strings.Contains(e, "refused") && strings.Contains(e, "2") {
+			foundEvent = true
+		}
+	}
+	if !foundEvent {
+		t.Fatalf("no refused event with strike count: %v", events)
+	}
+	n, ok := a.Board.Get(42)
+	if !ok || n.Kind != runner.SeatBlocked || !strings.Contains(n.Message, "2") {
+		t.Fatalf("board notice = %+v, want SeatBlocked with strike count", n)
+	}
+	// Resting: a second run the same day returns without sending a message.
+	req2 := queueReq(t, "worker")
+	req2.StageDir = req.StageDir
+	// new stage dir not needed; reuse would be cancelled. Use fresh stage dir by new req.
+	freshReq := queueReq(t, "worker")
+	o2 := get(t, runAsync(a, context.Background(), freshReq))
+	if !errors.Is(o2.err, context.Canceled) {
+		t.Fatalf("second run err = %v, want context.Canceled (resting)", o2.err)
+	}
+	if typed := fm.TypedInto(ownerSession); len(typed) != 0 {
+		t.Fatalf("a resting seat was nudged: %v", typed)
+	}
+}
+
+// A refused screen with a strike count of 1 and a future reset time rests the seat
+// until that reset time, and the notice and event carry both the strike count and it.
+func TestQueueSeatRefusedStrikeOneRestsUntilResetTime(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.Local)
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	queue := filepath.Join(t.TempDir(), "seat.md")
+	if err := os.WriteFile(queue, []byte("# The owner's brief\n\nKeep this.\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(t.TempDir(), "q.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'Freebuff refused to send this message.'\necho 'Strike count: 1'\necho 'Try again at 14:30:00'\nwhile read -r line; do :; done\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := fm.Create(context.Background(), mux.Spec{Name: ownerSession, Argv: []string{"/bin/sh", script},
+		Env: []string{"QUEUE_FILE=" + queue, "PATH=/usr/bin:/bin"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the owner's session", func() bool {
+		s, _ := fm.Capture(context.Background(), ownerSession, 0)
+		return strings.Contains(s, "refused")
+	})
+	a := &Adapter{
+		Clock: func() time.Time { return now },
+		Mux:   func(context.Context) (mux.Multiplexer, error) { return fm, nil },
+		Profiles: func(context.Context) map[string]Profile {
+			return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+				ScreenTexts: map[ScreenState][]string{ScreenStateRefused: {"refused"}},
+				HaltTexts:   []string{"in use elsewhere"}}}
+		},
+		Instance: "test-instance",
+		Board:    &runner.SeatBoard{},
+		Poll:     5 * time.Millisecond,
+		NudgeGap: time.Millisecond,
+	}
+	req := queueReq(t, "worker")
+	events := []string{}
+	req.OnEvent = func(e runner.Event) { events = append(events, e.Type+":"+e.Text) }
+	o := get(t, runAsync(a, context.Background(), req))
+	if !errors.Is(o.err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", o.err)
+	}
+	reset := time.Date(2026, 12, 10, 14, 30, 0, 0, time.Local)
+	n, ok := a.Board.Get(42)
+	if !ok || n.Kind != runner.SeatBlocked || !strings.Contains(n.Message, "1") || !strings.Contains(n.Message, reset.Format(time.RFC3339)) {
+		t.Fatalf("board notice = %+v, want SeatBlocked with strike count and reset time", n)
+	}
+	foundEvent := false
+	for _, e := range events {
+		if strings.Contains(e, "refused") && strings.Contains(e, "1") && strings.Contains(e, reset.Format(time.RFC3339)) {
+			foundEvent = true
+		}
+	}
+	if !foundEvent {
+		t.Fatalf("no refused event with strike count and reset time: %v", events)
+	}
+	freshReq := queueReq(t, "worker")
+	o2 := get(t, runAsync(a, context.Background(), freshReq))
+	if !errors.Is(o2.err, context.Canceled) {
+		t.Fatalf("second run err = %v, want context.Canceled (resting)", o2.err)
+	}
+	if typed := fm.TypedInto(ownerSession); len(typed) != 0 {
+		t.Fatalf("a resting seat was nudged: %v", typed)
+	}
+}
+
 // A seat that shows it is busy is not nudged; once it is idle it is.
 func TestBusySeatIsNotNudgedUntilItIsIdle(t *testing.T) {
 	a, fm, queue := queueSeat(t, "react")
