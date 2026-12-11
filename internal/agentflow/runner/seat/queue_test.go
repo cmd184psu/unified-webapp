@@ -525,6 +525,96 @@ func TestQueueSeatBlockedOnBlockedText(t *testing.T) {
 	get(t, ch)
 }
 
+// An idle queue seat is reset to idle (/new) before it is given the task.
+func TestQueueIdleSeatGetsResetThenTask(t *testing.T) {
+	a, fm, queue := queueSeat(t, "react")
+	a.Profiles = func(context.Context) map[string]Profile {
+		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+			ResetCommand: "/new", SubmitKeys: []string{"Enter"},
+			ScreenTexts: map[ScreenState][]string{ScreenStateIdle: {"owner seat idle"}},
+			HaltTexts:   []string{"in use elsewhere"}}}
+	}
+	if _, err := a.Run(context.Background(), queueReq(t, "worker")); err != nil {
+		t.Fatal(err)
+	}
+	typed := fm.TypedInto(ownerSession)
+	if len(typed) < 5 || typed[0] != "/new" || typed[1] != "<Enter>" {
+		t.Fatalf("typed %v, want /new then Enter before the task", typed)
+	}
+	if !strings.Contains(typed[2], "check your queue") {
+		t.Fatalf("typed %v, want the nudge after the reset", typed)
+	}
+}
+
+// A working queue seat is not reset and gets no task.
+func TestQueueWorkingSeatGetsNoResetOrTask(t *testing.T) {
+	a, fm, queue := queueSeat(t, "react")
+	a.Profiles = func(context.Context) map[string]Profile {
+		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+			ResetCommand: "/new", SubmitKeys: []string{"Enter"},
+			ScreenTexts: map[ScreenState][]string{ScreenStateWorking: {"owner seat idle"}},
+			BusyTexts:   []string{"owner seat idle"},
+			HaltTexts:   []string{"in use elsewhere"}}}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := runAsync(a, ctx, queueReq(t, "worker"))
+	time.Sleep(200 * time.Millisecond)
+	if typed := fm.TypedInto(ownerSession); len(typed) != 0 {
+		t.Fatalf("a working seat was reset or nudged: %v", typed)
+	}
+	if got := readFile(t, queue); strings.Contains(got, "agentflow stage 42 begin") {
+		t.Fatalf("a working seat still got the task block:\n%s", got)
+	}
+	cancel()
+	get(t, ch)
+}
+
+// A queue seat with context use over the limit is reset during polling.
+func TestQueueSeatResetOnContextUseOverLimit(t *testing.T) {
+	// Build a queue seat whose screen carries a context-use figure above the limit.
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	queue := filepath.Join(t.TempDir(), "seat.md")
+	if err := os.WriteFile(queue, []byte("# The owner's brief\n\nKeep this.\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(t.TempDir(), "q.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'owner seat idle'\necho 'context: 90%'\nwhile read -r line; do\n  [ -z \"$line\" ] && continue\n  case \"$line\" in\n  \"check your queue\"*)\n    result=$(sed -n 's/.*write the file `\\(.*RESULT\\.json\\)`.*/\\1/p' \"$QUEUE_FILE\" | head -1)\n    printf '{\"status\":\"done\",\"summary\":\"queue task done\"}' > \"$result\"\n    ;;\n  *) echo \"got: $line\" ;;\n  esac\ndone\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := fm.Create(context.Background(), mux.Spec{Name: ownerSession, Argv: []string{"/bin/sh", script},
+		Env: []string{"QUEUE_FILE=" + queue, "PATH=/usr/bin:/bin"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the owner's session", func() bool {
+		s, _ := fm.Capture(context.Background(), ownerSession, 0)
+		return strings.Contains(s, "owner seat idle")
+	})
+	a := &Adapter{
+		Mux: func(context.Context) (mux.Multiplexer, error) { return fm, nil },
+		Profiles: func(context.Context) map[string]Profile {
+			return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+				ResetCommand: "/new", SubmitKeys: []string{"Enter"},
+				ContextUsePattern: `context:\\s*(\\d+)%`,
+				ContextUseLimit:   50,
+				ScreenTexts:       map[ScreenState][]string{ScreenStateIdle: {"owner seat idle"}},
+				HaltTexts:         []string{"in use elsewhere"}}}
+		},
+		Instance: "test-instance",
+		Board:    &runner.SeatBoard{},
+		Poll:     5 * time.Millisecond,
+		NudgeGap: time.Millisecond,
+	}
+	if _, err := a.Run(context.Background(), queueReq(t, "worker")); err != nil {
+		t.Fatal(err)
+	}
+	typed := fm.TypedInto(ownerSession)
+	joined := strings.Join(typed, "|")
+	if !strings.Contains(joined, "/new") {
+		t.Fatalf("typed %v, want a reset on high context use", typed)
+	}
+}
+
 // A queue seat with repeated rejected RESULT files raises a SeatBlocked notice.
 func TestQueueSeatBlockedOnRepeatedRejectedResults(t *testing.T) {
 	a, _, _ := queueSeat(t, "deaf")
@@ -580,6 +670,134 @@ func TestQueueSeatParseErrorAnnouncedOnce(t *testing.T) {
 	get(t, ch)
 }
 
+// A queue seat answers exactly one wrong-shaped RESULT per wrong file, and cancels after the second.
+func TestQueueSeatWrongShapeRepliedOnceAndCancelledOnSecondUnreadable(t *testing.T) {
+	a, fm, _ := queueSeat(t, "deaf")
+	req := queueReq(t, "worker")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch := runAsync(a, ctx, req)
+	waitFor(t, "the queue state", func() bool {
+		_, ok := readQueueState(req.StageDir)
+		return ok
+	})
+	st, _ := readQueueState(req.StageDir)
+	// An unreadable file: neither parseable nor schema-valid.
+	if err := os.WriteFile(st.Result, []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the first rejected result", func() bool {
+		_, err := os.Stat(st.Result)
+		return err != nil
+	})
+	time.Sleep(100 * time.Millisecond)
+	schema := resultSchema(req.Role)
+	typed := strings.Join(fm.TypedInto(ownerSession), "|")
+	if !strings.Contains(typed, "could not read RESULT.json") || !strings.Contains(typed, "required shape: "+schema) {
+		t.Fatalf("expected one 'could not read RESULT.json' reply with the schema; typed=%v", typed)
+	}
+	if strings.Count(typed, "required shape: "+schema) != 1 {
+		t.Fatalf("expected exactly one 'required shape: ' message; typed=%v", typed)
+	}
+	if err := os.WriteFile(st.Result, []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o := get(t, ch)
+	if !errors.Is(o.err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", o.err)
+	}
+	if !o.res.Incomplete {
+		t.Fatal("expected incomplete result")
+	}
+	if n, ok := a.Board.Get(42); !ok || n.Kind != runner.SeatBlocked {
+		t.Fatalf("board notice = %+v, want SeatBlocked", n)
+	}
+	// After cancel there is still only one wrong-shape reply.
+	typed = strings.Join(fm.TypedInto(ownerSession), "|")
+	if strings.Count(typed, "required shape: "+schema) != 1 {
+		t.Fatalf("wrong-shape replies after cancel = %d, want 1; typed=%v", strings.Count(typed, "required shape: "+schema), typed)
+	}
+}
+
+// A queue seat answers exactly one schema-invalid RESULT per wrong file, and cancels after the second.
+func TestQueueSeatWrongShapeRepliedOnceAndCancelledOnSecondSchemaInvalid(t *testing.T) {
+	a, fm, _ := queueSeat(t, "deaf")
+	req := queueReq(t, "reviewer")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch := runAsync(a, ctx, req)
+	waitFor(t, "the queue state", func() bool {
+		_, ok := readQueueState(req.StageDir)
+		return ok
+	})
+	st, _ := readQueueState(req.StageDir)
+	// Schema-invalid but parseable: the seat rejects it via Final().
+	wrong := []byte(`{"status":"done","summary":"did it"}`)
+	if err := os.WriteFile(st.Result, wrong, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the first rejected result", func() bool {
+		_, err := os.Stat(st.Result)
+		return err != nil
+	})
+	time.Sleep(100 * time.Millisecond)
+	schema := resultSchema(req.Role)
+	typed := strings.Join(fm.TypedInto(ownerSession), "|")
+	if !strings.Contains(typed, "rejected RESULT.json") || !strings.Contains(typed, "required shape: "+schema) {
+		t.Fatalf("expected one 'rejected RESULT.json' reply with the schema; typed=%v", typed)
+	}
+	if strings.Count(typed, "required shape: "+schema) != 1 {
+		t.Fatalf("expected exactly one 'required shape: ' message; typed=%v", typed)
+	}
+	if err := os.WriteFile(st.Result, wrong, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o := get(t, ch)
+	if !errors.Is(o.err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", o.err)
+	}
+	if !o.res.Incomplete {
+		t.Fatal("expected incomplete result")
+	}
+	if n, ok := a.Board.Get(42); !ok || n.Kind != runner.SeatBlocked {
+		t.Fatalf("board notice = %+v, want SeatBlocked", n)
+	}
+	// After cancel there is still only one wrong-shape reply.
+	typed = strings.Join(fm.TypedInto(ownerSession), "|")
+	if strings.Count(typed, "required shape: "+schema) != 1 {
+		t.Fatalf("wrong-shape replies after cancel = %d, want 1; typed=%v", strings.Count(typed, "required shape: "+schema), typed)
+	}
+}
+
+// queueTask builds its block with the per-stage message builder.
+func TestQueueTaskUsesBuildStageMessage(t *testing.T) {
+	req := seatReq(t, "worker")
+	body, err := queueTask(req, "/tmp/result.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, BuildStageMessage(req, "/tmp/result.json")) {
+		t.Fatalf("queue task block does not contain the stage message: %q", body)
+	}
+}
+
+// A repeated stage message is refused by the recent-message rule.
+func TestQueueRecentMessageRefused(t *testing.T) {
+	a := &Adapter{}
+	session := ownerSession
+	req := seatReq(t, "worker")
+	body, err := queueTask(req, "/tmp/result.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.AllowMessage(session, body) {
+		t.Fatal("the first message should be allowed")
+	}
+	if a.AllowMessage(session, body) {
+		t.Fatal("a repeated message should be refused")
+	}
+}
+
 // Rejected RESULT files beyond the cap are removed, keeping the newest.
 func TestRejectedResultFilesAreCapped(t *testing.T) {
 	dir := t.TempDir()
@@ -594,6 +812,144 @@ func TestRejectedResultFilesAreCapped(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "RESULT.rejected.0.json")); err == nil {
 		t.Fatal("the oldest rejected file should have been removed")
+	}
+}
+
+// A refused screen cancels the queue task, records the strike count, and rests the seat.
+func TestQueueSeatRefusedRestsAndCancels(t *testing.T) {
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	queue := filepath.Join(t.TempDir(), "seat.md")
+	if err := os.WriteFile(queue, []byte("# The owner's brief\n\nKeep this.\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(t.TempDir(), "q.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'Freebuff refused to send this message.'\necho 'Strike count: 2'\nwhile read -r line; do :; done\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := fm.Create(context.Background(), mux.Spec{Name: ownerSession, Argv: []string{"/bin/sh", script},
+		Env: []string{"QUEUE_FILE=" + queue, "PATH=/usr/bin:/bin"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the owner's session", func() bool {
+		s, _ := fm.Capture(context.Background(), ownerSession, 0)
+		return strings.Contains(s, "refused")
+	})
+	a := &Adapter{
+		Mux: func(context.Context) (mux.Multiplexer, error) { return fm, nil },
+		Profiles: func(context.Context) map[string]Profile {
+			return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+				ScreenTexts: map[ScreenState][]string{ScreenStateRefused: {"refused"}},
+				HaltTexts:   []string{"in use elsewhere"}}}
+		},
+		Instance: "test-instance",
+		Board:    &runner.SeatBoard{},
+		Poll:     5 * time.Millisecond,
+		NudgeGap: time.Millisecond,
+	}
+	req := queueReq(t, "worker")
+	events := []string{}
+	req.OnEvent = func(e runner.Event) { events = append(events, e.Type+":"+e.Text) }
+	o := get(t, runAsync(a, context.Background(), req))
+	if !errors.Is(o.err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", o.err)
+	}
+	if !o.res.Incomplete {
+		t.Fatal("expected incomplete result")
+	}
+	if got := readFile(t, queue); strings.Contains(got, "agentflow stage") {
+		t.Fatalf("queue block not removed: %q", got)
+	}
+	foundEvent := false
+	for _, e := range events {
+		if strings.Contains(e, "refused") && strings.Contains(e, "2") {
+			foundEvent = true
+		}
+	}
+	if !foundEvent {
+		t.Fatalf("no refused event with strike count: %v", events)
+	}
+	n, ok := a.Board.Get(42)
+	if !ok || n.Kind != runner.SeatBlocked || !strings.Contains(n.Message, "2") {
+		t.Fatalf("board notice = %+v, want SeatBlocked with strike count", n)
+	}
+	// Resting: a second run the same day returns without sending a message.
+	req2 := queueReq(t, "worker")
+	req2.StageDir = req.StageDir
+	// new stage dir not needed; reuse would be cancelled. Use fresh stage dir by new req.
+	freshReq := queueReq(t, "worker")
+	o2 := get(t, runAsync(a, context.Background(), freshReq))
+	if !errors.Is(o2.err, context.Canceled) {
+		t.Fatalf("second run err = %v, want context.Canceled (resting)", o2.err)
+	}
+	if typed := fm.TypedInto(ownerSession); len(typed) != 0 {
+		t.Fatalf("a resting seat was nudged: %v", typed)
+	}
+}
+
+// A refused screen with a strike count of 1 and a future reset time rests the seat
+// until that reset time, and the notice and event carry both the strike count and it.
+func TestQueueSeatRefusedStrikeOneRestsUntilResetTime(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.Local)
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	queue := filepath.Join(t.TempDir(), "seat.md")
+	if err := os.WriteFile(queue, []byte("# The owner's brief\n\nKeep this.\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(t.TempDir(), "q.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'Freebuff refused to send this message.'\necho 'Strike count: 1'\necho 'Try again at 14:30:00'\nwhile read -r line; do :; done\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := fm.Create(context.Background(), mux.Spec{Name: ownerSession, Argv: []string{"/bin/sh", script},
+		Env: []string{"QUEUE_FILE=" + queue, "PATH=/usr/bin:/bin"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the owner's session", func() bool {
+		s, _ := fm.Capture(context.Background(), ownerSession, 0)
+		return strings.Contains(s, "refused")
+	})
+	a := &Adapter{
+		Clock: func() time.Time { return now },
+		Mux:   func(context.Context) (mux.Multiplexer, error) { return fm, nil },
+		Profiles: func(context.Context) map[string]Profile {
+			return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+				ScreenTexts: map[ScreenState][]string{ScreenStateRefused: {"refused"}},
+				HaltTexts:   []string{"in use elsewhere"}}}
+		},
+		Instance: "test-instance",
+		Board:    &runner.SeatBoard{},
+		Poll:     5 * time.Millisecond,
+		NudgeGap: time.Millisecond,
+	}
+	req := queueReq(t, "worker")
+	events := []string{}
+	req.OnEvent = func(e runner.Event) { events = append(events, e.Type+":"+e.Text) }
+	o := get(t, runAsync(a, context.Background(), req))
+	if !errors.Is(o.err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", o.err)
+	}
+	reset := time.Date(2026, 12, 10, 14, 30, 0, 0, time.Local)
+	n, ok := a.Board.Get(42)
+	if !ok || n.Kind != runner.SeatBlocked || !strings.Contains(n.Message, "1") || !strings.Contains(n.Message, reset.Format(time.RFC3339)) {
+		t.Fatalf("board notice = %+v, want SeatBlocked with strike count and reset time", n)
+	}
+	foundEvent := false
+	for _, e := range events {
+		if strings.Contains(e, "refused") && strings.Contains(e, "1") && strings.Contains(e, reset.Format(time.RFC3339)) {
+			foundEvent = true
+		}
+	}
+	if !foundEvent {
+		t.Fatalf("no refused event with strike count and reset time: %v", events)
+	}
+	freshReq := queueReq(t, "worker")
+	o2 := get(t, runAsync(a, context.Background(), freshReq))
+	if !errors.Is(o2.err, context.Canceled) {
+		t.Fatalf("second run err = %v, want context.Canceled (resting)", o2.err)
+	}
+	if typed := fm.TypedInto(ownerSession); len(typed) != 0 {
+		t.Fatalf("a resting seat was nudged: %v", typed)
 	}
 }
 
@@ -613,4 +969,147 @@ func TestBusySeatIsNotNudgedUntilItIsIdle(t *testing.T) {
 	}
 	cancel()
 	get(t, ch)
+}
+
+// State reporting: a working seat reports "working for N minutes" through seat.state.
+func TestQueueSeatReportsWorkingState(t *testing.T) {
+	a, _, queue := queueSeat(t, "react")
+	a.Clock = func() time.Time { return time.Date(2026, 12, 10, 12, 0, 0, 0, time.Local) }
+	a.Profiles = func(context.Context) map[string]Profile {
+		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+			ScreenTexts: map[ScreenState][]string{ScreenStateWorking: {"owner seat idle"}},
+			HaltTexts:   []string{"in use elsewhere"}}}
+	}
+	events := []string{}
+	req := queueReq(t, "worker")
+	req.OnEvent = func(e runner.Event) {
+		if e.Type == "seat.state" {
+			events = append(events, e.Text)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := a.Run(ctx, req); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	found := false
+	for _, e := range events {
+		if strings.HasPrefix(e, "working for ") && strings.HasSuffix(e, " minutes") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no working-for state event: %v", events)
+	}
+}
+
+// State reporting: an idle seat with no result reports "idle with no result".
+func TestQueueSeatReportsIdleState(t *testing.T) {
+	a, _, queue := queueSeat(t, "deaf")
+	a.Profiles = func(context.Context) map[string]Profile {
+		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+			ScreenTexts: map[ScreenState][]string{ScreenStateIdle: {"owner seat idle"}},
+			HaltTexts:   []string{"in use elsewhere"}}}
+	}
+	events := []string{}
+	req := queueReq(t, "worker")
+	req.OnEvent = func(e runner.Event) {
+		if e.Type == "seat.state" {
+			events = append(events, e.Text)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := runAsync(a, ctx, req)
+	waitFor(t, "idle state event", func() bool {
+		for _, e := range events {
+			if e == "idle with no result" {
+				return true
+			}
+		}
+		return false
+	})
+	cancel()
+	get(t, ch)
+}
+
+// State reporting: a refused seat reports "refused".
+func TestQueueSeatReportsRefusedState(t *testing.T) {
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	queue := filepath.Join(t.TempDir(), "seat.md")
+	if err := os.WriteFile(queue, []byte("# The owner's brief\n\nKeep this.\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(t.TempDir(), "q.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'Freebuff refused to send this message.'\necho 'Strike count: 1'\necho 'Try again at 14:30:00'\nwhile read -r line; do :; done\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := fm.Create(context.Background(), mux.Spec{Name: ownerSession, Argv: []string{"/bin/sh", script},
+		Env: []string{"QUEUE_FILE=" + queue, "PATH=/usr/bin:/bin"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the owner's session", func() bool {
+		s, _ := fm.Capture(context.Background(), ownerSession, 0)
+		return strings.Contains(s, "refused")
+	})
+	a := &Adapter{
+		Mux: func(context.Context) (mux.Multiplexer, error) { return fm, nil },
+		Profiles: func(context.Context) map[string]Profile {
+			return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+				ScreenTexts: map[ScreenState][]string{ScreenStateRefused: {"refused"}},
+				HaltTexts:   []string{"in use elsewhere"}}}
+		},
+		Instance: "test-instance",
+		Board:    &runner.SeatBoard{},
+		Poll:     5 * time.Millisecond,
+		NudgeGap: time.Millisecond,
+	}
+	events := []string{}
+	req := queueReq(t, "worker")
+	req.OnEvent = func(e runner.Event) {
+		if e.Type == "seat.state" {
+			events = append(events, e.Text)
+		}
+	}
+	o := get(t, runAsync(a, context.Background(), req))
+	if !errors.Is(o.err, context.Canceled) {
+		t.Fatalf("err = %v", o.err)
+	}
+	found := false
+	for _, e := range events {
+		if e == "refused" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no refused state event: %v", events)
+	}
+}
+
+// Single nudge then cancel/re-pick after the profile's limit.
+func TestQueueSeatSingleNudgeThenCancelRepick(t *testing.T) {
+	a, fm, queue := queueSeat(t, "deaf")
+	a.IdleTimeout = 100 * time.Millisecond
+	a.Profiles = func(context.Context) map[string]Profile {
+		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+			ScreenTexts: map[ScreenState][]string{ScreenStateIdle: {"owner seat idle"}},
+			HaltTexts:   []string{"in use elsewhere"}}}
+	}
+	req := queueReq(t, "worker")
+	o := get(t, runAsync(a, context.Background(), req))
+	if !errors.Is(o.err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", o.err)
+	}
+	if got := readFile(t, queue); strings.Contains(got, "agentflow stage") {
+		t.Fatalf("queue block not removed: %q", got)
+	}
+	count := 0
+	for _, s := range fm.TypedInto(ownerSession) {
+		if strings.Contains(s, "queue") {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("typed nudges = %d, want 1: %v", count, fm.TypedInto(ownerSession))
+	}
 }

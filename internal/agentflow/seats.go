@@ -56,11 +56,15 @@ func newSeats(dataDir string, git *gitsvc.Service, st *store.Store) *seats {
 			Sandbox:  seatSandbox(gitDirs(git, st)),
 			Instance: seat.InstanceID(dataDir),
 			Board:    board,
+			// Store records refusal rests persistently so the Seats page and the
+			// engine see them and they survive a restart (FR4).
+			Store:    st,
 			// Typing into an owner's session is rationed: no two nudges within half a minute of each other,
 			// and at most twelve an hour to one session.
 			NudgeMinGap:    30 * time.Second,
 			NudgeHourlyMax: 12,
 			EngagedStall:   5 * time.Minute,
+			IdleTimeout:    5 * time.Minute,
 			// What was typed and when survives a restart, so a restart can never repeat a nudge or reset the limits.
 			NudgeLoad: func() ([]byte, error) {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

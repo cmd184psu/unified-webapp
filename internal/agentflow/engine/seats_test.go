@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -599,5 +600,24 @@ func TestSeatBlockedReroutesAfterWindow(t *testing.T) {
 	seats.mu.Unlock()
 	if !killed {
 		t.Fatal("the blocked seat was not stopped")
+	}
+}
+
+// A resting seat (one that refused work) is skipped by candidate selection.
+func TestSeatRestingSeatIsSkipped(t *testing.T) {
+	until := time.Date(2026, 10, 19, 17, 30, 0, 0, time.UTC)
+	v := &view{
+		snap:     store.Snapshot{Backends: []store.Backend{{Name: "fb", Slots: 1, Models: []store.BackendModel{{Model: "freebuff"}}}}},
+		free:     map[string]int{"fb": 1},
+		down:     map[string]bool{},
+		restSeat: map[string]store.SeatRest{"fb\x00freebuff": {Backend: "fb", Model: "freebuff", Until: until.UnixMilli(), Reason: "refused"}},
+	}
+	c := store.Candidate{Backend: "fb", Model: "freebuff", Role: "worker"}
+	got := skipReason(v, store.Project{}, c, true)
+	if !strings.Contains(got, "resting until") {
+		t.Fatalf("reason = %q, want a resting-seat skip", got)
+	}
+	if got := skipReason(v, store.Project{}, c, false); got != "" {
+		t.Fatalf("a resting seat still could serve later; got %q", got)
 	}
 }

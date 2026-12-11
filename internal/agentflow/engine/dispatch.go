@@ -130,6 +130,9 @@ type view struct {
 	resting map[string]time.Time
 	// restModel maps modelKey to a model that is resting after a rate limit or a stall.
 	restModel map[string]store.ModelRest
+	// restSeat maps modelKey to a seat that is resting after a rate limit or a stall;
+	// a resting seat takes no new stage, so candidate selection passes it over.
+	restSeat map[string]store.SeatRest
 	// metered maps a backend that reached its metered token cap to the time the
 	// reached window resets; its candidates fall through to the next one.
 	metered map[string]time.Time
@@ -178,12 +181,16 @@ func (e *Engine) newView(ctx context.Context) (*view, error) {
 		return nil, err
 	}
 	families := model.NewFamilies(familiesMap)
-	v := &view{snap: snap, families: &families, Families: &families, free: map[string]int{}, down: map[string]bool{}, resting: map[string]time.Time{}, restModel: map[string]store.ModelRest{}, metered: map[string]time.Time{}, modelFree: map[string]int{}, strikes: strikes, hold: hold.Active, avoid: map[string]bool{}, panelAvoid: map[string]bool{}}
+	v := &view{snap: snap, families: &families, Families: &families, free: map[string]int{}, down: map[string]bool{}, resting: map[string]time.Time{}, restModel: map[string]store.ModelRest{}, restSeat: map[string]store.SeatRest{}, metered: map[string]time.Time{}, modelFree: map[string]int{}, strikes: strikes, hold: hold.Active, avoid: map[string]bool{}, panelAvoid: map[string]bool{}}
 	now := e.deps.Clock()
 	if v.failing, err = e.failedChecks(ctx, now); err != nil {
 		return nil, err
 	}
 	rests, err := e.deps.Store.ModelRests(ctx)
+	if err != nil {
+		return nil, err
+	}
+	seatRests, err := e.deps.Store.SeatRests(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -198,6 +205,11 @@ func (e *Engine) newView(ctx context.Context) (*view, error) {
 	for _, r := range rests {
 		if r.Until > now.UnixMilli() {
 			v.restModel[modelKey(r.Backend, r.Model)] = r
+		}
+	}
+	for _, r := range seatRests {
+		if r.Until > now.UnixMilli() {
+			v.restSeat[modelKey(r.Backend, r.Model)] = r
 		}
 	}
 	for b := range e.health.active(e.deps.Clock()) {
@@ -831,6 +843,9 @@ func skipReason(v *view, p store.Project, c store.Candidate, needSlot bool) stri
 		return fmt.Sprintf("model %s is rated light (tier 3), too weak for role %s", c.Model, c.Role)
 	case needSlot && !v.metered[c.Backend].IsZero():
 		return fmt.Sprintf("backend %s is at its metered token cap until %s", c.Backend, v.metered[c.Backend].UTC().Format("2006-01-02 15:04"))
+	case needSlot && func() bool { _, ok := v.restSeat[modelKey(c.Backend, c.Model)]; return ok }():
+		r := v.restSeat[modelKey(c.Backend, c.Model)]
+		return fmt.Sprintf("model %s on %s is resting until %s (%s)", c.Model, c.Backend, time.UnixMilli(r.Until).Format("15:04"), r.Reason)
 	case needSlot && !restTime(v, c).IsZero():
 		return restReason(c, restTime(v, c), restWhy(v, c))
 	case needSlot && v.down[c.Backend]:

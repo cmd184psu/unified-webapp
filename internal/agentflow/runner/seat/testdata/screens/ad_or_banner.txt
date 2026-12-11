@@ -1,0 +1,9 @@
+╭──────────────────────────────────────────────────────────────────────────────╮
+│                          ✨ Sponsored message ✨                            │
+│                                                                              │
+│   Upgrade to Pro for faster builds, priority queues and fewer ads.            │
+│   Visit https://example.com/pro to learn more.                               │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+                                                                                
+> 

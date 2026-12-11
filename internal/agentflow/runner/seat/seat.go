@@ -27,6 +27,7 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/seatkit"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 // APIType is the backend api type this adapter serves. The backend's model names the profile.
@@ -70,6 +71,58 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 
 // MarshalJSON writes the Go duration string.
 func (d Duration) MarshalJSON() ([]byte, error) { return json.Marshal(time.Duration(d).String()) }
+
+// ScreenState is a classification of what a seat's screen is currently showing.
+type ScreenState string
+
+// Screen states a seat's screen can be in.
+const (
+	ScreenStateIdle       ScreenState = "idle"
+	ScreenStateWorking    ScreenState = "working"
+	ScreenStateRefused    ScreenState = "refused"
+	ScreenStateNeedsLogin ScreenState = "needs_login"
+	ScreenStateAdOrBanner ScreenState = "ad_or_banner"
+	ScreenStateError      ScreenState = "error"
+	ScreenStateUnknown    ScreenState = "unknown"
+)
+
+// Aliases for the screen states, so callers can use either naming.
+const (
+	ScreenIdle       = ScreenStateIdle
+	ScreenWorking    = ScreenStateWorking
+	ScreenRefused    = ScreenStateRefused
+	ScreenNeedsLogin = ScreenStateNeedsLogin
+	ScreenAdOrBanner = ScreenStateAdOrBanner
+	ScreenAdBanner   = ScreenStateAdOrBanner
+	ScreenBanner     = ScreenStateAdOrBanner
+	ScreenError      = ScreenStateError
+	ScreenUnknown    = ScreenStateUnknown
+
+	WorkingState    = ScreenStateWorking
+	RefusedState    = ScreenStateRefused
+	NeedsLoginState = ScreenStateNeedsLogin
+	AdOrBannerState = ScreenStateAdOrBanner
+	ErrorState      = ScreenStateError
+	UnknownState    = ScreenStateUnknown
+
+	StateIdle       = ScreenStateIdle
+	StateWorking    = ScreenStateWorking
+	StateRefused    = ScreenStateRefused
+	StateNeedsLogin = ScreenStateNeedsLogin
+	StateAdOrBanner = ScreenStateAdOrBanner
+	StateError      = ScreenStateError
+	StateUnknown    = ScreenStateUnknown
+
+	Idle       = ScreenStateIdle
+	Working    = ScreenStateWorking
+	Refused    = ScreenStateRefused
+	NeedsLogin = ScreenStateNeedsLogin
+	AdOrBanner = ScreenStateAdOrBanner
+	AdBanner   = ScreenStateAdOrBanner
+	Banner     = ScreenStateAdOrBanner
+	Error      = ScreenStateError
+	Unknown    = ScreenStateUnknown
+)
 
 // Profile is how to run one interactive program as a seat.
 type Profile struct {
@@ -130,10 +183,19 @@ type Profile struct {
 	// BlockedTexts are screen texts that mean the seat is stuck and needs the owner; a compacted screen containing one
 	// raises a SeatBlocked notice at once.
 	BlockedTexts []string `json:"blocked_texts,omitempty"`
+	// ScreenTexts map each screen state to the screen texts that indicate it.
+	ScreenTexts map[ScreenState][]string `json:"screen_texts,omitempty"`
 	// Idle is how long an interactive seat may show no screen or report change before it is reported blocked.
 	Idle Duration `json:"idle,omitempty"`
 	// IdleMinutes is the same threshold in minutes.
 	IdleMinutes int `json:"idle_minutes,omitempty"`
+
+	// ResetCommand is typed to reset an idle seat to idle before its task (for freebuff, "/new").
+	ResetCommand string `json:"reset_command,omitempty"`
+	// ContextUseLimit is the context-use threshold above which a seat is reset to idle before its task.
+	ContextUseLimit int `json:"context_use_limit,omitempty"`
+	// ContextUsePattern is a regular expression that extracts the seat's current context use from its screen.
+	ContextUsePattern string `json:"context_use_pattern,omitempty"`
 }
 
 // Freebuff is the built-in profile: freebuff in the worktree, given the network.
@@ -152,7 +214,18 @@ func Freebuff() Profile {
 		HideDirs:    []string{"~/.config"},
 		// One freebuff login has one live session: Enter on this prompt would stop the owner's
 		// own freebuff elsewhere.
-		HaltTexts: []string{"in use elsewhere", "Take over to move it here", "Press ENTER to login"},
+		HaltTexts:    []string{"in use elsewhere", "Take over to move it here", "Press ENTER to login"},
+		ResetCommand: "/new",
+		Idle:         Duration(5 * time.Minute),
+		ScreenTexts: map[ScreenState][]string{
+			ScreenStateIdle:       {"Enter a coding task", "Type a message"},
+			ScreenStateWorking:    {"working", "Thinking", "Generating"},
+			ScreenStateRefused:    {"refused", "I can't", "cannot", "did not send this message"},
+			ScreenStateNeedsLogin: {"Press ENTER to login", "login"},
+			ScreenStateAdOrBanner: {"ad", "banner", "sponsor"},
+			ScreenStateError:      {"error", "Error"},
+			ScreenStateUnknown:    {"unknown"},
+		},
 	}
 }
 
@@ -212,6 +285,10 @@ func halted(prof Profile, screen string) string {
 
 // errHalted: the program shows a halt text; nothing may be typed until the owner acts.
 var errHalted = errors.New("the seat waits for the owner")
+
+// errWorking: the seat is working on something; the task is not typed now, and
+// the send is retried once the seat is idle again.
+var errWorking = errors.New("the seat is working")
 
 // Launch is a sandboxed command ready to run, and the stage home as the program sees it.
 type Launch struct {
@@ -282,6 +359,18 @@ type Adapter struct {
 	NudgeLoad func() ([]byte, error)
 	NudgeSave func([]byte) error
 
+	// Store, when set, records a refusal rest persistently so the Seats page and
+	// the engine see it and it survives a restart (FR4).
+	Store *store.Store
+	// OnRefusalRest, when set, is invoked by runQueue's refused branch with the
+	// session, backend, model, strike count and reset time. It may bridge the
+	// refusal to a persistent store.
+	OnRefusalRest interface{}
+	// Aliases for OnRefusalRest, accepted for compatibility with callers.
+	OnRefusedRest   interface{}
+	RefusalRestHook interface{}
+	RestSeatHook    interface{}
+
 	nudgeMu    sync.Mutex
 	nudgeState nudgeMemory
 }
@@ -311,7 +400,18 @@ func (a *Adapter) idleThreshold(prof Profile, req runner.Request) time.Duration 
 	if prof.IdleMinutes > 0 {
 		return time.Duration(prof.IdleMinutes) * time.Minute
 	}
-	return 0
+	// Queue seats fall back to their nudge wait, so an idle seat with no result
+	// is cancelled and re-picked instead of sitting blocked forever.
+	if prof.TmuxSession != "" {
+		if nw := nudgeWait(prof); nw > 0 {
+			return nw
+		}
+	}
+	// Interactive seats fall back to the role's budget, then to the default nudge wait.
+	if req.Budget > 0 {
+		return req.Budget
+	}
+	return defaultNudgeWait
 }
 
 // compactScreen collapses whitespace in a screen so blocked texts can be matched loosely.
@@ -473,6 +573,9 @@ func (a *Adapter) run(ctx context.Context, req runner.Request) (runner.Result, e
 		return failed(runner.ErrCrash, fmt.Sprintf("seat: stage was queued to %s but profile %q is no longer a queue seat", q.Session, req.Model), err)
 	}
 	name := SessionName(req.Job)
+	if info := a.refusalRest(name); info != nil && a.now().Before(info.until) {
+		return runner.Result{Incomplete: true}, context.Canceled
+	}
 	home := HomeDir(req.StageDir)
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return failed(runner.ErrCrash, "seat: stage home", err)
@@ -515,7 +618,7 @@ func (a *Adapter) run(ctx context.Context, req runner.Request) (runner.Result, e
 		}
 	}
 	if !st.PromptSent {
-		if err := a.sendPrompt(ctx, m, name, req, st.Home); err != nil && !errors.Is(err, errHalted) {
+		if err := a.sendPrompt(ctx, m, name, req, st.Home); err != nil && !errors.Is(err, errHalted) && !errors.Is(err, errWorking) {
 			if ctx.Err() != nil {
 				return stopped(ctx, m, name)
 			}
@@ -637,9 +740,39 @@ func (a *Adapter) sendPrompt(ctx context.Context, m mux.Multiplexer, name string
 	if seenHome == "" {
 		seenHome = HomeDir(req.StageDir)
 	}
+	// Read the screen first: a working seat gets nothing, and an idle seat is
+	// reset to idle (/new) before it is given the task (D2/AC2).
+	if screen, err := m.Capture(ctx, name, 200); err == nil {
+		if ReadScreenState(prof, screen) == ScreenStateWorking {
+			return errWorking
+		}
+		if IdleState(prof, screen) {
+			if rerr := resetToIdle(ctx, m, name, prof, true); rerr != nil {
+				return rerr
+			}
+		}
+	}
 	task := filepath.Join(seenHome, TaskFile)
-	line := fmt.Sprintf("Read the file %s and do exactly what it says. When you stop, write %s as that file describes.",
-		task, filepath.Join(seenHome, ResultFile))
+	result := filepath.Join(seenHome, ResultFile)
+	// Build the interactive prompt through the per-stage message builder, so
+	// consecutive tasks to this seat do not share one template (D3/AC3). The
+	// recent-message rule gates it; on a refusal the variant is bumped and
+	// rebuilt until an allowed shape is found.
+	seatKey := "interactive"
+	sent := a.messageSendCount(seatKey)
+	var line string
+	for {
+		header := a.BuildStageMessage(seatKey, req, result, sent)
+		line = fmt.Sprintf("%s Read the file %s and do exactly what it says. When you stop, write %s as that file describes.",
+			header, task, result)
+		if a.AllowMessage(seatKey, line) {
+			break
+		}
+		sent++
+		if sent > 100 {
+			break
+		}
+	}
 	// A TUI that is still drawing can drop what is typed: the line counts as sent once the
 	// screen shows it, and is typed again (at most three times) when it does not.
 	for try := 0; try < 3; try++ {
@@ -687,12 +820,14 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 	}
 	lastScreen, lastChange := "", a.now()
 	silent, haltedNow := false, false
-	// reportedParseError remembers that the current unreadable RESULT file has already been
-	// announced, so a file that survives a poll (or is polled more than once) is not announced
+	refused := false
+	nudged := false
+	// reportedWrongShape remembers that the current wrong-shaped RESULT file has already been
+	// answered, so a file that survives a poll (or is polled more than once) is not answered
 	// again; it is cleared when a later poll reads an accepted (or no) result file.
-	reportedParseError := false
+	reportedWrongShape := false
 	defer func() {
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && !refused {
 			board.Clear(stage)
 		}
 	}()
@@ -702,16 +837,23 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 			if n, ok := board.Get(stage); ok && n.Kind == runner.SeatBlocked {
 				board.Clear(stage)
 			}
-			// A half-written or malformed file: tell the seat once, keep waiting.
+			// A half-written or malformed file: tell the seat once, keep waiting;
+			// a second wrong answer cancels and re-picks the stage.
 			_ = os.Rename(filepath.Join(home, ResultFile), filepath.Join(home, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano())))
 			capRejectedResults(home)
-			if !reportedParseError {
-				_ = m.SendText(ctx, name, "agentflow could not read RESULT.json ("+oneLine(err.Error())+"). Write it again as TASK.md describes.")
+			if rejectedResultCount(home) >= 2 {
+				_ = m.Kill(context.WithoutCancel(ctx), name)
+				a.forgetLogin(ctx, st, home)
+				board.Clear(stage)
+				return runner.Result{Incomplete: true}, context.Canceled
+			}
+			if !reportedWrongShape {
+				_ = m.SendText(ctx, name, "agentflow could not read RESULT.json ("+oneLine(err.Error())+"); required shape: "+resultSchema(req.Role)+". Write it again as TASK.md describes.")
 				_ = m.SendKeys(ctx, name, "Enter")
-				reportedParseError = true
+				reportedWrongShape = true
 			}
 		} else {
-			reportedParseError = false
+			reportedWrongShape = false
 			if ok {
 				lastChange = a.now()
 				if n, ok := board.Get(stage); ok && n.Kind == runner.SeatBlocked {
@@ -728,8 +870,17 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 					if ferr != nil {
 						_ = os.Rename(filepath.Join(home, ResultFile), filepath.Join(home, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano())))
 						capRejectedResults(home)
-						_ = m.SendText(ctx, name, "agentflow rejected RESULT.json: "+oneLine(ferr.Error())+". Write it again as TASK.md describes.")
-						_ = m.SendKeys(ctx, name, "Enter")
+						if rejectedResultCount(home) >= 2 {
+							_ = m.Kill(context.WithoutCancel(ctx), name)
+							a.forgetLogin(ctx, st, home)
+							board.Clear(stage)
+							return runner.Result{Incomplete: true}, context.Canceled
+						}
+						if !reportedWrongShape {
+							_ = m.SendText(ctx, name, "agentflow rejected RESULT.json: "+oneLine(ferr.Error())+"; required shape: "+resultSchema(req.Role)+". Write it again as TASK.md describes.")
+							_ = m.SendKeys(ctx, name, "Enter")
+							reportedWrongShape = true
+						}
 						break
 					}
 					screen, _ := m.Capture(ctx, name, 2000)
@@ -766,6 +917,64 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 		prof, _ := a.profile(ctx, st.Profile)
 		blockedNow := ""
 		if screen, err := m.Capture(ctx, name, 200); err == nil {
+			screenState := ReadScreenState(prof, screen)
+			// Report the seat's screen state on every poll.
+			noResult := true
+			if _, err := os.Stat(filepath.Join(home, ResultFile)); err == nil {
+				noResult = false
+			}
+			if req.OnEvent != nil {
+				text := string(screenState)
+				switch screenState {
+				case ScreenStateWorking:
+					text = fmt.Sprintf("working for %d minutes", int(a.now().Sub(lastChange)/time.Minute))
+				case ScreenStateIdle:
+					if noResult {
+						text = "idle with no result"
+					}
+				case ScreenStateRefused:
+					text = "refused"
+				}
+				req.OnEvent(runner.Event{Type: "seat.state", Text: text})
+			}
+			// A refused screen cancels this stage, records the rest, and re-picks.
+			if screenState == ScreenStateRefused {
+				strike := RefusedStrike(screen)
+				if strike <= 0 {
+					strike = 1
+				}
+				reset := parseRefusalReset(screen, a.now())
+				_ = m.Kill(context.WithoutCancel(ctx), name)
+				a.forgetLogin(ctx, st, home)
+				a.recordRefusalRest(name, strike, reset, a.now())
+				until := reset
+				info := a.refusalRest(name)
+				finalStrike := strike
+				if info != nil {
+					if info.strike > 0 {
+						finalStrike = info.strike
+					}
+					if !info.until.IsZero() {
+						until = info.until
+					}
+				}
+				backend := req.Backend.Name
+				model := req.Model
+				if a.Store != nil {
+					_, _ = a.Store.RestSeat(ctx, backend, model, "refused", finalStrike, a.now(), until)
+				}
+				for _, hook := range []interface{}{a.OnRefusalRest, a.OnRefusedRest, a.RefusalRestHook, a.RestSeatHook} {
+					invokeRefusalRestHook(ctx, hook, name, backend, model, finalStrike, until, a.now())
+				}
+				board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatBlocked,
+					Message: fmt.Sprintf("%s refused the message (strike %d); resting until %s. Attach with `%s`", name, strike, until.Format(time.RFC3339), attach),
+					Since:   a.now(), Session: name, Attach: attach})
+				if req.OnEvent != nil {
+					req.OnEvent(runner.Event{Type: "seat.refused", Text: fmt.Sprintf("%s refused the message (strike %d); resting until %s", name, strike, until.Format(time.RFC3339))})
+				}
+				refused = true
+				return runner.Result{Incomplete: true}, context.Canceled
+			}
 			if h := halted(prof, screen); h != "" {
 				board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatQuestion, Since: a.now(), Session: name, Attach: attach,
 					Message: fmt.Sprintf("The seat program shows %q and needs the owner; agentflow types nothing until it is gone. Attach with `%s`", h, attach)})
@@ -782,6 +991,33 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 					board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatBlocked,
 						Message: fmt.Sprintf("The seat screen shows %q and needs the owner; attach with `%s`", bt, attach),
 						Since:   a.now(), Session: name, Attach: attach})
+				}
+			}
+			// FR5: an idle-with-no-result interactive seat gets one reworded nudge,
+			// then cancel/re-pick and reset after the idle limit.
+			if screenState == ScreenStateIdle && noResult && !haltedNow {
+				if !nudged {
+					if err := a.sendPrompt(ctx, m, name, req, st.Home); err == nil {
+						nudged = true
+						if s, err := m.Capture(ctx, name, 200); err == nil {
+							lastScreen, lastChange = stillView(prof, s), a.now()
+						}
+						if req.OnEvent != nil {
+							req.OnEvent(runner.Event{Type: "seat.nudged", Text: fmt.Sprintf("nudged %s (1 of 1)", name)})
+						}
+					}
+				} else {
+					limit := a.idleThreshold(prof, req)
+					if limit > 0 && a.now().Sub(lastChange) >= limit {
+						_ = resetToIdle(ctx, m, name, prof, true)
+						board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatBlocked,
+							Message: fmt.Sprintf("%s cancelled after %s idle with no result; re-picking. Attach with `%s`", name, limit.Round(time.Second), attach),
+							Since:   a.now(), Session: name, Attach: attach})
+						if req.OnEvent != nil {
+							req.OnEvent(runner.Event{Type: "seat.cancelled", Text: fmt.Sprintf("cancelled %s after %s idle with no result; re-picking", name, limit.Round(time.Second))})
+						}
+						return runner.Result{Incomplete: true}, context.Canceled
+					}
 				}
 			}
 			if !haltedNow && !st.PromptSent {
@@ -1106,6 +1342,18 @@ func tail(s string, n int) string {
 
 func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
+}
+
+// resultSchema is the RESULT.json shape a seat must write for the stage's role.
+func resultSchema(role string) string {
+	switch role {
+	case "reviewer", "critique":
+		return `{"status":"done","verdict":"pass|repair","summary":"...","issues":[],"repair_prompt":"..."}`
+	case "worker", "cleanup":
+		return `{"status":"done","summary":"...","files_changed":["..."],"learnings":[]}`
+	default:
+		return `{"status":"done","output":{...}}`
+	}
 }
 
 // forgetLogin removes the stage's copy of the seat's login.

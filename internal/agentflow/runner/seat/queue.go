@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -197,7 +199,7 @@ func writeKeepingMode(file, text string) error {
 
 // queueTask is the block written into the queue file: where to work, the stage prompt, and how
 // to report.
-func queueTask(req runner.Request, result string) (string, error) {
+func queueTask(req runner.Request, result string, sent ...int) (string, error) {
 	prompt := req.Message
 	if req.PromptPath != "" {
 		b, err := os.ReadFile(req.PromptPath)
@@ -207,7 +209,8 @@ func queueTask(req runner.Request, result string) (string, error) {
 		prompt = string(b)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "# agentflow task: %s effort %d, task %s, stage %d (%s)\n\n", req.Job.Project, req.Job.Effort, req.Job.Task, req.Job.Stage, req.Role)
+	b.WriteString(BuildStageMessage(req, result, sent...))
+	b.WriteString("\n\n")
 	fmt.Fprintf(&b, "Work only in the directory `%s` (a git worktree agentflow made for this task).", req.Workdir)
 	if req.Role != "worker" && req.Role != "cleanup" {
 		b.WriteString(" Do not change any file there: this is a review.")
@@ -431,6 +434,12 @@ func (a *Adapter) nudgeResult(ctx context.Context, m mux.Multiplexer, session st
 // runQueue works a stage through a queue seat.
 func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Request, profName string, prof Profile) (runner.Result, error) {
 	stage := req.Job.Stage
+	// A seat that is resting after a refusal takes no new stage until its rest ends.
+	if info := a.refusalRest(prof.TmuxSession); info != nil && a.now().Before(info.until) {
+		return runner.Result{Incomplete: true}, context.Canceled
+	}
+	stageResetDone := false
+	contextResetDone := false
 	st, have := readQueueState(req.StageDir)
 	if have && st.Cancelled {
 		return runner.Result{Incomplete: true}, context.Canceled
@@ -443,6 +452,29 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 		have = false
 	}
 	if !have {
+		if screen, err := m.Capture(ctx, prof.TmuxSession, 200); err == nil {
+			if ReadScreenState(prof, screen) == ScreenStateWorking {
+				// A working seat takes no task: write nothing (no block, no state) so the
+				// engine re-picks the stage later.
+				return runner.Result{Incomplete: true}, context.Canceled
+			}
+			if IdleState(prof, screen) {
+				// Before a stage, an idle seat always gets /new (D2/AC2); the
+				// ContextUseLimit gate applies only to between-message resets.
+				if rerr := resetToIdle(ctx, m, prof.TmuxSession, prof, true); rerr != nil {
+					if ctx.Err() != nil {
+						return a.queueStopped(ctx, req.StageDir)
+					}
+				} else {
+					stageResetDone = true
+					if prof.ContextUseLimit > 0 {
+						if use, ok := ContextUse(prof, screen); ok && use > prof.ContextUseLimit {
+							contextResetDone = true
+						}
+					}
+				}
+			}
+		}
 		file, err := expandPath(prof.QueueFile)
 		if err != nil {
 			return failed(runner.ErrCrash, "seat: queue_file: "+err.Error(), err)
@@ -456,9 +488,13 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 		}
 		st = queueState{Session: prof.TmuxSession, QueueFile: file, Result: filepath.Join(dir, ResultFile), Profile: profName, Round: round}
 		_ = os.Remove(st.Result)
-		body, err := queueTask(req, st.Result)
+		sent := a.messageSendCount(st.Session)
+		body, err := queueTask(req, st.Result, sent)
 		if err != nil {
 			return failed(runner.ErrCrash, "seat: "+err.Error(), err)
+		}
+		if !a.AllowMessage(st.Session, body) {
+			return failed(runner.ErrCrash, "seat: recent message refused", nil)
 		}
 		if err := putBlock(file, stage, body); err != nil {
 			return failed(runner.ErrCrash, "seat: write the queue file: "+err.Error(), err)
@@ -496,43 +532,84 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 	}
 	lastScreen, lastChange := "", a.now()
 	silent := false
+	// reportedWrongShape remembers that the current wrong-shaped RESULT file has
+	// already been answered, so a file that survives a poll is not answered again;
+	// it is cleared when a later poll reads an accepted (or no) result file.
+	reportedWrongShape := false
 	for {
 		if rep, ok, err := readReport(resDir); err != nil {
 			if rerr := os.Rename(st.Result, filepath.Join(resDir, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano()))); rerr == nil {
 				capRejectedResults(resDir)
 				if rejectedResultCount(resDir) >= 2 {
 					notice(runner.SeatBlocked, fmt.Sprintf("The seat wrote %d rejected RESULT files; attach with `%s`", rejectedResultCount(resDir), attach))
+					st.Cancelled = true
+					_ = writeQueueState(req.StageDir, st)
+					if st.QueueFile != "" {
+						_ = dropBlock(st.QueueFile, stage)
+					}
+					if a.Board != nil {
+						a.Board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatBlocked, Message: fmt.Sprintf("The seat wrote %d rejected RESULT files; attach with `%s`", rejectedResultCount(resDir), attach), Since: a.now(), Session: st.Session, Attach: attach})
+					}
+					if req.OnEvent != nil {
+						req.OnEvent(runner.Event{Type: "seat.cancelled", Text: fmt.Sprintf("cancelled %s after %d rejected RESULT files; re-picking", st.Session, rejectedResultCount(resDir))})
+					}
+					return runner.Result{Incomplete: true}, context.Canceled
 				} else {
 					notice(runner.SeatQuestion, fmt.Sprintf("The seat wrote an unreadable %s (%s); it was set aside. Attach with `%s`", st.Result, oneLine(err.Error()), attach))
 				}
-			}
-		} else if ok {
-			if n, ok := board.Get(stage); ok && n.Kind == runner.SeatBlocked {
-				board.Clear(stage)
-			}
-			switch rep.Status {
-			case seatkit.StatusQuestion:
-				st.Questions++
-				st.Engaged = true // it has the task: never nudge it again
-				_ = os.Rename(st.Result, filepath.Join(resDir, fmt.Sprintf("QUESTION.%d.json", st.Questions)))
-				_ = os.WriteFile(filepath.Join(resDir, "QUESTION.open"), []byte(rep.Question), 0o600)
-				_ = saveQueueState(req.StageDir, &st)
-			default:
-				final, ferr := seatkit.Final(req.Role, rep)
-				if ferr != nil {
-					if rerr := os.Rename(st.Result, filepath.Join(resDir, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano()))); rerr == nil {
-						capRejectedResults(resDir)
-						if rejectedResultCount(resDir) >= 2 {
-							notice(runner.SeatBlocked, fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach))
-						} else {
-							notice(runner.SeatQuestion, fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach))
-						}
-					}
-					break
+				if !reportedWrongShape {
+					_ = m.SendText(ctx, st.Session, "agentflow could not read RESULT.json ("+oneLine(err.Error())+"); required shape: "+resultSchema(req.Role)+". Write it again as TASK.md describes.")
+					_ = m.SendKeys(ctx, st.Session, "Enter")
+					reportedWrongShape = true
 				}
-				_ = os.Rename(st.Result, filepath.Join(resDir, "RESULT.final.json"))
-				finish()
-				return runner.Result{Final: final}, nil
+			}
+		} else {
+			reportedWrongShape = false
+			if ok {
+				if n, ok := board.Get(stage); ok && n.Kind == runner.SeatBlocked {
+					board.Clear(stage)
+				}
+				switch rep.Status {
+				case seatkit.StatusQuestion:
+					st.Questions++
+					st.Engaged = true // it has the task: never nudge it again
+					_ = os.Rename(st.Result, filepath.Join(resDir, fmt.Sprintf("QUESTION.%d.json", st.Questions)))
+					_ = os.WriteFile(filepath.Join(resDir, "QUESTION.open"), []byte(rep.Question), 0o600)
+					_ = saveQueueState(req.StageDir, &st)
+				default:
+					final, ferr := seatkit.Final(req.Role, rep)
+					if ferr != nil {
+						if rerr := os.Rename(st.Result, filepath.Join(resDir, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano()))); rerr == nil {
+							capRejectedResults(resDir)
+							if rejectedResultCount(resDir) >= 2 {
+								notice(runner.SeatBlocked, fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach))
+								st.Cancelled = true
+								_ = writeQueueState(req.StageDir, st)
+								if st.QueueFile != "" {
+									_ = dropBlock(st.QueueFile, stage)
+								}
+								if a.Board != nil {
+									a.Board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatBlocked, Message: fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach), Since: a.now(), Session: st.Session, Attach: attach})
+								}
+								if req.OnEvent != nil {
+									req.OnEvent(runner.Event{Type: "seat.cancelled", Text: fmt.Sprintf("cancelled %s after rejected RESULT.json; re-picking", st.Session)})
+								}
+								return runner.Result{Incomplete: true}, context.Canceled
+							} else {
+								notice(runner.SeatQuestion, fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach))
+							}
+							if !reportedWrongShape {
+								_ = m.SendText(ctx, st.Session, "agentflow rejected RESULT.json: "+oneLine(ferr.Error())+"; required shape: "+resultSchema(req.Role)+". Write it again as TASK.md describes.")
+								_ = m.SendKeys(ctx, st.Session, "Enter")
+								reportedWrongShape = true
+							}
+						}
+						break
+					}
+					_ = os.Rename(st.Result, filepath.Join(resDir, "RESULT.final.json"))
+					finish()
+					return runner.Result{Final: final}, nil
+				}
 			}
 		}
 		questionOpen := false
@@ -559,6 +636,103 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			if bt := blockedText(prof, screen); bt != "" {
 				blockedNow = bt
 				notice(runner.SeatBlocked, fmt.Sprintf("The seat screen shows %q and needs the owner; attach with `%s`", bt, attach))
+			}
+			// Report the seat's screen state on every poll, with how long it has
+			// been in that state, so the stage line and event stream reflect it.
+			screenState := ReadScreenState(prof, screen)
+			noResult := true
+			if _, err := os.Stat(st.Result); err == nil {
+				noResult = false
+			}
+			limit := a.idleThreshold(prof, req)
+			if req.OnEvent != nil {
+				text := string(screenState)
+				switch screenState {
+				case ScreenStateWorking:
+					text = fmt.Sprintf("working for %d minutes", int(a.now().Sub(lastChange)/time.Minute))
+				case ScreenStateIdle:
+					if noResult {
+						text = "idle with no result"
+					}
+				case ScreenStateRefused:
+					text = "refused"
+				}
+				req.OnEvent(runner.Event{Type: "seat.state", Text: text})
+			}
+			// A refused screen (freebuff declined the message) cancels this queue task, re-picks the
+			// stage without counting against it, records the strike count, and rests the seat.
+			if ReadScreenState(prof, screen) == ScreenStateRefused {
+				strike := RefusedStrike(screen)
+				if strike <= 0 {
+					strike = 1
+				}
+				reset := parseRefusalReset(screen, a.now())
+				st.Cancelled = true
+				_ = writeQueueState(req.StageDir, st)
+				if st.QueueFile != "" {
+					_ = dropBlock(st.QueueFile, stage)
+				}
+				a.recordRefusalRest(st.Session, strike, reset, a.now())
+				until := reset
+				info := a.refusalRest(st.Session)
+				finalStrike := strike
+				if info != nil {
+					if info.strike > 0 {
+						finalStrike = info.strike
+					}
+					if !info.until.IsZero() {
+						until = info.until
+					}
+				}
+				// Bridge the refusal to the persistent store (FR4) so the Seats
+				// page and the engine see the rest and it survives a restart.
+				backend := req.Backend.Name
+				model := req.Model
+				if a.Store != nil {
+					_, _ = a.Store.RestSeat(ctx, backend, model, "refused", finalStrike, a.now(), until)
+				}
+				for _, hook := range []interface{}{a.OnRefusalRest, a.OnRefusedRest, a.RefusalRestHook, a.RestSeatHook} {
+					invokeRefusalRestHook(ctx, hook, st.Session, backend, model, finalStrike, until, a.now())
+				}
+				if a.Board != nil {
+					a.Board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatBlocked, Message: fmt.Sprintf("%s refused the message (strike %d); resting until %s. Attach with `%s`", st.Session, strike, until.Format(time.RFC3339), attach), Since: a.now(), Session: st.Session, Attach: attach})
+				}
+				if req.OnEvent != nil {
+					req.OnEvent(runner.Event{Type: "seat.refused", Text: fmt.Sprintf("%s refused the message (strike %d); resting until %s", st.Session, strike, until.Format(time.RFC3339))})
+				}
+				return runner.Result{Incomplete: true}, context.Canceled
+			}
+			// Reset an idle seat to idle before a stage is given to it, and during
+			// polling when its context use is over the limit.
+			resetNow := false
+			if st.Nudges == 0 && !stageResetDone && IdleState(prof, screen) {
+				resetNow = true
+				stageResetDone = true
+			}
+			highContext := false
+			if prof.ContextUseLimit > 0 {
+				if use, ok := ContextUse(prof, screen); ok && use > prof.ContextUseLimit {
+					highContext = true
+				}
+			}
+			if !resetNow && highContext && !contextResetDone && IdleState(prof, screen) {
+				resetNow = true
+				contextResetDone = true
+			}
+			if highContext && resetNow {
+				contextResetDone = true
+			}
+			if !highContext {
+				contextResetDone = false
+			}
+			if resetNow {
+				if err := ResetToIdle(ctx, m, st.Session, prof); err != nil {
+					if ctx.Err() != nil {
+						return a.queueStopped(ctx, req.StageDir)
+					}
+				} else if s, err := m.Capture(ctx, st.Session, 200); err == nil {
+					screen = s
+				}
 			}
 			view := stillView(prof, screen)
 			if view != lastScreen {
@@ -607,6 +781,23 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				break
 			}
 			if st.Nudges >= maxNudges {
+				// After the profile's idle limit with no result, cancel and re-pick
+				// the stage and reset the seat instead of leaving it blocked.
+				if screenState == ScreenStateIdle && noResult && limit > 0 && a.now().Sub(lastChange) >= limit {
+					_ = resetToIdle(ctx, m, st.Session, prof, true)
+					st.Cancelled = true
+					_ = writeQueueState(req.StageDir, st)
+					if st.QueueFile != "" {
+						_ = dropBlock(st.QueueFile, stage)
+					}
+					if a.Board != nil {
+						a.Board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatBlocked, Message: fmt.Sprintf("%s cancelled after %s idle with no result; re-picking. Attach with `%s`", st.Session, limit.Round(time.Second), attach), Since: a.now(), Session: st.Session, Attach: attach})
+					}
+					if req.OnEvent != nil {
+						req.OnEvent(runner.Event{Type: "seat.cancelled", Text: fmt.Sprintf("cancelled %s after %s idle with no result; re-picking", st.Session, limit.Round(time.Second))})
+					}
+					return runner.Result{Incomplete: true}, context.Canceled
+				}
 				notice(runner.SeatBlocked, fmt.Sprintf("The seat was nudged %d times and its screen never changed; attach with `%s`", st.Nudges, attach))
 				break
 			}
@@ -625,6 +816,11 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			a.noteNudge(st.Session)
 			st.Nudges++
 			st.LastNudge = a.now()
+			// A seat that is idle with no result gets at most one nudge before the
+			// profile's limit cancels and re-picks it.
+			if screenState == ScreenStateIdle && noResult && limit > 0 {
+				st.Nudges = maxNudges
+			}
 			_ = saveQueueState(req.StageDir, &st)
 			if req.OnEvent != nil {
 				req.OnEvent(runner.Event{Type: "seat.nudged", Text: fmt.Sprintf("nudged %s (%d of %d)", st.Session, st.Nudges, maxNudges)})
@@ -748,6 +944,139 @@ func capRejectedResults(dir string) int {
 func pruneRejectedResults(dir string) int   { return capRejectedResults(dir) }
 func trimRejectedResults(dir string) int    { return capRejectedResults(dir) }
 func capRejectedResultFiles(dir string) int { return capRejectedResults(dir) }
+
+// refusalRest tracks a seat's refusal strikes and rest deadline in memory.
+type refusalRest struct {
+	strike int
+	day    time.Time
+	until  time.Time
+}
+
+var (
+	refusalRestsMu sync.Mutex
+	refusalRests   = map[*Adapter]map[string]*refusalRest{}
+)
+
+func (a *Adapter) refusalRest(session string) *refusalRest {
+	refusalRestsMu.Lock()
+	defer refusalRestsMu.Unlock()
+	if refusalRests[a] == nil {
+		refusalRests[a] = map[string]*refusalRest{}
+	}
+	return refusalRests[a][session]
+}
+
+func (a *Adapter) recordRefusalRest(session string, strike int, reset, now time.Time) {
+	refusalRestsMu.Lock()
+	defer refusalRestsMu.Unlock()
+	if refusalRests[a] == nil {
+		refusalRests[a] = map[string]*refusalRest{}
+	}
+	info := refusalRests[a][session]
+	dayStart := midnightLocalStartSeat(now)
+	if info == nil || !midnightLocalStartSeat(info.day).Equal(dayStart) {
+		info = &refusalRest{strike: 0, day: dayStart}
+	}
+	if strike > info.strike {
+		info.strike = strike
+	} else {
+		info.strike++
+	}
+	if info.strike >= 2 {
+		info.until = midnightLocalNextSeat(now)
+	} else {
+		info.until = reset
+	}
+	refusalRests[a][session] = info
+}
+
+func midnightLocalStartSeat(now time.Time) time.Time {
+	t := now.In(time.Local)
+	y, m, d := t.Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, time.Local)
+}
+
+func midnightLocalNextSeat(now time.Time) time.Time {
+	return midnightLocalStartSeat(now).Add(24 * time.Hour)
+}
+
+// parseRefusalReset scans screen for the first HH:MM or HH:MM:SS token and builds
+// that time on now's local date. An unparseable or missing time, or a time not
+// after now, falls back to the next midnight (the unparseable/missing case) or
+// advances by 24 hours.
+func parseRefusalReset(screen string, now time.Time) time.Time {
+	re := regexp.MustCompile(`\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b`)
+	m := re.FindStringSubmatch(screen)
+	if len(m) == 0 {
+		return midnightLocalNextSeat(now)
+	}
+	hour, err1 := strconv.Atoi(m[1])
+	minute, err2 := strconv.Atoi(m[2])
+	if err1 != nil || err2 != nil {
+		return midnightLocalNextSeat(now)
+	}
+	second := 0
+	if m[3] != "" {
+		s, err := strconv.Atoi(m[3])
+		if err != nil {
+			return midnightLocalNextSeat(now)
+		}
+		second = s
+	}
+	if hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59 {
+		return midnightLocalNextSeat(now)
+	}
+	loc := time.Local
+	t := now.In(loc)
+	reset := time.Date(t.Year(), t.Month(), t.Day(), hour, minute, second, 0, loc)
+	if !reset.After(now) {
+		reset = reset.Add(24 * time.Hour)
+	}
+	return reset
+}
+
+// invokeRefusalRestHook calls a refusal-rest callback of any supported signature.
+func invokeRefusalRestHook(ctx context.Context, hook interface{}, session, backend, model string, strike int, reset, now time.Time) {
+	if hook == nil {
+		return
+	}
+	v := reflect.ValueOf(hook)
+	if v.Kind() != reflect.Func {
+		return
+	}
+	t := v.Type()
+	strs := []string{session, backend, model}
+	si := 0
+	args := make([]reflect.Value, t.NumIn())
+	for i := 0; i < t.NumIn(); i++ {
+		pt := t.In(i)
+		if pt.Implements(reflect.TypeOf((*context.Context)(nil)).Elem()) {
+			args[i] = reflect.ValueOf(ctx)
+			continue
+		}
+		if pt == reflect.TypeOf("") {
+			if si < len(strs) {
+				args[i] = reflect.ValueOf(strs[si])
+				si++
+			} else {
+				args[i] = reflect.ValueOf("")
+			}
+			continue
+		}
+		if pt.Kind() == reflect.Int || pt.Kind() == reflect.Int8 || pt.Kind() == reflect.Int16 || pt.Kind() == reflect.Int32 || pt.Kind() == reflect.Int64 {
+			args[i] = reflect.ValueOf(strike).Convert(pt)
+			continue
+		}
+		if pt == reflect.TypeOf(time.Time{}) {
+			args[i] = reflect.ValueOf(reset)
+			continue
+		}
+		// Unknown parameter: zero value.
+		args[i] = reflect.Zero(pt)
+	}
+	defer func() { recover() }()
+	v.Call(args)
+}
 
 // answerQueue types the owner's answer into the queue seat's session.
 func (a *Adapter) answerQueue(ctx context.Context, stage int64, stageDir, text string) error {

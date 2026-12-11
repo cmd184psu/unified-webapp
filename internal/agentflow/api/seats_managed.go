@@ -194,6 +194,21 @@ func (m *SeatManager) seatState(ctx context.Context, s store.Seat, mx mux.Multip
 		ms.Effort = effort
 		ms.Role = role
 		ms.Started = started
+		// A seat whose backend/model is resting reports it on the Seats page.
+		if rests, err := m.Store.SeatRests(ctx); err == nil {
+			nowMs := m.clock().UnixMilli()
+			for _, r := range rests {
+				if strings.TrimSpace(r.Backend) == strings.TrimSpace(s.Backend) &&
+					strings.TrimSpace(r.Model) == strings.TrimSpace(s.Profile) {
+					if r.Until > nowMs {
+						ms.State = fmt.Sprintf("resting, strike %d", r.Strike)
+						ms.Status = ms.State
+						ms.NeedsAttention = false
+					}
+					break
+				}
+			}
+		}
 	}
 	return ms
 }
