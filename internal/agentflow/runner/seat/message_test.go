@@ -16,7 +16,7 @@ func TestMessageTenTasksDistinctShapes(t *testing.T) {
 			Role: "worker",
 			Job:  runner.Job{Project: "demo.app", Effort: 7, Task: fmt.Sprintf("T%03d", i+1), Stage: int64(i + 1)},
 		}
-		msg := BuildStageMessage(req, "/tmp/queue.md")
+		msg := BuildStageMessage(req, "/tmp/queue.md", i)
 		if !a.AllowMessage(session, msg) {
 			t.Fatalf("task %d: message not allowed", i)
 		}

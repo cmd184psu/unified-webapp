@@ -31,7 +31,7 @@ var stageMessageVariants = []string{
 
 // BuildStageMessage is the per-stage message handed to a seat: it names the effort,
 // the task, the role and the queue file the stage's block lives in.
-func BuildStageMessage(req runner.Request, result string) string {
+func BuildStageMessage(req runner.Request, result string, sent ...int) string {
 	task := strings.TrimSpace(req.Job.Task)
 	if task == "" {
 		task = strings.TrimSpace(req.Message)
@@ -43,12 +43,25 @@ func BuildStageMessage(req runner.Request, result string) string {
 	if role == "" {
 		role = "worker"
 	}
-	idx := int(req.Job.Stage + req.Job.Attempt)
+	n := 0
+	if len(sent) > 0 {
+		n = sent[0]
+	}
+	idx := n
 	if idx < 0 {
 		idx = -idx
 	}
 	idx %= len(stageMessageVariants)
 	return fmt.Sprintf(stageMessageVariants[idx], req.Job.Effort, task, role, result)
+}
+
+// BuildStageMessage is also available as an Adapter method, choosing the variant
+// from the persisted per-seat send count when no explicit count is given.
+func (a *Adapter) BuildStageMessage(session string, req runner.Request, result string, sent ...int) string {
+	if len(sent) == 0 {
+		sent = []int{a.messageSendCount(session)}
+	}
+	return BuildStageMessage(req, result, sent...)
 }
 
 var backtickRe = regexp.MustCompile("`[^`]*`")
@@ -66,6 +79,7 @@ func Shape(text string) string {
 type messageMemory struct {
 	Loaded bool                `json:"-"`
 	Shapes map[string][]string `json:"shapes"`
+	Counts map[string]int      `json:"counts,omitempty"`
 }
 
 const messageShapesKept = 10
@@ -78,7 +92,7 @@ func (a *Adapter) messageState() *messageMemory {
 	if st, ok := messageStates[a]; ok {
 		return st
 	}
-	st := &messageMemory{Shapes: map[string][]string{}}
+	st := &messageMemory{Shapes: map[string][]string{}, Counts: map[string]int{}}
 	messageStates[a] = st
 	return st
 }
@@ -92,13 +106,21 @@ func (a *Adapter) messageLoad() {
 	if st.Shapes == nil {
 		st.Shapes = map[string][]string{}
 	}
+	if st.Counts == nil {
+		st.Counts = map[string]int{}
+	}
 	if a.NudgeLoad == nil {
 		return
 	}
 	if b, err := a.NudgeLoad(); err == nil && len(b) > 0 {
 		var m messageMemory
-		if json.Unmarshal(b, &m) == nil && m.Shapes != nil {
-			st.Shapes = m.Shapes
+		if json.Unmarshal(b, &m) == nil {
+			if m.Shapes != nil {
+				st.Shapes = m.Shapes
+			}
+			if m.Counts != nil {
+				st.Counts = m.Counts
+			}
 		}
 	}
 }
@@ -113,6 +135,19 @@ func (a *Adapter) messageSave() {
 	}
 }
 
+// messageSendCount reports the number of messages already sent to session, loaded from
+// the persisted message memory.
+func (a *Adapter) messageSendCount(session string) int {
+	messageMu.Lock()
+	defer messageMu.Unlock()
+	a.messageLoad()
+	st := a.messageState()
+	if st.Counts == nil {
+		st.Counts = map[string]int{}
+	}
+	return st.Counts[session]
+}
+
 // AllowMessage reports whether a message of the given shape may be sent to session: a
 // shape seen among the last ten for that seat is refused.
 func (a *Adapter) AllowMessage(session, text string) bool {
@@ -121,6 +156,9 @@ func (a *Adapter) AllowMessage(session, text string) bool {
 	defer messageMu.Unlock()
 	a.messageLoad()
 	st := a.messageState()
+	if st.Counts == nil {
+		st.Counts = map[string]int{}
+	}
 	recent := st.Shapes[session]
 	for _, s := range recent {
 		if s == shape {
@@ -132,6 +170,7 @@ func (a *Adapter) AllowMessage(session, text string) bool {
 		recent = recent[len(recent)-messageShapesKept:]
 	}
 	st.Shapes[session] = recent
+	st.Counts[session]++
 	a.messageSave()
 	return true
 }

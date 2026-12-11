@@ -199,7 +199,7 @@ func writeKeepingMode(file, text string) error {
 
 // queueTask is the block written into the queue file: where to work, the stage prompt, and how
 // to report.
-func queueTask(req runner.Request, result string) (string, error) {
+func queueTask(req runner.Request, result string, sent ...int) (string, error) {
 	prompt := req.Message
 	if req.PromptPath != "" {
 		b, err := os.ReadFile(req.PromptPath)
@@ -209,7 +209,7 @@ func queueTask(req runner.Request, result string) (string, error) {
 		prompt = string(b)
 	}
 	var b strings.Builder
-	b.WriteString(BuildStageMessage(req, result))
+	b.WriteString(BuildStageMessage(req, result, sent...))
 	b.WriteString("\n\n")
 	fmt.Fprintf(&b, "Work only in the directory `%s` (a git worktree agentflow made for this task).", req.Workdir)
 	if req.Role != "worker" && req.Role != "cleanup" {
@@ -488,7 +488,8 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 		}
 		st = queueState{Session: prof.TmuxSession, QueueFile: file, Result: filepath.Join(dir, ResultFile), Profile: profName, Round: round}
 		_ = os.Remove(st.Result)
-		body, err := queueTask(req, st.Result)
+		sent := a.messageSendCount(st.Session)
+		body, err := queueTask(req, st.Result, sent)
 		if err != nil {
 			return failed(runner.ErrCrash, "seat: "+err.Error(), err)
 		}
