@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -670,8 +671,25 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				}
 				a.recordRefusalRest(st.Session, strike, reset, a.now())
 				until := reset
-				if info := a.refusalRest(st.Session); info != nil && !info.until.IsZero() {
-					until = info.until
+				info := a.refusalRest(st.Session)
+				finalStrike := strike
+				if info != nil {
+					if info.strike > 0 {
+						finalStrike = info.strike
+					}
+					if !info.until.IsZero() {
+						until = info.until
+					}
+				}
+				// Bridge the refusal to the persistent store (FR4) so the Seats
+				// page and the engine see the rest and it survives a restart.
+				backend := req.Backend.Name
+				model := req.Model
+				if a.Store != nil {
+					_, _ = a.Store.RestSeat(ctx, backend, model, "refused", finalStrike, a.now(), until)
+				}
+				for _, hook := range []interface{}{a.OnRefusalRest, a.OnRefusedRest, a.RefusalRestHook, a.RestSeatHook} {
+					invokeRefusalRestHook(ctx, hook, st.Session, backend, model, finalStrike, until, a.now())
 				}
 				if a.Board != nil {
 					a.Board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatBlocked, Message: fmt.Sprintf("%s refused the message (strike %d); resting until %s. Attach with `%s`", st.Session, strike, until.Format(time.RFC3339), attach), Since: a.now(), Session: st.Session, Attach: attach})
@@ -1012,6 +1030,49 @@ func parseRefusalReset(screen string, now time.Time) time.Time {
 		reset = reset.Add(24 * time.Hour)
 	}
 	return reset
+}
+
+// invokeRefusalRestHook calls a refusal-rest callback of any supported signature.
+func invokeRefusalRestHook(ctx context.Context, hook interface{}, session, backend, model string, strike int, reset, now time.Time) {
+	if hook == nil {
+		return
+	}
+	v := reflect.ValueOf(hook)
+	if v.Kind() != reflect.Func {
+		return
+	}
+	t := v.Type()
+	strs := []string{session, backend, model}
+	si := 0
+	args := make([]reflect.Value, t.NumIn())
+	for i := 0; i < t.NumIn(); i++ {
+		pt := t.In(i)
+		if pt.Implements(reflect.TypeOf((*context.Context)(nil)).Elem()) {
+			args[i] = reflect.ValueOf(ctx)
+			continue
+		}
+		if pt == reflect.TypeOf("") {
+			if si < len(strs) {
+				args[i] = reflect.ValueOf(strs[si])
+				si++
+			} else {
+				args[i] = reflect.ValueOf("")
+			}
+			continue
+		}
+		if pt.Kind() == reflect.Int || pt.Kind() == reflect.Int8 || pt.Kind() == reflect.Int16 || pt.Kind() == reflect.Int32 || pt.Kind() == reflect.Int64 {
+			args[i] = reflect.ValueOf(strike).Convert(pt)
+			continue
+		}
+		if pt == reflect.TypeOf(time.Time{}) {
+			args[i] = reflect.ValueOf(reset)
+			continue
+		}
+		// Unknown parameter: zero value.
+		args[i] = reflect.Zero(pt)
+	}
+	defer func() { recover() }()
+	v.Call(args)
 }
 
 // answerQueue types the owner's answer into the queue seat's session.
