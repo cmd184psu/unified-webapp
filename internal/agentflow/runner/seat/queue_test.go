@@ -558,10 +558,12 @@ func TestQueueWorkingSeatGetsNoResetOrTask(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	ch := runAsync(a, ctx, queueReq(t, "worker"))
-	waitFor(t, "the block", func() bool { return strings.Contains(readFile(t, queue), "agentflow stage 42 begin") })
 	time.Sleep(200 * time.Millisecond)
 	if typed := fm.TypedInto(ownerSession); len(typed) != 0 {
 		t.Fatalf("a working seat was reset or nudged: %v", typed)
+	}
+	if got := readFile(t, queue); strings.Contains(got, "agentflow stage 42 begin") {
+		t.Fatalf("a working seat still got the task block:\n%s", got)
 	}
 	cancel()
 	get(t, ch)
