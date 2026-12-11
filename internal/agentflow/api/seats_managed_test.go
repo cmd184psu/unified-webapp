@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
@@ -113,5 +114,34 @@ func TestSeatsManagedReconcileCommandlessRecordsEvent(t *testing.T) {
 	evs2, _ := st.ListEvents(context.Background(), "seat", "cs", 10)
 	if len(evs2) != len(evs) {
 		t.Fatalf("spam: %d -> %d", len(evs), len(evs2))
+	}
+}
+
+func TestSeatsManagedRestingStatus(t *testing.T) {
+	st, _ := store.Open(t.TempDir() + "/t.db")
+	defer st.Close()
+	fake := &mux.Fake{}
+	defer fake.KillAll()
+	sm := &SeatManager{Store: st, Mux: func(context.Context) (mux.Multiplexer, error) { return fake, nil }, Backoff: 0, Clock: func() time.Time { return time.Date(2026, 1, 1, 12, 0, 0, 0, time.Local) }}
+	seat := store.Seat{Callsign: "cs", Provider: "p", Command: []string{"/bin/echo", "hi"}, Workdir: t.TempDir(), Backend: "b", Profile: "freebuff", Session: "sess", DesiredState: "running"}
+	if _, err := sm.Create(context.Background(), "local", seat); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RestSeat(context.Background(), "b", "freebuff", "refused", 2, sm.clock()); err != nil {
+		t.Fatal(err)
+	}
+	ms, err := sm.Get(context.Background(), "local", "cs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ms.State != "resting, strike 2" || ms.Status != "resting, strike 2" {
+		t.Fatalf("state/status = %q/%q", ms.State, ms.Status)
+	}
+	lst, err := sm.List(context.Background(), "local")
+	if err != nil || len(lst) == 0 {
+		t.Fatalf("list: %v %d", err, len(lst))
+	}
+	if lst[0].State != "resting, strike 2" {
+		t.Fatalf("list state = %q", lst[0].State)
 	}
 }
