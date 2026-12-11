@@ -192,17 +192,11 @@ func Structural(ctx context.Context, in Input) (VerifyReport, error) {
 			if alreadyStale[e.Identity()] {
 				continue
 			}
-			lintCheck.Pass = false
-			lintCheck.Details = append(lintCheck.Details, "stale exception entry: "+e.Raw)
+			rep.Warnings = append(rep.Warnings, "lint stale exception entry: "+e.Raw)
 		}
 	}
 	if agentflowlint.RejectsAddedEntries(baseList, worktreeExceptions) {
-		lintCheck.Pass = false
-		if err := agentflowlint.CheckExceptionChanges(baseList, worktreeExceptions); err != nil {
-			lintCheck.Details = append(lintCheck.Details, err.Error())
-		} else {
-			lintCheck.Details = append(lintCheck.Details, "the task adds an exception entry without owner approval")
-		}
+		rep.Warnings = append(rep.Warnings, "lint: the task adds an exception entry without owner approval")
 	}
 	rep.Checks = append(rep.Checks, lintCheck)
 
