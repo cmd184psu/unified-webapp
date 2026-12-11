@@ -431,6 +431,8 @@ func (a *Adapter) nudgeResult(ctx context.Context, m mux.Multiplexer, session st
 // runQueue works a stage through a queue seat.
 func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Request, profName string, prof Profile) (runner.Result, error) {
 	stage := req.Job.Stage
+	stageResetDone := false
+	contextResetDone := false
 	st, have := readQueueState(req.StageDir)
 	if have && st.Cancelled {
 		return runner.Result{Incomplete: true}, context.Canceled
@@ -443,6 +445,20 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 		have = false
 	}
 	if !have {
+		if screen, err := m.Capture(ctx, prof.TmuxSession, 200); err == nil && IdleState(prof, screen) {
+			if err := ResetToIdle(ctx, m, prof.TmuxSession, prof); err != nil {
+				if ctx.Err() != nil {
+					return a.queueStopped(ctx, req.StageDir)
+				}
+			} else {
+				stageResetDone = true
+				if prof.ContextUseLimit > 0 {
+					if use, ok := ContextUse(prof, screen); ok && use > prof.ContextUseLimit {
+						contextResetDone = true
+					}
+				}
+			}
+		}
 		file, err := expandPath(prof.QueueFile)
 		if err != nil {
 			return failed(runner.ErrCrash, "seat: queue_file: "+err.Error(), err)
@@ -559,6 +575,38 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			if bt := blockedText(prof, screen); bt != "" {
 				blockedNow = bt
 				notice(runner.SeatBlocked, fmt.Sprintf("The seat screen shows %q and needs the owner; attach with `%s`", bt, attach))
+			}
+			// Reset an idle seat to idle before a stage is given to it, and during
+			// polling when its context use is over the limit.
+			resetNow := false
+			if st.Nudges == 0 && !stageResetDone && IdleState(prof, screen) {
+				resetNow = true
+				stageResetDone = true
+			}
+			highContext := false
+			if prof.ContextUseLimit > 0 {
+				if use, ok := ContextUse(prof, screen); ok && use > prof.ContextUseLimit {
+					highContext = true
+				}
+			}
+			if !resetNow && highContext && !contextResetDone && IdleState(prof, screen) {
+				resetNow = true
+				contextResetDone = true
+			}
+			if highContext && resetNow {
+				contextResetDone = true
+			}
+			if !highContext {
+				contextResetDone = false
+			}
+			if resetNow {
+				if err := ResetToIdle(ctx, m, st.Session, prof); err != nil {
+					if ctx.Err() != nil {
+						return a.queueStopped(ctx, req.StageDir)
+					}
+				} else if s, err := m.Capture(ctx, st.Session, 200); err == nil {
+					screen = s
+				}
 			}
 			view := stillView(prof, screen)
 			if view != lastScreen {
