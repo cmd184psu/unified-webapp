@@ -3,11 +3,31 @@ package seat
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 )
+
+// stageMessageVariants are the per-stage header phrasings BuildStageMessage rotates
+// through. They differ in structure and wording, and every one carries the effort,
+// the task title, the role and the queue file path. The variant is chosen from the
+// stage and attempt, so consecutive stages read differently.
+var stageMessageVariants = []string{
+	"agentflow stage: effort `%[1]d`, task `%[2]s`, role `%[3]s`; queue file `%[4]s`",
+	"task `%[2]s` (effort `%[1]d`) — role `%[3]s`; queue file `%[4]s`",
+	"role `%[3]s` handles task `%[2]s` for effort `%[1]d`; queue file `%[4]s`",
+	"effort `%[1]d`: task `%[2]s` via role `%[3]s` (queue file `%[4]s`)",
+	"queue file `%[4]s` — effort `%[1]d`, task `%[2]s`, role `%[3]s`",
+	"for role `%[3]s`, task `%[2]s` (effort `%[1]d`); queue file `%[4]s`",
+	"effort `%[1]d` / task `%[2]s` / role `%[3]s`: queue file `%[4]s`",
+	"task `%[2]s` assigned to role `%[3]s` (effort `%[1]d`); queue file `%[4]s`",
+	"role `%[3]s` takes task `%[2]s` for effort `%[1]d` — queue file `%[4]s`",
+	"queue file `%[4]s`: task `%[2]s` by role `%[3]s` (effort `%[1]d`)",
+	"effort `%[1]d` has task `%[2]s` for role `%[3]s`; queue file `%[4]s`",
+	"task `%[2]s` / role `%[3]s` / effort `%[1]d` via queue file `%[4]s`",
+}
 
 // BuildStageMessage is the per-stage message handed to a seat: it names the effort,
 // the task, the role and the queue file the stage's block lives in.
@@ -23,13 +43,21 @@ func BuildStageMessage(req runner.Request, result string) string {
 	if role == "" {
 		role = "worker"
 	}
-	return fmt.Sprintf("agentflow stage: effort %d, task %s, role %s; queue file %s",
-		req.Job.Effort, task, role, result)
+	idx := int(req.Job.Stage + req.Job.Attempt)
+	if idx < 0 {
+		idx = -idx
+	}
+	idx %= len(stageMessageVariants)
+	return fmt.Sprintf(stageMessageVariants[idx], req.Job.Effort, task, role, result)
 }
 
+var backtickRe = regexp.MustCompile("`[^`]*`")
+
 // Shape normalises a message so two messages can be compared by template: case and
-// runs of whitespace are collapsed, nothing else is stripped.
+// runs of whitespace are collapsed, and per-stage values (wrapped in backticks) are
+// replaced with a placeholder so equal templates are detected as repeats.
 func Shape(text string) string {
+	text = backtickRe.ReplaceAllString(text, "`{}`")
 	return strings.Join(strings.Fields(strings.ToLower(text)), " ")
 }
 
