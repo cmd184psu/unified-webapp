@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -432,6 +433,10 @@ func (a *Adapter) nudgeResult(ctx context.Context, m mux.Multiplexer, session st
 // runQueue works a stage through a queue seat.
 func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Request, profName string, prof Profile) (runner.Result, error) {
 	stage := req.Job.Stage
+	// A seat that is resting after a refusal takes no new stage until its rest ends.
+	if info := a.refusalRest(prof.TmuxSession); info != nil && a.now().Before(info.until) {
+		return runner.Result{Incomplete: true}, context.Canceled
+	}
 	stageResetDone := false
 	contextResetDone := false
 	st, have := readQueueState(req.StageDir)
@@ -579,6 +584,32 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			if bt := blockedText(prof, screen); bt != "" {
 				blockedNow = bt
 				notice(runner.SeatBlocked, fmt.Sprintf("The seat screen shows %q and needs the owner; attach with `%s`", bt, attach))
+			}
+			// A refused screen (freebuff declined the message) cancels this queue task, re-picks the
+			// stage without counting against it, records the strike count, and rests the seat.
+			if ReadScreenState(prof, screen) == ScreenStateRefused {
+				strike := RefusedStrike(screen)
+				if strike <= 0 {
+					strike = 1
+				}
+				reset := parseRefusalReset(screen, a.now())
+				st.Cancelled = true
+				_ = writeQueueState(req.StageDir, st)
+				if st.QueueFile != "" {
+					_ = dropBlock(st.QueueFile, stage)
+				}
+				a.recordRefusalRest(st.Session, strike, reset, a.now())
+				until := reset
+				if info := a.refusalRest(st.Session); info != nil && !info.until.IsZero() {
+					until = info.until
+				}
+				if a.Board != nil {
+					a.Board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatBlocked, Message: fmt.Sprintf("%s refused the message (strike %d); resting until %s. Attach with `%s`", st.Session, strike, until.Format(time.RFC3339), attach), Since: a.now(), Session: st.Session, Attach: attach})
+				}
+				if req.OnEvent != nil {
+					req.OnEvent(runner.Event{Type: "seat.refused", Text: fmt.Sprintf("%s refused the message (strike %d); resting until %s", st.Session, strike, until.Format(time.RFC3339))})
+				}
+				return runner.Result{Incomplete: true}, context.Canceled
 			}
 			// Reset an idle seat to idle before a stage is given to it, and during
 			// polling when its context use is over the limit.
@@ -800,6 +831,96 @@ func capRejectedResults(dir string) int {
 func pruneRejectedResults(dir string) int   { return capRejectedResults(dir) }
 func trimRejectedResults(dir string) int    { return capRejectedResults(dir) }
 func capRejectedResultFiles(dir string) int { return capRejectedResults(dir) }
+
+// refusalRest tracks a seat's refusal strikes and rest deadline in memory.
+type refusalRest struct {
+	strike int
+	day    time.Time
+	until  time.Time
+}
+
+var (
+	refusalRestsMu sync.Mutex
+	refusalRests   = map[*Adapter]map[string]*refusalRest{}
+)
+
+func (a *Adapter) refusalRest(session string) *refusalRest {
+	refusalRestsMu.Lock()
+	defer refusalRestsMu.Unlock()
+	if refusalRests[a] == nil {
+		refusalRests[a] = map[string]*refusalRest{}
+	}
+	return refusalRests[a][session]
+}
+
+func (a *Adapter) recordRefusalRest(session string, strike int, reset, now time.Time) {
+	refusalRestsMu.Lock()
+	defer refusalRestsMu.Unlock()
+	if refusalRests[a] == nil {
+		refusalRests[a] = map[string]*refusalRest{}
+	}
+	info := refusalRests[a][session]
+	dayStart := midnightLocalStartSeat(now)
+	if info == nil || !midnightLocalStartSeat(info.day).Equal(dayStart) {
+		info = &refusalRest{strike: 0, day: dayStart}
+	}
+	if strike > info.strike {
+		info.strike = strike
+	} else {
+		info.strike++
+	}
+	if info.strike >= 2 {
+		info.until = midnightLocalNextSeat(now)
+	} else {
+		info.until = reset
+	}
+	refusalRests[a][session] = info
+}
+
+func midnightLocalStartSeat(now time.Time) time.Time {
+	t := now.In(time.Local)
+	y, m, d := t.Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, time.Local)
+}
+
+func midnightLocalNextSeat(now time.Time) time.Time {
+	return midnightLocalStartSeat(now).Add(24 * time.Hour)
+}
+
+// parseRefusalReset scans screen for the first HH:MM or HH:MM:SS token and builds
+// that time on now's local date. An unparseable or missing time, or a time not
+// after now, falls back to the next midnight (the unparseable/missing case) or
+// advances by 24 hours.
+func parseRefusalReset(screen string, now time.Time) time.Time {
+	re := regexp.MustCompile(`\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b`)
+	m := re.FindStringSubmatch(screen)
+	if len(m) == 0 {
+		return midnightLocalNextSeat(now)
+	}
+	hour, err1 := strconv.Atoi(m[1])
+	minute, err2 := strconv.Atoi(m[2])
+	if err1 != nil || err2 != nil {
+		return midnightLocalNextSeat(now)
+	}
+	second := 0
+	if m[3] != "" {
+		s, err := strconv.Atoi(m[3])
+		if err != nil {
+			return midnightLocalNextSeat(now)
+		}
+		second = s
+	}
+	if hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59 {
+		return midnightLocalNextSeat(now)
+	}
+	loc := time.Local
+	t := now.In(loc)
+	reset := time.Date(t.Year(), t.Month(), t.Day(), hour, minute, second, 0, loc)
+	if !reset.After(now) {
+		reset = reset.Add(24 * time.Hour)
+	}
+	return reset
+}
 
 // answerQueue types the owner's answer into the queue seat's session.
 func (a *Adapter) answerQueue(ctx context.Context, stage int64, stageDir, text string) error {
