@@ -131,6 +131,7 @@ var migrations = []migration{
 	{80, migration80SQL},
 	{81, migration81SQL},
 	{82, migration82SQL},
+	{83, migration83SQL},
 }
 
 // migration78SQL (AF-??) adds the effort review-dry-spell column: the family
@@ -1491,4 +1492,11 @@ CREATE TABLE seat_rest (
   reason TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (backend, model)
 );
+`
+
+// migration83SQL removes the names migration 77 seeded: the prefix table is
+// gone, so a family exists only when the owner added it. A seeded name that a
+// model still references as an explicit label is kept.
+const migration83SQL = `
+DELETE FROM families WHERE name IN ('qwen','mistral','gpt-oss','openai','llama','deepseek','gemma','phi','kimi','claude','glm','minimax','granite','cohere','nemotron') AND NOT EXISTS (SELECT 1 FROM backend_models WHERE family = families.name);
 `

@@ -7,6 +7,8 @@ import (
 
 func TestBackendFamilyCreatePatchAndReject(t *testing.T) {
 	e := newEnv(t, envOpt{})
+	e.ok("POST", "/api/families", map[string]any{"name": "qwen"}, http.StatusCreated)
+	e.ok("POST", "/api/families", map[string]any{"name": "mistral"}, http.StatusCreated)
 
 	// Create: family is stored and returned.
 	body := map[string]any{

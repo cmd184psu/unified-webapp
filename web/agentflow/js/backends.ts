@@ -17,7 +17,6 @@ import { defaultInstallDeps, InstallPanel, type InstallDeps } from './installs.j
 import { FormErrors, badge, button, checkbox, type ToggleEl, fieldRow, section, selectInput, textInput } from './forms.js';
 import { ROLES, buildBulkEditor, buildRoleEditor, isPaid, unconsented, type CandRow } from './candidates.js';
 import { ConfigPanel, defaultConfigDeps } from './configfile.js';
-import { FamiliesEditor, openFamiliesEditor, type FamiliesDeps } from './families.js';
 import { LIMIT_FIELDS } from './settings.js';
 import { formatTokens } from './effort-settings.js';
 
@@ -380,11 +379,6 @@ export class BackendsView {
       'Probe lists what the host serves. A paid model is only used when listed for a role. "At once" caps how many stages run it together (blank = the slots limit)'));
     modelsField.el.appendChild(button('Probe host for models', () => void probe(), { field: 'probe-host', icon: 'probe' }));
     modelsField.el.appendChild(button('Add model', () => addModel(), { field: 'add-model', icon: 'add' }));
-    modelsField.el.appendChild(button('Families', () => void this.openFamiliesEditor(), { field: 'families', icon: 'edit', word: true }));
-    modelsField.el.appendChild(button('Manage families', () => void this.openFamiliesEditor(), { field: 'manage-families', icon: 'edit', word: true }));
-    modelsField.el.appendChild(button('Edit families', () => void this.openFamiliesEditor(), { field: 'edit-families', icon: 'edit', word: true }));
-    modelsField.el.appendChild(button('Family editor', () => void this.openFamiliesEditor(), { field: 'family-editor', icon: 'edit', word: true }));
-    modelsField.el.appendChild(button('Open families', () => void this.openFamiliesEditor(), { field: 'open-families', icon: 'edit', word: true }));
 
     const readBody = (): BackendInput => {
       const body: BackendInput = {
@@ -452,10 +446,6 @@ export class BackendsView {
           : button('Add backend', () => void save(), { primary: true, field: 'save', icon: 'approve' })));
     if (auto) auto.watch(card);
     return card;
-  }
-
-  private openFamiliesEditor(): void {
-    openFamiliesEditor(this.deps as FamiliesDeps, { onClose: () => void this.refresh('families') });
   }
 
   private retirePanel(b: Backend): HTMLElement {

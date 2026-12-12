@@ -4,6 +4,9 @@ import "testing"
 
 func TestBackendModelFamilyRoundTrip(t *testing.T) {
 	s, _ := openTemp(t)
+	if err := s.AddFamily(ctx, "t", "qwen"); err != nil {
+		t.Fatal(err)
+	}
 	b := Backend{Name: "bfam", Host: "http://localhost:11434", APIType: "ollama", Slots: 1,
 		Models: []BackendModel{{Model: "m", Family: "qwen"}}}
 	if err := s.CreateBackend(ctx, "t", b); err != nil {
@@ -45,6 +48,9 @@ func TestBackendModelFamilyRejected(t *testing.T) {
 	}
 
 	// UpdateBackend path: create a valid backend first, then reject a bad family.
+	if err := s.AddFamily(ctx, "t", "qwen"); err != nil {
+		t.Fatal(err)
+	}
 	b2 := Backend{Name: "bfam4", Host: "http://localhost:11434", APIType: "ollama", Slots: 1,
 		Models: []BackendModel{{Model: "m", Family: "qwen"}}}
 	if err := s.CreateBackend(ctx, "t", b2); err != nil {

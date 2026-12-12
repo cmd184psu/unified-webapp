@@ -117,7 +117,7 @@ func TestH3b_ModelStatsCarryTimeTokensTierAndFilterByProject(t *testing.T) {
 	finish(e2, "repair")
 
 	all := decode[[]ModelStat](t, e.ok("GET", "/api/stats/models", nil, http.StatusOK))
-	if len(all) != 1 || all[0].Stages != 3 || all[0].Tier != 2 || all[0].Family != "qwen" {
+	if len(all) != 1 || all[0].Stages != 3 || all[0].Tier != 2 || all[0].Family != "qwen3-coder:30b" {
 		t.Fatalf("all = %+v", all)
 	}
 	one := decode[[]ModelStat](t, e.ok("GET", "/api/stats/models?project=p1", nil, http.StatusOK))
@@ -266,6 +266,9 @@ func TestH3b_ModelStatsFamilyFromResolverLabel(t *testing.T) {
 	e.addProject("p1")
 	ctx := context.Background()
 	ef := decode[EffortView](t, e.ok("POST", "/api/projects/p1/efforts", map[string]any{"title": "src"}, http.StatusCreated))
+	if err := e.st.AddFamily(ctx, "t", "deepseek"); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.st.CreateBackend(ctx, "t", store.Backend{Name: "b1", Host: "http://127.0.0.1:11434", APIType: "ollama", Slots: 1,
 		Models: []store.BackendModel{{Model: "qwen3-coder:30b", Tier: 2, Family: "deepseek"}}}); err != nil {
 		t.Fatal(err)
