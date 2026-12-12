@@ -9,6 +9,7 @@
   af.py notify TMUX_TARGET            run forever; type an alert line into that tmux pane when something needs a person
   af.py retry EFFORT TASK             retry a task without cleaning its worktree
   af.py candidates ROLE               show the project's candidates for a role
+  af.py amend EFFORT TASK TEXT FILE...  add files and a sentence to a task, re-approve the queue, retry the task
   af.py copy FROM_ROLE TO_ROLE       give the project's TO_ROLE the same candidates as FROM_ROLE
   af.py first ROLE BACKEND...         move these backends to the front of the project's candidates for a role
 
@@ -249,8 +250,21 @@ def copy(args):
     print(dst, "now has", " ".join(x["backend"] for x in rows))
 
 
+def amend(args):
+    eid, key, text, files = args[0], args[1], args[2], args[3:]
+    base = f"{P}/efforts/{eid}"
+    t = call("GET", f"{base}/tasks/{key}")
+    body = {k: t[k] for k in ("title", "prompt", "acceptance", "files_touched", "depends_on", "risk", "risk_reason", "reference", "phase") if k in t}
+    body["prompt"] = t["prompt"] + " " + text
+    body["files_touched"] = sorted(set(t["files_touched"]) | set(files))
+    edited = call("PUT", f"{base}/tasks/{key}", body)
+    approved = call("POST", f"{base}/queue/approve", {"hash": edited["hash"]})
+    print("approve:", approved.get("effort_status") or approved)
+    print("retry:", call("POST", f"{base}/tasks/{key}/retry", {}).get("status"))
+
+
 def main():
-    cmds = {"copy": copy, "first": first, "submit": submit, "status": status, "issue": issue, "watch": watch, "wait": wait, "notify": notify, "retry": retry, "candidates": candidates}
+    cmds = {"amend": amend, "copy": copy, "first": first, "submit": submit, "status": status, "issue": issue, "watch": watch, "wait": wait, "notify": notify, "retry": retry, "candidates": candidates}
     if len(sys.argv) < 2 or sys.argv[1] not in cmds:
         print(__doc__)
         sys.exit(2)
