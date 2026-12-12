@@ -26,8 +26,7 @@ type FamilyLabel struct {
 }
 
 // Families is a snapshot of family labels for backend models. A label on a
-// (backend, model) pair wins; otherwise the name table (ModelFamily) applies;
-// otherwise the model is its own family.
+// (backend, model) pair wins; otherwise the model name is its family.
 type Families struct {
 	Labels map[string]string
 }
@@ -163,16 +162,12 @@ func FamiliesFromPairs(pairs ...struct {
 	return f
 }
 
-// Of resolves the family for a backend model using D3 order: a label wins,
-// then the name table (ModelFamily), then the model itself.
+// Of resolves the family for a backend model: a label wins, else the model name.
 func (f Families) Of(backend, model string) string {
 	if f.Labels != nil {
 		if fam, ok := f.Labels[FamilyKey(backend, model)]; ok && strings.TrimSpace(fam) != "" {
 			return strings.TrimSpace(fam)
 		}
-	}
-	if fam := ModelFamily(model); fam != "" {
-		return fam
 	}
 	return model
 }
