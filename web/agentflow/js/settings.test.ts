@@ -112,7 +112,7 @@ test('save sends every field and confirms', async () => {
   await flush();
   eq(t.sent.length, 1);
   eq(t.sent[0].max_attempts, '7');
-  eq(Object.keys(t.sent[0]).length, LIMIT_FIELDS.length + 18); // + review repair limit, verify slots, context floor, backend cooldown, browse roots, BotChat address, key file, mode, minimum running efforts, plan revise limit, stage home keep days, log keep days, minimum free space, coordinator check minutes, runs per day, timeout, actions per run, runbook
+  eq(Object.keys(t.sent[0]).length, LIMIT_FIELDS.length + 19); eq(byField(t.host, 'lint_mode').value, 'warn'); eq(t.sent[0].lint_mode, 'warn'); // + lint mode, review repair limit, verify slots, context floor, backend cooldown, browse roots, BotChat address, key file, mode, minimum running efforts, plan revise limit, stage home keep days, log keep days, minimum free space, coordinator check minutes, runs per day, timeout, actions per run, runbook
   stop();
 });
 

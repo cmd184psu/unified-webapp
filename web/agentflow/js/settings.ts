@@ -410,10 +410,17 @@ export class SettingsView {
     this.renderOpenCode();
     this.renderService();
     this.renderRoots();
-    this.auto?.stop();
+    const auto = this.auto;
+    if (auto) auto.stop();
     this.auto = autosave({ snapshot: () => JSON.stringify(this.body()), save: () => this.save() });
+    const lintMode = selectInput('lint_mode', [['off', 'Off'], ['warn', 'Warn (default)'], ['enforce', 'Enforce']], str(this.values.lint_mode) || 'warn');
+    lintMode.addEventListener('input', () => { this.dirty = true; });
+    const inputs = this.inputs;
+    inputs.set('lint_mode', lintMode as unknown as HTMLInputElement);
+    const errors = this.errors;
+    const lint = errors.add('lint_mode', fieldRow('Lint mode', lintMode, 'Lint mode: off runs no lint check; warn reports findings as warnings (default); enforce fails on findings.')).el;
     const root = h('div', { class: 'settings-host settings-host-drawer' },
-        section('Limits', limits),				section('Execution', exec),        section('Backlog', backlog),
+        section('Limits', limits),				section('Execution', exec),        section('Lint', lint),        section('Backlog', backlog),
         section('Coordinator', coord),
         section('opencode', path, this.ocHost),
         section('BotChat', bcUrl, bcKey, bcMode.el),		section('Service', this.svcHost),
