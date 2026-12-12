@@ -416,13 +416,13 @@ func reviewIndependenceForStages(families model.Families, at model.Attempt, stag
 		}
 	}
 	if workerModel == "" || reviewerModel == "" {
-		return model.ReviewIndependence(at.WorkerModel, at.ReviewerModel)
-	}
-	resolve := func(backend, mdl string) string {
-		if backend != "" {
-			return families.Of(backend, mdl)
+		// No stage carried the model, so fall back to the attempt's model names;
+		// they have no backend, so they resolve through Families.Of("", model).
+		workerBackend, workerModel = "", at.WorkerModel
+		reviewerBackend, reviewerModel = "", at.ReviewerModel
+		if workerModel == "" || reviewerModel == "" {
+			return ""
 		}
-		return families.Of("", mdl)
 	}
 	samePair := false
 	if workerBackend != "" && reviewerBackend != "" {
@@ -433,7 +433,7 @@ func reviewIndependenceForStages(families model.Families, at model.Attempt, stag
 	if samePair {
 		return model.IndependenceSameModel
 	}
-	if resolve(workerBackend, workerModel) == resolve(reviewerBackend, reviewerModel) {
+	if families.Of(workerBackend, workerModel) == families.Of(reviewerBackend, reviewerModel) {
 		return model.IndependenceModel
 	}
 	return model.IndependenceFamily
