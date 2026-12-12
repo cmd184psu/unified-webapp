@@ -6,13 +6,13 @@ func TestFamiliesResolutionOrder(t *testing.T) {
 	fams := NewFamilies(map[string]string{
 		FamilyKey("b", "m"): "deepseek",
 	})
-	// label wins over name table and model itself
+	// label wins over model itself
 	if got := fams.Of("b", "m"); got != "deepseek" {
 		t.Errorf("Of labeled = %q, want deepseek", got)
 	}
-	// name table applies when no label
-	if got := fams.Of("b", "gpt-5"); got != "openai" {
-		t.Errorf("Of name-table = %q, want openai", got)
+	// unlabeled model resolves to its own name
+	if got := fams.Of("b", "gpt-5"); got != "gpt-5" {
+		t.Errorf("Of unlabeled = %q, want gpt-5", got)
 	}
 	// model itself when unknown
 	if got := fams.Of("b", "totally-new-model"); got != "totally-new-model" {
@@ -22,12 +22,12 @@ func TestFamiliesResolutionOrder(t *testing.T) {
 
 func TestFamiliesUnlabeledModels(t *testing.T) {
 	fams := Families{}
-	// unlabeled keeps name-table grouping
-	if got := fams.Of("b", "gpt-5"); got != "openai" {
-		t.Errorf("got %q want openai", got)
+	// unlabeled resolves to its own name
+	if got := fams.Of("b", "gpt-5"); got != "gpt-5" {
+		t.Errorf("got %q want gpt-5", got)
 	}
-	if got := fams.Of("b", "gpt-6"); got != "openai" {
-		t.Errorf("got %q want openai", got)
+	if got := fams.Of("b", "gpt-6"); got != "gpt-6" {
+		t.Errorf("got %q want gpt-6", got)
 	}
 	// unlabeled unknown is its own family
 	if got := fams.Of("b", "foo"); got != "foo" {
@@ -73,5 +73,26 @@ func TestFamiliesReflectionBeam(t *testing.T) {
 	}
 	if unlabeled.Of("opencode", "reflection") != "reflection" {
 		t.Errorf("got %q want reflection", unlabeled.Of("opencode", "reflection"))
+	}
+}
+
+func TestFamiliesLabelChangesResult(t *testing.T) {
+	fams := Families{}
+	// no label resolves to its own name
+	if got := fams.Of("b", "m"); got != "m" {
+		t.Fatalf("Of unlabeled = %q, want m", got)
+	}
+	// setting a label changes the result
+	fams.Set("b", "m", "beam")
+	if got := fams.Of("b", "m"); got != "beam" {
+		t.Fatalf("Of labeled = %q, want beam", got)
+	}
+	// Beam on two backends is one family
+	fams2 := NewFamilies(map[string]string{
+		FamilyKey("opencode", "reflection"):  "beam",
+		FamilyKey("opencode", "reflection2"): "beam",
+	})
+	if fams2.Of("opencode", "reflection") != fams2.Of("opencode", "reflection2") {
+		t.Error("Beam on two backends should be one family")
 	}
 }

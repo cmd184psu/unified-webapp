@@ -9,7 +9,6 @@
   af.py notify TMUX_TARGET            run forever; type an alert line into that tmux pane when something needs a person
   af.py retry EFFORT TASK             retry a task without cleaning its worktree
   af.py candidates ROLE               show the project's candidates for a role
-  af.py copy FROM_ROLE TO_ROLE       give the project's TO_ROLE the same candidates as FROM_ROLE
   af.py first ROLE BACKEND...         move these backends to the front of the project's candidates for a role
 
 Settings come from the environment (AF_URL, AF_HOST, AF_PROJECT, TRACKER_HOST, AF_DB); the defaults are this machine's.
@@ -239,18 +238,8 @@ def first(args):
     print(" ".join(x["backend"] for x in moved + kept))
 
 
-def copy(args):
-    src, dst = args
-    rows = [x for x in call("GET", "/api/candidates") if x["role"] == src and x["scope"] == "project" and x.get("project") == PROJECT]
-    rows.sort(key=lambda x: x["position"])
-    result = call("PUT", f"{P}/candidates/{dst}", {"candidates": [{"backend": x["backend"], "model": x["model"]} for x in rows]})
-    if isinstance(result, dict) and result.get("error"):
-        sys.exit(result["error"])
-    print(dst, "now has", " ".join(x["backend"] for x in rows))
-
-
 def main():
-    cmds = {"copy": copy, "first": first, "submit": submit, "status": status, "issue": issue, "watch": watch, "wait": wait, "notify": notify, "retry": retry, "candidates": candidates}
+    cmds = {"first": first, "submit": submit, "status": status, "issue": issue, "watch": watch, "wait": wait, "notify": notify, "retry": retry, "candidates": candidates}
     if len(sys.argv) < 2 or sys.argv[1] not in cmds:
         print(__doc__)
         sys.exit(2)
