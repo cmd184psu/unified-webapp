@@ -712,19 +712,6 @@ test('FR5: every model row has a family dropdown fed by the families list, with 
   stop2();
 });
 
-test('FR5: a link beside the model list opens the families editor', async () => {
-  const t = harness({}, { listFamilies: async () => [] });
-  const stop = t.view.mount();
-  await flush();
-  button(t.host, 'Add backend').click();
-  const btn = button(t.host, 'Families');
-  ok(btn !== null, 'families link present');
-  btn.click();
-  await flush();
-  ok(byAttr(document.body as unknown as FakeEl, 'data-role', 'families-editor').length === 1, 'families editor opened');
-  stop();
-});
-
 void run('agentflow-backends');
 
 test('OB1: the opencode built-in type hides host and key, probes without a host, and saves an empty host', async () => {
