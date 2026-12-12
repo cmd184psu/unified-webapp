@@ -15,6 +15,7 @@ func TestFamiliesScrub(t *testing.T) {
 	identifiers := []string{
 		"ADD" + "_" + "FIELDS",
 		"ROW" + "_" + "FIELDS",
+		"Model" + "Family",
 		"Families" + "View",
 		"Families" + "Lightbox",
 		"Family" + "Editor",
