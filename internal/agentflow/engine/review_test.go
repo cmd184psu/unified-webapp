@@ -80,7 +80,7 @@ func TestPanelSeatNameAndUnanimousLabeled(t *testing.T) {
 	}
 	// Unlabeled fallback still uses the name table.
 	if got := panelSeatName(model.Stage{Model: "claude-sonnet-5"}); got != "claude/claude-sonnet-5" {
-		// families fall back to ModelFamily, which returns "claude"
+		// families fall back to the name table, which returns "claude"
 		if got != "claude" && got != "claude/claude-sonnet-5" {
 			t.Fatalf("unlabeled panelSeatName = %q", got)
 		}
