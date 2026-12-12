@@ -538,10 +538,30 @@ func removedExceptions(base, head []Exception) []Exception {
 	return out
 }
 
-func CheckExceptionChanges(args ...interface{}) error {
-	_, _, base, head, hasBaseHead := exceptionArgs(args)
-	if !hasBaseHead {
-		return nil
+func exceptionHasMatchingViolation(e Exception, violations []Violation) bool {
+	e.normalize()
+	for _, v := range violations {
+		path := v.Path
+		if path == "" {
+			path = v.File
+		}
+		ep := e.Path
+		if ep == "" {
+			ep = e.File
+		}
+		if exceptionPathsEqual(ep, path) && (e.Line == 0 || v.Line == 0 || e.Line == v.Line) && (exceptionRuleToken(e.Rule) == "" || v.Rule == "" || exceptionRulesEqual(e.Rule, v.Rule)) {
+			return true
+		}
+	}
+	return false
+}
+
+func CheckExceptionChanges(violations []Violation, base, head []Exception) error {
+	for i := range base {
+		base[i].normalize()
+	}
+	for i := range head {
+		head[i].normalize()
 	}
 	for _, e := range addedExceptions(base, head) {
 		if !e.IsApproved() {
@@ -549,16 +569,18 @@ func CheckExceptionChanges(args ...interface{}) error {
 		}
 	}
 	for _, e := range removedExceptions(base, head) {
-		if !e.IsApproved() {
-			return fmt.Errorf("exception removal requires owner approval: %s", e.Raw)
+		if e.IsApproved() {
+			continue
 		}
+		if !exceptionHasMatchingViolation(e, violations) {
+			continue
+		}
+		return fmt.Errorf("exception removal requires owner approval: %s", e.Raw)
 	}
 	return nil
 }
 
-func ValidateExceptionChanges(args ...interface{}) error { return CheckExceptionChanges(args...) }
-func CheckExceptionsChanged(args ...interface{}) error    { return CheckExceptionChanges(args...) }
-func ValidateExceptionsChanged(args ...interface{}) error { return CheckExceptionChanges(args...) }
+
 
 func RejectsAddedEntries(base, head []Exception) bool {
 	for _, e := range addedExceptions(base, head) {
@@ -588,15 +610,15 @@ func CheckRemovedEntries(base, head []Exception) error {
 }
 
 func ExceptionChangesValid(base, head []Exception) bool {
-	return CheckExceptionChanges(base, head) == nil
+	return CheckExceptionChanges(nil, base, head) == nil
 }
 
 func ExceptionChangeAllowed(base, head []Exception) bool {
-	return CheckExceptionChanges(base, head) == nil
+	return CheckExceptionChanges(nil, base, head) == nil
 }
 
 func AllowExceptionChanges(base, head []Exception) bool {
-	return CheckExceptionChanges(base, head) == nil
+	return CheckExceptionChanges(nil, base, head) == nil
 }
 
 func AddedEntriesRejected(base, head []Exception) bool {

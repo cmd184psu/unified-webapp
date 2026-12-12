@@ -198,7 +198,7 @@ func Structural(ctx context.Context, in Input) (VerifyReport, error) {
 	}
 	if agentflowlint.RejectsAddedEntries(baseList, worktreeExceptions) {
 		lintCheck.Pass = false
-		if err := agentflowlint.CheckExceptionChanges(baseList, worktreeExceptions); err != nil {
+		if err := agentflowlint.CheckExceptionChanges(violations, baseList, worktreeExceptions); err != nil {
 			lintCheck.Details = append(lintCheck.Details, err.Error())
 		} else {
 			lintCheck.Details = append(lintCheck.Details, "the task adds an exception entry without owner approval")
