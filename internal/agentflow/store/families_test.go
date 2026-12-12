@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"cmd184psu/unified-webapp/internal/agentflow/model"
 )
 
 // familiesSeededWant is the set of family names seeded by migration 77.
@@ -192,5 +194,51 @@ func TestMigration77PreservesExistingFamilyRow(t *testing.T) {
 	}
 	if n != len(familiesSeededWant) {
 		t.Fatalf("families count = %d, want %d", n, len(familiesSeededWant))
+	}
+}
+
+// TestStoreFamiliesResolverBehavior checks store labels resolve through the
+// model resolver: a label wins, otherwise the model name; Beam on two
+// backends is one family.
+func TestStoreFamiliesResolverBehavior(t *testing.T) {
+	s, _ := openTemp(t)
+	if err := s.CreateBackend(ctx, "t", goodBackend("b")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateBackend(ctx, "t", goodBackend("b2")); err != nil {
+		t.Fatal(err)
+	}
+	// a model with no label resolves to its own name
+	labels, err := s.LoadFamilies(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := model.NewFamilies(labels).Of("b", "free-model"); got != "free-model" {
+		t.Fatalf("Of unlabeled = %q, want free-model", got)
+	}
+	// setting a label changes the resolver result
+	if _, err := s.db.Exec(`UPDATE backend_models SET family = 'beam' WHERE backend = 'b' AND model = 'free-model'`); err != nil {
+		t.Fatal(err)
+	}
+	labels2, err := s.LoadFamilies(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := model.NewFamilies(labels2).Of("b", "free-model"); got != "beam" {
+		t.Fatalf("Of labeled = %q, want beam", got)
+	}
+	// Beam on two backends is one family
+	for _, b := range []string{"b", "b2"} {
+		if _, err := s.db.Exec(`UPDATE backend_models SET family = 'beam' WHERE backend = ? AND model = 'free-model'`, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	labels3, err := s.LoadFamilies(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := model.NewFamilies(labels3)
+	if f.Of("b", "free-model") != f.Of("b2", "free-model") {
+		t.Error("Beam on two backends should be one family")
 	}
 }
