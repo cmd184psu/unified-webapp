@@ -1331,42 +1331,12 @@ export const api = {
 
   // Families
   listFamilies: (o?: FetchOptions): Promise<Family[]> => get('/api/families', o),
-  addFamily: ((nameOrFamily: unknown, o?: FetchOptions): Promise<Family> => {
-    const body = typeof nameOrFamily === 'string' ? { name: nameOrFamily } : (nameOrFamily ?? {});
-    return send('POST', '/api/families', body, o);
-  }) as unknown as (nameOrFamily: unknown, o?: FetchOptions) => Promise<Family>,
-  renameFamily: ((oldName: string, newNameOrOpts?: unknown, o?: FetchOptions): Promise<Family> => {
-    let newName = '';
-    let opts: FetchOptions | undefined = o;
-    if (typeof newNameOrOpts === 'string') {
-      newName = newNameOrOpts;
-    } else if (newNameOrOpts && typeof newNameOrOpts === 'object') {
-      const obj = newNameOrOpts as Record<string, unknown>;
-      if ('quiet' in obj || 'method' in obj || 'body' in obj) {
-        opts = obj as unknown as FetchOptions;
-      } else {
-        newName = String(obj.name ?? obj.new ?? obj.new_name ?? obj.newName ?? obj.to ?? '');
-        opts = o;
-      }
-    }
-    return send('PATCH', `/api/families/${enc(oldName)}`, { name: newName }, opts);
-  }) as unknown as (oldName: string, newNameOrOpts?: unknown, o?: FetchOptions) => Promise<Family>,
-  deleteFamily: ((name: string, confirmOrOpts?: unknown, o?: FetchOptions): Promise<void> => {
-    let confirm = false;
-    let opts: FetchOptions | undefined = o;
-    if (typeof confirmOrOpts === 'boolean') {
-      confirm = confirmOrOpts;
-    } else if (confirmOrOpts && typeof confirmOrOpts === 'object') {
-      const obj = confirmOrOpts as Record<string, unknown>;
-      if ('quiet' in obj || 'method' in obj || 'body' in obj) {
-        opts = obj as unknown as FetchOptions;
-      } else {
-        confirm = Boolean(obj.confirm ?? obj.confirmed ?? obj.force ?? false);
-        opts = o;
-      }
-    }
-    return send('DELETE', `/api/families/${enc(name)}`, confirm ? { confirm: true } : undefined, opts);
-  }) as unknown as (name: string, confirmOrOpts?: unknown, o?: FetchOptions) => Promise<void>,
+  addFamily: (name: string, o?: FetchOptions): Promise<Family> =>
+    send('POST', '/api/families', { name }, o),
+  renameFamily: (oldName: string, newName: string, o?: FetchOptions): Promise<Family> =>
+    send('PATCH', '/api/families', { old: oldName, new: newName }, o),
+  deleteFamily: (name: string, confirm = false, o?: FetchOptions): Promise<void> =>
+    send('DELETE', '/api/families', { name, confirm }, o),
 
   // Efforts
   efforts: (slug: string): Promise<EffortView[]> => get(`${proj(slug)}/efforts`),
