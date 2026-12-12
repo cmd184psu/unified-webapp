@@ -56,9 +56,8 @@ func TestFamiliesReviewIndependenceUnlabeledAgrees(t *testing.T) {
 }
 
 func TestFamiliesReviewIndependenceLabeledDiffers(t *testing.T) {
-	fams := NewFamilies(map[string]string{
-		FamilyKey("opencode", "reflection"):  "beam",
-		FamilyKey("opencode", "reflection2"): "beam",
+	fams := NewFamilies(map[string]map[string]string{
+		"opencode": {"reflection": "beam", "reflection2": "beam"},
 	})
 	if got := fams.ReviewIndependence("opencode", "reflection", "opencode", "reflection2"); got != IndependenceModel {
 		t.Errorf("labeled method = %q, want %q", got, IndependenceModel)
