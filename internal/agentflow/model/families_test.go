@@ -75,3 +75,24 @@ func TestFamiliesReflectionBeam(t *testing.T) {
 		t.Errorf("got %q want reflection", unlabeled.Of("opencode", "reflection"))
 	}
 }
+
+func TestFamiliesLabelChangesResult(t *testing.T) {
+	fams := Families{}
+	// no label resolves to its own name
+	if got := fams.Of("b", "m"); got != "m" {
+		t.Fatalf("Of unlabeled = %q, want m", got)
+	}
+	// setting a label changes the result
+	fams.Set("b", "m", "beam")
+	if got := fams.Of("b", "m"); got != "beam" {
+		t.Fatalf("Of labeled = %q, want beam", got)
+	}
+	// Beam on two backends is one family
+	fams2 := NewFamilies(map[string]string{
+		FamilyKey("opencode", "reflection"):  "beam",
+		FamilyKey("opencode", "reflection2"): "beam",
+	})
+	if fams2.Of("opencode", "reflection") != fams2.Of("opencode", "reflection2") {
+		t.Error("Beam on two backends should be one family")
+	}
+}
