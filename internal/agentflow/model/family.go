@@ -2,11 +2,14 @@ package model
 
 import "strings"
 
-// ModelFamily names the family a model belongs to, from its name (phase H2):
-// models of one family tend to share blind spots, so a reviewer from the
-// worker's family is a weaker check. Tag and size are ignored; an unknown name
-// is its own family.
-func ModelFamily(name string) string {
+// CoordinatorModelAllowed reports whether a model may coordinate. The adapter
+// check catches a native Claude CLI alias; the name is cut to its final path
+// segment and colon prefix so an alias such as anthropic/claude:latest is seen,
+// then the four Claude names are rejected directly with no prefix table.
+func CoordinatorModelAllowed(apiType, name string) bool {
+	if apiType == "claude" {
+		return false
+	}
 	n := strings.ToLower(strings.TrimSpace(name))
 	if i := strings.LastIndex(n, "/"); i >= 0 {
 		n = n[i+1:]
@@ -14,25 +17,7 @@ func ModelFamily(name string) string {
 	if i := strings.Index(n, ":"); i >= 0 {
 		n = n[:i]
 	}
-	for _, f := range []struct{ prefix, family string }{
-		{"qwen", "qwen"}, {"qwq", "qwen"}, {"mistral", "mistral"}, {"mixtral", "mistral"}, {"codestral", "mistral"}, {"devstral", "mistral"},
-		{"gpt-oss", "gpt-oss"}, {"gpt", "openai"}, {"o1", "openai"}, {"o3", "openai"}, {"llama", "llama"}, {"deepseek", "deepseek"},
-		{"gemma", "gemma"}, {"phi", "phi"}, {"kimi", "kimi"}, {"claude", "claude"}, {"glm", "glm"}, {"minimax", "minimax"},
-		{"granite", "granite"}, {"command", "cohere"}, {"nemotron", "nemotron"},
-	} {
-		if strings.HasPrefix(n, f.prefix) {
-			return f.family
-		}
-	}
-	return n
-}
-
-// CoordinatorModelAllowed also checks the adapter because a native Claude CLI may use a model alias.
-func CoordinatorModelAllowed(apiType, name string) bool {
-	if apiType == "claude" {
-		return false
-	}
-	switch ModelFamily(name) {
+	switch n {
 	case "claude", "sonnet", "opus", "haiku":
 		return false
 	default:
@@ -49,8 +34,8 @@ const (
 
 // ReviewIndependence says how independent a reviewer is of the worker whose
 // work it checked; "" when either is unknown. This package-level form is the
-// fallback for callers that have no backend/model labels: it uses the name
-// table only.
+// fallback for callers that have no backend/model labels: it uses the model
+// name only.
 func ReviewIndependence(worker, reviewer string) string {
 	return Families{}.ReviewIndependence("", worker, "", reviewer)
 }

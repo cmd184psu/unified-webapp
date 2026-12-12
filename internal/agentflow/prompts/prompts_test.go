@@ -129,3 +129,15 @@ func TestStandardsDocumentHasTwentyRules(t *testing.T) {
 		}
 	}
 }
+
+func TestNoSynonymsRulePresent(t *testing.T) {
+	for _, role := range []string{"worker", "reviewer", "acceptance"} {
+		s, err := Load(role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(s, "Never add a second name for something that already exists") {
+			t.Fatalf("%s prompt lacks the no-synonyms rule", role)
+		}
+	}
+}

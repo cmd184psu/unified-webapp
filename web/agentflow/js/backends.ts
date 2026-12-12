@@ -17,7 +17,7 @@ import { defaultInstallDeps, InstallPanel, type InstallDeps } from './installs.j
 import { FormErrors, badge, button, checkbox, type ToggleEl, fieldRow, section, selectInput, textInput } from './forms.js';
 import { ROLES, buildBulkEditor, buildRoleEditor, isPaid, unconsented, type CandRow } from './candidates.js';
 import { ConfigPanel, defaultConfigDeps } from './configfile.js';
-import { FamiliesEditor, openFamiliesEditor, type FamiliesDeps } from './families.js';
+import { FamiliesList, openFamiliesList, type FamiliesDeps } from './familieslist.js';
 import { LIMIT_FIELDS } from './settings.js';
 import { formatTokens } from './effort-settings.js';
 
@@ -343,7 +343,7 @@ export class BackendsView {
         max: textInput('max_concurrent', max > 0 ? String(max) : '', { type: 'number', placeholder: 'no limit' }),
         ctx: textInput('window_tokens', ctx > 0 ? String(ctx) : '', { type: 'number', placeholder: '?' }),
         tier: selectInput('tier', TIERS, String(tier)),
-        family: selectInput('family', [['', ''], ...this.families.map((f): [string, string] => [f.name, f.name])], family),
+        family: selectInput('family', [['', 'self'], ...this.families.map((f): [string, string] => [f.name, f.name])], family),
         auto: '',
         warn: h('span', { class: 'badge badge-warn', text: 'no tool support: remove it', attrs: { 'data-role': 'no-tools', hidden: true, title: 'The host says this model cannot make tool calls, which every agentflow role needs. It cannot be saved.' } }),
         el: h('div', { class: 'inline-row', attrs: { 'data-role': 'model-row' } }),
@@ -380,12 +380,7 @@ export class BackendsView {
       'Probe lists what the host serves. A paid model is only used when listed for a role. "At once" caps how many stages run it together (blank = the slots limit)'));
     modelsField.el.appendChild(button('Probe host for models', () => void probe(), { field: 'probe-host', icon: 'probe' }));
     modelsField.el.appendChild(button('Add model', () => addModel(), { field: 'add-model', icon: 'add' }));
-    modelsField.el.appendChild(button('Families', () => void this.openFamiliesEditor(), { field: 'families', icon: 'edit', word: true }));
-    modelsField.el.appendChild(button('Manage families', () => void this.openFamiliesEditor(), { field: 'manage-families', icon: 'edit', word: true }));
-    modelsField.el.appendChild(button('Edit families', () => void this.openFamiliesEditor(), { field: 'edit-families', icon: 'edit', word: true }));
-    modelsField.el.appendChild(button('Family editor', () => void this.openFamiliesEditor(), { field: 'family-editor', icon: 'edit', word: true }));
-    modelsField.el.appendChild(button('Open families', () => void this.openFamiliesEditor(), { field: 'open-families', icon: 'edit', word: true }));
-
+    modelsField.el.appendChild(button('Families', () => void this.openFamiliesList(), { field: 'families', icon: 'edit', word: true }));
     const readBody = (): BackendInput => {
       const body: BackendInput = {
         name: name.value.trim(),
@@ -454,8 +449,10 @@ export class BackendsView {
     return card;
   }
 
-  private openFamiliesEditor(): void {
-    openFamiliesEditor(this.deps as FamiliesDeps, { onClose: () => void this.refresh('families') });
+  private openFamiliesList(): void {
+    const modal = openFamiliesList(this.deps as unknown as FamiliesDeps);
+    const close = modal.close.bind(modal);
+    modal.close = () => { close(); void this.refresh('families'); };
   }
 
   private retirePanel(b: Backend): HTMLElement {

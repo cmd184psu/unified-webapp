@@ -8,17 +8,71 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
-func TestFamiliesCRUD(t *testing.T) {
-	e := newEnv(t, envOpt{})
-	e.ok("POST", "/api/backends", backendReq("b1"), http.StatusCreated)
-
-	// GET returns the seeded list.
-	list := decode[[]store.Family](t, e.ok("GET", "/api/families", nil, http.StatusOK))
-	if len(list) == 0 {
-		t.Fatal("expected seeded families")
+// familyNames returns the names the GET /api/families route lists.
+func familyNames(t *testing.T, e *env) []string {
+	t.Helper()
+	rows := decode[[]store.Family](t, e.ok("GET", "/api/families", nil, http.StatusOK))
+	names := make([]string, 0, len(rows))
+	for _, f := range rows {
+		names = append(names, f.Name)
 	}
+	return names
+}
 
-	// POST creates a trimmed, unique family.
+func hasFamilyName(names []string, want string) bool {
+	for _, n := range names {
+		if n == want {
+			return true
+		}
+	}
+	return false
+}
+
+// familyLabel returns the stored family label of one backend model, or "" when
+// the model carries none.
+func familyLabel(t *testing.T, e *env, backend, name string) string {
+	t.Helper()
+	b, err := e.st.GetBackend(context.Background(), backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range b.Models {
+		if m.Model == name {
+			return m.Family
+		}
+	}
+	t.Fatalf("backend %q has no model %q", backend, name)
+	return ""
+}
+
+// setFamilyLabel labels one backend model directly in the store.
+func setFamilyLabel(t *testing.T, e *env, backend, name, family string) {
+	t.Helper()
+	b, err := e.st.GetBackend(context.Background(), backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range b.Models {
+		if b.Models[i].Model == name {
+			b.Models[i].Family = family
+		}
+	}
+	if err := e.st.UpdateBackend(context.Background(), "t", b); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFamiliesList(t *testing.T) {
+	e := newEnv(t, envOpt{})
+	e.ok("POST", "/api/families", map[string]any{"name": "listed"}, http.StatusCreated)
+	if names := familyNames(t, e); !hasFamilyName(names, "listed") {
+		t.Fatalf("list %v is missing listed", names)
+	}
+}
+
+func TestFamiliesCreate(t *testing.T) {
+	e := newEnv(t, envOpt{})
+
 	created := decode[store.Family](t, e.ok("POST", "/api/families", map[string]any{"name": "  custom  "}, http.StatusCreated))
 	if created.Name != "custom" {
 		t.Fatalf("created name = %q", created.Name)
@@ -26,79 +80,56 @@ func TestFamiliesCRUD(t *testing.T) {
 	e.ok("POST", "/api/families", map[string]any{"name": "custom"}, http.StatusConflict)
 	e.field("POST", "/api/families", map[string]any{"name": "   "}, "name")
 
-	// PATCH renames and keeps the labels.
-	b, err := e.st.GetBackend(context.Background(), "b1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := range b.Models {
-		if b.Models[i].Model == "m1" {
-			b.Models[i].Family = "custom"
-		}
-	}
-	if err := e.st.UpdateBackend(context.Background(), "t", b); err != nil {
-		t.Fatal(err)
-	}
-	renamed := decode[store.Family](t, e.ok("PATCH", "/api/families/custom", map[string]any{"name": "renamed"}, http.StatusOK))
+	// name is the only accepted field; a second name is a defect.
+	e.field("POST", "/api/families", map[string]any{"family": "custom"}, "family")
+	e.field("POST", "/api/families", map[string]any{"name": "custom", "old": "x"}, "old")
+}
+
+func TestFamiliesRename(t *testing.T) {
+	e := newEnv(t, envOpt{})
+	e.ok("POST", "/api/backends", backendReq("b1"), http.StatusCreated)
+	e.ok("POST", "/api/families", map[string]any{"name": "custom"}, http.StatusCreated)
+	setFamilyLabel(t, e, "b1", "m1", "custom")
+
+	renamed := decode[store.Family](t, e.ok("PATCH", "/api/families", map[string]any{"old": "custom", "new": "renamed"}, http.StatusOK))
 	if renamed.Name != "renamed" {
 		t.Fatalf("renamed = %q", renamed.Name)
 	}
-	b, err = e.st.GetBackend(context.Background(), "b1")
-	if err != nil {
-		t.Fatal(err)
+	if got := familyLabel(t, e, "b1", "m1"); got != "renamed" {
+		t.Fatalf("label not followed: %q", got)
 	}
-	fam := ""
-	for _, m := range b.Models {
-		if m.Model == "m1" {
-			fam = m.Family
-		}
+	names := familyNames(t, e)
+	if !hasFamilyName(names, "renamed") || hasFamilyName(names, "custom") {
+		t.Fatalf("rename not reflected in list %v", names)
 	}
-	if fam != "renamed" {
-		t.Fatalf("label not followed: %q", fam)
-	}
-	e.ok("PATCH", "/api/families/nope", map[string]any{"name": "x"}, http.StatusNotFound)
-	e.field("PATCH", "/api/families/renamed", map[string]any{"name": "   "}, "name")
 
-	// DELETE unknown -> 404.
-	e.ok("DELETE", "/api/families/nope", nil, http.StatusNotFound)
+	e.ok("PATCH", "/api/families", map[string]any{"old": "nope", "new": "x"}, http.StatusNotFound)
+	e.field("PATCH", "/api/families", map[string]any{"old": "renamed", "new": "   "}, "name")
 
-	// DELETE in use asks first, then unlabels.
+	// old and new are the only accepted fields; the old path/body shapes are gone.
+	e.field("PATCH", "/api/families", map[string]any{"name": "renamed"}, "name")
+	e.field("PATCH", "/api/families", map[string]any{"old": "renamed", "new": "x", "from": "renamed"}, "from")
+}
+
+func TestFamiliesDelete(t *testing.T) {
+	e := newEnv(t, envOpt{})
+	e.ok("POST", "/api/backends", backendReq("b1"), http.StatusCreated)
 	e.ok("POST", "/api/families", map[string]any{"name": "inuse"}, http.StatusCreated)
-	b2, err := e.st.GetBackend(context.Background(), "b1")
-	if err != nil {
-		t.Fatal(err)
+	setFamilyLabel(t, e, "b1", "m2", "inuse")
+
+	// In use asks first, leaving the label alone.
+	e.ok("DELETE", "/api/families", map[string]any{"name": "inuse"}, http.StatusConflict)
+	if got := familyLabel(t, e, "b1", "m2"); got != "inuse" {
+		t.Fatalf("label changed on refused delete: %q", got)
 	}
-	for i := range b2.Models {
-		if b2.Models[i].Model == "m2" {
-			b2.Models[i].Family = "inuse"
-		}
-	}
-	if err := e.st.UpdateBackend(context.Background(), "t", b2); err != nil {
-		t.Fatal(err)
-	}
-	e.ok("DELETE", "/api/families/inuse", nil, http.StatusConflict)
-	b3, _ := e.st.GetBackend(context.Background(), "b1")
-	fam2 := ""
-	for _, m := range b3.Models {
-		if m.Model == "m2" {
-			fam2 = m.Family
-		}
-	}
-	if fam2 != "inuse" {
-		t.Fatalf("label changed on refused delete: %q", fam2)
-	}
-	e.ok("DELETE", "/api/families/inuse", map[string]any{"confirm": true}, http.StatusNoContent)
-	b4, _ := e.st.GetBackend(context.Background(), "b1")
-	fam3 := ""
-	for _, m := range b4.Models {
-		if m.Model == "m2" {
-			fam3 = m.Family
-		}
-	}
-	if fam3 != "" {
-		t.Fatalf("label not cleared: %q", fam3)
+	e.ok("DELETE", "/api/families", map[string]any{"name": "inuse", "confirm": true}, http.StatusNoContent)
+	if got := familyLabel(t, e, "b1", "m2"); got != "" {
+		t.Fatalf("label not cleared: %q", got)
 	}
 
-	// cleanup renamed family (unused) for completeness
-	e.ok("DELETE", "/api/families/renamed", map[string]any{"confirm": true}, http.StatusNoContent)
+	e.ok("DELETE", "/api/families", map[string]any{"name": "inuse"}, http.StatusNotFound)
+
+	// name and confirm are the only accepted fields.
+	e.field("DELETE", "/api/families", map[string]any{"name": "x", "confirmed": true}, "confirmed")
+	e.field("DELETE", "/api/families", map[string]any{"confirmed": true}, "confirmed")
 }

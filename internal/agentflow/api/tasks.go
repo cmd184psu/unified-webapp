@@ -388,8 +388,8 @@ func (a *API) setYOLO(w http.ResponseWriter, r *http.Request) {
 
 // reviewIndependenceForStages recomputes an attempt's review independence using
 // the label-aware resolver. Worker and reviewer backends come from the attempt's
-// stages (which carry backend+model); when a stage backend is unknown the name
-// table (model.ModelFamily) is used for that side instead of a label lookup.
+// stages (which carry backend+model); when a stage backend is unknown the
+// model is resolved through Families.Of with an empty backend.
 func reviewIndependenceForStages(families model.Families, at model.Attempt, stages []model.Stage) string {
 	workerBackend, workerModel := "", at.WorkerModel
 	reviewerBackend, reviewerModel := "", at.ReviewerModel
@@ -416,13 +416,13 @@ func reviewIndependenceForStages(families model.Families, at model.Attempt, stag
 		}
 	}
 	if workerModel == "" || reviewerModel == "" {
-		return model.ReviewIndependence(at.WorkerModel, at.ReviewerModel)
-	}
-	resolve := func(backend, mdl string) string {
-		if backend != "" {
-			return families.Of(backend, mdl)
+		// No stage carried the model, so fall back to the attempt's model names;
+		// they have no backend, so they resolve through Families.Of("", model).
+		workerBackend, workerModel = "", at.WorkerModel
+		reviewerBackend, reviewerModel = "", at.ReviewerModel
+		if workerModel == "" || reviewerModel == "" {
+			return ""
 		}
-		return model.ModelFamily(mdl)
 	}
 	samePair := false
 	if workerBackend != "" && reviewerBackend != "" {
@@ -433,7 +433,7 @@ func reviewIndependenceForStages(families model.Families, at model.Attempt, stag
 	if samePair {
 		return model.IndependenceSameModel
 	}
-	if resolve(workerBackend, workerModel) == resolve(reviewerBackend, reviewerModel) {
+	if families.Of(workerBackend, workerModel) == families.Of(reviewerBackend, reviewerModel) {
 		return model.IndependenceModel
 	}
 	return model.IndependenceFamily

@@ -2,39 +2,25 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
-	"sort"
 	"testing"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 )
 
-// familiesSeededWant is the set of family names the name table in
-// internal/agentflow/model/family.go knows about, derived from its prefix table
-// so the seed in migration 77 is checked against the same source.
-var familiesSeededWant []string
-
-func init() {
-	seen := map[string]bool{}
-	for _, f := range []struct{ prefix, family string }{
-		{"qwen", "qwen"}, {"qwq", "qwen"}, {"mistral", "mistral"}, {"mixtral", "mistral"}, {"codestral", "mistral"}, {"devstral", "mistral"},
-		{"gpt-oss", "gpt-oss"}, {"gpt", "openai"}, {"o1", "openai"}, {"o3", "openai"}, {"llama", "llama"}, {"deepseek", "deepseek"},
-		{"gemma", "gemma"}, {"phi", "phi"}, {"kimi", "kimi"}, {"claude", "claude"}, {"glm", "glm"}, {"minimax", "minimax"},
-		{"granite", "granite"}, {"command", "cohere"}, {"nemotron", "nemotron"},
-	} {
-		name := model.ModelFamily(f.prefix)
-		if !seen[name] {
-			seen[name] = true
-			familiesSeededWant = append(familiesSeededWant, name)
-		}
-	}
-	sort.Strings(familiesSeededWant)
+// familiesSeededWant is the set of family names seeded by migration 77.
+var familiesSeededWant = []string{
+	"claude", "cohere", "deepseek", "gemma", "glm", "gpt-oss", "granite",
+	"kimi", "llama", "minimax", "mistral", "nemotron", "openai", "phi", "qwen",
 }
 
 // TestMigration77CreatesFamiliesTableAndSeedsNames migrates a copy of an
 // existing (version 76) database file and checks the new families table, the
-// backend_models.family column with its empty default, and every seeded name.
+// backend_models.family column with its empty default, and that migration 83
+// removed the names migration 77 seeded: the prefix table is gone, so no family
+// exists until a model references it or the owner adds it.
 func TestMigration77CreatesFamiliesTableAndSeedsNames(t *testing.T) {
 	srcDir := t.TempDir()
 	base := filepath.Join(srcDir, "agentflow.db")
@@ -127,32 +113,37 @@ func TestMigration77CreatesFamiliesTableAndSeedsNames(t *testing.T) {
 		t.Fatalf("family column default = %v, want ''", dflt)
 	}
 
-	// families table seeded with every known name.
+	// migration 83 removed every seeded name no model references.
 	rows, err := s2.db.Query(`SELECT name FROM families ORDER BY name`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
-	var got []string
 	for rows.Next() {
 		var n string
 		if err := rows.Scan(&n); err != nil {
 			t.Fatal(err)
 		}
-		got = append(got, n)
-	}
-	if len(got) != len(familiesSeededWant) {
-		t.Fatalf("families = %d, want %d: %v", len(got), len(familiesSeededWant), got)
-	}
-	for i := range familiesSeededWant {
-		if got[i] != familiesSeededWant[i] {
-			t.Fatalf("families[%d] = %q, want %q", i, got[i], familiesSeededWant[i])
+		for _, seeded := range familiesSeededWant {
+			if n == seeded {
+				t.Fatalf("seeded family %q survived migration 83", n)
+			}
 		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s2.db.QueryRow(`SELECT COUNT(*) FROM families`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("families count = %d, want 0", n)
 	}
 }
 
-// TestMigration77PreservesExistingFamilyRow checks INSERT OR IGNORE leaves an
-// existing row's timestamps untouched.
+// TestMigration77PreservesExistingFamilyRow checks migration 83 removes a
+// pre-existing seeded row too: no model references it, so the old name is gone.
 func TestMigration77PreservesExistingFamilyRow(t *testing.T) {
 	srcDir := t.TempDir()
 	base := filepath.Join(srcDir, "agentflow.db")
@@ -198,18 +189,62 @@ func TestMigration77PreservesExistingFamilyRow(t *testing.T) {
 	defer s2.Close()
 
 	var created, updated int64
-	if err := s2.db.QueryRow(`SELECT created, updated FROM families WHERE name = 'claude'`).Scan(&created, &updated); err != nil {
-		t.Fatal(err)
-	}
-	if created != 1 || updated != 1 {
-		t.Fatalf("claude timestamps = %d/%d, want 1/1", created, updated)
+	err = s2.db.QueryRow(`SELECT created, updated FROM families WHERE name = 'claude'`).Scan(&created, &updated)
+	if !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("claude row = %v, want gone", err)
 	}
 
 	var n int
 	if err := s2.db.QueryRow(`SELECT COUNT(*) FROM families`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != len(familiesSeededWant) {
-		t.Fatalf("families count = %d, want %d", n, len(familiesSeededWant))
+	if n != 0 {
+		t.Fatalf("families count = %d, want 0", n)
+	}
+}
+
+// TestStoreFamiliesResolverBehavior checks store labels resolve through the
+// model resolver: a label wins, otherwise the model name; Beam on two
+// backends is one family.
+func TestStoreFamiliesResolverBehavior(t *testing.T) {
+	s, _ := openTemp(t)
+	if err := s.CreateBackend(ctx, "t", goodBackend("b")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateBackend(ctx, "t", goodBackend("b2")); err != nil {
+		t.Fatal(err)
+	}
+	// a model with no label resolves to its own name
+	labels, err := s.LoadFamilies(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := model.NewFamilies(labels).Of("b", "free-model"); got != "free-model" {
+		t.Fatalf("Of unlabeled = %q, want free-model", got)
+	}
+	// setting a label changes the resolver result
+	if _, err := s.db.Exec(`UPDATE backend_models SET family = 'beam' WHERE backend = 'b' AND model = 'free-model'`); err != nil {
+		t.Fatal(err)
+	}
+	labels2, err := s.LoadFamilies(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := model.NewFamilies(labels2).Of("b", "free-model"); got != "beam" {
+		t.Fatalf("Of labeled = %q, want beam", got)
+	}
+	// Beam on two backends is one family
+	for _, b := range []string{"b", "b2"} {
+		if _, err := s.db.Exec(`UPDATE backend_models SET family = 'beam' WHERE backend = ? AND model = 'free-model'`, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	labels3, err := s.LoadFamilies(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := model.NewFamilies(labels3)
+	if f.Of("b", "free-model") != f.Of("b2", "free-model") {
+		t.Error("Beam on two backends should be one family")
 	}
 }

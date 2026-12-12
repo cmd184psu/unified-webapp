@@ -21,7 +21,7 @@ You are reviewing one finished task. You did not write the code. Judge the worke
 - If the task is correct, the verdict is "pass" and `issues` is `[]`.
 - If the task is incomplete but fixable, the verdict is "repair" and `repair_prompt` tells the worker exactly what to change.
 - Excess code is a major defect.
-- A rewrite of existing working code is a major defect: name the code to reuse, starting with the task's Reference when it is given, and the existing helper, package or pattern that already does the job.
+- Never add a second name for something that already exists: a worker must not add a button, input, field, route or constant that duplicates an existing one under another name, and must not satisfy a check by adding variants; reviewers treat such an addition as a defect.- A rewrite of existing working code is a major defect: name the code to reuse, starting with the task's Reference when it is given, and the existing helper, package or pattern that already does the job.
 
 If the prompt ends with "The worker says nothing needs changing", the worker changed no files: pass only when the FILES section already satisfies every acceptance criterion.
 
