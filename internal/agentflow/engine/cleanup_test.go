@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,6 +28,11 @@ func (c *chainRun) labelCleanupModels(t *testing.T) {
 			b.Models[i].Family = "claude"
 		case "m2":
 			b.Models[i].Family = "openai"
+		}
+	}
+	for _, fam := range []string{"claude", "openai"} {
+		if err := c.st.AddFamily(ctx, "t", fam); err != nil && !errors.Is(err, store.ErrConflict) {
+			t.Fatal(err)
 		}
 	}
 	if err := c.st.UpdateBackend(ctx, "t", b); err != nil {
@@ -272,7 +278,7 @@ func TestCleanupFamiliesResolveLabels(t *testing.T) {
 	if got := fams.Of("gpu", "m1"); got != "claude" {
 		t.Fatalf("m1 = %q, want claude", got)
 	}
-	if got := fams.Label("gpu", "m2"); got != "openai" {
+	if got := fams.Of("gpu", "m2"); got != "openai" {
 		t.Fatalf("m2 = %q, want openai", got)
 	}
 	if fams.Has("gpu", "m3") {
@@ -281,7 +287,7 @@ func TestCleanupFamiliesResolveLabels(t *testing.T) {
 	if got := fams.Of("gpu", "m3"); got != "m3" {
 		t.Fatalf("m3 = %q, want m3", got)
 	}
-	if got := fams.Get("gpu", "m3"); got != "m3" {
+	if got := fams.Of("gpu", "m3"); got != "m3" {
 		t.Fatalf("m3 = %q, want m3", got)
 	}
 	if !fams.SameFamily("gpu", "m1", "gpu", "m1") {
@@ -375,9 +381,9 @@ func TestCleanupLabelCleanupModelsKeepLabels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var labels []map[string]string
+	labels := map[string]map[string]string{"gpu": {}}
 	for _, m := range b.Models {
-		labels = append(labels, map[string]string{"backend": "gpu", "model": m.Model, "family": m.Family})
+		labels["gpu"][m.Model] = m.Family
 	}
 	fams := model.NewFamilies(labels)
 	// explicit labels are kept

@@ -3,8 +3,8 @@ package model
 import "testing"
 
 func TestFamiliesResolutionOrder(t *testing.T) {
-	fams := NewFamilies(map[string]string{
-		FamilyKey("b", "m"): "deepseek",
+	fams := NewFamilies(map[string]map[string]string{
+		"b": {"m": "deepseek"},
 	})
 	// label wins over model itself
 	if got := fams.Of("b", "m"); got != "deepseek" {
@@ -40,17 +40,17 @@ func TestFamiliesUnlabeledModels(t *testing.T) {
 }
 
 func TestFamiliesTwoSeatsDeepseek(t *testing.T) {
-	fams := NewFamilies(map[string]string{
-		FamilyKey("fb-1", "fb-1"): "deepseek",
-		FamilyKey("fb-2", "fb-2"): "deepseek",
+	fams := NewFamilies(map[string]map[string]string{
+		"fb-1": {"fb-1": "deepseek"},
+		"fb-2": {"fb-2": "deepseek"},
 	})
 	// two seats labeled deepseek never review each other
 	if fams.Of("fb-1", "fb-1") != fams.Of("fb-2", "fb-2") {
 		t.Error("labeled seats should share family")
 	}
 	// unlabeled one and deepseek one may
-	fams2 := NewFamilies(map[string]string{
-		FamilyKey("fb-2", "fb-2"): "deepseek",
+	fams2 := NewFamilies(map[string]map[string]string{
+		"fb-2": {"fb-2": "deepseek"},
 	})
 	if fams2.Of("fb-1", "fb-1") == fams2.Of("fb-2", "fb-2") {
 		t.Error("unlabeled and deepseek should differ")
@@ -58,9 +58,8 @@ func TestFamiliesTwoSeatsDeepseek(t *testing.T) {
 }
 
 func TestFamiliesReflectionBeam(t *testing.T) {
-	fams := NewFamilies(map[string]string{
-		FamilyKey("opencode", "reflection"):  "beam",
-		FamilyKey("opencode", "reflection2"): "beam",
+	fams := NewFamilies(map[string]map[string]string{
+		"opencode": {"reflection": "beam", "reflection2": "beam"},
 	})
 	// labeled never review each other
 	if fams.Of("opencode", "reflection") != fams.Of("opencode", "reflection2") {
@@ -88,9 +87,8 @@ func TestFamiliesLabelChangesResult(t *testing.T) {
 		t.Fatalf("Of labeled = %q, want beam", got)
 	}
 	// Beam on two backends is one family
-	fams2 := NewFamilies(map[string]string{
-		FamilyKey("opencode", "reflection"):  "beam",
-		FamilyKey("opencode", "reflection2"): "beam",
+	fams2 := NewFamilies(map[string]map[string]string{
+		"opencode": {"reflection": "beam", "reflection2": "beam"},
 	})
 	if fams2.Of("opencode", "reflection") != fams2.Of("opencode", "reflection2") {
 		t.Error("Beam on two backends should be one family")
