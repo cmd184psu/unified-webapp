@@ -23,7 +23,7 @@ Acceptance criteria:
 6. Do not suggest next steps or advice for a human.
 7. Never leave compiled binaries or other build output in the repository. To check that code compiles, write the output to /dev/null.
 8. Use the task's Reference when it is given: it names the nearest existing code that does a similar job. Reuse that code (adapt it) instead of rewriting working code from scratch. Your summary must name what you reused from it, or why nothing fit.
-
+9. Never add a second name for something that already exists: do not add a button, input, field, route or constant that duplicates an existing one under another name, and do not satisfy a check by adding variants.
 ## Standards
 
 {{STANDARDS}}
