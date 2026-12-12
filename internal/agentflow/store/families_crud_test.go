@@ -11,6 +11,10 @@ func TestFamilyRenameFollowsLabels(t *testing.T) {
 	if err := s.CreateBackend(ctx, "t", goodBackend("b")); err != nil {
 		t.Fatal(err)
 	}
+	// the family exists because the owner added it
+	if err := s.AddFamily(ctx, "t", "claude"); err != nil {
+		t.Fatal(err)
+	}
 	// label the model with an existing family
 	if _, err := s.db.Exec(`UPDATE backend_models SET family = 'claude' WHERE backend = 'b' AND model = 'free-model'`); err != nil {
 		t.Fatal(err)
@@ -49,6 +53,10 @@ func TestFamilyRenameFollowsLabels(t *testing.T) {
 func TestFamilyDeleteRefusedUntilConfirmed(t *testing.T) {
 	s, _ := openTemp(t)
 	if err := s.CreateBackend(ctx, "t", goodBackend("b")); err != nil {
+		t.Fatal(err)
+	}
+	// the family exists because the owner added it
+	if err := s.AddFamily(ctx, "t", "mistral"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.db.Exec(`UPDATE backend_models SET family = 'mistral' WHERE backend = 'b' AND model = 'free-model'`); err != nil {

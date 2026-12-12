@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -17,7 +18,9 @@ var familiesSeededWant = []string{
 
 // TestMigration77CreatesFamiliesTableAndSeedsNames migrates a copy of an
 // existing (version 76) database file and checks the new families table, the
-// backend_models.family column with its empty default, and every seeded name.
+// backend_models.family column with its empty default, and that migration 83
+// removed the names migration 77 seeded: the prefix table is gone, so no family
+// exists until a model references it or the owner adds it.
 func TestMigration77CreatesFamiliesTableAndSeedsNames(t *testing.T) {
 	srcDir := t.TempDir()
 	base := filepath.Join(srcDir, "agentflow.db")
@@ -110,32 +113,37 @@ func TestMigration77CreatesFamiliesTableAndSeedsNames(t *testing.T) {
 		t.Fatalf("family column default = %v, want ''", dflt)
 	}
 
-	// families table seeded with every known name.
+	// migration 83 removed every seeded name no model references.
 	rows, err := s2.db.Query(`SELECT name FROM families ORDER BY name`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
-	var got []string
 	for rows.Next() {
 		var n string
 		if err := rows.Scan(&n); err != nil {
 			t.Fatal(err)
 		}
-		got = append(got, n)
-	}
-	if len(got) != len(familiesSeededWant) {
-		t.Fatalf("families = %d, want %d: %v", len(got), len(familiesSeededWant), got)
-	}
-	for i := range familiesSeededWant {
-		if got[i] != familiesSeededWant[i] {
-			t.Fatalf("families[%d] = %q, want %q", i, got[i], familiesSeededWant[i])
+		for _, seeded := range familiesSeededWant {
+			if n == seeded {
+				t.Fatalf("seeded family %q survived migration 83", n)
+			}
 		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s2.db.QueryRow(`SELECT COUNT(*) FROM families`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("families count = %d, want 0", n)
 	}
 }
 
-// TestMigration77PreservesExistingFamilyRow checks INSERT OR IGNORE leaves an
-// existing row's timestamps untouched.
+// TestMigration77PreservesExistingFamilyRow checks migration 83 removes a
+// pre-existing seeded row too: no model references it, so the old name is gone.
 func TestMigration77PreservesExistingFamilyRow(t *testing.T) {
 	srcDir := t.TempDir()
 	base := filepath.Join(srcDir, "agentflow.db")
@@ -181,19 +189,17 @@ func TestMigration77PreservesExistingFamilyRow(t *testing.T) {
 	defer s2.Close()
 
 	var created, updated int64
-	if err := s2.db.QueryRow(`SELECT created, updated FROM families WHERE name = 'claude'`).Scan(&created, &updated); err != nil {
-		t.Fatal(err)
-	}
-	if created != 1 || updated != 1 {
-		t.Fatalf("claude timestamps = %d/%d, want 1/1", created, updated)
+	err = s2.db.QueryRow(`SELECT created, updated FROM families WHERE name = 'claude'`).Scan(&created, &updated)
+	if !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("claude row = %v, want gone", err)
 	}
 
 	var n int
 	if err := s2.db.QueryRow(`SELECT COUNT(*) FROM families`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != len(familiesSeededWant) {
-		t.Fatalf("families count = %d, want %d", n, len(familiesSeededWant))
+	if n != 0 {
+		t.Fatalf("families count = %d, want 0", n)
 	}
 }
 
