@@ -88,26 +88,8 @@ func (s *Store) ListFamilyRows(ctx context.Context) ([]Family, error) {
 	return out, rows.Err()
 }
 
-// AddFamily adds a new family name. A duplicate name is ErrConflict. It accepts
-// (name), (actor, name) and defaults the actor when omitted.
-func (s *Store) AddFamily(ctx context.Context, args ...any) error {
-	var actor, name string
-	var strs []string
-	for _, a := range args {
-		if v, ok := a.(string); ok {
-			strs = append(strs, v)
-		}
-	}
-	switch len(strs) {
-	case 1:
-		actor = "system"
-		name = strs[0]
-	case 2:
-		actor = strs[0]
-		name = strs[1]
-	default:
-		return Invalid("name", "required")
-	}
+// AddFamily adds a new family name. A duplicate name is ErrConflict.
+func (s *Store) AddFamily(ctx context.Context, actor, name string) error {
 	name, err := validateFamilyName(name)
 	if err != nil {
 		return err
@@ -131,36 +113,17 @@ func (s *Store) AddFamily(ctx context.Context, args ...any) error {
 }
 
 // RenameFamily renames a family and moves every backend_models.family label
-// that carried the old name to the new one. It accepts (oldName, newName) or
-// (actor, oldName, newName).
-func (s *Store) RenameFamily(ctx context.Context, args ...any) error {
-	var actor, oldName, newName string
-	var strs []string
-	for _, a := range args {
-		if v, ok := a.(string); ok {
-			strs = append(strs, v)
-		}
-	}
-	switch len(strs) {
-	case 2:
-		actor = "system"
-		oldName = strs[0]
-		newName = strs[1]
-	case 3:
-		actor = strs[0]
-		oldName = strs[1]
-		newName = strs[2]
-	default:
-		return Invalid("name", "required")
-	}
+// that carried the old name to the new one.
+func (s *Store) RenameFamily(ctx context.Context, actor, oldName, newName string) error {
 	oldName = strings.TrimSpace(oldName)
 	if oldName == "" {
 		return Invalid("name", "required")
 	}
-	newName, err := validateFamilyName(newName)
+	nm, err := validateFamilyName(newName)
 	if err != nil {
 		return err
 	}
+	newName = nm
 	if oldName == newName {
 		return nil
 	}
@@ -195,34 +158,8 @@ func (s *Store) RenameFamily(ctx context.Context, args ...any) error {
 
 // DeleteFamily removes a family. While a model still carries the label it is
 // refused (ErrConflict) unless confirmed, in which case those labels are
-// cleared first. Accepted forms: (name), (actor, name), (name, confirmed),
-// (actor, name, confirmed).
-func (s *Store) DeleteFamily(ctx context.Context, args ...any) error {
-	actor := "system"
-	var name string
-	confirmed := false
-	var strs []string
-	var bools []bool
-	for _, a := range args {
-		switch v := a.(type) {
-		case string:
-			strs = append(strs, v)
-		case bool:
-			bools = append(bools, v)
-		}
-	}
-	switch len(strs) {
-	case 1:
-		name = strs[0]
-	case 2:
-		actor = strs[0]
-		name = strs[1]
-	default:
-		return Invalid("name", "required")
-	}
-	if len(bools) > 0 {
-		confirmed = bools[0]
-	}
+// cleared first.
+func (s *Store) DeleteFamily(ctx context.Context, actor, name string, confirmed bool) error {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return Invalid("name", "required")
@@ -270,10 +207,8 @@ func (s *Store) FamilyUses(ctx context.Context, name string) ([]FamilyModelRef, 
 		if err := rows.Scan(&r.Backend, &r.Model); err != nil {
 			return nil, err
 		}
-		r2 := r
-		out = append(out, r2)
+		out = append(out, r)
 	}
-	// keep deterministic order
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Backend != out[j].Backend {
 			return out[i].Backend < out[j].Backend
@@ -281,19 +216,6 @@ func (s *Store) FamilyUses(ctx context.Context, name string) ([]FamilyModelRef, 
 		return out[i].Model < out[j].Model
 	})
 	return out, rows.Err()
-}
-
-// FamilyUseNames returns the same pairs as "backend/model" strings.
-func (s *Store) FamilyUseNames(ctx context.Context, name string) ([]string, error) {
-	refs, err := s.FamilyUses(ctx, name)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(refs))
-	for _, r := range refs {
-		out = append(out, r.Backend+"/"+r.Model)
-	}
-	return out, nil
 }
 
 // LoadFamilies returns the family label map keyed by backend and then model.
@@ -317,16 +239,6 @@ func (s *Store) LoadFamilies(ctx context.Context) (map[string]map[string]string,
 	return out, rows.Err()
 }
 
-// LoadFamilyLabels is an alias for LoadFamilies.
-func (s *Store) LoadFamilyLabels(ctx context.Context) (map[string]map[string]string, error) {
-	return s.LoadFamilies(ctx)
-}
-
-// LoadFamilyMap is an alias for LoadFamilies.
-func (s *Store) LoadFamilyMap(ctx context.Context) (map[string]map[string]string, error) {
-	return s.LoadFamilies(ctx)
-}
-
 // LoadFamilyLabelsFlat returns the same labels keyed by "backend\x00model".
 func (s *Store) LoadFamilyLabelsFlat(ctx context.Context) (map[string]string, error) {
 	nested, err := s.LoadFamilies(ctx)
@@ -340,66 +252,4 @@ func (s *Store) LoadFamilyLabelsFlat(ctx context.Context) (map[string]string, er
 		}
 	}
 	return out, nil
-}
-
-// --- aliases for naming compatibility ---
-
-func (s *Store) CreateFamily(ctx context.Context, args ...any) error {
-	return s.AddFamily(ctx, args...)
-}
-
-func (s *Store) NewFamily(ctx context.Context, args ...any) error {
-	return s.AddFamily(ctx, args...)
-}
-
-func (s *Store) AddFamilyName(ctx context.Context, args ...any) error {
-	return s.AddFamily(ctx, args...)
-}
-
-func (s *Store) CreateFamilyName(ctx context.Context, args ...any) error {
-	return s.AddFamily(ctx, args...)
-}
-
-func (s *Store) AddFamilies(ctx context.Context, args ...any) error {
-	return s.AddFamily(ctx, args...)
-}
-
-func (s *Store) RenameFamilyTo(ctx context.Context, args ...any) error {
-	return s.RenameFamily(ctx, args...)
-}
-
-func (s *Store) RenameFamilyName(ctx context.Context, args ...any) error {
-	return s.RenameFamily(ctx, args...)
-}
-
-func (s *Store) DeleteFamilyConfirmed(ctx context.Context, args ...any) error {
-	args = append(args, true)
-	return s.DeleteFamily(ctx, args...)
-}
-
-func (s *Store) DeleteFamilyIfUnused(ctx context.Context, args ...any) error {
-	args = append(args, false)
-	return s.DeleteFamily(ctx, args...)
-}
-
-func (s *Store) UnlabelAndDeleteFamily(ctx context.Context, args ...any) error {
-	args = append(args, true)
-	return s.DeleteFamily(ctx, args...)
-}
-
-func (s *Store) FamilyModels(ctx context.Context, name string) ([]FamilyModelRef, error) {
-	return s.FamilyUses(ctx, name)
-}
-
-// unexported loaders expected by other tasks
-func (s *Store) loadFamilies(ctx context.Context) (map[string]map[string]string, error) {
-	return s.LoadFamilies(ctx)
-}
-
-func (s *Store) loadFamilyLabels(ctx context.Context) (map[string]map[string]string, error) {
-	return s.LoadFamilies(ctx)
-}
-
-func (s *Store) loadFamilyMap(ctx context.Context) (map[string]map[string]string, error) {
-	return s.LoadFamilies(ctx)
 }
