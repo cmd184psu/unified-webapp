@@ -388,8 +388,8 @@ func (a *API) setYOLO(w http.ResponseWriter, r *http.Request) {
 
 // reviewIndependenceForStages recomputes an attempt's review independence using
 // the label-aware resolver. Worker and reviewer backends come from the attempt's
-// stages (which carry backend+model); when a stage backend is unknown the model
-// name is used for that side instead of a label lookup.
+// stages (which carry backend+model); when a stage backend is unknown the
+// model is resolved through Families.Of with an empty backend.
 func reviewIndependenceForStages(families model.Families, at model.Attempt, stages []model.Stage) string {
 	workerBackend, workerModel := "", at.WorkerModel
 	reviewerBackend, reviewerModel := "", at.ReviewerModel
@@ -422,7 +422,7 @@ func reviewIndependenceForStages(families model.Families, at model.Attempt, stag
 		if backend != "" {
 			return families.Of(backend, mdl)
 		}
-		return mdl
+		return families.Of("", mdl)
 	}
 	samePair := false
 	if workerBackend != "" && reviewerBackend != "" {
