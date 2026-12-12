@@ -62,7 +62,7 @@ func TestFamilyDeleteRefusedUntilConfirmed(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE backend_models SET family = 'mistral' WHERE backend = 'b' AND model = 'free-model'`); err != nil {
 		t.Fatal(err)
 	}
-	err := s.DeleteFamily(ctx, "t", "mistral")
+	err := s.DeleteFamily(ctx, "t", "mistral", false)
 	if !errors.Is(err, ErrConflict) {
 		t.Fatalf("refused delete = %v, want ErrConflict", err)
 	}
