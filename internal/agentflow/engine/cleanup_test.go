@@ -101,8 +101,16 @@ func TestAT11_CleanupBreakingVerifyIsRolledBack(t *testing.T) {
 	if got := roles(t, c); got != "worker,verify,reviewer,cleanup,verify,merge" {
 		t.Fatalf("stage chain = %s", got)
 	}
-	if as := c.attempts(0); len(as) != 1 || as[0].Outcome != model.OutcomePassed {
+	if as := c.attempts(0); len(as) != 1 || as[0].Outcome != model.OutcomePassed || as[0].ReviewIndependence != model.IndependenceFamily {
 		t.Fatalf("attempts = %+v", as)
+	}
+	famMap, err := c.st.LoadFamilies(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fams := model.NewFamilies(famMap)
+	if !fams.Has("gpu", "m1") || fams.Of("gpu", "m1") != "claude" || !fams.Has("gpu", "m2") || fams.Of("gpu", "m2") != "openai" {
+		t.Fatalf("explicit labels not kept: %v", famMap)
 	}
 	logs, err := c.st.ListProgress(context.Background(), c.tasks[0].ID, 50)
 	if err != nil || !strings.Contains(strings.Join(logs, "\n"), "cleanup rolled back") {
@@ -125,6 +133,17 @@ func TestAT11_GoodCleanupIsMerged(t *testing.T) {
 	if got := gitT(t, c.repo, "show", ef.IntegrationBranch+":T1.txt"); got != "tidied" {
 		t.Fatalf("merged T1.txt = %q, want the cleaned content", got)
 	}
+	if as := c.attempts(0); len(as) != 1 || as[0].Outcome != model.OutcomePassed || as[0].ReviewIndependence != model.IndependenceFamily {
+		t.Fatalf("attempts = %+v", as)
+	}
+	famMap, err := c.st.LoadFamilies(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fams := model.NewFamilies(famMap)
+	if !fams.Has("gpu", "m1") || fams.Of("gpu", "m1") != "claude" || !fams.Has("gpu", "m2") || fams.Of("gpu", "m2") != "openai" {
+		t.Fatalf("explicit labels not kept: %v", famMap)
+	}
 	if got := roles(t, c); got != "worker,verify,reviewer,cleanup,verify,merge" {
 		t.Fatalf("stage chain = %s", got)
 	}
@@ -141,6 +160,20 @@ func TestAT11_DisabledByDefault(t *testing.T) {
 	c.script(1, reviewPass, nil)
 	c.run()
 	c.waitComplete()
+	if as := c.attempts(0); len(as) != 1 || as[0].Outcome != model.OutcomePassed || as[0].ReviewIndependence != model.IndependenceFamily {
+		t.Fatalf("attempts = %+v", as)
+	}
+	famMap, err := c.st.LoadFamilies(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fams := model.NewFamilies(famMap)
+	if !fams.Has("gpu", "m1") || fams.Of("gpu", "m1") != "claude" {
+		t.Fatalf("explicit label for m1 not kept: %v", famMap)
+	}
+	if !fams.Has("gpu", "m2") || fams.Of("gpu", "m2") != "openai" {
+		t.Fatalf("explicit label for m2 not kept: %v", famMap)
+	}
 	if got := roles(t, c); got != "worker,verify,reviewer,merge" {
 		t.Fatalf("stage chain = %s", got)
 	}
@@ -224,5 +257,160 @@ func TestFR7_RiskyPanelWideningMayUseWorkerFamily(t *testing.T) {
 	waitFor(t, "task passed", func() bool { return c.taskStatus() == model.StatusPassed })
 	if got := strings.Join(c.reviewerStages(), ","); got != "gpt-6:pass,claude-opus:pass" {
 		t.Fatalf("reviewer stages = %s, want gpt-6 then claude-opus (worker's family, which had not reviewed yet)", got)
+	}
+}
+
+// TestCleanupFamiliesResolveLabels proves the resolver keeps explicit labels and
+// falls back to the model name for unlabeled models (FR3/FR4).
+func TestCleanupFamiliesResolveLabels(t *testing.T) {
+	fams := model.NewFamilies(map[string]map[string]string{
+		"gpu": {"m1": "claude", "m2": "openai"},
+	})
+	if !fams.Has("gpu", "m1") {
+		t.Fatal("m1 should carry an explicit label")
+	}
+	if got := fams.Of("gpu", "m1"); got != "claude" {
+		t.Fatalf("m1 = %q, want claude", got)
+	}
+	if got := fams.Label("gpu", "m2"); got != "openai" {
+		t.Fatalf("m2 = %q, want openai", got)
+	}
+	if fams.Has("gpu", "m3") {
+		t.Fatal("m3 should be unlabeled")
+	}
+	if got := fams.Of("gpu", "m3"); got != "m3" {
+		t.Fatalf("m3 = %q, want m3", got)
+	}
+	if got := fams.Get("gpu", "m3"); got != "m3" {
+		t.Fatalf("m3 = %q, want m3", got)
+	}
+	if !fams.SameFamily("gpu", "m1", "gpu", "m1") {
+		t.Fatal("same pair should resolve to the same family")
+	}
+	if fams.SameFamily("gpu", "m1", "gpu", "m2") {
+		t.Fatal("distinct labels should resolve to different families")
+	}
+	if fams.MayReview("gpu", "m1", "gpu", "m1") {
+		t.Fatal("a model must not review itself")
+	}
+	if !fams.MayReview("gpu", "m1", "gpu", "m2") {
+		t.Fatal("distinct families may review")
+	}
+	if got := fams.ReviewIndependence("gpu", "m1", "gpu", "m2"); got != model.IndependenceFamily {
+		t.Fatalf("independence = %q, want %s", got, model.IndependenceFamily)
+	}
+	if got := fams.ReviewIndependence("gpu", "m1", "gpu", "m1"); got != model.IndependenceSameModel {
+		t.Fatalf("independence = %q, want %s", got, model.IndependenceSameModel)
+	}
+}
+
+// TestCleanupReviewerPickSkipsSameFamily proves reviewer selection goes through
+// Families.Of: two models sharing one explicit label (same family, different
+// names) are both skipped in favour of a distinct-family candidate, the
+// author's own pair is excluded, and explicit labels are kept.
+func TestCleanupReviewerPickSkipsSameFamily(t *testing.T) {
+	cands := []store.Candidate{
+		{Backend: "gpu", Model: "m1"},
+		{Backend: "gpu", Model: "m2"},
+		{Backend: "gpu", Model: "m3"},
+	}
+	fams := model.NewFamilies(map[string]map[string]string{
+		"gpu": {"m1": "claude", "m2": "claude", "m3": "openai"},
+	})
+	got, err := chooseReviewer(fams, cands, "m1", "claude", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Model != "m3" {
+		t.Fatalf("chose %s, want m3 (distinct family)", got.Model)
+	}
+	// Self is excluded even when a distinct-family candidate is present.
+	gotSelf, err := chooseReviewer(fams, []store.Candidate{{Backend: "gpu", Model: "m1"}, {Backend: "gpu", Model: "m3"}}, "m1", "claude", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotSelf.Model != "m3" {
+		t.Fatalf("self case: chose %s, want m3", gotSelf.Model)
+	}
+	if !fams.SameFamily("gpu", "m1", "gpu", "m2") {
+		t.Fatal("m1 and m2 should share a family")
+	}
+	if fams.MayReview("gpu", "m1", "gpu", "m2") {
+		t.Fatal("same-family candidate may not review")
+	}
+	if !fams.MayReview("gpu", "m1", "gpu", "m3") {
+		t.Fatal("distinct-family candidate may review")
+	}
+	if _, err := chooseReviewer(fams, []store.Candidate{{Backend: "gpu", Model: "m1"}}, "m1", "claude", false); err == nil || !strings.Contains(err.Error(), "no independent reviewer") {
+		t.Fatalf("self-only pool should be rejected: %v", err)
+	}
+	if c, err := chooseReviewer(fams, []store.Candidate{{Backend: "gpu", Model: "m1"}}, "m1", "claude", true); err != nil || c.Model != "m1" {
+		t.Fatalf("override self: %+v %v", c, err)
+	}
+	got2, err := chooseReviewer(model.Families{}, []store.Candidate{{Backend: "gpu", Model: "m2"}, {Backend: "gpu", Model: "m3"}}, "m1", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got2.Model != "m2" {
+		t.Fatalf("unlabeled chose %s, want m2", got2.Model)
+	}
+	if got := fams.Of("gpu", "m1"); got != "claude" {
+		t.Fatalf("explicit label not kept: %s", got)
+	}
+	if got := fams.Of("gpu", "m2"); got != "claude" {
+		t.Fatalf("explicit label not kept: %s", got)
+	}
+	if !fams.Has("gpu", "m1") || !fams.Has("gpu", "m2") {
+		t.Fatal("explicit labels should be present")
+	}
+}
+
+// TestCleanupLabelCleanupModelsKeepLabels checks the helper's labels survive
+// resolution through Families.Of, including same-family and self cases for the
+// cleanup reviewer pick.
+func TestCleanupLabelCleanupModelsKeepLabels(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.labelCleanupModels(t)
+	b, err := c.st.GetBackend(context.Background(), "gpu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var labels []map[string]string
+	for _, m := range b.Models {
+		labels = append(labels, map[string]string{"backend": "gpu", "model": m.Model, "family": m.Family})
+	}
+	fams := model.NewFamilies(labels)
+	// explicit labels are kept
+	if got := fams.Of("gpu", "m1"); got != "claude" {
+		t.Fatalf("m1 = %q, want claude", got)
+	}
+	if got := fams.Of("gpu", "m2"); got != "openai" {
+		t.Fatalf("m2 = %q, want openai", got)
+	}
+	if !fams.Has("gpu", "m1") || !fams.Has("gpu", "m2") {
+		t.Fatal("explicit labels should be present")
+	}
+	// distinct labels resolve to different families
+	if fams.SameFamily("gpu", "m1", "gpu", "m2") {
+		t.Fatal("m1 and m2 should resolve to different families")
+	}
+	// a model may not review itself
+	if fams.MayReview("gpu", "m1", "gpu", "m1") {
+		t.Fatal("a model must not review itself")
+	}
+	// distinct families may review
+	if !fams.MayReview("gpu", "m1", "gpu", "m2") {
+		t.Fatal("distinct families may review")
+	}
+	// independence badge uses the resolver
+	if got := fams.ReviewIndependence("gpu", "m1", "gpu", "m2"); got != model.IndependenceFamily {
+		t.Fatalf("independence = %q, want %s", got, model.IndependenceFamily)
+	}
+	// unlabeled model resolves to its own name
+	if got := fams.Of("gpu", "m3"); got != "m3" {
+		t.Fatalf("unlabeled m3 = %q, want m3", got)
+	}
+	if fams.Has("gpu", "m3") {
+		t.Fatal("m3 should be unlabeled")
 	}
 }
