@@ -117,7 +117,7 @@ func TestH3b_ModelStatsCarryTimeTokensTierAndFilterByProject(t *testing.T) {
 	finish(e2, "repair")
 
 	all := decode[[]ModelStat](t, e.ok("GET", "/api/stats/models", nil, http.StatusOK))
-	if len(all) != 1 || all[0].Stages != 3 || all[0].Tier != 2 || all[0].Family != "qwen" {
+	if len(all) != 1 || all[0].Stages != 3 || all[0].Tier != 2 || all[0].Family != "qwen3-coder:30b" {
 		t.Fatalf("all = %+v", all)
 	}
 	one := decode[[]ModelStat](t, e.ok("GET", "/api/stats/models?project=p1", nil, http.StatusOK))

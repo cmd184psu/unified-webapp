@@ -4,32 +4,13 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
-	"sort"
 	"testing"
-
-	"cmd184psu/unified-webapp/internal/agentflow/model"
 )
 
-// familiesSeededWant is the set of family names the name table in
-// internal/agentflow/model/family.go knows about, derived from its prefix table
-// so the seed in migration 77 is checked against the same source.
-var familiesSeededWant []string
-
-func init() {
-	seen := map[string]bool{}
-	for _, f := range []struct{ prefix, family string }{
-		{"qwen", "qwen"}, {"qwq", "qwen"}, {"mistral", "mistral"}, {"mixtral", "mistral"}, {"codestral", "mistral"}, {"devstral", "mistral"},
-		{"gpt-oss", "gpt-oss"}, {"gpt", "openai"}, {"o1", "openai"}, {"o3", "openai"}, {"llama", "llama"}, {"deepseek", "deepseek"},
-		{"gemma", "gemma"}, {"phi", "phi"}, {"kimi", "kimi"}, {"claude", "claude"}, {"glm", "glm"}, {"minimax", "minimax"},
-		{"granite", "granite"}, {"command", "cohere"}, {"nemotron", "nemotron"},
-	} {
-		name := model.ModelFamily(f.prefix)
-		if !seen[name] {
-			seen[name] = true
-			familiesSeededWant = append(familiesSeededWant, name)
-		}
-	}
-	sort.Strings(familiesSeededWant)
+// familiesSeededWant is the set of family names seeded by migration 77.
+var familiesSeededWant = []string{
+	"claude", "cohere", "deepseek", "gemma", "glm", "gpt-oss", "granite",
+	"kimi", "llama", "minimax", "mistral", "nemotron", "openai", "phi", "qwen",
 }
 
 // TestMigration77CreatesFamiliesTableAndSeedsNames migrates a copy of an
