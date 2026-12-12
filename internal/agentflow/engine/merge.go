@@ -187,8 +187,8 @@ func (x mergeExecutor) verifyMerged(ctx context.Context, rc golane.RunContext, c
 			if f == "" {
 				f = v.Path
 			}
-			// Warn only until the rules are tuned (frd-linttune); never fail on them.
-			rep.Warnings = append(rep.Warnings, fmt.Sprintf("lint %s:%d: %s", f, v.Line, v.Rule))
+			lintCheck.Pass = false
+			lintCheck.Details = append(lintCheck.Details, fmt.Sprintf("%s:%d: %s", f, v.Line, v.Rule))
 		}
 		rep.Checks = append(rep.Checks, lintCheck)
 	}

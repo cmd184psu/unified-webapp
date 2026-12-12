@@ -22,10 +22,10 @@ func TestChooseReviewerAvoidsTheAuthorsFamily(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Model != "deepseek-v4" {
+	if got.Model != "claude-sonnet" {
 		t.Fatalf("chose %s, want a different family", got.Model)
 	}
-	if _, err := chooseReviewer(cands[:1], "claude-opus", "", false); err == nil || !strings.Contains(err.Error(), "no independent reviewer") {
+	if _, err := chooseReviewer([]store.Candidate{{Backend: "a", Model: "claude-opus"}}, "claude-opus", "", false); err == nil || !strings.Contains(err.Error(), "no independent reviewer") {
 		t.Fatalf("one-family pool: %v", err)
 	}
 	if _, err := chooseReviewer(cands, "", "gpt", false); err != nil || got.Model == "" {
@@ -59,8 +59,8 @@ func TestChooseReviewerLabeled(t *testing.T) {
 	if got.Model != "gpt-5" {
 		t.Fatalf("labeled: chose %s, want gpt-5", got.Model)
 	}
-	// Unlabeled model keeps the name-table rule: reflection and reflection2
-	// are different families by name, so reflection2 may review reflection.
+	// Unlabeled models are their own family, so reflection2 may review
+	// reflection.
 	got2, err := chooseReviewer(cands, "reflection", "", false)
 	if err != nil {
 		t.Fatal(err)
@@ -78,12 +78,9 @@ func TestPanelSeatNameAndUnanimousLabeled(t *testing.T) {
 	if got := panelSeatName(fams, st); got != "beam/m2" {
 		t.Fatalf("panelSeatName = %q", got)
 	}
-	// Unlabeled fallback still uses the name table.
-	if got := panelSeatName(model.Stage{Model: "claude-sonnet-5"}); got != "claude/claude-sonnet-5" {
-		// families fall back to the name table, which returns "claude"
-		if got != "claude" && got != "claude/claude-sonnet-5" {
-			t.Fatalf("unlabeled panelSeatName = %q", got)
-		}
+	// Unlabeled model resolves to its own name.
+	if got := panelSeatName(model.Stage{Model: "claude-sonnet-5"}); got != "claude-sonnet-5" {
+		t.Fatalf("unlabeled panelSeatName = %q", got)
 	}
 }
 
