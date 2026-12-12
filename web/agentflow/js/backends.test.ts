@@ -690,6 +690,7 @@ test('FR5: every model row has a family dropdown fed by the families list, with 
   const sel = field(t.host, 'family');
   eq(sel.childNodes.length, 3, 'empty choice plus the two families');
   eq((sel.childNodes[0] as FakeEl).getAttribute('value'), '', 'first choice is empty');
+  eq((sel.childNodes[0] as FakeEl).textContent, 'self', 'first choice is self');
   field(t.host, 'name').value = 'fam1';
   field(t.host, 'host').value = 'http://127.0.0.1:11434';
   field(t.host, 'model').value = 'qwen';
@@ -710,6 +711,26 @@ test('FR5: every model row has a family dropdown fed by the families list, with 
   eq((t2.bodies.create as BackendInput).models[0].family, '', 'unlabeled sends empty');
   stop();
   stop2();
+});
+
+test('FR5: a Families button opens the families editor', async () => {
+  const t = harness({}, { listFamilies: async () => [] });
+  const stop = t.view.mount();
+  await flush();
+  button(t.host, 'Add backend').click();
+  const btns = findAll(t.host, (e) => e.tagName === 'BUTTON' && e.textContent === 'Families');
+  eq(btns.length, 1, 'exactly one Families button');
+  const body = new FakeEl('BODY');
+  (document as unknown as { body: FakeEl }).body = body;
+  (document as unknown as { addEventListener: () => void }).addEventListener = () => {};
+  (document as unknown as { removeEventListener: () => void }).removeEventListener = () => {};
+  const btn = button(t.host, 'Families');
+  ok(btn !== null, 'families button present');
+  (FakeEl.prototype as unknown as { querySelectorAll: () => FakeEl[] }).querySelectorAll = () => [];
+  btn.click();
+  await flush();
+  ok(byAttr(body, 'data-role', 'families-list').length === 1, 'families editor opened');
+  stop();
 });
 
 void run('agentflow-backends');

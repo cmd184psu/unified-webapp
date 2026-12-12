@@ -176,42 +176,9 @@ var api = {
   clearStrikes: (backend, model, role) => send("POST", "/api/strikes/clear", { backend, model, role }),
   // Families
   listFamilies: (o2) => get("/api/families", o2),
-  addFamily: ((nameOrFamily, o2) => {
-    const body = typeof nameOrFamily === "string" ? { name: nameOrFamily } : nameOrFamily ?? {};
-    return send("POST", "/api/families", body, o2);
-  }),
-  renameFamily: ((oldName, newNameOrOpts, o2) => {
-    let newName = "";
-    let opts = o2;
-    if (typeof newNameOrOpts === "string") {
-      newName = newNameOrOpts;
-    } else if (newNameOrOpts && typeof newNameOrOpts === "object") {
-      const obj = newNameOrOpts;
-      if ("quiet" in obj || "method" in obj || "body" in obj) {
-        opts = obj;
-      } else {
-        newName = String(obj.name ?? obj.new ?? obj.new_name ?? obj.newName ?? obj.to ?? "");
-        opts = o2;
-      }
-    }
-    return send("PATCH", `/api/families/${enc(oldName)}`, { name: newName }, opts);
-  }),
-  deleteFamily: ((name, confirmOrOpts, o2) => {
-    let confirm2 = false;
-    let opts = o2;
-    if (typeof confirmOrOpts === "boolean") {
-      confirm2 = confirmOrOpts;
-    } else if (confirmOrOpts && typeof confirmOrOpts === "object") {
-      const obj = confirmOrOpts;
-      if ("quiet" in obj || "method" in obj || "body" in obj) {
-        opts = obj;
-      } else {
-        confirm2 = Boolean(obj.confirm ?? obj.confirmed ?? obj.force ?? false);
-        opts = o2;
-      }
-    }
-    return send("DELETE", `/api/families/${enc(name)}`, confirm2 ? { confirm: true } : void 0, opts);
-  }),
+  addFamily: (name, o2) => send("POST", "/api/families", { name }, o2),
+  renameFamily: (oldName, newName, o2) => send("PATCH", "/api/families", { old: oldName, new: newName }, o2),
+  deleteFamily: (name, confirm2 = false, o2) => send("DELETE", "/api/families", { name, confirm: confirm2 }, o2),
   // Efforts
   efforts: (slug) => get(`${proj(slug)}/efforts`),
   backlog: (o2) => get("/api/backlog", o2),
@@ -2547,7 +2514,7 @@ var Overview = class {
 };
 
 // web/agentflow/js/backends.ts
-import { confirmDialog as confirmDialog5, showToast as showToast6 } from "/shared/dist/shared.mjs";
+import { confirmDialog as confirmDialog6, showToast as showToast6 } from "/shared/dist/shared.mjs";
 
 // web/agentflow/js/installs.ts
 var defaultInstallDeps = () => ({
@@ -3045,11 +3012,124 @@ var ConfigPanel = class {
   }
 };
 
+// web/agentflow/js/familieslist.ts
+import { confirmDialog as confirmDialog5, openModal as openModal2 } from "/shared/dist/shared.mjs";
+var defaultFamiliesDeps = () => ({
+  listFamilies: () => api.listFamilies({ quiet: true }),
+  addFamily: (name) => api.addFamily(name, { quiet: true }),
+  renameFamily: (oldName, newName) => api.renameFamily(oldName, newName, { quiet: true }),
+  deleteFamily: (name, confirm2 = false) => api.deleteFamily(name, confirm2, { quiet: true }),
+  confirm: (m, label = "Confirm") => confirmDialog5(m, { confirmLabel: label })
+});
+var FamiliesList = class {
+  constructor(deps) {
+    this.deps = deps;
+    this.items = [];
+    this.list = h("div", { class: "wizard-list", attrs: { "data-role": "families" } });
+    this.err = h("div", { class: "field-error", attrs: { role: "alert", hidden: true } });
+    const name = textInput("name", "", { placeholder: "new family name" });
+    this.el = h(
+      "div",
+      { class: "families-list", attrs: { "data-role": "families-list" } },
+      this.err,
+      h(
+        "div",
+        { class: "inline-row" },
+        name,
+        button("Add", () => void this.add(name), { field: "add-family", icon: "add" })
+      ),
+      this.list
+    );
+  }
+  async load() {
+    try {
+      this.items = await this.deps.listFamilies();
+    } catch (err) {
+      this.showError(err);
+      return;
+    }
+    this.render();
+  }
+  render() {
+    replace(this.list, ...this.items.map((f) => this.row(f)));
+  }
+  row(f) {
+    const rename = textInput("rename", f.name);
+    return h(
+      "div",
+      { class: "inline-row", attrs: { "data-family": f.name } },
+      h("code", { text: f.name }),
+      rename,
+      button("Rename", () => void this.rename(f.name, rename), { field: "rename-family", icon: "edit" }),
+      button("Delete", () => void this.remove(f.name), { field: "delete-family", icon: "remove" })
+    );
+  }
+  async add(input) {
+    const name = input.value.trim();
+    if (!name) return;
+    this.clearError();
+    try {
+      await this.deps.addFamily(name);
+    } catch (err) {
+      this.showError(err);
+      return;
+    }
+    input.value = "";
+    await this.load();
+  }
+  async rename(oldName, input) {
+    const newName = input.value.trim();
+    if (!newName || newName === oldName) return;
+    this.clearError();
+    try {
+      await this.deps.renameFamily(oldName, newName);
+    } catch (err) {
+      this.showError(err);
+      return;
+    }
+    await this.load();
+  }
+  async remove(name) {
+    this.clearError();
+    try {
+      await this.deps.deleteFamily(name, false);
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 409)) {
+        this.showError(err);
+        return;
+      }
+      const ask = `Delete family "${name}"? It is in use; its models return to self.`;
+      if (!await this.deps.confirm(ask, "Delete")) return;
+      try {
+        await this.deps.deleteFamily(name, true);
+      } catch (failed) {
+        this.showError(failed);
+        return;
+      }
+    }
+    await this.load();
+  }
+  showError(err) {
+    this.err.textContent = err instanceof Error ? err.message : String(err);
+    this.err.removeAttribute("hidden");
+  }
+  clearError() {
+    this.err.textContent = "";
+    this.err.setAttribute("hidden", "");
+  }
+};
+function openFamiliesList(deps = defaultFamiliesDeps()) {
+  const view = new FamiliesList(deps);
+  const modal = openModal2(view.el, { title: "Families" });
+  void view.load();
+  return modal;
+}
+
 // web/agentflow/js/settings.ts
 import { showToast as showToast5 } from "/shared/dist/shared.mjs";
 
 // web/agentflow/js/dirpicker.ts
-import { openModal as openModal2 } from "/shared/dist/shared.mjs";
+import { openModal as openModal3 } from "/shared/dist/shared.mjs";
 var DirPicker = class {
   constructor(fsDirs, start, onChoose, onCancel) {
     this.fsDirs = fsDirs;
@@ -3120,7 +3200,7 @@ function pickDirectory(start = "", fsDirs = api.fsDirs) {
   return new Promise((resolve) => {
     let picked2 = null;
     const body = h("div", {});
-    const modal = openModal2(body, { title: "Choose a folder", onClose: () => resolve(picked2) });
+    const modal = openModal3(body, { title: "Choose a folder", onClose: () => resolve(picked2) });
     const picker = new DirPicker(fsDirs, start, (p) => {
       picked2 = p;
       modal.close();
@@ -3754,7 +3834,7 @@ var defaultBackendsDeps = () => ({
   renameFamily: api.renameFamily,
   deleteFamily: api.deleteFamily,
   notify: (m) => void showToast6(m, "success"),
-  confirm: (m, label = "Confirm") => confirmDialog5(m, { confirmLabel: label })
+  confirm: (m, label = "Confirm") => confirmDialog6(m, { confirmLabel: label })
 });
 function usedBy(cands, name) {
   const out = /* @__PURE__ */ new Set();
@@ -4031,7 +4111,7 @@ var BackendsView = class {
         max: textInput("max_concurrent", max > 0 ? String(max) : "", { type: "number", placeholder: "no limit" }),
         ctx: textInput("window_tokens", ctx > 0 ? String(ctx) : "", { type: "number", placeholder: "?" }),
         tier: selectInput("tier", TIERS2, String(tier)),
-        family: selectInput("family", [["", ""], ...this.families.map((f) => [f.name, f.name])], family),
+        family: selectInput("family", [["", "self"], ...this.families.map((f) => [f.name, f.name])], family),
         auto: "",
         warn: h("span", { class: "badge badge-warn", text: "no tool support: remove it", attrs: { "data-role": "no-tools", hidden: true, title: "The host says this model cannot make tool calls, which every agentflow role needs. It cannot be saved." } }),
         el: h("div", { class: "inline-row", attrs: { "data-role": "model-row" } })
@@ -4070,6 +4150,7 @@ var BackendsView = class {
     ));
     modelsField.el.appendChild(button("Probe host for models", () => void probe(), { field: "probe-host", icon: "probe" }));
     modelsField.el.appendChild(button("Add model", () => addModel(), { field: "add-model", icon: "add" }));
+    modelsField.el.appendChild(button("Families", () => void this.openFamiliesList(), { field: "families", icon: "edit", word: true }));
     const readBody = () => {
       const body = {
         name: name.value.trim(),
@@ -4138,6 +4219,14 @@ var BackendsView = class {
     );
     if (auto) auto.watch(card);
     return card;
+  }
+  openFamiliesList() {
+    const modal = openFamiliesList(this.deps);
+    const close = modal.close.bind(modal);
+    modal.close = () => {
+      close();
+      void this.refresh("families");
+    };
   }
   retirePanel(b2) {
     const cancel = checkbox("cancel_running", true);
@@ -4828,7 +4917,7 @@ var Activity = class {
 };
 
 // web/agentflow/js/board.ts
-import { confirmDialog as confirmDialog6, copyText as copyText3, showToast as showToast7 } from "/shared/dist/shared.mjs";
+import { confirmDialog as confirmDialog7, copyText as copyText3, showToast as showToast7 } from "/shared/dist/shared.mjs";
 
 // web/agentflow/js/effort-cleanup.ts
 function effortCleanup(ef) {
@@ -4946,7 +5035,7 @@ var defaultBoardDeps = () => ({
   reviewDrySpellEffort: api.reviewDrySpellEffort,
   drySpell: api.drySpell,
   gitCommands: api.gitCommands,
-  confirm: (m, label = "Confirm") => confirmDialog6(m, { confirmLabel: label }),
+  confirm: (m, label = "Confirm") => confirmDialog7(m, { confirmLabel: label }),
   copy: (t) => void copyText3(t),
   notify: (m) => void showToast7(m, "success")
 });
@@ -6288,13 +6377,13 @@ function mountFrd(host, slug) {
 }
 
 // web/agentflow/js/queue.ts
-import { confirmDialog as confirmDialog7, showToast as showToast10 } from "/shared/dist/shared.mjs";
+import { confirmDialog as confirmDialog8, showToast as showToast10 } from "/shared/dist/shared.mjs";
 var defaultQueueDeps = () => ({
   efforts: api.efforts,
   queue: api.queue,
   compile: api.compile,
   approveQueue: api.approveQueue,
-  confirm: (m, label = "Confirm") => confirmDialog7(m, { confirmLabel: label }),
+  confirm: (m, label = "Confirm") => confirmDialog8(m, { confirmLabel: label }),
   notify: (m) => void showToast10(m, "success")
 });
 var list2 = (title, items) => h(
@@ -6468,7 +6557,7 @@ function mountQueue(host, slug) {
 }
 
 // web/agentflow/js/projects.ts
-import { confirmDialog as confirmDialog8, showToast as showToast11 } from "/shared/dist/shared.mjs";
+import { confirmDialog as confirmDialog9, showToast as showToast11 } from "/shared/dist/shared.mjs";
 var defaultProjectDeps = () => ({
   createProject: api.createProject,
   patchProject: api.patchProject,
@@ -6480,7 +6569,7 @@ var defaultProjectDeps = () => ({
   appendProjectCandidates: api.appendProjectCandidates,
   clearProjectCandidates: api.clearProjectCandidates,
   definitionOfDone: api.definitionOfDone,
-  confirm: (m, label = "Confirm") => confirmDialog8(m, { confirmLabel: label }),
+  confirm: (m, label = "Confirm") => confirmDialog9(m, { confirmLabel: label }),
   pickDir: (start) => pickDirectory(start),
   notify: (m) => void showToast11(m, "success"),
   showCommands: defaultUnregisterDeps().showCommands
@@ -7628,7 +7717,7 @@ var SeatTerminalWorkspace = class {
   }
 };
 
-// node_modules/@xterm/xterm/lib/xterm.mjs
+// ../../../../../../node_modules/@xterm/xterm/lib/xterm.mjs
 var zs = Object.defineProperty;
 var Rl = Object.getOwnPropertyDescriptor;
 var Ll = (s15, t) => {
@@ -16742,7 +16831,7 @@ var Dl = class extends D {
   }
 };
 
-// node_modules/@xterm/addon-fit/lib/addon-fit.mjs
+// ../../../../../../node_modules/@xterm/addon-fit/lib/addon-fit.mjs
 var h2 = 2;
 var _ = 1;
 var o = class {
