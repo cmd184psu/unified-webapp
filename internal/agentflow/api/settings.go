@@ -82,6 +82,7 @@ func settingsView(s store.Settings) map[string]any {
 		"notify_command":       s.NotifyCommand,
 		"notify_url":           s.NotifyURL,
 		"resolver_mode":        s.ResolverMode,
+		"lint_mode":            s.LintMode,
 		"auto_allow_files":     onOff(s.AutoAllowFiles),
 		"auto_budget":          onOff(s.AutoBudget),
 		"auto_retry":           onOff(s.AutoRetry),

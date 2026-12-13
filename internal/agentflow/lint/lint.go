@@ -12,130 +12,157 @@ import (
 // diff and returns the resulting findings, each carrying the file, line and
 // rule that produced it (FR1). A language with no adapter is left unchecked
 // rather than reported clean.
+
+type lintDiffParser struct {
+	findings    []Violation
+	currentPath string
+	content     []string
+	inHunk      bool
+	newLine     int
+	hunkRe      *regexp.Regexp
+}
+
+func newLintDiffParser() *lintDiffParser {
+	return &lintDiffParser{
+		findings: []Violation{},
+		hunkRe:   regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`),
+	}
+}
+
+func (p *lintDiffParser) flushCurrent() {
+	if p.currentPath == "" {
+		p.content = nil
+		p.inHunk = false
+		p.newLine = 1
+		return
+	}
+	ex := ExtractorForPath(p.currentPath)
+	if ex != nil {
+		src := strings.Join(p.content, "\n")
+		if len(p.content) > 0 {
+			src += "\n"
+		}
+		facts, err := ex.Extract(p.currentPath, []byte(src))
+		if err == nil {
+			p.findings = append(p.findings, Lint(facts)...)
+		}
+	} else if p.currentPath != "" && ExtractorForPath(p.currentPath) == nil && isLintCodePath(p.currentPath) {
+		p.findings = append(p.findings, Violation{
+			Path:    p.currentPath,
+			File:    p.currentPath,
+			Line:    1,
+			Rule:    "unchecked",
+			Message: "unchecked",
+		})
+	}
+	p.currentPath = ""
+	p.content = nil
+	p.inHunk = false
+	p.newLine = 1
+}
+
+func (p *lintDiffParser) handleNewFileHeader(line string) {
+	if p.currentPath != "" {
+		p.flushCurrent()
+	}
+	pathText := strings.TrimSpace(strings.TrimPrefix(line, "+++ "))
+	if idx := strings.IndexByte(pathText, '\t'); idx >= 0 {
+		pathText = pathText[:idx]
+	}
+	pathText = strings.TrimSpace(pathText)
+	if pathText == "/dev/null" {
+		p.currentPath = ""
+		p.content = nil
+		p.inHunk = false
+		p.newLine = 1
+		return
+	}
+	pathText = strings.TrimPrefix(pathText, "b/")
+	p.currentPath = pathText
+	p.content = nil
+	p.inHunk = false
+	p.newLine = 1
+}
+
+func (p *lintDiffParser) handleHunkHeader(line string) {
+	m := p.hunkRe.FindStringSubmatch(line)
+	if m == nil || p.currentPath == "" {
+		return
+	}
+	start, _ := strconv.Atoi(m[3])
+	p.newLine = start
+	for len(p.content) < p.newLine-1 {
+		p.content = append(p.content, "")
+	}
+	p.inHunk = true
+}
+
+func (p *lintDiffParser) ensureLineSlot() {
+	for len(p.content) < p.newLine-1 {
+		p.content = append(p.content, "")
+	}
+}
+
+func (p *lintDiffParser) handleBodyLine(line string) {
+	prefix := line[0]
+	text := ""
+	if len(line) > 1 {
+		text = line[1:]
+	}
+	switch prefix {
+	case ' ':
+		p.ensureLineSlot()
+		if p.newLine-1 < len(p.content) {
+			p.content[p.newLine-1] = text
+		} else {
+			p.content = append(p.content, text)
+		}
+		p.newLine++
+	case '+':
+		p.ensureLineSlot()
+		if p.newLine-1 < len(p.content) {
+			p.content[p.newLine-1] = text
+		} else {
+			p.content = append(p.content, text)
+		}
+		p.newLine++
+	case '-':
+	case '\\':
+	}
+}
+
+func (p *lintDiffParser) handleLine(line string) {
+	if strings.HasPrefix(line, "diff --git ") {
+		p.flushCurrent()
+		return
+	}
+	if strings.HasPrefix(line, "--- ") {
+		return
+	}
+	if strings.HasPrefix(line, "+++ ") {
+		p.handleNewFileHeader(line)
+		return
+	}
+	if strings.HasPrefix(line, "@@ ") {
+		p.handleHunkHeader(line)
+		return
+	}
+	if !p.inHunk || p.currentPath == "" {
+		return
+	}
+	if line == "" {
+		return
+	}
+	p.handleBodyLine(line)
+}
+
 func LintDiff(diff string) []Violation {
-	findings := []Violation{}
-
-	hunkRe := regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
-
-	lines := strings.Split(diff, "\n")
-	var currentPath string
-	var content []string
-	inHunk := false
-	newLine := 1
-
-	flushCurrent := func() {
-		if currentPath == "" {
-			currentPath = ""
-			content = nil
-			inHunk = false
-			newLine = 1
-			return
-		}
-		ex := ExtractorForPath(currentPath)
-		if ex != nil {
-			src := strings.Join(content, "\n")
-			if len(content) > 0 {
-				src += "\n"
-			}
-			facts, err := ex.Extract(currentPath, []byte(src))
-			if err == nil {
-				findings = append(findings, Lint(facts)...)
-			}
-		} else if currentPath != "" && IsUncheckedPath(currentPath) && isLintCodePath(currentPath) {
-			findings = append(findings, Violation{
-				Path:    currentPath,
-				File:    currentPath,
-				Line:    1,
-				Rule:    "unchecked",
-				Message: "unchecked",
-			})
-		}
-		currentPath = ""
-		content = nil
-		inHunk = false
-		newLine = 1
+	p := newLintDiffParser()
+	for _, line := range strings.Split(diff, "\n") {
+		p.handleLine(line)
 	}
-
-	for _, line := range lines {
-		if strings.HasPrefix(line, "diff --git ") {
-			flushCurrent()
-			continue
-		}
-		if strings.HasPrefix(line, "--- ") {
-			continue
-		}
-		if strings.HasPrefix(line, "+++ ") {
-			if currentPath != "" {
-				flushCurrent()
-			}
-			p := strings.TrimSpace(strings.TrimPrefix(line, "+++ "))
-			if idx := strings.IndexByte(p, '\t'); idx >= 0 {
-				p = p[:idx]
-			}
-			p = strings.TrimSpace(p)
-			if p == "/dev/null" {
-				currentPath = ""
-				content = nil
-				inHunk = false
-				continue
-			}
-			p = strings.TrimPrefix(p, "b/")
-			currentPath = p
-			content = nil
-			inHunk = false
-			newLine = 1
-			continue
-		}
-		if strings.HasPrefix(line, "@@ ") {
-			m := hunkRe.FindStringSubmatch(line)
-			if m != nil && currentPath != "" {
-				start, _ := strconv.Atoi(m[3])
-				newLine = start
-				for len(content) < newLine-1 {
-					content = append(content, "")
-				}
-				inHunk = true
-			}
-			continue
-		}
-		if !inHunk || currentPath == "" {
-			continue
-		}
-		if line == "" {
-			continue
-		}
-		prefix := line[0]
-		text := ""
-		if len(line) > 1 {
-			text = line[1:]
-		}
-		switch prefix {
-		case ' ':
-			for len(content) < newLine-1 {
-				content = append(content, "")
-			}
-			if newLine-1 < len(content) {
-				content[newLine-1] = text
-			} else {
-				content = append(content, text)
-			}
-			newLine++
-		case '+':
-			for len(content) < newLine-1 {
-				content = append(content, "")
-			}
-			if newLine-1 < len(content) {
-				content[newLine-1] = text
-			} else {
-				content = append(content, text)
-			}
-			newLine++
-		case '-':
-		case '\\':
-		}
-	}
-	flushCurrent()
-	return findings
+	p.flushCurrent()
+	return p.findings
 }
 
 func LintDiffBytes(diff []byte) []Violation { return LintDiff(string(diff)) }
@@ -176,15 +203,3 @@ func ruleDuplicateHandler(f FileFacts) []Violation {
 	}
 	return out
 }
-
-func init() {
-	AllRules = append(AllRules, ruleDuplicateHandler)
-}
-
-type Linter struct{}
-
-func NewLinter() *Linter                     { return &Linter{} }
-func New() *Linter                           { return &Linter{} }
-func (Linter) Lint(diff string) []Violation  { return LintDiff(diff) }
-func (Linter) Run(diff string) []Violation   { return LintDiff(diff) }
-func (Linter) Check(diff string) []Violation { return LintDiff(diff) }

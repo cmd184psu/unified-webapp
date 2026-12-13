@@ -38,7 +38,7 @@ func TestExceptionsRejectAddedEntries(t *testing.T) {
 	if !RejectsAddedEntries(base, added) {
 		t.Fatal("expected added entry rejection")
 	}
-	if err := CheckExceptionChanges(base, added); err == nil {
+	if err := CheckExceptionChanges(nil, base, added); err == nil {
 		t.Fatal("expected rejection of added entry")
 	}
 }
@@ -66,7 +66,7 @@ func TestExceptionsAllowApprovedAddedEntries(t *testing.T) {
 	if RejectsAddedEntries(base, added) {
 		t.Fatal("expected approved added entry to be allowed")
 	}
-	if err := CheckExceptionChanges(base, added); err != nil {
+	if err := CheckExceptionChanges(nil, base, added); err != nil {
 		t.Fatalf("expected no rejection, got %v", err)
 	}
 }

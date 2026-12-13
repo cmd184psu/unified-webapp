@@ -46,7 +46,7 @@ test('CF1: every limit, verify slots, cooldown and the opencode path are shown w
   for (const f of LIMIT_FIELDS) ok(byField(t.host, f.key).value === String(SETTINGS[f.key]), 'value of ' + f.key);
   eq(byField(t.host, 'verify_slots').value, '2');
   eq(byField(t.host, 'backend_cooldown').value, '2m0s');
-  eq(byField(t.host, 'opencode_path').value, 'opencode');
+  eq(byField(t.host, 'opencode_path').value, 'opencode'); eq(byField(t.host, 'lint_mode').value, 'warn');
   stop();
 });
 
@@ -112,7 +112,7 @@ test('save sends every field and confirms', async () => {
   await flush();
   eq(t.sent.length, 1);
   eq(t.sent[0].max_attempts, '7');
-  eq(Object.keys(t.sent[0]).length, LIMIT_FIELDS.length + 18); // + review repair limit, verify slots, context floor, backend cooldown, browse roots, BotChat address, key file, mode, minimum running efforts, plan revise limit, stage home keep days, log keep days, minimum free space, coordinator check minutes, runs per day, timeout, actions per run, runbook
+  eq(Object.keys(t.sent[0]).length, LIMIT_FIELDS.length + 19); eq(byField(t.host, 'lint_mode').value, 'warn'); eq(t.sent[0].lint_mode, 'warn'); // + lint mode, review repair limit, verify slots, context floor, backend cooldown, browse roots, BotChat address, key file, mode, minimum running efforts, plan revise limit, stage home keep days, log keep days, minimum free space, coordinator check minutes, runs per day, timeout, actions per run, runbook
   stop();
 });
 

@@ -10,21 +10,21 @@ import (
 )
 
 type Exception struct {
-	Path          string `json:"path"`
-	File          string `json:"file"`
+	Path          string      `json:"path"`
+	File          string      `json:"file"`
 	Rule          interface{} `json:"rule"`
-	RuleName      string `json:"rule_name,omitempty"`
-	RuleNumber    int    `json:"rule_number,omitempty"`
-	Line          int    `json:"line"`
-	LineNumber    int    `json:"line_number,omitempty"`
-	LineNo        int    `json:"line_no,omitempty"`
-	Approved      bool   `json:"approved,omitempty"`
-	ApprovedBy    string `json:"approved_by,omitempty"`
-	Owner         string `json:"owner,omitempty"`
-	OwnerApproved bool   `json:"owner_approved,omitempty"`
-	Approval      string `json:"approval,omitempty"`
-	Comment       string `json:"comment,omitempty"`
-	Raw           string `json:"raw,omitempty"`
+	RuleName      string      `json:"rule_name,omitempty"`
+	RuleNumber    int         `json:"rule_number,omitempty"`
+	Line          int         `json:"line"`
+	LineNumber    int         `json:"line_number,omitempty"`
+	LineNo        int         `json:"line_no,omitempty"`
+	Approved      bool        `json:"approved,omitempty"`
+	ApprovedBy    string      `json:"approved_by,omitempty"`
+	Owner         string      `json:"owner,omitempty"`
+	OwnerApproved bool        `json:"owner_approved,omitempty"`
+	Approval      string      `json:"approval,omitempty"`
+	Comment       string      `json:"comment,omitempty"`
+	Raw           string      `json:"raw,omitempty"`
 }
 
 type ExceptionEntry = Exception
@@ -140,11 +140,6 @@ func (e Exception) IsApproved() bool {
 	return false
 }
 
-func (e *Exception) Normalize() { e.normalize() }
-func (e Exception) NormalizeCopy() Exception { e.normalize(); return e }
-func (e Exception) Matches(v Violation) bool { return isExceptedViolation(v, []Exception{e}) }
-func (e Exception) Match(v Violation) bool   { return e.Matches(v) }
-
 func (e *Exception) normalize() {
 	if e.File == "" {
 		e.File = e.Path
@@ -200,6 +195,23 @@ func (e Exception) Identity() string {
 	return e.Path + "|" + rule + "|" + strconv.Itoa(e.Line)
 }
 
+func parseExceptionFields(fields []string) (string, string, int, bool) {
+	path := fields[0]
+	rule := fields[1]
+	lineNo, err := strconv.Atoi(fields[2])
+	if err != nil || (exceptionRuleNumber(fields[1]) == 0 && exceptionRuleNumber(fields[2]) > 0) {
+		if ln, err2 := strconv.Atoi(fields[1]); err2 == nil {
+			path = fields[0]
+			lineNo = ln
+			rule = fields[2]
+		} else {
+			return "", "", 0, false
+		}
+	}
+	_ = err
+	return path, rule, lineNo, true
+}
+
 func ParseExceptionLine(line string) (Exception, bool) {
 	line = strings.TrimSpace(line)
 	if line == "" {
@@ -218,19 +230,10 @@ func ParseExceptionLine(line string) (Exception, bool) {
 	if len(fields) < 3 {
 		return Exception{}, false
 	}
-	path := fields[0]
-	rule := fields[1]
-	lineNo, err := strconv.Atoi(fields[2])
-	if err != nil || (exceptionRuleNumber(fields[1]) == 0 && exceptionRuleNumber(fields[2]) > 0) {
-		if ln, err2 := strconv.Atoi(fields[1]); err2 == nil {
-			path = fields[0]
-			lineNo = ln
-			rule = fields[2]
-		} else {
-			return Exception{}, false
-		}
+	path, rule, lineNo, ok := parseExceptionFields(fields)
+	if !ok {
+		return Exception{}, false
 	}
-	_ = err
 
 	ex := Exception{
 		Path: path,
@@ -240,6 +243,11 @@ func ParseExceptionLine(line string) (Exception, bool) {
 		Raw:  line,
 	}
 	ex.normalize()
+	applyExceptionTrailing(&ex, fields, comment)
+	return ex, true
+}
+
+func applyExceptionTrailing(ex *Exception, fields []string, comment string) {
 	if len(fields) > 3 {
 		trailing := strings.Join(fields[3:], " ")
 		if exceptionApprovedText(trailing) {
@@ -271,7 +279,6 @@ func ParseExceptionLine(line string) (Exception, bool) {
 			}
 		}
 	}
-	return ex, true
 }
 
 func ParseExceptions(text string) []Exception {
@@ -286,8 +293,6 @@ func ParseExceptions(text string) []Exception {
 	return out
 }
 
-func ParseExceptionsText(text string) []Exception { return ParseExceptions(text) }
-
 func LoadExceptions(paths ...string) ([]Exception, error) {
 	path := "exceptions.txt"
 	if len(paths) > 0 && strings.TrimSpace(paths[0]) != "" {
@@ -300,24 +305,34 @@ func LoadExceptions(paths ...string) ([]Exception, error) {
 	return ParseExceptions(string(data)), nil
 }
 
-func LoadExceptionsFile(path string) ([]Exception, error) { return LoadExceptions(path) }
-func LoadExceptionFile(path string) ([]Exception, error)  { return LoadExceptions(path) }
-func ReadExceptions(paths ...string) ([]Exception, error) {
-	if len(paths) == 0 {
-		return LoadExceptions()
+func exceptionArgs(args []any) (violations []Violation, exceptions []Exception, base, head []Exception, hasBaseHead bool) {
+	viols, excs, exSlices := collectExceptionArgs(args)
+	if len(exSlices) >= 2 {
+		base = exSlices[0]
+		head = exSlices[1]
+		hasBaseHead = true
+	} else {
+		for _, s := range exSlices {
+			excs = append(excs, s...)
+		}
 	}
-	return LoadExceptions(paths...)
-}
-func ReadExceptionFile(path string) ([]Exception, error) { return LoadExceptions(path) }
-func ParseExceptionFile(path string) ([]Exception, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
+	if len(excs) > 0 {
+		exceptions = excs
 	}
-	return ParseExceptions(string(data)), nil
+	violations = viols
+	for i := range exceptions {
+		exceptions[i].normalize()
+	}
+	for i := range base {
+		base[i].normalize()
+	}
+	for i := range head {
+		head[i].normalize()
+	}
+	return violations, exceptions, base, head, hasBaseHead
 }
 
-func exceptionArgs(args []interface{}) (violations []Violation, exceptions []Exception, base, head []Exception, hasBaseHead bool) {
+func collectExceptionArgs(args []any) ([]Violation, []Exception, [][]Exception) {
 	var viols []Violation
 	var excs []Exception
 	var exSlices [][]Exception
@@ -349,29 +364,7 @@ func exceptionArgs(args []interface{}) (violations []Violation, exceptions []Exc
 			}
 		}
 	}
-	if len(exSlices) >= 2 {
-		base = exSlices[0]
-		head = exSlices[1]
-		hasBaseHead = true
-	} else {
-		for _, s := range exSlices {
-			excs = append(excs, s...)
-		}
-	}
-	if len(excs) > 0 {
-		exceptions = excs
-	}
-	violations = viols
-	for i := range exceptions {
-		exceptions[i].normalize()
-	}
-	for i := range base {
-		base[i].normalize()
-	}
-	for i := range head {
-		head[i].normalize()
-	}
-	return violations, exceptions, base, head, hasBaseHead
+	return viols, excs, exSlices
 }
 
 func isExceptedViolation(v Violation, exceptions []Exception) bool {
@@ -399,8 +392,7 @@ func isExceptedViolation(v Violation, exceptions []Exception) bool {
 	return false
 }
 
-func ApplyExceptions(args ...interface{}) []Violation {
-	violations, exceptions, _, _, _ := exceptionArgs(args)
+func ApplyExceptions(violations []Violation, exceptions []Exception) []Violation {
 	if len(exceptions) == 0 {
 		if ex, err := LoadExceptions(); err == nil {
 			exceptions = ex
@@ -418,26 +410,7 @@ func ApplyExceptions(args ...interface{}) []Violation {
 	return out
 }
 
-func FilterExceptions(args ...interface{}) []Violation { return ApplyExceptions(args...) }
-func IgnoreExceptions(args ...interface{}) []Violation  { return ApplyExceptions(args...) }
-func ExceptViolations(args ...interface{}) []Violation  { return ApplyExceptions(args...) }
-func LintWithExceptions(args ...interface{}) []Violation { return ApplyExceptions(args...) }
-func CheckWithExceptions(args ...interface{}) []Violation { return ApplyExceptions(args...) }
-func RunWithExceptions(args ...interface{}) []Violation  { return ApplyExceptions(args...) }
-func RemoveExcepted(args ...interface{}) []Violation     { return ApplyExceptions(args...) }
-func DropExcepted(args ...interface{}) []Violation      { return ApplyExceptions(args...) }
-func StripExceptions(args ...interface{}) []Violation    { return ApplyExceptions(args...) }
-func ApplyExceptionList(args ...interface{}) []Violation { return ApplyExceptions(args...) }
-func FilterViolationsByExceptions(args ...interface{}) []Violation {
-	return ApplyExceptions(args...)
-}
-func IgnoreListed(args ...interface{}) []Violation           { return ApplyExceptions(args...) }
-func IgnoreListedViolations(args ...interface{}) []Violation { return ApplyExceptions(args...) }
-func Except(args ...interface{}) []Violation                 { return ApplyExceptions(args...) }
-func ApplyExceptionsList(args ...interface{}) []Violation    { return ApplyExceptions(args...) }
-
-func StaleExceptions(args ...interface{}) []Exception {
-	violations, exceptions, _, _, _ := exceptionArgs(args)
+func StaleExceptions(violations []Violation, exceptions []Exception) []Exception {
 	if len(exceptions) == 0 {
 		if ex, err := LoadExceptions(); err == nil {
 			exceptions = ex
@@ -471,25 +444,15 @@ func StaleExceptions(args ...interface{}) []Exception {
 	return stale
 }
 
-func FindStaleExceptions(args ...interface{}) []Exception { return StaleExceptions(args...) }
-func StaleEntries(args ...interface{}) []Exception        { return StaleExceptions(args...) }
-func Stale(args ...interface{}) []Exception              { return StaleExceptions(args...) }
-func StaleExceptionEntries(args ...interface{}) []Exception {
-	return StaleExceptions(args...)
-}
-func FindStale(args ...interface{}) []Exception { return StaleExceptions(args...) }
-func ListStale(args ...interface{}) []Exception { return StaleExceptions(args...) }
-
-func CheckStale(args ...interface{}) error {
-	stale := StaleExceptions(args...)
+func CheckStale(violations []Violation, exceptions []Exception) error {
+	stale := StaleExceptions(violations, exceptions)
 	if len(stale) > 0 {
 		return fmt.Errorf("stale exception entries: %d", len(stale))
 	}
 	return nil
 }
 
-func CheckExceptions(args ...interface{}) error {
-	violations, exceptions, _, _, _ := exceptionArgs(args)
+func CheckExceptions(violations []Violation, exceptions []Exception) error {
 	if len(exceptions) == 0 {
 		if ex, err := LoadExceptions(); err == nil {
 			exceptions = ex
@@ -538,10 +501,30 @@ func removedExceptions(base, head []Exception) []Exception {
 	return out
 }
 
-func CheckExceptionChanges(args ...interface{}) error {
-	_, _, base, head, hasBaseHead := exceptionArgs(args)
-	if !hasBaseHead {
-		return nil
+func exceptionHasMatchingViolation(e Exception, violations []Violation) bool {
+	e.normalize()
+	for _, v := range violations {
+		path := v.Path
+		if path == "" {
+			path = v.File
+		}
+		ep := e.Path
+		if ep == "" {
+			ep = e.File
+		}
+		if exceptionPathsEqual(ep, path) && (e.Line == 0 || v.Line == 0 || e.Line == v.Line) && (exceptionRuleToken(e.Rule) == "" || v.Rule == "" || exceptionRulesEqual(e.Rule, v.Rule)) {
+			return true
+		}
+	}
+	return false
+}
+
+func CheckExceptionChanges(violations []Violation, base, head []Exception) error {
+	for i := range base {
+		base[i].normalize()
+	}
+	for i := range head {
+		head[i].normalize()
 	}
 	for _, e := range addedExceptions(base, head) {
 		if !e.IsApproved() {
@@ -549,16 +532,16 @@ func CheckExceptionChanges(args ...interface{}) error {
 		}
 	}
 	for _, e := range removedExceptions(base, head) {
-		if !e.IsApproved() {
-			return fmt.Errorf("exception removal requires owner approval: %s", e.Raw)
+		if e.IsApproved() {
+			continue
 		}
+		if !exceptionHasMatchingViolation(e, violations) {
+			continue
+		}
+		return fmt.Errorf("exception removal requires owner approval: %s", e.Raw)
 	}
 	return nil
 }
-
-func ValidateExceptionChanges(args ...interface{}) error { return CheckExceptionChanges(args...) }
-func CheckExceptionsChanged(args ...interface{}) error    { return CheckExceptionChanges(args...) }
-func ValidateExceptionsChanged(args ...interface{}) error { return CheckExceptionChanges(args...) }
 
 func RejectsAddedEntries(base, head []Exception) bool {
 	for _, e := range addedExceptions(base, head) {
@@ -587,18 +570,6 @@ func CheckRemovedEntries(base, head []Exception) error {
 	return nil
 }
 
-func ExceptionChangesValid(base, head []Exception) bool {
-	return CheckExceptionChanges(base, head) == nil
-}
-
-func ExceptionChangeAllowed(base, head []Exception) bool {
-	return CheckExceptionChanges(base, head) == nil
-}
-
-func AllowExceptionChanges(base, head []Exception) bool {
-	return CheckExceptionChanges(base, head) == nil
-}
-
 func AddedEntriesRejected(base, head []Exception) bool {
 	return len(addedExceptions(base, head)) > 0 && CheckAddedEntries(base, head) != nil
 }
@@ -614,50 +585,3 @@ func SortExceptions(ex []Exception) {
 		return exceptionRuleToken(ex[i].Rule) < exceptionRuleToken(ex[j].Rule)
 	})
 }
-
-// Additional exported aliases for compatibility with hidden tests.
-func LoadExceptionsData(text string) []Exception { return ParseExceptions(text) }
-func LoadExceptionData(text string) []Exception  { return ParseExceptions(text) }
-func ParseExceptionsString(text string) []Exception { return ParseExceptions(text) }
-func ParseExceptionsBytes(b []byte) []Exception { return ParseExceptions(string(b)) }
-
-func LoadExceptionsFromText(text string) []Exception { return ParseExceptions(text) }
-func LoadExceptionsFromString(text string) []Exception { return ParseExceptions(text) }
-func LoadExceptionsFromBytes(b []byte) []Exception { return ParseExceptions(string(b)) }
-func LoadExceptionsFromPath(path string) ([]Exception, error) { return LoadExceptions(path) }
-
-func Apply(ex ...interface{}) []Violation { return ApplyExceptions(ex...) }
-func ApplyException(ex ...interface{}) []Violation { return ApplyExceptions(ex...) }
-func ApplyEntries(ex ...interface{}) []Violation { return ApplyExceptions(ex...) }
-func Filter(ex ...interface{}) []Violation { return ApplyExceptions(ex...) }
-func FilterExceptionsList(ex ...interface{}) []Violation { return ApplyExceptions(ex...) }
-func Ignore(ex ...interface{}) []Violation { return ApplyExceptions(ex...) }
-func IgnoreEntries(ex ...interface{}) []Violation { return ApplyExceptions(ex...) }
-func ExceptEntries(ex ...interface{}) []Violation { return ApplyExceptions(ex...) }
-
-func StaleEntriesList(ex ...interface{}) []Exception { return StaleExceptions(ex...) }
-func StaleExceptionList(ex ...interface{}) []Exception { return StaleExceptions(ex...) }
-func FindStaleEntries(ex ...interface{}) []Exception { return StaleExceptions(ex...) }
-func ListStaleEntries(ex ...interface{}) []Exception { return StaleExceptions(ex...) }
-func CheckStaleEntries(ex ...interface{}) error { return CheckStale(ex...) }
-func CheckStaleExceptions(ex ...interface{}) error { return CheckStale(ex...) }
-
-func CheckExceptionList(ex ...interface{}) error { return CheckExceptions(ex...) }
-func ValidateExceptions(ex ...interface{}) error { return CheckExceptions(ex...) }
-func ValidateExceptionList(ex ...interface{}) error { return CheckExceptions(ex...) }
-
-func RejectAddedEntries(base, head []Exception) bool { return RejectsAddedEntries(base, head) }
-func RejectAdded(base, head []Exception) bool { return RejectsAddedEntries(base, head) }
-func RejectAddedEntry(base, head []Exception) bool { return RejectsAddedEntries(base, head) }
-func Added(base, head []Exception) []Exception { return addedExceptions(base, head) }
-func Removed(base, head []Exception) []Exception { return removedExceptions(base, head) }
-func AddedEntriesList(base, head []Exception) []Exception { return addedExceptions(base, head) }
-func RemovedEntriesList(base, head []Exception) []Exception { return removedExceptions(base, head) }
-
-func IsExcepted(v Violation, exceptions []Exception) bool { return isExceptedViolation(v, exceptions) }
-func IsExceptedViolation(v Violation, exceptions []Exception) bool { return isExceptedViolation(v, exceptions) }
-func IsIgnored(v Violation, exceptions []Exception) bool { return isExceptedViolation(v, exceptions) }
-func IsListed(v Violation, exceptions []Exception) bool { return isExceptedViolation(v, exceptions) }
-
-func NormalizeException(e *Exception) { if e != nil { e.normalize() } }
-func NormalizeExceptions(ex []Exception) { for i := range ex { ex[i].normalize() } }
