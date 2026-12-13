@@ -2,6 +2,7 @@
 package lint
 
 import (
+	"bytes"
 	"path/filepath"
 	"strings"
 
@@ -156,6 +157,43 @@ func (CssAdapter) Extract(path string, src []byte) (FileFacts, error) {
 		}
 	}
 	walkCalls(root)
+
+	// CSS declarations as style attributes for the style-attribute rule.
+	var walkDeclarations func(n *gts.Node)
+	walkDeclarations = func(n *gts.Node) {
+		if n == nil {
+			return
+		}
+		if bt.NodeType(n) == "declaration" {
+			text := strings.TrimSpace(bt.NodeText(n))
+			if text != "" {
+				facts.StyleAttributes = append(facts.StyleAttributes, text)
+			}
+		}
+		for i := 0; i < n.ChildCount(); i++ {
+			walkDeclarations(n.Child(i))
+		}
+	}
+	walkDeclarations(root)
+
+	// Line counts for the long-file rule.
+	lines := 0
+	if len(src) == 0 {
+		lines = 0
+	} else {
+		lines = bytes.Count(src, []byte("\n"))
+		if src[len(src)-1] != '\n' {
+			lines++
+		}
+		if lines == 0 {
+			lines = 1
+		}
+	}
+	facts.Lines = lines
+	facts.LineCount = lines
+	facts.TotalLines = lines
+	facts.FileLines = lines
+	facts.NLines = lines
 
 	return facts, nil
 }
