@@ -11,8 +11,6 @@ import (
 	"strconv"
 	"strings"
 
-	agentflowlint "cmd184psu/unified-webapp/internal/agentflow/lint"
-
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
@@ -179,18 +177,12 @@ func (x mergeExecutor) verifyMerged(ctx context.Context, rc golane.RunContext, c
 	dotnet := model.HasToolchain(c.task.TaskDef, model.ToolchainDotnet)
 	results, err := e.feedback(ctx, c, &rep, intWT, admin, filepath.Join(e.StageDir(st.ID), "home"), st.ID, set, c.touchedFiles(), toolchains, dotnet)
 	// Carry diff-lint findings on the merged tree into the report, with file,
-	// line and rule, so a post-merge repair prompt names them.
-	if diff, derr := e.deps.Git.Diff(ctx, c.proj.RepoPath, intWT, baseCommit, 0); derr == nil {
-		lintCheck := verify.Check{Name: verify.CheckLint, Pass: true}
-		for _, v := range agentflowlint.LintDiff(diff) {
-			f := v.File
-			if f == "" {
-				f = v.Path
-			}
-			// Warn only until the rules are tuned (frd-linttune); never fail on them.
-			rep.Warnings = append(rep.Warnings, fmt.Sprintf("lint %s:%d: %s", f, v.Line, v.Rule))
-		}
+	// line and rule, so a post-merge repair prompt names them. Honour the
+	// worktree's exceptions list and lint_mode the same way task verify does.
+	lintCheck, lintWarnings, ran := verify.LintCheck(ctx, intWT, admin, baseCommit, c.touchedFiles(), set.LintMode)
+	if ran {
 		rep.Checks = append(rep.Checks, lintCheck)
+		rep.Warnings = append(rep.Warnings, lintWarnings...)
 	}
 	rep.Finalize()
 	return rep, results, err

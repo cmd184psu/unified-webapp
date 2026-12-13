@@ -77,7 +77,7 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 	}
 	rep, err := verify.Structural(ctx, verify.Input{
 		Worktree: c.att.Worktree, GitDir: admin, BaseCommit: strings.TrimSpace(string(base)), FilesTouched: c.task.FilesTouched,
-		OwnedByOthers: others, NoChangesReason: c.noChangesReason(),
+		OwnedByOthers: others, NoChangesReason: c.noChangesReason(), LintMode: set.LintMode,
 	})
 	if err != nil {
 		return StageResult{}, err

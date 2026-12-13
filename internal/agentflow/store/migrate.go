@@ -132,6 +132,7 @@ var migrations = []migration{
 	{81, migration81SQL},
 	{82, migration82SQL},
 	{83, migration83SQL},
+	{84, "INSERT OR IGNORE INTO settings (key, value) VALUES ('lint_mode', 'warn');"},
 }
 
 // migration78SQL (AF-??) adds the effort review-dry-spell column: the family

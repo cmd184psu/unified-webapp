@@ -71,20 +71,25 @@ func ruleTooManyParameters(f FileFacts) []Violation {
 	return out
 }
 
-// ruleLongClosure flags closures whose span exceeds MaxClosureLines.
+// ruleLongClosure flags closures whose span exceeds MaxClosureLines, except
+// the event-handler, sort and stdlib callbacks D1 permits.
 func ruleLongClosure(f FileFacts) []Violation {
 	var out []Violation
 	for _, c := range f.Closures {
 		lines := c.EndLine - c.StartLine + 1
-		if lines > MaxClosureLines {
-			out = append(out, Violation{
-				Path:    f.Path,
-				File:    f.Path,
-				Line:    c.StartLine,
-				Rule:    "long-closure",
-				Message: "closure spans too many lines",
-			})
+		if lines <= MaxClosureLines {
+			continue
 		}
+		if allowedClosureCallee(c) {
+			continue
+		}
+		out = append(out, Violation{
+			Path:    f.Path,
+			File:    f.Path,
+			Line:    c.StartLine,
+			Rule:    "long-closure",
+			Message: "closure spans too many lines",
+		})
 	}
 	return out
 }
@@ -427,65 +432,103 @@ func paramName(p string) string {
 func ruleSingleCallWrapper(f FileFacts) []Violation {
 	var out []Violation
 	for _, fn := range f.Functions {
-		if len(fn.Calls) != 1 {
-			continue
+		if forwardsParametersUnchanged(fn) {
+			out = append(out, Violation{Path: f.Path, File: f.Path, Line: fn.StartLine, Rule: "single-call-wrapper", Message: "single-call wrapper"})
 		}
-		// D1 requires the body to call another function with the same
-		// arguments: the forwarded argument list must equal the function's
-		// parameter list. Without argument information (or a mismatch) there
-		// is no violation.
-		if fn.Arguments == nil {
-			continue
-		}
-		if len(fn.Parameters) != len(fn.Arguments) {
-			continue
-		}
-		ok := true
-		for i := range fn.Parameters {
-			if paramName(fn.Parameters[i]) != strings.TrimSpace(fn.Arguments[i]) {
-				ok = false
-				break
-			}
-		}
-		if !ok {
-			continue
-		}
-		out = append(out, Violation{Path: f.Path, File: f.Path, Line: fn.StartLine, Rule: "single-call-wrapper", Message: "single-call wrapper"})
 	}
 	return out
+}
+
+// forwardsParametersUnchanged reports whether fn's body is a single call that
+// passes the function's own parameters through unchanged. A body that converts
+// an argument, wraps an error or fixes arguments is not a wrapper.
+func forwardsParametersUnchanged(fn Function) bool {
+	if len(fn.Calls) != 1 || len(fn.Assigned) > 0 {
+		return false
+	}
+	if len(fn.Parameters) != len(fn.Arguments) {
+		return false
+	}
+	for i := range fn.Parameters {
+		if paramName(fn.Parameters[i]) != strings.TrimSpace(fn.Arguments[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// functionalChainMethods are the higher-order methods whose chaining D1
+// forbids (map, filter, reduce and equivalents). Ordinary method chains and
+// builders do not count.
+var functionalChainMethods = map[string]bool{
+	"map": true, "filter": true, "reduce": true, "reduceright": true,
+	"flatmap": true, "foreach": true, "find": true, "some": true,
+	"every": true, "fold": true, "foldleft": true, "foldright": true,
+	"scan": true, "collect": true, "transform": true, "select": true,
+	"where": true, "aggregate": true, "filtermap": true,
+}
+
+// functionalChainCount counts the functional calls in a dotted chain. A chain
+// is only a call chain when it holds three or more of them.
+func functionalChainCount(chain string) int {
+	count := 0
+	for _, part := range strings.Split(strings.ToLower(chain), ".") {
+		name := strings.TrimSpace(part)
+		if idx := strings.IndexAny(name, "(< "); idx >= 0 {
+			name = strings.TrimSpace(name[:idx])
+		}
+		if functionalChainMethods[name] {
+			count++
+		}
+	}
+	return count
+}
+
+// functionMakesFunctionalChain reports whether fn calls a chain of three or
+// more functional calls.
+func functionMakesFunctionalChain(fn Function) bool {
+	for _, call := range fn.Calls {
+		if functionalChainCount(call) >= 3 {
+			return true
+		}
+	}
+	return false
 }
 
 func ruleCallChains(f FileFacts) []Violation {
 	var out []Violation
 	for _, c := range f.CallExpressions {
-		if strings.Count(c.Callee, ".") >= 2 {
+		if functionalChainCount(c.Callee) >= 3 {
 			line := c.Line
 			if line == 0 {
 				line = 1
 			}
-			out = append(out, Violation{Path: f.Path, File: f.Path, Line: line, Rule: "call-chains", Message: "3-call chain"})
+			out = append(out, chainViolation(f, line))
 		}
 	}
 	for _, ch := range f.CallChains {
-		if strings.TrimSpace(ch) != "" {
-			out = append(out, Violation{Path: f.Path, File: f.Path, Line: firstLine(f), Rule: "call-chains", Message: "3-call chain"})
+		if functionalChainCount(ch) >= 3 {
+			out = append(out, chainViolation(f, firstLine(f)))
 			break
 		}
 	}
 	for _, fn := range f.Functions {
-		for _, call := range fn.Calls {
-			if strings.Count(call, ".") >= 2 {
-				out = append(out, Violation{Path: f.Path, File: f.Path, Line: fn.StartLine, Rule: "call-chains", Message: "3-call chain"})
-				break
-			}
+		if functionMakesFunctionalChain(fn) {
+			out = append(out, chainViolation(f, fn.StartLine))
 		}
 	}
 	return out
 }
 
+// chainViolation is the call-chains finding for one line.
+func chainViolation(f FileFacts, line int) Violation {
+	return Violation{Path: f.Path, File: f.Path, Line: line, Rule: "call-chains", Message: "3-call chain"}
+}
+
 func ruleNestedTernary(f FileFacts) []Violation {
+	line := firstLine(f)
 	if f.NestedTernaryCount > 0 || f.NestedTernaries > 0 {
-		return []Violation{{Path: f.Path, File: f.Path, Line: firstLine(f), Rule: "nested-ternary", Message: "nested ternary"}}
+		return []Violation{{Path: f.Path, File: f.Path, Line: line, Rule: "nested-ternary", Message: "nested ternary"}}
 	}
 	return nil
 }
@@ -515,10 +558,24 @@ func ruleReduce(f FileFacts) []Violation {
 // allowedClosureCallee reports whether a closure passed to the named callee (or
 // call-site kind) is one of the cases D1 explicitly allows: event-handler
 // registrations and sort/stdlib calls.
-func allowedClosureCallee(callee, kind, handler string, allowed, isEventHandler, isSort, isStdlib bool) bool {
-	if allowed || isEventHandler || isSort || isStdlib {
+func allowedClosureCallee(c Closure) bool {
+	if c.Allowed || c.IsEventHandler || c.IsSort || c.IsStdlib {
 		return true
 	}
+	callee := closureSiteCallee(c)
+	kind := closureSiteKind(c)
+	handler := c.Handler
+	if closureSiteAllowedByKind(kind, callee, handler) {
+		return true
+	}
+	lowCallee := strings.ToLower(strings.TrimSpace(callee))
+	if lowCallee == "" {
+		lowCallee = strings.ToLower(strings.TrimSpace(handler))
+	}
+	return closureCalleeAllowedByName(lowCallee)
+}
+
+func closureSiteAllowedByKind(kind, callee, handler string) bool {
 	for _, s := range []string{kind, callee, handler} {
 		low := strings.ToLower(strings.TrimSpace(s))
 		if low == "" {
@@ -537,10 +594,10 @@ func allowedClosureCallee(callee, kind, handler string, allowed, isEventHandler,
 			return true
 		}
 	}
-	lowCallee := strings.ToLower(strings.TrimSpace(callee))
-	if lowCallee == "" {
-		lowCallee = strings.ToLower(strings.TrimSpace(handler))
-	}
+	return false
+}
+
+func closureCalleeAllowedByName(lowCallee string) bool {
 	switch lowCallee {
 	case "addeventlistener", "removeeventlistener", "on", "sort", "slices.sort",
 		"slices.sortfunc", "sort.slice", "sort.slicestable", "sort.sort",
@@ -556,8 +613,10 @@ func allowedClosureCallee(callee, kind, handler string, allowed, isEventHandler,
 	if strings.Contains(lowCallee, "addeventlistener") || strings.Contains(lowCallee, "removeeventlistener") {
 		return true
 	}
-	// event-handler property names such as onClick, onChange, onSubmit.
 	if strings.HasPrefix(lowCallee, "on") && len(lowCallee) > 2 {
+		return true
+	}
+	if strings.HasSuffix(lowCallee, "func") {
 		return true
 	}
 	return false
@@ -581,11 +640,23 @@ func closureSiteKind(c Closure) string {
 	return ""
 }
 
-func ruleClosureAsArgument(f FileFacts) []Violation {
-	// Collect detailed call-site information when the adapters or tests
-	// provide it. A closure-as-argument that names an exempt callee (event
-	// handler, sort or stdlib call) does not fire.
-	// Closure-level sites: closures and lists that carry call-site info.
+func closureHasSiteInfo(c Closure) bool {
+	if closureSiteCallee(c) != "" {
+		return true
+	}
+	if closureSiteKind(c) != "" {
+		return true
+	}
+	if c.Handler != "" {
+		return true
+	}
+	if c.Allowed || c.IsEventHandler || c.IsSort || c.IsStdlib {
+		return true
+	}
+	return false
+}
+
+func closureLevelDetailedSites(f FileFacts) []Closure {
 	closureLevel := []Closure{}
 	closureLevel = append(closureLevel, f.Closures...)
 	closureLevel = append(closureLevel, f.ClosureAsArgumentList...)
@@ -593,16 +664,17 @@ func ruleClosureAsArgument(f FileFacts) []Violation {
 	closureLevel = append(closureLevel, f.ClosureCalls...)
 	closureLevel = append(closureLevel, f.ClosureArguments...)
 
-	var closureLevelDetailed []Closure
+	var out []Closure
 	for _, c := range closureLevel {
-		if closureSiteCallee(c) != "" || closureSiteKind(c) != "" || c.Handler != "" ||
-			c.Allowed || c.IsEventHandler || c.IsSort || c.IsStdlib {
-			closureLevelDetailed = append(closureLevelDetailed, c)
+		if closureHasSiteInfo(c) {
+			out = append(out, c)
 		}
 	}
+	return out
+}
 
-	// String-valued callee/kind lists (also closure-level).
-	stringLists := [][]string{
+func stringClosureSites(f FileFacts) []Closure {
+	lists := [][]string{
 		f.ClosureAsArgumentCallees,
 		f.ClosureAsArgumentCalls,
 		f.ClosureAsArgumentSites,
@@ -611,40 +683,61 @@ func ruleClosureAsArgument(f FileFacts) []Violation {
 		f.ClosureArgumentCallees,
 		f.ClosureCallSites,
 	}
-	var stringDetailed []Closure
-	for _, list := range stringLists {
+	var out []Closure
+	for _, list := range lists {
 		for _, s := range list {
 			s = strings.TrimSpace(s)
 			if s == "" {
 				continue
 			}
-			stringDetailed = append(stringDetailed, Closure{Callee: s})
+			out = append(out, Closure{Callee: s})
 		}
 	}
+	return out
+}
 
-	// Call-expression-derived sites are only used when no closure-level
-	// information is available, so richer callee info (full callee) is not
-	// clobbered by a last-identifier callee.
-	var callExprDetailed []Closure
+func closureCallExprHasClosure(ce CallExpression) bool {
+	if ce.HasClosure || ce.HasClosureArg || ce.HasClosureArgument {
+		return true
+	}
+	if ce.ClosureArg || ce.ClosureArgument || ce.ClosureAsArg {
+		return true
+	}
+	if ce.ClosureAsArgument {
+		return true
+	}
+	return false
+}
+
+func callExprClosureSites(f FileFacts) []Closure {
+	var out []Closure
 	for _, ce := range f.CallExpressions {
-		if ce.HasClosure || ce.HasClosureArg || ce.HasClosureArgument || ce.ClosureArg ||
-			ce.ClosureArgument || ce.ClosureAsArg || ce.ClosureAsArgument {
-			callExprDetailed = append(callExprDetailed, Closure{
-				StartLine: ce.Line,
-				EndLine:   ce.Line,
-				Callee:    ce.Callee,
-			})
+		if !closureCallExprHasClosure(ce) {
+			continue
 		}
+		out = append(out, Closure{
+			StartLine: ce.Line,
+			EndLine:   ce.Line,
+			Callee:    ce.Callee,
+		})
 	}
+	return out
+}
 
-	var detailed []Closure
-	if len(closureLevelDetailed) > 0 || len(stringDetailed) > 0 {
-		detailed = append(detailed, closureLevelDetailed...)
-		detailed = append(detailed, stringDetailed...)
-	} else if len(callExprDetailed) > 0 {
-		detailed = append(detailed, callExprDetailed...)
+func detailedClosureSites(f FileFacts) []Closure {
+	out := []Closure{}
+	cl := closureLevelDetailedSites(f)
+	str := stringClosureSites(f)
+	if len(cl) > 0 || len(str) > 0 {
+		out = append(out, cl...)
+		out = append(out, str...)
+		return out
 	}
+	return callExprClosureSites(f)
+}
 
+func ruleClosureAsArgument(f FileFacts) []Violation {
+	detailed := detailedClosureSites(f)
 	if len(detailed) > 0 {
 		line := firstLine(f)
 		for _, c := range detailed {
@@ -654,17 +747,12 @@ func ruleClosureAsArgument(f FileFacts) []Violation {
 			}
 		}
 		for _, c := range detailed {
-			callee := closureSiteCallee(c)
-			kind := closureSiteKind(c)
-			if !allowedClosureCallee(callee, kind, c.Handler, c.Allowed, c.IsEventHandler, c.IsSort, c.IsStdlib) {
+			if !allowedClosureCallee(c) {
 				return []Violation{{Path: f.Path, File: f.Path, Line: line, Rule: "closure-as-argument", Message: "closure as argument"}}
 			}
 		}
 		return nil
 	}
-
-	// Legacy aggregate counts: no call-site information available, so any
-	// closure-as-argument still fires.
 	if f.ClosureAsArguments > 0 || f.ClosureAsArgumentCount > 0 {
 		return []Violation{{Path: f.Path, File: f.Path, Line: firstLine(f), Rule: "closure-as-argument", Message: "closure as argument"}}
 	}
@@ -745,6 +833,7 @@ var AllRules = []Rule{
 	ruleClosureAsArgument,
 	rulePackageGlobalAssignment,
 	ruleLockDiscipline,
+	ruleDuplicateHandler,
 }
 
 func init() {

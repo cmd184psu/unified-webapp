@@ -1,6 +1,7 @@
 package lint
 
 import (
+	"bytes"
 	"path/filepath"
 	"strings"
 
@@ -44,57 +45,33 @@ func (e tsExtractor) Extract(path string, src []byte) (FileFacts, error) {
 	if lang == "" {
 		lang = languageFromPath(path)
 	}
-	return extractTS(path, src, lang)
+	return ExtractTS(path, src, lang)
 }
-
-// Exported extractor instances.
-var (
-	TypeScriptExtractor Extractor = tsExtractor{language: "typescript"}
-	TSXExtractor        Extractor = tsExtractor{language: "tsx"}
-	JavaScriptExtractor Extractor = tsExtractor{language: "javascript"}
-)
 
 // ExtractTypeScript parses src as TypeScript and returns its facts.
 func ExtractTypeScript(path string, src []byte) (FileFacts, error) {
-	return extractTS(path, src, "typescript")
-}
-
-// ExtractTypeScriptFacts is an alias for ExtractTypeScript.
-func ExtractTypeScriptFacts(path string, src []byte) (FileFacts, error) {
-	return ExtractTypeScript(path, src)
+	return ExtractTS(path, src, "typescript")
 }
 
 // ExtractTSX parses src as TSX and returns its facts.
 func ExtractTSX(path string, src []byte) (FileFacts, error) {
-	return extractTS(path, src, "tsx")
-}
-
-// ExtractTSXFacts is an alias for ExtractTSX.
-func ExtractTSXFacts(path string, src []byte) (FileFacts, error) {
-	return ExtractTSX(path, src)
+	return ExtractTS(path, src, "tsx")
 }
 
 // ExtractJavaScript parses src as JavaScript and returns its facts.
 func ExtractJavaScript(path string, src []byte) (FileFacts, error) {
-	return extractTS(path, src, "javascript")
+	return ExtractTS(path, src, "javascript")
 }
 
-// ExtractJavaScriptFacts is an alias for ExtractJavaScript.
-func ExtractJavaScriptFacts(path string, src []byte) (FileFacts, error) {
-	return ExtractJavaScript(path, src)
+type tsVisit struct {
+	lang         *gts.Language
+	src          []byte
+	facts        *FileFacts
+	fnStack      []int
+	ternaryDepth int
 }
 
-// ExtractTS parses src using the named language.
 func ExtractTS(path string, src []byte, language string) (FileFacts, error) {
-	return extractTS(path, src, language)
-}
-
-// ExtractTSFacts detects the language from path and parses src.
-func ExtractTSFacts(path string, src []byte) (FileFacts, error) {
-	return extractTS(path, src, languageFromPath(path))
-}
-
-func extractTS(path string, src []byte, language string) (FileFacts, error) {
 	lang := tsLanguage(language)
 	parser := gts.NewParser(lang)
 	tree, err := parser.Parse(src)
@@ -108,281 +85,300 @@ func extractTS(path string, src []byte, language string) (FileFacts, error) {
 		return facts, nil
 	}
 
-	// current function pointer into facts.Functions (by index).
-	currentFn := -1
-	var visit func(n *gts.Node)
-	visit = func(n *gts.Node) {
-		if n == nil {
-			return
-		}
-		nodeType := n.Type(lang)
-		startLine := int(n.StartPoint().Row) + 1
-		endLine := int(n.EndPoint().Row) + 1
-
-		openedFn := false
-		switch nodeType {
-		case "function_declaration", "generator_function_declaration":
-			fn := Function{
-				Name:       tsName(n, lang, src),
-				StartLine:  startLine,
-				EndLine:    endLine,
-				Parameters: tsParams(n, lang, src),
-			}
-			facts.Functions = append(facts.Functions, fn)
-			currentFn = len(facts.Functions) - 1
-			openedFn = true
-		case "method_definition":
-			fn := Function{
-				Name:       tsName(n, lang, src),
-				StartLine:  startLine,
-				EndLine:    endLine,
-				Parameters: tsParams(n, lang, src),
-			}
-			facts.Functions = append(facts.Functions, fn)
-			currentFn = len(facts.Functions) - 1
-			openedFn = true
-		case "arrow_function", "function_expression", "function":
-			cl := Closure{StartLine: startLine, EndLine: endLine}
-			if parent := n.Parent(); parent != nil && parent.Type(lang) == "arguments" {
-				if gp := parent.Parent(); gp != nil && gp.Type(lang) == "call_expression" {
-					if fc := gp.ChildByFieldName("function", lang); fc != nil {
-						cl.Callee = strings.TrimSpace(fc.Text(src))
-					} else if gp.NamedChildCount() > 0 {
-						cl.Callee = strings.TrimSpace(gp.NamedChild(0).Text(src))
-					}
-				}
-			}
-			facts.Closures = append(facts.Closures, cl)
-		case "string", "template_string":
-			val := stripQuotes(n.Text(src))
-			facts.StringLiterals = append(facts.StringLiterals, StringLiteral{
-				Value:  val,
-				Length: len(val),
-				Line:   startLine,
-			})
-		case "call_expression":
-			callee := ""
-			if fc := n.ChildByFieldName("function", lang); fc != nil {
-				callee = strings.TrimSpace(fc.Text(src))
-			} else if n.NamedChildCount() > 0 {
-				callee = strings.TrimSpace(n.NamedChild(0).Text(src))
-			}
-			hasClosure := false
-			if an := n.ChildByFieldName("arguments", lang); an != nil {
-				for i := 0; i < an.NamedChildCount(); i++ {
-					tt := an.NamedChild(i).Type(lang)
-					if tt == "arrow_function" || tt == "function_expression" || tt == "function" {
-						hasClosure = true
-					}
-				}
-			} else {
-				for i := 0; i < n.ChildCount(); i++ {
-					if n.Child(i).Type(lang) == "arguments" {
-						for j := 0; j < n.Child(i).NamedChildCount(); j++ {
-							tt := n.Child(i).NamedChild(j).Type(lang)
-							if tt == "arrow_function" || tt == "function_expression" || tt == "function" {
-								hasClosure = true
-							}
-						}
-					}
-				}
-			}
-			if callee != "" {
-				facts.CallExpressions = append(facts.CallExpressions, CallExpression{
-					Callee:             callee,
-					Line:               startLine,
-					HasClosure:         hasClosure,
-					HasClosureArg:      hasClosure,
-					HasClosureArgument: hasClosure,
-					ClosureArg:         hasClosure,
-					ClosureArgument:    hasClosure,
-					ClosureAsArg:       hasClosure,
-					ClosureAsArgument:  hasClosure,
-				})
-				if currentFn >= 0 {
-					facts.Functions[currentFn].Calls = append(facts.Functions[currentFn].Calls, callee)
-				}
-			}
-		case "assignment_expression", "variable_declarator":
-			// record assignments inside current function
-			if currentFn >= 0 && n.NamedChildCount() > 0 {
-				lhs := strings.TrimSpace(n.NamedChild(0).Text(src))
-				if lhs != "" && nodeType == "assignment_expression" {
-					facts.Functions[currentFn].Assigned = append(facts.Functions[currentFn].Assigned, lhs)
-				}
-			}
-		}
-
-		// Controls with handlers (TSX/JSX).
-		if control, ok := jsxControl(n, lang, src); ok {
-			control.Line = startLine
-			facts.Controls = append(facts.Controls, control)
-			if control.Style != "" {
-				facts.StyleAttributes = append(facts.StyleAttributes, control.Style)
-			}
-		}
-
-		for i := 0; i < n.ChildCount(); i++ {
-			visit(n.Child(i))
-		}
-
-		if openedFn {
-			currentFn = -1
-			// Note: nested functions handled by recursion resetting; but we lose
-			// outer currentFn. To support nesting, track a stack of fn indices.
-		}
-	}
-
-	// The above currentFn handling doesn't support nesting well. Replace with
-	// stack-based approach below by re-running? Instead, implement stack now.
-	_ = visit
-	_ = currentFn
-
-	// Redo with proper stack.
-	facts = FileFacts{Path: path, Language: language}
-	fnStack := []int{}
-	visit2 := func(n *gts.Node) {}
-	var visitNode func(n *gts.Node)
-	visitNode = func(n *gts.Node) {
-		if n == nil {
-			return
-		}
-		nodeType := n.Type(lang)
-		startLine := int(n.StartPoint().Row) + 1
-		endLine := int(n.EndPoint().Row) + 1
-
-		openedFn := false
-		switch nodeType {
-		case "function_declaration", "generator_function_declaration":
-			fn := Function{
-				Name:       tsName(n, lang, src),
-				StartLine:  startLine,
-				EndLine:    endLine,
-				Parameters: tsParams(n, lang, src),
-			}
-			facts.Functions = append(facts.Functions, fn)
-			fnStack = append(fnStack, len(facts.Functions)-1)
-			openedFn = true
-		case "method_definition":
-			fn := Function{
-				Name:       tsName(n, lang, src),
-				StartLine:  startLine,
-				EndLine:    endLine,
-				Parameters: tsParams(n, lang, src),
-			}
-			facts.Functions = append(facts.Functions, fn)
-			fnStack = append(fnStack, len(facts.Functions)-1)
-			openedFn = true
-		case "arrow_function", "function_expression", "function":
-			cl := Closure{StartLine: startLine, EndLine: endLine}
-			if parent := n.Parent(); parent != nil && parent.Type(lang) == "arguments" {
-				if gp := parent.Parent(); gp != nil && gp.Type(lang) == "call_expression" {
-					if fc := gp.ChildByFieldName("function", lang); fc != nil {
-						cl.Callee = strings.TrimSpace(fc.Text(src))
-					} else if gp.NamedChildCount() > 0 {
-						cl.Callee = strings.TrimSpace(gp.NamedChild(0).Text(src))
-					}
-				}
-			}
-			facts.Closures = append(facts.Closures, cl)
-		case "string", "template_string":
-			val := stripQuotes(n.Text(src))
-			facts.StringLiterals = append(facts.StringLiterals, StringLiteral{
-				Value:  val,
-				Length: len(val),
-				Line:   startLine,
-			})
-		case "call_expression":
-			callee := ""
-			if fc := n.ChildByFieldName("function", lang); fc != nil {
-				callee = strings.TrimSpace(fc.Text(src))
-			} else if n.NamedChildCount() > 0 {
-				callee = strings.TrimSpace(n.NamedChild(0).Text(src))
-			}
-			hasClosure := false
-			var argsNode *gts.Node
-			if an := n.ChildByFieldName("arguments", lang); an != nil {
-				argsNode = an
-			} else {
-				for i := 0; i < n.ChildCount(); i++ {
-					if n.Child(i).Type(lang) == "arguments" {
-						argsNode = n.Child(i)
-						break
-					}
-				}
-			}
-			if argsNode != nil {
-				for i := 0; i < argsNode.NamedChildCount(); i++ {
-					tt := argsNode.NamedChild(i).Type(lang)
-					if tt == "arrow_function" || tt == "function_expression" || tt == "function" {
-						hasClosure = true
-					}
-				}
-			}
-			if callee != "" {
-				facts.CallExpressions = append(facts.CallExpressions, CallExpression{
-					Callee:             callee,
-					Line:               startLine,
-					HasClosure:         hasClosure,
-					HasClosureArg:      hasClosure,
-					HasClosureArgument: hasClosure,
-					ClosureArg:         hasClosure,
-					ClosureArgument:    hasClosure,
-					ClosureAsArg:       hasClosure,
-					ClosureAsArgument:  hasClosure,
-				})
-				if len(fnStack) > 0 {
-					idx := fnStack[len(fnStack)-1]
-					facts.Functions[idx].Calls = append(facts.Functions[idx].Calls, callee)
-					// collect argument expressions
-					args := []string{}
-					if argsNode != nil {
-						for i := 0; i < argsNode.NamedChildCount(); i++ {
-							c := argsNode.NamedChild(i)
-							txt := strings.TrimSpace(c.Text(src))
-							if txt != "" {
-								args = append(args, txt)
-							}
-						}
-					}
-					if len(facts.Functions[idx].Calls) == 1 {
-						facts.Functions[idx].Arguments = args
-					} else {
-						facts.Functions[idx].Arguments = nil
-					}
-				}
-			}
-		case "assignment_expression":
-			if len(fnStack) > 0 && n.NamedChildCount() > 0 {
-				idx := fnStack[len(fnStack)-1]
-				lhs := strings.TrimSpace(n.NamedChild(0).Text(src))
-				if lhs != "" {
-					facts.Functions[idx].Assigned = append(facts.Functions[idx].Assigned, lhs)
-				}
-			}
-		}
-
-		if control, ok := jsxControl(n, lang, src); ok {
-			control.Line = startLine
-			facts.Controls = append(facts.Controls, control)
-			if control.Style != "" {
-				facts.StyleAttributes = append(facts.StyleAttributes, control.Style)
-			}
-		}
-
-		for i := 0; i < n.ChildCount(); i++ {
-			visitNode(n.Child(i))
-		}
-
-		if openedFn {
-			if len(fnStack) > 0 {
-				fnStack = fnStack[:len(fnStack)-1]
-			}
-		}
-	}
-	_ = visit2
-	visitNode(tree.RootNode())
+	v := &tsVisit{lang: lang, src: src, facts: &facts}
+	v.visit(tree.RootNode())
+	applyLineCounts(&facts, src)
 	return facts, nil
+}
+
+func (v *tsVisit) visit(n *gts.Node) {
+	if n == nil {
+		return
+	}
+	nodeType := n.Type(v.lang)
+	startLine := int(n.StartPoint().Row) + 1
+	endLine := int(n.EndPoint().Row) + 1
+
+	isTernary := nodeType == "ternary_expression"
+	v.handleTernary(isTernary)
+
+	openedFn := v.handleNode(n, nodeType, startLine, endLine)
+
+	v.handleJsxControl(n, startLine)
+
+	for i := 0; i < n.ChildCount(); i++ {
+		v.visit(n.Child(i))
+	}
+
+	if isTernary {
+		v.ternaryDepth--
+	}
+	if openedFn && len(v.fnStack) > 0 {
+		v.fnStack = v.fnStack[:len(v.fnStack)-1]
+	}
+}
+
+func (v *tsVisit) handleTernary(isTernary bool) {
+	if !isTernary {
+		return
+	}
+	if v.ternaryDepth > 0 {
+		v.facts.NestedTernaryCount++
+		v.facts.NestedTernaries = v.facts.NestedTernaryCount
+	}
+	v.ternaryDepth++
+}
+
+func (v *tsVisit) handleNode(n *gts.Node, nodeType string, startLine, endLine int) bool {
+	openedFn := false
+	switch nodeType {
+	case "function_declaration", "generator_function_declaration", "method_definition":
+		openedFn = v.openFunction(n, startLine, endLine)
+	case "arrow_function", "function_expression", "function":
+		v.addClosure(n, startLine, endLine)
+	case "type_alias_declaration":
+		v.addTypeAlias(n)
+	case "export_specifier":
+		v.addExportedAlias(n)
+	case "string", "template_string":
+		v.addStringLiteral(n, startLine)
+	case "call_expression":
+		v.addCallExpression(n, startLine)
+	case "assignment_expression", "variable_declarator":
+		v.addAssignment(n)
+	}
+	return openedFn
+}
+
+func (v *tsVisit) handleJsxControl(n *gts.Node, startLine int) {
+	control, ok := jsxControl(n, v.lang, v.src)
+	if !ok {
+		return
+	}
+	control.Line = startLine
+	v.facts.Controls = append(v.facts.Controls, control)
+	if control.Style != "" {
+		v.facts.StyleAttributes = append(v.facts.StyleAttributes, control.Style)
+	}
+}
+
+func (v *tsVisit) openFunction(n *gts.Node, startLine, endLine int) bool {
+	fn := Function{
+		Name:       tsName(n, v.lang, v.src),
+		StartLine:  startLine,
+		EndLine:    endLine,
+		Parameters: tsParams(n, v.lang, v.src),
+	}
+	v.facts.Functions = append(v.facts.Functions, fn)
+	v.fnStack = append(v.fnStack, len(v.facts.Functions)-1)
+	return true
+}
+
+func (v *tsVisit) addClosure(n *gts.Node, startLine, endLine int) {
+	cl := Closure{StartLine: startLine, EndLine: endLine}
+	v.setClosureCallee(n, &cl)
+	v.setClosureHandler(n, &cl)
+	v.setClosureSort(&cl)
+	v.facts.Closures = append(v.facts.Closures, cl)
+}
+
+func (v *tsVisit) setClosureCallee(n *gts.Node, cl *Closure) {
+	parent := n.Parent()
+	if parent == nil || parent.Type(v.lang) != "arguments" {
+		return
+	}
+	gp := parent.Parent()
+	if gp == nil || gp.Type(v.lang) != "call_expression" {
+		return
+	}
+	if fc := gp.ChildByFieldName("function", v.lang); fc != nil {
+		cl.Callee = strings.TrimSpace(fc.Text(v.src))
+		return
+	}
+	if gp.NamedChildCount() > 0 {
+		cl.Callee = strings.TrimSpace(gp.NamedChild(0).Text(v.src))
+	}
+}
+
+func (v *tsVisit) setClosureHandler(n *gts.Node, cl *Closure) {
+	parent := n.Parent()
+	if parent == nil || parent.Type(v.lang) != "jsx_expression" {
+		return
+	}
+	gp := parent.Parent()
+	if gp == nil || gp.Type(v.lang) != "jsx_attribute" || gp.NamedChildCount() == 0 {
+		return
+	}
+	aname := strings.TrimSpace(gp.NamedChild(0).Text(v.src))
+	cl.Handler = aname
+	if strings.HasPrefix(strings.ToLower(aname), "on") {
+		cl.IsEventHandler = true
+		cl.Allowed = true
+	}
+}
+
+func (v *tsVisit) setClosureSort(cl *Closure) {
+	if cl.Callee == "" {
+		return
+	}
+	low := strings.ToLower(cl.Callee)
+	if strings.Contains(low, "sort") {
+		cl.IsSort = true
+		cl.Allowed = true
+	}
+}
+
+func (v *tsVisit) addTypeAlias(n *gts.Node) {
+	name := tsName(n, v.lang, v.src)
+	if name == "" && n.NamedChildCount() > 0 {
+		name = strings.TrimSpace(n.NamedChild(0).Text(v.src))
+	}
+	if name != "" {
+		v.facts.TypeAliases = append(v.facts.TypeAliases, name)
+	}
+}
+
+func (v *tsVisit) addExportedAlias(n *gts.Node) {
+	text := strings.TrimSpace(n.Text(v.src))
+	if strings.Contains(text, " as ") {
+		v.facts.ExportedAliases = append(v.facts.ExportedAliases, text)
+	}
+}
+
+func (v *tsVisit) addStringLiteral(n *gts.Node, startLine int) {
+	val := stripQuotes(n.Text(v.src))
+	v.facts.StringLiterals = append(v.facts.StringLiterals, StringLiteral{
+		Value:  val,
+		Length: len(val),
+		Line:   startLine,
+	})
+}
+
+func (v *tsVisit) addCallExpression(n *gts.Node, startLine int) {
+	callee := v.callExpressionCallee(n)
+	argsNode := callArgsNode(n, v.lang)
+	hasClosure := v.callExpressionHasClosure(argsNode)
+	if callee == "" {
+		return
+	}
+	v.facts.CallExpressions = append(v.facts.CallExpressions, CallExpression{
+		Callee:             callee,
+		Line:               startLine,
+		HasClosure:         hasClosure,
+		HasClosureArg:      hasClosure,
+		HasClosureArgument: hasClosure,
+		ClosureArg:         hasClosure,
+		ClosureArgument:    hasClosure,
+		ClosureAsArg:       hasClosure,
+		ClosureAsArgument:  hasClosure,
+	})
+	if len(v.fnStack) == 0 {
+		return
+	}
+	idx := v.fnStack[len(v.fnStack)-1]
+	v.facts.Functions[idx].Calls = append(v.facts.Functions[idx].Calls, callee)
+	args := collectCallArgs(argsNode, v.src)
+	if len(v.facts.Functions[idx].Calls) == 1 {
+		v.facts.Functions[idx].Arguments = args
+	} else {
+		v.facts.Functions[idx].Arguments = nil
+	}
+}
+
+func (v *tsVisit) callExpressionCallee(n *gts.Node) string {
+	if fc := n.ChildByFieldName("function", v.lang); fc != nil {
+		return strings.TrimSpace(fc.Text(v.src))
+	}
+	if n.NamedChildCount() > 0 {
+		return strings.TrimSpace(n.NamedChild(0).Text(v.src))
+	}
+	return ""
+}
+
+func (v *tsVisit) callExpressionHasClosure(argsNode *gts.Node) bool {
+	if argsNode == nil {
+		return false
+	}
+	for i := 0; i < argsNode.NamedChildCount(); i++ {
+		tt := argsNode.NamedChild(i).Type(v.lang)
+		if tt == "arrow_function" || tt == "function_expression" || tt == "function" {
+			return true
+		}
+	}
+	return false
+}
+
+func callArgsNode(n *gts.Node, lang *gts.Language) *gts.Node {
+	if an := n.ChildByFieldName("arguments", lang); an != nil {
+		return an
+	}
+	for i := 0; i < n.ChildCount(); i++ {
+		if n.Child(i).Type(lang) == "arguments" {
+			return n.Child(i)
+		}
+	}
+	return nil
+}
+
+func collectCallArgs(argsNode *gts.Node, src []byte) []string {
+	args := []string{}
+	if argsNode == nil {
+		return args
+	}
+	for i := 0; i < argsNode.NamedChildCount(); i++ {
+		c := argsNode.NamedChild(i)
+		txt := strings.TrimSpace(c.Text(src))
+		if txt != "" {
+			args = append(args, txt)
+		}
+	}
+	return args
+}
+
+func (v *tsVisit) addAssignment(n *gts.Node) {
+	if n.NamedChildCount() == 0 {
+		return
+	}
+	lhs := strings.TrimSpace(n.NamedChild(0).Text(v.src))
+	if lhs == "" {
+		return
+	}
+	if len(v.fnStack) > 0 {
+		idx := v.fnStack[len(v.fnStack)-1]
+		v.facts.Functions[idx].Assigned = append(v.facts.Functions[idx].Assigned, lhs)
+		return
+	}
+	if containsGlobalTarget(lhs) {
+		v.facts.GlobalAssignments = append(v.facts.GlobalAssignments, lhs)
+	}
+	if isCapitalized(lhs) {
+		v.facts.PackageGlobals = append(v.facts.PackageGlobals, lhs)
+	}
+	if n.NamedChildCount() < 2 {
+		return
+	}
+	rhs := strings.TrimSpace(n.NamedChild(n.NamedChildCount() - 1).Text(v.src))
+	if rhs != "" && isIdentifierNode(n.NamedChild(n.NamedChildCount()-1), v.lang) {
+		v.facts.Aliases = append(v.facts.Aliases, lhs+" = "+rhs)
+	}
+}
+
+func applyLineCounts(facts *FileFacts, src []byte) {
+	lines := 0
+	if len(src) != 0 {
+		lines = bytes.Count(src, []byte("\n"))
+		if src[len(src)-1] != '\n' {
+			lines++
+		}
+		if lines == 0 {
+			lines = 1
+		}
+	}
+	facts.Lines = lines
+	facts.LineCount = lines
+	facts.TotalLines = lines
+	facts.FileLines = lines
+	facts.NLines = lines
 }
 
 func tsName(n *gts.Node, lang *gts.Language, src []byte) string {
@@ -426,6 +422,14 @@ func tsParams(n *gts.Node, lang *gts.Language, src []byte) []string {
 		}
 	}
 	return out
+}
+
+func isIdentifierNode(n *gts.Node, lang *gts.Language) bool {
+	if n == nil {
+		return false
+	}
+	t := n.Type(lang)
+	return t == "identifier" || t == "type_identifier" || t == "property_identifier"
 }
 
 func stripQuotes(s string) string {

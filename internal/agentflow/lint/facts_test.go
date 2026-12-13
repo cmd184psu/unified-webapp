@@ -98,7 +98,7 @@ func TestTSAdapterJavaScript(t *testing.T) {
 }
 
 func TestTSExtractorInterface(t *testing.T) {
-	var e Extractor = TypeScriptExtractor
+	var e Extractor = tsExtractor{language: "typescript"}
 	facts, err := e.Extract("x.ts", []byte(`const a = 1;`))
 	if err != nil || facts.Language != "typescript" {
 		t.Fatalf("extractor: %+v %v", facts, err)
@@ -158,7 +158,7 @@ func TestGoAdapterFunctionSpans(t *testing.T) {
 
 func TestGoAdapterClosures(t *testing.T) {
 	src := []byte("package main\n\nfunc outer() {\n\t_ = func() { }\n}\n")
-	facts, err := NewGoExtractor().Extract("c.go", src)
+	facts, err := GoAdapter{}.Extract("c.go", src)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestGoAdapterClosures(t *testing.T) {
 
 func TestGoAdapterMethodReceiver(t *testing.T) {
 	src := []byte("package main\n\ntype T struct{}\n\nfunc (t *T) M(x int) int { return x }\n")
-	facts, err := ParseGo("m.go", src)
+	facts, err := GoAdapter{}.Extract("m.go", src)
 	if err != nil {
 		t.Fatal(err)
 	}
