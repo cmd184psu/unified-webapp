@@ -53,6 +53,10 @@ func (s *Store) Snapshot(ctx context.Context) (Snapshot, error) {
 // global list. Entries on retired backends are dropped. Only explicitly
 // listed models appear, so a paid model is never an implicit candidate (MB5).
 func (sn Snapshot) CandidatesFor(role, slug string) []Candidate {
+	if role == "critique" {
+		// The candidates table has no critique role; the reviewers critique.
+		role = "reviewer"
+	}
 	retired := map[string]bool{}
 	for _, b := range sn.Backends {
 		retired[b.Name] = b.Retired

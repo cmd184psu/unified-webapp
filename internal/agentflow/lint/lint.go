@@ -46,7 +46,7 @@ func (p *lintDiffParser) flushCurrent() {
 		if err == nil {
 			p.findings = append(p.findings, Lint(facts)...)
 		}
-	} else if p.currentPath != "" && IsUncheckedPath(p.currentPath) && isLintCodePath(p.currentPath) {
+	} else if p.currentPath != "" && ExtractorForPath(p.currentPath) == nil && isLintCodePath(p.currentPath) {
 		p.findings = append(p.findings, Violation{
 			Path:    p.currentPath,
 			File:    p.currentPath,
@@ -203,15 +203,3 @@ func ruleDuplicateHandler(f FileFacts) []Violation {
 	}
 	return out
 }
-
-func init() {
-	AllRules = append(AllRules, ruleDuplicateHandler)
-}
-
-type Linter struct{}
-
-func NewLinter() *Linter                     { return &Linter{} }
-func New() *Linter                           { return &Linter{} }
-func (Linter) Lint(diff string) []Violation  { return LintDiff(diff) }
-func (Linter) Run(diff string) []Violation   { return LintDiff(diff) }
-func (Linter) Check(diff string) []Violation { return LintDiff(diff) }

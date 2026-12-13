@@ -73,26 +73,7 @@ func TestSpikeParseRepositoryFiles(t *testing.T) {
 	start := time.Now()
 	root := filepath.Join("..", "..", "..")
 
-	var paths []string
-	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if d.IsDir() {
-			if d.Name() == "vendor" || d.Name() == "node_modules" || d.Name() == ".git" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		switch filepath.Ext(path) {
-		case ".go", ".ts", ".tsx":
-			paths = append(paths, path)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	paths := collectParsePaths(root)
 
 	count := 0
 	errs := 0
@@ -110,31 +91,7 @@ func TestSpikeParseRepositoryFiles(t *testing.T) {
 	var wg sync.WaitGroup
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for path := range jobs {
-				data, rerr := os.ReadFile(path)
-				if rerr != nil {
-					continue
-				}
-				var perr error
-				switch filepath.Ext(path) {
-				case ".go":
-					_, perr = GoAdapter{}.Extract(path, data)
-				case ".ts", ".tsx":
-					_, perr = ExtractorForPath(path).Extract(path, data)
-				}
-				mu.Lock()
-				count++
-				if perr != nil {
-					errs++
-					if errs < 5 {
-						t.Logf("parse error %s: %v", path, perr)
-					}
-				}
-				mu.Unlock()
-			}
-		}()
+		go runParseRepositoryWorker(jobs, &mu, &count, &errs, t, &wg)
 	}
 	wg.Wait()
 
@@ -145,6 +102,67 @@ func TestSpikeParseRepositoryFiles(t *testing.T) {
 	}
 	if elapsed > 5*time.Second {
 		t.Fatalf("parse took %v, want < 5s", elapsed)
+	}
+}
+
+func collectParsePaths(root string) []string {
+	paths := []string{}
+	collector := &parsePathCollector{paths: &paths}
+	err := filepath.Walk(root, collector.visit)
+	if err != nil {
+		return paths
+	}
+	return paths
+}
+
+type parsePathCollector struct {
+	paths *[]string
+}
+
+func (pc *parsePathCollector) visit(path string, info os.FileInfo, err error) error {
+	if err != nil {
+		return nil
+	}
+	if info.IsDir() {
+		if info.Name() == "vendor" || info.Name() == "node_modules" || info.Name() == ".git" {
+			return filepath.SkipDir
+		}
+		return nil
+	}
+	switch filepath.Ext(path) {
+	case ".go", ".ts", ".tsx":
+		*pc.paths = append(*pc.paths, path)
+	}
+	return nil
+}
+
+func runParseRepositoryWorker(jobs <-chan string, mu *sync.Mutex, count, errs *int, t *testing.T, wg *sync.WaitGroup) {
+	defer wg.Done()
+	parseRepositoryWorker(jobs, mu, count, errs, t)
+}
+
+func parseRepositoryWorker(jobs <-chan string, mu *sync.Mutex, count, errs *int, t *testing.T) {
+	for path := range jobs {
+		data, rerr := os.ReadFile(path)
+		if rerr != nil {
+			continue
+		}
+		var perr error
+		switch filepath.Ext(path) {
+		case ".go":
+			_, perr = GoAdapter{}.Extract(path, data)
+		case ".ts", ".tsx":
+			_, perr = ExtractorForPath(path).Extract(path, data)
+		}
+		mu.Lock()
+		*count++
+		if perr != nil {
+			*errs++
+			if *errs < 5 {
+				t.Logf("parse error %s: %v", path, perr)
+			}
+		}
+		mu.Unlock()
 	}
 }
 
@@ -180,7 +198,7 @@ func TestSpikeTypeScriptFunctionSpan(t *testing.T) {
 
 func TestSpikeCSSAdapter(t *testing.T) {
 	src := []byte(".foo { color: red; }\n")
-	facts, err := ExtractCSS("foo.css", src)
+	facts, err := CssAdapter{}.Extract("foo.css", src)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +209,7 @@ func TestSpikeCSSAdapter(t *testing.T) {
 
 func TestSpikeCSSAdapterFacts(t *testing.T) {
 	src := []byte(".foo { content: \"hello\"; background: url(\"a.png\"); }\n")
-	facts, err := ExtractCSS("foo.css", src)
+	facts, err := CssAdapter{}.Extract("foo.css", src)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -140,11 +140,6 @@ func (e Exception) IsApproved() bool {
 	return false
 }
 
-func (e *Exception) Normalize()              { e.normalize() }
-func (e Exception) NormalizeCopy() Exception { e.normalize(); return e }
-func (e Exception) Matches(v Violation) bool { return isExceptedViolation(v, []Exception{e}) }
-func (e Exception) Match(v Violation) bool   { return e.Matches(v) }
-
 func (e *Exception) normalize() {
 	if e.File == "" {
 		e.File = e.Path
@@ -200,6 +195,23 @@ func (e Exception) Identity() string {
 	return e.Path + "|" + rule + "|" + strconv.Itoa(e.Line)
 }
 
+func parseExceptionFields(fields []string) (string, string, int, bool) {
+	path := fields[0]
+	rule := fields[1]
+	lineNo, err := strconv.Atoi(fields[2])
+	if err != nil || (exceptionRuleNumber(fields[1]) == 0 && exceptionRuleNumber(fields[2]) > 0) {
+		if ln, err2 := strconv.Atoi(fields[1]); err2 == nil {
+			path = fields[0]
+			lineNo = ln
+			rule = fields[2]
+		} else {
+			return "", "", 0, false
+		}
+	}
+	_ = err
+	return path, rule, lineNo, true
+}
+
 func ParseExceptionLine(line string) (Exception, bool) {
 	line = strings.TrimSpace(line)
 	if line == "" {
@@ -218,19 +230,10 @@ func ParseExceptionLine(line string) (Exception, bool) {
 	if len(fields) < 3 {
 		return Exception{}, false
 	}
-	path := fields[0]
-	rule := fields[1]
-	lineNo, err := strconv.Atoi(fields[2])
-	if err != nil || (exceptionRuleNumber(fields[1]) == 0 && exceptionRuleNumber(fields[2]) > 0) {
-		if ln, err2 := strconv.Atoi(fields[1]); err2 == nil {
-			path = fields[0]
-			lineNo = ln
-			rule = fields[2]
-		} else {
-			return Exception{}, false
-		}
+	path, rule, lineNo, ok := parseExceptionFields(fields)
+	if !ok {
+		return Exception{}, false
 	}
-	_ = err
 
 	ex := Exception{
 		Path: path,
@@ -240,6 +243,11 @@ func ParseExceptionLine(line string) (Exception, bool) {
 		Raw:  line,
 	}
 	ex.normalize()
+	applyExceptionTrailing(&ex, fields, comment)
+	return ex, true
+}
+
+func applyExceptionTrailing(ex *Exception, fields []string, comment string) {
 	if len(fields) > 3 {
 		trailing := strings.Join(fields[3:], " ")
 		if exceptionApprovedText(trailing) {
@@ -271,7 +279,6 @@ func ParseExceptionLine(line string) (Exception, bool) {
 			}
 		}
 	}
-	return ex, true
 }
 
 func ParseExceptions(text string) []Exception {
@@ -286,8 +293,6 @@ func ParseExceptions(text string) []Exception {
 	return out
 }
 
-func ParseExceptionsText(text string) []Exception { return ParseExceptions(text) }
-
 func LoadExceptions(paths ...string) ([]Exception, error) {
 	path := "exceptions.txt"
 	if len(paths) > 0 && strings.TrimSpace(paths[0]) != "" {
@@ -300,24 +305,34 @@ func LoadExceptions(paths ...string) ([]Exception, error) {
 	return ParseExceptions(string(data)), nil
 }
 
-func LoadExceptionsFile(path string) ([]Exception, error) { return LoadExceptions(path) }
-func LoadExceptionFile(path string) ([]Exception, error)  { return LoadExceptions(path) }
-func ReadExceptions(paths ...string) ([]Exception, error) {
-	if len(paths) == 0 {
-		return LoadExceptions()
+func exceptionArgs(args []any) (violations []Violation, exceptions []Exception, base, head []Exception, hasBaseHead bool) {
+	viols, excs, exSlices := collectExceptionArgs(args)
+	if len(exSlices) >= 2 {
+		base = exSlices[0]
+		head = exSlices[1]
+		hasBaseHead = true
+	} else {
+		for _, s := range exSlices {
+			excs = append(excs, s...)
+		}
 	}
-	return LoadExceptions(paths...)
-}
-func ReadExceptionFile(path string) ([]Exception, error) { return LoadExceptions(path) }
-func ParseExceptionFile(path string) ([]Exception, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
+	if len(excs) > 0 {
+		exceptions = excs
 	}
-	return ParseExceptions(string(data)), nil
+	violations = viols
+	for i := range exceptions {
+		exceptions[i].normalize()
+	}
+	for i := range base {
+		base[i].normalize()
+	}
+	for i := range head {
+		head[i].normalize()
+	}
+	return violations, exceptions, base, head, hasBaseHead
 }
 
-func exceptionArgs(args []any) (violations []Violation, exceptions []Exception, base, head []Exception, hasBaseHead bool) {
+func collectExceptionArgs(args []any) ([]Violation, []Exception, [][]Exception) {
 	var viols []Violation
 	var excs []Exception
 	var exSlices [][]Exception
@@ -349,29 +364,7 @@ func exceptionArgs(args []any) (violations []Violation, exceptions []Exception, 
 			}
 		}
 	}
-	if len(exSlices) >= 2 {
-		base = exSlices[0]
-		head = exSlices[1]
-		hasBaseHead = true
-	} else {
-		for _, s := range exSlices {
-			excs = append(excs, s...)
-		}
-	}
-	if len(excs) > 0 {
-		exceptions = excs
-	}
-	violations = viols
-	for i := range exceptions {
-		exceptions[i].normalize()
-	}
-	for i := range base {
-		base[i].normalize()
-	}
-	for i := range head {
-		head[i].normalize()
-	}
-	return violations, exceptions, base, head, hasBaseHead
+	return viols, excs, exSlices
 }
 
 func isExceptedViolation(v Violation, exceptions []Exception) bool {
@@ -592,20 +585,3 @@ func SortExceptions(ex []Exception) {
 		return exceptionRuleToken(ex[i].Rule) < exceptionRuleToken(ex[j].Rule)
 	})
 }
-
-
-
-func RejectAddedEntries(base, head []Exception) bool        { return RejectsAddedEntries(base, head) }
-func RejectAdded(base, head []Exception) bool               { return RejectsAddedEntries(base, head) }
-func RejectAddedEntry(base, head []Exception) bool          { return RejectsAddedEntries(base, head) }
-func Added(base, head []Exception) []Exception              { return addedExceptions(base, head) }
-func Removed(base, head []Exception) []Exception            { return removedExceptions(base, head) }
-func AddedEntriesList(base, head []Exception) []Exception   { return addedExceptions(base, head) }
-func RemovedEntriesList(base, head []Exception) []Exception { return removedExceptions(base, head) }
-
-func IsExcepted(v Violation, exceptions []Exception) bool { return isExceptedViolation(v, exceptions) }
-func IsExceptedViolation(v Violation, exceptions []Exception) bool { return isExceptedViolation(v, exceptions) }
-
-func NormalizeException(e *Exception) { if e != nil { e.normalize() } }
-func NormalizeExceptions(ex []Exception) { for i := range ex { ex[i].normalize() } }
-

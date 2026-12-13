@@ -833,6 +833,7 @@ var AllRules = []Rule{
 	ruleClosureAsArgument,
 	rulePackageGlobalAssignment,
 	ruleLockDiscipline,
+	ruleDuplicateHandler,
 }
 
 func init() {
