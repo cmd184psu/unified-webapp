@@ -403,7 +403,7 @@ func TestLintDiffCallChainsPassing(t *testing.T) {
 }
 
 func TestLintDiffCallChainsFailing(t *testing.T) {
-	facts := FileFacts{Path: "a.go", CallExpressions: []CallExpression{{Callee: "a.b.c", Line: 1}}}
+	facts := FileFacts{Path: "a.go", CallExpressions: []CallExpression{{Callee: "arr.map(x).filter(y).reduce(z)", Line: 1}}}
 	got := Lint(facts)
 	found := false
 	for _, v := range got {
