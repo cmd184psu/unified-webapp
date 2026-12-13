@@ -46,7 +46,7 @@ test('CF1: every limit, verify slots, cooldown and the opencode path are shown w
   for (const f of LIMIT_FIELDS) ok(byField(t.host, f.key).value === String(SETTINGS[f.key]), 'value of ' + f.key);
   eq(byField(t.host, 'verify_slots').value, '2');
   eq(byField(t.host, 'backend_cooldown').value, '2m0s');
-  eq(byField(t.host, 'opencode_path').value, 'opencode');
+  eq(byField(t.host, 'opencode_path').value, 'opencode'); eq(byField(t.host, 'lint_mode').value, 'warn');
   stop();
 });
 
