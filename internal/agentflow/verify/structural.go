@@ -59,6 +59,8 @@ type Input struct {
 	// NoChangesReason is the worker's declaration that the files already
 	// satisfy the task; it lets an unchanged tree pass no_changes.
 	NoChangesReason string
+	// LintMode is off, warn or enforce. Empty defaults to warn.
+	LintMode string
 }
 
 // Structural runs the in-process checks over the worktree diff. It returns an
@@ -159,52 +161,15 @@ func Structural(ctx context.Context, in Input) (VerifyReport, error) {
 	}
 	rep.Checks = append(rep.Checks, parse, markers)
 
-	// FR10: the lint stage applies the worktree's exceptions list (listed
-	// violations are ignored), fails when the list has gone stale, and refuses
-	// a task that adds an entry without owner approval.
-	violations := agentflowlint.LintDiff(changedDiff(ctx, in.GitDir, root, in.BaseCommit, files))
-	exceptionsRel := exceptionsFile(root)
-	worktreeExceptions := headExceptions(root, exceptionsRel)
-	baseList := baseExceptions(ctx, in.GitDir, root, in.BaseCommit, exceptionsRel)
-	relevantList := relevantExceptions(worktreeExceptions, files)
-
-	lintCheck := Check{Name: CheckLint, Pass: true}
-	reported := violations
-	if len(worktreeExceptions) > 0 {
-		reported = agentflowlint.ApplyExceptions(violations, worktreeExceptions)
+	mode := in.LintMode
+	if mode == "" {
+		mode = "warn"
 	}
-	for _, v := range reported {
-		f := v.File
-		if f == "" {
-			f = v.Path
-		}
-		lintCheck.Pass = false
-		lintCheck.Details = append(lintCheck.Details, fmt.Sprintf("%s:%d: %s", f, v.Line, v.Rule))
+	lintCheck, lintWarnings, ran := LintCheck(ctx, root, in.GitDir, in.BaseCommit, files, mode)
+	if ran {
+		rep.Checks = append(rep.Checks, lintCheck)
+		rep.Warnings = append(rep.Warnings, lintWarnings...)
 	}
-	if len(relevantList) > 0 {
-		// An entry that was already stale at base is not this attempt's
-		// doing; only the ones its change made stale are failed.
-		alreadyStale := map[string]bool{}
-		for _, e := range agentflowlint.StaleExceptions(baseFileViolations(ctx, in.GitDir, root, in.BaseCommit, files), relevantList) {
-			alreadyStale[e.Identity()] = true
-		}
-		for _, e := range agentflowlint.StaleExceptions(worktreeFileViolations(root, files), relevantList) {
-			if alreadyStale[e.Identity()] {
-				continue
-			}
-			lintCheck.Pass = false
-			lintCheck.Details = append(lintCheck.Details, "stale exception entry: "+e.Raw)
-		}
-	}
-	if agentflowlint.RejectsAddedEntries(baseList, worktreeExceptions) {
-		lintCheck.Pass = false
-		if err := agentflowlint.CheckExceptionChanges(violations, baseList, worktreeExceptions); err != nil {
-			lintCheck.Details = append(lintCheck.Details, err.Error())
-		} else {
-			lintCheck.Details = append(lintCheck.Details, "the task adds an exception entry without owner approval")
-		}
-	}
-	rep.Checks = append(rep.Checks, lintCheck)
 
 	rep.Finalize()
 	return rep, nil
