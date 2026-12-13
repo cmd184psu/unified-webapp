@@ -234,68 +234,76 @@ func extractGoParameters(bt *gts.BoundTree, pl *gts.Node) []string {
 	for i := 0; i < pl.ChildCount(); i++ {
 		c := pl.Child(i)
 		nt := bt.NodeType(c)
-		variadic := nt == "variadic_parameter_declaration"
-		if nt != "parameter_declaration" && !variadic {
+		if nt == "variadic_parameter_declaration" {
+			out = append(out, extractGoVariadicParam(bt, c)...)
 			continue
 		}
-		if variadic {
-			var names []string
-			var typeText string
-			for j := 0; j < c.ChildCount(); j++ {
-				child := c.Child(j)
-				t := bt.NodeType(child)
-				if t == "identifier" {
-					names = append(names, bt.NodeText(child))
-				} else if t != "..." && t != "," {
-					typeText = bt.NodeText(child)
-				}
-			}
-			if len(names) == 0 {
-				if typeText != "" {
-					out = append(out, "..."+typeText)
-				}
-				continue
-			}
-			for _, name := range names {
-				if typeText != "" {
-					out = append(out, name+" ..."+typeText)
-				} else {
-					out = append(out, name)
-				}
-			}
+		if nt != "parameter_declaration" {
 			continue
 		}
-		// collect name identifiers
-		var names []string
-		var typeText string
-		for j := 0; j < c.ChildCount(); j++ {
-			child := c.Child(j)
-			t := bt.NodeType(child)
-			if t == "identifier" {
-				names = append(names, bt.NodeText(child))
-			} else if c.FieldNameForChild(j, bt.Language()) == "type" {
-				typeText = bt.NodeText(child)
-			} else if t != "," && typeText == "" {
-				// fallback for variadic/other type nodes
-				typeText = bt.NodeText(child)
-			}
+		out = append(out, extractGoParamDeclaration(bt, c)...)
+	}
+	return out
+}
+
+func extractGoVariadicParam(bt *gts.BoundTree, c *gts.Node) []string {
+	var names []string
+	var typeText string
+	for j := 0; j < c.ChildCount(); j++ {
+		child := c.Child(j)
+		t := bt.NodeType(child)
+		if t == "identifier" {
+			names = append(names, bt.NodeText(child))
+		} else if t != "..." && t != "," {
+			typeText = bt.NodeText(child)
 		}
-		// fallback: if no typeText, use last child text
-		if typeText == "" && c.ChildCount() > 0 {
-			typeText = bt.NodeText(c.Child(c.ChildCount() - 1))
+	}
+	if len(names) == 0 {
+		if typeText != "" {
+			return []string{"..." + typeText}
 		}
-		if len(names) == 0 {
-			if typeText != "" {
-				out = append(out, typeText)
-			}
-			continue
+		return nil
+	}
+	out := []string{}
+	for _, name := range names {
+		if typeText != "" {
+			out = append(out, name+" ..."+typeText)
+		} else {
+			out = append(out, name)
 		}
-		for _, name := range names {
-			if typeText != "" {
-				out = append(out, name+" "+typeText)
-			} else {
-				out = append(out, name)
-			}
+	}
+	return out
+}
+
+func extractGoParamDeclaration(bt *gts.BoundTree, c *gts.Node) []string {
+	var names []string
+	var typeText string
+	for j := 0; j < c.ChildCount(); j++ {
+		child := c.Child(j)
+		t := bt.NodeType(child)
+		if t == "identifier" {
+			names = append(names, bt.NodeText(child))
+		} else if c.FieldNameForChild(j, bt.Language()) == "type" {
+			typeText = bt.NodeText(child)
+		} else if t != "," && typeText == "" {
+			typeText = bt.NodeText(child)
+		}
+	}
+	if typeText == "" && c.ChildCount() > 0 {
+		typeText = bt.NodeText(c.Child(c.ChildCount() - 1))
+	}
+	if len(names) == 0 {
+		if typeText != "" {
+			return []string{typeText}
+		}
+		return nil
+	}
+	out := []string{}
+	for _, name := range names {
+		if typeText != "" {
+			out = append(out, name+" "+typeText)
+		} else {
+			out = append(out, name)
 		}
 	}
 	return out
@@ -318,105 +326,121 @@ func attachGoCallsAndAssignments(bt *gts.BoundTree, root *gts.Node, fns []Functi
 	// For each function, collect calls and assigned variables in its subtree,
 	// skipping nested function/method declarations and func literals.
 	for i := range fns {
-		// find node with matching span
-		var target *gts.Node
-		var find func(n *gts.Node)
-		find = func(n *gts.Node) {
-			if n == nil || target != nil {
-				return
-			}
-			if (bt.NodeType(n) == "function_declaration" || bt.NodeType(n) == "method_declaration") &&
-				int(n.StartPoint().Row)+1 == fns[i].StartLine &&
-				int(n.EndPoint().Row)+1 == fns[i].EndLine {
-				target = n
-				return
-			}
-			for j := 0; j < n.ChildCount(); j++ {
-				find(n.Child(j))
-			}
-		}
-		find(root)
+		target := findGoFunctionNode(bt, root, fns[i])
 		if target == nil {
 			continue
 		}
-		calls := []string{}
-		callArgs := [][]string{}
-		assigned := []string{}
-		var collect func(n *gts.Node)
-		collect = func(n *gts.Node) {
-			if n == nil {
-				return
-			}
-			t := bt.NodeType(n)
-			// skip nested functions/closures
-			if t == "function_declaration" || t == "method_declaration" || t == "func_literal" {
-				if n != target {
-					return
-				}
-			}
-			if t == "call_expression" && n.ChildCount() > 0 {
-				calls = append(calls, strings.TrimSpace(bt.NodeText(n.Child(0))))
-				args := []string{}
-				for j := 0; j < n.ChildCount(); j++ {
-					if bt.NodeType(n.Child(j)) == "argument_list" {
-						al := n.Child(j)
-						for k := 0; k < al.NamedChildCount(); k++ {
-							c := al.NamedChild(k)
-							txt := strings.TrimSpace(bt.NodeText(c))
-							if txt != "" {
-								args = append(args, txt)
-							}
-						}
-						break
-					}
-				}
-				callArgs = append(callArgs, args)
-			}
-			if t == "assignment_statement" || t == "short_var_declaration" || t == "inc_statement" || t == "dec_statement" {
-				found := false
-				for j := 0; j < n.ChildCount(); j++ {
-					if bt.NodeType(n.Child(j)) == "expression_list" {
-						el := n.Child(j)
-						for k := 0; k < el.ChildCount(); k++ {
-							ec := el.Child(k)
-							if bt.NodeType(ec) == "," {
-								continue
-							}
-							txt := strings.TrimSpace(bt.NodeText(ec))
-							if txt != "" && txt != "_" {
-								assigned = append(assigned, txt)
-							}
-						}
-						found = true
-						break
-					}
-				}
-				if !found {
-					// inc/dec or simple assignment without expression_list
-					for j := 0; j < n.ChildCount(); j++ {
-						c := n.Child(j)
-						nt := bt.NodeType(c)
-						if nt == "++" || nt == "--" {
-							continue
-						}
-						txt := strings.TrimSpace(bt.NodeText(c))
-						if txt != "" && txt != "_" && nt != "," {
-							assigned = append(assigned, txt)
-							break
-						}
-					}
-				}
-			}
-			for j := 0; j < n.ChildCount(); j++ {
-				collect(n.Child(j))
-			}
-		}
-		collect(target)
-		// Remove the function's own call? none.
+		calls, callArgs, assigned := collectGoFunctionBody(bt, target)
 		fns[i].Calls = calls
 		if len(calls) == 1 && len(callArgs) == 1 {
 			fns[i].Arguments = callArgs[0]
 		}
 		fns[i].Assigned = assigned
 	}
+}
+
+func findGoFunctionNode(bt *gts.BoundTree, root *gts.Node, fn Function) *gts.Node {
+	var target *gts.Node
+	var find func(n *gts.Node)
+	find = func(n *gts.Node) {
+		if n == nil || target != nil {
+			return
+		}
+		if (bt.NodeType(n) == "function_declaration" || bt.NodeType(n) == "method_declaration") &&
+			int(n.StartPoint().Row)+1 == fn.StartLine &&
+			int(n.EndPoint().Row)+1 == fn.EndLine {
+			target = n
+			return
+		}
+		for j := 0; j < n.ChildCount(); j++ {
+			find(n.Child(j))
+		}
+	}
+	find(root)
+	return target
+}
+
+func collectGoFunctionBody(bt *gts.BoundTree, target *gts.Node) ([]string, [][]string, []string) {
+	calls := []string{}
+	callArgs := [][]string{}
+	assigned := []string{}
+	var collect func(n *gts.Node)
+	collect = func(n *gts.Node) {
+		if n == nil {
+			return
+		}
+		t := bt.NodeType(n)
+		if t == "function_declaration" || t == "method_declaration" || t == "func_literal" {
+			if n != target {
+				return
+			}
+		}
+		if t == "call_expression" && n.ChildCount() > 0 {
+			calls = append(calls, strings.TrimSpace(bt.NodeText(n.Child(0))))
+			callArgs = append(callArgs, goCallArgs(bt, n))
+		}
+		if t == "assignment_statement" || t == "short_var_declaration" || t == "inc_statement" || t == "dec_statement" {
+			assigned = append(assigned, goAssignedNames(bt, n)...)
+		}
+		for j := 0; j < n.ChildCount(); j++ {
+			collect(n.Child(j))
+		}
+	}
+	collect(target)
+	return calls, callArgs, assigned
+}
+
+func goCallArgs(bt *gts.BoundTree, n *gts.Node) []string {
+	args := []string{}
+	for j := 0; j < n.ChildCount(); j++ {
+		if bt.NodeType(n.Child(j)) == "argument_list" {
+			al := n.Child(j)
+			for k := 0; k < al.NamedChildCount(); k++ {
+				c := al.NamedChild(k)
+				txt := strings.TrimSpace(bt.NodeText(c))
+				if txt != "" {
+					args = append(args, txt)
+				}
+			}
+			break
+		}
+	}
+	return args
+}
+
+func goAssignedNames(bt *gts.BoundTree, n *gts.Node) []string {
+	var assigned []string
+	found := false
+	for j := 0; j < n.ChildCount(); j++ {
+		if bt.NodeType(n.Child(j)) == "expression_list" {
+			el := n.Child(j)
+			for k := 0; k < el.ChildCount(); k++ {
+				ec := el.Child(k)
+				if bt.NodeType(ec) == "," {
+					continue
+				}
+				txt := strings.TrimSpace(bt.NodeText(ec))
+				if txt != "" && txt != "_" {
+					assigned = append(assigned, txt)
+				}
+			}
+			found = true
+			break
+		}
+	}
+	if !found {
+		for j := 0; j < n.ChildCount(); j++ {
+			c := n.Child(j)
+			nt := bt.NodeType(c)
+			if nt == "++" || nt == "--" {
+				continue
+			}
+			txt := strings.TrimSpace(bt.NodeText(c))
+			if txt != "" && txt != "_" && nt != "," {
+				assigned = append(assigned, txt)
+				break
+			}
+		}
+	}
+	return assigned
 }
