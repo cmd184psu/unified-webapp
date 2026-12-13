@@ -1,6 +1,7 @@
 package lint
 
 import (
+	"bytes"
 	"path/filepath"
 	"strings"
 
@@ -108,140 +109,8 @@ func extractTS(path string, src []byte, language string) (FileFacts, error) {
 		return facts, nil
 	}
 
-	// current function pointer into facts.Functions (by index).
-	currentFn := -1
-	var visit func(n *gts.Node)
-	visit = func(n *gts.Node) {
-		if n == nil {
-			return
-		}
-		nodeType := n.Type(lang)
-		startLine := int(n.StartPoint().Row) + 1
-		endLine := int(n.EndPoint().Row) + 1
-
-		openedFn := false
-		switch nodeType {
-		case "function_declaration", "generator_function_declaration":
-			fn := Function{
-				Name:       tsName(n, lang, src),
-				StartLine:  startLine,
-				EndLine:    endLine,
-				Parameters: tsParams(n, lang, src),
-			}
-			facts.Functions = append(facts.Functions, fn)
-			currentFn = len(facts.Functions) - 1
-			openedFn = true
-		case "method_definition":
-			fn := Function{
-				Name:       tsName(n, lang, src),
-				StartLine:  startLine,
-				EndLine:    endLine,
-				Parameters: tsParams(n, lang, src),
-			}
-			facts.Functions = append(facts.Functions, fn)
-			currentFn = len(facts.Functions) - 1
-			openedFn = true
-		case "arrow_function", "function_expression", "function":
-			cl := Closure{StartLine: startLine, EndLine: endLine}
-			if parent := n.Parent(); parent != nil && parent.Type(lang) == "arguments" {
-				if gp := parent.Parent(); gp != nil && gp.Type(lang) == "call_expression" {
-					if fc := gp.ChildByFieldName("function", lang); fc != nil {
-						cl.Callee = strings.TrimSpace(fc.Text(src))
-					} else if gp.NamedChildCount() > 0 {
-						cl.Callee = strings.TrimSpace(gp.NamedChild(0).Text(src))
-					}
-				}
-			}
-			facts.Closures = append(facts.Closures, cl)
-		case "string", "template_string":
-			val := stripQuotes(n.Text(src))
-			facts.StringLiterals = append(facts.StringLiterals, StringLiteral{
-				Value:  val,
-				Length: len(val),
-				Line:   startLine,
-			})
-		case "call_expression":
-			callee := ""
-			if fc := n.ChildByFieldName("function", lang); fc != nil {
-				callee = strings.TrimSpace(fc.Text(src))
-			} else if n.NamedChildCount() > 0 {
-				callee = strings.TrimSpace(n.NamedChild(0).Text(src))
-			}
-			hasClosure := false
-			if an := n.ChildByFieldName("arguments", lang); an != nil {
-				for i := 0; i < an.NamedChildCount(); i++ {
-					tt := an.NamedChild(i).Type(lang)
-					if tt == "arrow_function" || tt == "function_expression" || tt == "function" {
-						hasClosure = true
-					}
-				}
-			} else {
-				for i := 0; i < n.ChildCount(); i++ {
-					if n.Child(i).Type(lang) == "arguments" {
-						for j := 0; j < n.Child(i).NamedChildCount(); j++ {
-							tt := n.Child(i).NamedChild(j).Type(lang)
-							if tt == "arrow_function" || tt == "function_expression" || tt == "function" {
-								hasClosure = true
-							}
-						}
-					}
-				}
-			}
-			if callee != "" {
-				facts.CallExpressions = append(facts.CallExpressions, CallExpression{
-					Callee:             callee,
-					Line:               startLine,
-					HasClosure:         hasClosure,
-					HasClosureArg:      hasClosure,
-					HasClosureArgument: hasClosure,
-					ClosureArg:         hasClosure,
-					ClosureArgument:    hasClosure,
-					ClosureAsArg:       hasClosure,
-					ClosureAsArgument:  hasClosure,
-				})
-				if currentFn >= 0 {
-					facts.Functions[currentFn].Calls = append(facts.Functions[currentFn].Calls, callee)
-				}
-			}
-		case "assignment_expression", "variable_declarator":
-			// record assignments inside current function
-			if currentFn >= 0 && n.NamedChildCount() > 0 {
-				lhs := strings.TrimSpace(n.NamedChild(0).Text(src))
-				if lhs != "" && nodeType == "assignment_expression" {
-					facts.Functions[currentFn].Assigned = append(facts.Functions[currentFn].Assigned, lhs)
-				}
-			}
-		}
-
-		// Controls with handlers (TSX/JSX).
-		if control, ok := jsxControl(n, lang, src); ok {
-			control.Line = startLine
-			facts.Controls = append(facts.Controls, control)
-			if control.Style != "" {
-				facts.StyleAttributes = append(facts.StyleAttributes, control.Style)
-			}
-		}
-
-		for i := 0; i < n.ChildCount(); i++ {
-			visit(n.Child(i))
-		}
-
-		if openedFn {
-			currentFn = -1
-			// Note: nested functions handled by recursion resetting; but we lose
-			// outer currentFn. To support nesting, track a stack of fn indices.
-		}
-	}
-
-	// The above currentFn handling doesn't support nesting well. Replace with
-	// stack-based approach below by re-running? Instead, implement stack now.
-	_ = visit
-	_ = currentFn
-
-	// Redo with proper stack.
-	facts = FileFacts{Path: path, Language: language}
 	fnStack := []int{}
-	visit2 := func(n *gts.Node) {}
+	ternaryDepth := 0
 	var visitNode func(n *gts.Node)
 	visitNode = func(n *gts.Node) {
 		if n == nil {
@@ -251,6 +120,15 @@ func extractTS(path string, src []byte, language string) (FileFacts, error) {
 		startLine := int(n.StartPoint().Row) + 1
 		endLine := int(n.EndPoint().Row) + 1
 
+		isTernary := nodeType == "ternary_expression"
+		if isTernary {
+			if ternaryDepth > 0 {
+				facts.NestedTernaryCount++
+				facts.NestedTernaries = facts.NestedTernaryCount
+			}
+			ternaryDepth++
+		}
+
 		openedFn := false
 		switch nodeType {
 		case "function_declaration", "generator_function_declaration":
@@ -284,7 +162,37 @@ func extractTS(path string, src []byte, language string) (FileFacts, error) {
 					}
 				}
 			}
+			if parent := n.Parent(); parent != nil && parent.Type(lang) == "jsx_expression" {
+				if gp := parent.Parent(); gp != nil && gp.Type(lang) == "jsx_attribute" && gp.NamedChildCount() > 0 {
+					aname := strings.TrimSpace(gp.NamedChild(0).Text(src))
+					cl.Handler = aname
+					if strings.HasPrefix(strings.ToLower(aname), "on") {
+						cl.IsEventHandler = true
+						cl.Allowed = true
+					}
+				}
+			}
+			if cl.Callee != "" {
+				low := strings.ToLower(cl.Callee)
+				if strings.Contains(low, "sort") {
+					cl.IsSort = true
+					cl.Allowed = true
+				}
+			}
 			facts.Closures = append(facts.Closures, cl)
+		case "type_alias_declaration":
+			name := tsName(n, lang, src)
+			if name == "" && n.NamedChildCount() > 0 {
+				name = strings.TrimSpace(n.NamedChild(0).Text(src))
+			}
+			if name != "" {
+				facts.TypeAliases = append(facts.TypeAliases, name)
+			}
+		case "export_specifier":
+			text := strings.TrimSpace(n.Text(src))
+			if strings.Contains(text, " as ") {
+				facts.ExportedAliases = append(facts.ExportedAliases, text)
+			}
 		case "string", "template_string":
 			val := stripQuotes(n.Text(src))
 			facts.StringLiterals = append(facts.StringLiterals, StringLiteral{
@@ -352,12 +260,27 @@ func extractTS(path string, src []byte, language string) (FileFacts, error) {
 					}
 				}
 			}
-		case "assignment_expression":
-			if len(fnStack) > 0 && n.NamedChildCount() > 0 {
-				idx := fnStack[len(fnStack)-1]
+		case "assignment_expression", "variable_declarator":
+			if n.NamedChildCount() > 0 {
 				lhs := strings.TrimSpace(n.NamedChild(0).Text(src))
 				if lhs != "" {
-					facts.Functions[idx].Assigned = append(facts.Functions[idx].Assigned, lhs)
+					if len(fnStack) > 0 {
+						idx := fnStack[len(fnStack)-1]
+						facts.Functions[idx].Assigned = append(facts.Functions[idx].Assigned, lhs)
+					} else {
+						if containsGlobalTarget(lhs) {
+							facts.GlobalAssignments = append(facts.GlobalAssignments, lhs)
+						}
+						if isCapitalized(lhs) {
+							facts.PackageGlobals = append(facts.PackageGlobals, lhs)
+						}
+						if n.NamedChildCount() >= 2 {
+							rhs := strings.TrimSpace(n.NamedChild(n.NamedChildCount() - 1).Text(src))
+							if rhs != "" && (isIdentifierNode(n.NamedChild(n.NamedChildCount()-1), lang)) {
+								facts.Aliases = append(facts.Aliases, lhs+" = "+rhs)
+							}
+						}
+					}
 				}
 			}
 		}
@@ -374,14 +297,35 @@ func extractTS(path string, src []byte, language string) (FileFacts, error) {
 			visitNode(n.Child(i))
 		}
 
+		if isTernary {
+			ternaryDepth--
+		}
+
 		if openedFn {
 			if len(fnStack) > 0 {
 				fnStack = fnStack[:len(fnStack)-1]
 			}
 		}
 	}
-	_ = visit2
 	visitNode(tree.RootNode())
+	// Line counts for the long-file rule.
+	lines := 0
+	if len(src) == 0 {
+		lines = 0
+	} else {
+		lines = bytes.Count(src, []byte("\n"))
+		if src[len(src)-1] != '\n' {
+			lines++
+		}
+		if lines == 0 {
+			lines = 1
+		}
+	}
+	facts.Lines = lines
+	facts.LineCount = lines
+	facts.TotalLines = lines
+	facts.FileLines = lines
+	facts.NLines = lines
 	return facts, nil
 }
 
@@ -426,6 +370,14 @@ func tsParams(n *gts.Node, lang *gts.Language, src []byte) []string {
 		}
 	}
 	return out
+}
+
+func isIdentifierNode(n *gts.Node, lang *gts.Language) bool {
+	if n == nil {
+		return false
+	}
+	t := n.Type(lang)
+	return t == "identifier" || t == "type_identifier" || t == "property_identifier"
 }
 
 func stripQuotes(s string) string {
