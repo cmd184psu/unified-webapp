@@ -131,7 +131,7 @@ func (GoAdapter) Extract(path string, src []byte) (FileFacts, error) {
 		if bt.NodeType(n) == "call_expression" {
 			callee := ""
 			if n.ChildCount() > 0 {
-				callee = lastIdentifier(bt.NodeText(n.Child(0)))
+				callee = strings.TrimSpace(bt.NodeText(n.Child(0)))
 			}
 			hasClosure := false
 			for j := 0; j < n.ChildCount(); j++ {
@@ -314,17 +314,6 @@ func goStringLiteralValue(bt *gts.BoundTree, n *gts.Node) string {
 	return text
 }
 
-func lastIdentifier(s string) string {
-	s = strings.TrimSpace(s)
-	// remove trailing parentheses if any
-	// find last dot
-	if idx := strings.LastIndex(s, "."); idx >= 0 {
-		s = s[idx+1:]
-	}
-	// remove generic/type args? keep as is
-	return strings.TrimSpace(s)
-}
-
 func attachGoCallsAndAssignments(bt *gts.BoundTree, root *gts.Node, fns []Function) {
 	// For each function, collect calls and assigned variables in its subtree,
 	// skipping nested function/method declarations and func literals.
@@ -366,7 +355,7 @@ func attachGoCallsAndAssignments(bt *gts.BoundTree, root *gts.Node, fns []Functi
 				}
 			}
 			if t == "call_expression" && n.ChildCount() > 0 {
-				calls = append(calls, lastIdentifier(bt.NodeText(n.Child(0))))
+				calls = append(calls, strings.TrimSpace(bt.NodeText(n.Child(0))))
 				args := []string{}
 				for j := 0; j < n.ChildCount(); j++ {
 					if bt.NodeType(n.Child(j)) == "argument_list" {
