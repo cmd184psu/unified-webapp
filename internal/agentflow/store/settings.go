@@ -120,7 +120,7 @@ type Settings struct {
 	// ResolverMode is what the resolver may do with a stuck task (AF-13 item 6): off (the
 	// task goes to the owner as before), advise (its decision is recorded and shown, and the
 	// owner applies it) or auto (the engine applies it and retries). A project may override it.
-	ResolverMode string
+	ResolverMode, LintMode string // LintMode: off, warn or enforce (global-only)
 	// AutoAllowFiles allows a task stopped on needs_files to proceed when every requested
 	// path is safe (AF-17).
 	AutoAllowFiles bool
@@ -171,7 +171,7 @@ type Settings struct {
 }
 
 // Resolver modes.
-const stageHomePressureKey = "stage_home_pressure_enabled"
+const stageHomePressureKey, lintModeKey = "stage_home_pressure_enabled", "lint_mode"
 
 // logKeepDaysKey is a setting with a built-in default: it is not stored until set.
 const logKeepDaysKey = "log_keep_days"
@@ -180,9 +180,9 @@ const logKeepDaysKey = "log_keep_days"
 const reviewRepairLimitKey = "review_repair_limit"
 
 const (
-	ResolverOff    = "off"
-	ResolverAdvise = "advise"
-	ResolverAuto   = "auto"
+	ResolverOff, LintOff      = "off", "off"
+	ResolverAdvise, LintWarn  = "advise", "warn"
+	ResolverAuto, LintEnforce = "auto", "enforce"
 )
 
 // DefaultRiskyPaths and DefaultRiskyWords are the AF-26 auto-risk rules: the
@@ -410,8 +410,13 @@ func parseSettings(m map[string]string) (Settings, error) {
 	if s.ResolverMode != ResolverOff && s.ResolverMode != ResolverAdvise && s.ResolverMode != ResolverAuto {
 		return s, Invalid("resolver_mode", "must be off, advise or auto")
 	}
-
-	// AF-17 auto rules: booleans stored as on/off, default off except retry.
+	s.LintMode = strings.TrimSpace(m[lintModeKey])
+	if s.LintMode == "" {
+		s.LintMode = LintWarn
+	}
+	if s.LintMode != LintOff && s.LintMode != LintWarn && s.LintMode != LintEnforce {
+		return s, Invalid(lintModeKey, "must be off, warn or enforce")
+	}
 	for key, dst := range map[string]*bool{
 		"auto_allow_files": &s.AutoAllowFiles,
 		"auto_budget":      &s.AutoBudget,
@@ -428,12 +433,10 @@ func parseSettings(m map[string]string) (Settings, error) {
 			return s, Invalid(key, "must be on or off")
 		}
 	}
-	// Default auto_retry on when unset.
 	if strings.TrimSpace(m["auto_retry"]) == "" {
 		s.AutoRetry = true
 	}
 	if s.BudgetRaisePercent, err = validateInt("budget_raise_percent", m["budget_raise_percent"], 1, 500); err != nil {
-		// allow unset -> default 50
 		if strings.TrimSpace(m["budget_raise_percent"]) == "" {
 			s.BudgetRaisePercent = 50
 		} else {
@@ -503,7 +506,6 @@ func parseSettings(m map[string]string) (Settings, error) {
 	if s.NotifyURL, err = validateNotifyURL(m["notify_url"]); err != nil {
 		return s, err
 	}
-	// Rulings: optional relative path (empty = off); area map is JSON object or empty.
 	s.RulingsFile = strings.TrimSpace(m["rulings_file"])
 	if s.RulingsFile != "" {
 		if filepath.IsAbs(s.RulingsFile) {
@@ -527,7 +529,6 @@ func parseSettings(m map[string]string) (Settings, error) {
 			}
 		}
 	}
-	// AF-24 peers.
 	switch strings.ToLower(strings.TrimSpace(m["peers_enabled"])) {
 	case "", "off", "false", "0", "no":
 		s.PeersEnabled = false
@@ -705,7 +706,6 @@ func (s *Store) SetRawSetting(ctx context.Context, key, value string) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
 	return err
 }
-
 func (s *Store) GetSettings(ctx context.Context) (Settings, error) {
 	return loadSettings(ctx, s.db)
 }
@@ -740,7 +740,7 @@ func (s *Store) UpdateSettings(ctx context.Context, actor string, patch map[stri
 			if strings.HasPrefix(k, requiredFeedbackEnvPrefix) {
 				return Invalid(k, "set required_feedback_env on the project")
 			}
-			if _, known := m[k]; !known && k != stageHomePressureKey && k != reviewRepairLimitKey && k != logKeepDaysKey {
+			if _, known := m[k]; !known && k != stageHomePressureKey && k != reviewRepairLimitKey && k != logKeepDaysKey && k != lintModeKey {
 				return Invalid(k, "unknown setting")
 			}
 			m[k] = strings.TrimSpace(v)
