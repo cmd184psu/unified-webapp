@@ -133,6 +133,7 @@ var migrations = []migration{
 	{82, migration82SQL},
 	{83, migration83SQL},
 	{84, "INSERT OR IGNORE INTO settings (key, value) VALUES ('lint_mode', 'warn');"},
+	{85, migration85SQL},
 }
 
 // migration78SQL (AF-??) adds the effort review-dry-spell column: the family
@@ -320,7 +321,7 @@ const migration39SQL = `
 CREATE TABLE role_candidates_new (
   scope TEXT NOT NULL CHECK (scope IN ('global', 'project')),
   project_id TEXT NOT NULL DEFAULT '',
-  role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer', 'planner', 'architect', 'critic', 'compiler', 'resolver', 'critique')),
+  role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer', 'planner', 'architect', 'critic', 'compiler', 'resolver')),
   position INTEGER NOT NULL CHECK (position >= 0),
   backend TEXT NOT NULL REFERENCES backends(name),
   model TEXT NOT NULL,
@@ -771,7 +772,7 @@ ALTER TABLE efforts ADD COLUMN budget_seconds INTEGER NOT NULL DEFAULT 0 CHECK (
 // table with foreign keys on would fire the referencing rows' ON DELETE
 // actions, so these run with foreign keys off (the documented procedure) and
 // are checked with foreign_key_check before they commit.
-var rebuildsTables = map[int]bool{6: true, 11: true, 26: true, 27: true, 29: true, 31: true, 33: true, 35: true, 43: true, 44: true, 46: true, 48: true, 79: true}
+var rebuildsTables = map[int]bool{6: true, 11: true, 26: true, 27: true, 29: true, 31: true, 33: true, 35: true, 43: true, 44: true, 46: true, 48: true, 79: true, 85: true}
 
 // migration6SQL (F2) lets a stage have the cleanup role (AT11) and adds the
 // per-project cleanup switch. stages is rebuilt with the same columns, so rows
@@ -781,7 +782,7 @@ CREATE TABLE stages_new (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   attempt INTEGER REFERENCES attempts(id) ON DELETE CASCADE,
   effort INTEGER REFERENCES efforts(id) ON DELETE CASCADE,
-  role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer', 'planner', 'architect', 'critic', 'compiler', 'verify', 'merge', 'cleanup', 'critique')),
+  role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer', 'planner', 'architect', 'critic', 'compiler', 'verify', 'merge', 'cleanup')),
   backend TEXT NOT NULL DEFAULT '',
   model TEXT NOT NULL DEFAULT '',
   lane_job_id TEXT NOT NULL DEFAULT '',
@@ -881,7 +882,7 @@ CREATE TABLE project_limits (
 CREATE TABLE role_candidates (
   scope TEXT NOT NULL CHECK (scope IN ('global', 'project')),
   project_id TEXT NOT NULL DEFAULT '',
-  role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer', 'planner', 'architect', 'critic', 'compiler', 'critique')),
+  role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer', 'planner', 'architect', 'critic', 'compiler')),
   position INTEGER NOT NULL CHECK (position >= 0),
   backend TEXT NOT NULL REFERENCES backends(name),
   model TEXT NOT NULL,
@@ -974,7 +975,7 @@ CREATE TABLE stages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   attempt INTEGER REFERENCES attempts(id) ON DELETE CASCADE,
   effort INTEGER REFERENCES efforts(id) ON DELETE CASCADE,
-  role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer', 'planner', 'architect', 'critic', 'compiler', 'verify', 'merge', 'critique')),
+  role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer', 'planner', 'architect', 'critic', 'compiler', 'verify', 'merge')),
   backend TEXT NOT NULL DEFAULT '',
   model TEXT NOT NULL DEFAULT '',
   lane_job_id TEXT NOT NULL DEFAULT '',
@@ -1125,7 +1126,7 @@ const migration46SQL = `
 CREATE TABLE role_candidates_new (
   scope TEXT NOT NULL CHECK (scope IN ('global', 'project')),
   project_id TEXT NOT NULL DEFAULT '',
-  role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer', 'planner', 'architect', 'critic', 'compiler', 'resolver', 'merger', 'critique')),
+  role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer', 'planner', 'architect', 'critic', 'compiler', 'resolver', 'merger')),
   position INTEGER NOT NULL CHECK (position >= 0),
   backend TEXT NOT NULL REFERENCES backends(name),
   model TEXT NOT NULL,
@@ -1141,7 +1142,7 @@ CREATE TABLE stages_new (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   attempt INTEGER REFERENCES attempts(id) ON DELETE CASCADE,
   effort INTEGER REFERENCES efforts(id) ON DELETE CASCADE,
-  role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer', 'planner', 'architect', 'critic', 'compiler', 'verify', 'merge', 'cleanup', 'merger', 'critique')),
+  role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer', 'planner', 'architect', 'critic', 'compiler', 'verify', 'merge', 'cleanup', 'merger')),
   backend TEXT NOT NULL DEFAULT '',
   model TEXT NOT NULL DEFAULT '',
   lane_job_id TEXT NOT NULL DEFAULT '',
@@ -1189,7 +1190,7 @@ const migration48SQL = `
 CREATE TABLE role_candidates_new (
   scope TEXT NOT NULL CHECK (scope IN ('global', 'project')),
   project_id TEXT NOT NULL DEFAULT '',
-  role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer', 'planner', 'architect', 'critic', 'compiler', 'resolver', 'merger', 'coordinator', 'critique')),
+  role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer', 'planner', 'architect', 'critic', 'compiler', 'resolver', 'merger', 'coordinator')),
   position INTEGER NOT NULL CHECK (position >= 0),
   backend TEXT NOT NULL REFERENCES backends(name),
   model TEXT NOT NULL,
@@ -1205,7 +1206,7 @@ CREATE TABLE stages_new (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   attempt INTEGER REFERENCES attempts(id) ON DELETE CASCADE,
   effort INTEGER REFERENCES efforts(id) ON DELETE CASCADE,
-  role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer', 'planner', 'architect', 'critic', 'compiler', 'verify', 'merge', 'cleanup', 'merger', 'coordinator', 'critique')),
+  role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer', 'planner', 'architect', 'critic', 'compiler', 'verify', 'merge', 'cleanup', 'merger', 'coordinator')),
   backend TEXT NOT NULL DEFAULT '',
   model TEXT NOT NULL DEFAULT '',
   lane_job_id TEXT NOT NULL DEFAULT '',
