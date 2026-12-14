@@ -9,9 +9,13 @@ A task's branch no longer merges cleanly into the effort's integration branch. A
 
 ## The conflict
 
-Conflicted files:
+Conflicted file (resolve this one):
 
 {{CONFLICT_FILES}}
+
+Already resolved (read-only context; do not edit):
+
+{{RESOLVED_FILES}}
 
 ## What each side changed
 

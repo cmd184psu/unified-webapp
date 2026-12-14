@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,6 +29,64 @@ func TestParseMergerReply(t *testing.T) {
 	}
 	if _, _, err := parseFinal("merger", `{"summary":"","blocked":""}`, false); err == nil {
 		t.Fatal("a merger reply with no summary must be rejected")
+	}
+}
+
+// TestMergerPromptOneConflictedFile is the regression for FR5/AC6: a merger
+// stage for a multi-file conflict lists only one conflicted file at a time.
+func TestMergerPromptOneConflictedFile(t *testing.T) {
+	defs := []model.TaskDef{{Key: "T1", Phase: "P", Title: "first", Prompt: "do", Acceptance: []string{"ok"}}}
+	c := newChainRun(t, nil, defs)
+	c.candidates("global", "", "merger", "gpu/m2")
+	ctx := context.Background()
+	proj, err := c.st.GetProject(ctx, c.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ef, err := c.st.GetEffort(ctx, c.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := c.tasks[0]
+	_, intWT, err := c.eng.ensureIntegration(ctx, proj, ef.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ef, err = c.st.GetEffort(ctx, ef.ID); err != nil {
+		t.Fatal(err)
+	}
+	head, err := c.deps().Git.Head(ctx, intWT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt, err := c.deps().Git.AddTaskWorktree(ctx, c.repo, c.slug, effortName(ef.ID), taskName(task), head.Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, err := c.st.StartAttempt(ctx, task.ID, model.AttemptNormal, wt.Path, "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, err := c.st.ApprovedQueueHash(ctx, ef.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms, err := c.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "merge", Backend: mergeBackend, QueueHash: hash})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.st.FinishStage(ctx, ms.ID, OutcomePass, "conflict", json.RawMessage(`{"kind":"conflict","files":["a.txt","b.txt","c.txt"]}`)); err != nil {
+		t.Fatal(err)
+	}
+	prompt, err := c.eng.mergerPrompt(ctx, c.slug, model.Stage{Effort: ef.ID, Attempt: att.ID, PromptRef: mergerRef + task.Key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, "a.txt") {
+		t.Fatalf("merger prompt lacks the conflicted file:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "b.txt") || strings.Contains(prompt, "c.txt") {
+		t.Fatalf("merger prompt lists more than one conflicted file:\n%s", prompt)
 	}
 }
 
@@ -325,5 +384,68 @@ func TestAfterMergerOneSideFailsNoLoss(t *testing.T) {
 	}
 	if reviewers != 0 {
 		t.Fatalf("one-side resolution must not reach review, got %d reviewers", reviewers)
+	}
+}
+
+func TestMergerPromptListsResolvedFiles(t *testing.T) {
+	defs := []model.TaskDef{{Key: "T1", Phase: "P", Title: "first", Prompt: "do", Acceptance: []string{"ok"}}}
+	c := newChainRun(t, nil, defs)
+	c.candidates("global", "", "merger", "gpu/m2")
+	ctx := context.Background()
+	proj, err := c.st.GetProject(ctx, c.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ef, err := c.st.GetEffort(ctx, c.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := c.tasks[0]
+	_, intWT, err := c.eng.ensureIntegration(ctx, proj, ef.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ef, err = c.st.GetEffort(ctx, ef.ID); err != nil {
+		t.Fatal(err)
+	}
+	head, err := c.deps().Git.Head(ctx, intWT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt, err := c.deps().Git.AddTaskWorktree(ctx, c.repo, c.slug, effortName(ef.ID), taskName(task), head.Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, err := c.st.StartAttempt(ctx, task.ID, model.AttemptNormal, wt.Path, "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, err := c.st.ApprovedQueueHash(ctx, ef.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms, err := c.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "merge", Backend: mergeBackend, QueueHash: hash})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.st.FinishStage(ctx, ms.ID, OutcomePass, "conflict", json.RawMessage(`{"kind":"conflict","files":["a.txt","b.txt","c.txt"]}`)); err != nil {
+		t.Fatal(err)
+	}
+	resolvedPath := filepath.Join(c.deps().DataDir, "tasks", strconv.FormatInt(task.ID, 10), "resolved", "a.txt")
+	if err := os.MkdirAll(filepath.Dir(resolvedPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(resolvedPath, []byte("resolved\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prompt, err := c.eng.mergerPrompt(ctx, c.slug, model.Stage{Effort: ef.ID, Attempt: att.ID, PromptRef: mergerRef + task.Key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, "Already resolved") {
+		t.Fatalf("merger prompt lacks the resolved-files section:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "a.txt") {
+		t.Fatalf("merger prompt lacks the resolved file name:\n%s", prompt)
 	}
 }
