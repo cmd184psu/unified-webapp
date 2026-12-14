@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -445,9 +444,7 @@ func (e *Engine) submitCritique(ctx context.Context, c *chain, last model.Stage)
 		return false, err
 	}
 	if err := e.submit(ctx, c, BackendLane(pk.Backend), "critique", pk.Backend, pk.Model, last.QueueHash); err != nil {
-		// An older database cannot store a critique stage (UNIFIED-100); the reviewer goes next.
-		log.Printf("agentflow: critique skipped for task %s: %v", c.task.Key, err)
-		return e.submitReviewAfterCritique(ctx, c, last)
+		return false, err
 	}
 	if c.task.WaitingReason != "" {
 		return true, e.deps.Store.SetWaitingReason(ctx, c.task.ID, "")
