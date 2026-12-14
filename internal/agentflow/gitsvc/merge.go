@@ -98,6 +98,27 @@ func (s *Service) mergeCommit(ctx context.Context, repo, integrationWT, integrat
 	if e, err := s.registered(ctx, repo, integrationWT); err != nil || e.Branch != integrationBranch || integrationBranch == "" {
 		return "", fmt.Errorf("gitsvc: %s is not on integration branch %q", integrationWT, integrationBranch)
 	}
+	// Record the integration tip before the merge so a dropped-line refusal
+	// can reset to it, and the merge base so the task's own removed hunks are
+	// known for the dropped-line guard.
+	preHead, err := s.runIn(ctx, repo, integrationWT, pre, nil, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	base, berr := s.MergeBase(ctx, repo, integrationBranch, commit)
+	if berr != nil {
+		return "", berr
+	}
+	taskChanged, _ := s.ChangedFiles(ctx, repo, base, commit)
+	taskDiff, _ := s.DiffRefs(ctx, repo, base, commit, 1<<20)
+	removedByTask := taskRemovedLines(taskDiff)
+	targetContents := map[string]string{}
+	for _, f := range taskChanged {
+		if b, err := os.ReadFile(filepath.Join(integrationWT, f)); err == nil {
+			targetContents[f] = string(b)
+		}
+	}
+
 	_, err = s.runIn(ctx, repo, integrationWT, pre, nil,
 		"-c", "user.name="+engineName, "-c", "user.email="+engineEmail,
 		"merge", "--no-ff", "--no-verify", "--no-edit", "-m", "agentflow: merge "+label, commit)
@@ -110,7 +131,95 @@ func (s *Service) mergeCommit(ctx context.Context, repo, integrationWT, integrat
 		}
 		return "", errors.Join(err, aerr)
 	}
+	// Dropped-line guard: a merge that removes target lines the task did not
+	// remove is refused and the integration branch is restored.
+	for _, file := range taskChanged {
+		targetContent, ok := targetContents[file]
+		if !ok {
+			// File absent from the target: nothing to protect.
+			continue
+		}
+		resultContent := ""
+		if b, rerr := os.ReadFile(filepath.Join(integrationWT, file)); rerr == nil {
+			resultContent = string(b)
+		}
+		removed := map[string]int{}
+		if removedByTask[file] != nil {
+			for k, v := range removedByTask[file] {
+				removed[k] = v
+			}
+		}
+		if dropped := droppedLines(targetContent, resultContent, removed); len(dropped) > 0 {
+			// Reset integration branch to its pre-merge commit.
+			_, _ = s.runIn(ctx, repo, integrationWT, pre, nil, "reset", "--hard", "-q", preHead)
+			return "", &DroppedLinesError{File: file, Lines: dropped}
+		}
+	}
 	return s.runIn(ctx, repo, integrationWT, pre, nil, "rev-parse", "--verify", "HEAD")
+}
+
+func taskRemovedLines(diff string) map[string]map[string]int {
+	out := map[string]map[string]int{}
+	file := ""
+	for _, line := range strings.Split(diff, "\n") {
+		if strings.HasPrefix(line, "+++ b/") {
+			file = strings.TrimPrefix(line, "+++ b/")
+			if file == "/dev/null" {
+				file = ""
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "--- ") {
+			continue
+		}
+		if file == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "-") {
+			content := strings.TrimPrefix(line, "-")
+			if out[file] == nil {
+				out[file] = map[string]int{}
+			}
+			out[file][content]++
+		}
+	}
+	return out
+}
+
+func splitLines(s string) []string {
+	if s == "" {
+		return nil
+	}
+	parts := strings.Split(s, "\n")
+	if len(parts) > 0 && parts[len(parts)-1] == "" {
+		parts = parts[:len(parts)-1]
+	}
+	return parts
+}
+
+func droppedLines(target, result string, removed map[string]int) []int {
+	tLines := splitLines(target)
+	rLines := splitLines(result)
+	counts := map[string]int{}
+	for _, l := range rLines {
+		counts[l]++
+	}
+	if removed == nil {
+		removed = map[string]int{}
+	}
+	var out []int
+	for i, l := range tLines {
+		if counts[l] > 0 {
+			counts[l]--
+			continue
+		}
+		if removed[l] > 0 {
+			removed[l]--
+			continue
+		}
+		out = append(out, i+1)
+	}
+	return out
 }
 
 // PrepareConflictRepair merges the integration branch into the task worktree
@@ -165,7 +274,7 @@ func (s *Service) ResetIntegration(ctx context.Context, repo, integrationWT, int
 // ResetTask moves a task worktree and its branch back to commit, discarding
 // every tracked change and untracked file made since (F2: a cleanup stage that
 // broke verify). commit is one the engine recorded earlier; only the task
-// worktree and its branch are touched.
+// worktree and branch are touched.
 func (s *Service) ResetTask(ctx context.Context, repo, taskWT, commit string) error {
 	unlock := s.lockRepo(ctx, repo)
 	defer unlock()
