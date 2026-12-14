@@ -9,8 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-
-	"cmd184psu/unified-webapp/internal/agentflow/model"
 )
 
 // Report statuses.
@@ -44,9 +42,6 @@ type Report struct {
 	Learnings    []string `json:"learnings,omitempty"`
 	// NoChangesReason says the files already satisfied the task.
 	NoChangesReason string `json:"no_changes_reason,omitempty"`
-	// Regression is the named Go test proving a task's fix (runner-owned red/base
-	// and green/head evidence).
-	Regression *model.RegressionProof `json:"regression,omitempty"`
 	// Reviewer fields: the verdict JSON the engine already expects.
 	Verdict      string  `json:"verdict,omitempty"`
 	Issues       []Issue `json:"issues,omitempty"`
@@ -143,9 +138,6 @@ func Final(role string, r Report) (string, error) {
 		}
 		if r.NoChangesReason != "" {
 			w["no_changes_reason"] = r.NoChangesReason
-		}
-		if r.Regression != nil {
-			w["regression"] = r.Regression
 		}
 		out = w
 	case "reviewer":
