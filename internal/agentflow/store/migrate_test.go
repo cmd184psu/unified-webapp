@@ -38,3 +38,68 @@ func TestMigration84InsertsLintModeWarn(t *testing.T) {
 		t.Fatalf("lint_mode = %q, want warn", value)
 	}
 }
+
+const migration85Assertion = "migration 85 on a pre-critique database accepts critique role_candidate and critique stage inserts and is idempotent"
+
+// TestMigration85RebuildsRoleAndStageCheckConstraints checks that migration 85
+// rebuilds role_candidates and stages with 'critique' in both CHECK lists while
+// preserving stages.input_hash, and is idempotent.
+func TestMigration85RebuildsRoleAndStageCheckConstraints(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agentflow.db")
+
+	s1, err := openWith(path, migrations[:84])
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Seed a backend+model so the pre-migration CHECK (not an FK) decides.
+	if err := s1.CreateBackend(ctx, "tester", goodBackend("b")); err != nil {
+		t.Fatal(err)
+	}
+	// On the pre-critique schema, critique is not yet a valid role.
+	if _, err := s1.db.Exec(`INSERT INTO role_candidates (scope, project_id, role, position, backend, model) VALUES ('global', '', 'critique', 0, 'b', 'free-model')`); err == nil {
+		t.Fatal(migration85Assertion)
+	}
+	newProject(t, s1, "p")
+	e := newEffort(t, s1, "p")
+	s1.Close()
+
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatalf("upgrade: %v", err)
+	}
+	defer s2.Close()
+
+	if v := schemaVersion(t, s2.db); v != len(migrations) {
+		t.Fatal(migration85Assertion)
+	}
+
+	// critique role_candidate insert succeeds
+	if _, err := s2.db.Exec(`INSERT INTO role_candidates (scope, project_id, role, position, backend, model) VALUES ('global', '', 'critique', 0, 'b', 'free-model')`); err != nil {
+		t.Fatalf("insert critique role_candidate: %v", err)
+	}
+
+	// critique stage insert succeeds and preserves input_hash
+	if _, err := s2.db.Exec(`INSERT INTO stages (effort, role, backend, model, state, input_hash) VALUES (?, 'critique', 'b', 'free-model', 'queued', 'h1')`, e.ID); err != nil {
+		t.Fatalf("insert critique stage: %v", err)
+	}
+	var h string
+	if err := s2.db.QueryRow(`SELECT input_hash FROM stages WHERE role = 'critique'`).Scan(&h); err != nil || h != "h1" {
+		t.Fatalf("input_hash = %q, err = %v", h, err)
+	}
+
+	var idxCount int
+	if err := s2.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('idx_peer_result_stage','idx_peer_result_open_stage')`).Scan(&idxCount); err != nil || idxCount != 2 {
+		t.Fatalf("peer result indexes = %d, err = %v", idxCount, err)
+	}
+
+	// idempotent: reopen does not change version
+	s2.Close()
+	s3, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer s3.Close()
+	if v := schemaVersion(t, s3.db); v != len(migrations) {
+		t.Fatalf("version after reopen = %d, want %d", v, len(migrations))
+	}
+}
