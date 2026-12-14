@@ -2617,7 +2617,7 @@ var InstallPanel = class {
 };
 
 // web/agentflow/js/candidates.ts
-var ROLES = ["worker", "reviewer", "planner", "architect", "critic", "compiler", "resolver", "merger", "coordinator"];
+var ROLES = ["worker", "reviewer", "planner", "architect", "critic", "compiler", "resolver", "merger", "coordinator", "critique"];
 function isPaid(backends, backend, model) {
   const b2 = backends.find((x) => x.name === backend);
   return !!b2 && (b2.paid || b2.models.some((m) => m.model === model && m.paid));
@@ -3652,13 +3652,23 @@ var SettingsView = class {
     this.renderOpenCode();
     this.renderService();
     this.renderRoots();
-    this.auto?.stop();
+    const lintMode = selectInput("lint_mode", [["off", "Off"], ["warn", "Warn (default)"], ["enforce", "Enforce"]], str(this.values.lint_mode) || "warn");
+    lintMode.addEventListener("input", () => {
+      this.dirty = true;
+    });
+    const inputs = this.inputs;
+    inputs.set("lint_mode", lintMode);
+    const errors = this.errors;
+    const lint = errors.add("lint_mode", fieldRow("Lint mode", lintMode, "Lint mode: off runs no lint check; warn reports findings as warnings (default); enforce fails on findings.")).el;
+    const auto = this.auto;
+    if (auto) auto.stop();
     this.auto = autosave({ snapshot: () => JSON.stringify(this.body()), save: () => this.save() });
     const root = h(
       "div",
       { class: "settings-host settings-host-drawer" },
       section("Limits", limits),
       section("Execution", exec),
+      section("Lint", lint),
       section("Backlog", backlog),
       section("Coordinator", coord),
       section("opencode", path2, this.ocHost),
