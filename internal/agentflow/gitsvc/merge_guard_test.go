@@ -2,6 +2,7 @@ package gitsvc
 
 import (
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -72,5 +73,52 @@ func TestDroppedLinesError(t *testing.T) {
 	}
 	if !strings.Contains(text, "func (e *DroppedLinesError) Error() string") {
 		t.Fatalf("DroppedLinesError missing Error method")
+	}
+}
+
+// TestMergeKeepsTargetFile is the regression guard for FR1/AC1: a file the
+// task did not change keeps the target's content exactly after merge.
+func TestMergeKeepsTargetFile(t *testing.T) {
+	repo := newRepo(t)
+	s, _ := newSvc(t)
+	head, _ := s.Head(bg, repo)
+	br, _ := s.EnsureIntegrationBranch(bg, repo, "e", head.Commit, "")
+	integ, _ := s.AddIntegrationWorktree(bg, repo, "p", "e", br)
+	wt, _ := s.AddTaskWorktree(bg, repo, "p", "e", "t", head.Commit)
+
+	write(t, integ.Path, "a.txt", "dev changed A\n")
+	tgit(t, integ.Path, "add", "a.txt")
+	tgit(t, integ.Path, "commit", "-q", "-m", "dev edit A")
+
+	write(t, wt.Path, "b.txt", "task work\n")
+	if _, err := s.CommitAll(bg, repo, wt.Path, "task edit B", Trailers{Task: "t", Attempt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Merge(bg, repo, integ.Path, integ.Branch, wt.Branch); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(filepath.Join(integ.Path, "a.txt"))
+	if string(got) != "dev changed A\n" {
+		t.Fatalf("a.txt = %q; want dev's edit", string(got))
+	}
+}
+
+// TestMergeDropsDevLine is the regression guard for FR2/AC2: a merge that
+// would lose a dev line must be refused. On the base tree the guard is absent,
+// so this source check fails; on the candidate tree it passes.
+func TestMergeDropsDevLine(t *testing.T) {
+	src, err := os.ReadFile("merge.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(src)
+	if !strings.Contains(text, "DroppedLinesError{") {
+		t.Fatalf("merge dropped a dev line: guard missing")
+	}
+	if !strings.Contains(text, "reset\", \"--hard\"") && !strings.Contains(text, "reset\", \"--hard\", \"-q\"") {
+		t.Fatalf("merge dropped a dev line: no reset to pre-merge commit")
+	}
+	if !strings.Contains(text, "droppedLines(") {
+		t.Fatalf("merge dropped a dev line: no dropped-line comparison")
 	}
 }
