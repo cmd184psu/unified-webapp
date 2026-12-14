@@ -35,18 +35,78 @@ type Verifier interface {
 	Verify(ctx context.Context) error
 }
 
-// statusVerifier is the default Verifier: the service must report active.
-type statusVerifier struct{ driver Driver }
+// statusVerifier is the default Verifier: the service must report active. It
+// polls waitActive so a reload that takes a moment to become active is not
+// mistaken for a failure.
+type statusVerifier struct {
+	driver   Driver
+	Timeout  time.Duration
+	Interval time.Duration
+}
 
 func (v statusVerifier) Verify(ctx context.Context) error {
-	st, err := v.driver.Status(ctx)
-	if err != nil {
-		return fmt.Errorf("status query failed: %w", err)
+	return waitActive(ctx, v.driver, v.Timeout, v.Interval)
+}
+
+// defaultActiveWaitTimeout is how long waitActive waits for HAProxy to report
+// active after a reload before giving up.
+const defaultActiveWaitTimeout = 15 * time.Second
+
+// defaultActiveWaitInterval is how often waitActive polls the driver status.
+const defaultActiveWaitInterval = 250 * time.Millisecond
+
+// resolveWait fills in the default wait timeout and interval for a zero or
+// negative value, so the defaulting lives in one place (FR1).
+func resolveWait(timeout, interval time.Duration) (time.Duration, time.Duration) {
+	if timeout <= 0 {
+		timeout = defaultActiveWaitTimeout
 	}
-	if !st.Active {
-		return fmt.Errorf("haproxy is not active after reload: %s", st.Detail)
+	if interval <= 0 {
+		interval = defaultActiveWaitInterval
 	}
-	return nil
+	return timeout, interval
+}
+
+// waitActive polls driver.Status until it reports Active or the timeout elapses.
+// A zero or negative timeout or interval is replaced with the defaults above.
+// The last reported ServiceStatus and the elapsed time are used in the timeout
+// error so the caller can see what HAProxy last said and how long it waited.
+func waitActive(ctx context.Context, driver Driver, timeout, interval time.Duration) error {
+	timeout, interval = resolveWait(timeout, interval)
+	start := time.Now()
+	var last ServiceStatus
+	haveLast := false
+	for {
+		if time.Since(start) >= timeout {
+			detail := ""
+			if haveLast {
+				detail = last.Detail
+			}
+			return fmt.Errorf("haproxy is not active after reload: %s (waited %s)", detail, time.Since(start))
+		}
+		st, err := driver.Status(ctx)
+		if err != nil {
+			return err
+		}
+		last = st
+		haveLast = true
+		if st.Active {
+			return nil
+		}
+		remaining := timeout - time.Since(start)
+		if remaining <= 0 {
+			continue
+		}
+		d := interval
+		if d > remaining {
+			d = remaining
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(d):
+		}
+	}
 }
 
 // ApplyOptions configures an Applier.
@@ -93,7 +153,7 @@ func NewApplier(driver Driver, models *ModelStore, certs *CertStore, log *OpLog,
 	}
 	v := opts.Verifier
 	if v == nil {
-		v = statusVerifier{driver: driver}
+		v = statusVerifier{driver: driver, Timeout: defaultActiveWaitTimeout, Interval: defaultActiveWaitInterval}
 	}
 	return &Applier{driver: driver, models: models, certs: certs, log: log, opts: opts, verifier: v}
 }

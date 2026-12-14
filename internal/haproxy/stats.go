@@ -189,30 +189,52 @@ func ParseStatInfo(text string) StatsInfo {
 type StatsVerifier struct {
 	Driver  Driver
 	Log     *OpLog
-	Timeout time.Duration
+	Timeout time.Duration // per-try socket timeout
+	// waitTimeout and waitInterval bound the active-service wait and the
+	// stats-socket retry budget. Zero values fall back to the production
+	// defaults (15s / 250ms) via resolveWait, so tests can inject a short
+	// budget without changing production behaviour.
+	waitTimeout  time.Duration
+	waitInterval time.Duration
 }
 
 func (v StatsVerifier) Verify(ctx context.Context) error {
-	if err := (statusVerifier{driver: v.Driver}).Verify(ctx); err != nil {
+	waitTimeout, waitInterval := resolveWait(v.waitTimeout, v.waitInterval)
+	if err := waitActive(ctx, v.Driver, waitTimeout, waitInterval); err != nil {
 		return err
 	}
-	timeout := v.Timeout
-	if timeout <= 0 {
-		timeout = statsTimeout
+	perTry := v.Timeout
+	if perTry <= 0 {
+		perTry = statsTimeout
 	}
-	text, err := statsQuery(ctx, v.Driver.StatsSocketPath(), timeout, "show info")
-	if err != nil {
+	start := time.Now()
+	for {
+		text, err := statsQuery(ctx, v.Driver.StatsSocketPath(), perTry, "show info")
+		if err == nil {
+			if ParseStatInfo(text).Version == "" {
+				return errors.New("stats socket answered but reported no HAProxy version")
+			}
+			return nil
+		}
 		var ue *ErrStatsUnavailable
-		if errors.As(err, &ue) {
+		if !errors.As(err, &ue) {
+			return err
+		}
+		remaining := waitTimeout - time.Since(start)
+		if remaining <= 0 {
 			if v.Log != nil {
 				v.Log.Addf("verify: stats socket not available (%s); verified by the service-active check only", ue.Reason)
 			}
 			return nil
 		}
-		return err
+		d := waitInterval
+		if d > remaining {
+			d = remaining
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(d):
+		}
 	}
-	if ParseStatInfo(text).Version == "" {
-		return errors.New("stats socket answered but reported no HAProxy version")
-	}
-	return nil
 }
