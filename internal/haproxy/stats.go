@@ -190,10 +190,16 @@ type StatsVerifier struct {
 	Driver  Driver
 	Log     *OpLog
 	Timeout time.Duration // per-try socket timeout
+	// waitTimeout and waitInterval bound the active-service wait and the
+	// stats-socket retry budget. Zero values fall back to the production
+	// defaults (15s / 250ms) via resolveWait, so tests can inject a short
+	// budget without changing production behaviour.
+	waitTimeout  time.Duration
+	waitInterval time.Duration
 }
 
 func (v StatsVerifier) Verify(ctx context.Context) error {
-	waitTimeout, waitInterval := resolveWait(0, 0)
+	waitTimeout, waitInterval := resolveWait(v.waitTimeout, v.waitInterval)
 	if err := waitActive(ctx, v.Driver, waitTimeout, waitInterval); err != nil {
 		return err
 	}
