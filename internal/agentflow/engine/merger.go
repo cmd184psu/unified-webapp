@@ -283,62 +283,75 @@ func conflictMarkers(wt string, files []string) []string {
 	return out
 }
 
-// noLoss checks that every line the incoming side added since the merge base
-// is still in the merged file. A line missing from a file the merger's notes
-// name is allowed (the merger reported the deliberate drop).
+// noLoss checks that every line either side added since the merge base is still
+// in the merged file: the task side's and the integration side's. A line
+// missing from a file the merger's notes name is allowed (the merger reported
+// the deliberate drop).
 func (e *Engine) noLoss(ctx context.Context, c *chain, out schema.MergerOut) []string {
 	taskBranch := gitsvc.TaskBranch(effortName(c.eff.ID), taskName(c.task))
 	base, err := e.deps.Git.MergeBase(ctx, c.proj.RepoPath, c.eff.IntegrationBranch, taskBranch)
 	if err != nil {
 		return []string{"could not find the merge base: " + err.Error()}
 	}
-	diff, err := e.deps.Git.DiffRefs(ctx, c.proj.RepoPath, base, taskBranch, 1<<20)
+	taskDiff, err := e.deps.Git.DiffRefs(ctx, c.proj.RepoPath, base, taskBranch, 1<<20)
 	if err != nil {
-		return []string{"could not read the incoming diff: " + err.Error()}
+		return []string{"could not read the task diff: " + err.Error()}
 	}
-	return incomingMissing(diff, func(file string) (string, error) {
+	integrationDiff, err := e.deps.Git.DiffRefs(ctx, c.proj.RepoPath, base, c.eff.IntegrationBranch, 1<<20)
+	if err != nil {
+		return []string{"could not read the integration diff: " + err.Error()}
+	}
+	return incomingMissing(taskDiff, integrationDiff, func(file string) (string, error) {
 		b, err := os.ReadFile(filepath.Join(c.att.Worktree, filepath.Clean(file)))
 		return string(b), err
 	}, out.Notes)
 }
 
-// incomingMissing is the no-loss check: every line the incoming side added is
-// still in the result. Files named in the merger's notes are skipped because
-// the drop was reported.
-func incomingMissing(diff string, read func(string) (string, error), notes []string) []string {
+// incomingMissing is the no-loss check: every line either side added is still in
+// the result. It takes the task diff, the integration diff, a reader for each
+// mentioned file, and the merger's notes. Files named in the notes are skipped
+// because the drop was reported.
+func incomingMissing(taskDiff, integrationDiff string, read func(string) (string, error), notes []string) []string {
+	diffs := []string{taskDiff, integrationDiff}
+	return missingFromDiffs(diffs, read, notes)
+}
+
+func missingFromDiffs(diffs []string, read func(string) (string, error), notes []string) []string {
 	var missing []string
-	file := ""
 	lines := map[string]map[string]bool{}
-	for _, line := range strings.Split(diff, "\n") {
-		if strings.HasPrefix(line, "+++ b/") {
-			file = strings.TrimPrefix(line, "+++ b/")
-			continue
-		}
-		if !strings.HasPrefix(line, "+") || strings.HasPrefix(line, "+++") {
-			continue
-		}
-		if file == "" || dropped(file, notes) {
-			continue
-		}
-		want := strings.TrimSpace(strings.TrimPrefix(line, "+"))
-		if want == "" {
-			continue
-		}
-		body, ok := lines[file]
-		if !ok {
-			b, err := read(file)
-			if err != nil {
-				missing = appendOnce(missing, file)
+	for _, diff := range diffs {
+		file := ""
+		for _, line := range strings.Split(diff, "\n") {
+			if strings.HasPrefix(line, "+++ b/") {
+				file = strings.TrimPrefix(line, "+++ b/")
 				continue
 			}
-			body = map[string]bool{}
-			for _, l := range strings.Split(b, "\n") {
-				body[strings.TrimSpace(l)] = true
+			if !strings.HasPrefix(line, "+") || strings.HasPrefix(line, "+++") {
+				continue
 			}
-			lines[file] = body
-		}
-		if !body[want] {
-			missing = appendOnce(missing, file)
+			if file == "" || dropped(file, notes) {
+				continue
+			}
+			want := strings.TrimSpace(strings.TrimPrefix(line, "+"))
+			if want == "" {
+				continue
+			}
+			body, ok := lines[file]
+			if !ok {
+				b, err := read(file)
+				if err != nil {
+					missing = appendOnce(missing, file)
+					continue
+				}
+				body = map[string]bool{}
+				for _, l := range strings.Split(b, "\n") {
+					body[strings.TrimSpace(l)] = true
+				}
+				lines[file] = body
+			}
+			if !body[want] {
+				missing = appendOnce(missing, file)
+			}
 		}
 	}
 	return missing

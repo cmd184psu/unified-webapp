@@ -48,23 +48,6 @@ func TestConflictMarkers(t *testing.T) {
 	}
 }
 
-func TestIncomingMissingKeepsBothSides(t *testing.T) {
-	diff := "+++ b/a.go\n+func left() {}\n+func right() {}\n"
-	read := func(string) (string, error) {
-		return "package a\nfunc left() {}\nfunc right() {}\n", nil
-	}
-	if got := incomingMissing(diff, read, nil); len(got) != 0 {
-		t.Fatalf("both sides kept, got missing: %v", got)
-	}
-	oneSide := func(string) (string, error) { return "package a\nfunc right() {}\n", nil }
-	if got := incomingMissing(diff, oneSide, nil); !slices.Equal(got, []string{"a.go"}) {
-		t.Fatalf("dropped left side: %v", got)
-	}
-	if got := incomingMissing(diff, oneSide, []string{"a.go: left is replaced by right"}); len(got) != 0 {
-		t.Fatalf("reported drop must pass: %v", got)
-	}
-}
-
 // TestAfterMergerKeepsBothSides builds a real two-branch conflict where each
 // side appends to the same file, resolves it the way a merger must, and checks
 // that afterMerger queues the merge reviewer, whose pass commits both sides so
@@ -245,5 +228,102 @@ func TestDeliveredMergerPromptsIncludeProcessRulings(t *testing.T) {
 				t.Fatalf("delivered %s prompt did not contain exactly the scoped process ruling", tc.role)
 			}
 		})
+	}
+}
+
+// TestAfterMergerOneSideFailsNoLoss is the regression for FR4/D4: a merger
+// resolution that keeps only one side of a conflict is refused by noLoss and
+// retried instead of being committed.
+func TestAfterMergerOneSideFailsNoLoss(t *testing.T) {
+	defs := []model.TaskDef{{Key: "T1", Phase: "P", Title: "first", Prompt: "do", Acceptance: []string{"ok"}}}
+	c := newChainRun(t, nil, defs)
+	c.candidates("global", "", "merger", "gpu/m1", "gpu/m2")
+	c.candidates("global", "", "reviewer", "gpu/m2")
+	ctx := context.Background()
+	proj, err := c.st.GetProject(ctx, c.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ef, err := c.st.GetEffort(ctx, c.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := c.tasks[0]
+	branch, intWT, err := c.eng.ensureIntegration(ctx, proj, ef.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ef, err = c.st.GetEffort(ctx, ef.ID); err != nil {
+		t.Fatal(err)
+	}
+	head, err := c.deps().Git.Head(ctx, intWT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt, err := c.deps().Git.AddTaskWorktree(ctx, c.repo, c.slug, effortName(ef.ID), taskName(task), head.Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, err := c.st.StartAttempt(ctx, task.ID, model.AttemptNormal, wt.Path, "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(wt.Path, "notes.txt"), "task side\n")
+	if _, err := c.deps().Git.CommitAll(ctx, c.repo, wt.Path, "task side", gitsvc.Trailers{Task: taskName(task), Attempt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(intWT, "notes.txt"), "base side\n")
+	if _, err := c.deps().Git.CommitAll(ctx, c.repo, intWT, "base side", gitsvc.Trailers{Task: "base", Attempt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	taskBranch := gitsvc.TaskBranch(effortName(ef.ID), taskName(task))
+	if _, err := c.deps().Git.Merge(ctx, c.repo, intWT, branch, taskBranch); !errors.Is(err, gitsvc.ErrConflict) {
+		t.Fatalf("want a conflict, got %v", err)
+	}
+	files, err := c.deps().Git.PrepareConflictRepair(ctx, c.repo, wt.Path, branch)
+	if err != nil || !slices.Contains(files, "notes.txt") {
+		t.Fatalf("prepare conflict: %v, %v", files, err)
+	}
+	// The merger keeps only the task side, dropping the base side.
+	writeFile(t, filepath.Join(wt.Path, "notes.txt"), "task side\n")
+	hash, err := c.st.ApprovedQueueHash(ctx, ef.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed := json.RawMessage(`{"summary":"kept only task side","files":["notes.txt"],"notes":[]}`)
+	sg, err := c.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "merger", Backend: "gpu", Model: "m2", QueueHash: hash, PromptRef: mergerRef + task.Key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.st.FinishStage(ctx, sg.ID, OutcomePass, "resolved", parsed); err != nil {
+		t.Fatal(err)
+	}
+	merger := model.Stage{Role: "merger", Backend: "gpu", Model: "m2", QueueHash: hash, PromptRef: mergerRef + task.Key, Parsed: parsed}
+	merge := model.Stage{Role: "merge", Parsed: json.RawMessage(`{"kind":"conflict","files":["notes.txt"]}`)}
+	ch := &chain{proj: proj, eff: ef, task: task, att: att, stages: []model.Stage{merge, merger}}
+	handled, err := c.eng.afterMerger(ctx, ch, merger)
+	if err != nil || !handled {
+		t.Fatalf("afterMerger handled=%v err=%v", handled, err)
+	}
+	stages, err := c.st.ListAttemptStages(ctx, att.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mergers := 0
+	reviewers := 0
+	for _, st := range stages {
+		if st.Role == "merger" {
+			mergers++
+		}
+		if st.Role == "reviewer" {
+			reviewers++
+		}
+	}
+	if mergers != 2 {
+		t.Errorf("noLoss accepted a merge that drops a line from one side")
+		return
+	}
+	if reviewers != 0 {
+		t.Fatalf("one-side resolution must not reach review, got %d reviewers", reviewers)
 	}
 }
