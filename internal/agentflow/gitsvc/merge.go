@@ -179,13 +179,35 @@ func (s *Service) mergeCommit(ctx context.Context, repo, integrationWT, integrat
 			continue
 		}
 		resultContent := ""
+		resultExists := false
 		if b, rerr := os.ReadFile(filepath.Join(integrationWT, file)); rerr == nil {
 			resultContent = string(b)
+			resultExists = true
 		}
 		removed := map[string]int{}
 		if removedByTask[file] != nil {
 			for k, v := range removedByTask[file] {
 				removed[k] = v
+			}
+		}
+		// A file the task's own diff deletes is allowed when no result file
+		// remains and every target line is accounted for as removed by the task.
+		if !resultExists {
+			remaining := map[string]int{}
+			for k, v := range removed {
+				remaining[k] = v
+			}
+			allRemoved := true
+			for _, l := range splitLines(targetContent) {
+				if remaining[l] > 0 {
+					remaining[l]--
+				} else {
+					allRemoved = false
+					break
+				}
+			}
+			if allRemoved {
+				continue
 			}
 		}
 		if dropped := droppedLines(targetContent, resultContent, removed); len(dropped) > 0 {
@@ -201,20 +223,32 @@ func taskRemovedLines(diff string) map[string]map[string]int {
 	out := map[string]map[string]int{}
 	file := ""
 	for _, line := range strings.Split(diff, "\n") {
-		if strings.HasPrefix(line, "+++ b/") {
-			file = strings.TrimPrefix(line, "+++ b/")
-			if file == "/dev/null" {
+		if strings.HasPrefix(line, "diff --git ") {
+			file = ""
+			continue
+		}
+		if strings.HasPrefix(line, "--- ") {
+			p := strings.TrimPrefix(line, "--- ")
+			if strings.HasPrefix(p, "a/") {
+				file = strings.TrimPrefix(p, "a/")
+			} else if p == "/dev/null" {
 				file = ""
 			}
 			continue
 		}
-		if strings.HasPrefix(line, "--- ") {
+		if strings.HasPrefix(line, "+++ ") {
+			p := strings.TrimPrefix(line, "+++ ")
+			if p == "/dev/null" {
+				// deletion hunk: keep path from --- header
+			} else if strings.HasPrefix(p, "b/") {
+				file = strings.TrimPrefix(p, "b/")
+			}
 			continue
 		}
 		if file == "" {
 			continue
 		}
-		if strings.HasPrefix(line, "-") {
+		if strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---") {
 			content := strings.TrimPrefix(line, "-")
 			if out[file] == nil {
 				out[file] = map[string]int{}
