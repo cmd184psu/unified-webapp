@@ -19,16 +19,18 @@ DB=${AF_DB:-$LIVE/data/agentflow/agentflow.db}
 LABEL=${LAUNCHD_LABEL:-com.cmd184psu.unified-webapp}
 API=${AF_API:-http://localhost:8787}
 HOSTHDR=${AF_HOST_HEADER:-agentflow.applepipro.cmdhome.net}
-BUILDER=${BUILDER_HOST:-builder.cmdhome.net}
+BUILDER=${BUILDER_HOST:-}
 BUILDER_DIR=${BUILDER_DIR:-/opt/unified-webapp}
 BUILDER_UNIT=${BUILDER_UNIT:-unified.service}
-PEER=${PEER_NAME:-builder}
+PEER=${PEER_NAME:-}
 
-do_local=1 do_builder=1 force=0 dry=0 mode=deploy
+do_local=1 do_builder=0 force=0
+dry=0 mode=deploy
+[ -n "$BUILDER" ] && do_builder=1
 for a in "$@"; do
   case $a in
     --local) do_builder=0 ;;
-    --builder) do_local=0 ;;
+    --builder) do_local=0; do_builder=1 ;;
     --force) force=1 ;;
     --dry-run) dry=1 ;;
     rollback) mode=rollback ;;
@@ -36,6 +38,8 @@ for a in "$@"; do
     *) echo "deploy: unknown argument $a" >&2; exit 2 ;;
   esac
 done
+
+[ "$do_builder" = 1 ] && [ -z "$BUILDER" ] && { echo "deploy: no builder; set BUILDER_HOST to deploy to one" >&2; exit 2; }
 
 say() { printf 'deploy: %s\n' "$*"; }
 run() { if [ "$dry" = 1 ]; then printf 'deploy (dry): %s\n' "$*"; else "$@"; fi; }
