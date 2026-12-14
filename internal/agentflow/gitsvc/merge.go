@@ -1,10 +1,12 @@
 package gitsvc
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -98,6 +100,17 @@ func (s *Service) mergeCommit(ctx context.Context, repo, integrationWT, integrat
 	if e, err := s.registered(ctx, repo, integrationWT); err != nil || e.Branch != integrationBranch || integrationBranch == "" {
 		return "", fmt.Errorf("gitsvc: %s is not on integration branch %q", integrationWT, integrationBranch)
 	}
+	// Artifact paths (generated files) are resolved by the build, not by the
+	// textual merge: take the integration side for them and exclude them from
+	// conflict reporting. Resolve the list once for this repository.
+	artifacts, err := s.artifactPaths(ctx, repo)
+	if err != nil {
+		return "", err
+	}
+	isArtifact := map[string]bool{}
+	for _, a := range artifacts {
+		isArtifact[a] = true
+	}
 	// Record the integration tip before the merge so a dropped-line refusal
 	// can reset to it, and the merge base so the task's own removed hunks are
 	// known for the dropped-line guard.
@@ -125,15 +138,41 @@ func (s *Service) mergeCommit(ctx context.Context, repo, integrationWT, integrat
 	if err != nil {
 		bg := context.WithoutCancel(ctx)
 		files, cerr := s.conflicted(bg, repo, integrationWT, pre)
-		aerr := s.abortMerge(ctx, repo, integrationWT, pre, admin)
-		if cerr == nil && len(files) > 0 {
-			return "", errors.Join(&ConflictError{Files: files}, aerr)
+		if cerr != nil || len(files) == 0 {
+			aerr := s.abortMerge(ctx, repo, integrationWT, pre, admin)
+			return "", errors.Join(err, aerr)
 		}
-		return "", errors.Join(err, aerr)
+		// Take the integration side for artifact paths and drop them from the
+		// reported conflict set.
+		var remaining []string
+		for _, f := range files {
+			if isArtifact[f] {
+				_, _ = s.runIn(ctx, repo, integrationWT, pre, nil, "checkout", "--ours", "--", f)
+				_, _ = s.runIn(ctx, repo, integrationWT, pre, nil, "add", "--", f)
+			} else {
+				remaining = append(remaining, f)
+			}
+		}
+		if len(remaining) > 0 {
+			aerr := s.abortMerge(ctx, repo, integrationWT, pre, admin)
+			return "", errors.Join(&ConflictError{Files: remaining}, aerr)
+		}
+		// All conflicts were on artifact paths: commit the resolved merge.
+		_, cerr = s.runIn(ctx, repo, integrationWT, pre, nil,
+			"-c", "user.name="+engineName, "-c", "user.email="+engineEmail,
+			"commit", "--no-verify", "--no-edit")
+		if cerr != nil {
+			aerr := s.abortMerge(ctx, repo, integrationWT, pre, admin)
+			return "", errors.Join(cerr, aerr)
+		}
 	}
 	// Dropped-line guard: a merge that removes target lines the task did not
-	// remove is refused and the integration branch is restored.
+	// remove is refused and the integration branch is restored. Artifact paths
+	// are generated, not merged textually, so they are skipped.
 	for _, file := range taskChanged {
+		if isArtifact[file] {
+			continue
+		}
 		targetContent, ok := targetContents[file]
 		if !ok {
 			// File absent from the target: nothing to protect.
@@ -236,17 +275,40 @@ func (s *Service) PrepareConflictRepair(ctx context.Context, repo, taskWT, integ
 	if err != nil {
 		return nil, err
 	}
+	artifacts, err := s.artifactPaths(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	isArtifact := map[string]bool{}
+	for _, a := range artifacts {
+		isArtifact[a] = true
+	}
 	_, err = s.runIn(ctx, repo, taskWT, pre, nil,
 		"-c", "user.name="+engineName, "-c", "user.email="+engineEmail,
 		"merge", "--no-ff", "--no-commit", "--no-verify", commit)
 	if err == nil {
 		return nil, nil
 	}
-	files, cerr := s.conflicted(context.WithoutCancel(ctx), repo, taskWT, pre)
-	if cerr == nil && len(files) > 0 {
-		return files, nil
+	bg := context.WithoutCancel(ctx)
+	files, cerr := s.conflicted(bg, repo, taskWT, pre)
+	if cerr != nil || len(files) == 0 {
+		return nil, errors.Join(err, s.abortMerge(ctx, repo, taskWT, pre, admin))
 	}
-	return nil, errors.Join(err, s.abortMerge(ctx, repo, taskWT, pre, admin))
+	// Take the integration side (theirs, since the integration branch is being
+	// merged in) for artifact paths and exclude them from the conflict set.
+	var remaining []string
+	for _, f := range files {
+		if isArtifact[f] {
+			_, _ = s.runIn(ctx, repo, taskWT, pre, nil, "checkout", "--theirs", "--", f)
+			_, _ = s.runIn(ctx, repo, taskWT, pre, nil, "add", "--", f)
+		} else {
+			remaining = append(remaining, f)
+		}
+	}
+	if len(remaining) > 0 {
+		return remaining, nil
+	}
+	return nil, nil
 }
 
 // ResetIntegration moves the integration branch back to commit with a hard
@@ -291,6 +353,50 @@ func (s *Service) ResetTask(ctx context.Context, repo, taskWT, commit string) er
 	}
 	_, err = s.runIn(ctx, repo, taskWT, pre, nil, "clean", "-fdq")
 	return err
+}
+
+// ArtifactPaths resolves the generated artifact paths for repo by running
+// `node scripts/list-artifacts.mjs` in the repository root. A repository
+// without that script has no artifact paths.
+func (s *Service) ArtifactPaths(ctx context.Context, repo string) ([]string, error) {
+	return s.artifactPaths(ctx, repo)
+}
+
+func (s *Service) artifactPaths(ctx context.Context, repo string) ([]string, error) {
+	script := filepath.Join(repo, "scripts", "list-artifacts.mjs")
+	if _, err := os.Stat(script); err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, "node", "scripts/list-artifacts.mjs")
+	cmd.Dir = repo
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("gitsvc: list artifacts: %w: %s", err, strings.TrimSpace(errb.String()))
+	}
+	var paths []string
+	for _, line := range strings.Split(out.String(), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			paths = append(paths, filepath.ToSlash(line))
+		}
+	}
+	return paths, nil
+}
+
+// AbortMerge ends a merge in progress in the worktree, if any. It ignores
+// cancellation of ctx so a cancelled caller cannot leave MERGE_HEAD behind,
+// and is a no-op when no merge is in progress.
+func (s *Service) AbortMerge(ctx context.Context, repo, wt string) error {
+	pre, admin, err := s.wtPre(ctx, repo, wt)
+	if err != nil {
+		return err
+	}
+	return s.abortMerge(ctx, repo, wt, pre, admin)
 }
 
 // ChangedFiles returns the paths changed between fromRef and toRef.

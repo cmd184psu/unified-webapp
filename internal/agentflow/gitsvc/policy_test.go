@@ -481,6 +481,42 @@ func TestMergeWrongIntegrationBranch(t *testing.T) {
 	}
 }
 
+// TestMergeArtifactPathsExcluded: an artifact path (resolved via
+// scripts/list-artifacts.mjs) is taken from the integration side, dropped from
+// ConflictError.Files and never blocks a merge.
+func TestMergeArtifactPathsExcluded(t *testing.T) {
+	repo := newRepo(t)
+	write(t, repo, "scripts/list-artifacts.mjs", "process.stdout.write('web/x/js/bundle.js\\n');\n")
+	s, _ := newSvc(t)
+	head, _ := s.Head(bg, repo)
+	integ := integration(t, s, repo, head)
+	mk := func(task, src string) Worktree {
+		wt, err := s.AddTaskWorktree(bg, repo, "p", "e", task, head.Commit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, wt.Path, "web/"+src, "source from "+task+"\n")
+		write(t, wt.Path, "web/x/js/bundle.js", "bundle from "+task+"\n")
+		if _, err := s.CommitAll(bg, repo, wt.Path, "w", Trailers{Task: task, Attempt: 1}); err != nil {
+			t.Fatal(err)
+		}
+		return wt
+	}
+	t1 := mk("t1", "a.ts")
+	t2 := mk("t2", "b.ts")
+	if _, err := s.Merge(bg, repo, integ.Path, integ.Branch, t1.Branch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Merge(bg, repo, integ.Path, integ.Branch, t2.Branch); err != nil {
+		t.Fatalf("second merge: %v", err)
+	}
+	for _, f := range []string{"web/a.ts", "web/b.ts"} {
+		if _, err := os.Stat(filepath.Join(integ.Path, f)); err != nil {
+			t.Fatalf("missing %s: %v", f, err)
+		}
+	}
+}
+
 // Tool state (.omc, .claude) written into a worktree is never committed.
 func TestCommitAllNeverStagesToolState(t *testing.T) {
 	repo := newRepo(t)
