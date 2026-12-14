@@ -532,3 +532,39 @@ func TestApplyConcurrentSerialized(t *testing.T) {
 		t.Errorf("expected exactly one of two concurrent applies to apply changes, got %d", applied)
 	}
 }
+
+// --- waitActive / statusVerifier polling ------------------------------------
+
+type waitActiveLoadedThenActive struct {
+	*fakeDriver
+	mu    sync.Mutex
+	calls int
+}
+
+func (d *waitActiveLoadedThenActive) Status(ctx context.Context) (ServiceStatus, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.calls++
+	if d.calls <= 3 {
+		return ServiceStatus{Active: false, Detail: "loaded"}, nil
+	}
+	return ServiceStatus{Active: true, Detail: "active"}, nil
+}
+
+// TestApplyPollsVerifierUntilActive is the Apply-level regression: a reload that
+// takes a few Status calls to report active must end applied, not rolled back.
+func TestApplyPollsVerifierUntilActive(t *testing.T) {
+	inner := newFakeDriver()
+	drv := &waitActiveLoadedThenActive{fakeDriver: inner}
+	ap, models, _, _ := newTestApplier(t, drv, ApplyOptions{BackupKeep: 5})
+	syncLive(t, ap, inner)
+	addEnabledService(t, models)
+
+	res, err := ap.Apply(context.Background())
+	if err != nil {
+		t.Fatalf("apply: %v (res=%+v)", err, res)
+	}
+	if !res.Applied {
+		t.Errorf("Apply should end applied, got Applied=%v RolledBack=%v Outcome=%s", res.Applied, res.RolledBack, res.Outcome)
+	}
+}
