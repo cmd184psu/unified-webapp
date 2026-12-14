@@ -65,6 +65,7 @@ func (e *Engine) startMerger(ctx context.Context, c *chain, last model.Stage) (s
 // retries and infrastructure resubmission, so a failure retries only the file
 // that failed.
 func (e *Engine) startOneMerger(ctx context.Context, c *chain, last model.Stage) (started, waiting bool, err error) {
+	e.syncResolvedStage(c.task.ID, newestConflictMergeStageID(c))
 	if c.eff.ID == 0 {
 		if nerr := e.noteMergerSkipOnce(ctx, c, "no effort for merger"); nerr != nil {
 			return false, false, nerr
@@ -113,6 +114,7 @@ func (e *Engine) startOneMerger(ctx context.Context, c *chain, last model.Stage)
 // whether the conflict was taken over, so the attempt does not fail as it
 // would without a merger.
 func (e *Engine) handleMergeConflict(ctx context.Context, c *chain, last model.Stage) (bool, error) {
+	e.syncResolvedStage(c.task.ID, newestConflictMergeStageID(c))
 	started, waiting, err := e.startMerger(ctx, c, last)
 	if err != nil {
 		return true, err
@@ -136,6 +138,22 @@ func mergeConflictFiles(c *chain) []string {
 		}
 	}
 	return nil
+}
+
+// newestConflictMergeStageID is the id of the newest merge stage reporting a
+// conflict, or 0 when none is known. The resolved set is scoped to it.
+func newestConflictMergeStageID(c *chain) int64 {
+	for i := len(c.stages) - 1; i >= 0; i-- {
+		st := c.stages[i]
+		if st.Role != "merge" {
+			continue
+		}
+		var m mergeReport
+		if json.Unmarshal(st.Parsed, &m) == nil && m.Kind == "conflict" {
+			return st.ID
+		}
+	}
+	return 0
 }
 
 // afterMerger judges a finished merger stage. On success it commits the merge
@@ -351,6 +369,34 @@ func (e *Engine) resolvedDir(task int64) string {
 	return filepath.Dir(e.baseCommitFile(task))
 }
 
+// syncResolvedStage scopes this task's resolved set to the merge stage that
+// reported the current conflict: when the recorded merge stage changes (or is
+// recorded for the first time), the stale resolved files and baseline are
+// cleared so a new conflicted merge starts with an empty resolved set.
+func (e *Engine) syncResolvedStage(task int64, stageID int64) {
+	if stageID == 0 {
+		return
+	}
+	dir := e.resolvedDir(task)
+	marker := filepath.Join(dir, "resolved_stage")
+	var old int64 = -1
+	if b, err := os.ReadFile(marker); err == nil {
+		if n, perr := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64); perr == nil {
+			old = n
+		}
+	}
+	if old == stageID {
+		return
+	}
+	_ = os.RemoveAll(filepath.Join(dir, "resolved"))
+	_ = os.Remove(filepath.Join(dir, "merger_baseline"))
+	_ = os.Remove(filepath.Join(dir, "merger_attempts"))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	_ = os.WriteFile(marker, []byte(strconv.FormatInt(stageID, 10)), 0o600)
+}
+
 // persistResolved stores a resolved file's content under the task's base-commit
 // directory so later per-file mergers can restore it as read-only context.
 func (e *Engine) persistResolved(task int64, file, content string) error {
@@ -415,6 +461,7 @@ func (e *Engine) resolvedSet(task int64) map[string]bool {
 
 // currentConflictFile is the first conflicted file not yet resolved.
 func (e *Engine) currentConflictFile(c *chain) string {
+	e.syncResolvedStage(c.task.ID, newestConflictMergeStageID(c))
 	files := mergeConflictFiles(c)
 	resolved := e.resolvedSet(c.task.ID)
 	for _, f := range files {
@@ -431,6 +478,7 @@ func (e *Engine) currentConflictFile(c *chain) string {
 // moreFilesRemain reports whether at least one conflicted file besides the
 // current one is still unresolved.
 func (e *Engine) moreFilesRemain(c *chain) bool {
+	e.syncResolvedStage(c.task.ID, newestConflictMergeStageID(c))
 	files := mergeConflictFiles(c)
 	resolved := e.resolvedSet(c.task.ID)
 	n := 0
@@ -445,6 +493,7 @@ func (e *Engine) moreFilesRemain(c *chain) bool {
 // markResolved persists the current file's resolution and resets the per-file
 // attempt counter.
 func (e *Engine) markResolved(ctx context.Context, c *chain, file string) error {
+	e.syncResolvedStage(c.task.ID, newestConflictMergeStageID(c))
 	content, err := os.ReadFile(filepath.Join(c.att.Worktree, filepath.Clean(file)))
 	if err != nil {
 		return err
@@ -645,6 +694,7 @@ func (e *Engine) mergerPrompt(ctx context.Context, project string, st model.Stag
 	taskBranch := gitsvc.TaskBranch(effortName(ef.ID), taskName(task))
 	tj, _ := json.Marshal(task.TaskDef)
 	var allFiles []string
+	var conflictStageID int64
 	base, _ := e.deps.Git.MergeBase(ctx, proj.RepoPath, ef.IntegrationBranch, taskBranch)
 	stages, _ := e.deps.Store.ListAttemptStages(ctx, st.Attempt)
 	var prior strings.Builder
@@ -652,11 +702,13 @@ func (e *Engine) mergerPrompt(ctx context.Context, project string, st model.Stag
 		var m mergeReport
 		if s.Role == "merge" && json.Unmarshal(s.Parsed, &m) == nil && m.Kind == "conflict" {
 			allFiles = m.Files
+			conflictStageID = s.ID
 		}
 		if isMerger(s) {
 			fmt.Fprintf(&prior, "- %s: %s\n", s.Model, s.RawOutput)
 		}
 	}
+	e.syncResolvedStage(task.ID, conflictStageID)
 	resolved := e.resolvedFiles(task.ID)
 	resolvedSet := map[string]bool{}
 	for _, f := range resolved {
@@ -710,17 +762,20 @@ func (e *Engine) mergerReviewPrompt(ctx context.Context, project string, st mode
 	taskBranch := gitsvc.TaskBranch(effortName(ef.ID), taskName(task))
 	tj, _ := json.Marshal(task.TaskDef)
 	var allFiles []string
+	var conflictStageID int64
 	mergerOut := "(no merger reply)"
 	stages, _ := e.deps.Store.ListAttemptStages(ctx, att.ID)
 	for _, s := range stages {
 		var m mergeReport
 		if s.Role == "merge" && json.Unmarshal(s.Parsed, &m) == nil && m.Kind == "conflict" {
 			allFiles = m.Files
+			conflictStageID = s.ID
 		}
 		if isMerger(s) && len(s.Parsed) > 0 {
 			mergerOut = string(s.Parsed)
 		}
 	}
+	e.syncResolvedStage(task.ID, conflictStageID)
 	resolvedSet := map[string]bool{}
 	for _, f := range e.resolvedFiles(task.ID) {
 		resolvedSet[f] = true
