@@ -51,4 +51,10 @@ CREATE INDEX idx_stages_open ON stages(state) WHERE state <> 'done';
 CREATE INDEX idx_peer_result_stage ON stages(effort, prompt_path, id) WHERE role='merge';
 CREATE UNIQUE INDEX idx_peer_result_open_stage ON stages(effort, prompt_path)
   WHERE role='merge' AND state!='done' AND prompt_path GLOB 'peer-result:*';
+CREATE TRIGGER peer_stage_owner BEFORE INSERT ON stages WHEN NEW.state<>'done' AND EXISTS (
+ SELECT 1 FROM delegations d WHERE d.direction='out'
+ AND NOT (NEW.effort IS NOT NULL AND d.status='running' AND d.effort=NEW.effort AND NEW.role='merge' AND NEW.prompt_path GLOB ('peer-result:'||d.id||':[0-9]*') AND substr(NEW.prompt_path,46) NOT GLOB '*[^0-9]*')
+ AND (d.effort=NEW.effort AND d.status IN ('draining','sending','running')
+ OR d.status IN ('sending','running') AND d.effort=(SELECT q.effort FROM attempts a JOIN tasks t ON t.id=a.task JOIN queues q ON q.id=t.queue WHERE a.id=NEW.attempt)))
+ BEGIN SELECT RAISE(ABORT,'effort assigned to peer'); END;
 `
