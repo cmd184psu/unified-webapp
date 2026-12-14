@@ -21,6 +21,16 @@ func (e *ConflictError) Error() string {
 
 func (e *ConflictError) Is(target error) bool { return target == ErrConflict }
 
+// DroppedLinesError reports lines that a merge or repair dropped from a file.
+type DroppedLinesError struct {
+	File  string
+	Lines []int
+}
+
+func (e *DroppedLinesError) Error() string {
+	return fmt.Sprintf("gitsvc: dropped lines in %s: %v", e.File, e.Lines)
+}
+
 // conflicted lists the unmerged paths of the worktree.
 func (s *Service) conflicted(ctx context.Context, repo, wt string, pre []string) ([]string, error) {
 	out, err := s.runIn(ctx, repo, wt, pre, nil, "diff", "--name-only", "-z", "--diff-filter=U", "--no-ext-diff", "--no-textconv")
@@ -172,4 +182,19 @@ func (s *Service) ResetTask(ctx context.Context, repo, taskWT, commit string) er
 	}
 	_, err = s.runIn(ctx, repo, taskWT, pre, nil, "clean", "-fdq")
 	return err
+}
+
+// ChangedFiles returns the paths changed between fromRef and toRef.
+func (s *Service) ChangedFiles(ctx context.Context, repo, fromRef, toRef string) ([]string, error) {
+	out, err := s.run(ctx, repo, "diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", fromRef, toRef)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, p := range strings.Split(out, "\x00") {
+		if p != "" {
+			paths = append(paths, p)
+		}
+	}
+	return paths, nil
 }
