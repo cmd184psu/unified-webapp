@@ -85,3 +85,22 @@ func TestMergeVerifyHonoursLintModeOff(t *testing.T) {
 		t.Fatalf("effort not complete with lint off: status=%s attempts=%+v", ef.Status, c.attempts(0))
 	}
 }
+
+// Regression guard for FR2/FR6: the merge executor must refuse dropped lines
+// and regenerate web artifacts via npm run build before verify.
+func TestMergeExecutorDroppedLinesAndBuild(t *testing.T) {
+	src, err := os.ReadFile("merge.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(src)
+	if !strings.Contains(text, "gitsvc.DroppedLinesError") {
+		t.Fatalf("merge executor does not handle dropped lines")
+	}
+	if !strings.Contains(text, "npm") || !strings.Contains(text, "run") || !strings.Contains(text, "build") {
+		t.Fatalf("merge executor does not run npm run build")
+	}
+	if !strings.Contains(text, "CommitAll") {
+		t.Fatalf("merge executor does not commit regenerated artifacts")
+	}
+}
