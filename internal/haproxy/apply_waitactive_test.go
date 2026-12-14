@@ -50,3 +50,36 @@ func TestStatusVerifierUsesWaitActive(t *testing.T) {
 		t.Errorf("unexpected error: %v", err)
 	}
 }
+
+// TestApplyNeverActiveRollsBackAndNamesLastDetailAndDuration is the Apply-level
+// counterpart of TestWaitActiveTimeoutNamesLastDetailAndDuration: a never-active
+// fake driver must make Apply roll back after the timeout, and the rollback
+// message must name the last detail and the time waited.
+func TestApplyNeverActiveRollsBackAndNamesLastDetailAndDuration(t *testing.T) {
+	drv := newFakeDriver()
+	drv.Active = false
+	ap, models, _, _ := newTestApplier(t, drv, ApplyOptions{
+		BackupKeep: 5,
+		Verifier:   statusVerifier{driver: drv, Timeout: 50 * time.Millisecond, Interval: 10 * time.Millisecond},
+	})
+	syncLive(t, ap, drv)
+	addEnabledService(t, models)
+
+	start := time.Now()
+	res, err := ap.Apply(context.Background())
+	if err != nil {
+		t.Fatalf("a cleanly rolled-back apply must return a nil error, got %v", err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("apply took too long: %v", time.Since(start))
+	}
+	if !res.RolledBack || res.Outcome != OutcomeRolledBack {
+		t.Fatalf("expected RolledBack=true/OutcomeRolledBack, got %+v", res)
+	}
+	if !strings.Contains(res.Message, "fake: inactive") {
+		t.Errorf("expected last detail in rollback message, got %q", res.Message)
+	}
+	if !strings.Contains(res.Message, "waited") {
+		t.Errorf("expected waited duration in rollback message, got %q", res.Message)
+	}
+}
