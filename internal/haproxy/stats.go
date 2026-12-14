@@ -187,22 +187,13 @@ func ParseStatInfo(text string) StatsInfo {
 // the socket is not available (first run before any config, macOS pre-bootstrap)
 // it falls back to the service-active check alone and logs that fact.
 type StatsVerifier struct {
-	Driver       Driver
-	Log          *OpLog
-	Timeout      time.Duration // per-try socket timeout
-	WaitTimeout  time.Duration // how long to wait for the service/socket overall
-	WaitInterval time.Duration // poll interval for waitActive and socket retries
+	Driver  Driver
+	Log     *OpLog
+	Timeout time.Duration // per-try socket timeout
 }
 
 func (v StatsVerifier) Verify(ctx context.Context) error {
-	waitTimeout := v.WaitTimeout
-	if waitTimeout <= 0 {
-		waitTimeout = defaultActiveWaitTimeout
-	}
-	waitInterval := v.WaitInterval
-	if waitInterval <= 0 {
-		waitInterval = defaultActiveWaitInterval
-	}
+	waitTimeout, waitInterval := resolveWait(0, 0)
 	if err := waitActive(ctx, v.Driver, waitTimeout, waitInterval); err != nil {
 		return err
 	}

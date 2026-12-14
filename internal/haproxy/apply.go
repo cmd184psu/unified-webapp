@@ -55,17 +55,24 @@ const defaultActiveWaitTimeout = 15 * time.Second
 // defaultActiveWaitInterval is how often waitActive polls the driver status.
 const defaultActiveWaitInterval = 250 * time.Millisecond
 
-// waitActive polls driver.Status until it reports Active or the timeout elapses.
-// A zero or negative timeout or interval is replaced with the defaults above.
-// The last reported ServiceStatus and the elapsed time are used in the timeout
-// error so the caller can see what HAProxy last said and how long it waited.
-func waitActive(ctx context.Context, driver Driver, timeout, interval time.Duration) error {
+// resolveWait fills in the default wait timeout and interval for a zero or
+// negative value, so the defaulting lives in one place (FR1).
+func resolveWait(timeout, interval time.Duration) (time.Duration, time.Duration) {
 	if timeout <= 0 {
 		timeout = defaultActiveWaitTimeout
 	}
 	if interval <= 0 {
 		interval = defaultActiveWaitInterval
 	}
+	return timeout, interval
+}
+
+// waitActive polls driver.Status until it reports Active or the timeout elapses.
+// A zero or negative timeout or interval is replaced with the defaults above.
+// The last reported ServiceStatus and the elapsed time are used in the timeout
+// error so the caller can see what HAProxy last said and how long it waited.
+func waitActive(ctx context.Context, driver Driver, timeout, interval time.Duration) error {
+	timeout, interval = resolveWait(timeout, interval)
 	start := time.Now()
 	var last ServiceStatus
 	haveLast := false
