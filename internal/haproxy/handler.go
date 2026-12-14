@@ -110,6 +110,12 @@ type server struct {
 	mk      driverFactory
 	putMu   sync.Mutex // serializes settings saves
 
+	// waitTimeout/waitInterval bound the StatsVerifier's active-service wait and
+	// stats-socket retry budget. Zero values fall back to the production defaults
+	// (15s/250ms) via resolveWait; tests inject a short budget through buildServer.
+	waitTimeout  time.Duration
+	waitInterval time.Duration
+
 	mu   sync.Mutex
 	last *lastApply
 

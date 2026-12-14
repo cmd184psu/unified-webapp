@@ -210,7 +210,8 @@ func TestStatsUnavailableMissingRefusedTimeout(t *testing.T) {
 func newVerifier(drv *fakeDriver, path string) (StatsVerifier, *OpLog) {
 	drv.StatsPath = path
 	log := NewOpLog(50)
-	return StatsVerifier{Driver: drv, Log: log, Timeout: 300 * time.Millisecond}, log
+	return StatsVerifier{Driver: drv, Log: log, Timeout: 300 * time.Millisecond,
+		waitTimeout: 100 * time.Millisecond, waitInterval: 25 * time.Millisecond}, log
 }
 
 func logText(l *OpLog) string {
@@ -284,7 +285,8 @@ func TestStatsVerifierRetriesSocketUntilAvailable(t *testing.T) {
 	inner := newFakeDriver()
 	drv := &socketAppearsAfter{fakeDriver: inner, srvPath: f.Path, missingPath: filepath.Join(dir, "none.sock")}
 	log := NewOpLog(50)
-	v := StatsVerifier{Driver: drv, Log: log, Timeout: 100 * time.Millisecond}
+	v := StatsVerifier{Driver: drv, Log: log, Timeout: 100 * time.Millisecond,
+		waitTimeout: 100 * time.Millisecond, waitInterval: 25 * time.Millisecond}
 	if err := v.Verify(context.Background()); err != nil {
 		t.Fatal(err)
 	}
