@@ -67,6 +67,44 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 	if err != nil {
 		return StageResult{}, err
 	}
+	// Refresh a task whose base is behind the effort tip before verify: merge
+	// the effort tip into the task branch and rewrite the base commit. On
+	// conflict, abort the merge, set a waiting reason and skip verify.
+	if e.deps.Git != nil {
+		branch := c.eff.IntegrationBranch
+		if branch == "" {
+			if b, _, err := e.ensureIntegration(ctx, c.proj, p.Effort); err == nil {
+				branch = b
+			}
+		}
+		if branch != "" {
+			if tip, err := e.deps.Git.HeadOfBranch(ctx, c.proj.RepoPath, branch); err == nil && tip != "" {
+				if baseBytes, berr := os.ReadFile(e.baseCommitFile(c.task.ID)); berr == nil {
+					base := strings.TrimSpace(string(baseBytes))
+					if base != "" && base != tip {
+						mb, merr := e.deps.Git.MergeBase(ctx, c.proj.RepoPath, base, tip)
+						if merr == nil && mb == base {
+							conflicts, merr := e.deps.Git.PrepareConflictRepair(ctx, c.proj.RepoPath, c.att.Worktree, branch)
+							if merr != nil {
+								return StageResult{}, merr
+							}
+							if len(conflicts) > 0 {
+								_ = e.deps.Git.AbortMerge(ctx, c.proj.RepoPath, c.att.Worktree)
+								reason := "task base refresh conflict: " + strings.Join(conflicts, ", ")
+								if err := e.deps.Store.SetWaitingReason(ctx, c.task.ID, reason); err != nil {
+									return StageResult{}, err
+								}
+								return StageResult{Outcome: OutcomeRepair, Raw: reason}, nil
+							}
+							if err := e.writeBaseCommit(c.task.ID, tip); err != nil {
+								return StageResult{}, err
+							}
+						}
+					}
+				}
+			}
+		}
+	}
 	base, err := os.ReadFile(e.baseCommitFile(c.task.ID))
 	if err != nil {
 		return StageResult{}, fmt.Errorf("task base commit: %w", err)
