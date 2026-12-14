@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/sandbox"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
@@ -84,13 +85,24 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 					if base != "" && base != tip {
 						mb, merr := e.deps.Git.MergeBase(ctx, c.proj.RepoPath, base, tip)
 						if merr == nil && mb == base {
+							// Commit any pending worker edits first so the tip
+							// merge does not refuse with "local changes would
+							// be overwritten by merge" (which reports no
+							// conflicted path). Errors (incl. nothing to
+							// commit) are harmless here.
+							_, _ = e.deps.Git.CommitAll(ctx, c.proj.RepoPath, c.att.Worktree, c.task.Key+": pending work before base refresh", gitsvc.Trailers{Task: taskName(c.task), Attempt: c.att.N})
 							conflicts, merr := e.deps.Git.PrepareConflictRepair(ctx, c.proj.RepoPath, c.att.Worktree, branch)
-							if merr != nil {
-								return StageResult{}, merr
-							}
 							if len(conflicts) > 0 {
 								_ = e.deps.Git.AbortMerge(ctx, c.proj.RepoPath, c.att.Worktree)
 								reason := "task base refresh conflict: " + strings.Join(conflicts, ", ")
+								if err := e.deps.Store.SetWaitingReason(ctx, c.task.ID, reason); err != nil {
+									return StageResult{}, err
+								}
+								return StageResult{Outcome: OutcomeRepair, Raw: reason}, nil
+							}
+							if merr != nil {
+								_ = e.deps.Git.AbortMerge(ctx, c.proj.RepoPath, c.att.Worktree)
+								reason := "task base refresh failed: " + merr.Error()
 								if err := e.deps.Store.SetWaitingReason(ctx, c.task.ID, reason); err != nil {
 									return StageResult{}, err
 								}
