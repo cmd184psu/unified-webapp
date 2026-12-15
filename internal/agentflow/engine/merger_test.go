@@ -545,8 +545,8 @@ func TestThreeFileConflictPerFileMergerSequencing(t *testing.T) {
 	if !strings.Contains(p2, "Conflicted file (resolve this one):\n\n- b.txt\n") {
 		t.Fatalf("second merger prompt does not target b.txt:\n%s", p2)
 	}
-	// fail the second merger
-	if err := c.st.FinishStage(ctx, m2.ID, OutcomeInfraCrash, "second crashed", json.RawMessage(`{"summary":"crash","files":["b.txt"],"notes":[]}`)); err != nil {
+	// fail the second merger (payload does not name the file; the retried stage must still target b.txt)
+	if err := c.st.FinishStage(ctx, m2.ID, OutcomeInfraCrash, "second crashed", json.RawMessage(`{"summary":"crash","files":[],"notes":[]}`)); err != nil {
 		t.Fatal(err)
 	}
 	m2, err = c.st.GetStage(ctx, m2.ID)

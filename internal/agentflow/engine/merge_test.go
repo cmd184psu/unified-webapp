@@ -424,18 +424,20 @@ func TestMergeExecutorDroppedLinesEngine(t *testing.T) {
 			task = tk
 		}
 	}
-	if !strings.Contains(task.WaitingReason, "a.txt") {
-		t.Fatalf("waiting reason lacks file name: %q", task.WaitingReason)
-	}
-	hasDigit := false
-	for _, r := range task.WaitingReason {
-		if r >= '0' && r <= '9' {
-			hasDigit = true
-			break
+	for _, field := range []string{task.WaitingReason, task.NeedsRepairReason} {
+		if !strings.Contains(field, "a.txt") {
+			t.Fatalf("reason lacks file name: %q", field)
 		}
-	}
-	if !hasDigit {
-		t.Fatalf("waiting reason lacks line numbers: %q", task.WaitingReason)
+		hasDigit := false
+		for _, r := range field {
+			if r >= '0' && r <= '9' {
+				hasDigit = true
+				break
+			}
+		}
+		if !hasDigit {
+			t.Fatalf("reason lacks line numbers: %q", field)
+		}
 	}
 	items, err := c.eng.Attention(ctx)
 	if err != nil {
