@@ -61,6 +61,10 @@ func (e *Engine) runWatched(ctx context.Context, req runner.Request, stallMinute
 // it is finished, waiting for a person, in a backoff or resting under a duty
 // cap, or has a stage in flight.
 func (e *Engine) IdleStall(ctx context.Context, project string, ef model.Effort, set stallSettings) (time.Time, []string, error) {
+	if !model.IsActiveEffortStatus(ef.Status) {
+		return time.Time{}, nil, nil
+	}
+
 	planning := ef.Status == model.EffortPlanning || ef.Status == model.EffortCompiling
 	if !planning && ef.RunState != model.RunRunning {
 		return time.Time{}, nil, nil
