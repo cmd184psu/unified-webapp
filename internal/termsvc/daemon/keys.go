@@ -29,8 +29,11 @@ var keyMap = map[string][]byte{
 // Key returns the byte sequence for the given key name.
 // It returns nil if the key is not found.
 func Key(name string) []byte {
-	if seq, ok := keyMap[name]; ok {
-		return seq
+	seq, ok := keyMap[name]
+	if !ok {
+		return nil
 	}
-	return nil
+	out := make([]byte, len(seq))
+	copy(out, seq)
+	return out
 }
