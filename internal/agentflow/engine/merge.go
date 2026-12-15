@@ -97,13 +97,24 @@ func (x mergeExecutor) Execute(ctx context.Context, rc golane.RunContext, st mod
 	if err != nil {
 		return StageResult{}, err
 	}
+	// Resolve the generated artifact paths once so a changed file that is itself
+	// a build output does not count as a source change. Artifacts are rebuilt,
+	// not merged textually.
+	artifacts, err := g.ArtifactPaths(ctx, repo)
+	if err != nil {
+		return StageResult{}, err
+	}
+	artifactSet := map[string]bool{}
+	for _, a := range artifacts {
+		artifactSet[a] = true
+	}
 	webChanged := false
 	for _, f := range changed {
 		if f == "scripts/descriptors.mjs" {
 			webChanged = true
 			break
 		}
-		if strings.HasPrefix(f, "web/") && strings.HasSuffix(f, ".ts") {
+		if strings.HasPrefix(f, "web/") && !artifactSet[f] {
 			webChanged = true
 			break
 		}
