@@ -3,9 +3,13 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
@@ -399,4 +403,267 @@ func containsSkipped(list []peerBackendSyncSkipped, name string) bool {
 		}
 	}
 	return false
+}
+
+func postPeerBackendsSyncToPeer(t *testing.T, srv *httptest.Server, peer, key string, body any) (int, peerBackendSyncPlan, []byte) {
+	t.Helper()
+	raw, _ := json.Marshal(body)
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/peers/"+peer+"/backends/sync", bytes.NewReader(raw))
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(resp.Body)
+	var plan peerBackendSyncPlan
+	if resp.StatusCode == http.StatusOK {
+		if err := json.Unmarshal(out, &plan); err != nil {
+			t.Fatalf("decode: %v: %s", err, out)
+		}
+	}
+	return resp.StatusCode, plan, out
+}
+
+func TestPeerBackendsSyncToPeerExclusions(t *testing.T) {
+	ea, _, srvA, _, _, _ := pairPeers(t)
+	ctx := t.Context()
+
+	if err := ea.st.CreateBackend(ctx, "test", store.Backend{
+		Name: "seatapi", Host: "https://remote.example", APIType: "botchat_seat", Slots: 1,
+		Models: []store.BackendModel{{Model: "m1"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ea.st.CreateSeat(ctx, "test", store.Seat{
+		Callsign: "seatname", Provider: "prov", Workdir: "/w", Backend: "x", Session: "sess",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ea.st.CreateBackend(ctx, "test", store.Backend{
+		Name: "seatname", Host: "https://remote.example", APIType: "ollama", Slots: 1,
+		Models: []store.BackendModel{{Model: "m1"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ea.st.CreateBackend(ctx, "test", store.Backend{
+		Name: "smoke-foo", Host: "https://remote.example", APIType: "ollama", Slots: 1,
+		Models: []store.BackendModel{{Model: "m1"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		host string
+	}{
+		{"loopb", "http://127.0.0.1:11434"},
+		{"localh", "http://localhost:11434"},
+	} {
+		if err := ea.st.CreateBackend(ctx, "test", store.Backend{
+			Name: tc.name, Host: tc.host, APIType: "ollama", Slots: 1,
+			Models: []store.BackendModel{{Model: "m1"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ea.st.CreateBackend(ctx, "test", store.Backend{
+		Name: "good", Host: "https://remote.example", APIType: "claude", Slots: 1,
+		Models: []store.BackendModel{{Model: "m1"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, plan, _ := postPeerBackendsSyncToPeer(t, srvA, "builder", "", map[string]any{"dry_run": true})
+	if code != http.StatusOK {
+		t.Fatalf("status %d", code)
+	}
+	for _, name := range []string{"seatapi", "seatname", "smoke-foo", "loopb", "localh"} {
+		if !containsSkipped(plan.Skipped, name) {
+			t.Fatalf("missing skipped %s: %v", name, plan.Skipped)
+		}
+		for _, sk := range plan.Skipped {
+			if sk.Name == name && sk.Reason == "" {
+				t.Fatalf("empty reason for %s", name)
+			}
+		}
+	}
+	// excluded names must not appear in forwarded results
+	for _, name := range []string{"seatapi", "seatname", "smoke-foo", "loopb", "localh"} {
+		if contains(plan.Create, name) || containsUpdate(plan.Update, name) || contains(plan.Same, name) {
+			t.Fatalf("excluded %s leaked into plan: %+v", name, plan)
+		}
+	}
+	if !contains(plan.Create, "good") {
+		t.Fatalf("good not forwarded: %v", plan.Create)
+	}
+}
+
+func TestPeerBackendsSyncToPeerNamesFilter(t *testing.T) {
+	ea, _, srvA, _, _, _ := pairPeers(t)
+	ctx := t.Context()
+
+	for _, name := range []string{"keep", "drop"} {
+		if err := ea.st.CreateBackend(ctx, "test", store.Backend{
+			Name: name, Host: "https://remote.example", APIType: "claude", Slots: 1,
+			Models: []store.BackendModel{{Model: "m1"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	code, plan, _ := postPeerBackendsSyncToPeer(t, srvA, "builder", "", map[string]any{
+		"names":   []string{"keep"},
+		"dry_run": true,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("status %d", code)
+	}
+	if !contains(plan.Create, "keep") {
+		t.Fatalf("keep not sent: %v", plan.Create)
+	}
+	// ensure drop did not appear anywhere
+	for _, sk := range plan.Skipped {
+		if sk.Name == "drop" {
+			t.Fatalf("drop should not be skipped entry: %v", plan.Skipped)
+		}
+	}
+	if contains(plan.Create, "drop") {
+		t.Fatalf("drop leaked: %v", plan.Create)
+	}
+}
+
+func TestPeerBackendsSyncToPeerIncludeKeysDefault(t *testing.T) {
+	ea, eb, srvA, _, _, _ := pairPeers(t)
+	ctx := t.Context()
+
+	if err := ea.st.CreateBackend(ctx, "test", store.Backend{
+		Name: "kb", Host: "https://remote.example", APIType: "claude", Slots: 1,
+		Models: []store.BackendModel{{Model: "m1"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	secret := "secret-default-should-not-send"
+	if err := ea.st.SetBackendKey(ctx, "test", "kb", secret); err != nil {
+		t.Fatal(err)
+	}
+
+	code, plan, body := postPeerBackendsSyncToPeer(t, srvA, "builder", "", map[string]any{
+		"dry_run": false,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("status %d", code)
+	}
+	if bytes.Contains(body, []byte(secret)) {
+		t.Fatalf("secret in response body")
+	}
+	// target should have the backend but no key
+	b, err := eb.st.GetBackend(ctx, "kb")
+	if err != nil {
+		t.Fatalf("backend not synced: %v", err)
+	}
+	if b.HasKey {
+		t.Fatal("key was sent by default")
+	}
+	k, _ := eb.st.BackendKey(ctx, "kb")
+	if k != "" {
+		t.Fatalf("key leaked to target: %q", k)
+	}
+	_ = plan
+}
+
+func TestPeerBackendsSyncToPeerKeyedNoLeak(t *testing.T) {
+	ea, eb, srvA, srvB, _, _ := pairPeers(t)
+	ctx := t.Context()
+
+	if err := ea.st.CreateBackend(ctx, "test", store.Backend{
+		Name: "kb", Host: "https://remote.example", APIType: "claude", Slots: 1,
+		Models: []store.BackendModel{{Model: "m1"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	secret := "super-secret-needle-123"
+	if err := ea.st.SetBackendKey(ctx, "test", "kb", secret); err != nil {
+		t.Fatal(err)
+	}
+
+	var logBuf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(prev) })
+
+	_, srcSSE := dialSSE(t, srvA.URL+"/api/events")
+	_, dstSSE := dialSSE(t, srvB.URL+"/api/events")
+
+	code, _, body := postPeerBackendsSyncToPeer(t, srvA, "builder", "", map[string]any{
+		"include_keys": true,
+		"dry_run":      false,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("status %d", code)
+	}
+	time.Sleep(300 * time.Millisecond)
+
+	if bytes.Contains(body, []byte(secret)) {
+		t.Fatalf("secret in response body")
+	}
+	if strings.Contains(logBuf.String(), secret) {
+		t.Fatalf("secret in log: %s", logBuf.String())
+	}
+	// collect any event frames published during the sync
+	time.Sleep(100 * time.Millisecond)
+	drain := func(c *sse) {
+		if c == nil {
+			return
+		}
+		for {
+			select {
+			case m := <-c.events:
+				raw, _ := json.Marshal(m)
+				if strings.Contains(string(raw), secret) {
+					t.Fatalf("secret in event: %s", raw)
+				}
+			default:
+				return
+			}
+		}
+	}
+	drain(srcSSE)
+	drain(dstSSE)
+	// key should actually be stored on target
+	k, _ := eb.st.BackendKey(ctx, "kb")
+	if k != secret {
+		t.Fatalf("key not stored on target: %q", k)
+	}
+}
+
+func TestPeerBackendsSyncToPeerFailureIsolation(t *testing.T) {
+	ea, eb, srvA, _, _, _ := pairPeers(t)
+	ctx := t.Context()
+
+	if err := ea.st.CreateBackend(ctx, "test", store.Backend{
+		Name: "bad", Host: "https://remote.example", APIType: "claude", Slots: 1,
+		Models: []store.BackendModel{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ea.st.CreateBackend(ctx, "test", store.Backend{
+		Name: "good", Host: "https://remote.example", APIType: "claude", Slots: 1,
+		Models: []store.BackendModel{{Model: "m1"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, plan, _ := postPeerBackendsSyncToPeer(t, srvA, "builder", "", map[string]any{
+		"dry_run": false,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("status %d", code)
+	}
+	if !containsSkipped(plan.Skipped, "bad") {
+		t.Fatalf("bad not skipped: %v", plan.Skipped)
+	}
+	if _, err := eb.st.GetBackend(ctx, "good"); err != nil {
+		t.Fatalf("good not created: %v", err)
+	}
 }
