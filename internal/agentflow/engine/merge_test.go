@@ -274,6 +274,9 @@ func TestMergeExecutorRebuildsTsxSource(t *testing.T) {
 	if _, err := c.st.UpdateEffort(context.Background(), "t", c.effort, store.EffortPatch{BaseCommit: &newHead}); err != nil {
 		t.Fatal(err)
 	}
+	if ok, err := c.st.UpdateEffortStatusIf(context.Background(), "t", c.effort, model.EffortDraft, model.EffortRunning); err != nil || !ok {
+		t.Fatalf("move effort to running: %v (ok=%v)", err, ok)
+	}
 
 	c.fake.Script("worker", runner.Step{
 		Reply: `{"summary":"did it","files_changed":["web/smbedit/src/main.tsx"],"learnings":[]}`,
@@ -313,6 +316,9 @@ func TestMergeExecutorRebuildsCssSource(t *testing.T) {
 	if _, err := c.st.UpdateEffort(context.Background(), "t", c.effort, store.EffortPatch{BaseCommit: &newHead}); err != nil {
 		t.Fatal(err)
 	}
+	if ok, err := c.st.UpdateEffortStatusIf(context.Background(), "t", c.effort, model.EffortDraft, model.EffortRunning); err != nil || !ok {
+		t.Fatalf("move effort to running: %v (ok=%v)", err, ok)
+	}
 
 	c.fake.Script("worker", runner.Step{
 		Reply: `{"summary":"did it","files_changed":["web/shared/css/index.css"],"learnings":[]}`,
@@ -340,5 +346,131 @@ func writeFileMkdir(t *testing.T, path, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestMergeExecutorDroppedLinesEngine drives the merge executor through the
+// engine with a temp repo where a task drops a dev-modified line (renames a
+// dev-edited file), so the merge returns OutcomeRepair kind dropped.
+func TestMergeExecutorDroppedLinesEngine(t *testing.T) {
+	defs := []model.TaskDef{
+		{Key: "T1", Phase: "P", Title: "dev edit", Prompt: "do", Acceptance: []string{"ok"}, FilesTouched: []string{"a.txt"}},
+		{Key: "T2", Phase: "P", Title: "rename", Prompt: "do", Acceptance: []string{"ok"}, FilesTouched: []string{"a.txt", "b.txt"}},
+	}
+	c := newChainRun(t, nil, defs)
+	repo := c.repo
+	writeFile(t, filepath.Join(repo, "a.txt"), "one\ntwo\nthree\n")
+	gitT(t, repo, "add", "a.txt")
+	gitT(t, repo, "commit", "-q", "-m", "base a.txt")
+	newHead := gitT(t, repo, "rev-parse", "HEAD")
+	if _, err := c.st.UpdateEffort(context.Background(), "t", c.effort, store.EffortPatch{BaseCommit: &newHead}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := c.st.UpdateEffortStatusIf(context.Background(), "t", c.effort, model.EffortDraft, model.EffortRunning); err != nil || !ok {
+		t.Fatalf("move effort to running: %v (ok=%v)", err, ok)
+	}
+
+	edit := func(r runner.Request) error {
+		base := filepath.Base(r.Workdir)
+		if base == "T1" {
+			return os.WriteFile(filepath.Join(r.Workdir, "a.txt"), []byte("one\ntwo modified\ndevline\nthree\n"), 0o644)
+		}
+		if err := os.Rename(filepath.Join(r.Workdir, "a.txt"), filepath.Join(r.Workdir, "b.txt")); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(r.Workdir, "b.txt"), []byte("one\ntwo\nthree\nrenamed\n"), 0o644)
+	}
+	for i := 0; i < 2; i++ {
+		c.fake.Script("worker", runner.Step{Reply: `{"summary":"did it","files_changed":["a.txt"],"learnings":[]}`, Edit: edit})
+	}
+	for i := 0; i < 2; i++ {
+		c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	}
+	c.run()
+	ctx := context.Background()
+	waitFor(t, "task needs attention", func() bool {
+		statuses, err := c.eng.TaskStatuses(ctx, c.slug, c.effort)
+		if err != nil {
+			return false
+		}
+		for _, st := range statuses {
+			if st == model.StatusNeedsAttention {
+				return true
+			}
+		}
+		return false
+	})
+
+	statuses, err := c.eng.TaskStatuses(ctx, c.slug, c.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var droppedKey string
+	for key, st := range statuses {
+		if st == model.StatusNeedsAttention {
+			droppedKey = key
+		}
+	}
+	if droppedKey == "" {
+		t.Fatalf("no task needs attention: %+v", statuses)
+	}
+	tasks, err := c.st.ListTasks(ctx, c.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var task model.Task
+	for _, tk := range tasks {
+		if tk.Key == droppedKey {
+			task = tk
+		}
+	}
+	if !strings.Contains(task.WaitingReason, "a.txt") {
+		t.Fatalf("waiting reason lacks file name: %q", task.WaitingReason)
+	}
+	hasDigit := false
+	for _, r := range task.WaitingReason {
+		if r >= '0' && r <= '9' {
+			hasDigit = true
+			break
+		}
+	}
+	if !hasDigit {
+		t.Fatalf("waiting reason lacks line numbers: %q", task.WaitingReason)
+	}
+	items, err := c.eng.Attention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, it := range items {
+		if it.Task == droppedKey && it.Kind == "task_halted" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("attention items for %s = %d, want 1 (total items %d)", droppedKey, n, len(items))
+	}
+
+	found := false
+	for i := range c.tasks {
+		attempts := c.attempts(i)
+		if len(attempts) == 0 {
+			continue
+		}
+		stages, _ := c.st.ListAttemptStages(ctx, attempts[0].ID)
+		if len(stages) == 0 {
+			continue
+		}
+		if last := stages[len(stages)-1]; last.Role == "merge" {
+			var m struct {
+				Kind string `json:"kind"`
+			}
+			if json.Unmarshal(last.Parsed, &m) == nil && m.Kind == "dropped" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no merge stage with kind dropped")
 	}
 }
