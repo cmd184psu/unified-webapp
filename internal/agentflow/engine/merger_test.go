@@ -395,7 +395,7 @@ func TestAfterMergerOneSideFailsNoLoss(t *testing.T) {
 func TestThreeFileConflictPerFileMergerSequencing(t *testing.T) {
 	defs := []model.TaskDef{{Key: "T1", Phase: "P", Title: "first", Prompt: "do", Acceptance: []string{"ok"}}}
 	c := newChainRun(t, nil, defs)
-	c.candidates("global", "", "merger", "gpu/m2")
+	c.candidates("global", "", "merger", "gpu/m1", "gpu/m2")
 	ctx := context.Background()
 	proj, err := c.st.GetProject(ctx, c.slug)
 	if err != nil {
@@ -455,64 +455,166 @@ func TestThreeFileConflictPerFileMergerSequencing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	merge := model.Stage{Role: "merge", Backend: mergeBackend, QueueHash: hash, Parsed: json.RawMessage(`{"kind":"conflict","files":["a.txt","b.txt","c.txt"]}`)}
-	if _, err := c.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "merge", Backend: mergeBackend, QueueHash: hash}); err != nil {
+	ms, err := c.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "merge", Backend: mergeBackend, QueueHash: hash})
+	if err != nil {
 		t.Fatal(err)
 	}
+	if err := c.st.FinishStage(ctx, ms.ID, OutcomePass, "conflict", json.RawMessage(`{"kind":"conflict","files":["a.txt","b.txt","c.txt"]}`)); err != nil {
+		t.Fatal(err)
+	}
+	merge := model.Stage{ID: ms.ID, Role: "merge", Backend: mergeBackend, QueueHash: hash, Parsed: json.RawMessage(`{"kind":"conflict","files":["a.txt","b.txt","c.txt"]}`)}
 	ch := &chain{proj: proj, eff: ef, task: task, att: att, stages: []model.Stage{merge}}
 
-	_ = queueMerger(t, c, ctx, ch, hash, "a.txt")
-	c.eng.syncResolvedStage(ch.task.ID, newestConflictMergeStageID(ch))
-	started, waiting, err := c.eng.startOneMerger(ctx, ch, ch.stages[len(ch.stages)-1])
-	if err != nil || !started || waiting {
-		t.Fatalf("startOneMerger for b.txt: started=%v waiting=%v err=%v", started, waiting, err)
-	}
-	stages, err := c.st.ListAttemptStages(ctx, att.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var second model.Stage
-	for i := len(stages) - 1; i >= 0; i-- {
-		if stages[i].Role == "merger" && stages[i].State != "done" {
-			second = stages[i]
-			break
+	findQueuedMerger := func() model.Stage {
+		t.Helper()
+		stages, err := c.st.ListAttemptStages(ctx, att.ID)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if second.ID == 0 {
-		t.Fatal("no queued merger for b.txt")
-	}
-	if err := c.st.FinishStage(ctx, second.ID, OutcomeInfraCrash, "second crashed", json.RawMessage(`{"summary":"crash","files":["b.txt"],"notes":[]}`)); err != nil {
-		t.Fatal(err)
-	}
-	second, err = c.st.GetStage(ctx, second.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = queueMerger(t, c, ctx, ch, hash, "c.txt")
-	if !slices.Contains(mergerOrder(t, c, ctx, att), "a.txt") || !slices.Contains(mergerOrder(t, c, ctx, att), "b.txt") || !slices.Contains(mergerOrder(t, c, ctx, att), "c.txt") {
-		t.Fatal("want three per-file merger stages queued in order")
-	}
-	if err := c.eng.retryMerger(ctx, ch, second, "second crashed"); err != nil {
-		t.Fatal(err)
-	}
-	stages, err = c.st.ListAttemptStages(ctx, att.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := len(stages) - 1; i >= 0; i-- {
-		if stages[i].Role == "merger" && stages[i].State != "done" {
-			if err := c.st.FinishStage(ctx, stages[i].ID, OutcomeInfraCrash, "retried", json.RawMessage(`{"summary":"retry","files":["b.txt"],"notes":[]}`)); err != nil {
-				t.Fatal(err)
+		for i := len(stages) - 1; i >= 0; i-- {
+			if stages[i].Role == "merger" && stages[i].State != "done" {
+				return stages[i]
 			}
+		}
+		t.Fatal("no queued merger")
+		return model.Stage{}
+	}
+
+	// Stage 1: a.txt
+	handled, err := c.eng.handleMergeConflict(ctx, ch, merge)
+	if err != nil || !handled {
+		t.Fatalf("handleMergeConflict for a.txt: handled=%v err=%v", handled, err)
+	}
+	if got := c.eng.currentConflictFile(ch); got != "a.txt" {
+		t.Fatalf("current conflict file = %q, want a.txt", got)
+	}
+	m1 := findQueuedMerger()
+	p1, err := c.eng.mergerPrompt(ctx, c.slug, m1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(p1, "Conflicted file (resolve this one):\n\n- a.txt\n") {
+		t.Fatalf("first merger prompt does not target a.txt:\n%s", p1)
+	}
+	if strings.Contains(p1, "Conflicted file (resolve this one):\n\n- b.txt\n") || strings.Contains(p1, "Conflicted file (resolve this one):\n\n- c.txt\n") {
+		t.Fatalf("first merger prompt targets more than a.txt:\n%s", p1)
+	}
+	// resolve a.txt with both sides' lines
+	if err := os.WriteFile(filepath.Join(wt.Path, "a.txt"), []byte("base side a.txt\na.txt side\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.st.FinishStage(ctx, m1.ID, OutcomePass, "resolved", json.RawMessage(`{"summary":"ok","files":["a.txt"],"notes":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+	m1, _ = c.st.GetStage(ctx, m1.ID)
+	ch.stages = append(ch.stages, m1)
+	handled, err = c.eng.afterMerger(ctx, ch, m1)
+	if err != nil || !handled {
+		t.Fatalf("afterMerger for a.txt: handled=%v err=%v", handled, err)
+	}
+	// finish the queued merge reviewer so the resolution is committed
+	var rev model.Stage
+	stagesRev, _ := c.st.ListAttemptStages(ctx, att.ID)
+	for i := len(stagesRev) - 1; i >= 0; i-- {
+		if stagesRev[i].Role == "reviewer" && stagesRev[i].State != "done" {
+			rev = stagesRev[i]
 			break
 		}
 	}
-	if len(mergerOrder(t, c, ctx, att)) != 4 {
-		t.Fatal("want one retry of the second, not the first")
+	if rev.ID == 0 {
+		t.Fatal("no queued merge reviewer for a.txt")
 	}
-	if !slices.Contains(mergerOrder(t, c, ctx, att), "b.txt") {
-		t.Fatal("retry must target only the second file")
+	if err := c.st.FinishStage(ctx, rev.ID, OutcomePass, "pass", json.RawMessage(reviewPass)); err != nil {
+		t.Fatal(err)
 	}
+	rev, _ = c.st.GetStage(ctx, rev.ID)
+	ch.stages = append(ch.stages, rev)
+	if err := c.eng.afterMergeReview(ctx, ch, rev); err != nil {
+		t.Fatalf("afterMergeReview for a.txt: %v", err)
+	}
+
+	// Stage 2: b.txt
+	if got := c.eng.currentConflictFile(ch); got != "b.txt" {
+		t.Fatalf("current conflict file = %q, want b.txt", got)
+	}
+	m2 := findQueuedMerger()
+	p2, err := c.eng.mergerPrompt(ctx, c.slug, m2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(p2, "Conflicted file (resolve this one):\n\n- b.txt\n") {
+		t.Fatalf("second merger prompt does not target b.txt:\n%s", p2)
+	}
+	// fail the second merger
+	if err := c.st.FinishStage(ctx, m2.ID, OutcomeInfraCrash, "second crashed", json.RawMessage(`{"summary":"crash","files":["b.txt"],"notes":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+	m2, err = c.st.GetStage(ctx, m2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch.stages = append(ch.stages, m2)
+	if err := c.eng.retryMerger(ctx, ch, m2, "second crashed"); err != nil {
+		t.Fatal(err)
+	}
+	// retried stage names b.txt via currentConflictFile/mergerPrompt
+	if got := c.eng.currentConflictFile(ch); got != "b.txt" {
+		t.Fatalf("retried current conflict file = %q, want b.txt", got)
+	}
+	retry := findQueuedMerger()
+	pr, err := c.eng.mergerPrompt(ctx, c.slug, retry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(pr, "Conflicted file (resolve this one):\n\n- b.txt\n") {
+		t.Fatalf("retried merger prompt does not target b.txt:\n%s", pr)
+	}
+	// finish retry as pass for b.txt
+	if err := os.WriteFile(filepath.Join(wt.Path, "b.txt"), []byte("base side b.txt\nb.txt side\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.st.FinishStage(ctx, retry.ID, OutcomePass, "resolved", json.RawMessage(`{"summary":"ok","files":["b.txt"],"notes":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+	retry, _ = c.st.GetStage(ctx, retry.ID)
+	ch.stages = append(ch.stages, retry)
+	handled, err = c.eng.afterMerger(ctx, ch, retry)
+	if err != nil || !handled {
+		t.Fatalf("afterMerger for b.txt retry: handled=%v err=%v", handled, err)
+	}
+	var rev2 model.Stage
+	stagesRev2, _ := c.st.ListAttemptStages(ctx, att.ID)
+	for i := len(stagesRev2) - 1; i >= 0; i-- {
+		if stagesRev2[i].Role == "reviewer" && stagesRev2[i].State != "done" {
+			rev2 = stagesRev2[i]
+			break
+		}
+	}
+	if rev2.ID != 0 {
+		if err := c.st.FinishStage(ctx, rev2.ID, OutcomePass, "pass", json.RawMessage(reviewPass)); err != nil {
+			t.Fatal(err)
+		}
+		rev2, _ = c.st.GetStage(ctx, rev2.ID)
+		ch.stages = append(ch.stages, rev2)
+		if err := c.eng.afterMergeReview(ctx, ch, rev2); err != nil {
+			t.Fatalf("afterMergeReview for b.txt: %v", err)
+		}
+	}
+
+	// Stage 3: c.txt
+	if got := c.eng.currentConflictFile(ch); got != "c.txt" {
+		t.Fatalf("current conflict file = %q, want c.txt", got)
+	}
+	m3 := findQueuedMerger()
+	p3, err := c.eng.mergerPrompt(ctx, c.slug, m3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(p3, "Conflicted file (resolve this one):\n\n- c.txt\n") {
+		t.Fatalf("third merger prompt does not target c.txt:\n%s", p3)
+	}
+
+	// resolved set + new conflict clears it
 	if err := os.WriteFile(filepath.Join(wt.Path, "a.txt"), []byte("resolved a\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -535,6 +637,33 @@ func TestThreeFileConflictPerFileMergerSequencing(t *testing.T) {
 	c.eng.syncResolvedStage(task.ID, newestConflictMergeStageID(ch))
 	if len(c.eng.resolvedFiles(task.ID)) != 0 {
 		t.Fatalf("resolved set not cleared on new conflict: %v", c.eng.resolvedFiles(task.ID))
+	}
+
+	// single-file conflict queues exactly one merger stage
+	c2 := newChainRun(t, nil, defs)
+	c2.candidates("global", "", "merger", "gpu/m2")
+	ctx2 := context.Background()
+	ef2, err := c2.st.GetEffort(ctx2, c2.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch2 := conflictChain(t, c2, ef2)
+	handled, err = c2.eng.handleMergeConflict(ctx2, ch2, ch2.stages[0])
+	if err != nil || !handled {
+		t.Fatalf("single-file handleMergeConflict: handled=%v err=%v", handled, err)
+	}
+	stages2, err := c2.st.ListAttemptStages(ctx2, ch2.att.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, st := range stages2 {
+		if st.Role == "merger" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("single-file conflict queued %d mergers, want 1", n)
 	}
 }
 
