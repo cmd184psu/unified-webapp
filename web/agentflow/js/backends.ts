@@ -454,7 +454,6 @@ export class BackendsView {
     const peers = this.pairedEnabledPeers();
     const peerSelect = selectInput('peer', peers.map((p): [string, string] => [p.name, p.name]), peers[0]?.name ?? '');
     const includeKeys = checkbox('include_keys', false);
-    const toggleInput = includeKeys.firstChild as HTMLInputElement;
     const tooltip = 'Keys are copied to that node';
     includeKeys.setAttribute('title', tooltip);
     const planHost = h('div', { class: 'sync-plan-host', attrs: { 'data-role': 'sync-plan' } });
@@ -499,7 +498,7 @@ export class BackendsView {
         return;
       }
     };
-    peerSelect.addEventListener('change', clearPreview); toggleInput.addEventListener('change', clearPreview); includeKeys.addEventListener('change', clearPreview);
+    peerSelect.addEventListener('change', clearPreview); includeKeys.addEventListener('change', clearPreview);
     const previewBtn = button('Preview', () => void doPreview(), { field: 'preview', icon: 'view', primary: true }); const body = h('div', { class: 'sync-modal', attrs: { 'data-role': 'sync-modal' } },
       fieldRow('Node', peerSelect, 'Paired node to sync to').el,
       fieldRow('Include API keys', includeKeys, tooltip).el,
