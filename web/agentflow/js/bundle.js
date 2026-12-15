@@ -3844,6 +3844,8 @@ var defaultBackendsDeps = () => ({
   addFamily: api.addFamily,
   renameFamily: api.renameFamily,
   deleteFamily: api.deleteFamily,
+  peers: api.peers,
+  syncBackends: api.syncBackends,
   notify: (m) => void showToast6(m, "success"),
   confirm: (m, label = "Confirm") => confirmDialog6(m, { confirmLabel: label })
 });
