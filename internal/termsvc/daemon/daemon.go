@@ -584,11 +584,15 @@ func DialVersion(path string, version int) (*Client, error) {
 func (c *Client) Close() error { return c.conn.Close() }
 
 func protoError(msg string) error {
-	if msg == proto.ErrNoSession.Error() {
+	switch msg {
+	case proto.ErrNoSession.Error():
 		return proto.ErrNoSession
-	}
-	if msg == proto.ErrProtocolVersion.Error() {
+	case proto.ErrProtocolVersion.Error():
 		return proto.ErrProtocolVersion
+	case proto.ErrInvalidName.Error():
+		return proto.ErrInvalidName
+	case errAttachHistory.Error():
+		return errAttachHistory
 	}
 	return errors.New(msg)
 }
