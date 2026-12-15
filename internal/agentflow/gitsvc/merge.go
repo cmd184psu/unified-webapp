@@ -103,7 +103,7 @@ func (s *Service) mergeCommit(ctx context.Context, repo, integrationWT, integrat
 	// Artifact paths (generated files) are resolved by the build, not by the
 	// textual merge: take the integration side for them and exclude them from
 	// conflict reporting. Resolve the list once for this repository.
-	artifacts, err := s.artifactPaths(ctx, repo)
+	artifacts, err := s.ArtifactPaths(ctx, repo)
 	if err != nil {
 		return "", err
 	}
@@ -309,7 +309,7 @@ func (s *Service) PrepareConflictRepair(ctx context.Context, repo, taskWT, integ
 	if err != nil {
 		return nil, err
 	}
-	artifacts, err := s.artifactPaths(ctx, repo)
+	artifacts, err := s.ArtifactPaths(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
@@ -393,10 +393,6 @@ func (s *Service) ResetTask(ctx context.Context, repo, taskWT, commit string) er
 // `node scripts/list-artifacts.mjs` in the repository root. A repository
 // without that script has no artifact paths.
 func (s *Service) ArtifactPaths(ctx context.Context, repo string) ([]string, error) {
-	return s.artifactPaths(ctx, repo)
-}
-
-func (s *Service) artifactPaths(ctx context.Context, repo string) ([]string, error) {
 	script := filepath.Join(repo, "scripts", "list-artifacts.mjs")
 	if _, err := os.Stat(script); err != nil {
 		if os.IsNotExist(err) {
