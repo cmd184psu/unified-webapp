@@ -21,9 +21,9 @@ func TestKeyTable(t *testing.T) {
 		{"Down arrow", "Down", []byte{0x1B, 0x5B, 0x42}},
 		{"Left arrow", "Left", []byte{0x1B, 0x5B, 0x44}},
 		{"Right arrow", "Right", []byte{0x1B, 0x5B, 0x43}},
-		{"Home key", "Home", []byte{0x1B, 0x5B, 0x48}},
-		{"End key", "End", []byte{0x1B, 0x5B, 0x46}},
-		{"DC key", "DC", []byte{0x1B, 0x5B, 0x57}},
+		{"Home key", "Home", []byte{0x1B, 0x5B, 0x31, 0x7E}},
+		{"End key", "End", []byte{0x1B, 0x5B, 0x34, 0x7E}},
+		{"DC key", "DC", []byte{0x1B, 0x5B, 0x33, 0x7E}},
 		{"PageUp key", "PageUp", []byte{0x1B, 0x5B, 0x35, 0x7E}},
 		{"PageDown key", "PageDown", []byte{0x1B, 0x5B, 0x36, 0x7E}},
 		{"C-a key", "C-a", []byte{0x01}},
@@ -34,12 +34,10 @@ func TestKeyTable(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := Key(tt.key)
-			if !bytes.Equal(got, tt.want) {
-				t.Errorf("Key(%q) = %v, want %v", tt.key, got, tt.want)
-			}
-		})
+		got := Key(tt.key)
+		if !bytes.Equal(got, tt.want) {
+			t.Errorf("%s: Key(%q) = %v, want %v", tt.name, tt.key, got, tt.want)
+		}
 	}
 }
 
