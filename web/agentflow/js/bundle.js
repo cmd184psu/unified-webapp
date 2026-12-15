@@ -167,6 +167,7 @@ var api = {
   acceptPeer: (p) => send("POST", "/api/peers/accept", p),
   moveWork: (name, body) => send("POST", `/api/peers/${enc(name)}/delegate`, body),
   revokePeer: (name) => send("DELETE", `/api/peers/${enc(name)}`),
+  syncBackends: (name, body, o2) => send("POST", `/api/peers/${enc(name)}/backends/sync`, body, o2),
   modelStats: (project = "") => get(`/api/stats/models${project ? `?project=${enc(project)}` : ""}`),
   strikeHistory: (project = "", limit = 50) => get(`/api/strikes?limit=${limit}${project ? `&project=${enc(project)}` : ""}`),
   installs: (backend) => get(`/api/backends/${enc(backend)}/installs`),
@@ -2514,7 +2515,7 @@ var Overview = class {
 };
 
 // web/agentflow/js/backends.ts
-import { confirmDialog as confirmDialog6, showToast as showToast6 } from "/shared/dist/shared.mjs";
+import { confirmDialog as confirmDialog6, openModal as openModal4, showToast as showToast6 } from "/shared/dist/shared.mjs";
 
 // web/agentflow/js/installs.ts
 var defaultInstallDeps = () => ({
@@ -3843,6 +3844,8 @@ var defaultBackendsDeps = () => ({
   addFamily: api.addFamily,
   renameFamily: api.renameFamily,
   deleteFamily: api.deleteFamily,
+  peers: api.peers,
+  syncBackends: api.syncBackends,
   notify: (m) => void showToast6(m, "success"),
   confirm: (m, label = "Confirm") => confirmDialog6(m, { confirmLabel: label })
 });
@@ -3866,6 +3869,7 @@ var BackendsView = class {
     this.deps = deps;
     this.installDeps = installDeps;
     this.backends = [];
+    this.peers = [];
     this.candidates = [];
     this.projects = [];
     this.families = [];
@@ -3966,7 +3970,7 @@ var BackendsView = class {
     };
   }
   async load() {
-    await this.refresh("backends", "runtime", "holds", "checks:*", "candidates", "projects", "settings", "families");
+    await this.refresh("backends", "runtime", "holds", "checks:*", "candidates", "projects", "settings", "families", "peers");
   }
   refreshCandidates() {
     return this.refresh("candidates");
@@ -4008,6 +4012,14 @@ var BackendsView = class {
     if (wanted2.has("families")) reads.push(this.deps.listFamilies().then((v2) => {
       this.families = v2;
     }));
+    if (wanted2.has("peers")) {
+      if (this.deps.peers) reads.push(this.deps.peers({ quiet: true }).then((v2) => {
+        this.peers = v2.peers ?? [];
+      }).catch(() => {
+        this.peers = [];
+      }));
+      else this.peers = [];
+    }
     if (wanted2.has("holds")) reads.push(this.deps.holds().then((v2) => {
       this.holds = new Set(v2.map((r) => r.backend + "\0" + r.model));
     }));
@@ -4238,6 +4250,84 @@ var BackendsView = class {
       void this.refresh("families");
     };
   }
+  renderSyncPlan(plan) {
+    const group = (label, role, items) => h(
+      "div",
+      { class: "sync-group", attrs: { "data-role": role } },
+      h("h5", { text: `${label} (${items.length})` }),
+      items.length ? h("ul", { class: "sync-list" }, ...items.map((t) => h("li", { text: t }))) : h("p", { class: "field-hint", text: "none" })
+    );
+    return h(
+      "div",
+      { class: "sync-plan", attrs: { "data-role": "sync-plan" } },
+      group("Create", "create", plan.create ?? []),
+      group("Update", "update", (plan.update ?? []).map((u) => `${u.name}: ${(u.fields_changed ?? []).join(", ")}`)),
+      group("Unchanged", "unchanged", plan.same ?? []),
+      group("Skipped", "skipped", (plan.skipped ?? []).map((s15) => `${s15.name}: ${s15.reason}`))
+    );
+  }
+  openSyncModal() {
+    const peers = this.pairedEnabledPeers();
+    const peerSelect = selectInput("peer", peers.map((p) => [p.name, p.name]), peers[0]?.name ?? "");
+    const includeKeys = checkbox("include_keys", false);
+    const tooltip = "Keys are copied to that node";
+    includeKeys.setAttribute("title", tooltip);
+    const planHost = h("div", { class: "sync-plan-host", attrs: { "data-role": "sync-plan" } });
+    let previewed = false;
+    const disableApply = () => {
+      applyBtn.setAttribute("disabled", "true");
+      applyBtn.disabled = true;
+    };
+    const enableApply = () => {
+      applyBtn.removeAttribute("disabled");
+      applyBtn.disabled = false;
+    };
+    const clearPreview = () => {
+      previewed = false;
+      disableApply();
+    };
+    const doApply = async () => {
+      if (!previewed) return;
+      const peer = peerSelect.value;
+      const include = includeKeys.checked;
+      try {
+        const plan = await this.deps.syncBackends(peer, { include_keys: include, dry_run: false });
+        replace(planHost, this.renderSyncPlan(plan));
+        await this.load();
+        this.deps.notify("Backends synced");
+      } catch (err) {
+        showToast6(err instanceof Error ? err.message : String(err), "error");
+        return;
+      }
+    };
+    const applyBtn = button("Apply", () => void doApply(), { field: "apply", icon: "approve", primary: true });
+    disableApply();
+    const doPreview = async () => {
+      const peer = peerSelect.value;
+      const include = includeKeys.checked;
+      try {
+        const plan = await this.deps.syncBackends(peer, { include_keys: include, dry_run: true });
+        previewed = true;
+        enableApply();
+        replace(planHost, this.renderSyncPlan(plan));
+      } catch (err) {
+        showToast6(err instanceof Error ? err.message : String(err), "error");
+        return;
+      }
+    };
+    peerSelect.addEventListener("change", clearPreview);
+    includeKeys.addEventListener("change", clearPreview);
+    const previewBtn = button("Preview", () => void doPreview(), { field: "preview", icon: "view", primary: true });
+    const body = h(
+      "div",
+      { class: "sync-modal", attrs: { "data-role": "sync-modal" } },
+      fieldRow("Node", peerSelect, "Paired node to sync to").el,
+      fieldRow("Include API keys", includeKeys, tooltip).el,
+      h("div", { class: "row-actions" }, previewBtn, applyBtn),
+      planHost
+    );
+    openModal4(body, { title: "Sync to node" });
+  }
   retirePanel(b2) {
     const cancel = checkbox("cancel_running", true);
     const last = lastForRoles(this.candidates, b2.name);
@@ -4449,6 +4539,9 @@ var BackendsView = class {
       return;
     }
     await this.refresh("backends");
+  }
+  pairedEnabledPeers() {
+    return this.peers.filter((p) => p.enabled && (p.paired_at === void 0 || p.paired_at > 0));
   }
   /** Why a backend cannot be deleted yet, or '' when it can. The server enforces the same two rules. */
   whyNotDelete(b2) {
@@ -4705,7 +4798,8 @@ var BackendsView = class {
         }, { field: "dismiss", icon: "remove" })
       ) : null
     );
-    if (this.changed("header", [this.backends.length, this.adding])) {
+    if (this.changed("header", [this.backends.length, this.adding, this.pairedEnabledPeers().map((p) => p.name)])) {
+      const hasPeer = this.pairedEnabledPeers().length > 0;
       replace(
         this.backendHeader,
         this.backends.length ? h("span", { class: "field-hint", text: `${this.backends.length} configured` }) : h(
@@ -4714,13 +4808,18 @@ var BackendsView = class {
           h("h3", { text: "No backends configured" }),
           h("p", { text: "Nothing is dispatched until you add a backend that serves at least one model." })
         ),
-        this.adding ? null : button(
-          "Add backend",
-          () => {
-            this.adding = true;
-            this.render();
-          },
-          { primary: true, field: "add-backend", icon: "add" }
+        h(
+          "div",
+          { class: "row-actions" },
+          hasPeer ? button("Sync to node", () => this.openSyncModal(), { field: "sync-backends", icon: "refresh" }) : null,
+          this.adding ? null : button(
+            "Add backend",
+            () => {
+              this.adding = true;
+              this.render();
+            },
+            { primary: true, field: "add-backend", icon: "add" }
+          )
         )
       );
     }

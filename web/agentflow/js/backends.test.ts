@@ -5,9 +5,7 @@ import { BackendsView, isPaid, isPrivateHost, lastForRoles, setCheckPollMs, unco
 import { ROLES, moveItem, dropIndex } from './candidates';
 import { dispatch } from './events';
 import { ApiError, type Backend, type ModelRest, type BackendInput, type BackendResult, type Candidate, type Family, type ProjectView } from './api';
-
 installFakeDom();
-
 const be = (name: string, over: Partial<Backend> = {}): Backend => ({
   name, host: 'http://127.0.0.1:11434', api_type: 'ollama', hosted: false, paid: false, slots: 2, retired: false,
   models: [{ model: 'm1', paid: false, max_concurrent: 0 }, { model: 'm2-paid', paid: true, max_concurrent: 2 }], ...over,
@@ -19,7 +17,6 @@ const project = (slug: string): ProjectView => ({
   run_state: 'stopped', remembered_run_state: 'stopped', effort: null, progress: {}, current: [],
 });
 const result = (b: Backend, warnings: string[] = []): BackendResult => ({ backend: b, warnings });
-
 interface State {
   backends: Backend[];
   candidates: Candidate[];
@@ -29,7 +26,6 @@ interface State {
   rests: ModelRest[];
   holds: { backend: string; model: string }[];
 }
-
 function harness(init: Partial<State> = {}, over: Partial<BackendsDeps> = {}) {
   const st: State = { backends: [], candidates: [], projects: [], sure: true, rests: [], holds: [], ...init };
   const host = new FakeEl('DIV');
@@ -85,8 +81,26 @@ function harness(init: Partial<State> = {}, over: Partial<BackendsDeps> = {}) {
   const view = new BackendsView(asEl(host), deps, installDeps);
   return { host, view, log, bodies, st };
 }
-
 const field = (host: FakeEl, name: string): FakeEl => byField(host, name);
+/** modalStub installs the fake document body the shared modal needs and returns a restore function. */
+function modalStub(): { body: FakeEl; restore: () => void } {
+  const prevBody = (document as unknown as { body: FakeEl }).body;
+  const prevAdd = (document as unknown as { addEventListener: unknown }).addEventListener;
+  const prevRemove = (document as unknown as { removeEventListener: unknown }).removeEventListener;
+  const prevQsa = (FakeEl.prototype as unknown as { querySelectorAll: unknown }).querySelectorAll;
+  const body = new FakeEl('BODY');
+  (document as unknown as { body: FakeEl }).body = body;
+  (document as unknown as { addEventListener: () => void }).addEventListener = () => {};
+  (document as unknown as { removeEventListener: () => void }).removeEventListener = () => {};
+  (FakeEl.prototype as unknown as { querySelectorAll: () => FakeEl[] }).querySelectorAll = () => [];
+  const restore = (): void => {
+    (document as unknown as { body: FakeEl }).body = prevBody;
+    (document as unknown as { addEventListener: unknown }).addEventListener = prevAdd;
+    (document as unknown as { removeEventListener: unknown }).removeEventListener = prevRemove;
+    (FakeEl.prototype as unknown as { querySelectorAll: unknown }).querySelectorAll = prevQsa;
+  };
+  return { body, restore };
+}
 const errorOf = (host: FakeEl, name: string): string =>
   findAll(field(host, name).parentNode as FakeEl, (e) => e.className === 'field-error')[0].textContent;
 
@@ -100,7 +114,6 @@ test('CI1: with no backends the tab prompts to add one', async () => {
   ok(byAttr(t.host, 'data-form', 'add').length === 1, 'add form opened');
   stop();
 });
-
 test('AF-20: a metered backend sends its caps and the dashboard shows its usage', async () => {
   const t = harness({ backends: [be('metered', { metered: true, daily_token_cap: 100, monthly_token_cap: 1000 })] });
   const stop = t.view.mount();
@@ -122,7 +135,6 @@ test('AF-20: a metered backend sends its caps and the dashboard shows its usage'
   eq(body.monthly_token_cap, 1000);
   stop();
 });
-
 test('H10: a probe marks a model without tool support, the form warns when it is picked, and the card badges a stored one', async () => {
   const t = harness({ backends: [be('o1', { models: [{ model: 'gemma', paid: false, max_concurrent: 0, tools: 'no' }, { model: 'ok', paid: false, max_concurrent: 0, tools: 'yes' }] })] }, {
     probeBackend: async () => ({ models: ['m-a', 'm-b'], tools: { 'm-a': 'yes', 'm-b': 'no' } }),
@@ -144,7 +156,6 @@ test('H10: a probe marks a model without tool support, the form warns when it is
   eq((byAttr(t.host, 'data-role', 'no-tools')[0] as unknown as { hidden: boolean }).hidden, false, 'warning once the bad model is picked');
   stop();
 });
-
 test('probing the host turns the model box into a picker of the names it reported', async () => {
   const t = harness({});
   const stop = t.view.mount();
@@ -158,7 +169,6 @@ test('probing the host turns the model box into a picker of the names it reporte
   eq(pick.childNodes.length, 2);
   stop();
 });
-
 test('U4 (H15): probing does not fill the window field; the host\'s maximum is sent as context_tokens, a typed window as window_tokens, and the card shows both', async () => {
   const t = harness({}, { probeBackend: async () => ({ models: ['m-a', 'm-b'], contexts: { 'm-a': 32768 } }) });
   const stop = t.view.mount();
@@ -181,7 +191,6 @@ test('U4 (H15): probing does not fill the window field; the host\'s maximum is s
   ok(card.host.textContent.includes('window 16.4k (learned)'), 'learned window badge');
   stop2();
 });
-
 test('BK1: adding a backend sends the form; a 400 shows next to the field it names', async () => {
   let fail = true;
   const t = harness({}, {
@@ -213,7 +222,6 @@ test('BK1: adding a backend sends the form; a 400 shows next to the field it nam
   ok(t.log.includes('notify:Added local1'), 'toast');
   stop();
 });
-
 test('a models error from the server shows beside the models list', async () => {
   const t = harness({}, { createBackend: async () => { throw new ApiError(400, 'at least one model is required', 'models'); } });
   const stop = t.view.mount();
@@ -224,12 +232,10 @@ test('a models error from the server shows beside the models list', async () => 
   ok(findAll(t.host, (e) => e.className === 'field-error' && e.textContent === 'at least one model is required').length === 1, 'models error shown');
   stop();
 });
-
 const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 /** settle lets the pause after an edit pass (the tests shorten it) so the card has saved. */
 const settle = async (el: FakeEl): Promise<void> => { el.fire('input'); await wait(60); await flush(); };
 timing.delay = 10;
-
 test('edit patches the backend without renaming it', async () => {
   const t = harness({ backends: [be('b1')] });
   const stop = t.view.mount();
@@ -242,7 +248,6 @@ test('edit patches the backend without renaming it', async () => {
   eq((t.bodies.patch as BackendInput).slots, 4);
   stop();
 });
-
 test('H20: the Pace choice on a backend card sets its duty cap with no restart', async () => {
   const t = harness({ backends: [be('b1'), be('b2', { retired: true })] });
   const stop = t.view.mount();
@@ -257,7 +262,6 @@ test('H20: the Pace choice on a backend card sets its duty cap with no restart',
   eq((t.bodies.patch as Partial<BackendInput>).duty_percent, 50);
   stop();
 });
-
 test('SV3: retiring the last backend shows the warning up front and the server warnings after', async () => {
   const t = harness({ backends: [be('b1')], candidates: [cand('worker', 0, 'b1', 'm1')] });
   const stop = t.view.mount();
@@ -274,7 +278,6 @@ test('SV3: retiring the last backend shows the warning up front and the server w
   ok(warn.textContent.includes('retired the last backend for worker; project p1 is running'), 'server warning shown');
   stop();
 });
-
 test('H8: a backend that stopped answering shows as suspended, not just unreachable', async () => {
   const t = harness({ backends: [be('b1', { suspended_since: 1700000000000 }), be('b2', { down_until: 1700000000000 }), be('b3'), be('b4', { down_until: 1700000000000, down_reason: 'credential_rejected' })] });
   const stop = t.view.mount();
@@ -287,7 +290,6 @@ test('H8: a backend that stopped answering shows as suspended, not just unreacha
   ok(!three.includes('suspended') && !three.includes('unreachable'), 'b3: ' + three);
   stop();
 });
-
 test('H6: an Ollama card has an install row that sends the model and tier; other backends have none', async () => {
   const t = harness({ backends: [be('o1'), be('cloud', { api_type: 'openai_compatible' })] });
   const stop = t.view.mount();
@@ -302,7 +304,6 @@ test('H6: an Ollama card has an install row that sends the model and tier; other
   eq(t.log.filter((l) => l.startsWith('install:')), ['install:o1:devstral-small-2:1']);
   stop();
 });
-
 test('a retired backend can be enabled again', async () => {
   const t = harness({ backends: [be('b1', { retired: true })] });
   const stop = t.view.mount();
@@ -313,7 +314,6 @@ test('a retired backend can be enabled again', async () => {
   eq(t.log.filter((l) => l.startsWith('enable:')), ['enable:b1']);
   stop();
 });
-
 test('MB5: a paid candidate shows the paid badge and cannot be saved without opt-in', async () => {
   const t = harness({ backends: [be('b1')], candidates: [cand('worker', 0, 'b1', 'm1')] });
   const stop = t.view.mount();
@@ -335,7 +335,6 @@ test('MB5: a paid candidate shows the paid badge and cannot be saved without opt
   eq(t.bodies.cands, [{ backend: 'b1', model: 'm1' }, { backend: 'b1', model: 'm2-paid' }]);
   stop();
 });
-
 test('F5: an empty list saves nothing by itself; Add candidate adds the picked pair and it saves after the pause', async () => {
   const t = harness({ backends: [be('b1')] });
   const stop = t.view.mount();
@@ -349,7 +348,6 @@ test('F5: an empty list saves nothing by itself; Add candidate adds the picked p
   eq(t.bodies.cands, [{ backend: 'b1', model: 'm1' }]);
   stop();
 });
-
 test('F4: a backend flagged hosted on a private or loopback host gets a warning badge', async () => {
   const t = harness({ backends: [
     be('ollama-m5', { hosted: true, host: 'http://192.168.1.20:11434' }),
@@ -363,14 +361,12 @@ test('F4: a backend flagged hosted on a private or loopback host gets a warning 
   ok(byAttr(t.host, 'data-role', 'hosted-warning')[0].getAttribute('title')?.includes('mis-flagged'), 'tooltip explains');
   stop();
 });
-
 test('F4: isPrivateHost recognises loopback and private ranges only', () => {
   const yes = ['http://localhost:11434', 'http://127.0.0.1:1', '10.1.2.3:8080', 'http://192.168.0.5', 'http://172.16.0.1', 'http://172.31.9.9:80', 'http://[::1]:80'];
   const no = ['https://api.openai.com', 'http://172.15.0.1', 'http://172.32.0.1', 'http://8.8.8.8', 'http://192.169.0.1', 'http://example.com:80'];
   eq(yes.filter((h) => !isPrivateHost(h)), []);
   eq(no.filter((h) => isPrivateHost(h)), []);
 });
-
 test('candidates reorder and remove locally before saving', async () => {
   const t = harness({ backends: [be('b1'), be('b2')], candidates: [cand('critic', 0, 'b1', 'm1'), cand('critic', 1, 'b2', 'm1')] });
   const stop = t.view.mount();
@@ -386,7 +382,6 @@ test('candidates reorder and remove locally before saving', async () => {
   eq(t.bodies.cands, [{ backend: 'b2', model: 'm1' }]);
   stop();
 });
-
 test('H4: the reorder handle is a focusable labelled control; arrow keys move a candidate and the ends are no-ops', async () => {
   const t = harness({ backends: [be('b1'), be('b2'), be('b3')], candidates: [cand('critic', 0, 'b1', 'm1'), cand('critic', 1, 'b2', 'm1'), cand('critic', 2, 'b3', 'm1')] });
   const stop = t.view.mount();
@@ -408,7 +403,6 @@ test('H4: the reorder handle is a focusable labelled control; arrow keys move a 
   eq(t.bodies.cands, [{ backend: 'b2', model: 'm1' }, { backend: 'b3', model: 'm1' }, { backend: 'b1', model: 'm1' }]);
   stop();
 });
-
 test('H4: moveItem and dropIndex place a dragged row by the pointer', () => {
   eq(moveItem(['a', 'b', 'c'], 0, 2), ['b', 'c', 'a']);
   eq(moveItem(['a', 'b', 'c'], 2, 0), ['c', 'a', 'b']);
@@ -420,14 +414,12 @@ test('H4: moveItem and dropIndex place a dragged row by the pointer', () => {
   eq(dropIndex(mids, 2, 0), 0);
   eq(dropIndex(mids, 1, 31), 1);
 });
-
 test('isPaid, unconsented and lastForRoles', () => {
   const bs = [be('b1'), be('b2', { paid: true })];
   ok(isPaid(bs, 'b1', 'm2-paid') && !isPaid(bs, 'b1', 'm1') && isPaid(bs, 'b2', 'm1'), 'paid by model or backend');
   eq(unconsented(bs, [{ backend: 'b2', model: 'm1', optIn: false }, { backend: 'b1', model: 'm1', optIn: false }]).length, 1);
   eq(lastForRoles([cand('worker', 0, 'b1', 'm1'), cand('critic', 0, 'b1', 'm1'), cand('critic', 1, 'b2', 'm1')], 'b1'), ['worker']);
 });
-
 test('CF2: project limits show blank as inherit and send blanks for the unset ones', async () => {
   const t = harness({ backends: [be('b1')], projects: [project('p1')] });
   const stop = t.view.mount();
@@ -443,7 +435,6 @@ test('CF2: project limits show blank as inherit and send blanks for the unset on
   eq(t.log.filter((l) => l.startsWith('limits:')), ['limits:p1']);
   stop();
 });
-
 test('a limits 400 names the limit field', async () => {
   const t = harness({ backends: [be('b1')], projects: [project('p1')] }, {
     putLimits: async () => { throw new ApiError(400, 'must be a duration such as 30m', 'limits.worker_timeout'); },
@@ -456,7 +447,6 @@ test('a limits 400 names the limit field', async () => {
   eq(errorOf(t.host, 'worker_timeout'), 'must be a duration such as 30m');
   stop();
 });
-
 test('backend changes preserve an unsaved role and another backend form', async () => {
   const t = harness({ backends: [be('b1')], candidates: [cand('worker', 0, 'b1', 'm1')] });
   const stop = t.view.mount();
@@ -475,7 +465,6 @@ test('backend changes preserve an unsaved role and another backend form', async 
   ok(byAttr(role, 'data-candidate', 'worker:0').length === 0, 'unsaved removal survives');
   stop();
 });
-
 test('unrelated state events and candidate updates keep pending selections and limit inputs', async () => {
   let catalogs = 0;
   let limits = 0;
@@ -502,7 +491,6 @@ test('unrelated state events and candidate updates keep pending selections and l
   eq(limits, 1, 'no project limits reload');
   stop();
 });
-
 test('a model check finishing leaves another open backend form mounted', async () => {
   let finish = (_: { state: 'idle'; results: [] }): void => {};
   let checking = false;
@@ -555,7 +543,6 @@ test('H5: the API key input is masked and shown for every backend except opencod
   ok(keyRow(t.host).hasAttribute('hidden'), 'hidden for the built-in provider');
   stop();
 });
-
 test('H5: a typed key is sent as api_key; an untouched field sends none', async () => {
   const t = harness({ backends: [be('cloud', { hosted: true, has_key: true })] });
   const stop = t.view.mount();
@@ -571,7 +558,6 @@ test('H5: a typed key is sent as api_key; an untouched field sends none', async 
   ok(!t.host.textContent.includes(SECRET), 'the key is not in the page text');
   stop();
 });
-
 test('H5: has_key shows a key set badge in the list and the form; Clear key sends an empty api_key, Keep key undoes it', async () => {
   const t = harness({ backends: [be('cloud', { hosted: true, has_key: true }), be('plain', { hosted: true })] });
   const stop = t.view.mount();
@@ -592,7 +578,6 @@ test('H5: has_key shows a key set badge in the list and the form; Clear key send
   eq((t.bodies.patch as BackendInput).api_key, '');
   stop();
 });
-
 test('U5 (H15): the window field says unknown, and picking another probed model sends that model\'s own maximum', async () => {
   const t = harness({}, { probeBackend: async () => ({ models: ['m-a', 'm-b', 'm-c'], contexts: { 'm-a': 32768, 'm-b': 8192 } }) });
   const stop = t.view.mount();
@@ -612,7 +597,6 @@ test('U5 (H15): the window field says unknown, and picking another probed model 
   eq((t.bodies.create as BackendInput).models, [{ model: 'm-b', paid: false, max_concurrent: 0, context_tokens: 8192, window_tokens: 0, tier: 0, family: '' }]);
   stop();
 });
-
 test('H4a: Probe sends the typed key and the saved backend name so a host that wants a key can be probed', async () => {
   const seen: unknown[][] = [];
   const t = harness({ backends: [be('kimi', { api_type: 'openai_compatible', has_key: true })] },
@@ -629,7 +613,6 @@ test('H4a: Probe sends the typed key and the saved backend name so a host that w
   eq(seen[1].slice(2, 4), ['typed-key', 'kimi']);
   stop();
 });
-
 test('AF-14b: Kilo is a hostless backend with its own CLI path and full model ids', async () => {
   let probed: string[] = [];
   const t = harness({}, { probeBackend: async (host, type, _key, _backend, path) => { probed = [host, type ?? '', path ?? '']; return { models: ['kilo/liquid/lfm-3-1.7b:free'] }; } });
@@ -652,7 +635,6 @@ test('AF-14b: Kilo is a hostless backend with its own CLI path and full model id
   eq([body.host, body.api_type, body.cli_path, body.models[0].model], ['', 'kilo', '/opt/homebrew/bin/kilo', 'kilo/liquid/lfm-3-1.7b:free']);
   stop();
 });
-
 test('bulk append explicitly opts a paid model into the selected roles and retains the picker', async () => {
   const calls: unknown[] = [];
   const t = harness({ backends: [be('reflection')] }, { appendCandidates: async (body) => {
@@ -681,7 +663,6 @@ test('bulk append explicitly opts a paid model into the selected roles and retai
   pick.fire('change');
   eq(pay.checked, false, 'switching models clears consent');
 });
-
 test('FR5: every model row has a family dropdown fed by the families list, with an empty choice and the chosen family in the payload', async () => {
   const t = harness({}, { listFamilies: async () => [{ name: 'fake-a' }, { name: 'fake-b' }] as Family[] });
   const stop = t.view.mount();
@@ -712,7 +693,6 @@ test('FR5: every model row has a family dropdown fed by the families list, with 
   stop();
   stop2();
 });
-
 test('FR5: a Families button opens the families editor', async () => {
   const t = harness({}, { listFamilies: async () => [] });
   const stop = t.view.mount();
@@ -720,20 +700,18 @@ test('FR5: a Families button opens the families editor', async () => {
   button(t.host, 'Add backend').click();
   const btns = findAll(t.host, (e) => e.tagName === 'BUTTON' && e.textContent === 'Families');
   eq(btns.length, 1, 'exactly one Families button');
-  const body = new FakeEl('BODY');
-  (document as unknown as { body: FakeEl }).body = body;
-  (document as unknown as { addEventListener: () => void }).addEventListener = () => {};
-  (document as unknown as { removeEventListener: () => void }).removeEventListener = () => {};
+  const stub = modalStub();
+  const body = stub.body;
   const btn = button(t.host, 'Families');
   ok(btn !== null, 'families button present');
-  (FakeEl.prototype as unknown as { querySelectorAll: () => FakeEl[] }).querySelectorAll = () => [];
   btn.click();
   await flush();
   ok(byAttr(body, 'data-role', 'families-list').length === 1, 'families editor opened');
+  stub.restore();
   stop();
 });
 
-void run('agentflow-backends');
+// run moved to end of file
 
 test('OB1: the opencode built-in type hides host and key, probes without a host, and saves an empty host', async () => {
   let probed: string[] = [];
@@ -759,7 +737,6 @@ test('OB1: the opencode built-in type hides host and key, probes without a host,
   eq([body.host, body.api_type, body.api_key], ['', 'opencode', undefined]);
   stop();
 });
-
 test('H3: a model row has a tier control; the choice is sent and the card shows the tier', async () => {
   const t = harness({});
   const stop = t.view.mount();
@@ -780,8 +757,6 @@ test('H3: a model row has a tier control; the choice is sent and the card shows 
   ok(card.host.textContent.includes('tier 1') && card.host.textContent.includes('tier 3'), 'badges');
   stop2();
 });
-
-
 test('H15d: the memory budget and window cap are sent; a card with a budget can extend its windows', async () => {
   const t = harness({});
   const stop = t.view.mount();
@@ -812,7 +787,6 @@ test('H15d: the memory budget and window cap are sent; a card with a budget can 
   ok(card.log.some((l) => l.startsWith('notify:Extended 1 of 1')), 'result reported');
   stop2();
 });
-
 test('H27: Check models runs a one-word test of each model, follows it, and badges each model with its result', async () => {
   setCheckPollMs(1);
   const results = [
@@ -833,7 +807,6 @@ test('H27: Check models runs a one-word test of each model, follows it, and badg
   ok(t.log.some((l) => l.startsWith('notify:1 model on b1 did not answer: m2')), 'result reported');
   stop();
 });
-
 test('H32: Check reviewers runs the seeded-defect cases and badges each model with its score', async () => {
   setCheckPollMs(1);
   const done = {
@@ -861,7 +834,6 @@ test('H32: Check reviewers runs the seeded-defect cases and badges each model wi
 });
 
 const trash = (host: FakeEl, name: string): FakeEl => button(byAttr(host, 'data-backend', name)[0], 'Delete');
-
 test('BD1: the trash icon is greyed out, with the reason as its tooltip, while the backend is enabled or on a candidate list', async () => {
   const t = harness({
     backends: [be('on'), be('listed', { retired: true }), be('free', { retired: true })],
@@ -877,7 +849,6 @@ test('BD1: the trash icon is greyed out, with the reason as its tooltip, while t
   eq(free.getAttribute('disabled'), null, 'a disabled backend on no list can be deleted');
   stop();
 });
-
 test('BD2: delete asks "Are you sure?" first, then deletes and the card goes', async () => {
   const t = harness({ backends: [be('b1', { retired: true }), be('b2', { retired: true })] });
   const stop = t.view.mount();
@@ -897,7 +868,6 @@ test('BD2: delete asks "Are you sure?" first, then deletes and the card goes', a
 });
 
 const wakeBtn = (host: FakeEl, name: string): FakeEl => button(byAttr(host, 'data-backend', name)[0], 'Wake');
-
 test('RS1: a resting model shows when it comes back and why, and Wake ends the rest', async () => {
   const until = Date.now() + 20 * 60_000;
   const t = harness({
@@ -915,7 +885,6 @@ test('RS1: a resting model shows when it comes back and why, and Wake ends the r
   ok(!byAttr(t.host, 'data-backend', 'hosted1')[0].textContent.includes('resting until'), 'the badge is gone after waking');
   stop();
 });
-
 test('RS2: a rest that has ended shows nothing', async () => {
   const t = harness({ backends: [be('hosted1')], rests: [{ backend: 'hosted1', model: 'm1', until: Date.now() - 1000, reason: 'stalled', streak: 1, since: 0 }] });
   const stop = t.view.mount();
@@ -923,7 +892,6 @@ test('RS2: a rest that has ended shows nothing', async () => {
   ok(!byAttr(t.host, 'data-backend', 'hosted1')[0].textContent.includes('resting'), 'an expired rest is not shown');
   stop();
 });
-
 test('RS3: Hold keeps a hosted model\'s work waiting for it, Release undoes it, a local backend has no Hold', async () => {
   const t = harness({ backends: [be('hosted1', { hosted: true }), be('plain')] });
   const stop = t.view.mount();
@@ -938,3 +906,92 @@ test('RS3: Hold keeps a hosted model\'s work waiting for it, Release undoes it, 
   eq(t.log.filter((l) => l.startsWith('hold:')), ['hold:hosted1:m1:true', 'hold:hosted1:m1:false']);
   stop();
 });
+test('SYNC1: Sync to node absent with no peers', async () => {
+  const t = harness();
+  const stop = t.view.mount();
+  await flush();
+  eq(byAttr(t.host, 'data-action', 'sync-backends').length, 0, 'no sync button');
+  stop();
+});
+test('SYNC2: Sync to node present with one paired enabled peer', async () => {
+  const t = harness({}, { peers: async () => ({ peers: [{ name: 'node', base_url: 'x', host_header: '', protocol: 1, enabled: true }] }) });
+  const stop = t.view.mount();
+  await flush();
+  eq(byAttr(t.host, 'data-action', 'sync-backends').length, 1, 'sync button present');
+  stop();
+});
+test('SYNC3: Preview posts dry_run true and renders plan groups', async () => {
+  const bodies: unknown[] = [];
+  const t = harness({}, {
+    peers: async () => ({ peers: [{ name: 'node', base_url: 'x', host_header: '', protocol: 1, enabled: true }] }),
+    syncBackends: async (_peer, body) => { bodies.push(body); return { create: ['c1'], update: [{ name: 'u1', fields_changed: ['host'] }], same: ['s1'], skipped: [{ name: 'k1', reason: 'r1' }] }; },
+  });
+  const stub = modalStub();
+  const body = stub.body;
+  try {
+    const stop = t.view.mount();
+    await flush();
+    button(t.host, 'Sync to node').click();
+    await flush();
+    ok(byAttr(body, 'data-role', 'sync-modal').length === 1, 'modal opened');
+    button(body as unknown as FakeEl, 'Preview').click();
+    await flush();
+    eq((bodies[0] as { dry_run: boolean }).dry_run, true, 'preview dry_run');
+    eq((bodies[0] as { include_keys: boolean }).include_keys, false, 'keys default off');
+    ok(body.textContent.includes('c1'), 'create group');
+    ok(body.textContent.includes('u1'), 'update group');
+    ok(body.textContent.includes('host'), 'changed field');
+    ok(body.textContent.includes('s1'), 'unchanged group');
+    ok(body.textContent.includes('k1') && body.textContent.includes('r1'), 'skipped group');
+    stop();
+  } finally {
+    stub.restore();
+  }
+});
+test('SYNC4: Apply disabled before preview and posts dry_run false after', async () => {
+  const bodies: unknown[] = [];
+  const t = harness({}, {
+    peers: async () => ({ peers: [{ name: 'node', base_url: 'x', host_header: '', protocol: 1, enabled: true }] }),
+    syncBackends: async (_peer, body) => { bodies.push(body); return { create: [], update: [], same: [], skipped: [] }; },
+  });
+  const stub = modalStub();
+  const body = stub.body;
+  try {
+    const stop = t.view.mount();
+    await flush();
+    button(t.host, 'Sync to node').click();
+    await flush();
+    const apply = button(body as unknown as FakeEl, 'Apply');
+    ok(apply.getAttribute('disabled') !== null || (apply as unknown as { disabled: boolean }).disabled === true, 'apply disabled before preview');
+    apply.click();
+    await flush();
+    eq(bodies.length, 0, 'no call before preview');
+    button(body as unknown as FakeEl, 'Preview').click();
+    await flush();
+    ok(apply.getAttribute('disabled') === null && (apply as unknown as { disabled: boolean }).disabled === false, 'apply enabled after preview');
+    button(body as unknown as FakeEl, 'Apply').click();
+    await flush();
+    eq((bodies[1] as { dry_run: boolean }).dry_run, false, 'apply dry_run false');
+    stop();
+  } finally {
+    stub.restore();
+  }
+});
+test('SYNC5: include-keys toggle defaults off', async () => {
+  const t = harness({}, { peers: async () => ({ peers: [{ name: 'node', base_url: 'x', host_header: '', protocol: 1, enabled: true }] }) });
+  const stub = modalStub();
+  const body = stub.body;
+  try {
+    const stop = t.view.mount();
+    await flush();
+    button(t.host, 'Sync to node').click();
+    await flush();
+    const toggle = byField(body as unknown as FakeEl, 'include_keys');
+    ok(!(toggle as unknown as { checked: boolean }).checked, 'toggle defaults off');
+    ok((toggle.getAttribute('title') || '').toLowerCase().includes('copied'), 'tooltip');
+    stop();
+  } finally {
+    stub.restore();
+  }
+});
+void run('agentflow-backends');

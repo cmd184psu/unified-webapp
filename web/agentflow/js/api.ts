@@ -556,6 +556,14 @@ export interface BackendResult {
   warnings: string[];
 }
 
+/** BackendSyncPlan is what POST /api/peers/{name}/backends/sync returns: how each backend compares. */
+export interface BackendSyncPlan {
+  create: string[];
+  update: Array<{ name: string; fields_changed: string[] }>;
+  same: string[];
+  skipped: Array<{ name: string; reason: string }>;
+}
+
 export interface Candidate {
   scope: string;
   project?: string;
@@ -1318,6 +1326,8 @@ export const api = {
     send('POST', '/api/peers/accept', p),
   moveWork: (name: string, body: { request_id: string; project: string; effort?: number; preview: boolean; keep_local?: boolean; pull?: boolean }): Promise<{compatible: boolean} | Array<{effort?: number; status: string; blocker?: string}>> => send('POST', `/api/peers/${enc(name)}/delegate`, body),
   revokePeer: (name: string): Promise<unknown> => send('DELETE', `/api/peers/${enc(name)}`),
+  syncBackends: (name: string, body: { names?: string[]; include_keys: boolean; dry_run: boolean }, o?: FetchOptions): Promise<BackendSyncPlan> =>
+    send('POST', `/api/peers/${enc(name)}/backends/sync`, body, o),
 
   modelStats: (project = ''): Promise<ModelStat[]> => get(`/api/stats/models${project ? `?project=${enc(project)}` : ''}`),
   strikeHistory: (project = '', limit = 50): Promise<StrikeHistory> =>

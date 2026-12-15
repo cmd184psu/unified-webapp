@@ -585,7 +585,7 @@ function mountHostRail(root, maxHosts) {
   };
 }
 
-// node_modules/@xterm/xterm/lib/xterm.mjs
+// ../../../../../../node_modules/@xterm/xterm/lib/xterm.mjs
 var zs = Object.defineProperty;
 var Rl = Object.getOwnPropertyDescriptor;
 var Ll = (s15, t) => {
@@ -9699,7 +9699,7 @@ var Dl = class extends D {
   }
 };
 
-// node_modules/@xterm/addon-fit/lib/addon-fit.mjs
+// ../../../../../../node_modules/@xterm/addon-fit/lib/addon-fit.mjs
 var h = 2;
 var _ = 1;
 var o = class {
