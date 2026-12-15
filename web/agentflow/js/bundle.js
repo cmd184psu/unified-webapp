@@ -4270,7 +4270,6 @@ var BackendsView = class {
     const peers = this.pairedEnabledPeers();
     const peerSelect = selectInput("peer", peers.map((p) => [p.name, p.name]), peers[0]?.name ?? "");
     const includeKeys = checkbox("include_keys", false);
-    const toggleInput = includeKeys.firstChild;
     const tooltip = "Keys are copied to that node";
     includeKeys.setAttribute("title", tooltip);
     const planHost = h("div", { class: "sync-plan-host", attrs: { "data-role": "sync-plan" } });
@@ -4317,7 +4316,6 @@ var BackendsView = class {
       }
     };
     peerSelect.addEventListener("change", clearPreview);
-    toggleInput.addEventListener("change", clearPreview);
     includeKeys.addEventListener("change", clearPreview);
     const previewBtn = button("Preview", () => void doPreview(), { field: "preview", icon: "view", primary: true });
     const body = h(
