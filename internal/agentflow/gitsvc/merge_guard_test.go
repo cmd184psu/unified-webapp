@@ -1,6 +1,7 @@
 package gitsvc
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -103,22 +104,98 @@ func TestMergeKeepsTargetFile(t *testing.T) {
 	}
 }
 
-// TestMergeDropsDevLine is the regression guard for FR2/AC2: a merge that
-// would lose a dev line must be refused. On the base tree the guard is absent,
-// so this source check fails; on the candidate tree it passes.
+// TestMergeDropsDevLine is the behavioural guard for FR2/AC2: a merge whose
+// result would drop a dev line outside the task's own hunks is refused with a
+// *DroppedLinesError naming the file and lines and resets the integration
+// branch; a task whose own hunk removes that line passes.
 func TestMergeDropsDevLine(t *testing.T) {
-	src, err := os.ReadFile("merge.go")
-	if err != nil {
+	// Refusal case: the dev modifies a.txt (adds a dev line), and the task
+	// branch, checked out from the stale base, renames a.txt to b.txt. The
+	// merge drops the dev's lines from a.txt, so it is refused with a
+	// *DroppedLinesError naming the file and lines, and the integration branch
+	// is reset to its pre-merge commit.
+	repo := newRepo(t)
+	s, _ := newSvc(t)
+	tgit(t, repo, "checkout", "-q", "main")
+	write(t, repo, "a.txt", "one\ntwo\nthree\n")
+	tgit(t, repo, "add", "a.txt")
+	tgit(t, repo, "commit", "-q", "-m", "base")
+	head, _ := s.Head(bg, repo)
+	br, _ := s.EnsureIntegrationBranch(bg, repo, "e", head.Commit, "")
+	integ, _ := s.AddIntegrationWorktree(bg, repo, "p", "e", br)
+	wt, _ := s.AddTaskWorktree(bg, repo, "p", "e", "t", head.Commit)
+
+	write(t, integ.Path, "a.txt", "one\ntwo modified\ndevline\nthree\n")
+	tgit(t, integ.Path, "add", "a.txt")
+	tgit(t, integ.Path, "commit", "-q", "-m", "dev edit")
+	preHead := tgit(t, integ.Path, "rev-parse", "HEAD")
+
+	tgit(t, wt.Path, "mv", "a.txt", "b.txt")
+	write(t, wt.Path, "b.txt", "one\ntwo\nthree\nrenamed\n")
+	if _, err := s.CommitAll(bg, repo, wt.Path, "task renames a.txt", Trailers{Task: "t", Attempt: 1}); err != nil {
 		t.Fatal(err)
 	}
-	text := string(src)
-	if !strings.Contains(text, "DroppedLinesError{") {
-		t.Fatalf("merge dropped a dev line: guard missing")
+	_, err := s.Merge(bg, repo, integ.Path, integ.Branch, wt.Branch)
+	var dropped *DroppedLinesError
+	if !errors.As(err, &dropped) {
+		t.Fatalf("merge should refuse dropped lines: %v", err)
 	}
-	if !strings.Contains(text, "reset\", \"--hard\"") && !strings.Contains(text, "reset\", \"--hard\", \"-q\"") {
-		t.Fatalf("merge dropped a dev line: no reset to pre-merge commit")
+	if dropped.File != "a.txt" {
+		t.Fatalf("DroppedLinesError.File = %q; want a.txt", dropped.File)
 	}
-	if !strings.Contains(text, "droppedLines(") {
-		t.Fatalf("merge dropped a dev line: no dropped-line comparison")
+	if len(dropped.Lines) == 0 {
+		t.Fatalf("DroppedLinesError.Lines empty")
+	}
+	// Integration branch reset to pre-merge commit.
+	if got := tgit(t, integ.Path, "rev-parse", "HEAD"); got != preHead {
+		t.Fatalf("integration HEAD = %s; want %s", got, preHead)
+	}
+	if b, _ := os.ReadFile(filepath.Join(integ.Path, "a.txt")); string(b) != "one\ntwo modified\ndevline\nthree\n" {
+		t.Fatalf("a.txt not reset: %q", string(b))
+	}
+
+	// Own-hunk removal passes: the base already contains the line, the dev
+	// keeps it, and the task removes it in its own hunk.
+	repo2 := newRepo(t)
+	s2, _ := newSvc(t)
+	tgit(t, repo2, "checkout", "-q", "main")
+	write(t, repo2, "a.txt", "one\ndev line\ntwo\n")
+	tgit(t, repo2, "add", "a.txt")
+	tgit(t, repo2, "commit", "-q", "-m", "base with dev line")
+	head2, _ := s2.Head(bg, repo2)
+	br2, _ := s2.EnsureIntegrationBranch(bg, repo2, "e2", head2.Commit, "")
+	integ2, _ := s2.AddIntegrationWorktree(bg, repo2, "p", "e2", br2)
+	wt2, _ := s2.AddTaskWorktree(bg, repo2, "p", "e2", "t2", head2.Commit)
+
+	write(t, wt2.Path, "a.txt", "one\ntwo\n")
+	if _, err := s2.CommitAll(bg, repo2, wt2.Path, "task removes dev line", Trailers{Task: "t2", Attempt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s2.Merge(bg, repo2, integ2.Path, integ2.Branch, wt2.Branch); err != nil {
+		t.Fatalf("merge with own-hunk removal should pass: %v", err)
+	}
+	got, _ := os.ReadFile(filepath.Join(integ2.Path, "a.txt"))
+	if string(got) != "one\ntwo\n" {
+		t.Fatalf("a.txt = %q; want dev line removed by task", string(got))
+	}
+
+	// Deletion case: a task branch deleting a file the dev did not touch
+	// still merges.
+	repo3 := newRepo(t)
+	s3, _ := newSvc(t)
+	head3, _ := s3.Head(bg, repo3)
+	br3, _ := s3.EnsureIntegrationBranch(bg, repo3, "e3", head3.Commit, "")
+	integ3, _ := s3.AddIntegrationWorktree(bg, repo3, "p", "e3", br3)
+	wt3, _ := s3.AddTaskWorktree(bg, repo3, "p", "e3", "t3", head3.Commit)
+
+	tgit(t, wt3.Path, "rm", "-q", "a.txt")
+	if _, err := s3.CommitAll(bg, repo3, wt3.Path, "task deletes a.txt", Trailers{Task: "t3", Attempt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s3.Merge(bg, repo3, integ3.Path, integ3.Branch, wt3.Branch); err != nil {
+		t.Fatalf("merge deleting an untouched file should pass: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(integ3.Path, "a.txt")); !os.IsNotExist(err) {
+		t.Fatalf("a.txt should be deleted after merge: %v", err)
 	}
 }
