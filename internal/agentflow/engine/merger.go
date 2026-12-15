@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
+	"strconv"
 	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
@@ -51,20 +53,24 @@ func (e *Engine) mergerPick(ctx context.Context, p store.Project, tried []string
 	return pk, "", true, nil
 }
 
-// startMerger queues a merger stage for a conflicted merge. started is false
-// with an empty reason when the project cannot merge at all; a non-empty
-// reason means a candidate exists but none is eligible yet, so the attempt
-// waits. A chain without a real effort never starts a merger: it skips and
-// records the skip once, so a broken chain cannot flood the log by retrying.
-func (e *Engine) startMerger(ctx context.Context, c *chain, last model.Stage) (started, waiting bool, err error) {
+// startOneMerger queues a single merger stage for the current (first unresolved)
+// conflicted file, skipping models this attempt already tried. It is used for
+// retries and infrastructure resubmission, so a failure retries only the file
+// that failed.
+func (e *Engine) startOneMerger(ctx context.Context, c *chain, last model.Stage) (started, waiting bool, err error) {
+	e.syncResolvedStage(c.task.ID, newestConflictMergeStageID(c))
 	if c.eff.ID == 0 {
 		if nerr := e.noteMergerSkipOnce(ctx, c, "no effort for merger"); nerr != nil {
 			return false, false, nerr
 		}
 		return false, false, nil
 	}
+	baseline := e.readBaseline(c.task.ID)
 	var tried []string
-	for _, st := range c.stages {
+	for i, st := range c.stages {
+		if i < baseline {
+			continue
+		}
 		if isMerger(st) {
 			tried = append(tried, avoidKey(st.Backend, st.Model))
 		}
@@ -87,7 +93,7 @@ func (e *Engine) startMerger(ctx context.Context, c *chain, last model.Stage) (s
 	}
 	if err := e.noteEffort(ctx, SystemActor, "merge.merger", c.eff.ID, map[string]any{
 		"task": c.task.Key, "attempt": c.att.N, "backend": pk.Backend, "model": pk.Model,
-		"files": mergeConflictFiles(c), "verdict": "started",
+		"files": []string{e.currentConflictFile(c)}, "verdict": "started",
 	}); err != nil {
 		return false, false, err
 	}
@@ -101,7 +107,7 @@ func (e *Engine) startMerger(ctx context.Context, c *chain, last model.Stage) (s
 // whether the conflict was taken over, so the attempt does not fail as it
 // would without a merger.
 func (e *Engine) handleMergeConflict(ctx context.Context, c *chain, last model.Stage) (bool, error) {
-	started, waiting, err := e.startMerger(ctx, c, last)
+	started, waiting, err := e.startOneMerger(ctx, c, last)
 	if err != nil {
 		return true, err
 	}
@@ -126,6 +132,22 @@ func mergeConflictFiles(c *chain) []string {
 	return nil
 }
 
+// newestConflictMergeStageID is the id of the newest merge stage reporting a
+// conflict, or 0 when none is known. The resolved set is scoped to it.
+func newestConflictMergeStageID(c *chain) int64 {
+	for i := len(c.stages) - 1; i >= 0; i-- {
+		st := c.stages[i]
+		if st.Role != "merge" {
+			continue
+		}
+		var m mergeReport
+		if json.Unmarshal(st.Parsed, &m) == nil && m.Kind == "conflict" {
+			return st.ID
+		}
+	}
+	return 0
+}
+
 // afterMerger judges a finished merger stage. On success it commits the merge
 // resolution to the task branch and queues the merge again. A blocked merger,
 // a leftover marker or an unreported dropped incoming change is one failed
@@ -138,7 +160,20 @@ func (e *Engine) afterMerger(ctx context.Context, c *chain, last model.Stage) (b
 	if out.Blocked != "" {
 		return true, e.retryMerger(ctx, c, last, "the merger stopped: "+out.Blocked)
 	}
-	markers := conflictMarkers(c.att.Worktree, mergeConflictFiles(c))
+	current := e.currentConflictFile(c)
+	if len(out.Files) == 0 && current != "" {
+		out.Files = []string{current}
+	}
+	checkFiles := []string{}
+	if current != "" {
+		checkFiles = append(checkFiles, current)
+	}
+	for _, f := range out.Files {
+		if !slices.Contains(checkFiles, f) {
+			checkFiles = append(checkFiles, f)
+		}
+	}
+	markers := conflictMarkers(c.att.Worktree, checkFiles)
 	if len(markers) > 0 {
 		return true, e.retryMerger(ctx, c, last, "conflict markers left in "+strings.Join(markers, ", "))
 	}
@@ -179,8 +214,26 @@ func (e *Engine) submitMergerReview(ctx context.Context, c *chain, last model.St
 }
 
 // commitMergerResolution commits the resolved merge on the task branch and
-// queues the ordinary merge again, which now fast-forwards.
+// queues the ordinary merge again, which now fast-forwards. When more
+// conflicted files remain, it instead records this file's resolution and
+// queues the next per-file merger, deferring the commit to the last file.
 func (e *Engine) commitMergerResolution(ctx context.Context, c *chain, last model.Stage) error {
+	if e.moreFilesRemain(c) {
+		current := e.currentConflictFile(c)
+		if current != "" {
+			if err := e.markResolved(ctx, c, current); err != nil {
+				return err
+			}
+		}
+		started, waiting, err := e.startOneMerger(ctx, c, last)
+		if err != nil {
+			return err
+		}
+		if started || waiting {
+			return nil
+		}
+		return e.fail(ctx, c, Failure{Kind: FailMerge, Stage: last})
+	}
 	msg := fmt.Sprintf("Resolve merge conflict for %s with both sides' behaviour (merger %s)", c.task.Key, last.Model)
 	if _, err := e.deps.Git.CommitAll(ctx, c.proj.RepoPath, c.att.Worktree, msg,
 		gitsvc.Trailers{Task: taskName(c.task), Attempt: c.att.N}); err != nil && !errors.Is(err, gitsvc.ErrNothingToCommit) {
@@ -226,10 +279,14 @@ func (e *Engine) afterMergeReview(ctx context.Context, c *chain, last model.Stag
 func (e *Engine) retryMerger(ctx context.Context, c *chain, last model.Stage, why string) error {
 	_ = e.noteEffort(ctx, SystemActor, "merge.merger", c.eff.ID, map[string]any{
 		"task": c.task.Key, "attempt": c.att.N, "backend": last.Backend, "model": last.Model,
-		"files": mergeConflictFiles(c), "verdict": "failed", "reason": why,
+		"files": []string{e.currentConflictFile(c)}, "verdict": "failed", "reason": why,
 	})
+	baseline := e.readBaseline(c.task.ID)
 	n := 0
-	for _, st := range c.stages {
+	for i, st := range c.stages {
+		if i < baseline {
+			continue
+		}
 		if isMerger(st) {
 			n++
 		}
@@ -240,7 +297,7 @@ func (e *Engine) retryMerger(ctx context.Context, c *chain, last model.Stage, wh
 		}
 		return e.fail(ctx, c, Failure{Kind: FailMerge, Stage: last})
 	}
-	started, waiting, err := e.startMerger(ctx, c, last)
+	started, waiting, err := e.startOneMerger(ctx, c, last)
 	if err != nil {
 		return err
 	}
@@ -252,7 +309,9 @@ func (e *Engine) retryMerger(ctx context.Context, c *chain, last model.Stage, wh
 
 // prepareMergerConflict puts the task worktree back on its branch tip and
 // re-applies the conflicted merge, so every merger model starts from markers
-// rather than from an earlier model's partial edit.
+// rather than from an earlier model's partial edit. Files already resolved by
+// earlier per-file mergers are restored from the persisted copies, so they stay
+// resolved and serve as read-only context.
 func (e *Engine) prepareMergerConflict(ctx context.Context, proj store.Project, att model.Attempt, effort int64) error {
 	ef, err := e.deps.Store.GetEffort(ctx, effort)
 	if err != nil {
@@ -261,8 +320,21 @@ func (e *Engine) prepareMergerConflict(ctx context.Context, proj store.Project, 
 	if err := e.deps.Git.ResetTask(ctx, proj.RepoPath, att.Worktree, "HEAD"); err != nil {
 		return err
 	}
-	_, err = e.deps.Git.PrepareConflictRepair(ctx, proj.RepoPath, att.Worktree, ef.IntegrationBranch)
-	return err
+	if _, err := e.deps.Git.PrepareConflictRepair(ctx, proj.RepoPath, att.Worktree, ef.IntegrationBranch); err != nil {
+		return err
+	}
+	for _, f := range e.resolvedFiles(att.Task) {
+		content, rerr := e.readPersisted(att.Task, f)
+		if rerr != nil {
+			continue
+		}
+		p := filepath.Join(att.Worktree, filepath.Clean(f))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			continue
+		}
+		_ = os.WriteFile(p, []byte(content), 0o644)
+	}
+	return nil
 }
 
 // conflictMarkers lists the conflicted files still carrying merge markers.
@@ -283,62 +355,243 @@ func conflictMarkers(wt string, files []string) []string {
 	return out
 }
 
-// noLoss checks that every line the incoming side added since the merge base
-// is still in the merged file. A line missing from a file the merger's notes
-// name is allowed (the merger reported the deliberate drop).
+// resolvedDir is the per-task directory that holds resolved merger files and
+// the per-merge attempt counter.
+func (e *Engine) resolvedDir(task int64) string {
+	return filepath.Dir(e.baseCommitFile(task))
+}
+
+// syncResolvedStage scopes this task's resolved set to the merge stage that
+// reported the current conflict: when the recorded merge stage changes (or is
+// recorded for the first time), the stale resolved files and baseline are
+// cleared so a new conflicted merge starts with an empty resolved set.
+func (e *Engine) syncResolvedStage(task int64, stageID int64) {
+	if stageID == 0 {
+		return
+	}
+	dir := e.resolvedDir(task)
+	marker := filepath.Join(dir, "resolved_stage")
+	var old int64 = -1
+	if b, err := os.ReadFile(marker); err == nil {
+		if n, perr := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64); perr == nil {
+			old = n
+		}
+	}
+	if old == stageID {
+		return
+	}
+	_ = os.RemoveAll(filepath.Join(dir, "resolved"))
+	_ = os.Remove(filepath.Join(dir, "merger_baseline"))
+	_ = os.Remove(filepath.Join(dir, "merger_attempts"))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	_ = os.WriteFile(marker, []byte(strconv.FormatInt(stageID, 10)), 0o600)
+}
+
+// persistResolved stores a resolved file's content under the task's base-commit
+// directory so later per-file mergers can restore it as read-only context.
+func (e *Engine) persistResolved(task int64, file, content string) error {
+	p := filepath.Join(e.resolvedDir(task), "resolved", filepath.FromSlash(file))
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(p, []byte(content), 0o600)
+}
+
+// readPersisted reads a previously persisted resolved file.
+func (e *Engine) readPersisted(task int64, file string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(e.resolvedDir(task), "resolved", filepath.FromSlash(file)))
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+// resolvedFiles lists the files already resolved for this task.
+func (e *Engine) resolvedFiles(task int64) []string {
+	root := filepath.Join(e.resolvedDir(task), "resolved")
+	var out []string
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d == nil || d.IsDir() {
+			return nil
+		}
+		rel, rerr := filepath.Rel(root, path)
+		if rerr != nil {
+			return nil
+		}
+		out = append(out, filepath.ToSlash(rel))
+		return nil
+	})
+	sort.Strings(out)
+	return out
+}
+
+// readBaseline returns the stage index recorded when the current file's merger
+// sequence began, so retries for one file do not count mergers from earlier
+// files.
+func (e *Engine) readBaseline(task int64) int {
+	b, err := os.ReadFile(filepath.Join(e.resolvedDir(task), "merger_baseline"))
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+// resolvedSet is resolvedFiles as a set.
+func (e *Engine) resolvedSet(task int64) map[string]bool {
+	out := map[string]bool{}
+	for _, f := range e.resolvedFiles(task) {
+		out[f] = true
+	}
+	return out
+}
+
+// currentConflictFile is the first conflicted file not yet resolved.
+func (e *Engine) currentConflictFile(c *chain) string {
+	e.syncResolvedStage(c.task.ID, newestConflictMergeStageID(c))
+	files := mergeConflictFiles(c)
+	resolved := e.resolvedSet(c.task.ID)
+	for _, f := range files {
+		if !resolved[f] {
+			return f
+		}
+	}
+	if len(files) > 0 {
+		return files[0]
+	}
+	return ""
+}
+
+// moreFilesRemain reports whether at least one conflicted file besides the
+// current one is still unresolved.
+func (e *Engine) moreFilesRemain(c *chain) bool {
+	e.syncResolvedStage(c.task.ID, newestConflictMergeStageID(c))
+	files := mergeConflictFiles(c)
+	resolved := e.resolvedSet(c.task.ID)
+	n := 0
+	for _, f := range files {
+		if !resolved[f] {
+			n++
+		}
+	}
+	return n > 1
+}
+
+// markResolved persists the current file's resolution and resets the per-file
+// attempt counter.
+func (e *Engine) markResolved(ctx context.Context, c *chain, file string) error {
+	e.syncResolvedStage(c.task.ID, newestConflictMergeStageID(c))
+	content, err := os.ReadFile(filepath.Join(c.att.Worktree, filepath.Clean(file)))
+	if err != nil {
+		return err
+	}
+	if ms := conflictMarkers(c.att.Worktree, []string{file}); len(ms) > 0 {
+		return fmt.Errorf("cannot mark a file with conflict markers resolved: %s", file)
+	}
+	if err := e.persistResolved(c.task.ID, file, string(content)); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(e.resolvedDir(c.task.ID), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(e.resolvedDir(c.task.ID), "merger_attempts"), []byte("0"), 0o600); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(e.resolvedDir(c.task.ID), "merger_baseline"), []byte(strconv.Itoa(len(c.stages))), 0o600)
+}
+
+// noLoss checks that every line either side added since the merge base is still
+// in the merged file: the task side's and the integration side's. A line
+// missing from a file the merger's notes name is allowed (the merger reported
+// the deliberate drop).
 func (e *Engine) noLoss(ctx context.Context, c *chain, out schema.MergerOut) []string {
 	taskBranch := gitsvc.TaskBranch(effortName(c.eff.ID), taskName(c.task))
 	base, err := e.deps.Git.MergeBase(ctx, c.proj.RepoPath, c.eff.IntegrationBranch, taskBranch)
 	if err != nil {
 		return []string{"could not find the merge base: " + err.Error()}
 	}
-	diff, err := e.deps.Git.DiffRefs(ctx, c.proj.RepoPath, base, taskBranch, 1<<20)
+	taskDiff, err := e.deps.Git.DiffRefs(ctx, c.proj.RepoPath, base, taskBranch, 1<<20)
 	if err != nil {
-		return []string{"could not read the incoming diff: " + err.Error()}
+		return []string{"could not read the task diff: " + err.Error()}
 	}
-	return incomingMissing(diff, func(file string) (string, error) {
+	integrationDiff, err := e.deps.Git.DiffRefs(ctx, c.proj.RepoPath, base, c.eff.IntegrationBranch, 1<<20)
+	if err != nil {
+		return []string{"could not read the integration diff: " + err.Error()}
+	}
+	missing := incomingMissing(taskDiff, integrationDiff, func(file string) (string, error) {
 		b, err := os.ReadFile(filepath.Join(c.att.Worktree, filepath.Clean(file)))
 		return string(b), err
 	}, out.Notes)
+	checkSet := []string{}
+	if len(out.Files) > 0 {
+		checkSet = append(checkSet, out.Files...)
+	}
+	current := e.currentConflictFile(c)
+	if current != "" && !slices.Contains(checkSet, current) {
+		checkSet = append(checkSet, current)
+	}
+	if len(checkSet) > 0 {
+		var filtered []string
+		for _, m := range missing {
+			if slices.Contains(checkSet, m) {
+				filtered = append(filtered, m)
+			}
+		}
+		missing = filtered
+	}
+	return missing
 }
 
-// incomingMissing is the no-loss check: every line the incoming side added is
-// still in the result. Files named in the merger's notes are skipped because
-// the drop was reported.
-func incomingMissing(diff string, read func(string) (string, error), notes []string) []string {
+// incomingMissing is the no-loss check: every line either side added is still in
+// the result. It takes the task diff, the integration diff, a reader for each
+// mentioned file, and the merger's notes. Files named in the notes are skipped
+// because the drop was reported.
+func incomingMissing(taskDiff, integrationDiff string, read func(string) (string, error), notes []string) []string {
+	diffs := []string{taskDiff, integrationDiff}
+	return missingFromDiffs(diffs, read, notes)
+}
+
+func missingFromDiffs(diffs []string, read func(string) (string, error), notes []string) []string {
 	var missing []string
-	file := ""
 	lines := map[string]map[string]bool{}
-	for _, line := range strings.Split(diff, "\n") {
-		if strings.HasPrefix(line, "+++ b/") {
-			file = strings.TrimPrefix(line, "+++ b/")
-			continue
-		}
-		if !strings.HasPrefix(line, "+") || strings.HasPrefix(line, "+++") {
-			continue
-		}
-		if file == "" || dropped(file, notes) {
-			continue
-		}
-		want := strings.TrimSpace(strings.TrimPrefix(line, "+"))
-		if want == "" {
-			continue
-		}
-		body, ok := lines[file]
-		if !ok {
-			b, err := read(file)
-			if err != nil {
-				missing = appendOnce(missing, file)
+	for _, diff := range diffs {
+		file := ""
+		for _, line := range strings.Split(diff, "\n") {
+			if strings.HasPrefix(line, "+++ b/") {
+				file = strings.TrimPrefix(line, "+++ b/")
 				continue
 			}
-			body = map[string]bool{}
-			for _, l := range strings.Split(b, "\n") {
-				body[strings.TrimSpace(l)] = true
+			if !strings.HasPrefix(line, "+") || strings.HasPrefix(line, "+++") {
+				continue
 			}
-			lines[file] = body
-		}
-		if !body[want] {
-			missing = appendOnce(missing, file)
+			if file == "" || dropped(file, notes) {
+				continue
+			}
+			want := strings.TrimSpace(strings.TrimPrefix(line, "+"))
+			if want == "" {
+				continue
+			}
+			body, ok := lines[file]
+			if !ok {
+				b, err := read(file)
+				if err != nil {
+					missing = appendOnce(missing, file)
+					continue
+				}
+				body = map[string]bool{}
+				for _, l := range strings.Split(b, "\n") {
+					body[strings.TrimSpace(l)] = true
+				}
+				lines[file] = body
+			}
+			if !body[want] {
+				missing = appendOnce(missing, file)
+			}
 		}
 	}
 	return missing
@@ -432,18 +685,36 @@ func (e *Engine) mergerPrompt(ctx context.Context, project string, st model.Stag
 	}
 	taskBranch := gitsvc.TaskBranch(effortName(ef.ID), taskName(task))
 	tj, _ := json.Marshal(task.TaskDef)
-	var files []string
+	var allFiles []string
+	var conflictStageID int64
 	base, _ := e.deps.Git.MergeBase(ctx, proj.RepoPath, ef.IntegrationBranch, taskBranch)
 	stages, _ := e.deps.Store.ListAttemptStages(ctx, st.Attempt)
 	var prior strings.Builder
 	for _, s := range stages {
 		var m mergeReport
 		if s.Role == "merge" && json.Unmarshal(s.Parsed, &m) == nil && m.Kind == "conflict" {
-			files = m.Files
+			allFiles = m.Files
+			conflictStageID = s.ID
 		}
 		if isMerger(s) {
 			fmt.Fprintf(&prior, "- %s: %s\n", s.Model, s.RawOutput)
 		}
+	}
+	e.syncResolvedStage(task.ID, conflictStageID)
+	resolved := e.resolvedFiles(task.ID)
+	resolvedSet := map[string]bool{}
+	for _, f := range resolved {
+		resolvedSet[f] = true
+	}
+	var files []string
+	for _, f := range allFiles {
+		if !resolvedSet[f] {
+			files = []string{f}
+			break
+		}
+	}
+	if len(files) == 0 && len(allFiles) > 0 {
+		files = []string{allFiles[0]}
 	}
 	incoming, _ := e.deps.Git.LogRange(ctx, proj.RepoPath, base, taskBranch, 16<<10)
 	baseLog, _ := e.deps.Git.LogRange(ctx, proj.RepoPath, base, ef.IntegrationBranch, 16<<10)
@@ -453,6 +724,7 @@ func (e *Engine) mergerPrompt(ctx context.Context, project string, st model.Stag
 		"{{TASK_BRANCH}}", taskBranch,
 		"{{BASE_BRANCH}}", ef.IntegrationBranch,
 		"{{CONFLICT_FILES}}", bullet(files),
+		"{{RESOLVED_FILES}}", bulletOrNone(resolved),
 		"{{INCOMING_LOG}}", logOrNone(incoming),
 		"{{BASE_LOG}}", logOrNone(baseLog),
 		"{{PRIOR_ATTEMPTS}}", logOrNone(prior.String()),
@@ -481,17 +753,34 @@ func (e *Engine) mergerReviewPrompt(ctx context.Context, project string, st mode
 	}
 	taskBranch := gitsvc.TaskBranch(effortName(ef.ID), taskName(task))
 	tj, _ := json.Marshal(task.TaskDef)
-	var files []string
+	var allFiles []string
+	var conflictStageID int64
 	mergerOut := "(no merger reply)"
 	stages, _ := e.deps.Store.ListAttemptStages(ctx, att.ID)
 	for _, s := range stages {
 		var m mergeReport
 		if s.Role == "merge" && json.Unmarshal(s.Parsed, &m) == nil && m.Kind == "conflict" {
-			files = m.Files
+			allFiles = m.Files
+			conflictStageID = s.ID
 		}
 		if isMerger(s) && len(s.Parsed) > 0 {
 			mergerOut = string(s.Parsed)
 		}
+	}
+	e.syncResolvedStage(task.ID, conflictStageID)
+	resolvedSet := map[string]bool{}
+	for _, f := range e.resolvedFiles(task.ID) {
+		resolvedSet[f] = true
+	}
+	var files []string
+	for _, f := range allFiles {
+		if !resolvedSet[f] {
+			files = []string{f}
+			break
+		}
+	}
+	if len(files) == 0 && len(allFiles) > 0 {
+		files = []string{allFiles[0]}
 	}
 	proj, err := e.deps.Store.GetProject(ctx, project)
 	if err != nil {
@@ -515,6 +804,17 @@ func diffOrNone(s string) string {
 		return "(no diff: the resolution matches the task branch)"
 	}
 	return s
+}
+
+func bulletOrNone(items []string) string {
+	if len(items) == 0 {
+		return "- (none)"
+	}
+	var b strings.Builder
+	for _, it := range items {
+		b.WriteString("- " + it + "\n")
+	}
+	return b.String()
 }
 
 func bullet(items []string) string {

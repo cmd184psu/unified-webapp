@@ -1,12 +1,14 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -70,8 +72,77 @@ func (x mergeExecutor) Execute(ctx context.Context, rc golane.RunContext, st mod
 	if errors.As(err, &conflict) {
 		return mergeResult(OutcomeRepair, conflict.Error(), mergeReport{Kind: "conflict", Files: conflict.Files})
 	}
+	var dropped *gitsvc.DroppedLinesError
+	if errors.As(err, &dropped) {
+		if rerr := g.ResetIntegration(context.WithoutCancel(ctx), repo, intWT, branch, before.Commit); rerr != nil {
+			return StageResult{}, errors.Join(err, fmt.Errorf("reset integration branch after dropped lines: %w", rerr))
+		}
+		reason := dropped.Error()
+		if err := e.deps.Store.SetWaitingReason(ctx, c.task.ID, reason); err != nil {
+			return StageResult{}, err
+		}
+		if err := e.deps.Store.SetNeedsRepair(ctx, c.task.ID, reason); err != nil {
+			return StageResult{}, err
+		}
+		return mergeResult(OutcomeRepair, reason, mergeReport{Kind: "dropped", Files: []string{dropped.File}})
+	}
 	if err != nil {
 		return StageResult{}, err
+	}
+
+	// Regenerate web artifacts after a merge that touches web sources. The
+	// build runs before verify, and its output (or the regenerated commit)
+	// decides whether the merge proceeds.
+	changed, err := g.ChangedFiles(ctx, repo, before.Commit, merged)
+	if err != nil {
+		return StageResult{}, err
+	}
+	// Resolve the generated artifact paths once so a changed file that is itself
+	// a build output does not count as a source change. Artifacts are rebuilt,
+	// not merged textually.
+	artifacts, err := g.ArtifactPaths(ctx, repo)
+	if err != nil {
+		return StageResult{}, err
+	}
+	artifactSet := map[string]bool{}
+	for _, a := range artifacts {
+		artifactSet[a] = true
+	}
+	webChanged := false
+	for _, f := range changed {
+		if f == "scripts/descriptors.mjs" {
+			webChanged = true
+			break
+		}
+		if strings.HasPrefix(f, "web/") && !artifactSet[f] {
+			webChanged = true
+			break
+		}
+	}
+	if webChanged {
+		cmd := exec.CommandContext(ctx, "npm", "run", "build")
+		cmd.Dir = intWT
+		cmd.Env = os.Environ()
+		var buf bytes.Buffer
+		cmd.Stdout = &buf
+		cmd.Stderr = &buf
+		if berr := cmd.Run(); berr != nil {
+			out := buf.String()
+			if strings.TrimSpace(out) == "" {
+				out = berr.Error()
+			}
+			if rerr := g.ResetIntegration(context.WithoutCancel(ctx), repo, intWT, branch, before.Commit); rerr != nil {
+				return StageResult{}, errors.Join(fmt.Errorf("npm run build: %w", berr), fmt.Errorf("reset integration branch after failed build: %w", rerr))
+			}
+			return mergeResult(OutcomeRepair, out, mergeReport{Kind: "build"})
+		}
+		commit, err := g.CommitAll(ctx, repo, intWT, "regenerate web artifacts", gitsvc.Trailers{Task: taskName(c.task), Attempt: c.att.N})
+		if err != nil && !errors.Is(err, gitsvc.ErrNothingToCommit) {
+			return StageResult{}, err
+		}
+		if err == nil {
+			merged = commit
+		}
 	}
 
 	rep, results, err := x.verifyMerged(ctx, rc, c, st, intWT, set, before.Commit)

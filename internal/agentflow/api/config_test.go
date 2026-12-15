@@ -123,3 +123,30 @@ func TestH13_ConfigImportRefusals(t *testing.T) {
 }
 
 func slicesClone[T any](s []T) []T { return append([]T(nil), s...) }
+
+// TestConfigCritiqueCandidateRoundTrip covers a critique candidate through
+// config export and import.
+func TestConfigCritiqueCandidateRoundTrip(t *testing.T) {
+	srv := fakeOllamaCaps(t, map[string][]string{"m1": {"completion", "tools"}})
+	a := newEnv(t, envOpt{})
+	b := backendReq("gpu")
+	b["host"] = srv.URL
+	b["models"] = []map[string]any{{"model": "m1", "tier": 1}}
+	a.ok("POST", "/api/backends", b, http.StatusCreated)
+	a.ok("PUT", "/api/candidates/critique", map[string]any{"candidates": []map[string]string{{"backend": "gpu", "model": "m1"}}}, http.StatusOK)
+
+	doc := exportDoc(t, a)
+	if got := doc.Candidates["critique"]; len(got) != 1 || got[0].Model != "m1" {
+		t.Fatalf("export missing critique candidate")
+	}
+
+	c := newEnv(t, envOpt{})
+	code, _ := c.call(nil, "POST", "/api/config/import", map[string]any{"config": doc, "apply": true})
+	if code != http.StatusOK {
+		t.Fatalf("critique candidate round trip failed")
+	}
+	got := exportDoc(t, c)
+	if len(got.Candidates["critique"]) != 1 || got.Candidates["critique"][0].Model != "m1" {
+		t.Fatalf("critique candidate did not round trip")
+	}
+}

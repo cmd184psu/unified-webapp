@@ -152,6 +152,19 @@ func (e *Engine) explainHalt(ctx context.Context, c *chain) error {
 	if err != nil {
 		return err
 	}
+	// A task parked in needs repair (for example a refused merge that dropped
+	// lines) already carries its own reason; do not overwrite it with a generic
+	// halt message.
+	task, terr := e.deps.Store.GetTask(ctx, c.task.ID)
+	if terr == nil && task.NeedsRepairReason != "" && status[c.task.Key] == model.StatusNeedsAttention {
+		if err := e.deps.Store.SetWaitingReason(ctx, c.task.ID, task.NeedsRepairReason); err != nil {
+			return err
+		}
+		if st := status[c.task.Key]; st == model.StatusStuck || st == model.StatusExhausted {
+			return e.yoloRetry(ctx, c)
+		}
+		return nil
+	}
 	var reason string
 	switch status[c.task.Key] {
 	case model.StatusStuck:
@@ -399,7 +412,7 @@ func (e *Engine) resubmitMerger(ctx context.Context, c *chain, last model.Stage)
 	if c.eff.ID == 0 {
 		return e.noteMergerSkipOnce(ctx, c, "no effort for merger")
 	}
-	started, waiting, err := e.startMerger(ctx, c, last)
+	started, waiting, err := e.startOneMerger(ctx, c, last)
 	if err != nil {
 		return err
 	}

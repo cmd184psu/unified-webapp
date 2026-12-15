@@ -86,9 +86,9 @@ func TestMergerSkipsWithoutEffortOnce(t *testing.T) {
 	ch := conflictChain(t, c, ef)
 	ch.eff = model.Effort{}
 	for i := 0; i < 2; i++ {
-		started, waiting, err := c.eng.startMerger(ctx, ch, ch.stages[0])
+		started, waiting, err := c.eng.startOneMerger(ctx, ch, ch.stages[0])
 		if err != nil || started || waiting {
-			t.Fatalf("pass %d: startMerger started=%v waiting=%v err=%v", i, started, waiting, err)
+			t.Fatalf("pass %d: startOneMerger started=%v waiting=%v err=%v", i, started, waiting, err)
 		}
 	}
 	stages, err := c.st.ListAttemptStages(ctx, ch.att.ID)
