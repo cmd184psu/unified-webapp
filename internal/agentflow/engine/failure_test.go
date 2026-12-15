@@ -610,6 +610,41 @@ func TestH30_AnIdleEffortIsListedAsStalled(t *testing.T) {
 	}
 }
 
+// H30: a finished (complete/abandoned) effort never reports an idle stall,
+// even with stale activity and a running run state.
+func TestH30_FinishedEffortDoesNotIdleStall(t *testing.T) {
+	old := stallUnit
+	stallUnit = 20 * time.Millisecond
+	t.Cleanup(func() { stallUnit = old })
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.setLimits(map[string]string{"stall_minutes": "3"})
+	ctx := context.Background()
+	if err := c.eng.noteEffort(ctx, "tester", "test.activity", c.effort, nil); err != nil {
+		t.Fatal(err)
+	}
+	rs := model.RunRunning
+	if _, err := c.st.UpdateEffort(ctx, "tester", c.effort, store.EffortPatch{Status: obsoletePtrStatus(model.EffortComplete), RunState: &rs}); err != nil {
+		t.Fatal(err)
+	}
+	ef, err := c.st.GetEffort(ctx, c.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.eng.deps.Clock = func() time.Time { return time.Now().Add(time.Hour) }
+	set, err := c.st.EffectiveSettings(ctx, c.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss := stallSettings{minutes: set.StallMinutes, limits: c.eng.limitsFor(set)}
+	at, _, err := c.eng.IdleStall(ctx, c.slug, ef, ss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !at.IsZero() {
+		t.Fatalf("IdleStall returned non-zero for a finished effort")
+	}
+}
+
 // H30: stall_minutes 0 never raises a stalled attention item.
 func TestH30_NoStallWhenStallMinutesZero(t *testing.T) {
 	old := stallUnit
