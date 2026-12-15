@@ -29,8 +29,9 @@ type Session struct {
 }
 
 type attachClient struct {
-	mu sync.Mutex
-	w  io.Writer
+	mu    sync.Mutex
+	w     io.Writer
+	ready bool
 }
 
 // Start launches spec.Argv in a PTY with spec.Env as the whole environment and
@@ -114,17 +115,25 @@ func (s *Session) Attach(client io.ReadWriteCloser) error {
 	}
 	c := &attachClient{w: client}
 
+	// Hold s.mu across registration, the ring snapshot, the replay write, and
+	// setting ready so readLoop cannot Append+broadcast in between.
 	s.mu.Lock()
 	s.clients[c] = struct{}{}
-	s.mu.Unlock()
+	replay := s.Ring.Read()
 
 	c.mu.Lock()
-	_, err := c.w.Write(s.Ring.Read())
+	_, err := c.w.Write(replay)
+	if err == nil {
+		c.ready = true
+	}
 	c.mu.Unlock()
+
 	if err != nil {
-		s.detach(c)
+		delete(s.clients, c)
+		s.mu.Unlock()
 		return err
 	}
+	s.mu.Unlock()
 
 	buf := make([]byte, 32<<10)
 	for {
@@ -161,26 +170,24 @@ func (s *Session) readLoop() {
 		n, err := s.pty.Read(buf)
 		if n > 0 {
 			chunk := append([]byte(nil), buf[:n]...)
+			s.mu.Lock()
 			s.Ring.Append(chunk)
-			s.broadcast(chunk)
+			clients := make([]*attachClient, 0, len(s.clients))
+			for c := range s.clients {
+				clients = append(clients, c)
+			}
+			for _, c := range clients {
+				c.mu.Lock()
+				if c.ready {
+					_, _ = c.w.Write(chunk)
+				}
+				c.mu.Unlock()
+			}
+			s.mu.Unlock()
 		}
 		if err != nil {
 			return
 		}
-	}
-}
-
-func (s *Session) broadcast(chunk []byte) {
-	s.mu.Lock()
-	clients := make([]*attachClient, 0, len(s.clients))
-	for c := range s.clients {
-		clients = append(clients, c)
-	}
-	s.mu.Unlock()
-	for _, c := range clients {
-		c.mu.Lock()
-		_, _ = c.w.Write(chunk)
-		c.mu.Unlock()
 	}
 }
 
