@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/store"
@@ -11,13 +13,14 @@ import (
 
 func (a *API) registerPeerBackends(mux muxer) {
 	mux.HandleFunc("POST /api/peer/backends/sync", a.peerBackendsSync)
+	mux.HandleFunc("POST /api/peers/{name}/backends/sync", a.peerBackendsSyncToPeer)
 }
 
 // peerBackendSyncItem is one backend in a peer sync request: the full
 // BackendView plus a write-only API key.
 type peerBackendSyncItem struct {
 	BackendView
-	APIKey string `json:"api_key"`
+	APIKey string `json:"api_key,omitempty"`
 }
 
 // peerBackendSyncRequest is the body of POST /api/peer/backends/sync.
@@ -356,6 +359,149 @@ func (a *API) peerBackendFieldsChanged(item peerBackendSyncItem, existing store.
 		fields = append(fields, "models")
 	}
 	return fields
+}
+
+// peerBackendsSyncToPeer is the Mac-side handler for
+// POST /api/peers/{name}/backends/sync: it reads this node's backends and
+// families, drops the ones that must not be copied, and forwards the rest to
+// the peer, returning the peer's plan with the local exclusions merged in.
+func (a *API) peerBackendsSyncToPeer(w http.ResponseWriter, r *http.Request) {
+	p, key, client, ok := a.peerProxy(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Names       []string `json:"names"`
+		IncludeKeys bool     `json:"include_keys"`
+		DryRun      bool     `json:"dry_run"`
+	}
+	if !decodeBody(w, r, &body, false) {
+		return
+	}
+	ctx := r.Context()
+
+	nameSet := map[string]bool{}
+	for _, name := range body.Names {
+		if trimmed := strings.TrimSpace(name); trimmed != "" {
+			nameSet[trimmed] = true
+		}
+	}
+
+	seatCallsigns := map[string]bool{}
+	if a.deps.Store != nil {
+		seats, err := a.deps.Store.ListSeats(ctx)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		for _, s := range seats {
+			if trimmed := strings.TrimSpace(s.Callsign); trimmed != "" {
+				seatCallsigns[trimmed] = true
+			}
+		}
+	}
+
+	backends, err := a.deps.Store.ListBackends(ctx)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+
+	items := []peerBackendSyncItem{}
+	excluded := []peerBackendSyncSkipped{}
+	for _, b := range backends {
+		if len(nameSet) > 0 && !nameSet[b.Name] {
+			continue
+		}
+		reason := ""
+		switch {
+		case strings.Contains(strings.ToLower(b.APIType), "seat"):
+			reason = "seat backend"
+		case seatCallsigns[b.Name]:
+			reason = "seat backend"
+		case strings.HasPrefix(b.Name, "smoke-"):
+			reason = "smoke backend"
+		case isLocalHostAddress(b.Host):
+			reason = "loopback or local-only host"
+		}
+		if reason != "" {
+			excluded = append(excluded, peerBackendSyncSkipped{Name: b.Name, Reason: reason})
+			continue
+		}
+
+		item := peerBackendSyncItem{BackendView: a.backendView(b)}
+		if body.IncludeKeys {
+			key, err := a.deps.Store.BackendKey(ctx, b.Name)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				writeErr(w, err)
+				return
+			}
+			if err == nil && key != "" {
+				item.APIKey = key
+			}
+		}
+		items = append(items, item)
+	}
+
+	families, err := a.deps.Store.ListFamilies(ctx)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	familyNames := []string{}
+	for _, f := range families {
+		if trimmed := strings.TrimSpace(f.Name); trimmed != "" {
+			familyNames = append(familyNames, trimmed)
+		}
+	}
+
+	var plan peerBackendSyncPlan
+	if err := client.Do(ctx, http.MethodPost, peerURL(p, "/api/peer/backends/sync"), key, p.HostHeader, map[string]any{
+		"backends": items,
+		"families": familyNames,
+		"dry_run":  body.DryRun,
+	}, &plan); err != nil {
+		writePeerSeatProxyErr(w, err)
+		return
+	}
+	if plan.Skipped == nil {
+		plan.Skipped = []peerBackendSyncSkipped{}
+	}
+	plan.Skipped = append(plan.Skipped, excluded...)
+	writeJSON(w, http.StatusOK, plan)
+}
+
+// isLocalHostAddress reports whether host (a URL or bare host:port as stored on
+// a backend) is a loopback or otherwise local-only address.
+func isLocalHostAddress(raw string) bool {
+	host := strings.TrimSpace(raw)
+	if host == "" {
+		return false
+	}
+	if strings.Contains(host, "://") {
+		if u, err := url.Parse(host); err == nil && u.Hostname() != "" {
+			host = u.Hostname()
+		}
+	} else {
+		if i := strings.IndexAny(host, "/?#"); i >= 0 {
+			host = host[:i]
+		}
+		if i := strings.LastIndex(host, "@"); i >= 0 {
+			host = host[i+1:]
+		}
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+	}
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsUnspecified()
 }
 
 func peerModelsChanged(in []BackendModelView, existing []store.BackendModel) bool {
