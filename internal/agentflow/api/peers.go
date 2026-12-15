@@ -85,6 +85,7 @@ func (a *API) registerPeers(mux muxer) {
 	mux.HandleFunc("GET /api/peers/{name}/status", a.peerTest)
 	mux.HandleFunc("POST /api/peers/{name}/rotate", a.peersRotate)
 	mux.HandleFunc("DELETE /api/peers/{name}", a.peersRevoke)
+	mux.HandleFunc("POST /api/peers/{name}/backends/sync", a.peerBackendsSyncToPeer)
 	// Peer routes: pair is the only one allow-listed at the gate; unpair,
 	// rotate and status require the presenting peer's inbound key, which is
 	// also mirrored into auth.api_keys so the gate accepts it.
