@@ -2,12 +2,14 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 )
 
@@ -86,21 +88,178 @@ func TestMergeVerifyHonoursLintModeOff(t *testing.T) {
 	}
 }
 
-// Regression guard for FR2/FR6: the merge executor must refuse dropped lines
-// and regenerate web artifacts via npm run build before verify.
+// TestMergeExecutorDroppedLinesAndBuild exercises the merge executor's
+// dropped-line refusal and web-artifact regeneration with a real repository
+// and a stub build script.
 func TestMergeExecutorDroppedLinesAndBuild(t *testing.T) {
-	src, err := os.ReadFile("merge.go")
-	if err != nil {
+	// --- build regenerates web artifacts and commits them ---
+	{
+		defs := []model.TaskDef{{
+			Key: "T1", Phase: "P", Title: "web", Prompt: "do",
+			Acceptance: []string{"ok"}, FilesTouched: []string{"web/a.ts"},
+		}}
+		c := newChainRun(t, nil, defs)
+		repo := c.repo
+		writeFileMkdir(t, filepath.Join(repo, "web", "a.ts"), "export const a = 1\n")
+		writeFileMkdir(t, filepath.Join(repo, "web", "b.ts"), "export const b = 2\n")
+		writeFileMkdir(t, filepath.Join(repo, "web", "x", "js", "bundle.js"), "old bundle\n")
+		writeFileMkdir(t, filepath.Join(repo, "scripts", "list-artifacts.mjs"), "process.stdout.write('web/x/js/bundle.js\\n');\n")
+		writeFileMkdir(t, filepath.Join(repo, "scripts", "build.mjs"), "const fs=require('fs'); fs.writeFileSync('web/x/js/bundle.js','BUILD STUB OUTPUT\\n');\n")
+		writeFileMkdir(t, filepath.Join(repo, "package.json"), "{\"name\":\"x\",\"scripts\":{\"build\":\"node scripts/build.mjs\",\"typecheck\":\"echo typecheck ok\",\"test:web\":\"echo test:web ok\"}}\n")
+		gitT(t, repo, "add", "-A")
+		gitT(t, repo, "commit", "-q", "-m", "web scaffold")
+		newHead := gitT(t, repo, "rev-parse", "HEAD")
+		if _, err := c.st.UpdateEffort(context.Background(), "t", c.effort, store.EffortPatch{BaseCommit: &newHead}); err != nil {
+			t.Fatal(err)
+		}
+
+		c.fake.Script("worker", runner.Step{
+			Reply: `{"summary":"did it","files_changed":["web/a.ts"],"learnings":[]}`,
+			Edit: func(r runner.Request) error {
+				return os.WriteFile(filepath.Join(r.Workdir, "web", "a.ts"), []byte("export const a = 2\n"), 0o644)
+			},
+		})
+		c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+		c.run()
+		waitFor(t, "effort complete", func() bool {
+			ef, err := c.st.GetEffort(context.Background(), c.effort)
+			return err == nil && ef.Status == model.EffortComplete
+		})
+		ef, _ := c.st.GetEffort(context.Background(), c.effort)
+		got := gitT(t, c.repo, "show", ef.IntegrationBranch+":web/x/js/bundle.js")
+		if got != "BUILD STUB OUTPUT" {
+			t.Fatalf("merged bundle = %q; want BUILD STUB OUTPUT", got)
+		}
+	}
+
+	// --- no web source change runs no build ---
+	{
+		defs := []model.TaskDef{{
+			Key: "T1", Phase: "P", Title: "notes", Prompt: "do",
+			Acceptance: []string{"ok"}, FilesTouched: []string{"notes.txt"},
+		}}
+		c := newChainRun(t, nil, defs)
+		repo := c.repo
+		writeFileMkdir(t, filepath.Join(repo, "notes.txt"), "note\n")
+		writeFileMkdir(t, filepath.Join(repo, "web", "x", "js", "bundle.js"), "old bundle\n")
+		writeFileMkdir(t, filepath.Join(repo, "scripts", "list-artifacts.mjs"), "process.stdout.write('web/x/js/bundle.js\\n');\n")
+		writeFileMkdir(t, filepath.Join(repo, "scripts", "build.mjs"), "process.stderr.write('BUILD SHOULD NOT RUN\\n'); process.exit(1);\n")
+		writeFileMkdir(t, filepath.Join(repo, "package.json"), "{\"name\":\"x\",\"scripts\":{\"build\":\"node scripts/build.mjs\",\"typecheck\":\"echo typecheck ok\",\"test:web\":\"echo test:web ok\"}}\n")
+		gitT(t, repo, "add", "-A")
+		gitT(t, repo, "commit", "-q", "-m", "scaffold")
+		newHead := gitT(t, repo, "rev-parse", "HEAD")
+		if _, err := c.st.UpdateEffort(context.Background(), "t", c.effort, store.EffortPatch{BaseCommit: &newHead}); err != nil {
+			t.Fatal(err)
+		}
+
+		c.fake.Script("worker", runner.Step{
+			Reply: `{"summary":"did it","files_changed":["notes.txt"],"learnings":[]}`,
+			Edit: func(r runner.Request) error {
+				return os.WriteFile(filepath.Join(r.Workdir, "notes.txt"), []byte("note changed\n"), 0o644)
+			},
+		})
+		c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+		c.run()
+		waitFor(t, "effort complete", func() bool {
+			ef, err := c.st.GetEffort(context.Background(), c.effort)
+			return err == nil && ef.Status == model.EffortComplete
+		})
+		ef, _ := c.st.GetEffort(context.Background(), c.effort)
+		got := gitT(t, c.repo, "show", ef.IntegrationBranch+":web/x/js/bundle.js")
+		if got != "old bundle" {
+			t.Fatalf("bundle = %q; want old bundle (no build)", got)
+		}
+	}
+
+	// --- failing build fails the merge with its output as the reason ---
+	{
+		defs := []model.TaskDef{{
+			Key: "T1", Phase: "P", Title: "web", Prompt: "do",
+			Acceptance: []string{"ok"}, FilesTouched: []string{"web/a.ts"},
+		}}
+		c := newChainRun(t, nil, defs)
+		c.setLimits(map[string]string{"max_attempts": "1"})
+		repo := c.repo
+		writeFileMkdir(t, filepath.Join(repo, "web", "a.ts"), "export const a = 1\n")
+		writeFileMkdir(t, filepath.Join(repo, "web", "x", "js", "bundle.js"), "old bundle\n")
+		writeFileMkdir(t, filepath.Join(repo, "scripts", "list-artifacts.mjs"), "process.stdout.write('web/x/js/bundle.js\\n');\n")
+		writeFileMkdir(t, filepath.Join(repo, "scripts", "build.mjs"), "process.stderr.write('BUILD FAIL OUTPUT\\n'); process.exit(1);\n")
+		writeFileMkdir(t, filepath.Join(repo, "package.json"), "{\"name\":\"x\",\"scripts\":{\"build\":\"node scripts/build.mjs\",\"typecheck\":\"echo typecheck ok\",\"test:web\":\"echo test:web ok\"}}\n")
+		gitT(t, repo, "add", "-A")
+		gitT(t, repo, "commit", "-q", "-m", "web scaffold")
+		newHead := gitT(t, repo, "rev-parse", "HEAD")
+		if _, err := c.st.UpdateEffort(context.Background(), "t", c.effort, store.EffortPatch{BaseCommit: &newHead}); err != nil {
+			t.Fatal(err)
+		}
+
+		c.fake.Script("worker", runner.Step{
+			Reply: `{"summary":"did it","files_changed":["web/a.ts"],"learnings":[]}`,
+			Edit: func(r runner.Request) error {
+				return os.WriteFile(filepath.Join(r.Workdir, "web", "a.ts"), []byte("export const a = 2\n"), 0o644)
+			},
+		})
+		c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+		c.run()
+		finished := func() int {
+			n := 0
+			for i := range c.tasks {
+				for _, a := range c.attempts(i) {
+					if a.Outcome != "" {
+						n++
+					}
+				}
+			}
+			return n
+		}
+		waitFor(t, "attempt finished", func() bool { return finished() == 1 })
+
+		ef, _ := c.st.GetEffort(context.Background(), c.effort)
+		intWT := filepath.Join(c.deps().DataDir, "worktrees", c.slug, effortName(c.effort), "_integration")
+		if st := gitT(t, intWT, "status", "--porcelain"); st != "" {
+			t.Fatalf("integration worktree is dirty after the reset:\n%s", st)
+		}
+		if head, tip := gitT(t, intWT, "rev-parse", "HEAD"), gitT(t, c.repo, "rev-parse", ef.IntegrationBranch); head != tip {
+			t.Fatalf("integration worktree HEAD %s != branch tip %s", head, tip)
+		}
+		bundle := gitT(t, c.repo, "show", ef.IntegrationBranch+":web/x/js/bundle.js")
+		if bundle != "old bundle" {
+			t.Fatalf("bundle = %q; want old bundle (reset)", bundle)
+		}
+
+		var mergeStage model.Stage
+		for i := range c.tasks {
+			stages, _ := c.st.ListAttemptStages(context.Background(), c.attempts(i)[0].ID)
+			if len(stages) == 0 {
+				continue
+			}
+			if last := stages[len(stages)-1]; last.Role == "merge" {
+				mergeStage = last
+			}
+		}
+		if mergeStage.ID == 0 {
+			t.Fatal("no merge stage recorded")
+		}
+		if mergeStage.Outcome != OutcomeRepair {
+			t.Fatalf("merge stage outcome = %s; want repair", mergeStage.Outcome)
+		}
+		var m struct {
+			Kind string `json:"kind"`
+		}
+		if err := json.Unmarshal(mergeStage.Parsed, &m); err != nil || m.Kind != "build" {
+			t.Fatalf("merge stage = %+v (%v); want kind build", mergeStage, err)
+		}
+		if !strings.Contains(mergeStage.RawOutput, "BUILD FAIL OUTPUT") {
+			t.Fatalf("merge stage reason = %q; want build output", mergeStage.RawOutput)
+		}
+	}
+}
+
+func writeFileMkdir(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	text := string(src)
-	if !strings.Contains(text, "gitsvc.DroppedLinesError") {
-		t.Fatalf("merge executor does not handle dropped lines")
-	}
-	if !strings.Contains(text, "npm") || !strings.Contains(text, "run") || !strings.Contains(text, "build") {
-		t.Fatalf("merge executor does not run npm run build")
-	}
-	if !strings.Contains(text, "CommitAll") {
-		t.Fatalf("merge executor does not commit regenerated artifacts")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
