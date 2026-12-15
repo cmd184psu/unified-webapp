@@ -53,13 +53,6 @@ func (e *Engine) mergerPick(ctx context.Context, p store.Project, tried []string
 	return pk, "", true, nil
 }
 
-// startMerger queues one merger stage for the first still-unresolved conflicted
-// file. The remaining files are queued one at a time by commitMergerResolution
-// after each file's review passes, so checks, review and retry stay per file.
-func (e *Engine) startMerger(ctx context.Context, c *chain, last model.Stage) (started, waiting bool, err error) {
-	return e.startOneMerger(ctx, c, last)
-}
-
 // startOneMerger queues a single merger stage for the current (first unresolved)
 // conflicted file, skipping models this attempt already tried. It is used for
 // retries and infrastructure resubmission, so a failure retries only the file
@@ -114,8 +107,7 @@ func (e *Engine) startOneMerger(ctx context.Context, c *chain, last model.Stage)
 // whether the conflict was taken over, so the attempt does not fail as it
 // would without a merger.
 func (e *Engine) handleMergeConflict(ctx context.Context, c *chain, last model.Stage) (bool, error) {
-	e.syncResolvedStage(c.task.ID, newestConflictMergeStageID(c))
-	started, waiting, err := e.startMerger(ctx, c, last)
+	started, waiting, err := e.startOneMerger(ctx, c, last)
 	if err != nil {
 		return true, err
 	}
