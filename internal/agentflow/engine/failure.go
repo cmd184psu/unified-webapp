@@ -412,7 +412,7 @@ func (e *Engine) resubmitMerger(ctx context.Context, c *chain, last model.Stage)
 	if c.eff.ID == 0 {
 		return e.noteMergerSkipOnce(ctx, c, "no effort for merger")
 	}
-	started, waiting, err := e.startMerger(ctx, c, last)
+	started, waiting, err := e.startOneMerger(ctx, c, last)
 	if err != nil {
 		return err
 	}
