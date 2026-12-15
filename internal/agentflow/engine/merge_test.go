@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
-	"cmd184psu/unified-webapp/internal/agentflow/store"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 func TestMergeVerifyIgnoresListedException(t *testing.T) {
@@ -251,6 +251,85 @@ func TestMergeExecutorDroppedLinesAndBuild(t *testing.T) {
 		if !strings.Contains(mergeStage.RawOutput, "BUILD FAIL OUTPUT") {
 			t.Fatalf("merge stage reason = %q; want build output", mergeStage.RawOutput)
 		}
+	}
+}
+
+// TestMergeExecutorRebuildsTsxSource closes the FR6 gap: a merge that changes a
+// .tsx source (smbedit) triggers the web rebuild and regenerates its bundle.
+func TestMergeExecutorRebuildsTsxSource(t *testing.T) {
+	defs := []model.TaskDef{{
+		Key: "T1", Phase: "P", Title: "web", Prompt: "do",
+		Acceptance: []string{"ok"}, FilesTouched: []string{"web/smbedit/src/main.tsx"},
+	}}
+	c := newChainRun(t, nil, defs)
+	repo := c.repo
+	writeFileMkdir(t, filepath.Join(repo, "web", "smbedit", "src", "main.tsx"), "export const a = 1\n")
+	writeFileMkdir(t, filepath.Join(repo, "web", "smbedit", "js", "bundle.js"), "old bundle\n")
+	writeFileMkdir(t, filepath.Join(repo, "scripts", "list-artifacts.mjs"), "process.stdout.write('web/smbedit/js/bundle.js\\n');\n")
+	writeFileMkdir(t, filepath.Join(repo, "scripts", "build.mjs"), "const fs=require('fs'); fs.writeFileSync('web/smbedit/js/bundle.js','BUILD STUB OUTPUT\\n');\n")
+	writeFileMkdir(t, filepath.Join(repo, "package.json"), "{\"name\":\"x\",\"scripts\":{\"build\":\"node scripts/build.mjs\",\"typecheck\":\"echo typecheck ok\",\"test:web\":\"echo test:web ok\"}}\n")
+	gitT(t, repo, "add", "-A")
+	gitT(t, repo, "commit", "-q", "-m", "web scaffold")
+	newHead := gitT(t, repo, "rev-parse", "HEAD")
+	if _, err := c.st.UpdateEffort(context.Background(), "t", c.effort, store.EffortPatch{BaseCommit: &newHead}); err != nil {
+		t.Fatal(err)
+	}
+
+	c.fake.Script("worker", runner.Step{
+		Reply: `{"summary":"did it","files_changed":["web/smbedit/src/main.tsx"],"learnings":[]}`,
+		Edit: func(r runner.Request) error {
+			return os.WriteFile(filepath.Join(r.Workdir, "web", "smbedit", "src", "main.tsx"), []byte("export const a = 2\n"), 0o644)
+		},
+	})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	c.run()
+	waitFor(t, "effort complete", func() bool {
+		ef, err := c.st.GetEffort(context.Background(), c.effort)
+		return err == nil && ef.Status == model.EffortComplete
+	})
+	ef, _ := c.st.GetEffort(context.Background(), c.effort)
+	got := gitT(t, c.repo, "show", ef.IntegrationBranch+":web/smbedit/js/bundle.js")
+	if got != "BUILD STUB OUTPUT" {
+		t.Fatalf("merged bundle = %q; want BUILD STUB OUTPUT", got)
+	}
+}
+
+// TestMergeExecutorRebuildsCssSource closes the FR6 gap for the shared CSS entry.
+func TestMergeExecutorRebuildsCssSource(t *testing.T) {
+	defs := []model.TaskDef{{
+		Key: "T1", Phase: "P", Title: "web", Prompt: "do",
+		Acceptance: []string{"ok"}, FilesTouched: []string{"web/shared/css/index.css"},
+	}}
+	c := newChainRun(t, nil, defs)
+	repo := c.repo
+	writeFileMkdir(t, filepath.Join(repo, "web", "shared", "css", "index.css"), "/* old */\n")
+	writeFileMkdir(t, filepath.Join(repo, "web", "shared", "dist", "shared.css"), "old css\n")
+	writeFileMkdir(t, filepath.Join(repo, "scripts", "list-artifacts.mjs"), "process.stdout.write('web/shared/dist/shared.css\\n');\n")
+	writeFileMkdir(t, filepath.Join(repo, "scripts", "build.mjs"), "const fs=require('fs'); fs.mkdirSync('web/shared/dist',{recursive:true}); fs.writeFileSync('web/shared/dist/shared.css','BUILD STUB CSS\\n');\n")
+	writeFileMkdir(t, filepath.Join(repo, "package.json"), "{\"name\":\"x\",\"scripts\":{\"build\":\"node scripts/build.mjs\",\"typecheck\":\"echo typecheck ok\",\"test:web\":\"echo test:web ok\"}}\n")
+	gitT(t, repo, "add", "-A")
+	gitT(t, repo, "commit", "-q", "-m", "web scaffold")
+	newHead := gitT(t, repo, "rev-parse", "HEAD")
+	if _, err := c.st.UpdateEffort(context.Background(), "t", c.effort, store.EffortPatch{BaseCommit: &newHead}); err != nil {
+		t.Fatal(err)
+	}
+
+	c.fake.Script("worker", runner.Step{
+		Reply: `{"summary":"did it","files_changed":["web/shared/css/index.css"],"learnings":[]}`,
+		Edit: func(r runner.Request) error {
+			return os.WriteFile(filepath.Join(r.Workdir, "web", "shared", "css", "index.css"), []byte("/* new */\n"), 0o644)
+		},
+	})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	c.run()
+	waitFor(t, "effort complete", func() bool {
+		ef, err := c.st.GetEffort(context.Background(), c.effort)
+		return err == nil && ef.Status == model.EffortComplete
+	})
+	ef, _ := c.st.GetEffort(context.Background(), c.effort)
+	got := gitT(t, c.repo, "show", ef.IntegrationBranch+":web/shared/dist/shared.css")
+	if got != "BUILD STUB CSS" {
+		t.Fatalf("merged css = %q; want BUILD STUB CSS", got)
 	}
 }
 
