@@ -11,12 +11,6 @@ github.com/odvcencio/gotreesitter
   License: MIT License (MIT)
   Risk: single-maintainer dependency; availability and security fixes depend on
         one person.
-
-github.com/charmbracelet/x/vt
-  Version: v0.1.2
-  License: MIT License (MIT)
-  Copyright: Charmbracelet, Inc.
-
 GOTreesitter build cost (cmd/server with CGO_ENABLED=0, measured once on the
 dev seat by TestSpikeCrossPlatformBuildRecordsGOTreesitterCost; sizes are
 stable, build times vary with the build cache):
@@ -29,11 +23,6 @@ stable, build times vary with the build cache):
 The gotreesitter module is distributed under the MIT License. Its copyright
 holders retain all rights; see the module's own LICENSE file for the full MIT
 license text.
-
-The github.com/charmbracelet/x/vt module is distributed under the MIT License.
-Its copyright holders retain all rights; see the module's own LICENSE file for
-the full MIT license text.
-
 MIT License
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
