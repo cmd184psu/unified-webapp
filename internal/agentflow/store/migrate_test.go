@@ -92,6 +92,20 @@ func TestMigration85RebuildsRoleAndStageCheckConstraints(t *testing.T) {
 		t.Fatalf("peer result indexes = %d, err = %v", idxCount, err)
 	}
 
+	var trigCount int
+	if err := s2.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name='peer_stage_owner'`).Scan(&trigCount); err != nil || trigCount != 1 {
+		t.Fatalf("peer_stage_owner trigger = %d, err = %v", trigCount, err)
+	}
+
+	// A non-done stage insert for a peer-owned effort is aborted by the
+	// recreated trigger.
+	if _, err := s2.db.Exec(`INSERT INTO delegations (id, peer, project, effort, source_effort, direction, status, request, created) VALUES ('d1','peer','p',?,?, 'out','draining','req',1)`, e.ID, e.ID); err != nil {
+		t.Fatalf("insert delegation: %v", err)
+	}
+	if _, err := s2.db.Exec(`INSERT INTO stages (effort, role, backend, model, state) VALUES (?, 'worker', 'b', 'free-model', 'queued')`, e.ID); err == nil {
+		t.Fatal("expected peer_stage_owner to abort non-done stage insert")
+	}
+
 	// idempotent: reopen does not change version
 	s2.Close()
 	s3, err := Open(path)
