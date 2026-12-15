@@ -192,7 +192,9 @@ func TestPeerBackendsSyncPreserves(t *testing.T) {
 	_, eb, _, srvB, keyAtoB, _ := pairPeers(t)
 	ctx := t.Context()
 
-	_ = eb.st.AddFamily(ctx, "test", "oldfam")
+	if err := eb.st.AddFamily(ctx, "test", "oldfam"); err != nil {
+		t.Fatal(err)
+	}
 	if err := eb.st.CreateBackend(ctx, "test", store.Backend{
 		Name: "claude", Host: "", APIType: "claude", Slots: 5,
 		Models: []store.BackendModel{{Model: "claude-sonnet-5-5", Family: "oldfam", WindowTokens: 42, WindowSource: "observed", Tools: "yes", TooBig: true}},
@@ -206,7 +208,9 @@ func TestPeerBackendsSyncPreserves(t *testing.T) {
 	if err := eb.st.SetBackendKey(ctx, "test", "claude", "secret-key"); err != nil {
 		t.Fatal(err)
 	}
-	_ = eb.st.AddFamily(ctx, "test", "newfam")
+	if err := eb.st.AddFamily(ctx, "test", "newfam"); err != nil {
+		t.Fatal(err)
+	}
 
 	body := map[string]any{
 		"backends": []map[string]any{
@@ -331,7 +335,9 @@ func TestPeerBackendsSyncAuth(t *testing.T) {
 	// disabled peer
 	p, _ := eb.st.GetPeer(ctx, "laptop")
 	p.Enabled = false
-	_ = eb.st.UpsertPeer(ctx, p)
+	if err := eb.st.UpsertPeer(ctx, p); err != nil {
+		t.Fatal(err)
+	}
 	code, _ := postPeerBackendSync(t, srvB, keyAtoB, body)
 	if code != http.StatusForbidden {
 		t.Fatalf("disabled status %d", code)

@@ -74,63 +74,78 @@ func (a *API) peerBackendsSync(w http.ResponseWriter, r *http.Request) {
 	actor := actorOf(r)
 
 	valid, skipped := a.classifyBackends(ctx, req)
-
 	if req.DryRun {
-		writeJSON(w, http.StatusOK, a.planFromClassification(valid, skipped))
+		writeJSON(w, http.StatusOK, a.planFromEntries(valid, skipped))
 		return
 	}
 
-	a.addFamilies(ctx, actor, req.Families, req.Backends, &skipped)
+	a.ensureFamilies(ctx, actor, req, &skipped)
 	writeJSON(w, http.StatusOK, a.applyBackends(ctx, actor, valid, skipped))
 }
 
-func (a *API) classifyBackends(ctx context.Context, req peerBackendSyncRequest) (valid []peerBackendSyncEntry, skipped []peerBackendSyncSkipped) {
+func (a *API) classifyBackends(ctx context.Context, req peerBackendSyncRequest) ([]peerBackendSyncEntry, []peerBackendSyncSkipped) {
+	valid := []peerBackendSyncEntry{}
+	skipped := []peerBackendSyncSkipped{}
 	for _, item := range req.Backends {
-		b := a.peerBackendFromItem(item)
-		existing, err := a.deps.Store.GetBackend(ctx, item.Name)
-		hasExisting := err == nil
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			skipped = append(skipped, peerBackendSyncSkipped{Name: item.Name, Reason: err.Error()})
+		entry, skip, ok := a.classifyBackend(ctx, item)
+		if !ok {
+			skipped = append(skipped, skip)
 			continue
-		}
-		if err := needModels(b); err != nil {
-			skipped = append(skipped, peerBackendSyncSkipped{Name: item.Name, Reason: err.Error()})
-			continue
-		}
-		prev := []store.BackendModel(nil)
-		if hasExisting {
-			prev = append([]store.BackendModel(nil), existing.Models...)
-		}
-		if err := a.checkTools(ctx, &b, prev); err != nil {
-			skipped = append(skipped, peerBackendSyncSkipped{Name: item.Name, Reason: err.Error()})
-			continue
-		}
-		entry := peerBackendSyncEntry{item: item, backend: b, existing: existing, hasExisting: hasExisting}
-		if hasExisting {
-			entry.fields = a.peerBackendFieldsChanged(item, existing)
 		}
 		valid = append(valid, entry)
 	}
-	return
+	return valid, skipped
 }
 
-func (a *API) planFromClassification(valid []peerBackendSyncEntry, skipped []peerBackendSyncSkipped) peerBackendSyncPlan {
-	p := peerBackendSyncPlan{
+func (a *API) classifyBackend(ctx context.Context, item peerBackendSyncItem) (peerBackendSyncEntry, peerBackendSyncSkipped, bool) {
+	b := a.peerBackendFromItem(item)
+	existing, err := a.deps.Store.GetBackend(ctx, item.Name)
+	hasExisting := err == nil
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return peerBackendSyncEntry{}, peerBackendSyncSkipped{Name: item.Name, Reason: err.Error()}, false
+	}
+	if err := needModels(b); err != nil {
+		return peerBackendSyncEntry{}, peerBackendSyncSkipped{Name: item.Name, Reason: err.Error()}, false
+	}
+	prev := []store.BackendModel{}
+	if hasExisting {
+		prev = append(prev, existing.Models...)
+	}
+	if err := a.checkTools(ctx, &b, prev); err != nil {
+		return peerBackendSyncEntry{}, peerBackendSyncSkipped{Name: item.Name, Reason: err.Error()}, false
+	}
+	entry := peerBackendSyncEntry{item: item, backend: b, existing: existing, hasExisting: hasExisting}
+	if hasExisting {
+		entry.fields = a.peerBackendFieldsChanged(item, existing)
+	} else {
+		entry.fields = []string{}
+	}
+	return entry, peerBackendSyncSkipped{}, true
+}
+
+func (a *API) planFromEntries(valid []peerBackendSyncEntry, skipped []peerBackendSyncSkipped) peerBackendSyncPlan {
+	plan := peerBackendSyncPlan{
 		Create:  []string{},
 		Update:  []peerBackendSyncUpdate{},
 		Same:    []string{},
 		Skipped: skipped,
 	}
-	for _, e := range valid {
-		if !e.hasExisting {
-			p.Create = append(p.Create, e.item.Name)
-		} else if len(e.fields) == 0 {
-			p.Same = append(p.Same, e.item.Name)
+	if plan.Skipped == nil {
+		plan.Skipped = []peerBackendSyncSkipped{}
+	}
+	for _, entry := range valid {
+		if !entry.hasExisting {
+			plan.Create = append(plan.Create, entry.item.Name)
+		} else if len(entry.fields) == 0 {
+			plan.Same = append(plan.Same, entry.item.Name)
 		} else {
-			p.Update = append(p.Update, peerBackendSyncUpdate{Name: e.item.Name, FieldsChanged: e.fields})
+			plan.Update = append(plan.Update, peerBackendSyncUpdate{
+				Name:          entry.item.Name,
+				FieldsChanged: entry.fields,
+			})
 		}
 	}
-	return p
+	return plan
 }
 
 type applyResultKind int
@@ -150,130 +165,142 @@ type applyResult struct {
 }
 
 func (a *API) applyBackends(ctx context.Context, actor string, valid []peerBackendSyncEntry, skipped []peerBackendSyncSkipped) peerBackendSyncPlan {
-	p := peerBackendSyncPlan{
+	plan := peerBackendSyncPlan{
 		Create:  []string{},
 		Update:  []peerBackendSyncUpdate{},
 		Same:    []string{},
-		Skipped: append([]peerBackendSyncSkipped(nil), skipped...),
+		Skipped: append([]peerBackendSyncSkipped{}, skipped...),
 	}
-	for _, e := range valid {
-		r := a.applyOneBackend(ctx, actor, e)
-		switch r.kind {
+	if plan.Skipped == nil {
+		plan.Skipped = []peerBackendSyncSkipped{}
+	}
+	for _, entry := range valid {
+		result := a.applyOneBackend(ctx, actor, entry)
+		switch result.kind {
 		case applyResultCreate:
-			p.Create = append(p.Create, r.name)
+			plan.Create = append(plan.Create, result.name)
 		case applyResultUpdate:
-			p.Update = append(p.Update, r.update)
+			plan.Update = append(plan.Update, result.update)
 		case applyResultSame:
-			p.Same = append(p.Same, r.name)
+			plan.Same = append(plan.Same, result.name)
 		case applyResultSkipped:
-			p.Skipped = append(p.Skipped, r.skipped)
+			plan.Skipped = append(plan.Skipped, result.skipped)
 		}
 	}
-	return p
+	return plan
 }
 
-func (a *API) applyOneBackend(ctx context.Context, actor string, e peerBackendSyncEntry) applyResult {
-	b := e.backend
-	if e.hasExisting {
-		a.peerBackendPreserve(&b, e.existing)
+func (a *API) applyOneBackend(ctx context.Context, actor string, entry peerBackendSyncEntry) applyResult {
+	b := entry.backend
+	if entry.hasExisting {
+		a.preservePeerBackend(&b, entry.existing)
 	}
-	if e.hasExisting && len(e.fields) == 0 {
-		if e.item.APIKey != "" {
-			if err := a.deps.Store.SetBackendKey(ctx, actor, e.item.Name, e.item.APIKey); err != nil {
-				return applyResult{kind: applyResultSkipped, skipped: peerBackendSyncSkipped{Name: e.item.Name, Reason: err.Error()}}
+	if entry.hasExisting && len(entry.fields) == 0 {
+		if entry.item.APIKey != "" {
+			if err := a.deps.Store.SetBackendKey(ctx, actor, entry.item.Name, entry.item.APIKey); err != nil {
+				return applyResult{kind: applyResultSkipped, skipped: peerBackendSyncSkipped{
+					Name: entry.item.Name, Reason: err.Error(),
+				}}
 			}
 		}
-		return applyResult{kind: applyResultSame, name: e.item.Name}
+		return applyResult{kind: applyResultSame, name: entry.item.Name}
 	}
+
 	var applyErr error
-	if !e.hasExisting {
+	if !entry.hasExisting {
 		applyErr = a.deps.Engine.AddBackend(ctx, actor, b)
 	} else {
 		applyErr = a.deps.Engine.UpdateBackend(ctx, actor, b)
 	}
 	if applyErr != nil {
-		return applyResult{kind: applyResultSkipped, skipped: peerBackendSyncSkipped{Name: e.item.Name, Reason: applyErr.Error()}}
+		return applyResult{kind: applyResultSkipped, skipped: peerBackendSyncSkipped{
+			Name: entry.item.Name, Reason: applyErr.Error(),
+		}}
 	}
-	if e.item.APIKey != "" {
-		if err := a.deps.Store.SetBackendKey(ctx, actor, e.item.Name, e.item.APIKey); err != nil {
-			return applyResult{kind: applyResultSkipped, skipped: peerBackendSyncSkipped{Name: e.item.Name, Reason: err.Error()}}
+	if entry.item.APIKey != "" {
+		if err := a.deps.Store.SetBackendKey(ctx, actor, entry.item.Name, entry.item.APIKey); err != nil {
+			return applyResult{kind: applyResultSkipped, skipped: peerBackendSyncSkipped{
+				Name: entry.item.Name, Reason: err.Error(),
+			}}
 		}
 	}
-	a.emit("backend.update", map[string]any{"backend": e.item.Name})
-	if !e.hasExisting {
-		return applyResult{kind: applyResultCreate, name: e.item.Name}
+	a.emit("backend.update", map[string]any{"backend": entry.item.Name})
+	if !entry.hasExisting {
+		return applyResult{kind: applyResultCreate, name: entry.item.Name}
 	}
-	return applyResult{kind: applyResultUpdate, update: peerBackendSyncUpdate{Name: e.item.Name, FieldsChanged: e.fields}}
+	return applyResult{kind: applyResultUpdate, update: peerBackendSyncUpdate{
+		Name: entry.item.Name, FieldsChanged: entry.fields,
+	}}
 }
 
-func (a *API) addFamilies(ctx context.Context, actor string, families []string, backends []peerBackendSyncItem, skipped *[]peerBackendSyncSkipped) {
+func (a *API) ensureFamilies(ctx context.Context, actor string, req peerBackendSyncRequest, skipped *[]peerBackendSyncSkipped) {
 	if a.deps.Store == nil {
 		return
 	}
 	seen := map[string]bool{}
-	for _, f := range families {
-		if trimmed := strings.TrimSpace(f); trimmed != "" {
+	for _, family := range req.Families {
+		if trimmed := strings.TrimSpace(family); trimmed != "" {
 			seen[trimmed] = true
 		}
 	}
-	for _, item := range backends {
-		for _, m := range item.Models {
-			if trimmed := strings.TrimSpace(m.Family); trimmed != "" {
+	for _, item := range req.Backends {
+		for _, model := range item.Models {
+			if trimmed := strings.TrimSpace(model.Family); trimmed != "" {
 				seen[trimmed] = true
 			}
 		}
 	}
-	for f := range seen {
-		if err := a.deps.Store.AddFamily(ctx, actor, f); err != nil && !errors.Is(err, store.ErrConflict) {
-			*skipped = append(*skipped, peerBackendSyncSkipped{Name: f, Reason: err.Error()})
+	for family := range seen {
+		if err := a.deps.Store.AddFamily(ctx, actor, family); err != nil && !errors.Is(err, store.ErrConflict) {
+			*skipped = append(*skipped, peerBackendSyncSkipped{Name: family, Reason: err.Error()})
 		}
 	}
 }
 
-func (a *API) peerBackendPreserve(b *store.Backend, existing store.Backend) {
+func (a *API) preservePeerBackend(b *store.Backend, existing store.Backend) {
 	b.Slots = existing.Slots
 	b.Retired = existing.Retired
 	b.UnconfinedVerification = existing.UnconfinedVerification
-	byModel := map[string]store.BackendModel{}
-	for _, m := range existing.Models {
-		byModel[m.Model] = m
+	learned := map[string]store.BackendModel{}
+	for _, model := range existing.Models {
+		learned[model.Model] = model
 	}
 	for i := range b.Models {
-		if em, ok := byModel[b.Models[i].Model]; ok {
-			b.Models[i].WindowTokens = em.WindowTokens
-			b.Models[i].WindowSource = em.WindowSource
-			b.Models[i].Tools = em.Tools
-			b.Models[i].TooBig = em.TooBig
+		if model, ok := learned[b.Models[i].Model]; ok {
+			b.Models[i].WindowTokens = model.WindowTokens
+			b.Models[i].WindowSource = model.WindowSource
+			b.Models[i].Tools = model.Tools
+			b.Models[i].TooBig = model.TooBig
 		}
 	}
 }
 
 func (a *API) peerBackendFromItem(item peerBackendSyncItem) store.Backend {
 	models := make([]store.BackendModel, 0, len(item.Models))
-	for _, m := range item.Models {
+	for _, model := range item.Models {
 		models = append(models, store.BackendModel{
-			Model:         m.Model,
-			Family:        m.Family,
-			Paid:          m.Paid,
-			MaxConcurrent: m.MaxConcurrent,
-			ContextTokens: m.ContextTokens,
-			Tier:          m.Tier,
+			Model:         model.Model,
+			Family:        model.Family,
+			Paid:          model.Paid,
+			MaxConcurrent: model.MaxConcurrent,
+			ContextTokens: model.ContextTokens,
+			Tier:          model.Tier,
 		})
 	}
 	return store.Backend{
-		Name:            item.Name,
-		Host:            item.Host,
-		APIType:         item.APIType,
-		CLIPath:         strings.TrimSpace(item.CLIPath),
-		Hosted:          item.Hosted,
-		Paid:            item.Paid,
-		Metered:         item.Metered,
-		DailyTokenCap:   item.DailyTokenCap,
-		MonthlyTokenCap: item.MonthlyTokenCap,
-		Slots:           item.Slots,
-		MemoryBudgetMB:  item.MemoryBudgetMB,
-		WindowCapTokens: item.WindowCapTokens,
-		DutyPercent:     dutyValue(item.DutyPercent),
+		Name:                   item.Name,
+		Host:                   item.Host,
+		APIType:                item.APIType,
+		CLIPath:                strings.TrimSpace(item.CLIPath),
+		Hosted:                 item.Hosted,
+		Paid:                   item.Paid,
+		Metered:                item.Metered,
+		DailyTokenCap:          item.DailyTokenCap,
+		MonthlyTokenCap:        item.MonthlyTokenCap,
+		Slots:                  item.Slots,
+		MemoryBudgetMB:         item.MemoryBudgetMB,
+		WindowCapTokens:        item.WindowCapTokens,
+		DutyPercent:            dutyValue(item.DutyPercent),
 		Retired:                item.Retired,
 		UnconfinedVerification: item.UnconfinedVerification,
 		Models:                 models,
@@ -322,18 +349,11 @@ func (a *API) peerBackendFieldsChanged(item peerBackendSyncItem, existing store.
 	if item.WindowCapTokens != existing.WindowCapTokens {
 		fields = append(fields, "window_cap_tokens")
 	}
-	inDuty := item.DutyPercent
-	if inDuty == 0 {
-		inDuty = 100
-	}
-	if inDuty != dutyShown(existing.DutyPercent) {
+	if dutyValue(item.DutyPercent) != existing.DutyPercent {
 		fields = append(fields, "duty_percent")
 	}
 	if peerModelsChanged(item.Models, existing.Models) {
 		fields = append(fields, "models")
-	}
-	if fields == nil {
-		fields = []string{}
 	}
 	return fields
 }
@@ -343,19 +363,23 @@ func peerModelsChanged(in []BackendModelView, existing []store.BackendModel) boo
 		return true
 	}
 	byName := map[string]store.BackendModel{}
-	for _, m := range existing {
-		byName[m.Model] = m
+	for _, model := range existing {
+		byName[model.Model] = model
 	}
 	seen := map[string]bool{}
-	for _, m := range in {
-		em, ok := byName[m.Model]
+	for _, model := range in {
+		existingModel, ok := byName[model.Model]
 		if !ok {
 			return true
 		}
-		if m.Family != em.Family || m.Paid != em.Paid || m.MaxConcurrent != em.MaxConcurrent || m.ContextTokens != em.ContextTokens || m.Tier != em.Tier {
+		if model.Family != existingModel.Family ||
+			model.Paid != existingModel.Paid ||
+			model.MaxConcurrent != existingModel.MaxConcurrent ||
+			model.ContextTokens != existingModel.ContextTokens ||
+			model.Tier != existingModel.Tier {
 			return true
 		}
-		seen[m.Model] = true
+		seen[model.Model] = true
 	}
 	for name := range byName {
 		if !seen[name] {
