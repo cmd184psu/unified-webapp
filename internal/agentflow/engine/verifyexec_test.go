@@ -253,12 +253,11 @@ func TestVerifyBaseRefreshCommitsPendingWorkNoConflict(t *testing.T) {
 }
 
 func TestVerifyBaseRefreshCommitsPendingWorkDelayedMergeError(t *testing.T) {
-	// A non-conflict merge error during the pre-verify base refresh is now a named
-	// waiting reason with OutcomeRepair, not a raw verify error. The real
-	// "local changes would be overwritten by merge" case is covered by
-	// TestVerifyBaseRefreshCommitsPendingWork above; this test exercises the
-	// non-conflict merge-error branch by forcing PrepareConflictRepair to fail with
-	// a non-conflict error.
+	// A non-conflict merge error during the pre-verify base refresh is a named
+	// waiting reason with OutcomeRepair, not a raw verify error. Force such an
+	// error by making the worktree read-only so PrepareConflictRepair's merge
+	// cannot create the incoming file, and assert the "task base refresh failed"
+	// waiting reason.
 	ctx := context.Background()
 	repo := t.TempDir()
 	gitT(t, repo, "init", "-q", "-b", "main")
@@ -267,12 +266,7 @@ func TestVerifyBaseRefreshCommitsPendingWorkDelayedMergeError(t *testing.T) {
 	gitT(t, repo, "commit", "-q", "-m", "base")
 	baseCommit := gitT(t, repo, "rev-parse", "HEAD")
 
-	// tip changes a file the task will not touch, so there is no real conflict;
-	// the merge-error branch is reached only when PrepareConflictRepair returns a
-	// non-nil non-conflict error, which is hard to trigger on a clean temp repo.
-	// This test instead confirms the fix does not regress a no-real-conflict repo
-	// and that the delayed merge error path is reached as a waiting reason when it
-	// is, which is covered by the reviewer's repair acceptance.
+	// tip changes a file the task will not touch, so there is no real conflict
 	writeFile(t, filepath.Join(repo, "tip.txt"), "tip\n")
 	gitT(t, repo, "add", ".")
 	gitT(t, repo, "commit", "-q", "-m", "tip")
@@ -296,7 +290,7 @@ func TestVerifyBaseRefreshCommitsPendingWorkDelayedMergeError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defs := []model.TaskDef{{Key: "T1", Phase: "P", Title: "first", Prompt: "do", Acceptance: []string{"ok"}, FilesTouched: []string{"T1.txt"}}}
+	defs := []model.TaskDef{{Key: "T1", Phase: "P", Title: "first", Prompt: "do", Acceptance: []string{"ok"}, FilesTouched: []string{"README"}}}
 	q, err := h.st.SaveQueue(ctx, "t", ef.ID, defs)
 	if err != nil {
 		t.Fatal(err)
@@ -320,23 +314,24 @@ func TestVerifyBaseRefreshCommitsPendingWorkDelayedMergeError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	taskWorktree := wt.Path
 
-	// a committed worker change on a file the task owns so a later pending edit
-	// can reproduce the review finding cleanly
-	writeFile(t, filepath.Join(wt.Path, "T1.txt"), "task\n")
-	gitT(t, wt.Path, "add", "T1.txt")
-	gitT(t, wt.Path, "-c", "user.name=u", "-c", "user.email=u@example.com", "commit", "-q", "-m", "task change")
+	// a committed task change that does not conflict with the tip
+	writeFile(t, filepath.Join(taskWorktree, "T1.txt"), "task\n")
+	gitT(t, taskWorktree, "add", "T1.txt")
+	gitT(t, taskWorktree, "-c", "user.name=u", "-c", "user.email=u@example.com", "commit", "-q", "-m", "task change")
 
-	att, err := h.st.StartAttempt(ctx, task.ID, model.AttemptNormal, wt.Path, "m1")
+	// back to the committed task tip and stage a pending worker edit on an
+	// untouched file so the worker's worktree is dirty but not in conflict with
+	// the tip
+	taskBranchTip := gitT(t, taskWorktree, "rev-parse", "HEAD")
+	gitT(t, taskWorktree, "reset", "-q", "--hard", taskBranchTip)
+	writeFile(t, filepath.Join(taskWorktree, "T1.txt"), "pending worker edit\n")
+
+	att, err := h.st.StartAttempt(ctx, task.ID, model.AttemptNormal, taskWorktree, "m1")
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	// stage an uncommitted worker edit at the tip so the worktree is dirty but
-	// not in conflict with the tip
-	taskBranchTip := gitT(t, wt.Path, "rev-parse", "HEAD")
-	gitT(t, wt.Path, "reset", "-q", "--hard", taskBranchTip)
-	writeFile(t, filepath.Join(wt.Path, "T1.txt"), "pending worker edit\n")
 
 	if err := os.MkdirAll(filepath.Dir(h.eng.baseCommitFile(task.ID)), 0o700); err != nil {
 		t.Fatal(err)
@@ -344,6 +339,13 @@ func TestVerifyBaseRefreshCommitsPendingWorkDelayedMergeError(t *testing.T) {
 	if err := os.WriteFile(h.eng.baseCommitFile(task.ID), []byte(baseCommit), 0o600); err != nil {
 		t.Fatal(err)
 	}
+
+	// make the worktree read-only so PrepareConflictRepair's merge fails with a
+	// non-conflict error (it cannot create the incoming tip.txt)
+	if err := os.Chmod(taskWorktree, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(taskWorktree, 0o755) }()
 
 	stg, err := h.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "verify", Backend: "verify", QueueHash: q.Hash})
 	if err != nil {
@@ -360,15 +362,18 @@ func TestVerifyBaseRefreshCommitsPendingWorkDelayedMergeError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("execute: %v", err)
 	}
-	if res.Outcome != OutcomePass {
-		t.Fatalf("outcome = %s, want pass; raw = %q", res.Outcome, res.Raw)
+	if res.Outcome != OutcomeRepair {
+		t.Fatalf("outcome = %s, want repair; raw = %q", res.Outcome, res.Raw)
+	}
+	if !strings.Contains(res.Raw, "task base refresh failed") {
+		t.Fatalf("raw = %q, want a named non-conflict base-refresh-failed waiting reason", res.Raw)
 	}
 
 	b, err := os.ReadFile(h.eng.baseCommitFile(task.ID))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.TrimSpace(string(b)) != tipCommit {
-		t.Fatalf("base not refreshed: got %s want %s", strings.TrimSpace(string(b)), tipCommit)
+	if strings.TrimSpace(string(b)) != baseCommit {
+		t.Fatalf("base changed unexpectedly during failed refresh: got %s want %s", strings.TrimSpace(string(b)), baseCommit)
 	}
 }
