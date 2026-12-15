@@ -167,6 +167,7 @@ var api = {
   acceptPeer: (p) => send("POST", "/api/peers/accept", p),
   moveWork: (name, body) => send("POST", `/api/peers/${enc(name)}/delegate`, body),
   revokePeer: (name) => send("DELETE", `/api/peers/${enc(name)}`),
+  syncBackends: (name, body, o2) => send("POST", `/api/peers/${enc(name)}/backends/sync`, body, o2),
   modelStats: (project = "") => get(`/api/stats/models${project ? `?project=${enc(project)}` : ""}`),
   strikeHistory: (project = "", limit = 50) => get(`/api/strikes?limit=${limit}${project ? `&project=${enc(project)}` : ""}`),
   installs: (backend) => get(`/api/backends/${enc(backend)}/installs`),
@@ -3843,6 +3844,8 @@ var defaultBackendsDeps = () => ({
   addFamily: api.addFamily,
   renameFamily: api.renameFamily,
   deleteFamily: api.deleteFamily,
+  peers: api.peers,
+  syncBackends: api.syncBackends,
   notify: (m) => void showToast6(m, "success"),
   confirm: (m, label = "Confirm") => confirmDialog6(m, { confirmLabel: label })
 });

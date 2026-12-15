@@ -44,8 +44,6 @@ func TestPeerBackendsSyncDryRun(t *testing.T) {
 	if err := eb.st.AddFamily(ctx, "test", "oldfam"); err != nil {
 		t.Fatalf("addfamily: %v", err)
 	}
-	famNames, _ := eb.st.ListFamilyNames(ctx)
-	t.Logf("families after add: %v", famNames)
 	if err := eb.st.CreateBackend(ctx, "test", store.Backend{
 		Name: "upd", Host: "http://old.example", APIType: "ollama", Slots: 5,
 		Models: []store.BackendModel{{Model: "m1", Family: "oldfam"}},
@@ -96,7 +94,7 @@ func TestPeerBackendsSyncDryRun(t *testing.T) {
 		t.Fatalf("dry run changed upd host: %s", b.Host)
 	}
 	names, _ := eb.st.ListFamilyNames(ctx)
-	if containsStr(names, "fam1") {
+	if contains(names, "fam1") {
 		t.Fatal("dry run added family")
 	}
 }
@@ -114,8 +112,6 @@ func TestPeerBackendsSyncApply(t *testing.T) {
 	if err := eb.st.AddFamily(ctx, "test", "oldfam"); err != nil {
 		t.Fatalf("addfamily: %v", err)
 	}
-	famNames, _ := eb.st.ListFamilyNames(ctx)
-	t.Logf("families after add: %v", famNames)
 	if err := eb.st.CreateBackend(ctx, "test", store.Backend{
 		Name: "upd", Host: "http://old.example", APIType: "ollama", Slots: 5,
 		Models: []store.BackendModel{{Model: "m1", Family: "oldfam"}},
@@ -138,7 +134,6 @@ func TestPeerBackendsSyncApply(t *testing.T) {
 		"dry_run":  false,
 	}
 	code, plan := postPeerBackendSync(t, srvB, keyAtoB, body)
-	t.Logf("apply plan=%+v", plan)
 	if code != http.StatusOK {
 		t.Fatalf("status %d", code)
 	}
@@ -164,7 +159,7 @@ func TestPeerBackendsSyncApply(t *testing.T) {
 		t.Fatalf("newb models = %v", nb.Models)
 	}
 	names, _ := eb.st.ListFamilyNames(ctx)
-	if !containsStr(names, "fam1") {
+	if !contains(names, "fam1") {
 		t.Fatalf("families = %v", names)
 	}
 
@@ -220,8 +215,7 @@ func TestPeerBackendsSyncPreserves(t *testing.T) {
 		},
 		"dry_run": false,
 	}
-	code, plan := postPeerBackendSync(t, srvB, keyAtoB, body)
-	t.Logf("plan=%+v", plan)
+	code, _ := postPeerBackendSync(t, srvB, keyAtoB, body)
 	if code != http.StatusOK {
 		t.Fatalf("status %d", code)
 	}
@@ -330,7 +324,7 @@ func TestPeerBackendsSyncAuth(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	resp, _ := http.DefaultClient.Do(req)
 	resp.Body.Close()
-	if resp.StatusCode < 400 {
+	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("unauth status %d", resp.StatusCode)
 	}
 
@@ -339,7 +333,7 @@ func TestPeerBackendsSyncAuth(t *testing.T) {
 	p.Enabled = false
 	_ = eb.st.UpsertPeer(ctx, p)
 	code, _ := postPeerBackendSync(t, srvB, keyAtoB, body)
-	if code < 400 {
+	if code != http.StatusForbidden {
 		t.Fatalf("disabled status %d", code)
 	}
 
@@ -399,8 +393,4 @@ func containsSkipped(list []peerBackendSyncSkipped, name string) bool {
 		}
 	}
 	return false
-}
-
-func containsStr(list []string, v string) bool {
-	return contains(list, v)
 }
