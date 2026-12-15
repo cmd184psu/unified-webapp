@@ -64,7 +64,7 @@ export type BackendsDeps = Pick<
   typeof api,
   'backends' | 'backendUsage' | 'createBackend' | 'probeBackend' | 'patchBackend' | 'retireBackend' | 'enableBackend' | 'deleteBackend' | 'rests' | 'wakeModel' | 'holds' | 'setHold' | 'checkModels' | 'checkStatus' | 'checkReviewers' | 'evalStatus' | 'extendWindows' | 'candidates' | 'appendCandidates' | 'putCandidates' |
    'projects' | 'limits' | 'putLimits' | 'settings' | 'listFamilies' | 'addFamily' | 'renameFamily' | 'deleteFamily'
-> & { notify(message: string): void; confirm(message: string, confirmLabel?: string): Promise<boolean> };
+> & { peers?: typeof api.peers; syncBackends?: typeof api.syncBackends; notify(message: string): void; confirm(message: string, confirmLabel?: string): Promise<boolean> };
 
 export const defaultBackendsDeps = (): BackendsDeps => ({
   backends: api.backends,
@@ -95,6 +95,8 @@ export const defaultBackendsDeps = (): BackendsDeps => ({
    addFamily: api.addFamily,
    renameFamily: api.renameFamily,
    deleteFamily: api.deleteFamily,
+    peers: api.peers,
+    syncBackends: api.syncBackends,
   notify: (m) => void showToast(m, 'success'),
   confirm: (m, label = 'Confirm') => confirmDialog(m, { confirmLabel: label }),
 });
