@@ -205,7 +205,6 @@ func (a *API) Register(m muxer) {
 	a.registerPeerVisibility(mux)
 	a.registerPeerResults(mux)
 	a.registerPeerSeats(mux)
-	a.registerPeerBackends(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 	})

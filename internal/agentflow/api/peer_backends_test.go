@@ -459,6 +459,7 @@ func TestPeerBackendsSyncToPeerExclusions(t *testing.T) {
 	}{
 		{"loopb", "http://127.0.0.1:11434"},
 		{"localh", "http://localhost:11434"},
+		{"priv", "http://192.168.1.20:11434"},
 	} {
 		if err := ea.st.CreateBackend(ctx, "test", store.Backend{
 			Name: tc.name, Host: tc.host, APIType: "ollama", Slots: 1,
@@ -478,7 +479,7 @@ func TestPeerBackendsSyncToPeerExclusions(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("status %d", code)
 	}
-	for _, name := range []string{"seatapi", "seatname", "smoke-foo", "loopb", "localh"} {
+	for _, name := range []string{"seatapi", "seatname", "smoke-foo", "loopb", "localh", "priv"} {
 		if !containsSkipped(plan.Skipped, name) {
 			t.Fatalf("missing skipped %s: %v", name, plan.Skipped)
 		}
@@ -489,7 +490,7 @@ func TestPeerBackendsSyncToPeerExclusions(t *testing.T) {
 		}
 	}
 	// excluded names must not appear in forwarded results
-	for _, name := range []string{"seatapi", "seatname", "smoke-foo", "loopb", "localh"} {
+	for _, name := range []string{"seatapi", "seatname", "smoke-foo", "loopb", "localh", "priv"} {
 		if contains(plan.Create, name) || containsUpdate(plan.Update, name) || contains(plan.Same, name) {
 			t.Fatalf("excluded %s leaked into plan: %+v", name, plan)
 		}

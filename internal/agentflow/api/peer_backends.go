@@ -11,9 +11,6 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
-func (a *API) registerPeerBackends(mux muxer) {
-}
-
 // peerBackendSyncItem is one backend in a peer sync request: the full
 // BackendView plus a write-only API key.
 type peerBackendSyncItem struct {
@@ -495,11 +492,14 @@ func isLocalHostAddress(raw string) bool {
 	if strings.EqualFold(host, "localhost") {
 		return true
 	}
+	if strings.HasSuffix(strings.ToLower(host), ".local") {
+		return true
+	}
 	ip := net.ParseIP(host)
 	if ip == nil {
 		return false
 	}
-	return ip.IsLoopback() || ip.IsUnspecified()
+	return ip.IsLoopback() || ip.IsUnspecified() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()
 }
 
 func peerModelsChanged(in []BackendModelView, existing []store.BackendModel) bool {
