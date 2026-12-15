@@ -12,7 +12,6 @@ import (
 )
 
 func (a *API) registerPeerBackends(mux muxer) {
-	mux.HandleFunc("POST /api/peer/backends/sync", a.peerBackendsSync)
 	mux.HandleFunc("POST /api/peers/{name}/backends/sync", a.peerBackendsSyncToPeer)
 }
 
