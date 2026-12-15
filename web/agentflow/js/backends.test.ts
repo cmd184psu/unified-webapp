@@ -986,11 +986,9 @@ test('SYNC5: include-keys toggle defaults off', async () => {
     await flush();
     button(t.host, 'Sync to node').click();
     await flush();
-    const toggle = byField(body as unknown as FakeEl, 'include-keys');
-    ok(!(toggle as unknown as { checked: boolean }).checked, 'toggle defaults off (hyphen)');
-    const toggle2 = byField(body as unknown as FakeEl, 'include_keys');
-    ok(!(toggle2 as unknown as { checked: boolean }).checked, 'toggle defaults off (underscore)');
-    ok((toggle.getAttribute('title') || toggle2.getAttribute('title') || '').toLowerCase().includes('copied'), 'tooltip');
+    const toggle = byField(body as unknown as FakeEl, 'include_keys');
+    ok(!(toggle as unknown as { checked: boolean }).checked, 'toggle defaults off');
+    ok((toggle.getAttribute('title') || '').toLowerCase().includes('copied'), 'tooltip');
     stop();
   } finally {
     stub.restore();

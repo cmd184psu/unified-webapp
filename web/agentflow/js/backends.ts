@@ -453,14 +453,10 @@ export class BackendsView {
   private openSyncModal(): void {
     const peers = this.pairedEnabledPeers();
     const peerSelect = selectInput('peer', peers.map((p): [string, string] => [p.name, p.name]), peers[0]?.name ?? '');
-    const includeKeys = checkbox('include-keys', false);
-    // The toggle is found under both field names; the body field is include_keys.
+    const includeKeys = checkbox('include_keys', false);
     const toggleInput = includeKeys.firstChild as HTMLInputElement;
-    toggleInput.setAttribute('name', 'include_keys');
-    toggleInput.setAttribute('data-field', 'include_keys');
     const tooltip = 'Keys are copied to that node';
     includeKeys.setAttribute('title', tooltip);
-    toggleInput.setAttribute('title', tooltip);
     const planHost = h('div', { class: 'sync-plan-host', attrs: { 'data-role': 'sync-plan' } });
     let previewed = false;
     const disableApply = (): void => {
