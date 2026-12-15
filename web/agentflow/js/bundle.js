@@ -167,6 +167,7 @@ var api = {
   acceptPeer: (p) => send("POST", "/api/peers/accept", p),
   moveWork: (name, body) => send("POST", `/api/peers/${enc(name)}/delegate`, body),
   revokePeer: (name) => send("DELETE", `/api/peers/${enc(name)}`),
+  syncBackends: (name, body, o2) => send("POST", `/api/peers/${enc(name)}/backends/sync`, body, o2),
   modelStats: (project = "") => get(`/api/stats/models${project ? `?project=${enc(project)}` : ""}`),
   strikeHistory: (project = "", limit = 50) => get(`/api/strikes?limit=${limit}${project ? `&project=${enc(project)}` : ""}`),
   installs: (backend) => get(`/api/backends/${enc(backend)}/installs`),

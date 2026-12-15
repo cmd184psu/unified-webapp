@@ -24,9 +24,9 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
   mod
 ));
 
-// node_modules/react/cjs/react.production.min.js
+// ../../../../../../node_modules/react/cjs/react.production.min.js
 var require_react_production_min = __commonJS({
-  "node_modules/react/cjs/react.production.min.js"(exports) {
+  "../../../../../../node_modules/react/cjs/react.production.min.js"(exports) {
     "use strict";
     var l = /* @__PURE__ */ Symbol.for("react.element");
     var n = /* @__PURE__ */ Symbol.for("react.portal");
@@ -297,9 +297,9 @@ var require_react_production_min = __commonJS({
   }
 });
 
-// node_modules/react/index.js
+// ../../../../../../node_modules/react/index.js
 var require_react = __commonJS({
-  "node_modules/react/index.js"(exports, module) {
+  "../../../../../../node_modules/react/index.js"(exports, module) {
     "use strict";
     if (true) {
       module.exports = require_react_production_min();
@@ -309,9 +309,9 @@ var require_react = __commonJS({
   }
 });
 
-// node_modules/scheduler/cjs/scheduler.production.min.js
+// ../../../../../../node_modules/scheduler/cjs/scheduler.production.min.js
 var require_scheduler_production_min = __commonJS({
-  "node_modules/scheduler/cjs/scheduler.production.min.js"(exports) {
+  "../../../../../../node_modules/scheduler/cjs/scheduler.production.min.js"(exports) {
     "use strict";
     function f(a, b) {
       var c = a.length;
@@ -562,9 +562,9 @@ var require_scheduler_production_min = __commonJS({
   }
 });
 
-// node_modules/scheduler/index.js
+// ../../../../../../node_modules/scheduler/index.js
 var require_scheduler = __commonJS({
-  "node_modules/scheduler/index.js"(exports, module) {
+  "../../../../../../node_modules/scheduler/index.js"(exports, module) {
     "use strict";
     if (true) {
       module.exports = require_scheduler_production_min();
@@ -574,9 +574,9 @@ var require_scheduler = __commonJS({
   }
 });
 
-// node_modules/react-dom/cjs/react-dom.production.min.js
+// ../../../../../../node_modules/react-dom/cjs/react-dom.production.min.js
 var require_react_dom_production_min = __commonJS({
-  "node_modules/react-dom/cjs/react-dom.production.min.js"(exports) {
+  "../../../../../../node_modules/react-dom/cjs/react-dom.production.min.js"(exports) {
     "use strict";
     var aa = require_react();
     var ca = require_scheduler();
@@ -7179,9 +7179,9 @@ var require_react_dom_production_min = __commonJS({
   }
 });
 
-// node_modules/react-dom/index.js
+// ../../../../../../node_modules/react-dom/index.js
 var require_react_dom = __commonJS({
-  "node_modules/react-dom/index.js"(exports, module) {
+  "../../../../../../node_modules/react-dom/index.js"(exports, module) {
     "use strict";
     function checkDCE() {
       if (typeof __REACT_DEVTOOLS_GLOBAL_HOOK__ === "undefined" || typeof __REACT_DEVTOOLS_GLOBAL_HOOK__.checkDCE !== "function") {
@@ -7205,9 +7205,9 @@ var require_react_dom = __commonJS({
   }
 });
 
-// node_modules/react-dom/client.js
+// ../../../../../../node_modules/react-dom/client.js
 var require_client = __commonJS({
-  "node_modules/react-dom/client.js"(exports) {
+  "../../../../../../node_modules/react-dom/client.js"(exports) {
     "use strict";
     var m = require_react_dom();
     if (true) {
@@ -7236,9 +7236,9 @@ var require_client = __commonJS({
   }
 });
 
-// node_modules/react/cjs/react-jsx-runtime.production.min.js
+// ../../../../../../node_modules/react/cjs/react-jsx-runtime.production.min.js
 var require_react_jsx_runtime_production_min = __commonJS({
-  "node_modules/react/cjs/react-jsx-runtime.production.min.js"(exports) {
+  "../../../../../../node_modules/react/cjs/react-jsx-runtime.production.min.js"(exports) {
     "use strict";
     var f = require_react();
     var k = /* @__PURE__ */ Symbol.for("react.element");
@@ -7261,9 +7261,9 @@ var require_react_jsx_runtime_production_min = __commonJS({
   }
 });
 
-// node_modules/react/jsx-runtime.js
+// ../../../../../../node_modules/react/jsx-runtime.js
 var require_jsx_runtime = __commonJS({
-  "node_modules/react/jsx-runtime.js"(exports, module) {
+  "../../../../../../node_modules/react/jsx-runtime.js"(exports, module) {
     "use strict";
     if (true) {
       module.exports = require_react_jsx_runtime_production_min();
@@ -7277,14 +7277,14 @@ var require_jsx_runtime = __commonJS({
 var import_react13 = __toESM(require_react());
 var import_client = __toESM(require_client());
 
-// node_modules/react-router-dom/dist/index.js
+// ../../../../../../node_modules/react-router-dom/dist/index.js
 var React2 = __toESM(require_react());
 var ReactDOM = __toESM(require_react_dom());
 
-// node_modules/react-router/dist/index.js
+// ../../../../../../node_modules/react-router/dist/index.js
 var React = __toESM(require_react());
 
-// node_modules/@remix-run/router/dist/router.js
+// ../../../../../../node_modules/@remix-run/router/dist/router.js
 function _extends() {
   return _extends = Object.assign ? Object.assign.bind() : function(n) {
     for (var e = 1; e < arguments.length; e++) {
@@ -7886,7 +7886,7 @@ var validMutationMethods = new Set(validMutationMethodsArr);
 var validRequestMethodsArr = ["get", ...validMutationMethodsArr];
 var validRequestMethods = new Set(validRequestMethodsArr);
 
-// node_modules/react-router/dist/index.js
+// ../../../../../../node_modules/react-router/dist/index.js
 function _extends2() {
   return _extends2 = Object.assign ? Object.assign.bind() : function(n) {
     for (var e = 1; e < arguments.length; e++) {
@@ -8582,7 +8582,7 @@ function createRoutesFromChildren(children, parentPath) {
   return routes;
 }
 
-// node_modules/react-router-dom/dist/index.js
+// ../../../../../../node_modules/react-router-dom/dist/index.js
 function _extends3() {
   return _extends3 = Object.assign ? Object.assign.bind() : function(n) {
     for (var e = 1; e < arguments.length; e++) {
