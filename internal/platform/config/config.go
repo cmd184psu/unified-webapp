@@ -37,6 +37,7 @@ type Config struct {
 	Sampler      SamplerConfig        `json:"sampler"`
 	Haproxy      HaproxyConfig        `json:"haproxy"`
 	Agentflow    AgentflowConfig      `json:"agentflow"`
+	Termsvc      TermsvcConfig        `json:"termsvc"`
 	Botchat      botchatconfig.Config `json:"botchat"`
 
 	// configPath is the absolute path Load read this Config from (empty when
@@ -441,6 +442,22 @@ type IssueTrackerDefaultUser struct {
 	Email string `json:"email"`
 }
 
+// Termsvc defaults (FR-7).
+const (
+	DefaultTermsvcMaxSessions = 64
+	DefaultRingBytes          = 256 << 10 // 256 KiB
+)
+
+// TermsvcConfig holds configuration specific to the termsvc module.
+type TermsvcConfig struct {
+	StaticDir   string `json:"static_dir"`
+	SocketPath  string `json:"socket_path"`
+	DataDir     string `json:"data_dir"`
+	HomesRoot   string `json:"homes_root"`
+	MaxSessions int    `json:"max_sessions"`
+	RingBytes   int64  `json:"ring_bytes"`
+}
+
 // Certmachine defaults (FR-1).
 const (
 	DefaultCertValidityDays = 365
@@ -737,6 +754,12 @@ func DefaultConfig() *Config {
 			DataDir:           "./data/agentflow",
 			SSEMaxSubscribers: DefaultSSEMaxSubscribers,
 		},
+		Termsvc: TermsvcConfig{
+			StaticDir:   "./web/termsvc",
+			DataDir:     "./data/termsvc",
+			MaxSessions: DefaultTermsvcMaxSessions,
+			RingBytes:   DefaultRingBytes,
+		},
 		Botchat: botchatconfig.Config{
 			DataDir: "/opt/unified-webapp/data/botchat",
 			Chat:    botchatconfig.ChatConfig{MessageRetentionDays: 7},
@@ -853,10 +876,16 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	normalizeHaproxy(&cfg.Haproxy)
+	if err := normalizeTermsvc(&cfg.Termsvc); err != nil {
+		return nil, err
+	}
 	if err := expandSmbeditPaths(&cfg.Smbedit); err != nil {
 		return nil, err
 	}
 	if err := expandAgentflowPaths(&cfg.Agentflow); err != nil {
+		return nil, err
+	}
+	if err := expandTermsvcPaths(&cfg.Termsvc); err != nil {
 		return nil, err
 	}
 	if cfg.Botchat.DataDir == "" {
@@ -1162,6 +1191,23 @@ func expandAgentflowPaths(a *AgentflowConfig) error {
 	return nil
 }
 
+func expandTermsvcPaths(t *TermsvcConfig) error {
+	var err error
+	if t.StaticDir, err = ExpandPath(t.StaticDir); err != nil {
+		return err
+	}
+	if t.SocketPath, err = ExpandPath(t.SocketPath); err != nil {
+		return err
+	}
+	if t.DataDir, err = ExpandPath(t.DataDir); err != nil {
+		return err
+	}
+	if t.HomesRoot, err = ExpandPath(t.HomesRoot); err != nil {
+		return err
+	}
+	return nil
+}
+
 // normalizeCertmachine is the single validation point for
 // default_validity_days and expiry_warn_days (FR-1). Zero means "unset" and
 // takes the default; negative is an operator error and is rejected, naming
@@ -1259,6 +1305,26 @@ func normalizeUtuber(u *UtuberConfig) error {
 	}
 	if u.PythonBin == "" {
 		u.PythonBin = DefaultUtuberPythonBin
+	}
+	return nil
+}
+
+// normalizeTermsvc is the single validation point for the termsvc module's
+// max_sessions and ring_bytes (FR-7). Zero max_sessions means "unset" and
+// takes the default of 64; negative is an operator error and is rejected.
+// Ring bytes default if zero; negative is an operator error.
+func normalizeTermsvc(t *TermsvcConfig) error {
+	switch {
+	case t.MaxSessions < 0:
+		return fmt.Errorf("termsvc: max_sessions must be at least 0, got %d", t.MaxSessions)
+	case t.MaxSessions == 0:
+		t.MaxSessions = DefaultTermsvcMaxSessions
+	}
+	if t.RingBytes < 0 {
+		return fmt.Errorf("termsvc: ring_bytes must be at least 0, got %d", t.RingBytes)
+	}
+	if t.RingBytes == 0 {
+		t.RingBytes = DefaultRingBytes
 	}
 	return nil
 }
