@@ -179,7 +179,9 @@ func (s *Session) readLoop() {
 			for _, c := range clients {
 				c.mu.Lock()
 				if c.ready {
-					_, _ = c.w.Write(chunk)
+					if _, writeErr := c.w.Write(chunk); writeErr != nil {
+						delete(s.clients, c)
+					}
 				}
 				c.mu.Unlock()
 			}
