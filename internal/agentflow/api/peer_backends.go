@@ -12,7 +12,6 @@ import (
 )
 
 func (a *API) registerPeerBackends(mux muxer) {
-	mux.HandleFunc("POST /api/peers/{name}/backends/sync", a.peerBackendsSyncToPeer)
 }
 
 // peerBackendSyncItem is one backend in a peer sync request: the full
