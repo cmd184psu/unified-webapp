@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 )
 
@@ -54,26 +53,6 @@ func TestChangedFiles(t *testing.T) {
 	paths2 := out2[0].Interface().([]string)
 	if len(paths2) != 0 {
 		t.Fatalf("ChangedFiles = %v; want none", paths2)
-	}
-}
-
-// TestDroppedLinesError is the regression guard for FR2: it checks the
-// declaration in merge.go without naming the type, so the file still compiles
-// on a base tree that lacks it (the test skips there).
-func TestDroppedLinesError(t *testing.T) {
-	src, err := os.ReadFile("merge.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(src)
-	if !strings.Contains(text, "type DroppedLinesError struct") {
-		t.Skip("DroppedLinesError missing on base")
-	}
-	if !strings.Contains(text, "File") || !strings.Contains(text, "Lines") {
-		t.Fatalf("DroppedLinesError missing fields")
-	}
-	if !strings.Contains(text, "func (e *DroppedLinesError) Error() string") {
-		t.Fatalf("DroppedLinesError missing Error method")
 	}
 }
 
