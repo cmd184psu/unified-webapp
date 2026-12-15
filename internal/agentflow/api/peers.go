@@ -92,6 +92,7 @@ func (a *API) registerPeers(mux muxer) {
 	mux.HandleFunc("POST /api/peer/unpair", a.peerUnpair)
 	mux.HandleFunc("POST /api/peer/rotate", a.peerRotate)
 	mux.HandleFunc("GET /api/peer/status", a.peerStatus)
+	mux.HandleFunc("POST /api/peer/backends/sync", a.peerBackendsSync)
 }
 
 func (a *API) peersEnabled() bool {
