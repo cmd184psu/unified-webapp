@@ -164,7 +164,10 @@ func (r *run) loop(ctx context.Context, msgs *[]message, temp float64) (string, 
 	if r.req.Backend.APIType == OllamaAPIType {
 		base += "/v1"
 	}
-	url := base + "/chat/completions"
+	url := base
+	if !strings.HasSuffix(base, "/chat/completions") {
+		url += "/chat/completions"
+	}
 	tools := r.a.toolsFor(r.req.Role)
 	for turn := 0; turn < max; turn++ {
 		if err := ctx.Err(); err != nil {

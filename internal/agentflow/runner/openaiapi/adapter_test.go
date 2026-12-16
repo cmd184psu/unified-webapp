@@ -588,3 +588,17 @@ func TestOllamaBackendUsesTheV1EndpointWithoutAKey(t *testing.T) {
 		t.Errorf("Authorization = %q, want none", got)
 	}
 }
+
+// A backend may be stored with the full endpoint as its host (openrouter was
+// entered as .../api/v1/chat/completions); the path is not appended twice.
+func TestHostThatAlreadyNamesTheEndpointIsUsedAsIs(t *testing.T) {
+	f := newFixture(t, text("ok", "stop"))
+	req := f.req("critique", "p")
+	req.Backend.Host = f.srv.URL + "/api/v1/chat/completions/"
+	if _, err := f.a.Run(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.s.paths[0]; got != "/api/v1/chat/completions" {
+		t.Errorf("path = %q, want /api/v1/chat/completions", got)
+	}
+}
