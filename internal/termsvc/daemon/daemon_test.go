@@ -308,7 +308,7 @@ func TestDaemonTag(t *testing.T) {
 	}
 }
 
-func TestDaemonHistoryLimitsCaptureAndURLs(t *testing.T) {
+func TestDaemonHistoryLimitsCapture(t *testing.T) {
 	sock, _ := startDaemon(t)
 	c := dialDaemon(t, sock)
 	spec := proto.Spec{Name: "histsess", Argv: []string{"/bin/sh", "-c", "printf abcdefghij; sleep 30"}}
@@ -335,14 +335,7 @@ func TestDaemonHistoryLimitsCaptureAndURLs(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	waitForClientCapture(t, c, "urlsess", "longpath")
-	all, err := c.URLs(context.Background(), "urlsess", 0)
-	if err != nil || !contains(all, "http://example.com/longpath") {
-		t.Fatalf("urls = %v, err=%v", all, err)
-	}
-	truncated, err := c.URLs(context.Background(), "urlsess", 4)
-	if err != nil || len(truncated) != 0 {
-		t.Fatalf("short-history urls = %v, err=%v, want none", truncated, err)
-	}
+	waitForURL(t, c, "urlsess", "http://example.com/longpath")
 }
 
 func TestDaemonServeStopsOnContextCancel(t *testing.T) {
@@ -434,4 +427,209 @@ func contains(list []string, v string) bool {
 		}
 	}
 	return false
+}
+
+// waitForURL polls the urls reply until it holds want, and returns the URLs it saw.
+func waitForURL(t *testing.T, c *Client, name, want string) []DetectedURL {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	var got []DetectedURL
+	for time.Now().Before(deadline) {
+		var err error
+		got, err = c.URLs(context.Background(), name)
+		if err != nil {
+			t.Fatalf("urls: %v", err)
+		}
+		for _, u := range got {
+			if u.URL == want {
+				return got
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("urls never held %q; got %v", want, got)
+	return nil
+}
+
+const wrappedTestURL = "https://example.invalid/auth?code=abcdefghijklmnopqrstuvwxyz0123456789&state=xyz"
+
+// A 40-column session whose program prints the URL with real newlines every 40 columns
+// still reports the URL whole, with a timestamp.
+func TestDaemonURLPrintedWithNewlinesAt40Columns(t *testing.T) {
+	sock, _ := startDaemon(t)
+	c := dialDaemon(t, sock)
+	var script strings.Builder
+	script.WriteString("printf 'Open this URL:\\n'; ")
+	for i := 0; i < len(wrappedTestURL); i += 40 {
+		end := i + 40
+		if end > len(wrappedTestURL) {
+			end = len(wrappedTestURL)
+		}
+		script.WriteString("printf '" + wrappedTestURL[i:end] + "\\n'; ")
+	}
+	script.WriteString("sleep 30")
+	spec := proto.Spec{Name: "nl40", Cols: 40, Rows: 10, Argv: []string{"/bin/sh", "-c", script.String()}}
+	if err := c.Create(context.Background(), spec); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	got := waitForURL(t, c, "nl40", wrappedTestURL)
+	if len(got) != 1 || got[0].At.IsZero() {
+		t.Fatalf("urls = %v, want exactly the whole URL with a timestamp", got)
+	}
+}
+
+// The same URL printed in one write that the emulator wraps at 40 columns.
+func TestDaemonURLWrappedByTheEmulatorAt40Columns(t *testing.T) {
+	sock, _ := startDaemon(t)
+	c := dialDaemon(t, sock)
+	spec := proto.Spec{Name: "wrap40", Cols: 40, Rows: 10, Argv: []string{"/bin/sh", "-c", "printf 'Open this URL: " + wrappedTestURL + "'; sleep 30"}}
+	if err := c.Create(context.Background(), spec); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	waitForURL(t, c, "wrap40", wrappedTestURL)
+}
+
+// A URL that arrives in two pieces is recorded once, whole, never as a partial URL.
+func TestDaemonURLArrivingInChunksIsOneEntry(t *testing.T) {
+	sock, _ := startDaemon(t)
+	c := dialDaemon(t, sock)
+	script := "printf 'see https://example.invalid/aut'; sleep 1; printf 'h?code=abc\\n'; sleep 30"
+	spec := proto.Spec{Name: "chunks", Cols: 80, Rows: 10, Argv: []string{"/bin/sh", "-c", script}}
+	if err := c.Create(context.Background(), spec); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	got := waitForURL(t, c, "chunks", "https://example.invalid/auth?code=abc")
+	if len(got) != 1 {
+		t.Fatalf("urls = %v, want one entry", got)
+	}
+}
+
+// The list reply carries each session's URLs with timestamps.
+func TestDaemonListReplyCarriesSessionURLs(t *testing.T) {
+	sock, _ := startDaemon(t)
+	c := dialDaemon(t, sock)
+	spec := proto.Spec{Name: "listurl", Cols: 80, Rows: 10, Argv: []string{"/bin/sh", "-c", "printf 'go to http://example.invalid/x\\n'; sleep 30"}}
+	if err := c.Create(context.Background(), spec); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	waitForURL(t, c, "listurl", "http://example.invalid/x")
+	byName, err := c.ListURLs(context.Background(), "")
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	us := byName["listurl"]
+	if len(us) != 1 || us[0].URL != "http://example.invalid/x" || us[0].At.IsZero() {
+		t.Fatalf("session_urls = %v, want the URL with a timestamp", byName)
+	}
+}
+
+func TestDaemonURLsUnknownSession(t *testing.T) {
+	sock, _ := startDaemon(t)
+	c := dialDaemon(t, sock)
+	if _, err := c.URLs(context.Background(), "nope"); !errors.Is(err, proto.ErrNoSession) {
+		t.Fatalf("urls error = %v, want ErrNoSession", err)
+	}
+}
+func pad(s string, width int) string { return s + strings.Repeat(" ", width-len(s)) }
+
+// A short, space-padded row that ends in a URL must not be glued to the following
+// row, while a URL that wraps across full-width rows still rejoins into one row.
+func TestRejoinWrappedLinesSpacePaddedRows(t *testing.T) {
+	short := "see https://example.invalid/short"
+	paddedShort := pad(short, 40)
+	rows := rejoinWrappedLines(paddedShort+"\nhttps://example.invalid/other", 40)
+	if len(rows) != 2 || rows[0] != short {
+		t.Fatalf("rows = %v, want [%q, ...]", rows, short)
+	}
+
+	line := "Open this URL: " + "https://example.invalid/auth?code=abcdefghijklmnopqrstuvwxyz0123456789"
+	var chunks []string
+	for i := 0; i < len(line); i += 40 {
+		end := i + 40
+		if end > len(line) {
+			end = len(line)
+		}
+		chunks = append(chunks, pad(line[i:end], 40))
+	}
+	got := rejoinWrappedLines(strings.Join(chunks, "\n"), 40)
+	if len(got) != 1 || got[0] != line {
+		t.Fatalf("rows = %v, want [%q]", got, line)
+	}
+}
+
+func TestDetectURLsJoinsFullWidthRowsOfAnOpenURL(t *testing.T) {
+	url := "https://example.invalid/auth?code=abcdefghijklmnopqrstuvwxyz"
+	line := "Open this URL: " + url
+	var rows []string
+	for i := 0; i < len(line); i += 40 {
+		end := i + 40
+		if end > len(line) {
+			end = len(line)
+		}
+		rows = append(rows, pad(line[i:end], 40))
+	}
+	got := DetectURLs(strings.Join(rows, "\n"), 40)
+	if len(got) != 1 || got[0] != url {
+		t.Fatalf("urls = %v, want [%s]", got, url)
+	}
+}
+
+func TestDetectURLsDoesNotJoinAnOrdinaryFullRow(t *testing.T) {
+	full := strings.Repeat("x", 40)
+	text := full + "\n" + pad("https://example.invalid/a", 40)
+	got := DetectURLs(text, 40)
+	if len(got) != 1 || got[0] != "https://example.invalid/a" {
+		t.Fatalf("urls = %v, want only the URL on the second row", got)
+	}
+}
+
+func TestDetectURLsKeepsDistinctURLsAndOrder(t *testing.T) {
+	text := "https://a.invalid/x https://a.invalid/xy\nhttps://a.invalid/x"
+	got := DetectURLs(text, 0)
+	if len(got) != 2 || got[0] != "https://a.invalid/x" || got[1] != "https://a.invalid/xy" {
+		t.Fatalf("urls = %v, want x then xy once each", got)
+	}
+}
+
+func TestURLTrackerKeepsTheLatestAndUpdatesTimes(t *testing.T) {
+	tr := NewURLTracker(2)
+	t0 := time.Unix(1000, 0)
+	tr.Observe("https://a.invalid/1 https://a.invalid/2", 0, t0)
+	tr.Observe("https://a.invalid/1", 0, t0.Add(time.Second))
+	tr.Observe("https://a.invalid/3", 0, t0.Add(2*time.Second))
+	got := tr.URLs()
+	if len(got) != 2 || got[0].URL != "https://a.invalid/1" || !got[0].At.Equal(t0.Add(time.Second)) || got[1].URL != "https://a.invalid/3" {
+		t.Fatalf("urls = %v, want 1 (seen again at +1s) then 3, the oldest dropped", got)
+	}
+}
+
+func TestURLTrackerReplacesAPartialURLByTheWholeOne(t *testing.T) {
+	tr := NewURLTracker(0)
+	t0 := time.Unix(1000, 0)
+	tr.Observe("see https://example.invalid/aut", 0, t0)
+	tr.Observe("see https://example.invalid/auth?code=abc", 0, t0.Add(time.Second))
+	got := tr.URLs()
+	if len(got) != 1 || got[0].URL != "https://example.invalid/auth?code=abc" {
+		t.Fatalf("urls = %v, want only the whole URL", got)
+	}
+}
+
+func TestURLTrackerKeepsTwoDistinctURLsBothOnScreen(t *testing.T) {
+	tr := NewURLTracker(0)
+	tr.Observe("https://a.invalid/x https://a.invalid/xy", 0, time.Unix(1000, 0))
+	if got := tr.URLs(); len(got) != 2 {
+		t.Fatalf("urls = %v, want both", got)
+	}
+}
+
+// A program that prints a URL and exits at once still has that URL recorded, because
+// the final scan runs when the pty reaches EOF.
+func TestDaemonURLPrintedJustBeforeExit(t *testing.T) {
+	sock, _ := startDaemon(t)
+	c := dialDaemon(t, sock)
+	spec := proto.Spec{Name: "lasturl", Cols: 80, Rows: 10, Argv: []string{"/bin/sh", "-c", "printf 'https://example.invalid/last\\n'"}}
+	if err := c.Create(context.Background(), spec); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	waitForURL(t, c, "lasturl", "https://example.invalid/last")
 }
