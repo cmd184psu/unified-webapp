@@ -145,3 +145,34 @@ func TestSeatsManagedRestingStatus(t *testing.T) {
 		t.Fatalf("list state = %q", lst[0].State)
 	}
 }
+
+// UNIFIED-136: creating a managed seat stores its backend, but the backend's
+// lane was only registered by the next server restart (SyncLanes ran at boot
+// and on a verify_slots change), so work sent to the new seat's backend had
+// no lane until then. The manager now asks for a lane sync after storing the
+// backend, and the backend must already exist when it does.
+func TestSeatsManagedCreateRegistersTheBackendLane(t *testing.T) {
+	st, _ := store.Open(t.TempDir() + "/t.db")
+	defer st.Close()
+	fake := &mux.Fake{}
+	defer fake.KillAll()
+	var synced []bool
+	sm := &SeatManager{
+		Store: st, Mux: func(context.Context) (mux.Multiplexer, error) { return fake, nil }, Backoff: 0,
+		SyncLanes: func(ctx context.Context) error {
+			_, err := st.GetBackend(ctx, "lanes-b")
+			synced = append(synced, err == nil)
+			return nil
+		},
+	}
+	seat := store.Seat{Callsign: "lanes", Provider: "p", Command: []string{"/bin/echo", "hi"}, Workdir: t.TempDir(), Backend: "lanes-b", Profile: "freebuff", Session: "lanes-s", DesiredState: "stopped"}
+	if _, err := sm.Create(context.Background(), "local", seat); err != nil {
+		t.Fatal(err)
+	}
+	if len(synced) != 1 {
+		t.Fatalf("lane sync ran %d times after Create, want 1", len(synced))
+	}
+	if !synced[0] {
+		t.Error("lane sync ran before the seat's backend was stored")
+	}
+}

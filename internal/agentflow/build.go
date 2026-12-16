@@ -214,6 +214,7 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		Mux:     seatMuxFactory(st),
 		Backoff: seatBackoff,
 		Actor:   "system",
+		SyncLanes: eng.SyncLanes,
 	}
 	_ = seatMgr.AdoptExisting(context.Background(), "local")
 

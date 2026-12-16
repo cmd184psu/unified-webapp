@@ -21,6 +21,10 @@ type SeatManager struct {
 	Clock   func() time.Time
 	Backoff time.Duration
 	Actor   string
+
+	// SyncLanes registers the lanes of backends the manager creates, so a new
+	// seat is usable without a restart (UNIFIED-136). Nil skips it.
+	SyncLanes func(ctx context.Context) error
 }
 
 type ManagedSeat struct {
@@ -303,6 +307,9 @@ func (m *SeatManager) Create(ctx context.Context, args ...interface{}) (ManagedS
 		Models:  []store.BackendModel{{Model: s.Profile}},
 	}
 	_ = m.Store.CreateBackend(ctx, m.actor(), backend)
+	if m.SyncLanes != nil {
+		_ = m.SyncLanes(ctx)
+	}
 	m.ensureProfile(ctx, s.Profile)
 	if err := m.Store.CreateSeat(ctx, m.actor(), s); err != nil {
 		return ManagedSeat{}, err
