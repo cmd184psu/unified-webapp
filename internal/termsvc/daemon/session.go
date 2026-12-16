@@ -86,6 +86,7 @@ func Start(spec proto.Spec, ringBytes int) (*Session, error) {
 		clients: map[*attachClient]struct{}{},
 	}
 	go s.readLoop()
+	go s.replyLoop()
 	go s.waitLoop()
 	return s, nil
 }
@@ -213,6 +214,8 @@ func (s *Session) detach(c *attachClient) {
 
 func (s *Session) readLoop() {
 	defer s.pty.Close()
+	// Ending the emulator ends replyLoop; the screen stays readable.
+	defer s.VT.Close()
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := s.pty.Read(buf)
@@ -243,6 +246,37 @@ func (s *Session) readLoop() {
 			text, width := s.VT.String(), s.VT.Width()
 			s.mu.Unlock()
 			s.URLs.Observe(text, width, time.Now())
+			return
+		}
+	}
+}
+
+// replyLoop carries what the emulator answers to a terminal query (colours, cursor position,
+// device attributes) back to the program, as a real terminal does. The emulator writes those
+// answers to a pipe that blocks until someone reads it; unread, its Write would hold the
+// session lock for ever and freeze every capture, status and send. Answers queue on a
+// bounded channel and are dropped when the program is not reading its input, so the emulator
+// is never made to wait for the program.
+func (s *Session) replyLoop() {
+	replies := make(chan []byte, 64)
+	go func() {
+		for r := range replies {
+			s.writeMu.Lock()
+			_, _ = s.pty.Write(r)
+			s.writeMu.Unlock()
+		}
+	}()
+	defer close(replies)
+	buf := make([]byte, 4<<10)
+	for {
+		n, err := s.VT.Read(buf)
+		if n > 0 {
+			select {
+			case replies <- append([]byte(nil), buf[:n]...):
+			default:
+			}
+		}
+		if err != nil {
 			return
 		}
 	}
