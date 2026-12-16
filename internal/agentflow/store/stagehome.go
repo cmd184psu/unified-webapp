@@ -16,25 +16,34 @@ type StageHomeCandidate struct {
 	Finished int64
 }
 
-// A closed failure can still be repaired or retried. Select only stages with
-// successful results on passed attempts, or successful stages of stopped,
-// complete efforts. Reuse this predicate when acquiring the deletion claim.
+// A closed failure can still be repaired or retried, so the newest attempt of a
+// task keeps its homes unless it passed. Select finished stages that are cold:
+//   - successful stages of passed attempts, or of stopped, complete efforts;
+//   - any finished stage, whatever its outcome, of a failed, blocked or
+//     abandoned attempt that the task has since superseded with a newer attempt. A home is only read again
+//     by its own stage, so nothing resumes from an older attempt.
+//
+// Reuse this predicate when acquiring the deletion claim.
 const stageHomeSelection = `
 	FROM stages s
 	LEFT JOIN attempts a ON a.id = s.attempt
 	LEFT JOIN tasks t ON t.id = a.task
 	LEFT JOIN queues q ON q.id = t.queue
 	JOIN efforts e ON e.id = COALESCE(s.effort, q.effort)
-	WHERE s.state = 'done' AND s.outcome = 'pass'
+	WHERE s.state = 'done'
 	  AND s.finished > 0 AND s.finished <= ?
 	  AND (
-	    (s.attempt IS NOT NULL AND s.effort IS NULL
-	     AND a.outcome = 'passed' AND a.finished > 0
-	     AND NOT EXISTS (SELECT 1 FROM attempts x WHERE x.task = a.task AND (x.n > a.n OR x.outcome = ''))
-	     AND NOT EXISTS (SELECT 1 FROM stages x WHERE x.attempt = a.id AND x.state <> 'done'))
-	    OR (s.attempt IS NULL AND s.effort IS NOT NULL
-	        AND e.status = 'complete' AND e.run_state = 'stopped'
-	        AND NOT EXISTS (SELECT 1 FROM stages x WHERE x.effort = e.id AND x.state <> 'done'))
+	    (s.outcome = 'pass' AND (
+	      (s.attempt IS NOT NULL AND s.effort IS NULL
+	       AND a.outcome = 'passed' AND a.finished > 0
+	       AND NOT EXISTS (SELECT 1 FROM attempts x WHERE x.task = a.task AND (x.n > a.n OR x.outcome = ''))
+	       AND NOT EXISTS (SELECT 1 FROM stages x WHERE x.attempt = a.id AND x.state <> 'done'))
+	      OR (s.attempt IS NULL AND s.effort IS NOT NULL
+	          AND e.status = 'complete' AND e.run_state = 'stopped'
+	          AND NOT EXISTS (SELECT 1 FROM stages x WHERE x.effort = e.id AND x.state <> 'done'))))
+	    OR (s.attempt IS NOT NULL AND s.effort IS NULL
+	        AND a.outcome NOT IN ('', 'passed') AND a.finished > 0
+	        AND EXISTS (SELECT 1 FROM attempts x WHERE x.task = a.task AND x.n > a.n))
 	  )
 	  AND NOT EXISTS (
 	    SELECT 1 FROM events ev WHERE ev.subject_type = 'stage'

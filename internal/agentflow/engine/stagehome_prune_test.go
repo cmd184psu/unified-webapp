@@ -430,3 +430,74 @@ func TestStageHomeAfterStageSweepsHomesOfPassedAttempts(t *testing.T) {
 		t.Fatalf("home of the passed attempt was not swept: %v", err)
 	}
 }
+
+// A stage home is only read again by its own stage (the corrective follow-up
+// continues the session inside the same stage), so once a task has a newer
+// attempt, every finished stage of an older closed attempt is cold whatever
+// its outcome. Before this rule only "pass" stages of passed attempts were
+// reclaimable, so the failed, repaired, discarded and infra-failed stages that
+// make up most of a troubled effort kept their homes forever (effort 130 held
+// 125 GB across 599 stages).
+func TestStageHomePruneReclaimsSupersededAttempts(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		name := "age"
+		if force {
+			name = "manual"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := newDispHarness(t)
+			ctx := context.Background()
+			if err := h.st.UpdateSettings(ctx, "t", map[string]string{"stage_home_keep_days": "0"}); err != nil {
+				t.Fatal(err)
+			}
+			f := h.dispProject("superseded", "any", indep(3))
+
+			// Task 0: two closed attempts, the older ones ended in every kind of
+			// non-pass outcome; the newest is the one that may still be repaired.
+			old := []struct{ outcome, attempt string }{
+				{OutcomeRepair, model.OutcomeFailed},
+				{OutcomeInfraTimeout, model.OutcomeAbandoned},
+				{OutcomeDiscarded, model.OutcomeAbandoned},
+			}
+			var oldMarkers []string
+			for i, o := range old {
+				stage := stageHomeFixture(t, h, f.tasks[0].ID, model.StageDone, o.outcome, o.attempt, int64(100+i))
+				oldMarkers = append(oldMarkers, seedStageHome(t, h, stage))
+			}
+			newest := stageHomeFixture(t, h, f.tasks[0].ID, model.StageDone, OutcomeRepair, model.OutcomeFailed, 200)
+			newestMarker := seedStageHome(t, h, newest)
+
+			// Task 1: a single failed attempt is still the one a repair continues.
+			only := stageHomeFixture(t, h, f.tasks[1].ID, model.StageDone, OutcomeInfraTimeout, model.OutcomeFailed, 300)
+			onlyMarker := seedStageHome(t, h, only)
+
+			// Task 2: an older attempt that is closed, but a newer one is open
+			// and its stage still running: only the older stage's home is cold.
+			older := stageHomeFixture(t, h, f.tasks[2].ID, model.StageDone, OutcomeRepair, model.OutcomeFailed, 400)
+			olderMarker := seedStageHome(t, h, older)
+			running := stageHomeFixture(t, h, f.tasks[2].ID, model.StageRunning, "", "", 0)
+			runningMarker := seedStageHome(t, h, running)
+
+			n, err := h.eng.PruneExpiredStageHomes(ctx, force)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := len(oldMarkers) + 1; n != want {
+				t.Errorf("%s prune removed %d homes, want %d", name, n, want)
+			}
+			for i, m := range oldMarkers {
+				if _, err := os.Stat(m); !os.IsNotExist(err) {
+					t.Errorf("superseded attempt %d home survived: %v", i, err)
+				}
+			}
+			if _, err := os.Stat(olderMarker); !os.IsNotExist(err) {
+				t.Errorf("older closed attempt home survived beside an open newer one: %v", err)
+			}
+			for what, m := range map[string]string{"newest attempt": newestMarker, "only attempt": onlyMarker, "running stage": runningMarker} {
+				if _, err := os.Stat(m); err != nil {
+					t.Errorf("%s home was removed: %v", what, err)
+				}
+			}
+		})
+	}
+}
