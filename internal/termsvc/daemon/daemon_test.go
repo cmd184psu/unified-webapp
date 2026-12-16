@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -403,6 +404,26 @@ func TestDaemonConcurrentCreateSameName(t *testing.T) {
 	}
 	if err := c.Kill(context.Background(), "race"); err != nil {
 		t.Fatalf("kill: %v", err)
+	}
+}
+
+func TestDaemonMaxSessionsBound(t *testing.T) {
+	sock, _ := startDaemon(t)
+	c := dialDaemon(t, sock)
+	for i := 0; i < DefaultMaxSessions; i++ {
+		spec := proto.Spec{Name: fmt.Sprintf("msess%d", i), Argv: []string{"/bin/sh", "-c", "sleep 30"}}
+		if err := c.Create(context.Background(), spec); err != nil {
+			t.Fatalf("create %d: %v", i, err)
+		}
+	}
+	overflow := proto.Spec{Name: "moverflow", Argv: []string{"/bin/sh", "-c", "sleep 30"}}
+	if err := c.Create(context.Background(), overflow); err == nil {
+		t.Fatal("creating the 65th session succeeded, want error")
+	} else if !errors.Is(err, ErrTooManySessions) {
+		t.Fatalf("65th create error = %v, want ErrTooManySessions", err)
+	}
+	for i := 0; i < DefaultMaxSessions; i++ {
+		_ = c.Kill(context.Background(), fmt.Sprintf("msess%d", i))
 	}
 }
 

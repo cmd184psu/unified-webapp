@@ -25,6 +25,10 @@ import (
 // DefaultMaxSessions is the default session cap (FR7).
 const DefaultMaxSessions = 64
 
+// ErrTooManySessions is returned when Create would exceed the daemon's
+// configured session cap.
+var ErrTooManySessions = errors.New("termsvc: too many sessions")
+
 var urlPattern = regexp.MustCompile(`https?://[^\s<>"'` + "`" + `]+`)
 
 var errAttachHistory = errors.New("termsvc: attach history is not supported")
@@ -172,7 +176,7 @@ func (d *Daemon) Create(spec proto.Spec) error {
 	}
 	if d.maxSessions > 0 && len(d.sessions)+len(d.starting) >= d.maxSessions {
 		d.mu.Unlock()
-		return errors.New("termsvc: too many sessions")
+		return ErrTooManySessions
 	}
 	d.starting[spec.Name] = struct{}{}
 	d.mu.Unlock()
@@ -596,6 +600,8 @@ func protoError(msg string) error {
 		return proto.ErrInvalidName
 	case errAttachHistory.Error():
 		return errAttachHistory
+	case ErrTooManySessions.Error():
+		return ErrTooManySessions
 	}
 	return errors.New(msg)
 }
