@@ -79,10 +79,14 @@ const documentListeners: Record<string, FakeListener[]> = {};
   },
 };
 
-function dispatchDocumentKeydown(key: string): void {
+// Returns whether any handler called preventDefault, so a test can tell a key the modal kept
+// (Tab trapped inside the panel) from one it let through to the page.
+function dispatchDocumentKeydown(key: string, opts: { shiftKey?: boolean } = {}): boolean {
+  let prevented = false;
   for (const fn of (documentListeners["keydown"] ?? []).slice()) {
-    fn({ key, preventDefault: () => {} });
+    fn({ key, shiftKey: opts.shiftKey, preventDefault: () => { prevented = true; } } as never);
   }
+  return prevented;
 }
 
 function check(name: string, cond: boolean, detail: string): void {
@@ -219,6 +223,43 @@ function check(name: string, cond: boolean, detail: string): void {
     closedCount === 1,
     `closedCount=${closedCount}`,
   );
+}
+
+// --- panelClass and trapFocus: a terminal needs its own size and its Tab key ---------
+
+{
+  const content = new FakeElement("div") as unknown as HTMLElement;
+  const handle = openModal(content, { panelClass: "seat-terminal-lightbox" });
+  const panel = handle.panel as unknown as FakeElement;
+  check(
+    "panelClass adds a class to the panel and keeps ui-modal-panel",
+    panel.className === "ui-modal-panel seat-terminal-lightbox",
+    `got "${panel.className}"`,
+  );
+  handle.close();
+}
+
+// The trap pulls focus back onto the panel; count that on this modal's own panel, because other
+// modals opened earlier in this file are still listening for keys.
+function tabFocusCalls(opts: Parameters<typeof openModal>[1]): number {
+  const handle = openModal(new FakeElement("div") as unknown as HTMLElement, opts);
+  const panel = handle.panel as unknown as FakeElement;
+  let calls = 0;
+  panel.focus = () => { calls++; };
+  dispatchDocumentKeydown("Tab");
+  handle.close();
+  return calls;
+}
+
+check("default options: Tab is held inside the panel", tabFocusCalls({}) === 1, "the trap did not act on Tab");
+check("trapFocus:false lets Tab through to the page", tabFocusCalls({ trapFocus: false }) === 0, "the trap still acted on Tab");
+
+{
+  let closed = 0;
+  const handle = openModal(new FakeElement("div") as unknown as HTMLElement, { trapFocus: false, onClose: () => { closed++; } });
+  dispatchDocumentKeydown("Escape");
+  check("trapFocus:false does not change closing on Escape", closed === 1, `closed ${closed} time(s)`);
+  handle.close();
 }
 
 // --- the barrel's export shape (A5.2) ---------------------------------------

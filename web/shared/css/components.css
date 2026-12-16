@@ -115,6 +115,74 @@
   border-color: var(--color-primary);
 }
 
+/* The .ui-term-* rules: a terminal panel -- a header (title, status dot and text, actions)
+   over a body that takes the rest of the height. Lifted from MultiSSH's .term-panel, so every
+   module that shows a terminal looks the same. The status arrives on the panel's data-status
+   attribute (connecting, connected, error, disconnected); no color reaches the TypeScript.
+   The body's padding sits on .xterm itself, not on .ui-term-body: the fit addon only
+   subtracts the padding of the terminal element, so padding on the parent makes it count one
+   row too many and clips the input line. Same authoring constraints as above. */
+
+.ui-term {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--color-surface-1);
+}
+
+.ui-term-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-surface-2);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.ui-term-title {
+  font-weight: 600;
+}
+
+.ui-term-spacer {
+  flex: 1;
+}
+
+.ui-term-dot {
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: var(--radius-full);
+  background: var(--color-text-muted);
+}
+
+.ui-term-status {
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
+.ui-term[data-status="connected"] .ui-term-dot {
+  background: var(--color-success);
+  box-shadow: 0 0 0.4rem var(--color-success);
+}
+
+.ui-term[data-status="connecting"] .ui-term-dot {
+  background: var(--color-warning);
+}
+
+.ui-term[data-status="error"] .ui-term-dot {
+  background: var(--color-danger);
+}
+
+.ui-term-body {
+  flex: 1;
+  min-height: 0;
+  background: var(--color-bg);
+}
+
+.ui-term-body .xterm {
+  height: 100%;
+  padding: var(--space-2) var(--space-3);
+}
+
 /* The .ui-toast-* rules (Step 2.2). Geometry is
    web/certmachine/js/cert.css:916-966 retokenized: the donor's 16px offsets,
    8px gap, 8px radius and 10px/12px padding arrive as --space-* and
