@@ -86,6 +86,10 @@ export class TerminalSession {
     socket.onclose = () => this.socketClosed(socket);
   }
 
+  focus(): void {
+    this.term.focus();
+  }
+
   disconnect(): void {
     const socket = this.ws;
     if (!socket) {

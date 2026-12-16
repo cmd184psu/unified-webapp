@@ -233,6 +233,7 @@ async function openSession(name: string): Promise<void> {
     terminal.onStatus = handleTerminalStatus;
   }
   terminal.attach(name);
+  terminal.focus();
 }
 
 function parseArgv(command: string): string[] {
