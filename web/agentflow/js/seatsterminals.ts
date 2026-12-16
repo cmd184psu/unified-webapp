@@ -1,7 +1,11 @@
 // seatsterminals.ts — the Seats sub-tab workspace. Metadata tabs are cheap; a
 // terminal renderer and WebSocket are created only when a tab is selected, and
-// the previous viewer is torn down when another tab is selected. The tmux
+// the previous viewer is torn down when another tab is selected. The seat's
 // session itself is never touched by that teardown.
+//
+// The workspace is a terminal panel in the shared .ui-term-* style (header with the
+// seat's name, status dot and actions; the terminal filling the rest; a send bar below).
+// It is built to sit in a lightbox, which sets a closer with setCloser().
 
 import { h, replace } from "./dom.js";
 import type { SeatTerminalFactory, SeatTerminalStatus, SeatTerminalView } from "./seatterminal.js";
@@ -44,49 +48,54 @@ export class SeatTerminalWorkspace {
   tabs: SeatTerminalTab[] = [];
   activeKey = "";
   status = "";
-  private readonly tabBar = h("nav", { class: "seat-terminal-tabs", attrs: { role: "tablist", "data-role": "seat-terminal-tabs" } });
-  private readonly meta = h("p", { class: "field-hint", attrs: { "data-role": "seat-terminal-meta" } });
-  private readonly notice = h("p", { class: "field-hint", attrs: { "data-role": "seat-terminal-status", hidden: true } });
-  private readonly hint = h("p", { class: "field-hint", text: "Select a seat to attach its terminal." });
+  private readonly title = h("span", { class: "ui-term-title", text: "Seat terminals", attrs: { "data-role": "seat-terminal-title" } });
+  private readonly state = h("span", { class: "ui-term-status", attrs: { "data-role": "seat-terminal-state" } });
+  private readonly tabBar = h("nav", { class: "seat-terminal-tabs", attrs: { role: "tablist", "data-role": "seat-terminal-tabs", hidden: true } });
+  private readonly meta = h("p", { class: "seat-terminal-meta", attrs: { "data-role": "seat-terminal-meta" } });
+  private readonly notice = h("p", { class: "seat-terminal-notice", attrs: { "data-role": "seat-terminal-status", hidden: true } });
+  private readonly hint = h("p", { class: "seat-terminal-hint", text: "Select a seat to attach its terminal." });
   private readonly terminalHost = h("div", { class: "seat-terminal-host", attrs: { "data-role": "seat-terminal-host" } });
   private readonly input = h("input", {
+    class: "seat-terminal-input",
     attrs: { type: "text", placeholder: "Send text to the selected seat", "data-role": "seat-terminal-input" },
   }) as HTMLInputElement;
   private readonly send = h("button", {
     text: "Send",
+    class: "ui-modal-btn ui-modal-btn-primary",
     attrs: { type: "button", "data-role": "seat-terminal-send" },
     on: { click: () => this.sendLine() },
   }) as HTMLButtonElement;
   private readonly request = h("button", {
     text: "Request update",
+    class: "ui-modal-btn",
     attrs: { type: "button", "data-role": "seat-terminal-update" },
     on: { click: () => void this.requestUpdate() },
   }) as HTMLButtonElement;
   private readonly disconnect = h("button", {
     text: "Disconnect",
+    class: "ui-modal-btn",
     attrs: { type: "button", "data-role": "seat-terminal-disconnect" },
     on: { click: () => this.disconnectView() },
   }) as HTMLButtonElement;
   private readonly reattach = h("button", {
     text: "Reattach",
+    class: "ui-modal-btn",
     attrs: { type: "button", "data-role": "seat-terminal-reattach" },
     on: { click: () => this.select(this.activeKey, true) },
   }) as HTMLButtonElement;
-  private readonly controls = h("div", { class: "row-actions seat-terminal-controls" }, this.input, this.send, this.request, this.disconnect, this.reattach);
+  private readonly actions = h("div", { class: "seat-terminal-actions" }, this.reattach, this.disconnect);
+  private closeButton: HTMLElement | null = null;
   private view: SeatTerminalView | null = null;
   private connected = false;
   private tabButtons = new Map<string, HTMLElement>();
 
   constructor(private readonly deps: SeatTerminalWorkspaceDeps) {
-    const terminalPane = h("div", { class: "seat-terminal-pane" }, this.hint, this.terminalHost);
-    this.el = h("section", { class: "seat-terminal-workspace", attrs: { "data-role": "seat-terminal-workspace" } },
-      h("h3", { text: "Seat terminals" }),
-      this.tabBar,
-      this.meta,
-      this.controls,
-      this.notice,
-      terminalPane,
-    );
+    const header = h("header", { class: "ui-term-header" },
+      h("span", { class: "ui-term-dot" }), this.title, this.state, this.tabBar, h("span", { class: "ui-term-spacer" }), this.actions);
+    const body = h("div", { class: "ui-term-body seat-terminal-pane" }, this.hint, this.terminalHost);
+    const footer = h("footer", { class: "seat-terminal-footer" }, this.input, this.send, this.request);
+    this.el = h("section", { class: "ui-term seat-terminal-workspace", attrs: { "data-role": "seat-terminal-workspace", "data-status": "disconnected" } },
+      header, this.meta, this.notice, body, footer);
     this.input.addEventListener("keydown", (ev) => {
       if ((ev as KeyboardEvent).key === "Enter") {
         ev.preventDefault();
@@ -167,7 +176,9 @@ export class SeatTerminalWorkspace {
   private showNone(): void {
     this.activeKey = "";
     this.disposeView();
+    setText(this.title, "Seat terminals");
     setText(this.meta, "");
+    this.setState("");
     setHidden(this.hint, false);
     setHidden(this.terminalHost, true);
     this.status = "";
@@ -178,14 +189,15 @@ export class SeatTerminalWorkspace {
 
   private showTab(tab: SeatTerminalTab, attach: boolean): void {
     this.activeKey = tab.key;
-    const where = tab.session ? ` · tmux ${tab.session}` : "";
+    const where = tab.session ? ` · session ${tab.session}` : "";
     const queue = tab.queueFile ? ` · queue ${tab.queueFile}` : "";
+    setText(this.title, tab.callsign);
     setText(this.meta, `${tab.node} · ${tab.provider ? `Provider ${tab.provider}` : 'Provider not configured'} · ${tab.kind}${where} · seat ${tab.callsign}${queue}`);
     this.renderTabs();
     if (!this.isTerminal(tab)) {
       this.disposeView();
       setHidden(this.hint, false);
-      setText(this.hint, "This is a GUI-only seat or has no tmux session: use its existing controls below.");
+      setText(this.hint, "This is a GUI-only seat or has no terminal session: use its existing controls.");
       setHidden(this.terminalHost, true);
       this.updateControls();
       return;
@@ -210,8 +222,23 @@ export class SeatTerminalWorkspace {
   private onStatus(status: SeatTerminalStatus, message?: string): void {
     this.connected = status === "connected";
     this.status = message ? `${status}: ${message}` : status;
-    this.showStatus(this.status);
+    this.setState(status);
+    this.showStatus(message ? this.status : "");
     this.updateControls();
+  }
+
+  /** setState shows the connection state beside the seat's name; the shared terminal styles read data-status. */
+  private setState(status: SeatTerminalStatus | ""): void {
+    setText(this.state, status);
+    this.el.setAttribute("data-status", status || "disconnected");
+  }
+
+  /** setCloser adds a Close button to the header that calls fn, or removes it for null. A lightbox hosting the workspace sets it. */
+  setCloser(fn: (() => void) | null): void {
+    this.closeButton = fn
+      ? h("button", { text: "Close", class: "ui-modal-btn", attrs: { type: "button", "data-role": "seat-terminal-close", "aria-label": "Close terminal" }, on: { click: fn } })
+      : null;
+    replace(this.actions, this.reattach, this.disconnect, this.closeButton);
   }
 
   private showStatus(text: string): void {
@@ -247,10 +274,11 @@ export class SeatTerminalWorkspace {
       setText(node, counts.get(tab.callsign) === 1 ? tab.callsign : `${tab.callsign} (${nodeLabel})`);
       const active = tab.key === this.activeKey;
       node.setAttribute("aria-selected", active ? "true" : "false");
-      node.className = "seat-terminal-tab" + (active ? " active" : "");
+      node.className = "seat-terminal-tab tab-btn" + (active ? " active" : "");
       return node;
     });
     replace(this.tabBar, ...nodes);
+    setHidden(this.tabBar, nodes.length < 2);
   }
 
   private sendLine(): void {
@@ -275,6 +303,7 @@ export class SeatTerminalWorkspace {
   private disconnectView(): void {
     if (this.view && typeof this.view.disconnect === 'function') this.view.disconnect();
     this.connected = false;
+    this.setState("disconnected");
     this.updateControls();
     this.showStatus("disconnected; the seat session keeps running");
   }

@@ -1,5 +1,5 @@
 import { timing } from './autosave';
-import { test, run, eq, ok, installFakeDom, FakeEl, asEl, byField, byAttr, button, flush, findAll } from './testkit';
+import { test, run, eq, ok, installFakeDom, FakeEl, asEl, byField, byAttr, button, flush, findAll, modalStub } from './testkit';
 import type { InstallDeps } from './installs';
 import { BackendsView, isPaid, isPrivateHost, lastForRoles, setCheckPollMs, unconsented, type BackendsDeps } from './backends';
 import { ROLES, moveItem, dropIndex } from './candidates';
@@ -82,25 +82,6 @@ function harness(init: Partial<State> = {}, over: Partial<BackendsDeps> = {}) {
   return { host, view, log, bodies, st };
 }
 const field = (host: FakeEl, name: string): FakeEl => byField(host, name);
-/** modalStub installs the fake document body the shared modal needs and returns a restore function. */
-function modalStub(): { body: FakeEl; restore: () => void } {
-  const prevBody = (document as unknown as { body: FakeEl }).body;
-  const prevAdd = (document as unknown as { addEventListener: unknown }).addEventListener;
-  const prevRemove = (document as unknown as { removeEventListener: unknown }).removeEventListener;
-  const prevQsa = (FakeEl.prototype as unknown as { querySelectorAll: unknown }).querySelectorAll;
-  const body = new FakeEl('BODY');
-  (document as unknown as { body: FakeEl }).body = body;
-  (document as unknown as { addEventListener: () => void }).addEventListener = () => {};
-  (document as unknown as { removeEventListener: () => void }).removeEventListener = () => {};
-  (FakeEl.prototype as unknown as { querySelectorAll: () => FakeEl[] }).querySelectorAll = () => [];
-  const restore = (): void => {
-    (document as unknown as { body: FakeEl }).body = prevBody;
-    (document as unknown as { addEventListener: unknown }).addEventListener = prevAdd;
-    (document as unknown as { removeEventListener: unknown }).removeEventListener = prevRemove;
-    (FakeEl.prototype as unknown as { querySelectorAll: unknown }).querySelectorAll = prevQsa;
-  };
-  return { body, restore };
-}
 const errorOf = (host: FakeEl, name: string): string =>
   findAll(field(host, name).parentNode as FakeEl, (e) => e.className === 'field-error')[0].textContent;
 

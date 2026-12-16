@@ -90,7 +90,8 @@ test("many metadata tabs allocate no renderer until a seat is selected", () => {
   ws.select("local:solar");
   eq(views.length, 1, "the selected seat gets one renderer");
   ok(views[0].url.includes("/local/solar"), views[0].url);
-  ok((ws.el as unknown as FakeEl).textContent.includes("tmux freebuff3"), (ws.el as unknown as FakeEl).textContent);
+  ok((ws.el as unknown as FakeEl).textContent.includes("session freebuff3"), (ws.el as unknown as FakeEl).textContent);
+  ok(!(ws.el as unknown as FakeEl).textContent.includes("tmux"), "seat terminals no longer name tmux: " + (ws.el as unknown as FakeEl).textContent);
   ok((ws.el as unknown as FakeEl).textContent.includes("/tmp/queue/solar.md"), (ws.el as unknown as FakeEl).textContent);
 });
 
@@ -103,7 +104,7 @@ test("switching tabs tears down the previous viewer and attaches the next on dem
   eq(views[0].disposed, 1, "the previous viewer was disposed");
   ok(views[1].url.includes("/builder/deepseek4"), views[1].url);
   ws.select("local:solar");
-  eq(views.length, 3, "switching back reattaches from tmux");
+  eq(views.length, 3, "switching back reattaches to the seat session");
   eq(views[1].disposed, 1, "the remote viewer was disposed");
 });
 
@@ -138,6 +139,38 @@ test("Disconnect leaves the workspace reattachable and the GUI tab allocates not
   ok((ws.el as unknown as FakeEl).textContent.includes("GUI-only seat"), (ws.el as unknown as FakeEl).textContent);
 });
 
+test("the header names the selected seat and shows its connection state", () => {
+  const { ws } = setup();
+  const root = ws.el as unknown as FakeEl;
+  ws.sync([tab()]);
+  eq(els(root, "seat-terminal-title")[0].textContent, "Seat terminals", "no seat selected yet");
+  ws.select("local:solar");
+  eq(els(root, "seat-terminal-title")[0].textContent, "solar", "the title is the selected seat");
+  eq(els(root, "seat-terminal-state")[0].textContent, "connected", "the state is shown beside the title");
+  eq(root.getAttribute("data-status"), "connected", "the panel carries the status the shared terminal styles read");
+});
+
+test("the tab strip appears only when more than one seat is open", () => {
+  const { ws } = setup();
+  const strip = () => els(ws.el as unknown as FakeEl, "seat-terminal-tabs")[0];
+  ws.sync([tab()]);
+  ok(strip().hasAttribute("hidden"), "one seat needs no tabs");
+  ws.sync([tab(), tab({ key: "local:other", callsign: "other" })]);
+  ok(!strip().hasAttribute("hidden"), "two seats show the tabs");
+});
+
+test("a closer adds a Close button that calls it, and clearing it removes the button", () => {
+  const { ws } = setup();
+  const root = ws.el as unknown as FakeEl;
+  let closed = 0;
+  eq(els(root, "seat-terminal-close").length, 0, "no Close button without a closer");
+  ws.setCloser(() => { closed++; });
+  els(root, "seat-terminal-close")[0].click();
+  eq(closed, 1, "Close calls the closer");
+  ws.setCloser(null);
+  eq(els(root, "seat-terminal-close").length, 0, "the button leaves with the closer");
+});
+
 test("selecting a remote tab fills in its session and queue path without another renderer", async () => {
   const { ws, views } = setup(async (t) => t.node === "builder"
     ? { session: "deepseek4", queueFile: "/q/deepseek4.md", provider: "freebuff" }
@@ -146,7 +179,7 @@ test("selecting a remote tab fills in its session and queue path without another
   ws.select("peer:builder:deepseek4");
   await flush();
   eq(views.length, 1, "metadata enrichment does not attach twice");
-  ok((ws.el as unknown as FakeEl).textContent.includes("tmux deepseek4"), (ws.el as unknown as FakeEl).textContent);
+  ok((ws.el as unknown as FakeEl).textContent.includes("session deepseek4"), (ws.el as unknown as FakeEl).textContent);
   ok((ws.el as unknown as FakeEl).textContent.includes("/q/deepseek4.md"), (ws.el as unknown as FakeEl).textContent);
 });
 

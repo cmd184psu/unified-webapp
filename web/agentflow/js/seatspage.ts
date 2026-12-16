@@ -4,6 +4,7 @@
 // decisions with a "Dry run now" button. Managed seats (D1-D7) are listed alongside, with
 // state, current stage, lifecycle actions and Open terminal. Text goes through h().
 
+import { openModal, type ModalHandle } from '@shared';
 import { api, type CoordReport, type ExternalSeat, type ManagedSeat, seatTerminalURL, peerSeatTerminalURL } from './api.js';
 import { h, replace } from './dom.js';
 import { elapsedText } from './plan-view.js';
@@ -110,6 +111,7 @@ export class SeatsPage {
   private managed: ManagedSeat[] = [];
   private editing = new Set<string>();
   private backlogHost = h('div', { attrs: { 'data-role': 'seat-backlog-panel' } });
+  private lightbox: ModalHandle | null = null;
   terminalWorkspace: SeatTerminalWorkspace | null;
   constructor(private host: HTMLElement, private deps: SeatsPageDeps, third?: any) {
     let ws = third;
@@ -125,7 +127,7 @@ export class SeatsPage {
   mount(): () => void {
     const unmountBacklog = new SeatTaskBacklog(this.backlogHost, this.deps as any).mount();
     void this.load();
-    return () => { unmountBacklog(); this.terminalWorkspace?.destroy?.(); };
+    return () => { unmountBacklog(); this.lightbox?.close(); this.terminalWorkspace?.destroy?.(); };
   }
 
   async load(): Promise<void> {
@@ -160,7 +162,7 @@ export class SeatsPage {
   }
 
   private renderManagedOnly(): void {
-    replace(this.host, this.managedSection(), this.terminalWorkspace?.el ?? null, this.backlogHost);
+    replace(this.host, this.managedSection(), this.backlogHost);
   }
 
   private render(seats: ExternalSeat[], report: CoordReport | null, mode: string): void {
@@ -176,7 +178,6 @@ export class SeatsPage {
         h('button', { text: 'Queue', attrs: { type: 'button', 'data-role': 'seat-queue' }, on: { click: () => void this.showQueue(s.callsign) } }),
         s.nudge ? h('button', { text: 'Nudge', attrs: { type: 'button', 'data-role': 'seat-nudge' }, on: { click: () => void this.nudge(s.callsign) } }) : null))),
       this.managedSection(),
-      this.terminalWorkspace?.el ?? null,
       this.backlogHost,
       h('h3', { text: report ? `Last pass ${new Date(report.finished).toLocaleString()}${report.dry ? ' (dry run)' : ''}` : 'No pass yet' }),
       report?.error ? h('p', { class: 'warn-box', text: report.error }) : null,
@@ -349,11 +350,33 @@ export class SeatsPage {
       queueFile: (seat as any).queue_file ?? (seat as any).queueFile,
       terminal: (seat as any).terminal,
     };
+    // The lightbox goes in first: a terminal created before it is in the page measures itself at
+    // zero size, and its last rows then run under the send bar.
+    this.showLightbox(ws);
     if (typeof ws.open === 'function') ws.open(tab);
     else if (typeof ws.openTab === 'function') ws.openTab(tab);
     else if (typeof ws.openTerminal === 'function') ws.openTerminal(tab);
     else if (typeof ws.addTab === 'function') ws.addTab(tab);
     this.deps.openTerminal?.(tab);
+  }
+
+  /**
+   * showLightbox puts the terminal workspace in a lightbox over the page. In a terminal Escape and
+   * Tab belong to the program, so the lightbox does not close on Escape or trap Tab; it closes from
+   * its Close button or a click on the backdrop. Closing detaches the viewer only, the seat session
+   * keeps running, and opening it again reattaches.
+   */
+  private showLightbox(ws: SeatTerminalWorkspace): void {
+    if (this.lightbox) return;
+    const modal = openModal(ws.el, {
+      panelClass: 'seat-terminal-lightbox',
+      closeOnEscape: false,
+      trapFocus: false,
+      onClose: () => { this.lightbox = null; ws.setCloser(null); ws.detach(); },
+    });
+    modal.panel.setAttribute('aria-label', 'Seat terminal');
+    ws.setCloser(() => modal.close());
+    this.lightbox = modal;
   }
 
   private ensureWorkspace(): SeatTerminalWorkspace {
@@ -362,7 +385,6 @@ export class SeatsPage {
     const url = this.deps.terminalUrl ?? ((tab: any) => (tab?.node && tab.node !== 'local' ? peerSeatTerminalURL(tab.node, tab.callsign) : seatTerminalURL(tab.callsign)));
     const ws = new SeatTerminalWorkspace({ factory, url });
     this.terminalWorkspace = ws;
-    this.host.append(ws.el);
     return ws;
   }
 

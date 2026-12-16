@@ -1,4 +1,4 @@
-import { test, run, eq, ok, installFakeDom, FakeEl, asEl, findAll } from './testkit';
+import { test, run, eq, ok, installFakeDom, FakeEl, asEl, findAll, modalStub } from './testkit';
 import { SeatsPage } from './seatspage';
 import type { CoordStatus, ExternalSeat } from './api';
 
@@ -128,47 +128,99 @@ test('an unlabeled queue seat shows the hint', async () => {
 import { SeatTerminalWorkspace } from './seatsterminals';
 
 test('managed seats show state and current stage, and Open terminal creates a tab', async () => {
-  const host = new FakeEl('DIV');
-  const opened: any[] = [];
-  const ws = new SeatTerminalWorkspace({ factory: (h, url, status) => ({ url, disposed: 0 } as any), url: (t: any) => `ws://x/${t.callsign}` });
-  const managed = [{ callsign: 'qs', node: 'local', provider: 'p', backend: 'b', profile: 'freebuff', session: 'qsess', desired_state: 'running', state: 'running', status: 'running', needs_attention: false, terminal: 'tmux attach -t qsess', terminal_link: 'tmux attach -t qsess', terminal_url: 'tmux attach -t qsess', attach: 'tmux attach -t qsess', current_stage: 7, effort: 3, task: 'TASK-444', role: 'reviewer', started: Date.now() - 125000 } as any];
-  const p = new SeatsPage(asEl(host), {
-    seatTasks: async () => [],
-    createSeatTask: async () => { throw new Error('unused'); },
-    setSeatTaskState: async () => { throw new Error('unused'); },
-    deleteSeatTask: async () => { throw new Error('unused'); },
-    coordStatus: async () => status,
-    externalSeats: async () => [],
-    seatQueue: async (cs: string) => ({ callsign: cs, text: '' }),
-    nudgeSeat: async (cs: string) => ({ nudged: cs }),
-    coordRun: async () => status.last_run!,
-    managedSeats: async () => managed,
-    startManagedSeat: async (cs: string) => ({ ...managed[0], state: 'running' } as any),
-    stopManagedSeat: async (cs: string) => ({ ...managed[0], state: 'stopped' } as any),
-    restartManagedSeat: async (cs: string) => ({ ...managed[0], state: 'running' } as any),
-    deleteManagedSeat: async (cs: string) => undefined,
-    createManagedSeat: async (s: any) => s,
-    updateManagedSeat: async (cs: string, s: any) => s,
-    terminalWorkspace: ws,
-  }, ws);
-  // make ws.open record
-  const origOpen = ws.open.bind(ws);
-  ws.open = (tab: any) => { opened.push(tab); origOpen(tab); };
-  await p.load();
-  ok(host.textContent.includes('qs'), host.textContent);
-  ok(host.textContent.includes('running'), host.textContent);
-  ok(host.textContent.includes('current stage: 7'), host.textContent);
-  ok(host.textContent.includes('task TASK-444'), host.textContent);
-  ok(host.textContent.includes('role reviewer'), host.textContent);
-  ok(/elapsed \d+[ms]/.test(host.textContent), host.textContent);
-  const elapsed = findAll(host, (e) => e.getAttribute('data-role') === 'elapsed');
-  eq(elapsed.length, 1);
-  ok(/elapsed \d+[ms]/.test(elapsed[0].textContent), elapsed[0].textContent);
-  const btn = findAll(host, (e) => e.textContent === 'Open terminal')[0];
-  ok(!!btn, 'open terminal button');
-  btn.click();
-  eq(opened.length, 1);
-  eq(opened[0].callsign, 'qs');
+  const stub = modalStub();
+  try {
+    const host = new FakeEl('DIV');
+    const opened: any[] = [];
+    const ws = new SeatTerminalWorkspace({ factory: (h, url, status) => ({ url, disposed: 0 } as any), url: (t: any) => `ws://x/${t.callsign}` });
+    const managed = [{ callsign: 'qs', node: 'local', provider: 'p', backend: 'b', profile: 'freebuff', session: 'qsess', desired_state: 'running', state: 'running', status: 'running', needs_attention: false, terminal: 'tmux attach -t qsess', terminal_link: 'tmux attach -t qsess', terminal_url: 'tmux attach -t qsess', attach: 'tmux attach -t qsess', current_stage: 7, effort: 3, task: 'TASK-444', role: 'reviewer', started: Date.now() - 125000 } as any];
+    const p = new SeatsPage(asEl(host), {
+      seatTasks: async () => [],
+      createSeatTask: async () => { throw new Error('unused'); },
+      setSeatTaskState: async () => { throw new Error('unused'); },
+      deleteSeatTask: async () => { throw new Error('unused'); },
+      coordStatus: async () => status,
+      externalSeats: async () => [],
+      seatQueue: async (cs: string) => ({ callsign: cs, text: '' }),
+      nudgeSeat: async (cs: string) => ({ nudged: cs }),
+      coordRun: async () => status.last_run!,
+      managedSeats: async () => managed,
+      startManagedSeat: async (cs: string) => ({ ...managed[0], state: 'running' } as any),
+      stopManagedSeat: async (cs: string) => ({ ...managed[0], state: 'stopped' } as any),
+      restartManagedSeat: async (cs: string) => ({ ...managed[0], state: 'running' } as any),
+      deleteManagedSeat: async (cs: string) => undefined,
+      createManagedSeat: async (s: any) => s,
+      updateManagedSeat: async (cs: string, s: any) => s,
+      terminalWorkspace: ws,
+    }, ws);
+    // make ws.open record
+    const origOpen = ws.open.bind(ws);
+    ws.open = (tab: any) => { opened.push(tab); origOpen(tab); };
+    await p.load();
+    ok(host.textContent.includes('qs'), host.textContent);
+    ok(host.textContent.includes('running'), host.textContent);
+    ok(host.textContent.includes('current stage: 7'), host.textContent);
+    ok(host.textContent.includes('task TASK-444'), host.textContent);
+    ok(host.textContent.includes('role reviewer'), host.textContent);
+    ok(/elapsed \d+[ms]/.test(host.textContent), host.textContent);
+    const elapsed = findAll(host, (e) => e.getAttribute('data-role') === 'elapsed');
+    eq(elapsed.length, 1);
+    ok(/elapsed \d+[ms]/.test(elapsed[0].textContent), elapsed[0].textContent);
+    const btn = findAll(host, (e) => e.textContent === 'Open terminal')[0];
+    ok(!!btn, 'open terminal button');
+    btn.click();
+    eq(opened.length, 1);
+    eq(opened[0].callsign, 'qs');
+  } finally {
+    stub.restore();
+  }
+});
+
+test('Open terminal shows the seat in a lightbox, Close leaves the seat running, and it opens again', async () => {
+  const stub = modalStub();
+  try {
+    const host = new FakeEl('DIV');
+    const viewers: { disconnected: number; inPage: boolean }[] = [];
+    const ws: SeatTerminalWorkspace = new SeatTerminalWorkspace({
+      factory: (_h, _url, status) => { const v = { disconnected: 0, inPage: ws.el.parentNode !== null, disconnect() { this.disconnected++; }, dispose() {}, sendLine() {}, sendBytes() {}, resize() {} }; viewers.push(v); status?.('connected'); return v as never; },
+      url: (t: any) => `ws://x/${t.callsign}`,
+    });
+    const managed = [{ callsign: 'qs', node: 'local', provider: 'freebuff', session: 'qs', desired_state: 'running', state: 'running', status: 'running', needs_attention: false, terminal: 'termctl attach qs' } as any];
+    const p = new SeatsPage(asEl(host), {
+      seatTasks: async () => [], createSeatTask: async () => { throw new Error('unused'); }, setSeatTaskState: async () => { throw new Error('unused'); }, deleteSeatTask: async () => { throw new Error('unused'); },
+      managedSeats: async () => managed,
+      startManagedSeat: async () => managed[0], stopManagedSeat: async () => managed[0], restartManagedSeat: async () => managed[0],
+      deleteManagedSeat: async () => undefined, createManagedSeat: async (s: any) => s, updateManagedSeat: async (_cs: string, s: any) => s,
+      terminalWorkspace: ws,
+    } as any, ws);
+    await p.load();
+    const overlays = () => findAll(stub.body, (e) => e.className === 'ui-modal-overlay');
+    const workspaces = (root: FakeEl) => findAll(root, (e) => e.getAttribute('data-role') === 'seat-terminal-workspace');
+    const openButton = () => findAll(host, (e) => e.getAttribute('data-role') === 'managed-open-terminal')[0];
+
+    eq(overlays().length, 0, 'nothing is open before the click');
+    eq(workspaces(host).length, 0, 'the terminal is not squeezed into the page');
+
+    openButton().click();
+    eq(overlays().length, 1, 'Open terminal opens a lightbox');
+    eq(workspaces(overlays()[0]).length, 1, 'the terminal is inside the lightbox');
+    eq(findAll(stub.body, (e) => e.className === 'ui-modal-panel seat-terminal-lightbox').length, 1, 'the lightbox panel carries its own size class');
+    eq(viewers.length, 1, 'the seat is attached once');
+    ok(viewers[0].inPage, 'the terminal is created once the lightbox is in the page, so it measures its real size');
+
+    await p.load();
+    eq(overlays().length, 1, 'redrawing the page leaves the lightbox alone');
+
+    findAll(stub.body, (e) => e.getAttribute('data-role') === 'seat-terminal-close')[0].click();
+    eq(overlays().length, 0, 'Close closes the lightbox');
+    eq(viewers[0].disconnected, 1, 'closing detaches the viewer; the seat session keeps running');
+
+    openButton().click();
+    eq(overlays().length, 1, 'the lightbox opens again');
+    eq(viewers.length, 2, 'reopening reattaches to the seat');
+  } finally {
+    stub.restore();
+  }
 });
 
 test('a needs-attention managed seat is flagged with a terminal link', async () => {
@@ -194,71 +246,39 @@ test('a needs-attention managed seat is flagged with a terminal link', async () 
 });
 
 test('a needs-attention seat terminal link opens a terminal tab', async () => {
-  const host = new FakeEl('DIV');
-  const opened: any[] = [];
-  const ws = new SeatTerminalWorkspace({ factory: (h, url, status) => ({ url, disposed: 0 } as any), url: (t: any) => `ws://x/${t.callsign}` });
-  const managed = [{ callsign: 'qs', node: 'local', provider: 'p', session: 'qsess', state: 'needs_attention', needs_attention: true, terminal: 'tmux attach -t qsess', terminal_link: 'tmux attach -t qsess', current_stage: 3 } as any];
-  const p = new SeatsPage(asEl(host), {
-    seatTasks: async () => [],
-    createSeatTask: async () => { throw new Error('unused'); },
-    setSeatTaskState: async () => { throw new Error('unused'); },
-    deleteSeatTask: async () => { throw new Error('unused'); },
-    coordStatus: async () => status,
-    externalSeats: async () => [],
-    seatQueue: async (cs: string) => ({ callsign: cs, text: '' }),
-    nudgeSeat: async (cs: string) => ({ nudged: cs }),
-    coordRun: async () => status.last_run!,
-    managedSeats: async () => managed,
-    terminalWorkspace: ws,
-  }, ws);
-  const origOpen = ws.open.bind(ws);
-  ws.open = (tab: any) => { opened.push(tab); origOpen(tab); };
-  await p.load();
-  const link = findAll(host, (e) => e.getAttribute('data-role') === 'terminal-link')[0];
-  ok(!!link, 'terminal link present');
-  link.click();
-  eq(opened.length, 1);
-  eq(opened[0].callsign, 'qs');
-  // closing the viewer does not remove the tab's session
-  ws.close();
-  ok(host.textContent.includes('qs'), host.textContent);
+  const stub = modalStub();
+  try {
+    const host = new FakeEl('DIV');
+    const opened: any[] = [];
+    const ws = new SeatTerminalWorkspace({ factory: (h, url, status) => ({ url, disposed: 0 } as any), url: (t: any) => `ws://x/${t.callsign}` });
+    const managed = [{ callsign: 'qs', node: 'local', provider: 'p', session: 'qsess', state: 'needs_attention', needs_attention: true, terminal: 'tmux attach -t qsess', terminal_link: 'tmux attach -t qsess', current_stage: 3 } as any];
+    const p = new SeatsPage(asEl(host), {
+      seatTasks: async () => [],
+      createSeatTask: async () => { throw new Error('unused'); },
+      setSeatTaskState: async () => { throw new Error('unused'); },
+      deleteSeatTask: async () => { throw new Error('unused'); },
+      coordStatus: async () => status,
+      externalSeats: async () => [],
+      seatQueue: async (cs: string) => ({ callsign: cs, text: '' }),
+      nudgeSeat: async (cs: string) => ({ nudged: cs }),
+      coordRun: async () => status.last_run!,
+      managedSeats: async () => managed,
+      terminalWorkspace: ws,
+    }, ws);
+    const origOpen = ws.open.bind(ws);
+    ws.open = (tab: any) => { opened.push(tab); origOpen(tab); };
+    await p.load();
+    const link = findAll(host, (e) => e.getAttribute('data-role') === 'terminal-link')[0];
+    ok(!!link, 'terminal link present');
+    link.click();
+    eq(opened.length, 1);
+    eq(opened[0].callsign, 'qs');
+    // closing the viewer does not remove the tab's session
+    ws.close();
+    ok(host.textContent.includes('qs'), host.textContent);
+  } finally {
+    stub.restore();
+  }
 });
 
 void run('agentflow-seatspage');
-
-// Open terminal opens a tab in the terminal workspace; if the workspace's panel is not in the
-// page nobody can see it, and the page redraws itself on every load, so it has to be part of
-// what each render builds.
-async function workspaceInPage(withCoord: boolean): Promise<void> {
-  const host = new FakeEl('DIV');
-  const ws = new SeatTerminalWorkspace({ factory: (h, url, status) => ({ url, disposed: 0 } as any), url: (t: any) => `ws://x/${t.callsign}` });
-  const managed = [{ callsign: 'qs', node: 'local', provider: 'freebuff', session: 'qs', desired_state: 'running', state: 'running', status: 'running', needs_attention: false, terminal: 'termctl attach qs' } as any];
-  const deps: any = {
-    seatTasks: async () => [],
-    createSeatTask: async () => { throw new Error('unused'); },
-    setSeatTaskState: async () => { throw new Error('unused'); },
-    deleteSeatTask: async () => { throw new Error('unused'); },
-    managedSeats: async () => managed,
-    startManagedSeat: async () => managed[0], stopManagedSeat: async () => managed[0], restartManagedSeat: async () => managed[0],
-    deleteManagedSeat: async () => undefined, createManagedSeat: async (s: any) => s, updateManagedSeat: async (_cs: string, s: any) => s,
-    terminalWorkspace: ws,
-  };
-  if (withCoord) {
-    deps.coordStatus = async () => status;
-    deps.externalSeats = async () => [];
-    deps.seatQueue = async (cs: string) => ({ callsign: cs, text: '' });
-    deps.nudgeSeat = async (cs: string) => ({ nudged: cs });
-    deps.coordRun = async () => status.last_run!;
-  }
-  const p = new SeatsPage(asEl(host), deps, ws);
-  const inPage = () => findAll(host, (e) => e.getAttribute('data-role') === 'seat-terminal-workspace').length;
-  await p.load();
-  eq(inPage(), 1, 'the terminal workspace is in the page after load');
-  findAll(host, (e) => e.textContent === 'Open terminal')[0].click();
-  eq(inPage(), 1, 'the terminal workspace is in the page after Open terminal');
-  await p.load();
-  eq(inPage(), 1, 'the terminal workspace survives a reload');
-}
-
-test('the terminal workspace is part of the page (coordinator on)', async () => { await workspaceInPage(true); });
-test('the terminal workspace is part of the page (managed seats only)', async () => { await workspaceInPage(false); });
