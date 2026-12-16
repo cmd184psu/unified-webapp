@@ -92,15 +92,22 @@ for (const path of allow) {
   if (!artifacts.includes(path)) fail(`--allow ${path} is not in the generated artifact list`);
 }
 
+// Generated artifacts that git ignores are built on deploy, not committed (NOBUNDLES); they are
+// neither required to be tracked nor compared byte for byte.
+const ignoredOut = spawnSync("git", ["check-ignore", "--stdin"], { input: artifacts.join("\n") + "\n", encoding: "utf8" });
+const ignored = new Set(ignoredOut.stdout.split("\n").map((l) => l.trim()).filter((l) => l !== ""));
+const committed = artifacts.filter((p) => !ignored.has(p));
+if (ignored.size > 0) note(`${ignored.size} generated artifact(s) ignored by git, not compared`);
+
 // --- 2. every artifact is tracked by git ------------------------------------
 
-const tracked = spawnSync("git", ["ls-files", "--error-unmatch", "--", ...artifacts], { encoding: "utf8" });
+const tracked = spawnSync("git", ["ls-files", "--error-unmatch", "--", ...committed], { encoding: "utf8" });
 if (tracked.error) fail(`could not run git ls-files: ${tracked.error.message}`);
 if (tracked.status !== 0) {
   process.stderr.write(tracked.stderr || "");
   fail("at least one artifact is not tracked by git");
 }
-note(`all ${artifacts.length} artifact(s) tracked`);
+note(`all ${committed.length} committed artifact(s) tracked`);
 
 // --- 3. optional rebuild ----------------------------------------------------
 
@@ -112,7 +119,7 @@ if (build) {
 
 // --- 4. byte-identity -------------------------------------------------------
 
-const compared = artifacts.filter((p) => !allow.includes(p));
+const compared = committed.filter((p) => !allow.includes(p));
 if (compared.length === 0) fail("every artifact is exempted from byte-identity — nothing left to assert");
 
 const diff = spawnSync("git", ["diff", "--exit-code", "--name-only", "--", ...compared], { encoding: "utf8" });
