@@ -96,7 +96,7 @@ func (a *Adapter) env(req runner.Request) []string {
 	return append(env, req.Env...)
 }
 
-func writesWorktree(role string) bool { return role == "worker" || role == "cleanup" }
+func writesWorktree(role string) bool { return runner.WritesWorktree(role) }
 
 // profileName is the permissions profile a role runs under.
 func profileName(role string) string {

@@ -87,7 +87,7 @@ func (a *Adapter) env(req runner.Request) []string {
 	return append(env, req.Env...)
 }
 
-func writesWorktree(role string) bool { return role == "worker" || role == "cleanup" }
+func writesWorktree(role string) bool { return runner.WritesWorktree(role) }
 
 // secretPaths are the files and folders no model call may read: the user's SSH keys,
 // other tools' logins, the service PIN and the Grok, Codex and Claude logins themselves.

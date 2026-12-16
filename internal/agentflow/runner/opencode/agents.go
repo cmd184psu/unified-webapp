@@ -21,6 +21,8 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
 )
 
 //go:embed embed/agents/*.md
@@ -145,9 +147,7 @@ var readOnlyFlagDenies = []string{"rg *--pre*", "tree *-o*", "file *-C*", "file 
 // writesWorktree reports whether the role edits the worktree: the worker and
 // the optional cleanup pass (AT11), and the merger, which resolves conflict
 // markers in the task worktree. Every other role is read-only.
-func writesWorktree(role string) bool {
-	return role == "worker" || role == "cleanup" || role == "merger"
-}
+func writesWorktree(role string) bool { return runner.WritesWorktree(role) }
 
 // permissionFor builds the permission block for a role. Rules are ordered for
 // last-match-wins: catch-all first, then denies, then the specific allows.

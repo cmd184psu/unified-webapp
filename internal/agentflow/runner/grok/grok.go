@@ -119,7 +119,7 @@ func fileExists(p string) bool {
 	return err == nil && !fi.IsDir()
 }
 
-func writesWorktree(role string) bool { return role == "worker" || role == "cleanup" }
+func writesWorktree(role string) bool { return runner.WritesWorktree(role) }
 
 // Argv is the grok command line for req.
 func (a *Adapter) Argv(path string, req runner.Request) []string {

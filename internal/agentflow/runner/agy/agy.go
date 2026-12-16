@@ -85,7 +85,7 @@ func (a *Adapter) env(req runner.Request) []string {
 	return append(env, req.Env...)
 }
 
-func writesWorktree(role string) bool { return role == "worker" || role == "cleanup" }
+func writesWorktree(role string) bool { return runner.WritesWorktree(role) }
 
 // maxInlinePrompt is the largest prompt passed on the command line; a longer one is read by the
 // model from its file instead (one argument may not exceed 128 KB).
