@@ -168,7 +168,7 @@ func (s *Session) Attach(client io.ReadWriteCloser) error {
 	// setting ready so readLoop cannot Append+broadcast in between.
 	s.mu.Lock()
 	s.clients[c] = struct{}{}
-	replay := s.Ring.Read()
+	replay := stripQueries(s.Ring.Read())
 
 	c.mu.Lock()
 	_, err := c.w.Write(replay)
