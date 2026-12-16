@@ -153,6 +153,15 @@ func (s *server) handleSessionsDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	defer c.Close()
 
+	alive, err := c.Has(r.Context(), name)
+	if err != nil {
+		response.WriteError(w, statusForErr(err), err.Error())
+		return
+	}
+	if !alive {
+		response.WriteError(w, http.StatusNotFound, proto.ErrNoSession.Error())
+		return
+	}
 	if err := c.Kill(r.Context(), name); err != nil {
 		if errors.Is(err, proto.ErrNoSession) {
 			response.WriteError(w, http.StatusNotFound, err.Error())
@@ -240,15 +249,17 @@ func (t *termConn) Resize(cols, rows int) error {
 	return nil
 }
 func (t *termConn) Close() error {
-	t.closeOnce.Do(func() {
-		if t.attach != nil {
-			_ = t.attach.Close()
-		}
-		if t.control != nil {
-			_ = t.control.Close()
-		}
-	})
+	t.closeOnce.Do(t.closeResources)
 	return nil
+}
+
+func (t *termConn) closeResources() {
+	if t.attach != nil {
+		_ = t.attach.Close()
+	}
+	if t.control != nil {
+		_ = t.control.Close()
+	}
 }
 
 func (s *server) handleWS(w http.ResponseWriter, r *http.Request) {
