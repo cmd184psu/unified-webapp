@@ -1,0 +1,187 @@
+// Package mux (termsvc backend): a Multiplexer built on the termsvc client.
+package mux
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	termsvcclient "cmd184psu/unified-webapp/internal/termsvc/client"
+	"cmd184psu/unified-webapp/internal/termsvc/proto"
+)
+
+// Termsvc is the termsvc multiplexer: it speaks to a termd over its unix socket.
+type Termsvc struct {
+	// Socket is the path to the termd unix socket.
+	Socket string
+}
+
+var _ Multiplexer = (*Termsvc)(nil)
+
+// NewTermsvc wraps a termd socket path in a Termsvc multiplexer.
+func NewTermsvc(socketPath string) *Termsvc {
+	return &Termsvc{Socket: socketPath}
+}
+
+func invalidName(name string) error {
+	return fmt.Errorf("mux: invalid session name %q", name)
+}
+
+func (m *Termsvc) translate(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, termsvcclient.ErrNoSession) {
+		return ErrNoSession
+	}
+	return err
+}
+
+// dial opens one connection for the duration of a single call; the caller closes it.
+// A failed call marks the client broken, so a connection is never reused.
+func (m *Termsvc) dial() (*termsvcclient.Client, error) {
+	if m.Socket == "" {
+		return nil, errors.New("mux: termsvc socket path required")
+	}
+	return termsvcclient.Dial(m.Socket)
+}
+
+func (m *Termsvc) Create(ctx context.Context, s Spec) error {
+	if !Valid(s.Name) {
+		return invalidName(s.Name)
+	}
+	if len(s.Argv) == 0 {
+		return fmt.Errorf("mux: session %s has no program", s.Name)
+	}
+	c, err := m.dial()
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	spec := proto.Spec{
+		Name: s.Name,
+		Dir:  s.Dir,
+		Argv: s.Argv,
+		Env:  s.Env,
+		Tags: s.Tags,
+	}
+	return m.translate(c.Create(ctx, spec))
+}
+
+func (m *Termsvc) SendText(ctx context.Context, name, text string) error {
+	if !Valid(name) {
+		return invalidName(name)
+	}
+	c, err := m.dial()
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	return m.translate(c.SendText(ctx, name, text))
+}
+
+func (m *Termsvc) SendKeys(ctx context.Context, name string, keys ...string) error {
+	if !Valid(name) {
+		return invalidName(name)
+	}
+	c, err := m.dial()
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	return m.translate(c.SendKeys(ctx, name, keys))
+}
+
+func (m *Termsvc) Capture(ctx context.Context, name string, history int) (string, error) {
+	if !Valid(name) {
+		return "", invalidName(name)
+	}
+	c, err := m.dial()
+	if err != nil {
+		return "", err
+	}
+	defer c.Close()
+	screen, err := c.Capture(ctx, name, history)
+	return screen, m.translate(err)
+}
+
+func (m *Termsvc) List(ctx context.Context, prefix string) ([]string, error) {
+	c, err := m.dial()
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	names, err := c.List(ctx, prefix)
+	if err != nil {
+		return nil, m.translate(err)
+	}
+	return names, nil
+}
+
+func (m *Termsvc) Has(ctx context.Context, name string) (bool, error) {
+	if !Valid(name) {
+		return false, invalidName(name)
+	}
+	c, err := m.dial()
+	if err != nil {
+		return false, err
+	}
+	defer c.Close()
+	ok, err := c.Has(ctx, name)
+	if err != nil {
+		return false, m.translate(err)
+	}
+	return ok, nil
+}
+
+func (m *Termsvc) Dead(ctx context.Context, name string) (bool, error) {
+	if !Valid(name) {
+		return false, invalidName(name)
+	}
+	c, err := m.dial()
+	if err != nil {
+		return false, err
+	}
+	defer c.Close()
+	dead, err := c.Dead(ctx, name)
+	if err != nil {
+		return false, m.translate(err)
+	}
+	return dead, nil
+}
+
+func (m *Termsvc) Tag(ctx context.Context, name, key string) (string, error) {
+	if !Valid(name) {
+		return "", invalidName(name)
+	}
+	c, err := m.dial()
+	if err != nil {
+		return "", err
+	}
+	defer c.Close()
+	val, err := c.Tag(ctx, name, key)
+	if err != nil {
+		return "", m.translate(err)
+	}
+	return val, nil
+}
+
+func (m *Termsvc) Kill(ctx context.Context, name string) error {
+	if !Valid(name) {
+		return invalidName(name)
+	}
+	c, err := m.dial()
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	err = m.translate(c.Kill(ctx, name))
+	if errors.Is(err, ErrNoSession) {
+		return nil
+	}
+	return err
+}
+
+func (m *Termsvc) AttachCommand(name string) string {
+	return "termctl attach " + name
+}
