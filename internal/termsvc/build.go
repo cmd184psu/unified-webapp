@@ -75,12 +75,8 @@ func (s *server) routes() {
 	}
 }
 
-func (s *server) dialClient() (*client.Client, error) {
-	return client.Dial(s.socketPath)
-}
-
 func (s *server) handleSessionsList(w http.ResponseWriter, r *http.Request) {
-	c, err := s.dialClient()
+	c, err := client.Dial(s.socketPath)
 	if err != nil {
 		response.WriteError(w, http.StatusBadGateway, "termsvc: daemon unavailable")
 		return
@@ -124,7 +120,7 @@ func (s *server) handleSessionsCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	c, err := s.dialClient()
+	c, err := client.Dial(s.socketPath)
 	if err != nil {
 		response.WriteError(w, http.StatusBadGateway, "termsvc: daemon unavailable")
 		return
@@ -132,13 +128,7 @@ func (s *server) handleSessionsCreate(w http.ResponseWriter, r *http.Request) {
 	defer c.Close()
 
 	if err := c.Create(r.Context(), spec); err != nil {
-		status := http.StatusBadRequest
-		if errors.Is(err, client.ErrTooManySessions) {
-			status = http.StatusTooManyRequests
-		} else {
-			status = statusForErr(err)
-		}
-		response.WriteError(w, status, err.Error())
+		response.WriteError(w, statusForErr(err), err.Error())
 		return
 	}
 	w.WriteHeader(http.StatusCreated)
@@ -146,7 +136,7 @@ func (s *server) handleSessionsCreate(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleSessionsDelete(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	c, err := s.dialClient()
+	c, err := client.Dial(s.socketPath)
 	if err != nil {
 		response.WriteError(w, http.StatusBadGateway, "termsvc: daemon unavailable")
 		return
@@ -185,7 +175,7 @@ func (s *server) handleCapture(w http.ResponseWriter, r *http.Request) {
 		history = n
 	}
 
-	c, err := s.dialClient()
+	c, err := client.Dial(s.socketPath)
 	if err != nil {
 		response.WriteError(w, http.StatusBadGateway, "termsvc: daemon unavailable")
 		return

@@ -33,13 +33,18 @@ func staticDirForBuild(t *testing.T) string {
 
 func startTermDaemon(t *testing.T) string {
 	t.Helper()
+	return startTermDaemonWithCap(t, 0)
+}
+
+func startTermDaemonWithCap(t *testing.T, cap int) string {
+	t.Helper()
 	dir, err := os.MkdirTemp("", "ds")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	sock := filepath.Join(dir, "t.sock")
-	d := daemon.New(sock, 0, 0)
+	d := daemon.New(sock, cap, 0)
 	if err := d.Listen(sock); err != nil {
 		t.Fatalf("listen: %v", err)
 	}
@@ -434,4 +439,42 @@ func TestTermsvcHTTPRoutes(t *testing.T) {
 
 	// 429 too many sessions: create up to cap? daemon default 64; not needed
 	_ = c
+}
+
+func TestTermsvcCreateTooManySessions(t *testing.T) {
+	sock := startTermDaemonWithCap(t, 1)
+	c, err := client.Dial(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	staticDir := staticDirForBuild(t)
+	cfg := config.TermsvcConfig{StaticDir: staticDir, SocketPath: sock}
+	h, err := termsvc.Build(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	body := `{"name":"s1","argv":["/bin/sh","-c","sleep 30"]}`
+	resp, err := http.Post(srv.URL+"/api/termsvc/sessions", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 201 {
+		t.Fatalf("first create status = %d, want 201", resp.StatusCode)
+	}
+
+	body2 := `{"name":"s2","argv":["/bin/sh","-c","sleep 30"]}`
+	resp2, err := http.Post(srv.URL+"/api/termsvc/sessions", "application/json", strings.NewReader(body2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != 429 {
+		t.Fatalf("second create status = %d, want 429", resp2.StatusCode)
+	}
 }
