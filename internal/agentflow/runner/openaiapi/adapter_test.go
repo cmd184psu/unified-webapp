@@ -1,0 +1,573 @@
+package openaiapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
+)
+
+const testKey = "sk-test-SECRET-123"
+
+// script is a stand-in for the model host: it answers each chat-completions
+// call with the next canned reply and records what it was sent.
+type script struct {
+	mu      sync.Mutex
+	replies []reply
+	reqs    []map[string]any
+	auth    []string
+	paths   []string
+}
+
+type reply struct {
+	status int
+	body   string
+}
+
+func text(content, finish string) reply {
+	b, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"index": 0, "finish_reason": finish,
+		"message": map[string]any{"role": "assistant", "content": content}}},
+		"usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}})
+	return reply{200, string(b)}
+}
+
+func toolCall(id, name, args string) reply {
+	b, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"index": 0, "finish_reason": "tool_calls",
+		"message": map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{map[string]any{
+			"id": id, "type": "function", "function": map[string]any{"name": name, "arguments": args}}}}}},
+		"usage": map[string]any{"prompt_tokens": 20, "completion_tokens": 7, "total_tokens": 27}})
+	return reply{200, string(b)}
+}
+
+func (s *script) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	var m map[string]any
+	_ = json.Unmarshal(body, &m)
+	s.mu.Lock()
+	s.reqs = append(s.reqs, m)
+	s.auth = append(s.auth, r.Header.Get("Authorization"))
+	s.paths = append(s.paths, r.URL.Path)
+	var rp reply
+	if len(s.replies) > 0 {
+		rp, s.replies = s.replies[0], s.replies[1:]
+	} else {
+		rp = text("(script exhausted)", "stop")
+	}
+	s.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(rp.status)
+	_, _ = w.Write([]byte(rp.body))
+}
+
+type fixture struct {
+	t      *testing.T
+	srv    *httptest.Server
+	s      *script
+	wt     string
+	stage  string
+	a      *Adapter
+	events []runner.Event
+}
+
+func newFixture(t *testing.T, replies ...reply) *fixture {
+	t.Helper()
+	s := &script{replies: replies}
+	srv := httptest.NewServer(s)
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	f := &fixture{t: t, srv: srv, s: s, wt: filepath.Join(dir, "wt"), stage: filepath.Join(dir, "stage")}
+	for _, d := range []string{f.wt, f.stage} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.a = &Adapter{
+		KeyEnv:   func(b string) string { return "AGENTFLOW_KEY_" + strings.ToUpper(b) },
+		Prompt:   func(role string) (string, float64, error) { return "ROLE PROMPT " + role, 0.2, nil },
+		MaxTurns: 6,
+	}
+	return f
+}
+
+func (f *fixture) req(role, prompt string) runner.Request {
+	f.t.Helper()
+	pp := filepath.Join(f.stage, "prompt.md")
+	if err := os.WriteFile(pp, []byte(prompt), 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+	return runner.Request{
+		Role: role, Model: "Beam-test", Workdir: f.wt, StageDir: f.stage, PromptPath: pp,
+		Backend: runner.Backend{Name: "reflection2", Host: f.srv.URL + "/openai/v1", APIType: "openai_compatible"},
+		Env:     []string{"AGENTFLOW_KEY_REFLECTION2=" + testKey},
+		OnEvent: func(e runner.Event) { f.events = append(f.events, e) },
+	}
+}
+
+func (f *fixture) write(rel, content string) {
+	f.t.Helper()
+	p := filepath.Join(f.wt, rel)
+	_ = os.MkdirAll(filepath.Dir(p), 0o755)
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// toolMessages returns the contents of the tool-result messages in request i.
+func (f *fixture) toolMessages(i int) []string {
+	var out []string
+	msgs, _ := f.s.reqs[i]["messages"].([]any)
+	for _, m := range msgs {
+		mm := m.(map[string]any)
+		if mm["role"] == "tool" {
+			out = append(out, mm["content"].(string))
+		}
+	}
+	return out
+}
+
+func toolNames(req map[string]any) []string {
+	var names []string
+	ts, _ := req["tools"].([]any)
+	for _, t := range ts {
+		fn := t.(map[string]any)["function"].(map[string]any)
+		names = append(names, fn["name"].(string))
+	}
+	return names
+}
+
+func has(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func TestRunReturnsTheModelsAnswer(t *testing.T) {
+	f := newFixture(t, text("VERDICT: approve", "stop"))
+	res, err := f.a.Run(context.Background(), f.req("critique", "judge this"))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.Final != "VERDICT: approve" {
+		t.Errorf("Final = %q", res.Final)
+	}
+	if res.Usage == nil || res.Usage.TotalTokens != 15 || res.Usage.InputTokens != 10 || res.Usage.OutputTokens != 5 {
+		t.Errorf("Usage = %+v", res.Usage)
+	}
+	if got := f.s.paths[0]; got != "/openai/v1/chat/completions" {
+		t.Errorf("path = %q", got)
+	}
+	if got := f.s.auth[0]; got != "Bearer "+testKey {
+		t.Errorf("Authorization = %q", got)
+	}
+	r := f.s.reqs[0]
+	if r["model"] != "Beam-test" {
+		t.Errorf("model = %v", r["model"])
+	}
+	msgs := r["messages"].([]any)
+	if msgs[0].(map[string]any)["role"] != "system" || !strings.Contains(msgs[0].(map[string]any)["content"].(string), "ROLE PROMPT critique") {
+		t.Errorf("first message is not the role prompt: %v", msgs[0])
+	}
+	if msgs[1].(map[string]any)["content"] != "judge this" {
+		t.Errorf("second message is not the prompt file: %v", msgs[1])
+	}
+	if len(f.events) == 0 {
+		t.Error("no events reached OnEvent")
+	}
+	log, err := os.ReadFile(filepath.Join(f.stage, "events.jsonl"))
+	if err != nil || len(log) == 0 {
+		t.Errorf("events.jsonl: %v (%d bytes)", err, len(log))
+	}
+}
+
+func TestKeyNeverReachesEventsOrResult(t *testing.T) {
+	f := newFixture(t, text("echo "+testKey, "stop"))
+	res, err := f.a.Run(context.Background(), f.req("critique", "p"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, _ := os.ReadFile(filepath.Join(f.stage, "events.jsonl"))
+	if strings.Contains(string(log), testKey) {
+		t.Error("API key in events.jsonl")
+	}
+	for _, e := range res.Events {
+		if strings.Contains(e.Text, testKey) || strings.Contains(string(e.Raw), testKey) {
+			t.Error("API key in an event")
+		}
+	}
+}
+
+func TestToolCallResultsGoBackToTheModel(t *testing.T) {
+	f := newFixture(t,
+		toolCall("c1", "read", `{"path":"notes.txt"}`),
+		text("done", "stop"))
+	f.write("notes.txt", "hello from the worktree")
+	res, err := f.a.Run(context.Background(), f.req("critique", "p"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Final != "done" {
+		t.Errorf("Final = %q", res.Final)
+	}
+	if len(f.s.reqs) != 2 {
+		t.Fatalf("model calls = %d, want 2", len(f.s.reqs))
+	}
+	got := f.toolMessages(1)
+	if len(got) != 1 || !strings.Contains(got[0], "hello from the worktree") {
+		t.Errorf("tool result = %q", got)
+	}
+	if res.Usage.TotalTokens != 27+15 {
+		t.Errorf("usage not summed over turns: %+v", res.Usage)
+	}
+}
+
+func TestReadOnlyRolesGetNoWriteTools(t *testing.T) {
+	for _, role := range []string{"critique", "reviewer", "planner", "architect", "critic", "compiler", "coordinator"} {
+		f := newFixture(t, text("ok", "stop"))
+		if _, err := f.a.Run(context.Background(), f.req(role, "p")); err != nil {
+			t.Fatal(err)
+		}
+		names := toolNames(f.s.reqs[0])
+		if has(names, "write") || has(names, "edit") {
+			t.Errorf("role %s is offered %v", role, names)
+		}
+		if !has(names, "read") {
+			t.Errorf("role %s cannot read: %v", role, names)
+		}
+	}
+}
+
+func TestReadOnlyRoleCannotWriteEvenIfItAsks(t *testing.T) {
+	f := newFixture(t,
+		toolCall("c1", "write", `{"path":"x.txt","content":"pwned"}`),
+		text("ok", "stop"))
+	if _, err := f.a.Run(context.Background(), f.req("critique", "p")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(f.wt, "x.txt")); err == nil {
+		t.Fatal("a read-only role wrote a file")
+	}
+}
+
+func TestWorkerCanWriteAndEdit(t *testing.T) {
+	f := newFixture(t,
+		toolCall("c1", "write", `{"path":"sub/a.txt","content":"one two three"}`),
+		toolCall("c2", "edit", `{"path":"sub/a.txt","old":"two","new":"2"}`),
+		text("done", "stop"))
+	f.a.Exec = func(context.Context, runner.Request, string) (string, int, error) { return "", 0, nil }
+	if _, err := f.a.Run(context.Background(), f.req("worker", "p")); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(f.wt, "sub", "a.txt"))
+	if err != nil || string(b) != "one 2 three" {
+		t.Fatalf("file = %q, %v", b, err)
+	}
+	names := toolNames(f.s.reqs[0])
+	for _, want := range []string{"read", "list", "grep", "glob", "write", "edit", "bash"} {
+		if !has(names, want) {
+			t.Errorf("worker lacks tool %s: %v", want, names)
+		}
+	}
+}
+
+func TestEditRefusesAmbiguousOrMissingText(t *testing.T) {
+	f := newFixture(t,
+		toolCall("c1", "edit", `{"path":"a.txt","old":"x","new":"y"}`),
+		toolCall("c2", "edit", `{"path":"a.txt","old":"nope","new":"y"}`),
+		text("done", "stop"))
+	f.write("a.txt", "x and x")
+	if _, err := f.a.Run(context.Background(), f.req("worker", "p")); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(f.wt, "a.txt"))
+	if string(b) != "x and x" {
+		t.Errorf("file changed: %q", b)
+	}
+	if got := f.toolMessages(2); len(got) != 2 || !strings.Contains(got[0], "more than once") || !strings.Contains(got[1], "not found") {
+		t.Errorf("edit errors = %q", got)
+	}
+}
+
+func TestToolsStayInsideTheWorktree(t *testing.T) {
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("OUTSIDE"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f := newFixture(t,
+		toolCall("c1", "read", `{"path":"../../etc/passwd"}`),
+		toolCall("c2", "read", `{"path":"`+filepath.Join(outside, "secret.txt")+`"}`),
+		toolCall("c3", "read", `{"path":"link/secret.txt"}`),
+		toolCall("c4", "write", `{"path":"../escape.txt","content":"x"}`),
+		text("done", "stop"))
+	if err := os.Symlink(outside, filepath.Join(f.wt, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.a.Run(context.Background(), f.req("worker", "p")); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 4; i++ {
+		for _, m := range f.toolMessages(i) {
+			if strings.Contains(m, "OUTSIDE") || strings.Contains(m, "root:") {
+				t.Errorf("a path outside the worktree was read: %q", m)
+			}
+		}
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(f.wt), "escape.txt")); err == nil {
+		t.Error("a write escaped the worktree")
+	}
+	last := f.toolMessages(4)
+	if len(last) != 4 {
+		t.Fatalf("tool results = %d, want 4", len(last))
+	}
+	for _, m := range last {
+		if !strings.Contains(m, "outside the worktree") {
+			t.Errorf("refusal not explained: %q", m)
+		}
+	}
+}
+
+func TestToolsRefuseDotenvFiles(t *testing.T) {
+	f := newFixture(t, toolCall("c1", "read", `{"path":".env"}`), toolCall("c2", "read", `{"path":"app.env.local"}`), text("done", "stop"))
+	f.write(".env", "TOKEN=hunter2")
+	f.write("app.env.local", "TOKEN=hunter3")
+	if _, err := f.a.Run(context.Background(), f.req("worker", "p")); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range f.toolMessages(2) {
+		if strings.Contains(m, "hunter") {
+			t.Errorf("a dotenv file was read: %q", m)
+		}
+	}
+}
+
+func TestListGrepGlob(t *testing.T) {
+	f := newFixture(t,
+		toolCall("c1", "list", `{"path":"."}`),
+		toolCall("c2", "grep", `{"pattern":"needle"}`),
+		toolCall("c3", "glob", `{"pattern":"**/*.go"}`),
+		text("done", "stop"))
+	f.write("a.txt", "a needle here\nnothing")
+	f.write("pkg/b.go", "package b")
+	if _, err := f.a.Run(context.Background(), f.req("critique", "p")); err != nil {
+		t.Fatal(err)
+	}
+	got := f.toolMessages(3)
+	if len(got) != 3 || !strings.Contains(got[0], "a.txt") || !strings.Contains(got[0], "pkg/") ||
+		!strings.Contains(got[1], "a.txt:1:") || !strings.Contains(got[2], "pkg/b.go") {
+		t.Errorf("results = %q", got)
+	}
+}
+
+func TestBashRunsThroughTheSandboxHook(t *testing.T) {
+	f := newFixture(t, toolCall("c1", "bash", `{"command":"go test ./..."}`), text("done", "stop"))
+	var gotCmd string
+	var gotRole string
+	f.a.Exec = func(ctx context.Context, req runner.Request, command string) (string, int, error) {
+		gotCmd, gotRole = command, req.Role
+		return "ok  \tpkg\t0.1s", 0, nil
+	}
+	if _, err := f.a.Run(context.Background(), f.req("worker", "p")); err != nil {
+		t.Fatal(err)
+	}
+	if gotCmd != "go test ./..." || gotRole != "worker" {
+		t.Errorf("Exec got %q for %q", gotCmd, gotRole)
+	}
+	if m := f.toolMessages(1); len(m) != 1 || !strings.Contains(m[0], "ok  \tpkg") || !strings.Contains(m[0], "exit 0") {
+		t.Errorf("bash result = %q", m)
+	}
+}
+
+func TestBashRefusesRemoteAndGitWriteCommands(t *testing.T) {
+	f := newFixture(t,
+		toolCall("c1", "bash", `{"command":"git commit -am x"}`),
+		toolCall("c2", "bash", `{"command":"ssh host id"}`),
+		toolCall("c3", "bash", `{"command":"gh pr create"}`),
+		toolCall("c4", "bash", `{"command":"git status"}`),
+		text("done", "stop"))
+	var ran []string
+	f.a.Exec = func(ctx context.Context, req runner.Request, command string) (string, int, error) {
+		ran = append(ran, command)
+		return "", 0, nil
+	}
+	if _, err := f.a.Run(context.Background(), f.req("worker", "p")); err != nil {
+		t.Fatal(err)
+	}
+	if len(ran) != 1 || ran[0] != "git status" {
+		t.Errorf("commands that ran = %q, want only git status", ran)
+	}
+}
+
+func TestReadOnlyRolesHaveNoBashWithoutSandboxHook(t *testing.T) {
+	f := newFixture(t, text("ok", "stop"))
+	if _, err := f.a.Run(context.Background(), f.req("critique", "p")); err != nil {
+		t.Fatal(err)
+	}
+	if has(toolNames(f.s.reqs[0]), "bash") {
+		t.Error("bash offered with no Exec hook")
+	}
+}
+
+func TestErrorClasses(t *testing.T) {
+	cases := []struct {
+		name  string
+		reply reply
+		want  runner.ErrClass
+		msg   string
+	}{
+		{"rate limit", reply{429, `{"error":{"message":"Your organization has used its daily output token allowance of 1000000 tokens. It renews at 00:00 UTC (2026-12-17T00:00:00Z)."}}`}, runner.ErrRateLimit, "daily output token allowance"},
+		{"payment", reply{402, `{"error":{"message":"payment required"}}`}, runner.ErrRateLimit, "payment required"},
+		{"credential", reply{401, `{"error":{"message":"bad key"}}`}, runner.ErrCredentialRejected, ""},
+		{"forbidden", reply{403, `{"error":{"message":"nope"}}`}, runner.ErrCredentialRejected, ""},
+		{"server", reply{503, `upstream down`}, runner.ErrUnreachable, "upstream down"},
+		{"bad request", reply{400, `{"error":{"message":"unknown model"}}`}, runner.ErrCrash, "unknown model"},
+		{"context", text("partial", "length"), runner.ErrContext, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t, c.reply)
+			res, err := f.a.Run(context.Background(), f.req("critique", "p"))
+			var re *runner.Error
+			if !errors.As(err, &re) || re.Class != c.want {
+				t.Fatalf("err = %v, want class %s", err, c.want)
+			}
+			if res.ErrClass != c.want {
+				t.Errorf("Result.ErrClass = %q", res.ErrClass)
+			}
+			if c.msg != "" && !strings.Contains(re.Error(), c.msg) {
+				t.Errorf("error %q does not carry %q", re.Error(), c.msg)
+			}
+			if strings.Contains(re.Error(), testKey) {
+				t.Error("error carries the key")
+			}
+		})
+	}
+}
+
+func TestUnreachableHostIsClassified(t *testing.T) {
+	f := newFixture(t)
+	req := f.req("critique", "p")
+	f.srv.Close()
+	_, err := f.a.Run(context.Background(), req)
+	var re *runner.Error
+	if !errors.As(err, &re) || re.Class != runner.ErrUnreachable {
+		t.Fatalf("err = %v, want unreachable", err)
+	}
+}
+
+func TestReasoningOnlyReplyIsIncomplete(t *testing.T) {
+	b, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"index": 0, "finish_reason": "stop",
+		"message": map[string]any{"role": "assistant", "content": nil, "reasoning_content": "thinking..."}}}})
+	f := newFixture(t, reply{200, string(b)})
+	res, err := f.a.Run(context.Background(), f.req("critique", "p"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Incomplete || res.Final != "" {
+		t.Errorf("Incomplete=%v Final=%q, want an incomplete run with no answer", res.Incomplete, res.Final)
+	}
+}
+
+func TestTurnLimitStopsARunawayLoop(t *testing.T) {
+	var rs []reply
+	for i := 0; i < 20; i++ {
+		rs = append(rs, toolCall("c", "list", `{"path":"."}`))
+	}
+	f := newFixture(t, rs...)
+	f.a.MaxTurns = 3
+	_, err := f.a.Run(context.Background(), f.req("critique", "p"))
+	var re *runner.Error
+	if !errors.As(err, &re) || re.Class != runner.ErrTimeout {
+		t.Fatalf("err = %v, want a timeout-class turn limit", err)
+	}
+	if len(f.s.reqs) != 3 {
+		t.Errorf("model calls = %d, want 3", len(f.s.reqs))
+	}
+}
+
+func TestCancelledContextIsNotAFailure(t *testing.T) {
+	f := newFixture(t, text("x", "stop"))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := f.a.Run(ctx, f.req("critique", "p"))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}
+
+func TestFollowUpContinuesTheSession(t *testing.T) {
+	f := newFixture(t, text("first", "stop"), text("second", "stop"))
+	res, err := f.a.Run(context.Background(), f.req("critique", "question one"))
+	if err != nil || res.SessionID == "" {
+		t.Fatalf("first run: %v, session %q", err, res.SessionID)
+	}
+	req := f.req("critique", "fix your format")
+	req.SessionID = res.SessionID
+	if _, err := f.a.Run(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	msgs := f.s.reqs[1]["messages"].([]any)
+	var joined string
+	for _, m := range msgs {
+		if c, ok := m.(map[string]any)["content"].(string); ok {
+			joined += c + "\n"
+		}
+	}
+	for _, want := range []string{"question one", "first", "fix your format"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("follow-up request lacks %q", want)
+		}
+	}
+}
+
+func TestRequestAsksForTheRolesTemperature(t *testing.T) {
+	f := newFixture(t, text("ok", "stop"))
+	if _, err := f.a.Run(context.Background(), f.req("critique", "p")); err != nil {
+		t.Fatal(err)
+	}
+	if f.s.reqs[0]["temperature"] != 0.2 {
+		t.Errorf("temperature = %v", f.s.reqs[0]["temperature"])
+	}
+}
+
+func TestVersionNamesTheBuiltInClient(t *testing.T) {
+	v, err := (&Adapter{}).Version(context.Background())
+	if err != nil || v == "" {
+		t.Fatalf("Version = %q, %v", v, err)
+	}
+}
+
+// A reasoning model (Beam) refuses the next request unless each earlier
+// assistant message carries back the reasoning_content it returned.
+func TestReasoningContentIsSentBackWithTheAssistantMessage(t *testing.T) {
+	b, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"index": 0, "finish_reason": "tool_calls",
+		"message": map[string]any{"role": "assistant", "content": nil, "reasoning_content": "I should list first.",
+			"tool_calls": []any{map[string]any{"id": "c1", "type": "function", "function": map[string]any{"name": "list", "arguments": `{"path":"."}`}}}}}}})
+	f := newFixture(t, reply{200, string(b)}, text("done", "stop"))
+	if _, err := f.a.Run(context.Background(), f.req("critique", "p")); err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, m := range f.s.reqs[1]["messages"].([]any) {
+		mm := m.(map[string]any)
+		if mm["role"] == "assistant" {
+			found = true
+			if mm["reasoning_content"] != "I should list first." {
+				t.Errorf("assistant message reasoning_content = %v", mm["reasoning_content"])
+			}
+		}
+	}
+	if !found {
+		t.Error("no assistant message in the follow-up request")
+	}
+}

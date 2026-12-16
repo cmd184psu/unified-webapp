@@ -31,6 +31,7 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/runner/codex"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/grok"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/muse"
+	"cmd184psu/unified-webapp/internal/agentflow/runner/openaiapi"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/opencode"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/seat"
@@ -337,12 +338,24 @@ func newOpencode(git *gitsvc.Service, st *store.Store, containers *dockervm.Mana
 	}
 }
 
-// newRunner routes backends of api type "grok", "codex", "claude", "muse" and "agy" to their CLI runners and
-// every other backend to opencode; api type "kilo" is an opencode fork that the same adapter runs with its own binary.
+// newOpenAIAPI builds the direct chat-completions runner for openai_compatible backends: no agent
+// program, the role prompts opencode uses, and shell commands in the same sandbox.
+func newOpenAIAPI(git *gitsvc.Service, st *store.Store, containers *dockervm.Manager) *openaiapi.Adapter {
+	return &openaiapi.Adapter{
+		KeyEnv: opencode.KeyEnv,
+		Prompt: opencode.AgentPrompt,
+		Exec:   shellExec(gitDirs(git, st), dockerFor(git, st, containers)),
+	}
+}
+
+// newRunner routes backends of api type "grok", "codex", "claude", "muse" and "agy" to their CLI runners,
+// "openai_compatible" to the direct chat-completions runner, and every other backend to opencode; api type
+// "kilo" is an opencode fork that the same adapter runs with its own binary.
 func newRunner(git *gitsvc.Service, st *store.Store, ss *seats, containers *dockervm.Manager) runner.Runner {
 	return &runner.Mux{
 		Default: newOpencode(git, st, containers),
 		ByType: map[string]runner.Runner{
+			openaiapi.APIType: newOpenAIAPI(git, st, containers),
 			grok.APIType: &grok.Adapter{}, codex.APIType: &codex.Adapter{},
 			claude.APIType: &claude.Adapter{}, muse.APIType: &muse.Adapter{}, agy.APIType: &agy.Adapter{},
 			// A seat costs no tokens: the stage waits for its callsign to report on BotChat,

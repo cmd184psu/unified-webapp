@@ -29,6 +29,9 @@ var stateWriters = map[string]string{
 	"engine/attempt.go:prepareConflictRepair":     "conflict_prepared_<attempt> marker",
 	"gitsvc/policy.go:DetectAndRevert":            "restores git's own MERGE_* files in the admin dir",
 	"runner/opencode/run.go:installSandboxConfig": "copy of the frozen runner config in the stage home",
+	"runner/openaiapi/adapter.go:Run":             "session.json in the stage dir: the conversation a corrective follow-up continues",
+	"runner/openaiapi/tools.go:toolWrite":         "the write tool: the model creates a file in its own task worktree (worker, cleanup, merger roles only)",
+	"runner/openaiapi/tools.go:toolEdit":          "the edit tool: the model edits a file in its own task worktree (worker, cleanup, merger roles only)",
 	"botchat/dispatch.go:withContext":             "prompt.botchat.md: the stage prompt with what the agent read on BotChat in front of it",
 	// AF-9/AF-11 seats outlive the process; the next one adopts the stage from these files.
 	"runner/botchatseat/botchatseat.go:writeState": "botchat-seat.json in the stage dir: the stage's BotChat task and read cursor",
