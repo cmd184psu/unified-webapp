@@ -5,6 +5,8 @@
 
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+// xterm hides its measuring element and input box with this; without it they show above the terminal.
+import "@xterm/xterm/css/xterm.css";
 
 const encoder = new TextEncoder();
 

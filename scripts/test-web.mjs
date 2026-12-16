@@ -5,8 +5,11 @@
 //
 // Two runner modes:
 //   "esbuild-cjs"  bundle:true, platform:"node", format:"cjs",
-//                  target:"node18", logLevel:"warning" — the exact four
-//                  flags test:web uses today — piped to `node`.
+//                  target:"node18", logLevel:"warning" — the four flags
+//                  test:web used from the start — piped to `node`, plus
+//                  loader {".css":"empty"}: a module that imports a stylesheet
+//                  (the xterm terminal) still bundles, and the tests, which run
+//                  in node and render nothing, get no styles.
 //   "node-test"    spawnSync(process.execPath, ["--test", file],
 //                  { cwd: repoRoot }) — for web/grocery/app.test.js, which
 //                  uses node:test and import.meta.dirname and cannot run
@@ -107,6 +110,7 @@ async function runEsbuildCjs(suite) {
     format: "cjs",
     target: "node18",
     logLevel: "warning",
+    loader: { ".css": "empty" },
     write: false,
   });
   if (result.warnings.length > 0) {

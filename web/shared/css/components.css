@@ -183,6 +183,13 @@
   padding: var(--space-2) var(--space-3);
 }
 
+/* xterm's own stylesheet paints its viewport black, and the viewport spans the padding above, so
+   the padding would show as a black ring; the theme background goes on it instead. The selector is
+   one class longer than xterm's (`.xterm .xterm-viewport`) because that sheet loads after this one. */
+.ui-term-body .xterm .xterm-viewport {
+  background-color: var(--color-bg);
+}
+
 /* The .ui-toast-* rules (Step 2.2). Geometry is
    web/certmachine/js/cert.css:916-966 retokenized: the donor's 16px offsets,
    8px gap, 8px radius and 10px/12px padding arrive as --space-* and

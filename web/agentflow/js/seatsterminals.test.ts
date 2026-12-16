@@ -1,3 +1,5 @@
+declare const require: (id: string) => { readFileSync(path: string, enc: string): string };
+const { readFileSync } = require("fs");
 import { test, run, eq, ok, installFakeDom, FakeEl, asEl, findAll, flush } from "./testkit";
 import { SeatTerminalWorkspace, type SeatTerminalTab } from "./seatsterminals";
 import type { SeatTerminalStatus, SeatTerminalView } from "./seatterminal";
@@ -181,6 +183,29 @@ test("selecting a remote tab fills in its session and queue path without another
   eq(views.length, 1, "metadata enrichment does not attach twice");
   ok((ws.el as unknown as FakeEl).textContent.includes("session deepseek4"), (ws.el as unknown as FakeEl).textContent);
   ok((ws.el as unknown as FakeEl).textContent.includes("/q/deepseek4.md"), (ws.el as unknown as FakeEl).textContent);
+});
+
+// xterm hides its character-measuring element and its input box with its own stylesheet. Without it
+// they render in the page as a row of stray characters above the terminal, so the page has to load it:
+// the terminal file imports it, the build emits it, and the page links it.
+test("the page loads xterm's stylesheet, so its hidden helper elements stay hidden", () => {
+  const terminalSrc = readFileSync("web/agentflow/js/seatterminal.ts", "utf8");
+  ok(/import\s+["']@xterm\/xterm\/css\/xterm\.css["']/.test(terminalSrc), "seatterminal.ts imports xterm's stylesheet");
+  const descriptors = readFileSync("scripts/descriptors.mjs", "utf8");
+  const start = descriptors.indexOf('name: "agentflow"');
+  const block = descriptors.slice(start, descriptors.indexOf("\n  },", start));
+  ok(/emitsCss:\s*true/.test(block), "the agentflow build emits a stylesheet");
+  const html = readFileSync("web/agentflow/index.html", "utf8");
+  ok(/<link[^>]+href="\/js\/bundle\.css"/.test(html), "index.html links the bundle's stylesheet");
+});
+
+// xterm's own stylesheet paints its viewport black, and the viewport covers the terminal's padding,
+// so a black ring shows round the rows. The shared terminal panel gives the viewport the theme background.
+test("the shared terminal panel paints the xterm viewport with the theme background", () => {
+  const css = readFileSync("web/shared/css/components.css", "utf8");
+  const rule = css.match(/\.ui-term-body \.xterm \.xterm-viewport\s*\{([^}]*)\}/);
+  ok(!!rule, "components.css styles .ui-term-body .xterm .xterm-viewport, more specific than xterm's own rule");
+  ok(/background(-color)?:\s*var\(--color-bg\)/.test(rule ? rule[1] : ""), "the viewport follows the theme background");
 });
 
 test("a seat removed from metadata disposes its viewer", () => {
