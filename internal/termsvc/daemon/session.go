@@ -256,11 +256,17 @@ func (s *Session) readLoop() {
 // answers to a pipe that blocks until someone reads it; unread, its Write would hold the
 // session lock for ever and freeze every capture, status and send. Answers queue on a
 // bounded channel and are dropped when the program is not reading its input, so the emulator
-// is never made to wait for the program.
+// is never made to wait for the program. While a client is attached its own terminal (a
+// browser's xterm, the user's terminal under termctl attach) answers the same queries; the
+// emulator then stays quiet, or the program would get every answer twice and the second one
+// would arrive as typed input.
 func (s *Session) replyLoop() {
 	replies := make(chan []byte, 64)
 	go func() {
 		for r := range replies {
+			if s.hasClients() {
+				continue
+			}
 			s.writeMu.Lock()
 			_, _ = s.pty.Write(r)
 			s.writeMu.Unlock()
@@ -280,6 +286,12 @@ func (s *Session) replyLoop() {
 			return
 		}
 	}
+}
+
+func (s *Session) hasClients() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.clients) > 0
 }
 
 func (s *Session) waitLoop() {
