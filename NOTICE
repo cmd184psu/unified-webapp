@@ -12,6 +12,16 @@ github.com/odvcencio/gotreesitter
   Risk: single-maintainer dependency; availability and security fixes depend on
         one person.
 
+github.com/charmbracelet/x/vt
+  Version: v0.1.2
+  License: MIT License (MIT)
+  Use: terminal screen emulator inside termd (internal/termsvc/daemon), so a
+       session's screen can be captured as text.
+  Also pulled in, same licence and authors: charmbracelet/ultraviolet,
+       charmbracelet/x/ansi, charmbracelet/colorprofile, charmbracelet/x/term,
+       charmbracelet/x/termios.
+  Risk: pre-1.0 module; pinned by go.sum and upgraded by hand.
+
 GOTreesitter build cost (cmd/server with CGO_ENABLED=0, measured once on the
 dev seat by TestSpikeCrossPlatformBuildRecordsGOTreesitterCost; sizes are
 stable, build times vary with the build cache):

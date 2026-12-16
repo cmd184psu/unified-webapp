@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>termsvc</title>
+    <script>(function(){var t=localStorage.getItem('ui-theme:termsvc');if(t)document.documentElement.dataset.theme=t})()</script>
+    <link rel="stylesheet" href="/shared/dist/shared.css" />
+    <link rel="stylesheet" href="js/bundle.css" />
+  </head>
+  <body>
+    <div id="termsvc-app">
+      <header class="termsvc-toolbar">
+        <h1>termsvc</h1>
+        <button type="button" class="btn btn-primary" data-role="session-create" title="Create session" aria-label="Create session">+</button>
+        <button type="button" class="btn btn-danger" data-role="session-kill" title="Kill session" aria-label="Kill session">&times;</button>
+        <button type="button" class="btn btn-ghost" data-role="session-detach" title="Detach" aria-label="Detach">&larr;</button>
+        <label class="ui-toggle" title="Wrap long lines">
+          <input type="checkbox" data-role="wrap-toggle" />
+          <span class="ui-toggle-track" aria-hidden="true"></span>
+          <span class="ui-toggle-label">Wrap</span>
+        </label>
+      </header>
+      <aside id="session-list" data-role="session-list" aria-label="Sessions"></aside>
+      <main id="terminal-pane" data-role="terminal-pane" aria-label="Terminal">
+        <div id="terminal-host" data-role="terminal-host"></div>
+      </main>
+    </div>
+    <script type="module" src="js/bundle.js"></script>
+  </body>
+</html>
