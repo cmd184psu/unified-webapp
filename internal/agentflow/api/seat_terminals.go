@@ -252,7 +252,13 @@ func (a *API) serveSeatTerminal(w http.ResponseWriter, r *http.Request, target s
 	sock := &seatTerminalSocket{conn: conn}
 	defer conn.Close()
 
-	proc, err := startSeatTerminal(target, cols, rows)
+	seatMux := ""
+	if a.deps.Store != nil {
+		if set, serr := a.deps.Store.GetSettings(r.Context()); serr == nil {
+			seatMux = set.SeatMux
+		}
+	}
+	proc, err := seatTerminalStarter(seatMux)(target, cols, rows)
 	if err != nil {
 		sock.error("the seat session could not be attached")
 		return
