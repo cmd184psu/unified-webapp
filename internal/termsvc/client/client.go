@@ -35,8 +35,17 @@ type DetectedURL struct {
 // Spec is an alias for proto.Spec.
 type Spec = proto.Spec
 
+// AttachHeader is an alias for proto.AttachHeader.
+type AttachHeader = proto.AttachHeader
+
 // Client speaks the daemon protocol over a unix socket. The control connection
 // stays usable after Attach because each Attach opens its own connection.
+//
+// After a call fails once its request has been written, the control connection
+// is in an indeterminate state: the Client is marked broken, its connection is
+// closed, and every later call returns the recorded error. The caller must
+// Close the Client and dial a new one. Attach is not affected because it dials
+// its own connection.
 type Client struct {
 	path    string
 	conn    net.Conn
@@ -44,6 +53,7 @@ type Client struct {
 	w       *bufio.Writer
 	mu      sync.Mutex
 	version int
+	broken  error
 }
 
 // Dial connects to the daemon socket and performs the handshake.
@@ -249,8 +259,25 @@ type attachResponse struct {
 func (c *Client) call(ctx context.Context, req any) (wireReply, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.broken != nil {
+		return wireReply{}, c.broken
+	}
+	// Record whether the context was already failed before the request could be
+	// written; such a failure does not corrupt the control connection.
+	preCtxErr := error(nil)
+	if ctx != nil {
+		preCtxErr = ctx.Err()
+	} else {
+		ctx = context.Background()
+	}
 	var resp wireReply
 	if err := exchange(ctx, c.conn, c.r, c.w, req, &resp); err != nil {
+		// Only mark the client broken when the request may have been written.
+		// A context that was already cancelled/expired returns before writing.
+		if preCtxErr == nil {
+			c.broken = err
+			_ = c.conn.Close()
+		}
 		return wireReply{}, err
 	}
 	if resp.Error != "" {

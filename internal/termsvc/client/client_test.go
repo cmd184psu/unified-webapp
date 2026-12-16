@@ -336,3 +336,38 @@ func TestClientCallCancelsBlockedRead(t *testing.T) {
 		t.Fatalf("blocked List took %v after cancel", time.Since(start))
 	}
 }
+
+func TestClientCallBrokenAfterCancel(t *testing.T) {
+	sock := startSilentDaemon(t)
+	c, err := Dial(sock)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer c.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	timer := time.AfterFunc(100*time.Millisecond, cancel)
+	defer timer.Stop()
+
+	_, firstErr := c.List(ctx, "")
+	if !errors.Is(firstErr, context.Canceled) {
+		t.Fatalf("first List error = %v, want context.Canceled", firstErr)
+	}
+	cancel()
+
+	// A second call on the same broken client must not block or return a stale
+	// reply; it returns the earlier error or a closed-connection error.
+	callCtx, cancel2 := context.WithTimeout(context.Background(), 1*time.Second)
+	defer cancel2()
+	start := time.Now()
+	_, secondErr := c.List(callCtx, "")
+	if secondErr == nil {
+		t.Fatal("second List on broken client returned no error")
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("second List blocked for %v", time.Since(start))
+	}
+	if !errors.Is(secondErr, context.Canceled) && !strings.Contains(secondErr.Error(), "closed") {
+		t.Fatalf("second List error = %v, want earlier or closed-connection error", secondErr)
+	}
+}
