@@ -571,3 +571,20 @@ func TestReasoningContentIsSentBackWithTheAssistantMessage(t *testing.T) {
 		t.Error("no assistant message in the follow-up request")
 	}
 }
+
+// An ollama host is called at <host>/v1 and needs no key.
+func TestOllamaBackendUsesTheV1EndpointWithoutAKey(t *testing.T) {
+	f := newFixture(t, text("ok", "stop"))
+	req := f.req("critique", "p")
+	req.Backend = runner.Backend{Name: "local", Host: f.srv.URL, APIType: "ollama"}
+	req.Env = nil
+	if _, err := f.a.Run(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.s.paths[0]; got != "/v1/chat/completions" {
+		t.Errorf("path = %q, want /v1/chat/completions", got)
+	}
+	if got := f.s.auth[0]; got != "" {
+		t.Errorf("Authorization = %q, want none", got)
+	}
+}

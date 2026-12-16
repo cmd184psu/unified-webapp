@@ -29,7 +29,10 @@ func TestOpenAICompatibleBackendsBypassOpencode(t *testing.T) {
 	if _, isOC := mux.Default.(*opencode.Adapter); !isOC {
 		t.Errorf("default runner is %T, want opencode", mux.Default)
 	}
-	for _, typ := range []string{"opencode", "kilo", "ollama", "anthropic"} {
+	if mux.ByType["ollama"] != runner.Runner(direct) {
+		t.Errorf("ollama runs on %T, want the direct runner", mux.ByType["ollama"])
+	}
+	for _, typ := range []string{"opencode", "kilo", "anthropic"} {
 		if _, set := mux.ByType[typ]; set {
 			t.Errorf("%s has its own runner; it should use the default", typ)
 		}

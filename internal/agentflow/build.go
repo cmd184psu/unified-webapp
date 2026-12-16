@@ -349,13 +349,14 @@ func newOpenAIAPI(git *gitsvc.Service, st *store.Store, containers *dockervm.Man
 }
 
 // newRunner routes backends of api type "grok", "codex", "claude", "muse" and "agy" to their CLI runners,
-// "openai_compatible" to the direct chat-completions runner, and every other backend to opencode; api type
+// "openai_compatible" and "ollama" to the direct chat-completions runner, and every other backend to opencode; api type
 // "kilo" is an opencode fork that the same adapter runs with its own binary.
 func newRunner(git *gitsvc.Service, st *store.Store, ss *seats, containers *dockervm.Manager) runner.Runner {
+	direct := newOpenAIAPI(git, st, containers)
 	return &runner.Mux{
 		Default: newOpencode(git, st, containers),
 		ByType: map[string]runner.Runner{
-			openaiapi.APIType: newOpenAIAPI(git, st, containers),
+			openaiapi.APIType: direct, openaiapi.OllamaAPIType: direct,
 			grok.APIType: &grok.Adapter{}, codex.APIType: &codex.Adapter{},
 			claude.APIType: &claude.Adapter{}, muse.APIType: &muse.Adapter{}, agy.APIType: &agy.Adapter{},
 			// A seat costs no tokens: the stage waits for its callsign to report on BotChat,

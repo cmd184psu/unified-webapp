@@ -21,6 +21,10 @@ import (
 // APIType is the backend api type this runner serves.
 const APIType = "openai_compatible"
 
+// OllamaAPIType is the other api type this runner serves: Ollama answers the same
+// chat-completions calls at <host>/v1 and needs no key.
+const OllamaAPIType = "ollama"
+
 // DefaultMaxTurns bounds the model calls of one run.
 const DefaultMaxTurns = 200
 
@@ -156,7 +160,11 @@ func (r *run) loop(ctx context.Context, msgs *[]message, temp float64) (string, 
 	if max <= 0 {
 		max = DefaultMaxTurns
 	}
-	url := strings.TrimRight(r.req.Backend.Host, "/") + "/chat/completions"
+	base := strings.TrimRight(r.req.Backend.Host, "/")
+	if r.req.Backend.APIType == OllamaAPIType {
+		base += "/v1"
+	}
+	url := base + "/chat/completions"
 	tools := r.a.toolsFor(r.req.Role)
 	for turn := 0; turn < max; turn++ {
 		if err := ctx.Err(); err != nil {
