@@ -5,10 +5,13 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/termsvc/proto"
 
+	"github.com/charmbracelet/x/vt"
 	"github.com/creack/pty"
 )
 
@@ -18,6 +21,7 @@ type Session struct {
 	Name string
 	Spec proto.Spec
 	Ring *Ring
+	VT   *vt.Emulator
 
 	mu      sync.Mutex
 	tags    map[string]string
@@ -70,6 +74,7 @@ func Start(spec proto.Spec, ringBytes int) (*Session, error) {
 		Name:    spec.Name,
 		Spec:    spec,
 		Ring:    NewRing(ringBytes),
+		VT:      vt.NewEmulator(int(cols), int(rows)),
 		tags:    tags,
 		cmd:     cmd,
 		pty:     f,
@@ -93,6 +98,53 @@ func (s *Session) Tag(key string) string {
 	defer s.mu.Unlock()
 	return s.tags[key]
 }
+
+// Capture returns the visible screen plus up to history scrollback lines as
+// plain text.
+func (s *Session) Capture(history int) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.VT == nil {
+		return ""
+	}
+	var lines []string
+	if history > 0 {
+		sb := s.VT.Scrollback()
+		if sb != nil {
+			sbLines := sb.Lines()
+			n := history
+			if n > len(sbLines) {
+				n = len(sbLines)
+			}
+			if n > 0 {
+				tail := sbLines[len(sbLines)-n:]
+				for _, l := range tail {
+					lines = append(lines, strings.TrimRight(l.String(), "\r"))
+				}
+			}
+		}
+	}
+	for _, rawLine := range strings.Split(s.VT.String(), "\n") {
+		lines = append(lines, strings.TrimRight(rawLine, "\r"))
+	}
+	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
+		lines = lines[:len(lines)-1]
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
+func (s *Session) screen() string {
+	if s.VT == nil {
+		return ""
+	}
+	return s.VT.String()
+}
+
+// screenLines returns the current visible screen as a slice of nonempty line strings,
+// newest last, so tests can assert on real rendered lines instead of the raw Render blob.
 
 // Kill terminates the child process. It does not wait; waitLoop marks the
 // session dead.
@@ -172,6 +224,9 @@ func (s *Session) readLoop() {
 			chunk := append([]byte(nil), buf[:n]...)
 			s.mu.Lock()
 			s.Ring.Append(chunk)
+			if s.VT != nil {
+				s.VT.Write(chunk)
+			}
 			clients := make([]*attachClient, 0, len(s.clients))
 			for c := range s.clients {
 				clients = append(clients, c)
@@ -191,6 +246,49 @@ func (s *Session) readLoop() {
 			return
 		}
 	}
+}
+
+// waitForAdapterScreen waits until the emulator's visible screen (Render) contains want,
+// or the deadline passes. It is used by adapter-level screen assertions.
+func (s *Session) waitForAdapterScreen(want string, deadline time.Time) bool {
+	for time.Now().Before(deadline) {
+		if strings.Contains(s.screen(), want) {
+			return true
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return strings.Contains(s.screen(), want)
+}
+
+// screenLines returns the current visible screen as a slice of nonempty line strings,
+// newest last, so tests can assert on real rendered lines instead of the raw Render blob.
+func (s *Session) screenLines() []string {
+	if s.VT == nil {
+		return nil
+	}
+	raw := s.VT.String()
+	out := make([]string, 0, 24)
+	for _, rawLine := range strings.Split(raw, "\n") {
+		line := strings.TrimRight(rawLine, "\r")
+		if line != "" {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// screenLinesTail returns the last n nonempty screen lines as a single string, newest
+// last, joined by newlines. When n <= 0 it returns the full visible screen as a string;
+// when there are fewer than n lines it returns all of them.
+func (s *Session) screenLinesTail(n int) string {
+	lines := s.screenLines()
+	if len(lines) == 0 {
+		return ""
+	}
+	if n <= 0 || n >= len(lines) {
+		return strings.Join(lines, "\n")
+	}
+	return strings.Join(lines[len(lines)-n:], "\n")
 }
 
 func (s *Session) waitLoop() {

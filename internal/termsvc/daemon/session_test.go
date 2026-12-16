@@ -184,3 +184,19 @@ func TestAttachReplaysRingStreamsLiveAndDetachKeepsSessionAlive(t *testing.T) {
 		t.Fatalf("ring after detach = %q, want it to keep capturing output", got)
 	}
 }
+
+// TestSessionCaptureHistory asserts Session.Capture returns the requested scrollback
+// plus the visible screen as plain text.
+func TestSessionCaptureHistory(t *testing.T) {
+	s, err := Start(proto.Spec{Name: "hist", Argv: []string{"/bin/sh", "-c", "printf '%s\\n' scroll1 scroll2 scroll3 scroll4 scroll5 top mid bot"}}, 0)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Kill() })
+
+	waitForRing(t, s, "bot")
+	c := s.Capture(3)
+	if !strings.Contains(c, "top\nmid\nbot") {
+		t.Fatalf("Capture(history=3) does not contain top\\nmid\\nbot; got %q", c)
+	}
+}

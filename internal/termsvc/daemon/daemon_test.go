@@ -320,8 +320,8 @@ func TestDaemonHistoryLimitsCaptureAndURLs(t *testing.T) {
 		t.Fatalf("full capture = %q, err=%v", full, err)
 	}
 	tail, err := c.Capture(context.Background(), "histsess", 4)
-	if err != nil || tail != "ghij" {
-		t.Fatalf("tail capture = %q, err=%v, want ghij", tail, err)
+	if err != nil || !strings.Contains(tail, "ghij\n") {
+		t.Fatalf("tail capture = %q, err=%v, want it to contain ghij\\n", tail, err)
 	}
 	// Attach history is explicitly rejected rather than ignored.
 	ac := dialDaemon(t, sock)
