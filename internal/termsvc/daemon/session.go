@@ -5,10 +5,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 
 	"cmd184psu/unified-webapp/internal/termsvc/proto"
 
+	"github.com/charmbracelet/x/vt"
 	"github.com/creack/pty"
 )
 
@@ -18,6 +20,7 @@ type Session struct {
 	Name string
 	Spec proto.Spec
 	Ring *Ring
+	VT   *vt.Emulator
 
 	mu      sync.Mutex
 	tags    map[string]string
@@ -70,6 +73,7 @@ func Start(spec proto.Spec, ringBytes int) (*Session, error) {
 		Name:    spec.Name,
 		Spec:    spec,
 		Ring:    NewRing(ringBytes),
+		VT:      vt.NewEmulator(int(cols), int(rows)),
 		tags:    tags,
 		cmd:     cmd,
 		pty:     f,
@@ -92,6 +96,43 @@ func (s *Session) Tag(key string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.tags[key]
+}
+
+// Capture returns the visible screen plus up to history scrollback lines as
+// plain text.
+func (s *Session) Capture(history int) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.VT == nil {
+		return ""
+	}
+	var lines []string
+	if history > 0 {
+		sb := s.VT.Scrollback()
+		if sb != nil {
+			sbLines := sb.Lines()
+			n := history
+			if n > len(sbLines) {
+				n = len(sbLines)
+			}
+			if n > 0 {
+				tail := sbLines[len(sbLines)-n:]
+				for _, l := range tail {
+					lines = append(lines, strings.TrimRight(l.String(), "\r"))
+				}
+			}
+		}
+	}
+	for _, rawLine := range strings.Split(s.VT.String(), "\n") {
+		lines = append(lines, strings.TrimRight(rawLine, "\r"))
+	}
+	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
+		lines = lines[:len(lines)-1]
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return strings.Join(lines, "\n") + "\n"
 }
 
 // Kill terminates the child process. It does not wait; waitLoop marks the
@@ -172,6 +213,9 @@ func (s *Session) readLoop() {
 			chunk := append([]byte(nil), buf[:n]...)
 			s.mu.Lock()
 			s.Ring.Append(chunk)
+			if s.VT != nil {
+				s.VT.Write(chunk)
+			}
 			clients := make([]*attachClient, 0, len(s.clients))
 			for c := range s.clients {
 				clients = append(clients, c)

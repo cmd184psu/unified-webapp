@@ -256,6 +256,9 @@ func resizeSession(s *Session, cols, rows int) error {
 	}
 	s.mu.Lock()
 	f := s.pty
+	if s.VT != nil {
+		s.VT.Resize(cols, rows)
+	}
 	s.mu.Unlock()
 	if f == nil {
 		return proto.ErrNoSession
@@ -299,7 +302,7 @@ func (d *Daemon) Capture(name string, history int) (string, error) {
 	if s == nil {
 		return "", proto.ErrNoSession
 	}
-	return string(historyTail(s.Ring.Read(), history)), nil
+	return s.Capture(history), nil
 }
 
 // historyTail returns the last history bytes of b, or all of b when history <= 0.
