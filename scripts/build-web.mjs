@@ -30,7 +30,9 @@
 //       plugin path is present but inert until C5/C6), which must also
 //       declare format:"esm" (A9.1).
 //
-// Usage: node scripts/build-web.mjs [--dev]
+// Usage: node scripts/build-web.mjs [--dev] [--ignored]
+//   --ignored builds only the descriptors whose output git ignores (deploy builds those; the
+//   committed bundles are left as they are).
 
 import * as esbuild from "esbuild";
 import { spawnSync } from "node:child_process";
@@ -196,8 +198,16 @@ async function buildDescriptor(descriptor) {
   process.stdout.write(`build-web: ${descriptor.name} -> ${descriptor.out}\n`);
 }
 
-for (const descriptor of descriptors) {
+let selected = descriptors;
+if (process.argv.includes("--ignored")) {
+  const outs = descriptors.map((d) => d.out);
+  const ig = spawnSync("git", ["check-ignore", "--stdin"], { input: outs.join("\n") + "\n", encoding: "utf8" });
+  const ignoredOuts = new Set(ig.stdout.split("\n").map((l) => l.trim()).filter((l) => l !== ""));
+  selected = descriptors.filter((d) => ignoredOuts.has(d.out));
+}
+
+for (const descriptor of selected) {
   await buildDescriptor(descriptor);
 }
 
-process.stdout.write(`build-web: ${descriptors.length} descriptor(s) built${dev ? " (dev)" : ""}\n`);
+process.stdout.write(`build-web: ${selected.length} descriptor(s) built${dev ? " (dev)" : ""}\n`);

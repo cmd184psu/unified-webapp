@@ -137,6 +137,16 @@ if [ "$do_local" = 1 ]; then
   say "local: up"
 fi
 
+# Generated web bundles are not committed (NOBUNDLES); build the git-ignored ones from the live
+# checkout, which is what the server serves, and send them to the builder with the code.
+ignored_bundles() {
+  (cd "$LIVE" && node scripts/list-artifacts.mjs | git check-ignore --stdin 2>/dev/null) || true
+}
+if [ "$do_local" = 1 ] || [ "$do_builder" = 1 ]; then
+  say "building the generated web bundles"
+  run bash -c "cd '$LIVE' && ([ -d node_modules ] || npm ci) && node scripts/build-web.mjs --ignored"
+fi
+
 if [ "$do_builder" = 1 ]; then
   say "builder: installing"
   run scp -q -o BatchMode=yes "$STAGE_DIR/unified-webapp-linux" "$BUILDER:$BUILDER_DIR/unified-webapp.new"
@@ -147,6 +157,11 @@ if [ "$do_builder" = 1 ]; then
   if [ -d "$LIVE/.git" ]; then
     # Keep the builder's web files on the same commit as its binary.
     run git -C "$LIVE" push -q "ssh://$BUILDER$BUILDER_DIR" dev:dev
+  fi
+  files=$(ignored_bundles)
+  if [ -n "$files" ]; then
+    # shellcheck disable=SC2086
+    (cd "$LIVE" && run rsync -aR -e "ssh -o BatchMode=yes" $files "$BUILDER:$BUILDER_DIR/")
   fi
   say "builder: restarted"
 fi
