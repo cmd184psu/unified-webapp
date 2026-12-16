@@ -427,6 +427,74 @@ func TestDaemonMaxSessionsBound(t *testing.T) {
 	}
 }
 
+func TestDetectURLsRejoinsWrappedLines(t *testing.T) {
+	long := "https://example.invalid/auth?code=" + strings.Repeat("abcde", 16)
+	var lines []string
+	for len(long) > 40 {
+		lines = append(lines, long[:40])
+		long = long[40:]
+	}
+	lines = append(lines, long)
+	want := "https://example.invalid/auth?code=" + strings.Repeat("abcde", 16)
+	got := DetectURLs(strings.Join(lines, "\n")+"\n", 40)
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("DetectURLs wrapped at 40 columns = %q, want [%q]", got, want)
+	}
+}
+
+func TestURLTrackerKeepsRecentURLsWithTimestamps(t *testing.T) {
+	tr := NewURLTracker(2)
+	t0 := time.Unix(100, 0)
+	tr.Observe("first http://one.invalid/a\n", 40, t0)
+	tr.Observe("second https://two.invalid/b\n", 40, t0.Add(time.Second))
+	tr.Observe("third https://three.invalid/c\n", 40, t0.Add(2*time.Second))
+	got := tr.URLs()
+	if len(got) != 2 {
+		t.Fatalf("tracked urls = %v, want 2 most recent", got)
+	}
+	if got[0].URL != "https://two.invalid/b" || got[1].URL != "https://three.invalid/c" {
+		t.Fatalf("tracked urls = %v, want two and three", got)
+	}
+	if !got[1].At.Equal(t0.Add(2 * time.Second)) {
+		t.Fatalf("timestamp = %v, want %v", got[1].At, t0.Add(2*time.Second))
+	}
+}
+
+func TestDaemonWrappedURLDetection(t *testing.T) {
+	sock, _ := startDaemon(t)
+	c := dialDaemon(t, sock)
+	want := "https://example.invalid/auth?code=" + strings.Repeat("abcde", 16)
+	spec := proto.Spec{
+		Name: "wrappedurl",
+		Argv: []string{"/bin/sh", "-c", fmt.Sprintf("printf '%%s' '%s'; sleep 30", want)},
+		Cols: 40,
+		Rows: 24,
+	}
+	if err := c.Create(context.Background(), spec); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	var got []string
+	for time.Now().Before(deadline) {
+		var err error
+		got, err = c.URLs(context.Background(), "wrappedurl", 0)
+		if err == nil && len(got) > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("status URLs for 40-column wrapped URL = %q, want [%q]", got, want)
+	}
+	screen, err := c.Capture(context.Background(), "wrappedurl", 0)
+	if err != nil {
+		t.Fatalf("capture: %v", err)
+	}
+	if fromScreen := DetectURLs(screen, 40); len(fromScreen) != 1 || fromScreen[0] != want {
+		t.Fatalf("DetectURLs(emulator output) = %q, want [%q]", fromScreen, want)
+	}
+}
+
 func contains(list []string, v string) bool {
 	for _, s := range list {
 		if s == v {

@@ -341,7 +341,8 @@ func (d *Daemon) URLs(name string, history int) ([]string, error) {
 	if s == nil {
 		return nil, proto.ErrNoSession
 	}
-	matches := urlPattern.FindAllString(string(historyTail(s.Ring.Read(), history)), -1)
+	text := string(historyTail(s.Ring.Read(), history))
+	matches := DetectURLs(text, 0)
 	seen := map[string]bool{}
 	out := []string{}
 	for _, m := range matches {
@@ -370,14 +371,16 @@ type rpcReq struct {
 }
 
 type rpcResp struct {
-	OK       bool     `json:"ok"`
-	Error    string   `json:"error,omitempty"`
-	Sessions []string `json:"sessions,omitempty"`
-	Has      bool     `json:"has"`
-	Dead     bool     `json:"dead"`
-	Value    string   `json:"value,omitempty"`
-	Screen   string   `json:"screen,omitempty"`
-	URLs     []string `json:"urls,omitempty"`
+	OK          bool                     `json:"ok"`
+	Error       string                   `json:"error,omitempty"`
+	Sessions    []string                 `json:"sessions,omitempty"`
+	SessionURLs map[string][]DetectedURL `json:"session_urls,omitempty"`
+	Has         bool                     `json:"has"`
+	Dead        bool                     `json:"dead"`
+	Value       string                   `json:"value,omitempty"`
+	Screen      string                   `json:"screen,omitempty"`
+	URLs        []string                 `json:"urls,omitempty"`
+	URLDetails  []DetectedURL            `json:"url_details,omitempty"`
 }
 
 func (d *Daemon) handleConn(conn net.Conn) {
@@ -449,7 +452,13 @@ func (d *Daemon) dispatch(req rpcReq) rpcResp {
 		if err != nil {
 			return rpcResp{OK: false, Error: err.Error()}
 		}
-		return rpcResp{OK: true, Sessions: sessions}
+		sessionURLs := make(map[string][]DetectedURL, len(sessions))
+		for _, name := range sessions {
+			if s := d.session(name); s != nil && s.URLs != nil {
+				sessionURLs[name] = s.URLs.URLs()
+			}
+		}
+		return rpcResp{OK: true, Sessions: sessions, SessionURLs: sessionURLs}
 	case "has":
 		has, err := d.Has(req.Name)
 		if err != nil {
@@ -499,7 +508,11 @@ func (d *Daemon) dispatch(req rpcReq) rpcResp {
 		if err != nil {
 			return rpcResp{OK: false, Error: err.Error()}
 		}
-		return rpcResp{OK: true, URLs: urls}
+		var details []DetectedURL
+		if s := d.session(req.Name); s != nil && s.URLs != nil {
+			details = s.URLs.URLs()
+		}
+		return rpcResp{OK: true, URLs: urls, URLDetails: details}
 	default:
 		return rpcResp{OK: false, Error: "termsvc: unknown op " + req.Op}
 	}

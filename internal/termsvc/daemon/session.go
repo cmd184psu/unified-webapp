@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/termsvc/proto"
 
@@ -21,6 +22,7 @@ type Session struct {
 	Spec proto.Spec
 	Ring *Ring
 	VT   *vt.Emulator
+	URLs *URLTracker
 
 	mu      sync.Mutex
 	tags    map[string]string
@@ -74,6 +76,7 @@ func Start(spec proto.Spec, ringBytes int) (*Session, error) {
 		Spec:    spec,
 		Ring:    NewRing(ringBytes),
 		VT:      vt.NewEmulator(int(cols), int(rows)),
+		URLs:    NewURLTracker(0),
 		tags:    tags,
 		cmd:     cmd,
 		pty:     f,
@@ -215,6 +218,9 @@ func (s *Session) readLoop() {
 			s.Ring.Append(chunk)
 			if s.VT != nil {
 				s.VT.Write(chunk)
+				if s.URLs != nil {
+					s.URLs.Observe(s.VT.String(), s.VT.Width(), time.Now())
+				}
 			}
 			clients := make([]*attachClient, 0, len(s.clients))
 			for c := range s.clients {
