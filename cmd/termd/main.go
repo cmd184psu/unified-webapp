@@ -18,33 +18,24 @@ import (
 
 func main() {
 	socketPath := flag.String("socket-path", "/tmp/termd.sock", "unix socket path")
-	dataDir := flag.String("data-dir", "", "data directory for termd state")
-	homesRoot := flag.String("homes-root", "", "root directory for session homes")
+	homesRoot := flag.String("homes-root", "", "directory every session Spec.Home must resolve under (empty: sessions may not set a home)")
 	maxSessions := flag.Int("max-sessions", daemon.DefaultMaxSessions, "maximum sessions")
 	ringBytes := flag.Int("ring-bytes", daemon.DefaultRingSize, "per-session ring buffer bytes")
 	flag.Parse()
 
-	// The daemon keeps no state directory and no homes root yet, so naming one
-	// is an error rather than a silent no-op.
-	if *dataDir != "" {
-		log.Fatalf("termd: -data-dir is not supported by the daemon")
-	}
-	if *homesRoot != "" {
-		log.Fatalf("termd: -homes-root is not supported by the daemon")
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	if err := serve(ctx, *socketPath, *maxSessions, *ringBytes); err != nil {
+	if err := serve(ctx, *socketPath, *homesRoot, *maxSessions, *ringBytes); err != nil {
 		log.Fatalf("termd: %v", err)
 	}
 }
 
 // serve listens on socketPath and serves until ctx is cancelled, then removes
 // the socket. A shutdown by signal returns nil.
-func serve(ctx context.Context, socketPath string, maxSessions, ringBytes int) error {
+func serve(ctx context.Context, socketPath, homesRoot string, maxSessions, ringBytes int) error {
 	d := daemon.New(socketPath, maxSessions, ringBytes)
+	d.HomesRoot = homesRoot
 	if err := d.Listen(socketPath); err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}

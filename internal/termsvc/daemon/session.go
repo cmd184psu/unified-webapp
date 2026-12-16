@@ -78,7 +78,7 @@ func Start(spec proto.Spec, ringBytes int) (*Session, error) {
 		Name:    spec.Name,
 		Spec:    spec,
 		Ring:    NewRing(ringBytes),
-		VT:      vt.NewEmulator(int(cols), int(rows)),
+		VT:      newEmulator(int(cols), int(rows)),
 		URLs:    NewURLTracker(0),
 		tags:    tags,
 		cmd:     cmd,
@@ -298,4 +298,12 @@ func (s *Session) scanURLs() {
 	s.stopURLTimersLocked()
 	s.mu.Unlock()
 	s.URLs.Observe(text, width, time.Now())
+}
+
+// newEmulator is a screen emulator whose scrollback is capped at
+// DefaultScrollbackLines.
+func newEmulator(cols, rows int) *vt.Emulator {
+	e := vt.NewEmulator(cols, rows)
+	e.SetScrollbackSize(DefaultScrollbackLines)
+	return e
 }

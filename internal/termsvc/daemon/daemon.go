@@ -24,6 +24,11 @@ import (
 // DefaultMaxSessions is the default session cap (FR7).
 const DefaultMaxSessions = 64
 
+// DefaultScrollbackLines is how many scrolled-off lines each session keeps for
+// capture. The emulator default (10000 lines) let one session that prints
+// without bound hold about 200 MB; 1000 lines bounds it near 20 MB.
+const DefaultScrollbackLines = 1000
+
 // ErrTooManySessions is returned when Create would exceed the daemon's
 // configured session cap.
 var ErrTooManySessions = errors.New("termsvc: too many sessions")
@@ -39,6 +44,10 @@ type Daemon struct {
 	ringBytes   int
 	path        string
 	ln          net.Listener
+
+	// HomesRoot is the directory a session's Spec.Home must resolve under.
+	// Empty means the daemon has no homes root and refuses any Spec.Home.
+	HomesRoot string
 }
 
 // New creates a Daemon listening on path, with a bounded session table and
@@ -178,7 +187,7 @@ func (d *Daemon) Create(spec proto.Spec) error {
 	d.starting[spec.Name] = struct{}{}
 	d.mu.Unlock()
 
-	s, err := Start(spec, d.ringBytes)
+	s, err := d.start(spec)
 	if err != nil {
 		d.mu.Lock()
 		delete(d.starting, spec.Name)
@@ -739,4 +748,20 @@ type bufferedConn struct {
 
 func (b *bufferedConn) Read(p []byte) (int, error) {
 	return b.r.Read(p)
+}
+
+// start prepares the session's private home when the spec names one, then
+// starts it. A Home without a configured homes root is refused with an error
+// that says so, never run with the daemon's own HOME.
+func (d *Daemon) start(spec proto.Spec) (*Session, error) {
+	if spec.Home != "" {
+		if d.HomesRoot == "" {
+			return nil, fmt.Errorf("%w: the daemon has no homes root (start termd with -homes-root)", ErrHomeOutsideRoot)
+		}
+		var err error
+		if spec, err = ApplyHome(spec, d.HomesRoot); err != nil {
+			return nil, err
+		}
+	}
+	return Start(spec, d.ringBytes)
 }

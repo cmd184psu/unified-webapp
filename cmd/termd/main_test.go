@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -101,15 +102,53 @@ func TestTermdBinaryStartsAndStopsOnSIGTERM(t *testing.T) {
 	}
 }
 
-func TestTermdRejectsUnsupportedHomesRoot(t *testing.T) {
+func TestTermdHomesRootGivesSessionItsOwnHome(t *testing.T) {
 	bin := buildTermd(t)
 	sock := filepath.Join(socketDir(t), "t.sock")
-	cmd := exec.Command(bin, "-socket-path", sock, "-homes-root", t.TempDir())
-	out, err := cmd.CombinedOutput()
+	root := t.TempDir()
+	cmd := exec.Command(bin, "-socket-path", sock, "-homes-root", root)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start termd: %v", err)
+	}
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }()
+	waitForSocket(t, sock)
+
+	c, err := daemon.Dial(sock)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		<-waitCh
+		t.Fatalf("handshake: %v", err)
+	}
+	ctx := context.Background()
+	spec := proto.Spec{Name: "h1", Home: "seat1", Argv: []string{"/bin/sh", "-c", `: > "$HOME/mine"; printf 'ok-%s\n' "$(basename "$HOME")"; sleep 30`}}
+	if err := c.Create(ctx, spec); err != nil {
+		c.Close()
+		_ = cmd.Process.Kill()
+		<-waitCh
+		t.Fatalf("create with -homes-root: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		out, _ := c.Capture(ctx, "h1", 0)
+		if strings.Contains(out, "ok-seat1") {
+			break
+		}
+		if time.Now().After(deadline) {
+			c.Close()
+			_ = cmd.Process.Kill()
+			<-waitCh
+			t.Fatalf("session never reported its home; capture %q", out)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := os.Stat(filepath.Join(root, "seat1", "mine")); err != nil {
+		t.Errorf("file not written under the homes root: %v", err)
+	}
+	err = c.Create(ctx, proto.Spec{Name: "h2", Home: "/etc/evil", Argv: []string{"/bin/sh", "-c", "cat"}})
 	if err == nil {
-		t.Fatalf("termd with -homes-root exited 0, output: %s", out)
+		t.Error("a Home outside the homes root was accepted")
 	}
-	if _, statErr := os.Stat(sock); !os.IsNotExist(statErr) {
-		t.Fatalf("socket created despite unsupported flag: %v", statErr)
-	}
+	c.Close()
+	stopTermd(t, cmd, waitCh)
 }
