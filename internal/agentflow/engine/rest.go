@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -23,6 +24,32 @@ const (
 	stallRestBase     = 3 * time.Minute
 	stallRestMax      = 20 * time.Minute
 )
+
+// maxRateLimitRest caps a rest taken from a renewal time a provider states, so a
+// wrong or hostile timestamp cannot park a model for long.
+const maxRateLimitRest = 48 * time.Hour
+
+// renewalRE finds the RFC 3339 time a provider gives for when a limit renews,
+// as in "It renews at 00:00 UTC (2026-12-17T00:00:00Z)".
+var renewalRE = regexp.MustCompile(`(?i)\brenews?\b[^()]*\((\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\)`)
+
+// parseRateLimitRenewal reads the renewal time out of a rate-limit message. It
+// reports false when there is none or it is already past, and clamps a far one
+// to maxRateLimitRest.
+func parseRateLimitRenewal(msg string, now time.Time) (time.Time, bool) {
+	m := renewalRE.FindStringSubmatch(msg)
+	if m == nil {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, m[1])
+	if err != nil || !t.After(now) {
+		return time.Time{}, false
+	}
+	if limit := now.Add(maxRateLimitRest); t.After(limit) {
+		t = limit
+	}
+	return t, true
+}
 
 // providerModelUnavailable checks the exact model reference sent by the adapter.
 // For example opencode-free dispatches an unqualified model as opencode/<id>.
@@ -55,7 +82,13 @@ func (e *Engine) noteRest(ctx context.Context, stage int64, outcome string) erro
 	now := e.deps.Clock()
 	switch outcome {
 	case OutcomeInfraRateLimit:
-		_, err = e.deps.Store.RestModel(ctx, st.Backend, st.Model, "rate limited", rateLimitRestBase, rateLimitRestMax, now)
+		if until, ok := parseRateLimitRenewal(st.RawOutput, now); ok && until.Sub(now) > rateLimitRestMax {
+			// The provider said when the limit renews and it is further off than the
+			// backoff cap: rest until then instead of probing it every hour.
+			err = e.deps.Store.RestModelUntil(ctx, st.Backend, st.Model, "rate limit renews "+until.Local().Format("15:04"), until, now)
+		} else {
+			_, err = e.deps.Store.RestModel(ctx, st.Backend, st.Model, "rate limited", rateLimitRestBase, rateLimitRestMax, now)
+		}
 	case OutcomeInfraTimeout, OutcomeTimeout:
 		b, gerr := e.deps.Store.GetBackend(ctx, st.Backend)
 		if gerr != nil || b.Host != "" {
