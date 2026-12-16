@@ -1,18 +1,10 @@
 import "./termsvc.css";
-import {
-  ThemeManager,
-  confirmDialog,
-  createCopyButton,
-  fmtBytes,
-  promptDialog,
-  showToast,
-  watchSecrets,
-} from "@shared";
+import { ThemeManager, confirmDialog, createCopyButton, promptDialog, showToast, watchSecrets } from "@shared";
 import { TerminalSession, reThemeAll } from "./terminal";
 import type { SessionStatus } from "../../multissh/js/types";
 
 watchSecrets();
-export const themes = new ThemeManager({
+const themes = new ThemeManager({
   module: "termsvc",
   default: "dark",
   onChange: () => {
@@ -21,13 +13,14 @@ export const themes = new ThemeManager({
 });
 themes.apply();
 
-interface SessionSummary {
+interface SessionUrl {
+  url: string;
+  at: string;
+}
+
+interface Session {
   name: string;
-  command: string;
-  state: string;
-  size: number;
-  age: number;
-  urls: string[];
+  urls: SessionUrl[];
 }
 
 interface ApiResult<T> {
@@ -38,7 +31,7 @@ interface ApiResult<T> {
 
 const SESSIONS_PATH = "/api/termsvc/sessions";
 
-let sessions: SessionSummary[] = [];
+let sessions: Session[] = [];
 let selectedName = "";
 let terminal: TerminalSession | null = null;
 
@@ -91,102 +84,44 @@ function errorMessage(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }
 
-function stringValue(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
-
-function numberValue(value: unknown): number {
-  return typeof value === "number" && Number.isFinite(value) ? value : 0;
-}
-
-function stringList(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  const out: string[] = [];
-  for (const item of value) {
-    if (typeof item === "string" && item !== "") out.push(item);
-  }
-  return out;
-}
-
-function commandText(record: Record<string, unknown>): string {
-  if (typeof record.command === "string") return record.command;
-  if (Array.isArray(record.argv)) {
-    const parts: string[] = [];
-    for (const part of record.argv) {
-      if (typeof part === "string") parts.push(part);
-    }
-    return parts.join(" ");
-  }
-  return "";
-}
-
-function stateText(record: Record<string, unknown>): string {
-  const state = stringValue(record.state) || stringValue(record.status);
-  if (state !== "") return state;
-  if (record.dead === true) return "dead";
-  return "running";
-}
-
-function normalizeSession(raw: unknown): SessionSummary | null {
-  if (typeof raw === "string") {
-    if (raw === "") return null;
-    return { name: raw, command: "", state: "unknown", size: 0, age: 0, urls: [] };
-  }
-  if (!raw || typeof raw !== "object") return null;
-  const record = raw as Record<string, unknown>;
-  const name = stringValue(record.name);
-  if (name === "") return null;
-  return {
-    name,
-    command: commandText(record),
-    state: stateText(record),
-    size: numberValue(record.size ?? record.bytes),
-    age: numberValue(record.age),
-    urls: stringList(record.urls),
-  };
-}
-
-function extractSessions(data: unknown): SessionSummary[] {
-  let raw: unknown[] = [];
-  if (Array.isArray(data)) {
-    raw = data;
-  } else if (data && typeof data === "object") {
-    const sessionsField = (data as Record<string, unknown>).sessions;
-    if (Array.isArray(sessionsField)) raw = sessionsField;
-  }
-  const out: SessionSummary[] = [];
+function readSessionUrls(raw: unknown): SessionUrl[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) throw new Error("termsvc: session_urls entry is not an array");
+  const out: SessionUrl[] = [];
   for (const item of raw) {
-    const session = normalizeSession(item);
-    if (session) out.push(session);
+    if (!item || typeof item !== "object") throw new Error("termsvc: session url is not an object");
+    const record = item as Record<string, unknown>;
+    const url = record.url;
+    const at = record.at;
+    if (typeof url !== "string" || url === "") throw new Error("termsvc: session url missing url");
+    if (typeof at !== "string") throw new Error("termsvc: session url missing at");
+    if (Number.isNaN(new Date(at).getTime())) throw new Error("termsvc: session url has an invalid at");
+    out.push({ url, at });
   }
   return out;
 }
 
-function extractUrls(data: unknown): string[] {
-  if (Array.isArray(data)) return stringList(data);
-  if (data && typeof data === "object") {
-    return stringList((data as Record<string, unknown>).urls);
+function readSessions(data: unknown): Session[] {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error("termsvc: list reply is not an object");
   }
-  return [];
-}
-
-function mergeKnownUrls(fetched: SessionSummary[]): SessionSummary[] {
-  for (const session of fetched) {
-    if (session.urls.length > 0) continue;
-    const previous = sessions.find((item) => item.name === session.name);
-    if (previous) session.urls = previous.urls.slice();
+  const record = data as Record<string, unknown>;
+  const sessionsField = record.sessions;
+  if (!Array.isArray(sessionsField)) throw new Error("termsvc: list reply missing sessions");
+  const urlsField = record.session_urls;
+  let urlsMap: Record<string, unknown> = {};
+  if (urlsField !== undefined && urlsField !== null) {
+    if (typeof urlsField !== "object" || Array.isArray(urlsField)) {
+      throw new Error("termsvc: session_urls is not an object");
+    }
+    urlsMap = urlsField as Record<string, unknown>;
   }
-  return fetched;
-}
-
-function formatAge(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return "—";
-  if (seconds < 60) return `${Math.floor(seconds)}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
+  const out: Session[] = [];
+  for (const item of sessionsField) {
+    if (typeof item !== "string" || item === "") throw new Error("termsvc: session name is not a string");
+    out.push({ name: item, urls: readSessionUrls(urlsMap[item]) });
+  }
+  return out;
 }
 
 function buildField(className: string, text: string): HTMLSpanElement {
@@ -196,38 +131,42 @@ function buildField(className: string, text: string): HTMLSpanElement {
   return span;
 }
 
-function buildUrlLink(url: string): HTMLElement {
+function buildUrlLink(entry: SessionUrl): HTMLElement {
   const row = document.createElement("span");
   row.className = "session-url";
-  row.dataset.url = url;
+  row.dataset.url = entry.url;
   row.setAttribute("data-role", "session-url");
 
   const link = document.createElement("a");
   link.className = "session-url-link";
-  link.href = url;
-  link.textContent = url;
+  link.href = entry.url;
+  link.textContent = entry.url;
   link.target = "_blank";
   link.rel = "noopener noreferrer";
-  link.title = url;
+  link.title = entry.url;
 
   const copy = createCopyButton({
-    text: () => url,
+    text: () => entry.url,
     label: "URL",
     className: "session-url-copy",
   });
 
-  row.append(link, copy);
+  const time = document.createElement("span");
+  time.className = "session-url-time";
+  time.textContent = new Date(entry.at).toLocaleString();
+
+  row.append(link, copy, time);
   return row;
 }
 
-function buildUrlList(urls: string[]): HTMLElement {
+function buildUrlList(urls: SessionUrl[]): HTMLElement {
   const list = document.createElement("div");
   list.className = "session-urls";
-  for (const url of urls) list.append(buildUrlLink(url));
+  for (const entry of urls) list.append(buildUrlLink(entry));
   return list;
 }
 
-function buildSessionRow(session: SessionSummary): HTMLElement {
+function buildSessionRow(session: Session): HTMLElement {
   const item = document.createElement("div");
   item.className = "session-item";
   if (session.name === selectedName) item.classList.add("is-selected");
@@ -240,13 +179,7 @@ function buildSessionRow(session: SessionSummary): HTMLElement {
   button.title = `Attach to ${session.name}`;
   button.setAttribute("aria-label", `Attach to session ${session.name}`);
   if (session.name === selectedName) button.setAttribute("aria-current", "true");
-  button.append(
-    buildField("session-name", session.name),
-    buildField("session-command", session.command || "—"),
-    buildField("session-state", session.state || "unknown"),
-    buildField("session-size", fmtBytes(session.size)),
-    buildField("session-age", formatAge(session.age)),
-  );
+  button.append(buildField("session-name", session.name));
   button.addEventListener("click", () => void openSession(session.name));
   item.append(button);
 
@@ -274,7 +207,11 @@ async function refreshSessions(): Promise<void> {
       showToast(apiError(res, "Unable to list sessions."), "error");
       return;
     }
-    sessions = mergeKnownUrls(extractSessions(res.data));
+    if (res.data === null) {
+      showToast("Unable to list sessions.", "error");
+      return;
+    }
+    sessions = readSessions(res.data);
     renderSessions();
   } catch (err) {
     showToast(errorMessage(err, "Unable to list sessions."), "error");
@@ -287,25 +224,6 @@ function handleTerminalStatus(status: SessionStatus, message?: string): void {
   if (message) showToast(message, "error");
 }
 
-async function loadSessionUrls(name: string): Promise<void> {
-  const known = sessions.find((session) => session.name === name);
-  if (known && known.urls.length > 0) return;
-  try {
-    const res = await api<unknown>("GET", `${sessionPath(name)}/urls`);
-    if (!res.ok) {
-      console.warn(`termsvc: URL list for ${name} failed (${res.status})`);
-      return;
-    }
-    const urls = extractUrls(res.data);
-    const session = sessions.find((item) => item.name === name);
-    if (!session) return;
-    session.urls = urls;
-    renderSessions();
-  } catch (err) {
-    console.warn(`termsvc: URL list for ${name} failed`, err);
-  }
-}
-
 async function openSession(name: string): Promise<void> {
   selectedName = name;
   renderSessions();
@@ -315,29 +233,41 @@ async function openSession(name: string): Promise<void> {
     terminal.onStatus = handleTerminalStatus;
   }
   terminal.attach(name);
-  await loadSessionUrls(name);
-}
-
-function nextSessionName(): string {
-  let index = sessions.length + 1;
-  let name = `session-${index}`;
-  while (sessions.some((session) => session.name === name)) {
-    index += 1;
-    name = `session-${index}`;
-  }
-  return name;
 }
 
 function parseArgv(command: string): string[] {
-  const parts = command.trim().split(/\s+/).filter((part) => part.length > 0);
-  if (parts.length === 0) return ["/bin/sh"];
+  const parts: string[] = [];
+  let cur = "";
+  let quote: string | null = null;
+  let token = false;
+  for (const ch of command) {
+    if (quote) {
+      if (ch === quote) quote = null;
+      else cur += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      token = true;
+    } else if (/\s/.test(ch)) {
+      if (token) {
+        parts.push(cur);
+        cur = "";
+        token = false;
+      }
+    } else {
+      cur += ch;
+      token = true;
+    }
+  }
+  if (quote) throw new Error("unterminated quote");
+  if (token) parts.push(cur);
+  if (parts.length === 0) throw new Error("empty command");
   return parts;
 }
 
 async function createSession(): Promise<void> {
   const name = await promptDialog("New session name:", {
     title: "Create session",
-    defaultValue: nextSessionName(),
+    defaultValue: `session-${sessions.length + 1}`,
     confirmLabel: "Next",
   });
   if (name === null) return;
@@ -352,6 +282,10 @@ async function createSession(): Promise<void> {
     confirmLabel: "Create",
   });
   if (command === null) return;
+  if (command.trim() === "") {
+    showToast("Enter a command.", "notice");
+    return;
+  }
   try {
     const res = await api<unknown>("POST", SESSIONS_PATH, {
       name: trimmed,
@@ -390,7 +324,7 @@ async function killSelected(): Promise<void> {
   if (!confirmed) return;
   try {
     const res = await api<unknown>("DELETE", sessionPath(name));
-    if (!res.ok && res.status !== 404) {
+    if (!res.ok) {
       showToast(apiError(res, "Unable to kill session."), "error");
       return;
     }
