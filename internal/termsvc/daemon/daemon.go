@@ -12,7 +12,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -28,8 +27,6 @@ const DefaultMaxSessions = 64
 // ErrTooManySessions is returned when Create would exceed the daemon's
 // configured session cap.
 var ErrTooManySessions = errors.New("termsvc: too many sessions")
-
-var urlPattern = regexp.MustCompile(`https?://[^\s<>"'` + "`" + `]+`)
 
 var errAttachHistory = errors.New("termsvc: attach history is not supported")
 
@@ -309,14 +306,6 @@ func (d *Daemon) Capture(name string, history int) (string, error) {
 	return s.Capture(history), nil
 }
 
-// historyTail returns the last history bytes of b, or all of b when history <= 0.
-func historyTail(b []byte, history int) []byte {
-	if history <= 0 || history >= len(b) {
-		return b
-	}
-	return b[len(b)-history:]
-}
-
 func (d *Daemon) Attach(name string, conn io.ReadWriteCloser, cols, rows, history int) error {
 	if history != 0 {
 		return errAttachHistory
@@ -336,21 +325,14 @@ func (d *Daemon) Attach(name string, conn io.ReadWriteCloser, cols, rows, histor
 	return s.Attach(conn)
 }
 
-func (d *Daemon) URLs(name string, history int) ([]string, error) {
+// URLs returns the URLs recently seen on the session's screen, oldest first, each with the
+// time of the last scan that saw it. The tracker is the only source.
+func (d *Daemon) URLs(name string) ([]DetectedURL, error) {
 	s := d.session(name)
 	if s == nil {
 		return nil, proto.ErrNoSession
 	}
-	matches := urlPattern.FindAllString(string(historyTail(s.Ring.Read(), history)), -1)
-	seen := map[string]bool{}
-	out := []string{}
-	for _, m := range matches {
-		if !seen[m] {
-			seen[m] = true
-			out = append(out, m)
-		}
-	}
-	return out, nil
+	return s.URLs.URLs(), nil
 }
 
 // --- wire protocol ---
@@ -370,14 +352,15 @@ type rpcReq struct {
 }
 
 type rpcResp struct {
-	OK       bool     `json:"ok"`
-	Error    string   `json:"error,omitempty"`
-	Sessions []string `json:"sessions,omitempty"`
-	Has      bool     `json:"has"`
-	Dead     bool     `json:"dead"`
-	Value    string   `json:"value,omitempty"`
-	Screen   string   `json:"screen,omitempty"`
-	URLs     []string `json:"urls,omitempty"`
+	OK          bool                     `json:"ok"`
+	Error       string                   `json:"error,omitempty"`
+	Sessions    []string                 `json:"sessions,omitempty"`
+	Has         bool                     `json:"has"`
+	Dead        bool                     `json:"dead"`
+	Value       string                   `json:"value,omitempty"`
+	Screen      string                   `json:"screen,omitempty"`
+	URLs        []DetectedURL            `json:"urls,omitempty"`
+	SessionURLs map[string][]DetectedURL `json:"session_urls,omitempty"`
 }
 
 func (d *Daemon) handleConn(conn net.Conn) {
@@ -449,7 +432,13 @@ func (d *Daemon) dispatch(req rpcReq) rpcResp {
 		if err != nil {
 			return rpcResp{OK: false, Error: err.Error()}
 		}
-		return rpcResp{OK: true, Sessions: sessions}
+		sessionURLs := make(map[string][]DetectedURL, len(sessions))
+		for _, name := range sessions {
+			if s := d.session(name); s != nil {
+				sessionURLs[name] = s.URLs.URLs()
+			}
+		}
+		return rpcResp{OK: true, Sessions: sessions, SessionURLs: sessionURLs}
 	case "has":
 		has, err := d.Has(req.Name)
 		if err != nil {
@@ -495,7 +484,7 @@ func (d *Daemon) dispatch(req rpcReq) rpcResp {
 		}
 		return rpcResp{OK: true, Screen: screen}
 	case "urls":
-		urls, err := d.URLs(req.Name, req.History)
+		urls, err := d.URLs(req.Name)
 		if err != nil {
 			return rpcResp{OK: false, Error: err.Error()}
 		}
@@ -641,6 +630,15 @@ func (c *Client) List(ctx context.Context, prefix string) ([]string, error) {
 	return resp.Sessions, nil
 }
 
+// ListURLs returns, for each session whose name starts with prefix, its recent URLs.
+func (c *Client) ListURLs(ctx context.Context, prefix string) (map[string][]DetectedURL, error) {
+	resp, err := c.call(rpcReq{Op: "list", Prefix: prefix})
+	if err != nil {
+		return nil, err
+	}
+	return resp.SessionURLs, nil
+}
+
 func (c *Client) Has(ctx context.Context, name string) (bool, error) {
 	resp, err := c.call(rpcReq{Op: "has", Name: name})
 	if err != nil {
@@ -693,8 +691,8 @@ func (c *Client) Capture(ctx context.Context, name string, history int) (string,
 	return resp.Screen, nil
 }
 
-func (c *Client) URLs(ctx context.Context, name string, history int) ([]string, error) {
-	resp, err := c.call(rpcReq{Op: "urls", Name: name, History: history})
+func (c *Client) URLs(ctx context.Context, name string) ([]DetectedURL, error) {
+	resp, err := c.call(rpcReq{Op: "urls", Name: name})
 	if err != nil {
 		return nil, err
 	}
