@@ -7,7 +7,6 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
-	"time"
 
 	"cmd184psu/unified-webapp/internal/termsvc/proto"
 
@@ -136,16 +135,6 @@ func (s *Session) Capture(history int) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
-func (s *Session) screen() string {
-	if s.VT == nil {
-		return ""
-	}
-	return s.VT.String()
-}
-
-// screenLines returns the current visible screen as a slice of nonempty line strings,
-// newest last, so tests can assert on real rendered lines instead of the raw Render blob.
-
 // Kill terminates the child process. It does not wait; waitLoop marks the
 // session dead.
 func (s *Session) Kill() error {
@@ -246,49 +235,6 @@ func (s *Session) readLoop() {
 			return
 		}
 	}
-}
-
-// waitForAdapterScreen waits until the emulator's visible screen (Render) contains want,
-// or the deadline passes. It is used by adapter-level screen assertions.
-func (s *Session) waitForAdapterScreen(want string, deadline time.Time) bool {
-	for time.Now().Before(deadline) {
-		if strings.Contains(s.screen(), want) {
-			return true
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	return strings.Contains(s.screen(), want)
-}
-
-// screenLines returns the current visible screen as a slice of nonempty line strings,
-// newest last, so tests can assert on real rendered lines instead of the raw Render blob.
-func (s *Session) screenLines() []string {
-	if s.VT == nil {
-		return nil
-	}
-	raw := s.VT.String()
-	out := make([]string, 0, 24)
-	for _, rawLine := range strings.Split(raw, "\n") {
-		line := strings.TrimRight(rawLine, "\r")
-		if line != "" {
-			out = append(out, line)
-		}
-	}
-	return out
-}
-
-// screenLinesTail returns the last n nonempty screen lines as a single string, newest
-// last, joined by newlines. When n <= 0 it returns the full visible screen as a string;
-// when there are fewer than n lines it returns all of them.
-func (s *Session) screenLinesTail(n int) string {
-	lines := s.screenLines()
-	if len(lines) == 0 {
-		return ""
-	}
-	if n <= 0 || n >= len(lines) {
-		return strings.Join(lines, "\n")
-	}
-	return strings.Join(lines[len(lines)-n:], "\n")
 }
 
 func (s *Session) waitLoop() {
