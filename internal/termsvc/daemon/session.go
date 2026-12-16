@@ -22,15 +22,18 @@ type Session struct {
 	Spec proto.Spec
 	Ring *Ring
 	VT   *vt.Emulator
+	// URLs holds the URLs seen on the screen; scanURLs fills it once output goes quiet.
 	URLs *URLTracker
 
-	mu      sync.Mutex
-	tags    map[string]string
-	dead    bool
-	cmd     *exec.Cmd
-	pty     *os.File
-	writeMu sync.Mutex
-	clients map[*attachClient]struct{}
+	mu          sync.Mutex
+	tags        map[string]string
+	dead        bool
+	cmd         *exec.Cmd
+	pty         *os.File
+	writeMu     sync.Mutex
+	clients     map[*attachClient]struct{}
+	urlTimer    *time.Timer
+	urlMaxTimer *time.Timer
 }
 
 type attachClient struct {
@@ -144,6 +147,7 @@ func (s *Session) Kill() error {
 	s.mu.Lock()
 	cmd := s.cmd
 	dead := s.dead
+	s.stopURLTimersLocked()
 	s.mu.Unlock()
 	if dead || cmd == nil || cmd.Process == nil {
 		return nil
@@ -216,12 +220,8 @@ func (s *Session) readLoop() {
 			chunk := append([]byte(nil), buf[:n]...)
 			s.mu.Lock()
 			s.Ring.Append(chunk)
-			if s.VT != nil {
-				s.VT.Write(chunk)
-				if s.URLs != nil {
-					s.URLs.Observe(s.VT.String(), s.VT.Width(), time.Now())
-				}
-			}
+			s.VT.Write(chunk)
+			s.armURLTimersLocked()
 			clients := make([]*attachClient, 0, len(s.clients))
 			for c := range s.clients {
 				clients = append(clients, c)
@@ -238,6 +238,11 @@ func (s *Session) readLoop() {
 			s.mu.Unlock()
 		}
 		if err != nil {
+			s.mu.Lock()
+			s.stopURLTimersLocked()
+			text, width := s.VT.String(), s.VT.Width()
+			s.mu.Unlock()
+			s.URLs.Observe(text, width, time.Now())
 			return
 		}
 	}
@@ -246,6 +251,51 @@ func (s *Session) readLoop() {
 func (s *Session) waitLoop() {
 	_ = s.cmd.Wait()
 	s.mu.Lock()
+	s.stopURLTimersLocked()
 	s.dead = true
 	s.mu.Unlock()
+}
+
+// urlQuiet is how long a session's output must stand still before its screen is scanned
+// for URLs, so a URL still arriving in pieces is never recorded half way.
+var urlQuiet = 150 * time.Millisecond
+
+// urlMax is the longest a session may keep producing output before its screen is
+// scanned for URLs, so continuous output cannot starve URL detection.
+var urlMax = 1 * time.Second
+
+// armURLTimersLocked schedules the quiet and (if not already pending) max scans.
+// Caller must hold s.mu.
+func (s *Session) armURLTimersLocked() {
+	if s.urlTimer == nil {
+		s.urlTimer = time.AfterFunc(urlQuiet, s.scanURLs)
+	} else {
+		s.urlTimer.Reset(urlQuiet)
+	}
+	if s.urlMaxTimer == nil {
+		s.urlMaxTimer = time.AfterFunc(urlMax, s.scanURLs)
+	}
+}
+
+// stopURLTimersLocked cancels any pending scans. Caller must hold s.mu.
+func (s *Session) stopURLTimersLocked() {
+	if s.urlTimer != nil {
+		s.urlTimer.Stop()
+		s.urlTimer = nil
+	}
+	if s.urlMaxTimer != nil {
+		s.urlMaxTimer.Stop()
+		s.urlMaxTimer = nil
+	}
+}
+
+// scanURLs records the URLs on the screen. It reads the emulator and never writes to it or
+// to the session's byte stream. It clears pending timers without re-arming; readLoop
+// re-arms them when more output arrives.
+func (s *Session) scanURLs() {
+	s.mu.Lock()
+	text, width := s.VT.String(), s.VT.Width()
+	s.stopURLTimersLocked()
+	s.mu.Unlock()
+	s.URLs.Observe(text, width, time.Now())
 }
