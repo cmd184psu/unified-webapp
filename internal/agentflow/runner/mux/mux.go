@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 )
 
@@ -83,11 +84,23 @@ func Clean(s string) string {
 	return strings.Trim(b.String(), "-")
 }
 
-// New returns the multiplexer named kind; "" and "tmux" are tmux.
+// TermsvcPrefix starts a seat_mux value that names the terminal service: "termsvc:<absolute
+// path of the termd unix socket>".
+const TermsvcPrefix = "termsvc:"
+
+// New returns the multiplexer named kind; "" and "tmux" are tmux, and "termsvc:<socket>" is
+// the terminal service on that termd socket.
 func New(kind string) (Multiplexer, error) {
-	switch strings.TrimSpace(kind) {
-	case "", "tmux":
+	kind = strings.TrimSpace(kind)
+	switch {
+	case kind == "" || kind == "tmux":
 		return &Tmux{}, nil
+	case strings.HasPrefix(kind, TermsvcPrefix):
+		sock := strings.TrimPrefix(kind, TermsvcPrefix)
+		if !filepath.IsAbs(sock) {
+			return nil, fmt.Errorf("mux: %s needs the absolute path of the termd socket, got %q", TermsvcPrefix, sock)
+		}
+		return NewTermsvc(sock), nil
 	}
 	return nil, fmt.Errorf("mux: unknown multiplexer %q", kind)
 }

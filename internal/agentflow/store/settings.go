@@ -472,8 +472,9 @@ func parseSettings(m map[string]string) (Settings, error) {
 	if s.SeatMux == "" {
 		s.SeatMux = "tmux"
 	}
-	if s.SeatMux != "tmux" {
-		return s, Invalid("seat_mux", "must be tmux")
+	// "termsvc:<socket>" is the terminal service; runner/mux.New builds it from the same text.
+	if sock, ok := strings.CutPrefix(s.SeatMux, "termsvc:"); s.SeatMux != "tmux" && !(ok && filepath.IsAbs(sock)) {
+		return s, Invalid("seat_mux", "must be tmux or termsvc:<absolute path of the termd socket>")
 	}
 	s.SeatProfiles = strings.TrimSpace(m["seat_profiles"])
 	if s.SeatProfiles != "" {
