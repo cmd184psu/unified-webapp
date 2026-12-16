@@ -62,14 +62,20 @@ func packageImports(t *testing.T, dir string) map[string][]string {
 }
 
 func forbiddenImport(mod, imp string) bool {
-	rel := strings.TrimPrefix(imp, mod+"/")
-	for _, seg := range strings.Split(rel, "/") {
-		lower := strings.ToLower(seg)
-		if strings.Contains(lower, "unified") || strings.Contains(lower, "agentflow") || strings.Contains(lower, "multissh") {
-			return true
+	if imp != mod && !strings.HasPrefix(imp, mod+"/") {
+		return false
+	}
+	allowed := []string{
+		mod + "/internal/termsvc/daemon",
+		mod + "/internal/termsvc/client",
+		mod + "/internal/termsvc/proto",
+	}
+	for _, pkg := range allowed {
+		if imp == pkg {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 func TestCoreImportsAreStandalone(t *testing.T) {
@@ -97,6 +103,9 @@ func TestForbiddenImportCheck(t *testing.T) {
 		{mod + "/internal/agentflow/api", true},
 		{mod + "/internal/multissh/sshproxy", true},
 		{mod + "/internal/unified/x", true},
+		{mod + "/internal/platform/config", true},
+		{mod + "/internal/platform/middleware", true},
+		{mod + "/internal/termsvc", true},
 		{"github.com/example/pkg", false},
 	}
 	for _, c := range cases {
@@ -122,7 +131,9 @@ func startHandshakeDaemon(t *testing.T) string {
 	t.Cleanup(func() { d.Close() })
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, err := os.Stat(sock); err == nil {
+		c, err := client.Dial(sock)
+		if err == nil {
+			c.Close()
 			return sock
 		}
 		time.Sleep(10 * time.Millisecond)
