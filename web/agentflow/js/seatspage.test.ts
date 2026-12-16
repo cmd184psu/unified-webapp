@@ -225,3 +225,40 @@ test('a needs-attention seat terminal link opens a terminal tab', async () => {
 });
 
 void run('agentflow-seatspage');
+
+// Open terminal opens a tab in the terminal workspace; if the workspace's panel is not in the
+// page nobody can see it, and the page redraws itself on every load, so it has to be part of
+// what each render builds.
+async function workspaceInPage(withCoord: boolean): Promise<void> {
+  const host = new FakeEl('DIV');
+  const ws = new SeatTerminalWorkspace({ factory: (h, url, status) => ({ url, disposed: 0 } as any), url: (t: any) => `ws://x/${t.callsign}` });
+  const managed = [{ callsign: 'qs', node: 'local', provider: 'freebuff', session: 'qs', desired_state: 'running', state: 'running', status: 'running', needs_attention: false, terminal: 'termctl attach qs' } as any];
+  const deps: any = {
+    seatTasks: async () => [],
+    createSeatTask: async () => { throw new Error('unused'); },
+    setSeatTaskState: async () => { throw new Error('unused'); },
+    deleteSeatTask: async () => { throw new Error('unused'); },
+    managedSeats: async () => managed,
+    startManagedSeat: async () => managed[0], stopManagedSeat: async () => managed[0], restartManagedSeat: async () => managed[0],
+    deleteManagedSeat: async () => undefined, createManagedSeat: async (s: any) => s, updateManagedSeat: async (_cs: string, s: any) => s,
+    terminalWorkspace: ws,
+  };
+  if (withCoord) {
+    deps.coordStatus = async () => status;
+    deps.externalSeats = async () => [];
+    deps.seatQueue = async (cs: string) => ({ callsign: cs, text: '' });
+    deps.nudgeSeat = async (cs: string) => ({ nudged: cs });
+    deps.coordRun = async () => status.last_run!;
+  }
+  const p = new SeatsPage(asEl(host), deps, ws);
+  const inPage = () => findAll(host, (e) => e.getAttribute('data-role') === 'seat-terminal-workspace').length;
+  await p.load();
+  eq(inPage(), 1, 'the terminal workspace is in the page after load');
+  findAll(host, (e) => e.textContent === 'Open terminal')[0].click();
+  eq(inPage(), 1, 'the terminal workspace is in the page after Open terminal');
+  await p.load();
+  eq(inPage(), 1, 'the terminal workspace survives a reload');
+}
+
+test('the terminal workspace is part of the page (coordinator on)', async () => { await workspaceInPage(true); });
+test('the terminal workspace is part of the page (managed seats only)', async () => { await workspaceInPage(false); });

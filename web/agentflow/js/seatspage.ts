@@ -160,7 +160,7 @@ export class SeatsPage {
   }
 
   private renderManagedOnly(): void {
-    replace(this.host, this.managedSection(), this.backlogHost);
+    replace(this.host, this.managedSection(), this.terminalWorkspace?.el ?? null, this.backlogHost);
   }
 
   private render(seats: ExternalSeat[], report: CoordReport | null, mode: string): void {
@@ -176,6 +176,7 @@ export class SeatsPage {
         h('button', { text: 'Queue', attrs: { type: 'button', 'data-role': 'seat-queue' }, on: { click: () => void this.showQueue(s.callsign) } }),
         s.nudge ? h('button', { text: 'Nudge', attrs: { type: 'button', 'data-role': 'seat-nudge' }, on: { click: () => void this.nudge(s.callsign) } }) : null))),
       this.managedSection(),
+      this.terminalWorkspace?.el ?? null,
       this.backlogHost,
       h('h3', { text: report ? `Last pass ${new Date(report.finished).toLocaleString()}${report.dry ? ' (dry run)' : ''}` : 'No pass yet' }),
       report?.error ? h('p', { class: 'warn-box', text: report.error }) : null,
