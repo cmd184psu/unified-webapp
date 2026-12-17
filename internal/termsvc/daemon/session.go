@@ -187,9 +187,9 @@ func (s *Session) Attach(client io.ReadWriteCloser) error {
 	buf := make([]byte, 32<<10)
 	for {
 		n, readErr := client.Read(buf)
-		if n > 0 {
+		if input := stripFocusReports(buf[:n]); len(input) > 0 {
 			s.writeMu.Lock()
-			_, writeErr := s.pty.Write(buf[:n])
+			_, writeErr := s.pty.Write(input)
 			s.writeMu.Unlock()
 			if writeErr != nil {
 				s.detach(c)
