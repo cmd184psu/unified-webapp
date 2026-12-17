@@ -1,6 +1,6 @@
 # Mini-FRD: cluster seats, any seat on any node from any node
 
-Status: **DRAFT.** Owner decisions of 2026-12-16 are recorded below; the task split needs the owner's go before any work starts.
+Status: **DRAFT.** Owner decisions of 2026-12-16 are recorded below (D7 and FR-7 to FR-10 added the same day); the task split needs the owner's go before any work starts.
 Scope: `internal/agentflow/api`, `internal/agentflow/store`, `internal/agentflow/runner/seat*`, the seats page in `web/agentflow`.
 Builds on: `FRD-af-peer-seat-grants.md` (who may manage a node's seats), effort 130 TERMSVC (the terminal service that replaces tmux seats).
 
@@ -20,6 +20,7 @@ Why: a second node is only useful if the owner does not have to log in to it to 
 | D4 | **A copy is a copy.** Syncing a seat from one node to another creates an independent seat there with the same credentials and details. Afterwards the two do not follow each other. Deferred: until it exists the owner creates seats by hand on each node. |
 | D5 | **The sync does not copy sessions.** It copies a seat's definition and credentials, never a running terminal. A stage is never routed to a seat that does not run on the node the stage runs on. |
 | D6 | **One seat method.** Seats run on the terminal service (effort 130). No tmux seat is created, kept or documented. Rockymac's tmux seats `rockyfb-1` and `rockyfb-3` were deleted on 2026-12-16; `rockyfb-2` is pending the owner's word. |
+| D7 | **One kind of seat, from the user's point of view.** A seat AgentFlow manages and a seat the user created by hand are indistinguishable: same list, same controls, same terminal, same mechanism (the terminal service). There is no second registry or second runner behind a second set of buttons. |
 
 ## 3. Requirements
 
@@ -29,6 +30,13 @@ Why: a second node is only useful if the owner does not have to log in to it to 
 - **FR-4** The same routes exist in both directions, gated by the grant on the receiving node (D2).
 - **FR-5 (deferred, D4)** "Copy to node" on a seat: create the seat on the other node with the same definition and credentials, mark it as a copy, no link afterwards. Credentials travel over the paired link only.
 - **FR-6** The backend sync (`POST /api/peers/{name}/backends/sync`) stays out of seat backends until FR-5 exists; its response says so by name, as it does today.
+
+- **FR-7** Any seat can be seen at any time: its terminal opens whether the seat is idle, working or stopped-with-history, and whichever node it lives on (FR-3). Viewing never changes what the program sees: no focus reports, no resize that is not the viewer's own, no input.
+- **FR-8** Scrolling back works in the seat terminal. A program on the alternate screen (Freebuff is one) has no scrollback in the browser terminal, so the history comes from the service's emulator, which keeps the program's own scrollback. The scrollback is not lost when the viewer closes and reopens.
+- **FR-9** Selecting text and copying it works in the seat terminal, including while the program has the mouse (Freebuff does: it enables mouse tracking, so a plain drag goes to the program, not to a selection). The owner must not have to know a modifier-key trick: a visible control or an automatic behaviour gives a selection that Copy and the keyboard shortcut put on the clipboard.
+- **FR-10** Paste works into the same terminal, as one paste (bracketed paste when the program asked for it).
+
+Current state, observed 2026-12-16 (to be proven red/green in a real browser before any of FR-8 to FR-10 is called done): Freebuff's output switches to the alternate screen and enables mouse tracking, so the browser terminal's own scrollback stays empty and a drag is reported to the program. The service keeps 1000 lines of scrollback in its emulator and the browser terminal 5000, but neither is reachable from the lightbox today. Managed seats live in the `seats` table; hand-run seats live in the coordinator's `coord.json` registry (disabled on both nodes): two registries, which D7 removes.
 
 ## 4. Out of scope
 
@@ -40,5 +48,7 @@ Routing a stage to another node's seat (that is project delegation, a separate m
 2. The seat runner on the terminal service, if it is not the only seat method yet (D6).
 3. FR-1 to FR-3 in the UI, red/green with a stub peer.
 4. FR-4, then FR-5 and FR-6.
+5. FR-8 to FR-10 (scrollback, selection, paste), red/green in a real browser against a seat on the terminal service.
+6. D7: fold hand-run seats into the one seat registry.
 
 Each step is its own task with a test first; nothing starts without the owner's authorization.
