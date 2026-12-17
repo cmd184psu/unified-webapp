@@ -314,6 +314,13 @@ export interface SeatStage {
 }
 
 /** ManagedSeat is a seat the owner creates and runs (D1-D7); state is derived. */
+/** SeatLogin is where a seat’s Freebuff sign-in stands: waiting (open url), signed_in (email), failed or none. */
+export interface SeatLogin {
+  state: 'waiting' | 'signed_in' | 'failed' | 'none';
+  url?: string;
+  email?: string;
+}
+
 export interface ManagedSeat {
   callsign: string;
   /** Who the seat is signed in as, from the login file of its own home; empty when it has none. */
@@ -1248,6 +1255,12 @@ export const api = {
     send('POST', `/api/seats/managed/${enc(callsign)}/stop${node ? `?node=${enc(node)}` : ''}`, undefined, o),
   restartManagedSeat: (callsign: string, node = 'local', o?: FetchOptions): Promise<ManagedSeat> =>
     send('POST', `/api/seats/managed/${enc(callsign)}/restart${node ? `?node=${enc(node)}` : ''}`, undefined, o),
+  /** Starts the seat’s Freebuff login in its own home and returns the URL the person opens. */
+  startSeatLogin: (callsign: string, o?: FetchOptions): Promise<SeatLogin> =>
+    send('POST', `/api/seats/managed/${enc(callsign)}/login`, {}, o),
+  /** Reports on the login in progress; never starts one. */
+  pollSeatLogin: (callsign: string, o?: FetchOptions): Promise<SeatLogin> =>
+    send('POST', `/api/seats/managed/${enc(callsign)}/login`, { poll: true }, o),
   /** Metadata for the local terminal sub-tab; no terminal bytes are allocated. */
   seatTerminalInfo: (callsign: string, o?: FetchOptions): Promise<SeatTerminalInfo> =>
     get(`/api/seats/${encodeURIComponent(callsign)}/terminal/info`, o),

@@ -1,4 +1,4 @@
-import { test, run, eq, ok, installFakeDom, FakeEl, asEl, findAll, modalStub } from './testkit';
+import { test, run, eq, ok, installFakeDom, FakeEl, asEl, findAll, modalStub, flush } from './testkit';
 import { SeatsPage } from './seatspage';
 import type { CoordStatus, ExternalSeat } from './api';
 
@@ -241,6 +241,52 @@ test('each managed seat shows the account it is signed in as, or says it is not 
   ok(account(rows[0]) && account(rows[0]).textContent.includes('one@example.com'), 'the signed-in seat shows its email');
   ok(account(rows[1]) && /not signed in/i.test(account(rows[1]).textContent), 'a seat with no login says so: ' + (account(rows[1]) ? account(rows[1]).textContent : 'no account element'));
   ok(!account(rows[1]).textContent.includes('@'), 'no email is invented for it');
+});
+
+test('a Freebuff seat has a login button: it shows the URL to copy or open, and reports the sign-in', async () => {
+  const host = new FakeEl('DIV');
+  const managed = [
+    { callsign: 'fb-1', node: 'local', provider: 'freebuff', session: 'fb-1', state: 'running', account_email: '' } as any,
+    { callsign: 'other', node: 'local', provider: 'something-else', session: 'other', state: 'running' } as any,
+  ];
+  const started: string[] = [];
+  const polled: string[] = [];
+  const copied: string[] = [];
+  let loads = 0;
+  const p = new SeatsPage(asEl(host), {
+    seatTasks: async () => [], createSeatTask: async () => { throw new Error('unused'); }, setSeatTaskState: async () => { throw new Error('unused'); }, deleteSeatTask: async () => { throw new Error('unused'); },
+    coordStatus: async () => status, externalSeats: async () => [], seatQueue: async (cs: string) => ({ callsign: cs, text: '' }),
+    nudgeSeat: async (cs: string) => ({ nudged: cs }), coordRun: async () => status.last_run!,
+    managedSeats: async () => { loads++; return managed; },
+    startSeatLogin: async (cs: string) => { started.push(cs); return { state: 'waiting', url: 'https://freebuff.com/login?auth_code=abc' }; },
+    pollSeatLogin: async (cs: string) => { polled.push(cs); return polled.length < 2 ? { state: 'waiting', url: 'https://freebuff.com/login?auth_code=abc' } : { state: 'signed_in', email: 'one@example.com' }; },
+    copyText: async (t: string) => { copied.push(t); },
+    loginPollMs: 0,
+  } as any);
+  await p.load();
+  const role = (r: string) => findAll(host, (e) => e.getAttribute('data-role') === r);
+  eq(role('managed-login').length, 1, 'only the Freebuff seat has a login button');
+  eq(role('managed-login-url').length, 0, 'no URL before the click');
+
+  role('managed-login')[0].click();
+  await flush();
+  eq(started, ['fb-1'], 'the click started the login for that seat');
+  eq(role('managed-login-url')[0].textContent, 'https://freebuff.com/login?auth_code=abc', 'the URL is on the page');
+  const open = role('managed-login-open')[0];
+  eq(open.getAttribute('href'), 'https://freebuff.com/login?auth_code=abc', 'Open links to the URL');
+  eq(open.getAttribute('target'), '_blank', 'Open uses a new tab');
+  ok(/noopener/.test(open.getAttribute('rel') ?? ''), 'Open does not hand the new tab the opener');
+
+  role('managed-login-copy')[0].click();
+  await flush();
+  eq(copied, ['https://freebuff.com/login?auth_code=abc'], 'Copy puts the URL on the clipboard');
+  ok(/copied/i.test(host.textContent), 'Copy says it copied');
+
+  for (let i = 0; i < 8 && role('managed-login-url').length > 0; i++) await flush();
+  ok(polled.length >= 2 && polled.every((c) => c === 'fb-1'), 'the page polls that seat until the sign-in');
+  ok(/signed in as one@example.com/i.test(host.textContent), 'the sign-in is reported on the page: ' + host.textContent.slice(0, 200));
+  eq(role('managed-login-url').length, 0, 'the URL goes away once the seat is signed in');
+  ok(loads >= 2, 'the list was reloaded so the seat shows its account');
 });
 
 test('a needs-attention managed seat is flagged with a terminal link', async () => {

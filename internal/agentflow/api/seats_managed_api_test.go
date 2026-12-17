@@ -185,3 +185,31 @@ func TestSeatsManagedAPILoginNeeded(t *testing.T) {
 	}
 	_ = fake
 }
+
+// The seats page starts a Freebuff login from a button: POST .../login hands back the URL, and
+// POST .../login with {"poll":true} reports on the login in progress without starting another.
+func TestSeatsManagedAPILoginRoute(t *testing.T) {
+	_, fake, m := newManagedSeatAPI(t)
+	seat := store.Seat{Callsign: "fb-5", Provider: "freebuff", Command: []string{"/bin/sh", "-c", `echo "https://freebuff.com/login?auth_code=route"; sleep 30`}, Workdir: t.TempDir(), Backend: "b5", Profile: "freebuff", Session: "sess-5", DesiredState: "stopped", Node: "local"}
+	if code, raw := managedRequest(t, m, "POST", "/api/seats/managed", seat); code != http.StatusCreated {
+		t.Fatalf("create = %d %s", code, raw)
+	}
+	code, raw := managedRequest(t, m, "POST", "/api/seats/managed/fb-5/login", map[string]any{})
+	var got SeatLogin
+	if err := json.Unmarshal(raw, &got); err != nil || code != http.StatusOK {
+		t.Fatalf("login = %d %s (%v)", code, raw, err)
+	}
+	if got.State != "waiting" || got.URL != "https://freebuff.com/login?auth_code=route" {
+		t.Fatalf("login = %+v", got)
+	}
+	code, raw = managedRequest(t, m, "POST", "/api/seats/managed/fb-5/login", map[string]any{"poll": true})
+	if err := json.Unmarshal(raw, &got); err != nil || code != http.StatusOK || got.State != "waiting" || got.URL == "" {
+		t.Fatalf("poll = %d %s", code, raw)
+	}
+	if len(fake.Created) != 1 {
+		t.Fatalf("polling started another login: %d sessions", len(fake.Created))
+	}
+	if code, _ := managedRequest(t, m, "POST", "/api/seats/managed/nobody/login", map[string]any{}); code != http.StatusNotFound {
+		t.Fatalf("an unknown seat = %d, want 404", code)
+	}
+}

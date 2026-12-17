@@ -14,6 +14,7 @@ func (a *API) registerSeatsManaged(mux muxer) {
 	mux.HandleFunc("POST /api/seats/managed/{callsign}/start", a.startManagedSeat)
 	mux.HandleFunc("POST /api/seats/managed/{callsign}/stop", a.stopManagedSeat)
 	mux.HandleFunc("POST /api/seats/managed/{callsign}/restart", a.restartManagedSeat)
+	mux.HandleFunc("POST /api/seats/managed/{callsign}/login", a.loginManagedSeat)
 	// GET /api/seats/managed/{callsign} conflicts with the terminal route
 	// /api/seats/{callsign}/terminal on Go's ServeMux (both match
 	// /api/seats/managed/terminal). Serve it through the subtree dispatcher
@@ -203,6 +204,28 @@ func (a *API) startManagedSeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, ms)
+}
+
+// loginManagedSeat is POST /api/seats/managed/{callsign}/login: start the seat's Freebuff login and
+// return the URL to open, or with {"poll":true} report on the login already in progress.
+func (a *API) loginManagedSeat(w http.ResponseWriter, r *http.Request) {
+	sm := a.managedSeatManager()
+	if sm == nil {
+		writeErr(w, errors.New("no seat manager configured"))
+		return
+	}
+	var body struct {
+		Poll bool `json:"poll"`
+	}
+	if !decodeBody(w, r, &body, true) {
+		return
+	}
+	out, err := sm.Login(r.Context(), r.PathValue("callsign"), body.Poll)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (a *API) stopManagedSeat(w http.ResponseWriter, r *http.Request) {

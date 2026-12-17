@@ -186,3 +186,25 @@ func (m *Termsvc) Kill(ctx context.Context, name string) error {
 func (m *Termsvc) AttachCommand(name string) string {
 	return "termctl attach " + name
 }
+
+// URLs lists the URLs on the session's screen. The service joins a URL the screen wrapped over
+// several lines, so what comes back is the whole link.
+func (m *Termsvc) URLs(ctx context.Context, name string) ([]string, error) {
+	if !Valid(name) {
+		return nil, invalidName(name)
+	}
+	c, err := m.dial()
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	found, err := c.URLs(ctx, name)
+	if err != nil {
+		return nil, m.translate(err)
+	}
+	out := make([]string, 0, len(found))
+	for _, u := range found {
+		out = append(out, u.URL)
+	}
+	return out, nil
+}

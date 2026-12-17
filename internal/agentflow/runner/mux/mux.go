@@ -108,3 +108,9 @@ func New(kind string) (Multiplexer, error) {
 	}
 	return nil, fmt.Errorf("mux: unknown multiplexer %q", kind)
 }
+
+// URLer is implemented by a multiplexer that can list the URLs on a session's screen, with a URL
+// the screen wrapped over several lines put back together.
+type URLer interface {
+	URLs(ctx context.Context, name string) ([]string, error)
+}

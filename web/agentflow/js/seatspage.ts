@@ -19,6 +19,10 @@ export type SeatsPageDeps = Partial<typeof api> & {
   terminalFactory?: any;
   terminalUrl?: (tab: any) => string;
   openTerminal?: (tab: any) => void;
+  /** Puts text on the clipboard; the page default is the browser’s clipboard. */
+  copyText?: (text: string) => Promise<void>;
+  /** Milliseconds between polls of a login in progress. */
+  loginPollMs?: number;
 };
 
 function seatState(s: ExternalSeat): string {
@@ -97,6 +101,14 @@ function managedStarted(s: ManagedSeat): number {
   return 0;
 }
 
+/** isFreebuffSeat says the seat runs the Freebuff program, the only one with this login. */
+function isFreebuffSeat(s: ManagedSeat): boolean {
+  const any = s as any;
+  if (String(any.provider ?? '').toLowerCase() === 'freebuff') return true;
+  const cmd: string[] = Array.isArray(any.command) ? any.command : [];
+  return cmd.length > 0 && /(^|\/)freebuff$/.test(cmd[0]);
+}
+
 function managedTerminal(s: ManagedSeat): boolean {
   const any = s as any;
   const t = any.terminal;
@@ -110,6 +122,7 @@ export class SeatsPage {
   private managedMsg = '';
   private managed: ManagedSeat[] = [];
   private editing = new Set<string>();
+  private logins = new Map<string, { state: string; url?: string; email?: string; note?: string }>();
   private backlogHost = h('div', { attrs: { 'data-role': 'seat-backlog-panel' } });
   private lightbox: ModalHandle | null = null;
   terminalWorkspace: SeatTerminalWorkspace | null;
@@ -230,6 +243,11 @@ export class SeatsPage {
     children.push(h('button', { text: 'Edit', attrs: { type: 'button', 'data-role': 'managed-edit' }, on: { click: () => { if (isEditing) this.editing.delete(s.callsign); else this.editing.add(s.callsign); void this.load(); } } }));
     children.push(h('button', { text: 'Delete', attrs: { type: 'button', 'data-role': 'managed-delete' }, on: { click: () => void this.deleteManaged(s.callsign) } }));
     children.push(h('button', { text: 'Open terminal', attrs: { type: 'button', 'data-role': 'managed-open-terminal' }, on: { click: () => this.openTerminal(s) } }));
+    if (isFreebuffSeat(s)) {
+      children.push(h('button', { text: 'Freebuff login', attrs: { type: 'button', 'data-role': 'managed-login' }, on: { click: () => void this.startLogin(s.callsign) } }));
+      const login = this.logins.get(s.callsign);
+      if (login) children.push(this.loginBlock(s.callsign, login));
+    }
     if (isEditing) {
       const providerInput = h('input', { attrs: { 'data-field': 'managed-provider', value: s.provider ?? '' } }) as HTMLInputElement;
       const commandInput = h('input', { attrs: { 'data-field': 'managed-command', value: (s.command ?? []).join(' ') } }) as HTMLInputElement;
@@ -297,6 +315,62 @@ export class SeatsPage {
     try { await fn(callsign, 'local'); this.managedMsg = `${callsign} stopped`; }
     catch (err) { this.managedMsg = err instanceof Error ? err.message : String(err); }
     await this.load();
+  }
+
+  /** loginBlock shows a seat's sign-in: the URL to copy or open while it waits, then who signed in. */
+  private loginBlock(callsign: string, login: { state: string; url?: string; email?: string; note?: string }): HTMLElement {
+    const parts: any[] = [];
+    if (login.state === 'waiting' && login.url) {
+      parts.push(
+        h('span', { class: 'field-hint', text: ' sign in at: ' }),
+        h('code', { class: 'mono', attrs: { 'data-role': 'managed-login-url' }, text: login.url }),
+        h('button', { text: 'Copy login URL', attrs: { type: 'button', 'data-role': 'managed-login-copy' }, on: { click: () => void this.copyLogin(callsign, login.url!) } }),
+        h('a', { text: 'Open \u2197', attrs: { 'data-role': 'managed-login-open', href: login.url, target: '_blank', rel: 'noopener noreferrer' } }),
+      );
+    }
+    const note = login.state === 'signed_in' ? `signed in as ${login.email || 'the account'}`
+      : login.state === 'failed' ? 'the login program ended without signing in'
+      : login.state === 'waiting' && !login.url ? 'waiting for the login URL...'
+      : login.note ?? '';
+    if (note) parts.push(h('span', { class: 'field-hint', attrs: { 'data-role': 'managed-login-note' }, text: ` ${note}` }));
+    return h('span', { attrs: { 'data-role': 'managed-login-block', 'data-seat': callsign } }, ...parts);
+  }
+
+  private async copyLogin(callsign: string, url: string): Promise<void> {
+    const login = this.logins.get(callsign);
+    try {
+      const copy = this.deps.copyText ?? ((t: string) => (globalThis as any).navigator.clipboard.writeText(t));
+      await copy(url);
+      if (login) login.note = 'copied';
+    } catch (err) {
+      if (login) login.note = `could not copy: ${err instanceof Error ? err.message : String(err)}`;
+    }
+    await this.load();
+  }
+
+  /** startLogin runs the seat's Freebuff login and polls it until the person has signed in. */
+  private async startLogin(callsign: string): Promise<void> {
+    const start = this.deps.startSeatLogin;
+    if (!start) { this.managedMsg = 'Freebuff login is not available on this page'; await this.load(); return; }
+    try { this.logins.set(callsign, await start(callsign)); }
+    catch (err) { this.logins.delete(callsign); this.managedMsg = err instanceof Error ? err.message : String(err); await this.load(); return; }
+    await this.load();
+    const poll = this.deps.pollSeatLogin;
+    if (!poll) return;
+    for (let i = 0; i < 600; i++) {
+      await new Promise((r) => setTimeout(r, this.deps.loginPollMs ?? 2000));
+      if (!this.logins.has(callsign)) return;
+      let r;
+      try { r = await poll(callsign); } catch { continue; }
+      if (r.state === 'waiting') {
+        const cur = this.logins.get(callsign);
+        if (cur && r.url && r.url !== cur.url) { this.logins.set(callsign, { ...cur, ...r }); await this.load(); }
+        continue;
+      }
+      this.logins.set(callsign, r);
+      await this.load();
+      return;
+    }
   }
 
   private async restartManaged(callsign: string): Promise<void> {

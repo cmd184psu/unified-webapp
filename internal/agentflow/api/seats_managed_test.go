@@ -239,3 +239,96 @@ func TestSeatsManagedShowTheAccountOfTheSeatsHome(t *testing.T) {
 		t.Fatalf("a seat whose home has no login shows an account: %q", other.AccountEmail)
 	}
 }
+
+// A person signs a seat in by opening a login URL. AgentFlow runs the seat program's own login
+// in the seat's home, hands back the URL it printed, and reports when the sign-in is done.
+func loginSeat(t *testing.T, script string) (*SeatManager, *mux.Fake, string) {
+	t.Helper()
+	st, _ := store.Open(t.TempDir() + "/t.db")
+	t.Cleanup(func() { st.Close() })
+	root := t.TempDir()
+	if err := st.UpdateSettings(context.Background(), "t", map[string]string{"seat_mux": "termsvc:" + root + "/termd.sock"}); err != nil {
+		t.Fatal(err)
+	}
+	fake := &mux.Fake{}
+	t.Cleanup(fake.KillAll)
+	sm := &SeatManager{Store: st, Mux: func(context.Context) (mux.Multiplexer, error) { return fake, nil }, Backoff: 0}
+	seat := store.Seat{Callsign: "fb-9", Provider: "freebuff", Command: []string{"/bin/sh", "-c", script}, Workdir: t.TempDir(), Backend: "b9", Profile: "freebuff", Session: "sess-9", DesiredState: "stopped"}
+	if _, err := sm.Create(context.Background(), "local", seat); err != nil {
+		t.Fatal(err)
+	}
+	return sm, fake, root
+}
+
+func TestSeatsManagedLoginHandsBackTheURLAndRunsInTheSeatsHome(t *testing.T) {
+	sm, fake, _ := loginSeat(t, `echo "Open this URL: https://freebuff.com/login?auth_code=abc&cli_flow=xyz"; sleep 30`)
+	ctx := context.Background()
+	got, err := sm.Login(ctx, "fb-9", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != "waiting" || got.URL != "https://freebuff.com/login?auth_code=abc&cli_flow=xyz" {
+		t.Fatalf("login = %+v, want waiting with the printed URL", got)
+	}
+	spec, ok := fake.Created["login-fb-9"]
+	if !ok || spec.Home != "fb-9" || len(spec.Argv) == 0 || spec.Argv[len(spec.Argv)-1] != "login" {
+		t.Fatalf("the login session was created as %+v, want the seat's home and the program's login command", spec)
+	}
+	again, err := sm.Login(ctx, "fb-9", false)
+	if err != nil || again.URL != got.URL {
+		t.Fatalf("a second start must reuse the login in progress: %+v %v", again, err)
+	}
+	if len(fake.Created) != 1 {
+		t.Fatalf("a second login session was started: %d sessions", len(fake.Created))
+	}
+}
+
+func TestSeatsManagedLoginReportsTheSignInAndCleansUp(t *testing.T) {
+	sm, fake, root := loginSeat(t, `echo "Open this URL: https://freebuff.com/login?auth_code=abc"; sleep 0.4; echo "Logged in as Nine (nine@example.com)"; sleep 30`)
+	ctx := context.Background()
+	if _, err := sm.Login(ctx, "fb-9", false); err != nil {
+		t.Fatal(err)
+	}
+	creds := filepath.Join(root, "homes", "fb-9", ".config", "manicode")
+	if err := os.MkdirAll(creds, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(creds, "credentials.json"), []byte(`{"default":{"name":"Nine","email":"nine@example.com","authToken":"TOKEN-NINE"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var got SeatLogin
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		var err error
+		if got, err = sm.Login(ctx, "fb-9", true); err != nil {
+			t.Fatal(err)
+		}
+		if got.State == "signed_in" {
+			break
+		}
+	}
+	if got.State != "signed_in" || got.Email != "nine@example.com" {
+		t.Fatalf("login = %+v, want signed_in as nine@example.com", got)
+	}
+	if ok, _ := fake.Has(ctx, "login-fb-9"); ok {
+		t.Fatal("the login session is still running after the sign-in")
+	}
+	raw, _ := json.Marshal(got)
+	if strings.Contains(string(raw), "TOKEN-NINE") {
+		t.Fatalf("the login result carries the token: %s", raw)
+	}
+	if none, _ := sm.Login(ctx, "fb-9", true); none.State != "none" {
+		t.Fatalf("polling with no login in progress must not start one: %+v", none)
+	}
+}
+
+func TestSeatsManagedLoginIsForFreebuffSeats(t *testing.T) {
+	sm, _, _ := loginSeat(t, `sleep 30`)
+	ctx := context.Background()
+	other := store.Seat{Callsign: "x-1", Provider: "something-else", Command: []string{"/bin/sleep", "30"}, Workdir: t.TempDir(), Backend: "bx", Profile: "freebuff", Session: "sess-x", DesiredState: "stopped"}
+	if _, err := sm.Create(ctx, "local", other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sm.Login(ctx, "x-1", false); err == nil || !strings.Contains(err.Error(), "Freebuff") {
+		t.Fatalf("a seat that is not a Freebuff seat must be refused a Freebuff login, got %v", err)
+	}
+}

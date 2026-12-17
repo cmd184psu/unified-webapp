@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -228,3 +229,14 @@ func (f *Fake) KillAll() {
 		_ = f.Kill(context.Background(), n)
 	}
 }
+
+// URLs lists the URLs on the session's screen.
+func (f *Fake) URLs(ctx context.Context, name string) ([]string, error) {
+	screen, err := f.Capture(ctx, name, 0)
+	if err != nil {
+		return nil, err
+	}
+	return fakeURLRE.FindAllString(screen, -1), nil
+}
+
+var fakeURLRE = regexp.MustCompile(`https?://[^\s]+`)
