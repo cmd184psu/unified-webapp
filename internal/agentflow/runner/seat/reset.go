@@ -98,6 +98,9 @@ func resetToIdle(ctx context.Context, m mux.Multiplexer, session string, prof Pr
 	if err := m.SendKeys(ctx, session, keys...); err != nil {
 		return err
 	}
+	// Until the seat has acted on the reset its screen still looks idle; give it the settle time
+	// before trusting the screen, or the task typed next arrives in the same chunk as the reset.
+	settled := time.Now().Add(resetSettle)
 	for {
 		select {
 		case <-ctx.Done():
@@ -108,7 +111,7 @@ func resetToIdle(ctx context.Context, m mux.Multiplexer, session string, prof Pr
 		if err != nil {
 			return err
 		}
-		if IdleState(prof, s) {
+		if time.Now().After(settled) && IdleState(prof, s) {
 			return nil
 		}
 		select {
@@ -118,3 +121,7 @@ func resetToIdle(ctx context.Context, m mux.Multiplexer, session string, prof Pr
 		}
 	}
 }
+
+// resetSettle is the least time ResetToIdle waits after sending the reset: Freebuff needs about a
+// second to clear the chat, and a task typed sooner is read together with the reset.
+var resetSettle = 1200 * time.Millisecond

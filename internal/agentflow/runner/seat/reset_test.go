@@ -3,7 +3,9 @@ package seat
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
 )
@@ -121,4 +123,31 @@ func osReadFile(t *testing.T, p string) (string, error) {
 		t.Fatal(err)
 	}
 	return string(b), nil
+}
+
+// A seat takes a moment to act on the reset. Until it has, its screen still looks idle, and a
+// task typed straight after would reach the program in the same breath as the reset: Freebuff
+// reads "/new", Enter and the task as one pasted chunk and drops the Enter, so the task was
+// submitted as the unknown command "/newA new task...". ResetToIdle returns only once the seat
+// has acted on the reset and shows idle again.
+func TestResetToIdleWaitsForTheSeatToActOnTheReset(t *testing.T) {
+	old := resetSettle
+	resetSettle = 700 * time.Millisecond
+	t.Cleanup(func() { resetSettle = old })
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	ctx := context.Background()
+	// The seat shows idle, reads the reset line, and only 400ms later shows the fresh screen.
+	script := `printf 'Enter a coding task\n'; read l; sleep 0.4; printf '\fEnter a coding task (fresh chat)\n'; sleep 30`
+	if err := fm.Create(ctx, mux.Spec{Name: "s", Argv: []string{"/bin/sh", "-c", script}}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if err := ResetToIdle(ctx, fm, "s", Freebuff()); err != nil {
+		t.Fatal(err)
+	}
+	screen, _ := fm.Capture(ctx, "s", 0)
+	if !strings.Contains(screen, "fresh chat") {
+		t.Fatalf("ResetToIdle returned before the seat acted on the reset: %q", screen)
+	}
 }
