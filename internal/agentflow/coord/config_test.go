@@ -40,11 +40,11 @@ func TestConfigPeerSeatManagersOmittedWhenUnset(t *testing.T) {
 	}
 }
 
-// coord-sample.json at the repo root is the example people copy to <data dir>/coord.json (the real
+// coord-sample.json in this directory is the example people copy to <data dir>/coord.json (the real
 // file is runtime data and is not in the repo). It must stay valid: every key is one the Config
 // knows (strict decoding), and Load accepts it.
 func TestCoordSampleLoadsAndHasNoUnknownKeys(t *testing.T) {
-	raw, err := os.ReadFile("../../../coord-sample.json")
+	raw, err := os.ReadFile("coord-sample.json")
 	if err != nil {
 		t.Fatalf("the sample is missing: %v", err)
 	}
