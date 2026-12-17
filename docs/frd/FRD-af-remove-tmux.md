@@ -17,7 +17,7 @@ About 240 lines in 23 source files and 15 test files. The weight:
 - `runner/seat/queue.go`, `seat.go` (19): the profile field `TmuxSession` (JSON `tmux_session`), error and attach texts ("attach with `tmux attach -t NAME`"), nudge notices.
 - `store/settings.go` (7): `seat_mux` defaults to and accepts `tmux`.
 - `build.go`, `engine/toolchain.go`, `api/seats_managed.go`, `api/peer_seats.go`, `dockervm/manager.go` (`docker exec ... tmux attach`), `web/agentflow/js/api.ts`, `seats.ts`.
-- Stored data: the `seat_profiles` setting names `tmux_session`; coordinator `seats.json` and `coord.json` carry it too; the four queue profiles set up on 2026-12-16 use it.
+- Stored data: only the `seat_profiles` setting names `tmux_session` (the JSON key of `seat.Profile.TmuxSession`); the four queue profiles set up on 2026-12-16 use it. The coordinator's `coord.json` and `seats.json` do not: the coord code mentions tmux in two comments only (`coord/config.go:59`, `coord/registry.go:77`; the registry's `Where` field is a label). Corrected 2026-12-17: the first draft wrongly said they carry the key.
 
 ## 3. Decisions (owner)
 
@@ -31,7 +31,7 @@ About 240 lines in 23 source files and 15 test files. The weight:
 
 - **FR-1 Guard first.** A Go test (`internal/agentflow/no_tmux_test.go`) fails on any occurrence of `tmux` (case-insensitive) in Go, TypeScript and script sources under `internal`, `cmd`, `web` and `scripts`, except migration files (historical SQL) and the guard itself. Written red; it lists every remaining hit by file and line.
 - **FR-2** Delete `runner/mux/tmux.go` and its tests, the `tmux` branch of `mux.New`, the real-tmux terminal path in `api/seat_terminals.go` (the termd route stays), and the tmux-only tests (`queue_tmux_test.go`, `seats_darwin_test.go` tmux cases, `seat_terminals_real_test.go`).
-- **FR-3** Per D1: rename the profile field and JSON key, update every reader, add the migration (next number after 85) with a test that an old `seat_profiles` and coordinator registry come out renamed.
+- **FR-3** Per D1: rename the profile field and JSON key, update every reader, add the migration (next number after 85) with a test that an old `seat_profiles` value comes out renamed (the test builds its own sample JSON; it must not read live data files).
 - **FR-4** Per D2: `seat_mux` validation accepts only `termsvc:<abs socket>`; the default for a new database is the installed socket; the migration rewrites old values.
 - **FR-5** Notices and attach texts say `termctl attach NAME`, never `tmux attach`. (`termctl` is the one CLI; see FR-14 of the cluster-seats FRD.)
 - **FR-6** `cmd/agentflow-smoke` drives termd sessions through the same mux interface, or is retired if nothing uses it; owner to say.
@@ -40,7 +40,7 @@ About 240 lines in 23 source files and 15 test files. The weight:
 
 ## 5. Acceptance
 
-The guard test passes with no exceptions beyond migrations; `go build ./...`, `go vet ./...` and the web tests pass; both nodes redeployed; a seat started from the UI on each node runs a task through to merge (the two-node test project) with the new key; the four existing queue profiles survive the migration renamed.
+The guard test passes with no exceptions beyond migrations; `go build ./...`, `go vet ./...` and the web tests pass; both nodes redeployed; a seat started from the UI on each node runs a task through to merge (the two-node test project) with the new key; the four existing queue profiles survive the migration renamed. Coordinator files are untouched.
 
 ## 6. Order (each its own task, test first)
 
