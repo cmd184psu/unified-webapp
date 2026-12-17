@@ -1113,3 +1113,24 @@ func TestQueueSeatSingleNudgeThenCancelRepick(t *testing.T) {
 		t.Fatalf("typed nudges = %d, want 1: %v", count, fm.TypedInto(ownerSession))
 	}
 }
+
+// A stage the queue adapter turns away is still a cancel (the engine re-picks it), but the error
+// says why. It used to be a bare "context canceled", and a task cycling through such cancels could
+// not be told apart from a stop or a shutdown.
+func TestQueueTurnedAwayStageSaysWhy(t *testing.T) {
+	a, _, queue := queueSeat(t, "react")
+	a.Profiles = func(context.Context) map[string]Profile {
+		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+			ScreenTexts: map[ScreenState][]string{ScreenStateWorking: {"owner seat idle"}},
+			HaltTexts:   []string{"in use elsewhere"}}}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err := a.Run(ctx, queueReq(t, "worker"))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("a stage turned away from a busy seat must stay a cancel, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "looks busy") {
+		t.Fatalf("the error does not say why: %q", err)
+	}
+}
