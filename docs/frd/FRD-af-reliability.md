@@ -70,7 +70,7 @@ Test files go with their code files. The compiler keeps one task per row; a row 
 - AC9 `/api/attention` computes once inside the cache window (R5a); AC10 worker stages see the default Go caps and a project value wins (R5b).
 - AC11 A budget at 90 percent raises an attention item (R6a); AC12 a repeated "model does not exist" error rests the model and raises one item (R6b); AC13 after `run/stop` the run stays stopped across engine ticks until an explicit start (R6c).
 - AC14 `agy` is started with `--json-schema` for each role, and an empty final message fails cheaply (R7).
-- AC15a A seat of an account that already has a live seat, here or on a peer, is refused before anything starts, naming the holder (R8).
+- AC16 A seat of an account that already has a live seat, here or on a peer, is refused before anything starts, naming the holder (R8).
 - AC15 `go build ./...`, `go vet ./...` and the tests of the touched packages pass; the failing tests that already failed before this effort (for example `TestH2_ReviewerPrefersAnotherFamily`, `TestQueueSeatReportsWorkingState`) are not made worse and are not in scope.
 
 ## 6. Order and effort settings
