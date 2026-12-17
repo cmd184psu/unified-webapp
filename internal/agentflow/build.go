@@ -211,11 +211,12 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 	// their desired-running sessions alive in the background.
 	seatBackoff := envDuration("AGENTFLOW_SEAT_BACKOFF", 100*time.Millisecond)
 	seatMgr := &api.SeatManager{
-		Store:   st,
-		Mux:     seatMuxFactory(st),
-		Backoff: seatBackoff,
-		Actor:   "system",
+		Store:     st,
+		Mux:       seatMuxFactory(st),
+		Backoff:   seatBackoff,
+		Actor:     "system",
 		SyncLanes: eng.SyncLanes,
+		QueueDir:  filepath.Join(dataDir, "seat-queues"),
 	}
 	_ = seatMgr.AdoptExisting(context.Background(), "local")
 

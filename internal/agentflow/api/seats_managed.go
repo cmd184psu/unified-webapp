@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -25,6 +26,9 @@ type SeatManager struct {
 	// SyncLanes registers the lanes of backends the manager creates, so a new
 	// seat is usable without a restart (UNIFIED-136). Nil skips it.
 	SyncLanes func(ctx context.Context) error
+
+	// QueueDir holds the queue files of new seats. Empty keeps the old empty-profile behaviour.
+	QueueDir string
 }
 
 type ManagedSeat struct {
@@ -285,7 +289,7 @@ func (m *SeatManager) Create(ctx context.Context, args ...interface{}) (ManagedS
 		s.Provider = "freebuff"
 	}
 	if strings.TrimSpace(s.Profile) == "" {
-		s.Profile = "freebuff"
+		s.Profile = s.Callsign
 	}
 	if strings.TrimSpace(s.Backend) == "" {
 		s.Backend = s.Callsign
@@ -296,8 +300,11 @@ func (m *SeatManager) Create(ctx context.Context, args ...interface{}) (ManagedS
 	if strings.TrimSpace(s.Session) == "" {
 		s.Session = s.Callsign
 	}
-	if s.Command == nil {
+	if len(s.Command) == 0 {
 		s.Command = []string{}
+		if strings.TrimSpace(s.Provider) == "freebuff" {
+			s.Command = []string{"freebuff"}
+		}
 	}
 	if strings.TrimSpace(s.DesiredState) == "" {
 		s.DesiredState = "stopped"
@@ -315,7 +322,7 @@ func (m *SeatManager) Create(ctx context.Context, args ...interface{}) (ManagedS
 	if m.SyncLanes != nil {
 		_ = m.SyncLanes(ctx)
 	}
-	m.ensureProfile(ctx, s.Profile)
+	m.ensureProfile(ctx, s.Profile, s.Session, s.Callsign)
 	if err := m.Store.CreateSeat(ctx, m.actor(), s); err != nil {
 		return ManagedSeat{}, err
 	}
@@ -330,7 +337,7 @@ func (m *SeatManager) Create(ctx context.Context, args ...interface{}) (ManagedS
 	return m.seatState(ctx, got, mx), nil
 }
 
-func (m *SeatManager) ensureProfile(ctx context.Context, name string) {
+func (m *SeatManager) ensureProfile(ctx context.Context, name, session, callsign string) {
 	if m.Store == nil {
 		return
 	}
@@ -343,7 +350,16 @@ func (m *SeatManager) ensureProfile(ctx context.Context, name string) {
 		_ = json.Unmarshal([]byte(set.SeatProfiles), &profiles)
 	}
 	if _, ok := profiles[name]; !ok {
-		profiles[name] = json.RawMessage(`{}`)
+		if m.QueueDir == "" {
+			profiles[name] = json.RawMessage(`{}`)
+		} else {
+			_ = os.MkdirAll(m.QueueDir, 0o700)
+			b, err := json.Marshal(defaultQueueProfile(session, filepath.Join(m.QueueDir, callsign+".md")))
+			if err != nil {
+				return
+			}
+			profiles[name] = b
+		}
 	}
 	b, err := json.Marshal(profiles)
 	if err != nil {

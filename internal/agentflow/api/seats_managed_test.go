@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
+	"cmd184psu/unified-webapp/internal/agentflow/runner/seat"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
@@ -198,6 +199,58 @@ func TestSeatsManagedCreateRegistersTheBackendLane(t *testing.T) {
 	}
 }
 
+func TestSeatsManagedCreateDefaultsNameProfileAfterCallsignAndLaunchFreebuff(t *testing.T) {
+	st, _ := store.Open(t.TempDir() + "/t.db")
+	defer st.Close()
+	fake := &mux.Fake{}
+	defer fake.KillAll()
+	sm := &SeatManager{Store: st, Mux: func(context.Context) (mux.Multiplexer, error) { return fake, nil }, Backoff: 0}
+	ctx := context.Background()
+	if _, err := sm.Create(ctx, "local", store.Seat{Callsign: "fb-1"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetSeat(ctx, "fb-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Profile != "fb-1" {
+		t.Fatalf("profile = %q, want the callsign fb-1", got.Profile)
+	}
+	if len(got.Command) != 1 || got.Command[0] != "freebuff" {
+		t.Fatalf("command = %v, want [freebuff]", got.Command)
+	}
+	backend, err := st.GetBackend(ctx, got.Backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(backend.Models) != 1 || backend.Models[0].Model != "fb-1" {
+		t.Fatalf("backend models = %+v, want one model named fb-1", backend.Models)
+	}
+}
+
+func TestSeatsManagedCreateDefaultsKeepsGivenProfileAndCommand(t *testing.T) {
+	st, _ := store.Open(t.TempDir() + "/t.db")
+	defer st.Close()
+	fake := &mux.Fake{}
+	defer fake.KillAll()
+	sm := &SeatManager{Store: st, Mux: func(context.Context) (mux.Multiplexer, error) { return fake, nil }, Backoff: 0}
+	ctx := context.Background()
+	seat := store.Seat{Callsign: "fb-2", Profile: "mine", Command: []string{"/bin/echo", "hi"}}
+	if _, err := sm.Create(ctx, "local", seat); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetSeat(ctx, "fb-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Profile != "mine" {
+		t.Fatalf("profile = %q, want mine", got.Profile)
+	}
+	if len(got.Command) != 2 || got.Command[0] != "/bin/echo" || got.Command[1] != "hi" {
+		t.Fatalf("command = %v, want [/bin/echo hi]", got.Command)
+	}
+}
+
 // The seats page shows who each seat is signed in as: the email in the login file of the seat's
 // own home. Only the email and name are read; the token never leaves the file.
 func TestSeatsManagedShowTheAccountOfTheSeatsHome(t *testing.T) {
@@ -321,6 +374,114 @@ func TestSeatsManagedLoginReportsTheSignInAndCleansUp(t *testing.T) {
 	}
 }
 
+func seatProfilesSetting(t *testing.T, st *store.Store) map[string]json.RawMessage {
+	t.Helper()
+	set, err := st.GetSettings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := map[string]json.RawMessage{}
+	if strings.TrimSpace(set.SeatProfiles) != "" {
+		if err := json.Unmarshal([]byte(set.SeatProfiles), &raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return raw
+}
+
+func newProfileSeatManager(t *testing.T, queueDir string) (*store.Store, *SeatManager) {
+	t.Helper()
+	st, err := store.Open(t.TempDir() + "/t.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	fake := &mux.Fake{}
+	t.Cleanup(fake.KillAll)
+	sm := &SeatManager{Store: st, Mux: func(context.Context) (mux.Multiplexer, error) { return fake, nil }, Backoff: 0, QueueDir: queueDir}
+	return st, sm
+}
+
+func TestSeatProfileDefaultCreateStoresQueueProfile(t *testing.T) {
+	queueDir := t.TempDir()
+	st, sm := newProfileSeatManager(t, queueDir)
+	ctx := context.Background()
+	created := store.Seat{Callsign: "fb-9", Session: "sess-fb-9", DesiredState: "stopped"}
+	if _, err := sm.Create(ctx, "local", created); err != nil {
+		t.Fatal(err)
+	}
+	raw := seatProfilesSetting(t, st)["fb-9"]
+	if len(raw) == 0 {
+		t.Fatal("no seat_profiles entry for fb-9")
+	}
+	var prof seat.Profile
+	if err := json.Unmarshal(raw, &prof); err != nil {
+		t.Fatal(err)
+	}
+	if prof.TmuxSession != "sess-fb-9" {
+		t.Fatalf("tmux_session = %q, want sess-fb-9", prof.TmuxSession)
+	}
+	if !strings.HasPrefix(prof.QueueFile, queueDir) || !strings.HasSuffix(prof.QueueFile, "fb-9.md") {
+		t.Fatalf("queue_file = %q, want under %s ending fb-9.md", prof.QueueFile, queueDir)
+	}
+	if len(prof.NudgeTexts) != 4 {
+		t.Fatalf("nudge_texts = %d, want 4", len(prof.NudgeTexts))
+	}
+	for _, text := range prof.NudgeTexts {
+		if !strings.Contains(text, "{queue}") || !strings.Contains(text, "{stage}") {
+			t.Fatalf("nudge text %q lacks a placeholder", text)
+		}
+	}
+	if len(prof.BusyTexts) != 1 || prof.BusyTexts[0] != "working..." {
+		t.Fatalf("busy_texts = %v, want [working...]", prof.BusyTexts)
+	}
+	if len(prof.HaltTexts) != 3 {
+		t.Fatalf("halt_texts = %v, want 3", prof.HaltTexts)
+	}
+	if prof.ResetCommand != "/new" {
+		t.Fatalf("reset_command = %q, want /new", prof.ResetCommand)
+	}
+	if len(prof.ScreenTexts[seat.ScreenStateIdle]) == 0 || len(prof.ScreenTexts[seat.ScreenStateWorking]) == 0 {
+		t.Fatalf("screen_texts = %v, want idle and working texts", prof.ScreenTexts)
+	}
+	if got := sm.profileFor(ctx, "fb-9"); got.TmuxSession != "sess-fb-9" {
+		t.Fatalf("profileFor tmux_session = %q, want sess-fb-9", got.TmuxSession)
+	}
+}
+
+func TestSeatProfileDefaultKeepsExistingEntry(t *testing.T) {
+	queueDir := t.TempDir()
+	st, sm := newProfileSeatManager(t, queueDir)
+	ctx := context.Background()
+	if err := st.UpdateSettings(ctx, "t", map[string]string{"seat_profiles": `{"fb-9":{"tmux_session":"keep-me"}}`}); err != nil {
+		t.Fatal(err)
+	}
+	created := store.Seat{Callsign: "fb-9", Session: "sess-fb-9", DesiredState: "stopped"}
+	if _, err := sm.Create(ctx, "local", created); err != nil {
+		t.Fatal(err)
+	}
+	var prof seat.Profile
+	if err := json.Unmarshal(seatProfilesSetting(t, st)["fb-9"], &prof); err != nil {
+		t.Fatal(err)
+	}
+	if prof.TmuxSession != "keep-me" {
+		t.Fatalf("tmux_session = %q, existing entry was overwritten", prof.TmuxSession)
+	}
+}
+
+func TestSeatProfileDefaultEmptyQueueDirStoresEmpty(t *testing.T) {
+	st, sm := newProfileSeatManager(t, "")
+	ctx := context.Background()
+	created := store.Seat{Callsign: "fb-9", Session: "sess-fb-9", DesiredState: "stopped"}
+	if _, err := sm.Create(ctx, "local", created); err != nil {
+		t.Fatal(err)
+	}
+	raw := strings.TrimSpace(string(seatProfilesSetting(t, st)["fb-9"]))
+	if raw != "{}" {
+		t.Fatalf("seat_profiles entry = %s, want {}", raw)
+	}
+}
+
 func TestSeatsManagedLoginIsForFreebuffSeats(t *testing.T) {
 	sm, _, _ := loginSeat(t, `sleep 30`)
 	ctx := context.Background()
@@ -330,5 +491,18 @@ func TestSeatsManagedLoginIsForFreebuffSeats(t *testing.T) {
 	}
 	if _, err := sm.Login(ctx, "x-1", false); err == nil || !strings.Contains(err.Error(), "Freebuff") {
 		t.Fatalf("a seat that is not a Freebuff seat must be refused a Freebuff login, got %v", err)
+	}
+}
+
+// The queue directory of a new seat is created with the seat: a queue file cannot be written into a
+// directory that does not exist, and on a fresh install nothing else makes it.
+func TestSeatProfileDefaultCreatesTheQueueDirectory(t *testing.T) {
+	queueDir := filepath.Join(t.TempDir(), "seat-queues")
+	_, sm := newProfileSeatManager(t, queueDir)
+	if _, err := sm.Create(context.Background(), "local", store.Seat{Callsign: "fb-9", Session: "sess-fb-9", DesiredState: "stopped"}); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(queueDir); err != nil || !fi.IsDir() {
+		t.Fatalf("queue directory %s was not created: %v", queueDir, err)
 	}
 }
