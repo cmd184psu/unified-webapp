@@ -43,6 +43,23 @@ func TestSeatsManagedBasic(t *testing.T) {
 	}
 }
 
+// Every managed seat runs in its own home, named for its callsign, so two seats never share a
+// login, a message history or a settings file, and each can be signed in to its own account.
+func TestSeatsManagedStartGivesTheSeatItsOwnHome(t *testing.T) {
+	st, _ := store.Open(t.TempDir() + "/t.db")
+	defer st.Close()
+	fake := &mux.Fake{}
+	defer fake.KillAll()
+	sm := &SeatManager{Store: st, Mux: func(context.Context) (mux.Multiplexer, error) { return fake, nil }, Backoff: 0}
+	seat := store.Seat{Callsign: "fb-7", Provider: "p", Command: []string{"/bin/sleep", "30"}, Workdir: t.TempDir(), Backend: "b", Profile: "freebuff", Session: "sess-7", DesiredState: "running"}
+	if _, err := sm.Create(context.Background(), "local", seat); err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.Created["sess-7"].Home; got != "fb-7" {
+		t.Fatalf("the seat's session was created with home %q, want its callsign fb-7", got)
+	}
+}
+
 func TestSeatsManagedRestartCommandlessLeavesSession(t *testing.T) {
 	st, _ := store.Open(t.TempDir() + "/t.db")
 	defer st.Close()

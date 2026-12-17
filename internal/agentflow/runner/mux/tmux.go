@@ -67,6 +67,9 @@ func (t *Tmux) Create(ctx context.Context, s Spec) error {
 	if len(s.Argv) == 0 {
 		return fmt.Errorf("mux: session %s has no program", s.Name)
 	}
+	if s.Home != "" {
+		return fmt.Errorf("mux: tmux cannot give session %s a private home", s.Name)
+	}
 	args := []string{"new-session", "-d", "-s", s.Name, "-x", "200", "-y", "50"}
 	if s.Dir != "" {
 		args = append(args, "-c", s.Dir)

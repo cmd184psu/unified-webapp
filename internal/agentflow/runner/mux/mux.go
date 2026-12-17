@@ -25,6 +25,10 @@ type Spec struct {
 	Argv []string
 	// Env is the program's whole environment (KEY=VALUE); nothing else is inherited.
 	Env []string
+	// Home, when set, is a private home for the program: the terminal service creates it under
+	// its homes root and gives the program only it (HOME and the XDG directories), so the
+	// program's login and settings are its own. Empty keeps the service's own environment.
+	Home string
 	// Tags are labels stored on the session (instance id, stage id), read back with Tag.
 	Tags map[string]string
 	// ScriptDir, when set, is a private directory where a multiplexer that cannot pass a long

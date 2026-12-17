@@ -21,6 +21,8 @@ type Fake struct {
 	sessions map[string]*fakeSession
 	// Typed records every SendText and SendKeys, per session, in order.
 	Typed map[string][]string
+	// Created records the Spec each session was created with, by session name.
+	Created map[string]Spec
 }
 
 type fakeSession struct {
@@ -86,6 +88,10 @@ func (f *Fake) Create(_ context.Context, s Spec) error {
 	if _, ok := f.sessions[s.Name]; ok {
 		return fmt.Errorf("mux: duplicate session %s", s.Name)
 	}
+	if f.Created == nil {
+		f.Created = map[string]Spec{}
+	}
+	f.Created[s.Name] = s
 	cmd := exec.Command(s.Argv[0], s.Argv[1:]...)
 	cmd.Dir, cmd.Env = s.Dir, s.Env
 	if cmd.Env == nil {

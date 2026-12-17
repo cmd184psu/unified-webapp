@@ -17,6 +17,12 @@ import (
 
 func startTermd(t *testing.T) string {
 	t.Helper()
+	return startTermdHomes(t, "")
+}
+
+// startTermdHomes is startTermd with a homes root, set the way termd's -homes-root flag sets it.
+func startTermdHomes(t *testing.T, root string) string {
+	t.Helper()
 	dir, err := os.MkdirTemp("", "ds")
 	if err != nil {
 		t.Fatal(err)
@@ -24,6 +30,7 @@ func startTermd(t *testing.T) string {
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	sock := filepath.Join(dir, "t.sock")
 	d := daemon.New(sock, 0, 0)
+	d.HomesRoot = root
 	if err := d.Listen(sock); err != nil {
 		t.Fatalf("listen: %v", err)
 	}
@@ -238,6 +245,29 @@ func TestTermsvcRoundTrip(t *testing.T) {
 	for _, step := range steps {
 		assertTermStep(t, m, ctx, name, step)
 	}
+}
+
+// A session created with a Home sees only that home: its HOME is the directory under the homes
+// root, not the service's own, so its login files and settings are its own.
+func TestTermsvcCreateGivesTheSessionItsOwnHome(t *testing.T) {
+	root := t.TempDir()
+	m := &Termsvc{Socket: startTermdHomes(t, root)}
+	ctx := context.Background()
+	name := "af-test-home-1"
+	t.Cleanup(func() { _ = m.Kill(ctx, name) })
+	if err := m.Create(ctx, Spec{Name: name, Home: "seat-a", Dir: t.TempDir(), Argv: []string{"/bin/sh", "-c", `printf 'home=[%s]\n' "$HOME"; sleep 30`}, Env: []string{"PATH=/usr/bin:/bin", "HOME=/somewhere/else"}}); err != nil {
+		t.Fatal(err)
+	}
+	want := "home=[" + filepath.Join(root, "seat-a") + "]"
+	var screen string
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		screen, _ = m.Capture(ctx, name, 0)
+		// The screen wraps a long path at its width; compare without the line breaks.
+		if strings.Contains(strings.ReplaceAll(screen, "\n", ""), want) {
+			return
+		}
+	}
+	t.Fatalf("the session did not get its own home: want %q, screen %q", want, screen)
 }
 
 func TestTermsvcMissingSession(t *testing.T) {

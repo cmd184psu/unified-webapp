@@ -27,6 +27,15 @@ func TestValidAndClean(t *testing.T) {
 	}
 }
 
+// tmux cannot give a program a private home: asking for one is refused, never silently run in
+// the person's own home with their login.
+func TestTmuxRefusesAPrivateHome(t *testing.T) {
+	err := (&Tmux{}).Create(context.Background(), Spec{Name: "af-home", Home: "seat-a", Argv: []string{"/bin/true"}})
+	if err == nil || !strings.Contains(err.Error(), "home") {
+		t.Fatalf("a tmux session with a private home must be refused, got %v", err)
+	}
+}
+
 // TestTmuxRoundTrip drives a real tmux on a private socket, so it never touches the person's
 // own sessions. Skipped where tmux is not installed.
 func TestTmuxRoundTrip(t *testing.T) {

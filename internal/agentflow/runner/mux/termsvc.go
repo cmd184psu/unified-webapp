@@ -63,6 +63,7 @@ func (m *Termsvc) Create(ctx context.Context, s Spec) error {
 		Dir:  s.Dir,
 		Argv: s.Argv,
 		Env:  s.Env,
+		Home: s.Home,
 		Tags: s.Tags,
 	}
 	return m.translate(c.Create(ctx, spec))

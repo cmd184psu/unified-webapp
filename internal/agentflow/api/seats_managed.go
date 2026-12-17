@@ -660,6 +660,7 @@ func (m *SeatManager) startSession(ctx context.Context, s store.Seat, mx mux.Mul
 		Dir:  s.Workdir,
 		Argv: s.Command,
 		Env:  env,
+		Home: s.Callsign,
 	})
 }
 
