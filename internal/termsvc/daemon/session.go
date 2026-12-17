@@ -23,7 +23,8 @@ type Session struct {
 	Ring *Ring
 	VT   *vt.Emulator
 	// URLs holds the URLs seen on the screen; scanURLs fills it once output goes quiet.
-	URLs *URLTracker
+	URLs    *URLTracker
+	Started time.Time
 
 	mu          sync.Mutex
 	tags        map[string]string
@@ -81,6 +82,7 @@ func Start(spec proto.Spec, ringBytes int) (*Session, error) {
 		Ring:    NewRing(ringBytes),
 		VT:      newEmulator(int(cols), int(rows)),
 		URLs:    NewURLTracker(0),
+		Started: time.Now(),
 		tags:    tags,
 		cmd:     cmd,
 		pty:     f,
@@ -97,6 +99,22 @@ func (s *Session) Dead() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.dead
+}
+
+// Info returns the session's command, dead state, screen size and start time.
+func (s *Session) Info() proto.SessionInfo {
+	info := proto.SessionInfo{
+		Command: s.Spec.Argv,
+		Dead:    s.Dead(),
+		Started: s.Started.UnixMilli(),
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.VT != nil {
+		info.Cols = s.VT.Width()
+		info.Rows = s.VT.Height()
+	}
+	return info
 }
 
 // Tag returns the value stored under key, or "" when absent.

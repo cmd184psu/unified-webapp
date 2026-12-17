@@ -94,6 +94,11 @@ func (s *server) handleSessionsList(w http.ResponseWriter, r *http.Request) {
 		response.WriteError(w, statusForErr(err), err.Error())
 		return
 	}
+	info, err := c.ListInfo(r.Context(), prefix)
+	if err != nil {
+		response.WriteError(w, statusForErr(err), err.Error())
+		return
+	}
 
 	if sessions == nil {
 		sessions = []string{}
@@ -101,9 +106,13 @@ func (s *server) handleSessionsList(w http.ResponseWriter, r *http.Request) {
 	if urls == nil {
 		urls = map[string][]client.DetectedURL{}
 	}
+	if info == nil {
+		info = map[string]proto.SessionInfo{}
+	}
 	body := map[string]any{
 		"sessions":     sessions,
 		"session_urls": urls,
+		"session_info": info,
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(body)

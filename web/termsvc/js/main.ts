@@ -3,15 +3,17 @@ import { ThemeManager, confirmDialog, createCopyButton, promptDialog, showToast,
 import { TerminalSession, reThemeAll } from "./terminal";
 import type { SessionStatus } from "../../multissh/js/types";
 
-watchSecrets();
-const themes = new ThemeManager({
-  module: "termsvc",
-  default: "dark",
-  onChange: () => {
-    reThemeAll();
-  },
-});
-themes.apply();
+if (typeof window !== "undefined") {
+  watchSecrets();
+  const themes = new ThemeManager({
+    module: "termsvc",
+    default: "dark",
+    onChange: () => {
+      reThemeAll();
+    },
+  });
+  themes.apply();
+}
 
 interface SessionUrl {
   url: string;
@@ -21,6 +23,11 @@ interface SessionUrl {
 interface Session {
   name: string;
   urls: SessionUrl[];
+  command: string;
+  dead: boolean;
+  cols: number;
+  rows: number;
+  started: number;
 }
 
 interface ApiResult<T> {
@@ -101,7 +108,43 @@ function readSessionUrls(raw: unknown): SessionUrl[] {
   return out;
 }
 
-function readSessions(data: unknown): Session[] {
+function readSessionNumber(value: unknown, label: string): number {
+  if (value === undefined || value === null) return 0;
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new Error(`termsvc: session ${label} is not a number`);
+  }
+  return value;
+}
+
+function readSessionInfo(raw: unknown): Pick<Session, "command" | "dead" | "cols" | "rows" | "started"> {
+  if (raw === undefined || raw === null) {
+    return { command: "", dead: false, cols: 0, rows: 0, started: 0 };
+  }
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("termsvc: session_info entry is not an object");
+  }
+  const record = raw as Record<string, unknown>;
+  const argv: string[] = [];
+  if (record.command !== undefined && record.command !== null) {
+    if (!Array.isArray(record.command)) throw new Error("termsvc: session command is not an array");
+    for (const part of record.command) {
+      if (typeof part !== "string") throw new Error("termsvc: session command argument is not a string");
+      argv.push(part);
+    }
+  }
+  if (record.dead !== undefined && typeof record.dead !== "boolean") {
+    throw new Error("termsvc: session dead is not a boolean");
+  }
+  return {
+    command: argv.join(" "),
+    dead: record.dead === true,
+    cols: readSessionNumber(record.cols, "cols"),
+    rows: readSessionNumber(record.rows, "rows"),
+    started: readSessionNumber(record.started, "started"),
+  };
+}
+
+export function readSessions(data: unknown): Session[] {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     throw new Error("termsvc: list reply is not an object");
   }
@@ -116,10 +159,18 @@ function readSessions(data: unknown): Session[] {
     }
     urlsMap = urlsField as Record<string, unknown>;
   }
+  const infoField = record.session_info;
+  let infoMap: Record<string, unknown> = {};
+  if (infoField !== undefined && infoField !== null) {
+    if (typeof infoField !== "object" || Array.isArray(infoField)) {
+      throw new Error("termsvc: session_info is not an object");
+    }
+    infoMap = infoField as Record<string, unknown>;
+  }
   const out: Session[] = [];
   for (const item of sessionsField) {
     if (typeof item !== "string" || item === "") throw new Error("termsvc: session name is not a string");
-    out.push({ name: item, urls: readSessionUrls(urlsMap[item]) });
+    out.push({ name: item, urls: readSessionUrls(urlsMap[item]), ...readSessionInfo(infoMap[item]) });
   }
   return out;
 }
@@ -128,6 +179,7 @@ function buildField(className: string, text: string): HTMLSpanElement {
   const span = document.createElement("span");
   span.className = className;
   span.textContent = text;
+  span.setAttribute("data-role", className);
   return span;
 }
 
@@ -166,10 +218,22 @@ function buildUrlList(urls: SessionUrl[]): HTMLElement {
   return list;
 }
 
-function buildSessionRow(session: Session): HTMLElement {
+export function formatAge(startedMs: number, nowMs: number): string {
+  if (!startedMs) return "";
+  const seconds = Math.max(0, Math.floor((nowMs - startedMs) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
+
+export function buildSessionRow(session: Session, now = Date.now()): HTMLElement {
   const item = document.createElement("div");
   item.className = "session-item";
   if (session.name === selectedName) item.classList.add("is-selected");
+  if (session.dead) item.classList.add("is-dead");
   item.dataset.session = session.name;
   item.setAttribute("data-role", "session-row");
 
@@ -180,6 +244,10 @@ function buildSessionRow(session: Session): HTMLElement {
   button.setAttribute("aria-label", `Attach to session ${session.name}`);
   if (session.name === selectedName) button.setAttribute("aria-current", "true");
   button.append(buildField("session-name", session.name));
+  button.append(buildField("session-command", session.command));
+  button.append(buildField("session-state", session.dead ? "dead" : "alive"));
+  button.append(buildField("session-size", `${session.cols}x${session.rows}`));
+  button.append(buildField("session-age", formatAge(session.started, now)));
   button.addEventListener("click", () => void openSession(session.name));
   item.append(button);
 
@@ -370,4 +438,4 @@ function bootstrap(): void {
   void refreshSessions();
 }
 
-bootstrap();
+if (typeof window !== "undefined") bootstrap();

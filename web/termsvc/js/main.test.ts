@@ -1,5 +1,7 @@
 // Run with `npm run test:web`.
 
+import { buildSessionRow, formatAge, readSessions } from "./main";
+
 declare const require: (id: string) => { readFileSync(path: string, enc: string): string };
 const { readFileSync } = require("fs");
 
@@ -43,6 +45,7 @@ for (const cls of [
   "is-selected",
   "session-url",
   "session-url-link",
+  "is-dead",
 ]) {
   check(`stylesheet defines .${cls}`, new RegExp(`\\.${cls}\\b`).test(css), `web/termsvc/js/termsvc.css: .${cls} missing`);
 }
@@ -69,3 +72,119 @@ check(
 );
 
 console.log("web/termsvc: stylesheet and focus checks passed");
+
+class FakeElement {
+  className = "";
+  textContent = "";
+  dataset: Record<string, string> = {};
+  attrs = new Map<string, string>();
+  children: FakeElement[] = [];
+
+  constructor(public tagName: string) {}
+
+  get classList() {
+    const self = this;
+    return {
+      add(name: string): void {
+        if (!self.className.split(" ").includes(name)) {
+          self.className = `${self.className} ${name}`.trim();
+        }
+      },
+      contains(name: string): boolean {
+        return self.className.split(" ").includes(name);
+      },
+    };
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attrs.set(name, value);
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attrs.has(name) ? (this.attrs.get(name) as string) : null;
+  }
+
+  append(...nodes: FakeElement[]): void {
+    this.children.push(...nodes);
+  }
+
+  addEventListener(): void {}
+}
+
+(globalThis as unknown as { document: unknown }).document = {
+  createElement: (tag: string) => new FakeElement(tag),
+};
+
+function findRole(root: FakeElement, role: string): FakeElement | null {
+  for (const child of root.children) {
+    if (child.getAttribute("data-role") === role) return child;
+    const nested = findRole(child, role);
+    if (nested) return nested;
+  }
+  return null;
+}
+
+const fixedNow = 1_700_000_180_000;
+
+check("formatAge returns empty for an unset started time", formatAge(0, fixedNow) === "", "expected empty");
+check("formatAge returns seconds under a minute", formatAge(fixedNow - 5_000, fixedNow) === "5s", `got ${formatAge(fixedNow - 5_000, fixedNow)}`);
+check("formatAge returns minutes under an hour", formatAge(fixedNow - 3 * 60_000, fixedNow) === "3m", `got ${formatAge(fixedNow - 3 * 60_000, fixedNow)}`);
+check("formatAge returns hours under a day", formatAge(fixedNow - 2 * 3_600_000, fixedNow) === "2h", `got ${formatAge(fixedNow - 2 * 3_600_000, fixedNow)}`);
+check("formatAge returns days at a day or more", formatAge(fixedNow - 4 * 86_400_000, fixedNow) === "4d", `got ${formatAge(fixedNow - 4 * 86_400_000, fixedNow)}`);
+
+const listed = readSessions({
+  sessions: ["dev"],
+  session_info: {
+    dev: {
+      command: ["/bin/sh", "-c", "sleep 30"],
+      dead: true,
+      cols: 120,
+      rows: 40,
+      started: fixedNow - 180_000,
+    },
+  },
+});
+check(
+  "readSessions fills command, state, size and started from session_info",
+  listed.length === 1 &&
+    listed[0].command === "/bin/sh -c sleep 30" &&
+    listed[0].dead === true &&
+    listed[0].cols === 120 &&
+    listed[0].rows === 40 &&
+    listed[0].started === fixedNow - 180_000,
+  JSON.stringify(listed),
+);
+
+const bare = readSessions({ sessions: ["plain"] });
+check(
+  "readSessions tolerates a reply without session_info",
+  bare.length === 1 &&
+    bare[0].command === "" &&
+    bare[0].dead === false &&
+    bare[0].cols === 0 &&
+    bare[0].rows === 0 &&
+    bare[0].started === 0,
+  JSON.stringify(bare),
+);
+const partial = readSessions({
+  sessions: ["plain"],
+  session_info: { other: { command: ["x"], dead: false, cols: 80, rows: 24, started: fixedNow } },
+});
+check(
+  "a session with no session_info entry keeps defaults",
+  partial[0].command === "" && partial[0].dead === false && partial[0].cols === 0 && partial[0].rows === 0 && partial[0].started === 0,
+  JSON.stringify(partial),
+);
+
+const row = buildSessionRow(listed[0], fixedNow) as unknown as FakeElement;
+check("row shows the command", findRole(row, "session-command")?.textContent === "/bin/sh -c sleep 30", JSON.stringify(findRole(row, "session-command")?.textContent));
+check("row shows dead state", findRole(row, "session-state")?.textContent === "dead", JSON.stringify(findRole(row, "session-state")?.textContent));
+check("row shows the size", findRole(row, "session-size")?.textContent === "120x40", JSON.stringify(findRole(row, "session-size")?.textContent));
+check("row shows the age for the fixed now", findRole(row, "session-age")?.textContent === "3m", JSON.stringify(findRole(row, "session-age")?.textContent));
+check("dead row carries the is-dead class", row.classList.contains("is-dead"), `className=${row.className}`);
+
+const plainRow = buildSessionRow(bare[0], fixedNow) as unknown as FakeElement;
+check("a reply without session_info still renders the name", findRole(plainRow, "session-name")?.textContent === "plain", JSON.stringify(findRole(plainRow, "session-name")?.textContent));
+check("alive row shows alive state", findRole(plainRow, "session-state")?.textContent === "alive", JSON.stringify(findRole(plainRow, "session-state")?.textContent));
+
+console.log("web/termsvc: session row and age checks passed");

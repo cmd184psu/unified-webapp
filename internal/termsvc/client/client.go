@@ -247,8 +247,9 @@ type wireReply struct {
 	proto.DeadReply
 	proto.TagReply
 	proto.CaptureReply
-	URLs        []DetectedURL            `json:"urls,omitempty"`
-	SessionURLs map[string][]DetectedURL `json:"session_urls,omitempty"`
+	URLs        []DetectedURL                `json:"urls,omitempty"`
+	SessionURLs map[string][]DetectedURL     `json:"session_urls,omitempty"`
+	SessionInfo map[string]proto.SessionInfo `json:"session_info,omitempty"`
 }
 
 type attachResponse struct {
@@ -311,6 +312,15 @@ func (c *Client) ListURLs(ctx context.Context, prefix string) (map[string][]Dete
 		return nil, err
 	}
 	return resp.SessionURLs, nil
+}
+
+func (c *Client) ListInfo(ctx context.Context, prefix string) (map[string]proto.SessionInfo, error) {
+	req := listRequest{Op: "list", ListRequest: proto.ListRequest{Version: c.version, Prefix: prefix}}
+	resp, err := c.call(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return resp.SessionInfo, nil
 }
 
 func (c *Client) Has(ctx context.Context, name string) (bool, error) {

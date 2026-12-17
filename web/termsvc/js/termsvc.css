@@ -135,6 +135,10 @@ body {
   background: var(--color-primary-tint);
 }
 
+.session-item.is-dead .session-row {
+  color: var(--color-text-muted);
+}
+
 .session-urls {
   padding: var(--space-1) var(--space-3) var(--space-2);
 }

@@ -17,6 +17,15 @@ type Spec struct {
 	Rows int               `json:"rows,omitempty"`
 }
 
+// SessionInfo describes one session in a list reply.
+type SessionInfo struct {
+	Command []string `json:"command"`
+	Dead    bool     `json:"dead"`
+	Cols    int      `json:"cols"`
+	Rows    int      `json:"rows"`
+	Started int64    `json:"started"`
+}
+
 // Create
 type CreateRequest struct {
 	Version int  `json:"version,omitempty"`

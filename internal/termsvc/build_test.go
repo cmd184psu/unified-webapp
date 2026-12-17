@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -439,6 +440,77 @@ func TestTermsvcHTTPRoutes(t *testing.T) {
 
 	// 429 too many sessions: create up to cap? daemon default 64; not needed
 	_ = c
+}
+
+func TestSessionsListIncludesInfo(t *testing.T) {
+	sock := startTermDaemon(t)
+	staticDir := staticDirForBuild(t)
+	cfg := config.TermsvcConfig{StaticDir: staticDir, SocketPath: sock}
+	h, err := termsvc.Build(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/api/termsvc/sessions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("list status = %d, want 200", resp.StatusCode)
+	}
+	var empty map[string]json.RawMessage
+	if err := json.NewDecoder(resp.Body).Decode(&empty); err != nil {
+		t.Fatal(err)
+	}
+	var emptyInfo map[string]proto.SessionInfo
+	if err := json.Unmarshal(empty["session_info"], &emptyInfo); err != nil {
+		t.Fatalf("session_info is not an object: %s", empty["session_info"])
+	}
+	if len(emptyInfo) != 0 {
+		t.Fatalf("session_info not empty: %v", emptyInfo)
+	}
+
+	name := "infosess"
+	argv := []string{"/bin/sh", "-c", "sleep 30"}
+	body := `{"name":"` + name + `","argv":["/bin/sh","-c","sleep 30"],"cols":90,"rows":30}`
+	createResp, err := http.Post(srv.URL+"/api/termsvc/sessions", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	createResp.Body.Close()
+	if createResp.StatusCode != 201 {
+		t.Fatalf("create status = %d, want 201", createResp.StatusCode)
+	}
+
+	resp2, err := http.Get(srv.URL + "/api/termsvc/sessions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	var lr map[string]json.RawMessage
+	if err := json.NewDecoder(resp2.Body).Decode(&lr); err != nil {
+		t.Fatal(err)
+	}
+	var info map[string]proto.SessionInfo
+	if err := json.Unmarshal(lr["session_info"], &info); err != nil {
+		t.Fatalf("session_info is not an object: %s", lr["session_info"])
+	}
+	got, ok := info[name]
+	if !ok {
+		t.Fatalf("session_info missing %q: %v", name, info)
+	}
+	if !reflect.DeepEqual(got.Command, argv) {
+		t.Fatalf("command = %v, want %v", got.Command, argv)
+	}
+	if got.Dead {
+		t.Fatal("live session reported dead")
+	}
+	if got.Cols <= 0 || got.Rows <= 0 {
+		t.Fatalf("size = %dx%d, want non-zero", got.Cols, got.Rows)
+	}
 }
 
 func TestTermsvcCreateTooManySessions(t *testing.T) {

@@ -361,15 +361,16 @@ type rpcReq struct {
 }
 
 type rpcResp struct {
-	OK          bool                     `json:"ok"`
-	Error       string                   `json:"error,omitempty"`
-	Sessions    []string                 `json:"sessions,omitempty"`
-	Has         bool                     `json:"has"`
-	Dead        bool                     `json:"dead"`
-	Value       string                   `json:"value,omitempty"`
-	Screen      string                   `json:"screen,omitempty"`
-	URLs        []DetectedURL            `json:"urls,omitempty"`
-	SessionURLs map[string][]DetectedURL `json:"session_urls,omitempty"`
+	OK          bool                         `json:"ok"`
+	Error       string                       `json:"error,omitempty"`
+	Sessions    []string                     `json:"sessions,omitempty"`
+	Has         bool                         `json:"has"`
+	Dead        bool                         `json:"dead"`
+	Value       string                       `json:"value,omitempty"`
+	Screen      string                       `json:"screen,omitempty"`
+	URLs        []DetectedURL                `json:"urls,omitempty"`
+	SessionURLs map[string][]DetectedURL     `json:"session_urls,omitempty"`
+	SessionInfo map[string]proto.SessionInfo `json:"session_info,omitempty"`
 }
 
 func (d *Daemon) handleConn(conn net.Conn) {
@@ -442,12 +443,14 @@ func (d *Daemon) dispatch(req rpcReq) rpcResp {
 			return rpcResp{OK: false, Error: err.Error()}
 		}
 		sessionURLs := make(map[string][]DetectedURL, len(sessions))
+		sessionInfo := make(map[string]proto.SessionInfo, len(sessions))
 		for _, name := range sessions {
 			if s := d.session(name); s != nil {
 				sessionURLs[name] = s.URLs.URLs()
+				sessionInfo[name] = s.Info()
 			}
 		}
-		return rpcResp{OK: true, Sessions: sessions, SessionURLs: sessionURLs}
+		return rpcResp{OK: true, Sessions: sessions, SessionURLs: sessionURLs, SessionInfo: sessionInfo}
 	case "has":
 		has, err := d.Has(req.Name)
 		if err != nil {
