@@ -118,6 +118,28 @@ func TestQueueBlockNamesTheWorktreeAndAnAbsoluteResult(t *testing.T) {
 	get(t, ch)
 }
 
+// The attention notice tells the person how to reach the seat: the command of the multiplexer the
+// seat runs on (termctl on the terminal service), never a hardcoded tmux command.
+func TestQueueSeatNoticeNamesTheMultiplexersAttachCommand(t *testing.T) {
+	a, fm, _ := queueSeat(t, "deaf")
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := runAsync(a, ctx, queueReq(t, "worker"))
+	waitFor(t, "the attention notice", func() bool {
+		n, ok := a.Board.Get(42)
+		return ok && n.Kind == runner.SeatBlocked && strings.Contains(n.Message, "nudged 3 times")
+	})
+	n, _ := a.Board.Get(42)
+	want := fm.AttachCommand(ownerSession)
+	if !strings.Contains(n.Message, want) || strings.Contains(strings.ToLower(n.Message), "tmux") {
+		t.Fatalf("the notice must name %q and no tmux command: %q", want, n.Message)
+	}
+	if n.Attach != want {
+		t.Fatalf("the notice's attach command = %q, want %q", n.Attach, want)
+	}
+	cancel()
+	get(t, ch)
+}
+
 func TestADeafQueueSeatIsNudgedThreeTimesThenNeedsAttention(t *testing.T) {
 	a, fm, _ := queueSeat(t, "deaf")
 	req := queueReq(t, "worker")

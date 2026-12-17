@@ -513,7 +513,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 	if board == nil {
 		board = &runner.SeatBoard{}
 	}
-	attach := "tmux attach -t " + st.Session
+	attach := m.AttachCommand(st.Session)
 	resDir := filepath.Dir(st.Result)
 	finish := func() {
 		_ = dropBlock(st.QueueFile, stage)
@@ -1091,7 +1091,7 @@ func (a *Adapter) answerQueue(ctx context.Context, stage int64, stageDir, text s
 		return err
 	}
 	if h := halted(prof, screen); h != "" {
-		return fmt.Errorf("seat: the session shows %q; answer it yourself with `tmux attach -t %s`, agentflow types nothing there", h, st.Session)
+		return fmt.Errorf("seat: the session shows %q; answer it yourself with `%s`, agentflow types nothing there", h, m.AttachCommand(st.Session))
 	}
 	if err := m.SendText(ctx, st.Session, oneLine(text)); err != nil {
 		return err
