@@ -40,6 +40,9 @@ Every item below is something that cost a person a manual action, or cost tokens
 **R7 The `agy` runner returns structured results.**
 `internal/agentflow/runner/agy/agy.go` `Argv` does not use the CLI's `--json-schema`. Required: pass the role's output schema (a new `schema.JSONSchema(role)` in `internal/agentflow/schema`, built from the structs in `schema/roles.go` and covered by a test that compares it with `Parse` on the existing fixtures) so models cannot end on an empty message; an empty final message gets the corrective follow-up once and then fails cheaply as `infra:unparseable` (one model returned empty final messages and burned 1.25 million tokens). Test: `Argv` contains the flag and a schema for each role.
 
+**R8 A Freebuff seat is not started on an account that already has a live seat (guard only).**
+Freebuff refuses a second login of the same account ("your paid account is in use elsewhere"), and today the collision is found after the seat has started and halted. Until the shared-home redesign (docs/frd/FRD-af-cluster-seats.md D8 to D10, FR-17, FR-18) exists, a seat's account is the email in its own home's login file (`seatAccount` in `internal/agentflow/api/seat_account.go`, shown as `account_email` on a `ManagedSeat`). Required: `SeatManager.Start` (`api/seats_managed.go`, line 564) refuses to start a seat when another seat with the same account email is alive on this node (a running terminal session) or on a paired peer, and the refusal names the seat and the node that holds the account; nothing is started, no session is created. The peer side reads the peer's seat list (`GET /api/peer/seats`, `peerSeatList` and `peerSeatView` in `api/peer_seats.go`), which gains the seat's `account_email` (text-safe like the other fields); if the peer cannot be reached the start is refused with that reason unless the owner passes `force`. A seat with no known account (no login yet) is not refused. The guard never stops or takes over a running seat. Tests: a second seat of one account refused locally with the holder named; a peer seat with the same account refuses the start (stub peer as in `peer_seats_test.go`); an unreachable peer refuses and `force` allows; different accounts both start. Effort 136 (landed 2026-12-17) already creates the seat's queue profile at creation.
+
 ## 4. Tasks and who owns which file
 
 | Task | Requirement | Files (non-test) | Runs after |
@@ -54,6 +57,7 @@ Every item below is something that cost a person a manual action, or cost tokens
 | T8 | R6b, R6c | engine/rest.go, engine/backlog.go, engine/runctl.go | T4 |
 | T9 | R5b | engine/stages.go | none |
 | T10 | R7 | runner/agy/agy.go, schema/jsonschema.go (new) | none |
+| T11 | R8 | api/seats_managed.go, api/seat_account.go, api/peer_seats.go | none |
 
 Test files go with their code files. The compiler keeps one task per row; a row is not split across tasks and no two tasks without an order share a file.
 
@@ -66,12 +70,13 @@ Test files go with their code files. The compiler keeps one task per row; a row 
 - AC9 `/api/attention` computes once inside the cache window (R5a); AC10 worker stages see the default Go caps and a project value wins (R5b).
 - AC11 A budget at 90 percent raises an attention item (R6a); AC12 a repeated "model does not exist" error rests the model and raises one item (R6b); AC13 after `run/stop` the run stays stopped across engine ticks until an explicit start (R6c).
 - AC14 `agy` is started with `--json-schema` for each role, and an empty final message fails cheaply (R7).
+- AC15a A seat of an account that already has a live seat, here or on a peer, is refused before anything starts, naming the holder (R8).
 - AC15 `go build ./...`, `go vet ./...` and the tests of the touched packages pass; the failing tests that already failed before this effort (for example `TestH2_ReviewerPrefersAnotherFamily`, `TestQueueSeatReportsWorkingState`) are not made worse and are not in scope.
 
 ## 6. Order and effort settings
 
-Run T1, T2, T3, T5, T6, T7, T9 and T10 first (all different files), then T4, then T8. Effort budget 14 hours (`budget_seconds` 50400). Plan on Sonnet through `agy` when its quota allows, otherwise on Beam; the plan critic is Beam. Deploy only between efforts, because a restart cancels every open stage; these changes touch the engine that runs the effort, so the effort's own results are reviewed by the owner before anything is merged.
+Run T1, T2, T3, T5, T6, T7, T9, T10 and T11 first (all different files), then T4, then T8. Effort budget 14 hours (`budget_seconds` 50400). Plan on Sonnet through `agy` when its quota allows, otherwise on Beam; the plan critic is Beam. Deploy only between efforts, because a restart cancels every open stage; these changes touch the engine that runs the effort, so the effort's own results are reviewed by the owner before anything is merged.
 
 ## 7. Out of scope
 
-Removing tmux (another day). The Freebuff accounts, shared homes, the claim between nodes and seat release (FR-17 and FR-18 in FRD-af-cluster-seats.md). Automatic choice of the node (UNIFIED-153). Fixing the engine tests that already fail.
+Removing tmux (another day). The Freebuff accounts, shared homes, the claim between nodes and seat release (FR-17 and FR-18 in FRD-af-cluster-seats.md). Automatic choice of the node (UNIFIED-153). Anything beyond the R8 guard for Freebuff accounts: the shared home, the claim between nodes, the per-seat model and seat release are effort 139, after the owner's Freebuff research (clean exit input; whether killing it leaves the cloud session alive). Fixing the engine tests that already fail.
