@@ -442,6 +442,38 @@ var gitWriteVerbs = map[string]bool{
 	"fetch": true, "pull": true, "clone": true, "remote": true, "revert": true, "update-ref": true, "submodule": true,
 }
 
+// outsideRoots are search starting points that read far beyond the repository: the disk root and
+// the home directories, where macOS asks the owner to allow access to Documents, Desktop, Music
+// and Photos for every search.
+var outsideRoots = []string{"/", "/Users", "/home", "/Volumes", "~", "$HOME", "${HOME}"}
+
+// searchesOutsideRepo says a recursive search command starts from the disk root or a home directory.
+func searchesOutsideRepo(first string, args []string) bool {
+	recursive := first == "find" || first == "du" || first == "tree" || first == "rg" || first == "ag"
+	for _, w := range args {
+		if first == "grep" || first == "egrep" || first == "fgrep" || first == "ls" {
+			if strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.ContainsAny(w, "rR") || w == "--recursive" {
+				recursive = true
+			}
+		}
+	}
+	if !recursive {
+		return false
+	}
+	for _, w := range args {
+		w = strings.Trim(w, "'\"")
+		if strings.HasPrefix(w, "-") {
+			continue
+		}
+		for _, root := range outsideRoots {
+			if w == root || (root != "/" && strings.HasPrefix(w, root+"/")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // denyCommand returns why a shell command is refused, or "". It looks at the
 // first word of each command in a line; it is a courtesy layer, and the real
 // guarantee for a read-only role is the sandbox's read-only worktree.
@@ -457,6 +489,10 @@ func denyCommand(cmd string) string {
 		switch first := filepath.Base(words[0]); first {
 		case "gh", "glab", "ssh", "scp":
 			return first + " reaches a remote service"
+		case "find", "du", "tree", "grep", "egrep", "fgrep", "rg", "ag", "ls":
+			if searchesOutsideRepo(first, words[1:]) {
+				return first + " searches the whole disk or the home directory; search inside the repository with relative paths, for example `find . -name NAME`. Runtime data files (config, databases) are not part of the repository and are not needed"
+			}
 		case "git":
 			rest := words[1:]
 			for len(rest) > 0 && strings.HasPrefix(rest[0], "-") {

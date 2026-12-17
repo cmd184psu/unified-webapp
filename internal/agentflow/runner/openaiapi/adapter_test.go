@@ -408,6 +408,38 @@ func TestBashRefusesRemoteAndGitWriteCommands(t *testing.T) {
 	}
 }
 
+// A model that wants a file searches inside the repository. Searches that start from the disk root
+// or the home directory read Documents, Desktop, Music and Photos, and macOS asks the owner to allow
+// it for every one of them; the refusal tells the model to search the repository instead.
+func TestBashRefusesSearchesOutsideTheRepository(t *testing.T) {
+	f := newFixture(t,
+		toolCall("c1", "bash", `{"command":"find / -name coord.json"}`),
+		toolCall("c2", "bash", `{"command":"find ~ -name '*.go'"}`),
+		toolCall("c3", "bash", `{"command":"grep -rn coord /Users/someone"}`),
+		toolCall("c4", "bash", `{"command":"rg coord /"}`),
+		toolCall("c5", "bash", `{"command":"du -sh $HOME"}`),
+		toolCall("c6", "bash", `{"command":"find . -name coord.json"}`),
+		toolCall("c7", "bash", `{"command":"grep -rn tmux internal"}`),
+		toolCall("c8", "bash", `{"command":"ls /opt/af-work"}`),
+		text("done", "stop"))
+	f.a.MaxTurns = 20
+	var ran []string
+	f.a.Exec = func(ctx context.Context, req runner.Request, command string) (string, int, error) {
+		ran = append(ran, command)
+		return "", 0, nil
+	}
+	if _, err := f.a.Run(context.Background(), f.req("worker", "p")); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"find . -name coord.json", "grep -rn tmux internal", "ls /opt/af-work"}
+	if strings.Join(ran, "|") != strings.Join(want, "|") {
+		t.Errorf("commands that ran = %q, want %q", ran, want)
+	}
+	if why := denyCommand("find / -name x"); !strings.Contains(why, "find .") {
+		t.Errorf("the refusal must tell the model to search inside the repository, got %q", why)
+	}
+}
+
 func TestReadOnlyRolesHaveNoBashWithoutSandboxHook(t *testing.T) {
 	f := newFixture(t, text("ok", "stop"))
 	if _, err := f.a.Run(context.Background(), f.req("critique", "p")); err != nil {
