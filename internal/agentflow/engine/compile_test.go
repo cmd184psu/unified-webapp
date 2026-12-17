@@ -485,3 +485,33 @@ func TestFR7_CompiledUITaskCarriesReference(t *testing.T) {
 		t.Fatalf("reference = %q, want web/shared/Button.tsx", defs[0].Reference)
 	}
 }
+
+// Two tasks that list the same file with nothing between them are not a reason to throw the whole
+// compile away (a 27-task compile was lost to one such pair, four times): the queue order is the
+// order the compiler wrote, so the later task gets a depends_on on the earlier one. Tasks that are
+// already ordered, directly or through others, keep exactly the dependencies they were given.
+func TestCompiledTasksOrderSharedFilesInQueueOrder(t *testing.T) {
+	task := func(id string, deps []string, files ...string) schema.CompileTask {
+		return schema.CompileTask{ID: id, Phase: "P1", Title: "t " + id, Prompt: "do " + id,
+			Acceptance: []string{"AC: " + id}, FilesTouched: files, DependsOn: deps}
+	}
+	defs, err := compiledTasks(schema.CompileOut{Tasks: []schema.CompileTask{
+		task("T1", nil, "q.go"), task("T2", nil, "other.go"), task("T3", nil, "q.go"), task("T4", []string{"T3"}, "q.go"),
+	}})
+	if err != nil {
+		t.Fatalf("an unordered shared file should be ordered by the engine, got %v", err)
+	}
+	deps := map[string][]string{}
+	for _, d := range defs {
+		deps[d.Key] = d.DependsOn
+	}
+	if strings.Join(deps["T3"], ",") != "T1" {
+		t.Errorf("T3 deps = %v, want T1 added", deps["T3"])
+	}
+	if strings.Join(deps["T4"], ",") != "T3" {
+		t.Errorf("T4 deps = %v, want its own T3 kept and nothing added (T3 already follows T1)", deps["T4"])
+	}
+	if len(deps["T2"]) != 0 || len(deps["T1"]) != 0 {
+		t.Errorf("T1/T2 deps = %v / %v, want none", deps["T1"], deps["T2"])
+	}
+}

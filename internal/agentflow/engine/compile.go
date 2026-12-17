@@ -74,6 +74,7 @@ func compiledTasks(args ...interface{}) ([]model.TaskDef, error) {
 	if err := model.ValidateTasks(defs); err != nil {
 		return nil, err
 	}
+	orderSharedFiles(defs)
 	if err := unorderedSharedFiles(defs); err != nil {
 		return nil, err
 	}
@@ -167,6 +168,54 @@ func (e *Engine) checkCompileProofCoverage(ctx context.Context, effort int64, ra
 // A test file next to the code (model.IsTestFile) is shared, not owned (AF-13):
 // tasks that add tests to the same package's test file need no order, and the
 // merge stage serialises them.
+// orderSharedFiles gives a task that lists a non-test file an earlier task also lists, with no
+// dependency path between them, a depends_on on that earlier task (queue order is the order the
+// compiler wrote). A later task depending on an earlier one cannot make a cycle. A pair that is
+// already ordered, directly or through others, keeps exactly the dependencies it was given.
+func orderSharedFiles(defs []model.TaskDef) {
+	deps := map[string][]string{}
+	for _, d := range defs {
+		deps[d.Key] = d.DependsOn
+	}
+	reaches := func(from, to string) bool {
+		seen := map[string]bool{}
+		stack := []string{from}
+		for len(stack) > 0 {
+			k := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			for _, d := range deps[k] {
+				if d == to {
+					return true
+				}
+				if !seen[d] {
+					seen[d] = true
+					stack = append(stack, d)
+				}
+			}
+		}
+		return false
+	}
+	owners := map[string][]int{} // file -> indexes of the tasks that list it, in queue order
+	for i := range defs {
+		for _, f := range defs[i].FilesTouched {
+			if !model.IsTestFile(f) {
+				owners[f] = append(owners[f], i)
+			}
+		}
+	}
+	for i := range defs {
+		for _, f := range defs[i].FilesTouched {
+			for _, j := range owners[f] {
+				if j >= i || reaches(defs[i].Key, defs[j].Key) || reaches(defs[j].Key, defs[i].Key) {
+					continue
+				}
+				defs[i].DependsOn = append(defs[i].DependsOn, defs[j].Key)
+				deps[defs[i].Key] = defs[i].DependsOn
+			}
+		}
+	}
+}
+
 func unorderedSharedFiles(defs []model.TaskDef) error {
 	deps := map[string][]string{}
 	for _, d := range defs {
