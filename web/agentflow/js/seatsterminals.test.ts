@@ -200,6 +200,7 @@ test("selecting a remote tab fills in its session and queue path without another
 // the terminal file imports it, the build emits it, and the page links it.
 test("the page loads xterm's stylesheet, so its hidden helper elements stay hidden", () => {
   const terminalSrc = readFileSync("web/agentflow/js/seatterminal.ts", "utf8");
+  ok(/sendLinePaced\(/.test(terminalSrc) && !/sendBytes\(text \+ /.test(terminalSrc), "the send bar types the line and presses Enter separately");
   ok(/import\s+["']@xterm\/xterm\/css\/xterm\.css["']/.test(terminalSrc), "seatterminal.ts imports xterm's stylesheet");
   const descriptors = readFileSync("scripts/descriptors.mjs", "utf8");
   const start = descriptors.indexOf('name: "agentflow"');

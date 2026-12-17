@@ -283,8 +283,7 @@ func (d *Daemon) SendText(name, text string) error {
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_, err := s.pty.Write([]byte(text))
-	return err
+	return s.typeText(text)
 }
 
 func (d *Daemon) SendKeys(name string, keys []string) error {
@@ -298,7 +297,8 @@ func (d *Daemon) SendKeys(name string, keys []string) error {
 			return fmt.Errorf("termsvc: unknown key %q", k)
 		}
 		s.writeMu.Lock()
-		_, err := s.pty.Write(seq)
+		s.settle()
+		err := s.writePaced(seq)
 		s.writeMu.Unlock()
 		if err != nil {
 			return err

@@ -31,6 +31,7 @@ type Session struct {
 	cmd         *exec.Cmd
 	pty         *os.File
 	writeMu     sync.Mutex
+	lastWrite   time.Time // when the last write of SendText or SendKeys ended; guarded by writeMu
 	clients     map[*attachClient]struct{}
 	urlTimer    *time.Timer
 	urlMaxTimer *time.Timer

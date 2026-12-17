@@ -75,6 +75,7 @@ const suites = [
   { name: "agentflow-seatspage", entry: "web/agentflow/js/seatspage.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-seatbacklog", entry: "web/agentflow/js/seatbacklog.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-seatsterminals", entry: "web/agentflow/js/seatsterminals.test.ts", runner: "esbuild-cjs" },
+  { name: "agentflow-seatinput", entry: "web/agentflow/js/seatinput.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-seats", entry: "web/agentflow/js/seats.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-activity", entry: "web/agentflow/js/activity.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-autosave", entry: "web/agentflow/js/autosave.test.ts", runner: "esbuild-cjs" },
