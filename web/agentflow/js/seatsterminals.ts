@@ -19,6 +19,8 @@ export interface SeatTerminalTab {
   provider: string;
   session?: string;
   queueFile?: string;
+  /** The email the seat is signed in as; empty when its home has no login. */
+  account?: string;
   /** GUI-only seats keep their existing controls and allocate no renderer. */
   terminal: boolean;
 }
@@ -184,7 +186,7 @@ export class SeatTerminalWorkspace {
     const where = tab.session ? ` · session ${tab.session}` : "";
     const queue = tab.queueFile ? ` · queue ${tab.queueFile}` : "";
     setText(this.title, tab.callsign);
-    setText(this.meta, `${tab.node} · ${tab.provider ? `Provider ${tab.provider}` : 'Provider not configured'} · ${tab.kind}${where} · seat ${tab.callsign}${queue}`);
+    setText(this.meta, `${tab.node} · ${tab.provider ? `Provider ${tab.provider}` : 'Provider not configured'} · ${tab.kind}${where} · seat ${tab.callsign} · ${tab.account ? `account ${tab.account}` : 'not signed in'}${queue}`);
     this.renderTabs();
     if (!this.isTerminal(tab)) {
       this.disposeView();

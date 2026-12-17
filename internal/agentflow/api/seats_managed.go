@@ -43,6 +43,10 @@ type ManagedSeat struct {
 	Effort         int64  `json:"effort,omitempty"`
 	Role           string `json:"role,omitempty"`
 	Started        int64  `json:"started,omitempty"`
+	// AccountEmail and AccountName say who the seat is signed in as, read from the login file in
+	// the seat's own home; empty when that home has no login. The token is never read.
+	AccountEmail string `json:"account_email"`
+	AccountName  string `json:"account_name"`
 }
 
 func (m *SeatManager) clock() time.Time {
@@ -122,6 +126,7 @@ func seatHaltText(prof seat.Profile, screen string) string {
 
 func (m *SeatManager) seatState(ctx context.Context, s store.Seat, mx mux.Multiplexer) ManagedSeat {
 	ms := ManagedSeat{Seat: s}
+	ms.AccountEmail, ms.AccountName = m.seatAccount(ctx, s.Callsign)
 	desired := strings.TrimSpace(s.DesiredState)
 	if desired == "" {
 		desired = "stopped"

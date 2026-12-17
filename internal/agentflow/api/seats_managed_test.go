@@ -2,7 +2,11 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -191,5 +195,47 @@ func TestSeatsManagedCreateRegistersTheBackendLane(t *testing.T) {
 	}
 	if !synced[0] {
 		t.Error("lane sync ran before the seat's backend was stored")
+	}
+}
+
+// The seats page shows who each seat is signed in as: the email in the login file of the seat's
+// own home. Only the email and name are read; the token never leaves the file.
+func TestSeatsManagedShowTheAccountOfTheSeatsHome(t *testing.T) {
+	st, _ := store.Open(t.TempDir() + "/t.db")
+	defer st.Close()
+	root := t.TempDir()
+	if err := st.UpdateSettings(context.Background(), "t", map[string]string{"seat_mux": "termsvc:" + root + "/termd.sock"}); err != nil {
+		t.Fatal(err)
+	}
+	creds := filepath.Join(root, "homes", "fb-7", ".config", "manicode")
+	if err := os.MkdirAll(creds, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"default":{"id":"u1","name":"Seven Seat","email":"seven@example.com","authToken":"SECRET-TOKEN-VALUE","fingerprintId":"f"}}`
+	if err := os.WriteFile(filepath.Join(creds, "credentials.json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake := &mux.Fake{}
+	defer fake.KillAll()
+	sm := &SeatManager{Store: st, Mux: func(context.Context) (mux.Multiplexer, error) { return fake, nil }, Backoff: 0}
+	for _, cs := range []string{"fb-7", "fb-8"} {
+		seat := store.Seat{Callsign: cs, Provider: "p", Command: []string{"/bin/sleep", "30"}, Workdir: t.TempDir(), Backend: "b-" + cs, Profile: "freebuff", Session: "sess-" + cs, DesiredState: "running"}
+		if _, err := sm.Create(context.Background(), "local", seat); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := sm.Get(context.Background(), "local", "fb-7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AccountEmail != "seven@example.com" || got.AccountName != "Seven Seat" {
+		t.Fatalf("account = %q / %q, want seven@example.com / Seven Seat", got.AccountEmail, got.AccountName)
+	}
+	raw, _ := json.Marshal(got)
+	if strings.Contains(string(raw), "SECRET-TOKEN-VALUE") {
+		t.Fatalf("the seat's JSON carries the token: %s", raw)
+	}
+	if other, _ := sm.Get(context.Background(), "local", "fb-8"); other.AccountEmail != "" {
+		t.Fatalf("a seat whose home has no login shows an account: %q", other.AccountEmail)
 	}
 }

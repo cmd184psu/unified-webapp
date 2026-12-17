@@ -316,6 +316,9 @@ export interface SeatStage {
 /** ManagedSeat is a seat the owner creates and runs (D1-D7); state is derived. */
 export interface ManagedSeat {
   callsign: string;
+  /** Who the seat is signed in as, from the login file of its own home; empty when it has none. */
+  account_email?: string;
+  account_name?: string;
   node: string;
   provider: string;
   command?: string[];

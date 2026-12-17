@@ -108,6 +108,18 @@ test("switching tabs tears down the previous viewer and attaches the next on dem
   eq(views[1].disposed, 1, "the remote viewer was disposed");
 });
 
+test("the info line names the account the seat is signed in as", () => {
+  const { ws } = setup();
+  ws.sync([tab({ account: "one@example.com" }), tab({ key: "local:other", callsign: "other", account: "" })]);
+  ws.select("local:solar");
+  const meta = (ws.el as unknown as FakeEl);
+  const line = findAll(meta, (e) => e.getAttribute("data-role") === "seat-terminal-meta")[0].textContent;
+  ok(line.includes("account one@example.com"), line);
+  ws.select("local:other");
+  const line2 = findAll(meta, (e) => e.getAttribute("data-role") === "seat-terminal-meta")[0].textContent;
+  ok(/not signed in/i.test(line2) && !line2.includes("@"), line2);
+});
+
 test("Send submits text with Enter, and the panel offers no control that has no effect", () => {
   const { ws, views } = setup();
   ws.sync([tab()]);

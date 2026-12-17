@@ -223,6 +223,26 @@ test('Open terminal shows the seat in a lightbox, Close leaves the seat running,
   }
 });
 
+test('each managed seat shows the account it is signed in as, or says it is not signed in', async () => {
+  const host = new FakeEl('DIV');
+  const managed = [
+    { callsign: 'fb-1', node: 'local', provider: 'freebuff', session: 'fb-1', state: 'running', account_email: 'one@example.com', account_name: 'One' } as any,
+    { callsign: 'fb-2', node: 'local', provider: 'freebuff', session: 'fb-2', state: 'stopped', account_email: '', account_name: '' } as any,
+  ];
+  const p = new SeatsPage(asEl(host), {
+    seatTasks: async () => [], createSeatTask: async () => { throw new Error('unused'); }, setSeatTaskState: async () => { throw new Error('unused'); }, deleteSeatTask: async () => { throw new Error('unused'); },
+    coordStatus: async () => status, externalSeats: async () => [], seatQueue: async (cs: string) => ({ callsign: cs, text: '' }),
+    nudgeSeat: async (cs: string) => ({ nudged: cs }), coordRun: async () => status.last_run!, managedSeats: async () => managed,
+  });
+  await p.load();
+  const rows = findAll(host, (e) => e.getAttribute('data-role') === 'managed-seat');
+  eq(rows.length, 2, 'both seats are listed');
+  const account = (row: FakeEl) => findAll(row, (e) => e.getAttribute('data-role') === 'managed-seat-account')[0];
+  ok(account(rows[0]) && account(rows[0]).textContent.includes('one@example.com'), 'the signed-in seat shows its email');
+  ok(account(rows[1]) && /not signed in/i.test(account(rows[1]).textContent), 'a seat with no login says so: ' + (account(rows[1]) ? account(rows[1]).textContent : 'no account element'));
+  ok(!account(rows[1]).textContent.includes('@'), 'no email is invented for it');
+});
+
 test('a needs-attention managed seat is flagged with a terminal link', async () => {
   const host = new FakeEl('DIV');
   const managed = [{ callsign: 'qs', node: 'local', provider: 'p', session: 'qsess', state: 'needs_attention', needs_attention: true, terminal: 'tmux attach -t qsess', current_stage: 3 } as any];

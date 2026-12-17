@@ -216,6 +216,7 @@ export class SeatsPage {
     const children: any[] = [
       h('strong', { text: s.callsign }),
       h('span', { attrs: { 'data-role': 'managed-seat-state' }, text: ` — state: ${state}` }),
+      h('span', { class: 'field-hint', attrs: { 'data-role': 'managed-seat-account' }, text: (s as any).account_email ? ` · ${(s as any).account_email}` : ' · not signed in' }),
       h('span', { attrs: { 'data-role': 'managed-seat-stage' }, text: detail },
         started > 0 ? h('span', { attrs: { 'data-role': 'elapsed' }, class: 'field-hint', text: `, elapsed ${elapsedText(Date.now() - started)}` }) : null),
     ];
@@ -348,6 +349,7 @@ export class SeatsPage {
       provider: (seat as any).provider ?? '',
       session: (seat as any).session ?? (seat as any).terminal ?? '',
       queueFile: (seat as any).queue_file ?? (seat as any).queueFile,
+      account: (seat as any).account_email ?? '',
       terminal: (seat as any).terminal,
     };
     // The lightbox goes in first: a terminal created before it is in the page measures itself at
