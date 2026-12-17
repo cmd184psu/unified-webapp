@@ -29,10 +29,7 @@ type termctl struct {
 }
 
 func socketFromEnv() string {
-	if v := strings.TrimSpace(os.Getenv("TERMD_SOCKET")); v != "" {
-		return v
-	}
-	return defaultSocket
+	return resolveSocket(os.Getenv("TERMD_SOCKET"), func(p string) bool { _, err := os.Stat(p); return err == nil })
 }
 
 func main() {
@@ -103,7 +100,8 @@ Commands:
   termctl urls NAME
 
 Global flags:
-  -socket  termd unix socket path (default /tmp/termd.sock or $TERMD_SOCKET)`
+  -socket  termd unix socket path (default: $TERMD_SOCKET, else the installed
+           /opt/unified-webapp/data/termsvc/termd.sock, else /tmp/termd.sock)`
 
 // sessionState renders a dead flag as a short word.
 func sessionState(dead bool) string {
@@ -137,7 +135,11 @@ func (c *termctl) cmdList(args []string) error {
 		return err
 	}
 	for _, n := range names {
-		fmt.Fprintln(c.out, n)
+		dead, err := cl.Dead(context.Background(), n)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(c.out, "%s\t%s\n", n, sessionState(dead))
 	}
 	return nil
 }
@@ -412,4 +414,20 @@ func (c *termctl) cmdAttach(args []string) error {
 		conn.Close()
 		return nil
 	}
+}
+
+// installedSockets are where the service installs termd's socket; resolveSocket tries them in order.
+var installedSockets = []string{"/opt/unified-webapp/data/termsvc/termd.sock"}
+
+// resolveSocket is the socket termctl uses when no -socket flag is given.
+func resolveSocket(env string, exists func(string) bool) string {
+	if v := strings.TrimSpace(env); v != "" {
+		return v
+	}
+	for _, p := range installedSockets {
+		if exists(p) {
+			return p
+		}
+	}
+	return defaultSocket
 }

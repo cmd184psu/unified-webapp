@@ -291,3 +291,56 @@ func TestTermctlCaptureExtraArg(t *testing.T) {
 		t.Fatal("expected error for extra argument")
 	}
 }
+
+// termctl finds the socket on its own: the environment first, then where the service installs it,
+// then the historic default. Without this `termctl list` failed on a fresh shell with "no such
+// file" because it looked in /tmp.
+func TestResolveSocketPrefersTheEnvironmentThenTheInstalledSocket(t *testing.T) {
+	installed := installedSockets[0]
+	has := func(paths ...string) func(string) bool {
+		return func(p string) bool {
+			for _, q := range paths {
+				if p == q {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	if got := resolveSocket("/run/mine.sock", has(installed)); got != "/run/mine.sock" {
+		t.Errorf("the environment must win, got %q", got)
+	}
+	if got := resolveSocket("", has(installed)); got != installed {
+		t.Errorf("with nothing set the installed socket must be used, got %q", got)
+	}
+	if got := resolveSocket("  ", has()); got != defaultSocket {
+		t.Errorf("with nothing found the default must be named in the error, got %q", got)
+	}
+}
+
+// list says whether each session is alive, so the seats to attach to are the live ones.
+func TestTermctlListShowsEachSessionsState(t *testing.T) {
+	sock := startDaemon(t)
+	c := dialClient(t, sock)
+	ctx := context.Background()
+	if err := c.Create(ctx, proto.Spec{Name: "live", Argv: []string{"/bin/sh", "-c", "sleep 30"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Create(ctx, proto.Spec{Name: "gone", Argv: []string{"/bin/sh", "-c", "exit 0"}}); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if dead, _ := c.Dead(ctx, "gone"); dead {
+			break
+		}
+	}
+	var out bytes.Buffer
+	tc := &termctl{in: strings.NewReader(""), out: &out, err: &out, socket: sock}
+	if err := tc.run([]string{"list"}); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	if !strings.Contains(got, "live\talive") || !strings.Contains(got, "gone\tdead") {
+		t.Fatalf("list output = %q, want each session with its state", got)
+	}
+}
