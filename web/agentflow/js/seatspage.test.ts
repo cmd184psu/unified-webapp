@@ -260,7 +260,7 @@ test('a Freebuff seat has a login button: it shows the URL to copy or open, and 
     managedSeats: async () => { loads++; return managed; },
     startSeatLogin: async (cs: string) => { started.push(cs); return { state: 'waiting', url: 'https://freebuff.com/login?auth_code=abc' }; },
     pollSeatLogin: async (cs: string) => { polled.push(cs); return polled.length < 2 ? { state: 'waiting', url: 'https://freebuff.com/login?auth_code=abc' } : { state: 'signed_in', email: 'one@example.com' }; },
-    copyText: async (t: string) => { copied.push(t); },
+    copyText: async (t: string) => { copied.push(t); return true; },
     loginPollMs: 0,
   } as any);
   await p.load();
@@ -287,6 +287,27 @@ test('a Freebuff seat has a login button: it shows the URL to copy or open, and 
   ok(/signed in as one@example.com/i.test(host.textContent), 'the sign-in is reported on the page: ' + host.textContent.slice(0, 200));
   eq(role('managed-login-url').length, 0, 'the URL goes away once the seat is signed in');
   ok(loads >= 2, 'the list was reloaded so the seat shows its account');
+});
+
+test('Copy login URL says so when the browser refuses the copy, and leaves the URL to copy by hand', async () => {
+  const host = new FakeEl('DIV');
+  const managed = [{ callsign: 'fb-1', node: 'local', provider: 'freebuff', session: 'fb-1', state: 'running' } as any];
+  const p = new SeatsPage(asEl(host), {
+    seatTasks: async () => [], createSeatTask: async () => { throw new Error('unused'); }, setSeatTaskState: async () => { throw new Error('unused'); }, deleteSeatTask: async () => { throw new Error('unused'); },
+    coordStatus: async () => status, externalSeats: async () => [], seatQueue: async (cs: string) => ({ callsign: cs, text: '' }),
+    nudgeSeat: async (cs: string) => ({ nudged: cs }), coordRun: async () => status.last_run!, managedSeats: async () => managed,
+    startSeatLogin: async () => ({ state: 'waiting', url: 'https://freebuff.com/login?auth_code=abc' }),
+    copyText: async () => false,
+  } as any);
+  await p.load();
+  const role = (r: string) => findAll(host, (e) => e.getAttribute('data-role') === r);
+  role('managed-login')[0].click();
+  await flush();
+  role('managed-login-copy')[0].click();
+  await flush();
+  ok(/could not copy/i.test(host.textContent), 'a refused copy is reported: ' + host.textContent.slice(0, 160));
+  ok(!/\bcopied\b/i.test(host.textContent), 'a refused copy is not reported as copied');
+  eq(role('managed-login-url')[0].textContent, 'https://freebuff.com/login?auth_code=abc', 'the URL stays on the page to copy by hand');
 });
 
 test('a needs-attention managed seat is flagged with a terminal link', async () => {

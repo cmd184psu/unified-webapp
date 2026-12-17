@@ -4,7 +4,7 @@
 // decisions with a "Dry run now" button. Managed seats (D1-D7) are listed alongside, with
 // state, current stage, lifecycle actions and Open terminal. Text goes through h().
 
-import { openModal, type ModalHandle } from '@shared';
+import { copyText, openModal, type ModalHandle } from '@shared';
 import { api, type CoordReport, type ExternalSeat, type ManagedSeat, seatTerminalURL, peerSeatTerminalURL } from './api.js';
 import { h, replace } from './dom.js';
 import { elapsedText } from './plan-view.js';
@@ -19,8 +19,8 @@ export type SeatsPageDeps = Partial<typeof api> & {
   terminalFactory?: any;
   terminalUrl?: (tab: any) => string;
   openTerminal?: (tab: any) => void;
-  /** Puts text on the clipboard; the page default is the browser’s clipboard. */
-  copyText?: (text: string) => Promise<void>;
+  /** Puts text on the clipboard and says whether it worked; the page default is the shared copyText. */
+  copyText?: (text: string) => Promise<boolean>;
   /** Milliseconds between polls of a login in progress. */
   loginPollMs?: number;
 };
@@ -338,13 +338,8 @@ export class SeatsPage {
 
   private async copyLogin(callsign: string, url: string): Promise<void> {
     const login = this.logins.get(callsign);
-    try {
-      const copy = this.deps.copyText ?? ((t: string) => (globalThis as any).navigator.clipboard.writeText(t));
-      await copy(url);
-      if (login) login.note = 'copied';
-    } catch (err) {
-      if (login) login.note = `could not copy: ${err instanceof Error ? err.message : String(err)}`;
-    }
+    const ok = await (this.deps.copyText ?? copyText)(url);
+    if (login) login.note = ok ? 'copied' : 'could not copy: select the URL and copy it by hand';
     await this.load();
   }
 
