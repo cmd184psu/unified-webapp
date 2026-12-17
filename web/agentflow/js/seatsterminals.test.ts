@@ -35,7 +35,6 @@ const tab = (over: Partial<SeatTerminalTab> = {}): SeatTerminalTab => ({
 function setup(metadata?: (t: SeatTerminalTab) => Partial<SeatTerminalTab> | Promise<Partial<SeatTerminalTab>>) {
   const views: FakeView[] = [];
   const urls: string[] = [];
-  const updates: string[] = [];
   const factory = (host: HTMLElement, url: string, status?: (s: SeatTerminalStatus, m?: string) => void): SeatTerminalView => {
     const view = new FakeView(host, url, status);
     views.push(view);
@@ -46,10 +45,9 @@ function setup(metadata?: (t: SeatTerminalTab) => Partial<SeatTerminalTab> | Pro
   const ws = new SeatTerminalWorkspace({
     factory,
     url: (t) => `ws://local/api/${t.node}/${t.callsign}`,
-    requestUpdate: (t) => { updates.push(t.key); return `asked ${t.callsign}`; },
     metadata,
   });
-  return { ws, views, urls, updates };
+  return { ws, views, urls };
 }
 
 const els = (root: FakeEl, role: string): FakeEl[] => findAll(root, (e) => e.getAttribute("data-role") === role);
@@ -110,8 +108,8 @@ test("switching tabs tears down the previous viewer and attaches the next on dem
   eq(views[1].disposed, 1, "the remote viewer was disposed");
 });
 
-test("Send submits text with Enter and Request update uses the delivery contract", async () => {
-  const { ws, views, updates } = setup();
+test("Send submits text with Enter, and the panel offers no control that has no effect", () => {
+  const { ws, views } = setup();
   ws.sync([tab()]);
   ws.select("local:solar");
   const input = els(ws.el as unknown as FakeEl, "seat-terminal-input")[0];
@@ -120,10 +118,10 @@ test("Send submits text with Enter and Request update uses the delivery contract
   eq(views[0].lines, ["status please"], "Send typed the line; the renderer appends Enter");
   eq(input.value, "", "Send clears the input");
 
-  els(ws.el as unknown as FakeEl, "seat-terminal-update")[0].click();
-  await flush();
-  eq(updates, ["local:solar"], "Request update went through B120's route");
-  ok((ws.el as unknown as FakeEl).textContent.includes("asked solar"), (ws.el as unknown as FakeEl).textContent);
+  // A nudge needs the coordinator and a queue-file seat; the Seats list has that button. Here it was a
+  // button with no handler wired, so a click did nothing.
+  eq(els(ws.el as unknown as FakeEl, "seat-terminal-update").length, 0, "no Request update button");
+  ok(!(ws.el as unknown as FakeEl).textContent.includes("Request update"), "no Request update label");
 });
 
 test("Disconnect leaves the workspace reattachable and the GUI tab allocates nothing", () => {

@@ -27,8 +27,6 @@ export interface SeatTerminalWorkspaceDeps {
   factory?: SeatTerminalFactory;
   /** The same-origin WebSocket URL for this tab. */
   url: (tab: SeatTerminalTab) => string;
-  /** B120's nudge/delivery contract for Request update. */
-  requestUpdate?: (tab: SeatTerminalTab) => Promise<string | void> | string | void;
   /** Optional terminal metadata (node, session, queue path) loaded on selection. */
   metadata?: (tab: SeatTerminalTab) => Promise<Partial<SeatTerminalTab>> | Partial<SeatTerminalTab>;
 }
@@ -65,12 +63,6 @@ export class SeatTerminalWorkspace {
     attrs: { type: "button", "data-role": "seat-terminal-send" },
     on: { click: () => this.sendLine() },
   }) as HTMLButtonElement;
-  private readonly request = h("button", {
-    text: "Request update",
-    class: "ui-modal-btn",
-    attrs: { type: "button", "data-role": "seat-terminal-update" },
-    on: { click: () => void this.requestUpdate() },
-  }) as HTMLButtonElement;
   private readonly disconnect = h("button", {
     text: "Disconnect",
     class: "ui-modal-btn",
@@ -93,7 +85,7 @@ export class SeatTerminalWorkspace {
     const header = h("header", { class: "ui-term-header" },
       h("span", { class: "ui-term-dot" }), this.title, this.state, this.tabBar, h("span", { class: "ui-term-spacer" }), this.actions);
     const body = h("div", { class: "ui-term-body seat-terminal-pane" }, this.hint, this.terminalHost);
-    const footer = h("footer", { class: "seat-terminal-footer" }, this.input, this.send, this.request);
+    const footer = h("footer", { class: "seat-terminal-footer" }, this.input, this.send);
     this.el = h("section", { class: "ui-term seat-terminal-workspace", attrs: { "data-role": "seat-terminal-workspace", "data-status": "disconnected" } },
       header, this.meta, this.notice, body, footer);
     this.input.addEventListener("keydown", (ev) => {
@@ -289,17 +281,6 @@ export class SeatTerminalWorkspace {
     this.input.value = "";
   }
 
-  private async requestUpdate(): Promise<void> {
-    const tab = this.activeTab();
-    if (!tab || !this.deps.requestUpdate) return;
-    try {
-      const result = await this.deps.requestUpdate(tab);
-      this.showStatus(typeof result === "string" && result ? result : `update requested for ${tab.callsign}`);
-    } catch (err) {
-      this.showStatus(err instanceof Error ? err.message : String(err));
-    }
-  }
-
   private disconnectView(): void {
     if (this.view && typeof this.view.disconnect === 'function') this.view.disconnect();
     this.connected = false;
@@ -314,7 +295,6 @@ export class SeatTerminalWorkspace {
     const live = term && !!this.view && this.connected;
     this.input.disabled = !live;
     this.send.disabled = !live;
-    this.request.disabled = !term;
     this.disconnect.disabled = !live;
     this.reattach.disabled = !term;
   }
