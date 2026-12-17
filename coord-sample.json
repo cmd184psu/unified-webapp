@@ -1,0 +1,73 @@
+{
+  "enabled": false,
+  "dry_run": true,
+
+  "every": "15m",
+  "watch_every": "1m",
+
+  "botchat_url": "https://botchat.example.net",
+  "key_file": "~/.botchat_api_key",
+  "me": "coord-example",
+
+  "review_plan": "plan_REVIEW_PLAN_ID",
+  "review_room": "room_REVIEW_ROOM_ID",
+  "engine_room": "room_ENGINE_ROOM_ID",
+  "engine_plan": "plan_ENGINE_PLAN_ID",
+  "rooms": ["room_REVIEW_ROOM_ID", "room_ENGINE_ROOM_ID"],
+  "our_plans": ["plan_ENGINE_PLAN_ID"],
+
+  "reviewers": ["agentflow"],
+  "review_mode": "agentflow",
+  "agentflow_url": "http://127.0.0.1:8787",
+  "strong_reviewers": ["alpha", "beta"],
+  "engine_titles": "",
+  "authors": ["alpha", "beta"],
+  "family": {
+    "alpha": "deepseek",
+    "beta": "beam",
+    "agentflow": "agentflow"
+  },
+
+  "peer_seat_managers": {
+    "peer-name": "PAIRING_ID_FROM_GET_api_peers"
+  },
+
+  "base": "main",
+  "repos": [
+    {
+      "name": "app",
+      "path": "/path/to/the/repository",
+      "base": "main",
+      "gates": [],
+      "env": {},
+      "union_files": [],
+      "approved_env": "",
+      "push": false
+    }
+  ],
+  "max_merges": 2,
+  "merge_dir": "",
+
+  "seats": [
+    {
+      "callsign": "alpha",
+      "session": "alpha",
+      "feed": true,
+      "nudge": true,
+      "ready": ["Enter a coding task"]
+    },
+    {
+      "callsign": "gui-seat",
+      "session": "a label for a seat nobody nudges",
+      "feed": true,
+      "nudge": false
+    }
+  ],
+  "queue_dir": "/opt/unified-webapp/data/agentflow/queues",
+  "state_file": "/opt/unified-webapp/data/agentflow/coord-state.json",
+  "alert_file": "/opt/unified-webapp/data/agentflow/coord-alerts.txt",
+  "log_file": "/opt/unified-webapp/data/agentflow/coord.log",
+  "start_here": "/opt/unified-webapp/data/agentflow/queues/START-HERE.md",
+  "idle_after": "30m",
+  "renotify_after": "2h"
+}
