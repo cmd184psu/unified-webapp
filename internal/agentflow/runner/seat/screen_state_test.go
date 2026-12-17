@@ -13,11 +13,14 @@ func TestScreenStateFixtures(t *testing.T) {
 		// Real captures of a Freebuff seat: idle with old chat still on screen, and mid-task.
 		"idle_with_history.txt": ScreenStateIdle,
 		"working_live.txt":      ScreenStateWorking,
-		"refused.txt":           ScreenStateRefused,
-		"needs_login.txt":       ScreenStateNeedsLogin,
-		"ad_or_banner.txt":      ScreenStateAdOrBanner,
-		"error.txt":             ScreenStateError,
-		"unknown.txt":           ScreenStateUnknown,
+		// "• Thinking" ends one line and the next line of Freebuff's own thinking text starts with "...":
+		// with the whitespace removed they join into "thinking..." across the two lines.
+		"idle_thinking_label_then_ellipsis.txt": ScreenStateIdle,
+		"refused.txt":                           ScreenStateRefused,
+		"needs_login.txt":                       ScreenStateNeedsLogin,
+		"ad_or_banner.txt":                      ScreenStateAdOrBanner,
+		"error.txt":                             ScreenStateError,
+		"unknown.txt":                           ScreenStateUnknown,
 	}
 
 	prof := Freebuff()

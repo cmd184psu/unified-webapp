@@ -10,7 +10,11 @@ import (
 // whose text appears in the screen wins. Whitespace is ignored when matching so that
 // wording such as "log in" matches a "login" entry.
 func ReadScreenState(profile Profile, screen string) ScreenState {
-	compactedScreen := normalizeScreen(screen)
+	// Each text is looked for within one line. With the whitespace of the whole screen removed, the
+	// end of one line and the start of the next join into text that is on no line: Freebuff's
+	// "• Thinking" label followed by a line of its thinking that starts with "..." read as the
+	// status line "thinking...".
+	lines := normalizedLines(screen)
 
 	// States are checked in priority order so that a screen showing several markers
 	// (for example an error that mentions "refused", or an idle prompt that contains
@@ -29,7 +33,7 @@ func ReadScreenState(profile Profile, screen string) ScreenState {
 	for _, state := range order {
 		seen[state] = true
 		for _, text := range profile.ScreenTexts[state] {
-			if text != "" && strings.Contains(compactedScreen, normalizeScreen(text)) {
+			if text != "" && lineContains(lines, normalizeScreen(text)) {
 				return state
 			}
 		}
@@ -40,12 +44,33 @@ func ReadScreenState(profile Profile, screen string) ScreenState {
 			continue
 		}
 		for _, text := range texts {
-			if text != "" && strings.Contains(compactedScreen, normalizeScreen(text)) {
+			if text != "" && lineContains(lines, normalizeScreen(text)) {
 				return state
 			}
 		}
 	}
 	return ScreenStateUnknown
+}
+
+// normalizedLines is the screen's lines, each normalized (normalizeScreen), without the empty ones.
+func normalizedLines(screen string) []string {
+	var out []string
+	for _, l := range strings.Split(screen, "\n") {
+		if n := normalizeScreen(l); n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// lineContains says one of the normalized lines holds the normalized text.
+func lineContains(lines []string, text string) bool {
+	for _, l := range lines {
+		if strings.Contains(l, text) {
+			return true
+		}
+	}
+	return false
 }
 
 // normalizeScreen lowercases s and removes all whitespace, so that screen texts can be
