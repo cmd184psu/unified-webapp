@@ -151,3 +151,21 @@ func TestResetToIdleWaitsForTheSeatToActOnTheReset(t *testing.T) {
 		t.Fatalf("ResetToIdle returned before the seat acted on the reset: %q", screen)
 	}
 }
+
+// Freebuff keeps the chat on screen: "• Thinking" blocks and the words of its own replies
+// ("the working tree") stay visible after a task ends. An idle seat with that history on screen
+// was classified as working, so a new stage was refused as "seat busy" and cancelled, and since a
+// cancelled stage never gets the /new reset, every later stage was too. The live signs of work
+// are the "working..." / "thinking..." line above the input box and its "Add to the current
+// task" prompt.
+func TestIdleSeatWithChatHistoryOnScreenIsIdle(t *testing.T) {
+	prof := Freebuff()
+	hist, _ := osReadFile(t, "testdata/screens/idle_with_history.txt")
+	if got := ReadScreenState(prof, hist); got != ScreenStateIdle {
+		t.Fatalf("an idle seat whose screen still shows old chat was classified %q, want idle", got)
+	}
+	live, _ := osReadFile(t, "testdata/screens/working_live.txt")
+	if got := ReadScreenState(prof, live); got != ScreenStateWorking {
+		t.Fatalf("a seat that is working was classified %q, want working", got)
+	}
+}

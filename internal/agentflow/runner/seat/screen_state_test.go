@@ -8,13 +8,16 @@ import (
 
 func TestScreenStateFixtures(t *testing.T) {
 	expected := map[string]ScreenState{
-		"idle.txt":         ScreenStateIdle,
-		"working.txt":      ScreenStateWorking,
-		"refused.txt":      ScreenStateRefused,
-		"needs_login.txt":  ScreenStateNeedsLogin,
-		"ad_or_banner.txt": ScreenStateAdOrBanner,
-		"error.txt":        ScreenStateError,
-		"unknown.txt":      ScreenStateUnknown,
+		"idle.txt":    ScreenStateIdle,
+		"working.txt": ScreenStateWorking,
+		// Real captures of a Freebuff seat: idle with old chat still on screen, and mid-task.
+		"idle_with_history.txt": ScreenStateIdle,
+		"working_live.txt":      ScreenStateWorking,
+		"refused.txt":           ScreenStateRefused,
+		"needs_login.txt":       ScreenStateNeedsLogin,
+		"ad_or_banner.txt":      ScreenStateAdOrBanner,
+		"error.txt":             ScreenStateError,
+		"unknown.txt":           ScreenStateUnknown,
 	}
 
 	prof := Freebuff()

@@ -218,8 +218,11 @@ func Freebuff() Profile {
 		ResetCommand: "/new",
 		Idle:         Duration(5 * time.Minute),
 		ScreenTexts: map[ScreenState][]string{
-			ScreenStateIdle:       {"Enter a coding task", "Type a message"},
-			ScreenStateWorking:    {"working", "Thinking", "Generating"},
+			ScreenStateIdle: {"Enter a coding task", "Type a message"},
+			// The live signs only: the status line above the input box ("working...", "thinking...") and
+			// the input prompt while a task runs. The bare words also appear in the chat history that stays
+			// on screen after a task ("• Thinking", "the working tree").
+			ScreenStateWorking:    {"working...", "thinking...", "generating...", "Add to the current task"},
 			ScreenStateRefused:    {"refused", "I can't", "cannot", "did not send this message"},
 			ScreenStateNeedsLogin: {"Press ENTER to login", "login"},
 			ScreenStateAdOrBanner: {"ad", "banner", "sponsor"},
