@@ -1,6 +1,6 @@
 # Mini-FRD: cluster seats, any seat on any node from any node
 
-Status: **DRAFT.** Owner decisions of 2026-12-16 are recorded below (D7 and FR-7 to FR-10 added the same day); the task split needs the owner's go before any work starts.
+Status: **DRAFT.** Owner decisions of 2026-12-16 are recorded below (D7 and FR-7 to FR-10 added the same day, all **future requirements**: recorded, not scheduled); the task split needs the owner's go before any work starts.
 Scope: `internal/agentflow/api`, `internal/agentflow/store`, `internal/agentflow/runner/seat*`, the seats page in `web/agentflow`.
 Builds on: `FRD-af-peer-seat-grants.md` (who may manage a node's seats), effort 130 TERMSVC (the terminal service that replaces tmux seats).
 
@@ -33,7 +33,7 @@ Why: a second node is only useful if the owner does not have to log in to it to 
 
 - **FR-7** Any seat can be seen at any time: its terminal opens whether the seat is idle, working or stopped-with-history, and whichever node it lives on (FR-3). Viewing never changes what the program sees: no focus reports, no resize that is not the viewer's own, no input.
 - **FR-8** Scrolling back works in the seat terminal. A program on the alternate screen (Freebuff is one) has no scrollback in the browser terminal, so the history comes from the service's emulator, which keeps the program's own scrollback. The scrollback is not lost when the viewer closes and reopens.
-- **FR-9** Selecting text and copying it works in the seat terminal, including while the program has the mouse (Freebuff does: it enables mouse tracking, so a plain drag goes to the program, not to a selection). The owner must not have to know a modifier-key trick: a visible control or an automatic behaviour gives a selection that Copy and the keyboard shortcut put on the clipboard.
+- **FR-9** Selecting text and copying it works in the seat terminal, including while the program has the mouse (Freebuff does: it enables mouse tracking, so a plain drag goes to the program, not to a selection). The owner must not have to know a modifier-key trick: a visible control or an automatic behaviour gives a selection that Copy and the keyboard shortcut put on the clipboard. Owner's suggested design: a button in the lightbox header that shows the terminal's mouse state (the program has the mouse, or the page has it) and toggles it, so that with the mouse off a plain drag is a normal terminal highlight and copy. Turning it off must stop the page forwarding mouse events to the program, not alter the program's own mode.
 - **FR-10** Paste works into the same terminal, as one paste (bracketed paste when the program asked for it).
 
 Current state, observed 2026-12-16 (to be proven red/green in a real browser before any of FR-8 to FR-10 is called done): Freebuff's output switches to the alternate screen and enables mouse tracking, so the browser terminal's own scrollback stays empty and a drag is reported to the program. The service keeps 1000 lines of scrollback in its emulator and the browser terminal 5000, but neither is reachable from the lightbox today. Managed seats live in the `seats` table; hand-run seats live in the coordinator's `coord.json` registry (disabled on both nodes): two registries, which D7 removes.
