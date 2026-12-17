@@ -201,6 +201,9 @@ test("selecting a remote tab fills in its session and queue path without another
 test("the page loads xterm's stylesheet, so its hidden helper elements stay hidden", () => {
   const terminalSrc = readFileSync("web/agentflow/js/seatterminal.ts", "utf8");
   ok(/sendLinePaced\(/.test(terminalSrc) && !/sendBytes\(text \+ /.test(terminalSrc), "the send bar types the line and presses Enter separately");
+  // Freebuff colours its text for a dark terminal (pale greens, dim greys); on the light theme they
+  // vanish. xterm raises any text colour to a readable contrast against the real background.
+  ok(/minimumContrastRatio:\s*4\.5/.test(terminalSrc), "the terminal keeps its text readable on the light theme");
   ok(/import\s+["']@xterm\/xterm\/css\/xterm\.css["']/.test(terminalSrc), "seatterminal.ts imports xterm's stylesheet");
   const descriptors = readFileSync("scripts/descriptors.mjs", "utf8");
   const start = descriptors.indexOf('name: "agentflow"');

@@ -61,6 +61,9 @@ export class XtermSeatTerminal implements SeatTerminalView {
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
       fontSize: 13,
       scrollback: 5000,
+      // The program colours its text for a dark terminal; this raises any colour that would be hard
+      // to read on the page's own background (the light theme) to a readable contrast.
+      minimumContrastRatio: 4.5,
       theme: theme(),
     });
     this.fit = new FitAddon();
