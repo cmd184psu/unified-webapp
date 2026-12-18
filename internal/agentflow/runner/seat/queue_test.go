@@ -81,9 +81,11 @@ func TestQueueSeatIsNudgedAndReports(t *testing.T) {
 	if err != nil || w.Summary != "queue task done" {
 		t.Fatalf("final %s: %v", res.Final, err)
 	}
+	st, _ := readQueueState(req.StageDir)
 	typed := strings.Join(fm.TypedInto(ownerSession), "|")
-	if !regexp.MustCompile(`^check your queue \(\d\d:\d\d:\d\d\)\|<Enter>\|<Enter>$`).MatchString(typed) {
-		t.Fatalf("typed %q, want the nudge text with a time marker, Enter, Enter", typed)
+	want := regexp.MustCompile(`^check your queue \(\d\d:\d\d:\d\d\) ` + regexp.QuoteMeta(st.Result) + `\|<Enter>\|<Enter>$`)
+	if !want.MatchString(typed) {
+		t.Fatalf("typed %q, want %v", typed, want)
 	}
 	if got := readFile(t, queue); got != "# The owner's brief\n\nKeep this.\n" {
 		t.Fatalf("queue file after the stage = %q: the block must go and the owner's text stay", got)
@@ -102,9 +104,10 @@ func TestQueueBlockNamesTheWorktreeAndAnAbsoluteResult(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ch := runAsync(a, ctx, req)
-	waitFor(t, "the block", func() bool {
+	waitFor(t, "the block and state", func() bool {
 		b, _ := os.ReadFile(queue)
-		return strings.Contains(string(b), "agentflow stage 42 begin")
+		st, ok := readQueueState(req.StageDir)
+		return ok && st.Result != "" && strings.Contains(string(b), "agentflow stage 42 begin")
 	})
 	text := readFile(t, queue)
 	if !strings.HasPrefix(text, "# The owner's brief\n\nKeep this.\n\n<!-- agentflow stage 42 begin -->") || !strings.Contains(text, "`"+req.Workdir+"`") || !strings.Contains(text, "Add a feature.") {
@@ -150,7 +153,10 @@ func TestADeafQueueSeatIsNudgedThreeTimesThenNeedsAttention(t *testing.T) {
 		return ok && n.Kind == runner.SeatBlocked && strings.Contains(n.Message, "nudged 3 times")
 	})
 	time.Sleep(300 * time.Millisecond) // more than one nudge wait: no fourth nudge
-	if got := strings.Join(fm.TypedInto(ownerSession), "|"); !regexp.MustCompile(`^check your queue \(\d\d:\d\d:\d\d\)\|<Enter>\|<Enter>\|please take a look at your queue \(\d\d:\d\d:\d\d\)\|<Enter>\|<Enter>\|please check your queue for work \(\d\d:\d\d:\d\d\)\|<Enter>\|<Enter>$`).MatchString(got) {
+	st, _ := readQueueState(req.StageDir)
+	result := regexp.QuoteMeta(st.Result)
+	want := regexp.MustCompile(`^check your queue \(\d\d:\d\d:\d\d\) ` + result + `\|<Enter>\|<Enter>\|please take a look at your queue \(\d\d:\d\d:\d\d\) ` + result + `\|<Enter>\|<Enter>\|please check your queue for work \(\d\d:\d\d:\d\d\) ` + result + `\|<Enter>\|<Enter>$`)
+	if got := strings.Join(fm.TypedInto(ownerSession), "|"); !want.MatchString(got) {
 		t.Fatalf("unexpected nudge sequence: %q", got)
 	}
 	cancel()
@@ -369,13 +375,77 @@ func TestQueueSeatUsesProfileNudgeTexts(t *testing.T) {
 		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
 			NudgeTexts: []string{"check your queue {queue}: stage {stage} is waiting."}}}
 	}
-	if _, err := a.Run(context.Background(), queueReq(t, "worker")); err != nil {
+	req := queueReq(t, "worker")
+	if _, err := a.Run(context.Background(), req); err != nil {
 		t.Fatal(err)
 	}
-	want := regexp.MustCompile(`^check your queue ` + regexp.QuoteMeta(queue) + `: stage 42 is waiting\. \(\d\d:\d\d:\d\d\)\|<Enter>\|<Enter>$`)
+	st, _ := readQueueState(req.StageDir)
+	want := regexp.MustCompile(`^check your queue ` + regexp.QuoteMeta(queue) + `: stage 42 is waiting\. \(\d\d:\d\d:\d\d\) ` + regexp.QuoteMeta(st.Result) + `\|<Enter>\|<Enter>$`)
 	if got := strings.Join(fm.TypedInto(ownerSession), "|"); !want.MatchString(got) {
 		t.Fatalf("typed %q, want %v", got, want)
 	}
+}
+
+// A seat that prints a valid result without writing RESULT.json gets a notice naming the exact path.
+// The screen fixture is the existing idle screen; the printed JSON object is the result.
+func TestQueueSeatPrintedResultWithoutFileNamesTheResultPath(t *testing.T) {
+	fixture, err := filepath.Abs("testdata/screens/idle.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	queue := filepath.Join(t.TempDir(), "seat.md")
+	if err := os.WriteFile(queue, []byte("# The owner's brief\n\nKeep this.\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(t.TempDir(), "printed.sh")
+	body := fmt.Sprintf("#!/bin/sh\ncat '%s'\necho '{\"status\":\"done\",\"summary\":\"printed only\"}'\nwhile read -r line; do :; done\n", fixture)
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := fm.Create(context.Background(), mux.Spec{Name: ownerSession, Argv: []string{"/bin/sh", script},
+		Env: []string{"QUEUE_FILE=" + queue, "PATH=/usr/bin:/bin"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the owner's session", func() bool {
+		s, _ := fm.Capture(context.Background(), ownerSession, 0)
+		return strings.Contains(s, "printed only")
+	})
+	a := &Adapter{
+		Mux: func(context.Context) (mux.Multiplexer, error) { return fm, nil },
+		Profiles: func(context.Context) map[string]Profile {
+			return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(50 * time.Millisecond),
+				HaltTexts: []string{"in use elsewhere"}}}
+		},
+		Instance: "test-instance",
+		Board:    &runner.SeatBoard{},
+		Poll:     5 * time.Millisecond,
+		NudgeGap: time.Millisecond,
+	}
+	req := queueReq(t, "worker")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch := runAsync(a, ctx, req)
+	var st queueState
+	waitFor(t, "the queue state", func() bool {
+		var ok bool
+		st, ok = readQueueState(req.StageDir)
+		return ok && st.Result != ""
+	})
+	waitFor(t, "the screen-result notice", func() bool {
+		n, ok := a.Board.Get(42)
+		return ok && n.Kind == runner.SeatBlocked && strings.Contains(n.Message, st.Result)
+	})
+	if _, err := os.Stat(st.Result); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("result file %q must not exist: %v", st.Result, err)
+	}
+	n, _ := a.Board.Get(42)
+	if !strings.Contains(n.Message, "screen shows a valid result") {
+		t.Fatalf("notice = %q, want it to say the screen shows a result", n.Message)
+	}
+	cancel()
+	get(t, ch)
 }
 
 // A nudge that only made the screen change (an error, a puzzled reply) must not leave the stage waiting forever:
