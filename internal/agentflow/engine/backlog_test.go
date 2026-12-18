@@ -215,3 +215,46 @@ func TestR6c_RunStopStaysStoppedAcrossTicks(t *testing.T) {
 		t.Fatalf("auto_start = true, want cleared")
 	}
 }
+
+func TestR6c_RunStartRestoresAutoStart(t *testing.T) {
+	h := newHarness(t)
+	h.start()
+	h.project(t, "p")
+	id := h.readyEffort(t, "p", 1, 1000)
+	ctx := context.Background()
+	if err := h.st.UpdateSettings(ctx, "test", map[string]string{"min_running_efforts": "1"}); err != nil {
+		t.Fatal(err)
+	}
+	// The tick starts the ready effort; stopping clears its auto_start.
+	if err := h.eng.AutoStartBacklog(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ef, _ := h.st.GetEffort(ctx, id); ef.Status != model.EffortRunning {
+		t.Fatalf("effort = %s, want running", ef.Status)
+	}
+	if err := h.eng.Runs().Stop(ctx, "ann", "p"); err != nil {
+		t.Fatal(err)
+	}
+	if ef, _ := h.st.GetEffort(ctx, id); ef.AutoStart {
+		t.Fatalf("auto_start = true, want cleared after stop")
+	}
+	if st := h.eng.Runs().State("p"); st != model.RunStopped {
+		t.Fatalf("run state = %s, want stopped", st)
+	}
+	// An explicit start re-enables auto_start and the run runs again.
+	if err := h.eng.Runs().Start(ctx, "ann", "p"); err != nil {
+		t.Fatal(err)
+	}
+	if ef, _ := h.st.GetEffort(ctx, id); !ef.AutoStart {
+		t.Fatalf("auto_start = false, want restored after start")
+	}
+	if st := h.eng.Runs().State("p"); st != model.RunRunning {
+		t.Fatalf("run state = %s, want running", st)
+	}
+	if err := h.eng.AutoStartBacklog(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if st := h.eng.Runs().State("p"); st != model.RunRunning {
+		t.Fatalf("run state = %s, want running after tick", st)
+	}
+}
