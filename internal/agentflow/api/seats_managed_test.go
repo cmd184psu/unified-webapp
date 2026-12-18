@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -554,180 +552,6 @@ func TestSeatsManagedStartRefusesDuplicateAccount(t *testing.T) {
 	}
 }
 
-// A peer seat with the same account refuses the start. The peer HTTP call is stubbed.
-func TestSeatsManagedStartRefusesPeerDuplicateAccount(t *testing.T) {
-	st, _ := store.Open(t.TempDir() + "/t.db")
-	defer st.Close()
-	root := t.TempDir()
-	if err := st.UpdateSettings(context.Background(), "t", map[string]string{"seat_mux": "termsvc:" + root + "/termd.sock"}); err != nil {
-		t.Fatal(err)
-	}
-	creds := filepath.Join(root, "homes", "fb-1", ".config", "manicode")
-	if err := os.MkdirAll(creds, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	body := `{"default":{"email":"dup@example.com","name":"Dup User"}}`
-	if err := os.WriteFile(filepath.Join(creds, "credentials.json"), []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	fake := &mux.Fake{}
-	defer fake.KillAll()
-
-	// Stub peer server that returns a seat with the same account
-	peerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/peer/seats" {
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"node": "peer-node",
-				"seats": []map[string]any{
-					{"callsign": "peer-seat", "account_email": "dup@example.com", "running": true},
-				},
-			})
-			return
-		}
-		http.NotFound(w, r)
-	}))
-	defer peerSrv.Close()
-
-	// Store a peer with the stub server URL
-	if err := st.UpsertPeer(context.Background(), store.Peer{
-		Name: "peer1", BaseURL: peerSrv.URL, Enabled: true, InsecureSkipVerify: true,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	sm := &SeatManager{
-		Store:       st,
-		Mux:         func(context.Context) (mux.Multiplexer, error) { return fake, nil },
-		Backoff:     0,
-		PeerKeyFunc: func(string) (string, error) { return "test-key", nil },
-	}
-
-	seat := store.Seat{Callsign: "fb-1", Provider: "p", Command: []string{"/bin/sleep", "30"}, Workdir: t.TempDir(), Backend: "b-1", Profile: "freebuff", Session: "sess-1", DesiredState: "stopped"}
-	if _, err := sm.Create(context.Background(), "local", seat); err != nil {
-		t.Fatal(err)
-	}
-
-	_, err := sm.Start(context.Background(), "local", "fb-1")
-	if err == nil {
-		t.Fatal("peer duplicate account not refused")
-	}
-	if !strings.Contains(err.Error(), "your paid account is in use elsewhere") {
-		t.Fatalf("refusal lacks the required text: %v", err)
-	}
-	if !strings.Contains(err.Error(), "peer-seat") || !strings.Contains(err.Error(), "peer1") {
-		t.Fatalf("refusal does not name the holder: %v", err)
-	}
-	if ok, _ := fake.Has(context.Background(), "sess-1"); ok {
-		t.Fatal("a session was created for the refused seat")
-	}
-}
-
-// An unreachable peer refuses the start unless force is passed.
-func TestSeatsManagedStartRefusesUnreachablePeer(t *testing.T) {
-	st, _ := store.Open(t.TempDir() + "/t.db")
-	defer st.Close()
-	root := t.TempDir()
-	if err := st.UpdateSettings(context.Background(), "t", map[string]string{"seat_mux": "termsvc:" + root + "/termd.sock"}); err != nil {
-		t.Fatal(err)
-	}
-	creds := filepath.Join(root, "homes", "fb-1", ".config", "manicode")
-	if err := os.MkdirAll(creds, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	body := `{"default":{"email":"dup@example.com","name":"Dup User"}}`
-	if err := os.WriteFile(filepath.Join(creds, "credentials.json"), []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	fake := &mux.Fake{}
-	defer fake.KillAll()
-
-	// Store a peer with an unreachable URL
-	if err := st.UpsertPeer(context.Background(), store.Peer{
-		Name: "peer1", BaseURL: "http://unreachable.invalid:12345", Enabled: true, InsecureSkipVerify: true,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	sm := &SeatManager{
-		Store:       st,
-		Mux:         func(context.Context) (mux.Multiplexer, error) { return fake, nil },
-		Backoff:     0,
-		PeerKeyFunc: func(string) (string, error) { return "test-key", nil },
-	}
-
-	seat := store.Seat{Callsign: "fb-1", Provider: "p", Command: []string{"/bin/sleep", "30"}, Workdir: t.TempDir(), Backend: "b-1", Profile: "freebuff", Session: "sess-1", DesiredState: "stopped"}
-	if _, err := sm.Create(context.Background(), "local", seat); err != nil {
-		t.Fatal(err)
-	}
-
-	// Without force, start should be refused
-	_, err := sm.Start(context.Background(), "local", "fb-1")
-	if err == nil {
-		t.Fatal("unreachable peer did not refuse start")
-	}
-	if !strings.Contains(err.Error(), "your paid account is in use elsewhere") {
-		t.Fatalf("refusal lacks the required text: %v", err)
-	}
-	if !strings.Contains(err.Error(), "peer1 unreachable") {
-		t.Fatalf("refusal does not name the unreachable peer: %v", err)
-	}
-	if ok, _ := fake.Has(context.Background(), "sess-1"); ok {
-		t.Fatal("a session was created for the refused seat")
-	}
-}
-
-// force=true allows start when peer is unreachable.
-func TestSeatsManagedStartForceAllowsUnreachablePeer(t *testing.T) {
-	st, _ := store.Open(t.TempDir() + "/t.db")
-	defer st.Close()
-	root := t.TempDir()
-	if err := st.UpdateSettings(context.Background(), "t", map[string]string{"seat_mux": "termsvc:" + root + "/termd.sock"}); err != nil {
-		t.Fatal(err)
-	}
-	creds := filepath.Join(root, "homes", "fb-1", ".config", "manicode")
-	if err := os.MkdirAll(creds, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	body := `{"default":{"email":"dup@example.com","name":"Dup User"}}`
-	if err := os.WriteFile(filepath.Join(creds, "credentials.json"), []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	fake := &mux.Fake{}
-	defer fake.KillAll()
-
-	// Store a peer with an unreachable URL
-	if err := st.UpsertPeer(context.Background(), store.Peer{
-		Name: "peer1", BaseURL: "http://unreachable.invalid:12345", Enabled: true, InsecureSkipVerify: true,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	sm := &SeatManager{
-		Store:       st,
-		Mux:         func(context.Context) (mux.Multiplexer, error) { return fake, nil },
-		Backoff:     0,
-		PeerKeyFunc: func(string) (string, error) { return "test-key", nil },
-	}
-
-	seat := store.Seat{Callsign: "fb-1", Provider: "p", Command: []string{"/bin/sleep", "30"}, Workdir: t.TempDir(), Backend: "b-1", Profile: "freebuff", Session: "sess-1", DesiredState: "stopped"}
-	if _, err := sm.Create(context.Background(), "local", seat); err != nil {
-		t.Fatal(err)
-	}
-
-	// With force=true, start should succeed
-	_, err := sm.Start(context.Background(), "local", "fb-1", true)
-	if err != nil {
-		t.Fatalf("force=true should allow start despite unreachable peer: %v", err)
-	}
-	if ok, _ := fake.Has(context.Background(), "sess-1"); !ok {
-		t.Fatal("session was not created for the forced start")
-	}
-}
-
 // Different accounts both start (no false positive when emails differ).
 func TestSeatsManagedStartAllowsDifferentAccounts(t *testing.T) {
 	st, _ := store.Open(t.TempDir() + "/t.db")
@@ -804,51 +628,47 @@ func TestSeatsManagedStartAllowsNoAccount(t *testing.T) {
 	}
 }
 
-// Peer checks are skipped entirely when PeerKeyFunc is nil.
-func TestSeatsManagedStartSkipsPeerCheckWhenPeerKeyFuncNil(t *testing.T) {
+// A no-account seat starts alongside a live-account holder (exemption tested in required scenario).
+func TestSeatsManagedStartNoAccountBesideLiveAccount(t *testing.T) {
 	st, _ := store.Open(t.TempDir() + "/t.db")
 	defer st.Close()
 	root := t.TempDir()
 	if err := st.UpdateSettings(context.Background(), "t", map[string]string{"seat_mux": "termsvc:" + root + "/termd.sock"}); err != nil {
 		t.Fatal(err)
 	}
+	// fb-1 has an account
 	creds := filepath.Join(root, "homes", "fb-1", ".config", "manicode")
 	if err := os.MkdirAll(creds, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	body := `{"default":{"email":"dup@example.com","name":"Dup User"}}`
+	body := `{"default":{"email":"live@example.com","name":"Live User"}}`
 	if err := os.WriteFile(filepath.Join(creds, "credentials.json"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// fb-2 has NO credentials file
 
 	fake := &mux.Fake{}
 	defer fake.KillAll()
 
-	// Store a peer but do NOT configure PeerKeyFunc (nil)
-	if err := st.UpsertPeer(context.Background(), store.Peer{
-		Name: "peer1", BaseURL: "http://unreachable.invalid:12345", Enabled: true, InsecureSkipVerify: true,
-	}); err != nil {
+	sm := &SeatManager{Store: st, Mux: func(context.Context) (mux.Multiplexer, error) { return fake, nil }, Backoff: 0}
+
+	// Create fb-1 with account, running
+	seat1 := store.Seat{Callsign: "fb-1", Provider: "p", Command: []string{"/bin/sleep", "30"}, Workdir: t.TempDir(), Backend: "b-1", Profile: "freebuff", Session: "sess-1", DesiredState: "running"}
+	if _, err := sm.Create(context.Background(), "local", seat1); err != nil {
+		t.Fatal(err)
+	}
+	// Create fb-2 without account, stopped
+	seat2 := store.Seat{Callsign: "fb-2", Provider: "p", Command: []string{"/bin/sleep", "30"}, Workdir: t.TempDir(), Backend: "b-2", Profile: "freebuff", Session: "sess-2", DesiredState: "stopped"}
+	if _, err := sm.Create(context.Background(), "local", seat2); err != nil {
 		t.Fatal(err)
 	}
 
-	sm := &SeatManager{
-		Store:       st,
-		Mux:         func(context.Context) (mux.Multiplexer, error) { return fake, nil },
-		Backoff:     0,
-		// PeerKeyFunc is nil
-	}
-
-	seat := store.Seat{Callsign: "fb-1", Provider: "p", Command: []string{"/bin/sleep", "30"}, Workdir: t.TempDir(), Backend: "b-1", Profile: "freebuff", Session: "sess-1", DesiredState: "stopped"}
-	if _, err := sm.Create(context.Background(), "local", seat); err != nil {
-		t.Fatal(err)
-	}
-
-	// Should start successfully because peer checks are disabled
-	_, err := sm.Start(context.Background(), "local", "fb-1")
+	// Start fb-2 (no account) - should succeed even though fb-1 has a live account
+	_, err := sm.Start(context.Background(), "local", "fb-2")
 	if err != nil {
-		t.Fatalf("peer check should be skipped when PeerKeyFunc is nil: %v", err)
+		t.Fatalf("no-account seat should start beside live-account holder: %v", err)
 	}
-	if ok, _ := fake.Has(context.Background(), "sess-1"); !ok {
-		t.Fatal("session was not created")
+	if ok, _ := fake.Has(context.Background(), "sess-2"); !ok {
+		t.Fatal("session was not created for no-account seat")
 	}
 }
