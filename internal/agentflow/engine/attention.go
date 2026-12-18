@@ -657,6 +657,10 @@ func (c *attentionCacheEntry) store(sig int64, items []AttentionItem, err error,
 func (c *attentionCacheEntry) clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.at = time.Time{}
+	c.signature = 0
+	c.items = nil
+	c.err = nil
 	c.valid = false
 }
 
@@ -688,6 +692,8 @@ func (e *Engine) attentionStateSignature(ctx context.Context) (int64, bool) {
 		  COALESCE((SELECT SUM(budget_tokens + budget_seconds) FROM efforts), 0) +
 		  COALESCE((SELECT MAX(updated) FROM projects), 0) +
 		  COALESCE((SELECT MAX(updated) FROM backends), 0) +
+		  COALESCE((SELECT MAX(updated) FROM seats), 0) +
+		  COALESCE((SELECT MAX(since) FROM seat_rest), 0) +
 		  COALESCE((SELECT MAX(since) FROM service_hold), 0) +
 		  COALESCE((SELECT MAX(last_ok) FROM peers), 0) +
 		  COALESCE((SELECT MAX(updated) FROM peer_results), 0) +
