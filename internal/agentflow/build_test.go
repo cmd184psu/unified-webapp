@@ -378,3 +378,96 @@ func TestBuildReconcilesKilledSeat(t *testing.T) {
 		t.Fatal("session not restarted")
 	}
 }
+
+// TestBuildPeerKeyFileIsReadBySeatManager verifies production builds wire the
+// peer key reader into SeatManager (R8).
+func TestBuildPeerKeyFileIsReadBySeatManager(t *testing.T) {
+	fake := &mux.Fake{}
+	t.Cleanup(func() { fake.KillAll() })
+	SetSeatMuxFactoryForTest(func(st *store.Store) func(context.Context) (mux.Multiplexer, error) {
+		return func(ctx context.Context) (mux.Multiplexer, error) { return fake, nil }
+	})
+	t.Cleanup(func() { SetSeatMuxFactoryForTest(nil) })
+
+	dataDir := t.TempDir()
+	const peerKey = "secret-peer-key"
+	if err := os.MkdirAll(filepath.Join(dataDir, "peers"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "peers", "laptop.key"), []byte(peerKey), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+peerKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"node": "laptop",
+			"seats": []map[string]any{{
+				"callsign":      "peer-seat",
+				"running":       true,
+				"account_email": "dup@example.com",
+			}},
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := config.AgentflowConfig{StaticDir: t.TempDir(), DataDir: dataDir, SSEMaxSubscribers: 4}
+	host := openHost(t)
+	h, err := buildWith(cfg, host, runner.NewFake())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.(io.Closer).Close() })
+
+	st, err := store.Open(filepath.Join(dataDir, "agentflow.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	if err := st.UpsertPeer(ctx, store.Peer{Name: "laptop", BaseURL: srv.URL, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+	if err := st.UpdateSettings(ctx, "t", map[string]string{"seat_mux": "termsvc:" + root + "/termd.sock"}); err != nil {
+		t.Fatal(err)
+	}
+	creds := filepath.Join(root, "homes", "cs", ".config", "manicode")
+	if err := os.MkdirAll(creds, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(creds, "credentials.json"), []byte(`{"default":{"email":"dup@example.com","name":"Dup"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	seat := store.Seat{Callsign: "cs", Provider: "p", Command: []string{"/bin/sleep", "30"}, Workdir: t.TempDir(), Backend: "b", Profile: "freebuff", Session: "sess-cs", DesiredState: "stopped", Node: "local"}
+	code, raw := send(t, h, "POST", "/api/seats/managed", mustJSON(t, seat))
+	if code != http.StatusCreated {
+		t.Fatalf("create = %d %s", code, raw)
+	}
+
+	code, raw = send(t, h, "POST", "/api/seats/managed/cs/start?node=local", "")
+	if code == http.StatusOK {
+		t.Fatalf("start should be refused by peer guard: %s", raw)
+	}
+	if !strings.Contains(string(raw), "your paid account is in use elsewhere") {
+		t.Fatalf("refusal lacks required text: %s", raw)
+	}
+	if ok, _ := fake.Has(ctx, "sess-cs"); ok {
+		t.Fatal("a session was created for the refused seat")
+	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
