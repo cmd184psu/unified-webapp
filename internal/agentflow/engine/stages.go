@@ -764,7 +764,12 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 	// only cost minutes. Give up on the first try; the retry goes to another
 	// model (H11). A coherent prose summary lacks only the object: that gets
 	// the corrective follow-up below (H14).
-	if errors.Is(perr, schema.ErrNoObject) && schema.Incoherent(res.Final) {
+	// An empty final message is not gibberish to be dropped on the first try:
+	// it gets the single corrective follow-up below, then fails as
+	// infra:unparseable if it is still empty or unparseable (R7). Other
+	// incoherent replies (a handful of words, mostly symbols) still fail at
+	// once (H11).
+	if errors.Is(perr, schema.ErrNoObject) && strings.TrimSpace(res.Final) != "" && schema.Incoherent(res.Final) {
 		return failed(res, OutcomeInfraUnparseable, perr)
 	}
 
