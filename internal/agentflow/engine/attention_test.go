@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -312,5 +313,79 @@ func TestAttentionSizeOutlier(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("size_outlier attention item missing: %+v", items)
+	}
+}
+
+func TestAttentionCachedFor3Seconds(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.start()
+	if _, err := h.st.HoldService(ctx, "t", "reason", nil, false); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	h.eng.deps.Clock = func() time.Time { return now }
+	first, err := h.eng.Attention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := h.eng.Attention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first) == 0 {
+		t.Fatal("empty attention result")
+	}
+	if reflect.ValueOf(first).Pointer() != reflect.ValueOf(second).Pointer() {
+		t.Fatal("attention is not cached for 3 seconds")
+	}
+	now = now.Add(4 * time.Second)
+	third, err := h.eng.Attention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reflect.ValueOf(third).Pointer() == reflect.ValueOf(first).Pointer() {
+		t.Fatal("attention cache did not expire after 3 seconds")
+	}
+}
+
+func TestBudgetAttentionItem(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.start()
+	st := h.st
+	repo := t.TempDir()
+	gitT(t, repo, "init", "-q", "-b", "main")
+	if err := st.CreateProject(ctx, "t", store.Project{Slug: "proj", RepoPath: repo, ModelScope: "any"}); err != nil {
+		t.Fatal(err)
+	}
+	ef, err := st.CreateEffort(ctx, "t", "proj", "e", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget := int64(10)
+	if _, err := st.UpdateEffort(ctx, "t", ef.ID, store.EffortPatch{BudgetTokens: &budget}); err != nil {
+		t.Fatal(err)
+	}
+	sg, err := st.CreateStage(ctx, store.StageSpec{Effort: ef.ID, Role: "verify", Backend: "b", Model: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordStageTokens(ctx, sg.ID, 9); err != nil {
+		t.Fatal(err)
+	}
+	items, err := h.eng.Attention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, it := range items {
+		if it.Kind == "budget_cap" && strings.Contains(it.Message, "token budget") &&
+			strings.Contains(it.Message, "PATCH /api/projects/proj/efforts/") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("budget attention item missing: %+v", items)
 	}
 }
