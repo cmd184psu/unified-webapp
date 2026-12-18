@@ -40,12 +40,13 @@ func (h *harness) readyEffort(t *testing.T, project string, priority int64, budg
 	}
 	ready := model.EffortReady
 	p := priority
+	on := true
 	if budget > 0 {
 		if _, err := h.st.UpdateEffort(ctx, "test", ef.ID, store.EffortPatch{BudgetTokens: &budget}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := h.st.UpdateEffort(ctx, "test", ef.ID, store.EffortPatch{Status: &ready, Priority: &p}); err != nil {
+	if _, err := h.st.UpdateEffort(ctx, "test", ef.ID, store.EffortPatch{Status: &ready, Priority: &p, AutoStart: &on}); err != nil {
 		t.Fatal(err)
 	}
 	return ef.ID
@@ -189,5 +190,25 @@ func TestAF15_StartConditionParserAndSkip(t *testing.T) {
 	}
 	if ef, _ := h.st.GetEffort(context.Background(), id); ef.Status != model.EffortReady {
 		t.Fatalf("condition did not hold but status = %s", ef.Status)
+	}
+}
+
+func TestR6c_RunStopStaysStoppedAcrossTicks(t *testing.T) {
+	h := newHarness(t)
+	h.start()
+	h.project(t, "p")
+	_ = h.readyEffort(t, "p", 1, 1000)
+	ctx := context.Background()
+	if err := h.st.UpdateSettings(ctx, "test", map[string]string{"min_running_efforts": "1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.eng.Runs().Stop(ctx, "ann", "p"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.eng.AutoStartBacklog(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if st := h.eng.Runs().State("p"); st != model.RunStopped {
+		t.Fatalf("run state = %s, want stopped", st)
 	}
 }

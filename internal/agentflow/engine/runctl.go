@@ -64,6 +64,12 @@ type runEntry struct {
 	// reason is why the run was last stopped by the system; cleared when the
 	// run starts again.
 	reason string
+	// autoStartCleared records that Stop cleared the active effort's auto_start,
+	// so Start can re-enable it.
+	autoStartCleared bool
+	// ownerStopped records that Stop was called by an owner, so ticks do not
+	// restart the run until an explicit Start.
+	ownerStopped bool
 }
 
 // RunControl holds each project's run controller. States live only in memory
@@ -103,6 +109,14 @@ func (r *RunControl) StopReason(project string) string {
 		return en.reason
 	}
 	return ""
+}
+
+// OwnerStopped reports whether an owner stopped the project's run; ticks
+// respect it and do not restart the run until an explicit Start.
+func (r *RunControl) OwnerStopped(project string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.entry(project).ownerStopped
 }
 
 // State returns the project's run state; unknown projects are stopped.
@@ -218,9 +232,18 @@ func (r *RunControl) Start(ctx context.Context, actor, project string) error {
 		r.mu.Unlock()
 		return nil
 	}
+	cleared := en.autoStartCleared && en.effort == ef.ID
 	en.effort = ef.ID
 	en.state, en.oneShot, en.budget, en.reason = model.RunRunning, false, 0, ""
+	en.autoStartCleared = false
+	en.ownerStopped = false
 	r.mu.Unlock()
+	if cleared {
+		on := true
+		if _, err := r.e.deps.Store.UpdateEffort(ctx, actor, ef.ID, store.EffortPatch{AutoStart: &on}); err != nil {
+			return err
+		}
+	}
 	err = r.record(ctx, actor, "run.start", project, ef.ID, model.RunRunning)
 	r.kick()
 	return err
@@ -251,6 +274,7 @@ func (r *RunControl) RunOne(ctx context.Context, actor, project string) error {
 	}
 	en.effort = ef.ID
 	en.state, en.oneShot, en.budget, en.reason = model.RunRunning, true, 1, ""
+	en.ownerStopped = false
 	r.mu.Unlock()
 	err = r.record(ctx, actor, "run.one", project, ef.ID, model.RunRunning)
 	r.kick()
@@ -425,6 +449,7 @@ func (r *RunControl) stop(ctx context.Context, actor, project, reason string) er
 	r.mu.Lock()
 	en := r.entry(project)
 	en.state, en.oneShot, en.budget, en.reason = model.RunStopped, false, 0, reason
+	en.ownerStopped = true
 	r.mu.Unlock()
 	// An Advance that read the previous state may still be submitting; wait
 	// for it so the snapshot below sees its stage. Later passes see stopped.
@@ -433,6 +458,20 @@ func (r *RunControl) stop(ctx context.Context, actor, project, reason string) er
 
 	eff := r.effortID(ctx, project)
 	if eff != 0 {
+		wasAuto := false
+		if ef, err := s.GetEffort(ctx, eff); err == nil {
+			wasAuto = ef.AutoStart
+		}
+		r.mu.Lock()
+		r.entry(project).autoStartCleared = wasAuto
+		r.mu.Unlock()
+		if wasAuto {
+			off := false
+			if _, err := s.UpdateEffort(ctx, actor, eff, store.EffortPatch{AutoStart: &off}); err != nil {
+				_ = r.recordWhy(ctx, actor, "run.stop", project, eff, model.RunStopped, reason)
+				return err
+			}
+		}
 		if err := r.cancelInFlight(ctx, eff); err != nil {
 			_ = r.recordWhy(ctx, actor, "run.stop", project, eff, model.RunStopped, reason)
 			return err
