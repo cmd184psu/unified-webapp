@@ -54,23 +54,24 @@ func (a *API) registerPeerSeats(muxer muxer) {
 }
 
 type peerSeatView struct {
-	Provider   string            `json:"declared_provider,omitempty"`
-	Node       string            `json:"node"`
-	Callsign   string            `json:"callsign"`
-	Kind       string            `json:"kind"`
-	Running    bool              `json:"running"`
-	Since      time.Time         `json:"since,omitempty"`
-	Halt       string            `json:"halt,omitempty"`
-	Dead       bool              `json:"dead,omitempty"`
-	Ready      bool              `json:"ready"`
-	LastNote   time.Time         `json:"last_note,omitempty"`
-	LastAction string            `json:"last_action,omitempty"`
-	Feed       bool              `json:"feed"`
-	Nudge      bool              `json:"nudge"`
-	Current    string            `json:"current,omitempty"`
-	Policy     coord.NudgePolicy `json:"policy"`
-	QueueName  string            `json:"queue_name,omitempty"`
-	Status     string            `json:"status"`
+	Provider     string            `json:"declared_provider,omitempty"`
+	Node         string            `json:"node"`
+	Callsign     string            `json:"callsign"`
+	Kind         string            `json:"kind"`
+	Running      bool              `json:"running"`
+	Since        time.Time         `json:"since,omitempty"`
+	Halt         string            `json:"halt,omitempty"`
+	Dead         bool              `json:"dead,omitempty"`
+	Ready        bool              `json:"ready"`
+	LastNote     time.Time         `json:"last_note,omitempty"`
+	LastAction   string            `json:"last_action,omitempty"`
+	Feed         bool              `json:"feed"`
+	Nudge        bool              `json:"nudge"`
+	Current      string            `json:"current,omitempty"`
+	Policy       coord.NudgePolicy `json:"policy"`
+	QueueName    string            `json:"queue_name,omitempty"`
+	AccountEmail string            `json:"account_email"`
+	Status       string            `json:"status"`
 }
 
 type peerSeatStageView struct {
@@ -134,17 +135,21 @@ func (a *API) peerSeatList(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]peerSeatView, 0, len(list))
 	for _, e := range list {
-		out = append(out, safePeerSeat(a.nodeName(), e))
+		out = append(out, a.safePeerSeat(r.Context(), a.nodeName(), e))
 	}
 	writeJSON(w, http.StatusOK, peerSeatListResponse{Node: a.nodeName(), Seats: out, ProviderEditable: true})
 }
 
-func safePeerSeat(node string, e coord.ExternalSeat) peerSeatView {
+func (a *API) safePeerSeat(ctx context.Context, node string, e coord.ExternalSeat) peerSeatView {
 	v := peerSeatView{
 		Node: node, Provider: e.Provider, Callsign: e.Callsign, Kind: string(e.Kind), Running: e.Running,
 		Since: e.Since, Halt: peerSafeText(e.Halt), Dead: e.Dead, Ready: e.Ready,
 		LastNote: e.LastNote, LastAction: e.LastAction, Feed: e.Feed, Nudge: e.Nudge,
 		Current: e.Current, Policy: peerSafePolicy(e.Policy), Status: peerSeatStatus(e),
+	}
+	if a.deps.SeatManager != nil {
+		email, _ := a.deps.SeatManager.seatAccount(ctx, e.Callsign)
+		v.AccountEmail = peerSafeText(email)
 	}
 	if e.Queue != "" {
 		v.QueueName = filepath.Base(e.Queue)
@@ -252,15 +257,15 @@ func (a *API) peerSeatSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.emit("seats.update", map[string]any{"seat": saved.Callsign, "peer": peer})
-	writeJSON(w, http.StatusOK, a.peerSeatFor(s, saved.Callsign, saved))
+	writeJSON(w, http.StatusOK, a.peerSeatFor(r.Context(), s, saved.Callsign, saved))
 }
 
-func (a *API) peerSeatFor(s *coord.Service, cs string, fallback coord.RegistrySeat) peerSeatView {
+func (a *API) peerSeatFor(ctx context.Context, s *coord.Service, cs string, fallback coord.RegistrySeat) peerSeatView {
 	list, err := s.Seats()
 	if err == nil {
 		for _, e := range list {
 			if e.Callsign == cs {
-				return safePeerSeat(a.nodeName(), e)
+				return a.safePeerSeat(ctx, a.nodeName(), e)
 			}
 		}
 	}
@@ -319,7 +324,7 @@ func (a *API) peerSeatPause(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.emit("seats.update", map[string]any{"seat": cs, "peer": peer})
-	writeJSON(w, http.StatusOK, a.peerSeatFor(s, cs, seat))
+	writeJSON(w, http.StatusOK, a.peerSeatFor(r.Context(), s, cs, seat))
 }
 
 func (a *API) peerSeatQueue(w http.ResponseWriter, r *http.Request) {
