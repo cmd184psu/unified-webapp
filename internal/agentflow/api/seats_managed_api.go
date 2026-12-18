@@ -198,7 +198,19 @@ func (a *API) startManagedSeat(w http.ResponseWriter, r *http.Request) {
 	if node == "" {
 		node = "local"
 	}
-	ms, err := sm.Start(r.Context(), node, callsign)
+	force := false
+	if vals, ok := r.URL.Query()["force"]; ok {
+		if len(vals) == 0 {
+			force = true
+		} else {
+			v := strings.ToLower(strings.TrimSpace(vals[0]))
+			switch v {
+			case "", "true", "1", "yes", "force", "on":
+				force = true
+			}
+		}
+	}
+	ms, err := sm.Start(r.Context(), node, callsign, force)
 	if err != nil {
 		writeErr(w, err)
 		return

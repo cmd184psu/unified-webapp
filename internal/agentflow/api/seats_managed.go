@@ -751,10 +751,16 @@ func (m *SeatManager) peerKey(name string, ctx context.Context) (string, error) 
 	case ft.NumIn() == 1 && ft.In(0) == stringType && ft.NumOut() == 2 && ft.Out(0) == stringType && ft.Out(1) == errorType:
 		// func(string) (string, error)
 		out := fv.Call([]reflect.Value{reflect.ValueOf(name)})
+		if out[1].IsNil() {
+			return out[0].String(), nil
+		}
 		return out[0].String(), out[1].Interface().(error)
 	case ft.NumIn() == 2 && ft.In(0) == ctxType && ft.In(1) == stringType && ft.NumOut() == 2 && ft.Out(0) == stringType && ft.Out(1) == errorType:
 		// func(context.Context, string) (string, error)
 		out := fv.Call([]reflect.Value{reflect.ValueOf(ctx), reflect.ValueOf(name)})
+		if out[1].IsNil() {
+			return out[0].String(), nil
+		}
 		return out[0].String(), out[1].Interface().(error)
 	case ft.NumIn() == 1 && ft.In(0) == stringType && ft.NumOut() == 1 && ft.Out(0) == stringType:
 		// func(string) string
