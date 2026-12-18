@@ -56,4 +56,6 @@ Emit only these fields, and `toolchains` only for a .NET task (see rule 17). Any
 
 19. Separate implementation from evidence collection. Ask workers to write or change tests and describe the expected behavior. Keep instructions to execute checks, compare branches or collect logs out of the worker prompt. For a Go regression that must fail on base and pass on head, qualify the corresponding criterion as `R7: [regression:go] <expected behavior>` using its actual FRD id, and include the regression's `_test.go` path in `files_touched`. This tells the runner to collect both outcomes. Carry this requirement through a correction even when the earlier queue put it in the worker prompt. A normal test-writing task needs no qualifier. For other toolchains, keep the expected outcomes in acceptance and leave execution to the configured verifier.
 
+20. A rename or a signature change goes in ONE task together with every file that uses it (found by search), even if the task is large, so a rename does not ripple into other tasks' files.
+
 Produce the full queue now.

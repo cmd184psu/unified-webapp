@@ -141,3 +141,13 @@ func TestNoSynonymsRulePresent(t *testing.T) {
 		}
 	}
 }
+
+func TestCompilerHasRenameRule(t *testing.T) {
+	s, err := Load("compiler")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(s, "A rename or a signature change goes in ONE task together with every file that uses it") {
+		t.Fatal("the compiler prompt lacks the rename and signature change rule")
+	}
+}
