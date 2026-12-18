@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/dockervm"
@@ -193,6 +194,11 @@ type Engine struct {
 	closed bool
 
 	health healthState
+
+	// attentionCache holds the cached Attention result; stored here (not in a
+	// global map) so it cannot be reused by a different Engine that happens to
+	// share an address after GC.
+	attentionCache atomic.Pointer[attentionCacheEntry]
 
 	// checks tracks the running model checks (checks.go).
 	checks    checkState

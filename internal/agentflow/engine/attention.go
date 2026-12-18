@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -97,7 +98,7 @@ type AttentionItem struct {
 // task list is read once per effort and reused by every scan below.
 // TestScale_ReadRoutesStayUnderTwoSeconds enforces the 2 s budget at production
 // size; keep new scans bounded rather than raising that budget.
-func (e *Engine) Attention(ctx context.Context) ([]AttentionItem, error) {
+func (e *Engine) computeAttention(ctx context.Context) ([]AttentionItem, error) {
 	s := e.deps.Store
 	projects, err := s.ListProjects(ctx)
 	if err != nil {
@@ -201,6 +202,10 @@ func capConflictingGuidance(out []AttentionItem) []AttentionItem {
 		Message: fmt.Sprintf("%d more conflicting-guidance items hidden", total-attentionMaxConflicts),
 	})
 }
+
+// attentionCacheWindow is how long Attention's result is reused before it is
+// recomputed. It is a constant, not a stored setting.
+const attentionCacheWindow = 3 * time.Second
 
 // attentionNotesPerTask bounds the conflicting-notes scan: the newest this
 // many progress entries of each task take part in the pairwise comparison,
@@ -562,6 +567,21 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 			add("conflicting_guidance", d.Task, d.Note, ev.TS)
 		}
 	}
+	// A budget at 90 percent stops dispatch quietly; name which budget and
+	// how to raise it.
+	if b, err := e.EffortBudget(ctx, ef); err == nil && b.NoNewTasks() {
+		var names []string
+		if b.TokenLimit > 0 && b.Tokens*100 >= b.TokenLimit*90 {
+			names = append(names, "token budget")
+		}
+		if b.SecondsLimit > 0 && b.Seconds*100 >= b.SecondsLimit*90 {
+			names = append(names, "time budget")
+		}
+		if len(names) == 0 {
+			names = append(names, "budget")
+		}
+		add("budget_cap", "", fmt.Sprintf("%s is at 90%%; raise it via PATCH /api/projects/%s/efforts/%d (budget_tokens, budget_seconds)", strings.Join(names, " and "), project, ef.ID), time.Time{})
+	}
 	return out, nil
 }
 
@@ -595,3 +615,110 @@ func peerResultBlockerMessage(code string) string {
 		return "Project policy blocked the peer result. Check the project grant, approved queue and verification requirements."
 	}
 }
+
+// attentionCacheEntry holds one engine's cached Attention result.
+type attentionCacheEntry struct {
+	mu           sync.Mutex
+	at           time.Time
+	signature    int64
+	items        []AttentionItem
+	err          error
+	valid        bool
+	computations int
+}
+
+func (e *Engine) attentionCacheEntry() *attentionCacheEntry {
+	if c := e.attentionCache.Load(); c != nil {
+		return c
+	}
+	c := &attentionCacheEntry{}
+	if !e.attentionCache.CompareAndSwap(nil, c) {
+		return e.attentionCache.Load()
+	}
+	return c
+}
+
+// attentionStateSignature is a cheap fingerprint of the state Attention depends
+// on; it changes when events, stages or tasks change, so the cache can drop
+// stale results without waiting for the window to expire.
+func (e *Engine) attentionStateSignature(ctx context.Context) int64 {
+	var sig int64
+	row := e.deps.Store.DB().QueryRowContext(ctx, `
+		SELECT
+		  COALESCE((SELECT MAX(id) FROM events), 0) * 1000000000000 +
+		  COALESCE((SELECT MAX(id) FROM stages), 0) * 1000000000 +
+		  COALESCE((SELECT MAX(started) FROM stages), 0) / 1000 +
+		  COALESCE((SELECT MAX(finished) FROM stages), 0) / 1000 +
+		  COALESCE((SELECT SUM(tokens) FROM stages), 0) +
+		  COALESCE((SELECT COUNT(*) FROM tasks), 0) * 1000000 +
+		  COALESCE((SELECT SUM(LENGTH(waiting_reason) + LENGTH(needs_repair_reason)) FROM tasks), 0) +
+		  COALESCE((SELECT MAX(id) FROM attempts), 0) * 1000000 +
+		  COALESCE((SELECT MAX(started) FROM attempts), 0) / 1000 +
+		  COALESCE((SELECT MAX(finished) FROM attempts), 0) / 1000 +
+		  COALESCE((SELECT SUM(LENGTH(outcome) + LENGTH(fingerprint)) FROM attempts), 0) +
+		  COALESCE((SELECT COUNT(*) FROM attempts WHERE outcome <> ''), 0) * 1000 +
+		  COALESCE((SELECT MAX(id) FROM progress_log), 0) * 1000000 +
+		  COALESCE((SELECT MAX(id) FROM task_resets), 0) * 1000000 +
+		  COALESCE((SELECT MAX(at) FROM overrides), 0) / 1000 +
+		  COALESCE((SELECT COUNT(*) FROM overrides), 0) +
+		  COALESCE((SELECT MAX(id) FROM efforts), 0) * 1000000 +
+		  COALESCE((SELECT MAX(updated) FROM efforts), 0) / 1000 +
+		  COALESCE((SELECT SUM(budget_tokens + budget_seconds) FROM efforts), 0) +
+		  COALESCE((SELECT MAX(updated) FROM projects), 0) / 1000 +
+		  COALESCE((SELECT MAX(updated) FROM backends), 0) / 1000 +
+		  COALESCE((SELECT MAX(since) FROM service_hold), 0) / 1000 +
+		  COALESCE((SELECT MAX(last_ok) FROM peers), 0) +
+		  COALESCE((SELECT MAX(updated) FROM peer_results), 0) / 1000 +
+		  COALESCE((SELECT MAX(observed) FROM peer_result_mirrors), 0) +
+		  COALESCE((SELECT MAX(id) FROM baselines), 0) * 1000000 +
+		  COALESCE((SELECT MAX(id) FROM infra_retries), 0) * 1000000`)
+	_ = row.Scan(&sig)
+	return sig
+}
+
+// Attention returns the cached result when it is younger than
+// attentionCacheWindow and the underlying state is unchanged, and recomputes
+// it otherwise. The cache is cleared when an item is resolved.
+func (e *Engine) Attention(ctx context.Context) ([]AttentionItem, error) {
+	now := e.deps.Clock()
+	sig := e.attentionStateSignature(ctx)
+	c := e.attentionCacheEntry()
+	c.mu.Lock()
+	if c.valid && sig == c.signature && now.Sub(c.at) < attentionCacheWindow {
+		items := c.items
+		err := c.err
+		c.mu.Unlock()
+		return items, err
+	}
+	c.mu.Unlock()
+
+	items, err := e.computeAttention(ctx)
+
+	c.mu.Lock()
+	c.at = e.deps.Clock()
+	c.signature = sig
+	c.items = items
+	c.err = err
+	c.valid = true
+	c.computations++
+	c.mu.Unlock()
+	return items, err
+}
+
+// clearAttentionCache drops the cached Attention result so the next call
+// recomputes. Call it when an attention item is resolved.
+func (e *Engine) clearAttentionCache() {
+	c := e.attentionCacheEntry()
+	c.mu.Lock()
+	c.valid = false
+	c.mu.Unlock()
+}
+
+// ClearAttentionCache is the exported form of clearAttentionCache.
+func (e *Engine) ClearAttentionCache() { e.clearAttentionCache() }
+
+// InvalidateAttentionCache is an alias for ClearAttentionCache.
+func (e *Engine) InvalidateAttentionCache() { e.clearAttentionCache() }
+
+// ClearAttention is an alias for ClearAttentionCache.
+func (e *Engine) ClearAttention() { e.clearAttentionCache() }

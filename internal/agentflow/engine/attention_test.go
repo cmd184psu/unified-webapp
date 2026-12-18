@@ -314,3 +314,72 @@ func TestAttentionSizeOutlier(t *testing.T) {
 		t.Fatalf("size_outlier attention item missing: %+v", items)
 	}
 }
+
+func TestAttentionCachedFor3Seconds(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.start()
+	now := time.Now()
+	h.eng.deps.Clock = func() time.Time { return now }
+	entry := h.eng.attentionCacheEntry()
+	if _, err := h.eng.Attention(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if entry.computations != 1 {
+		t.Fatalf("attention computations = %d, want 1", entry.computations)
+	}
+	if _, err := h.eng.Attention(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if entry.computations != 1 {
+		t.Fatalf("attention computations = %d, want 1", entry.computations)
+	}
+	now = now.Add(4 * time.Second)
+	if _, err := h.eng.Attention(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if entry.computations != 2 {
+		t.Fatalf("attention computations = %d, want 2", entry.computations)
+	}
+}
+
+func TestBudgetAttentionItem(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.start()
+	st := h.st
+	repo := t.TempDir()
+	gitT(t, repo, "init", "-q", "-b", "main")
+	if err := st.CreateProject(ctx, "t", store.Project{Slug: "proj", RepoPath: repo, ModelScope: "any"}); err != nil {
+		t.Fatal(err)
+	}
+	ef, err := st.CreateEffort(ctx, "t", "proj", "e", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget := int64(10)
+	if _, err := st.UpdateEffort(ctx, "t", ef.ID, store.EffortPatch{BudgetTokens: &budget}); err != nil {
+		t.Fatal(err)
+	}
+	sg, err := st.CreateStage(ctx, store.StageSpec{Effort: ef.ID, Role: "verify", Backend: "b", Model: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordStageTokens(ctx, sg.ID, 9); err != nil {
+		t.Fatal(err)
+	}
+	items, err := h.eng.Attention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, it := range items {
+		if it.Kind == "budget_cap" && strings.Contains(it.Message, "token budget") &&
+			strings.Contains(it.Message, "PATCH /api/projects/proj/efforts/") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("budget attention item missing: %+v", items)
+	}
+}
