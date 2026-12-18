@@ -23,6 +23,7 @@ const (
 	rateLimitRestMax  = 60 * time.Minute
 	stallRestBase     = 3 * time.Minute
 	stallRestMax      = 20 * time.Minute
+	modelMissingText  = "does not exist or you lack access"
 )
 
 // maxRateLimitRest caps a rest taken from a renewal time a provider states, so a
@@ -70,6 +71,16 @@ func providerModelUnavailable(req runner.Request, cause error) bool {
 	return name == expected
 }
 
+// providerModelMissing reports whether a crash is the runner saying the model does
+// not exist (or the account lacks access to it).
+func providerModelMissing(req runner.Request, cause error) bool {
+	var re *runner.Error
+	if req.Model == "" || !errors.As(cause, &re) || re.Class != runner.ErrCrash {
+		return false
+	}
+	return strings.Contains(re.Msg, modelMissingText)
+}
+
 // noteRest rests or clears the model of a stage that just ended, by its outcome.
 func (e *Engine) noteRest(ctx context.Context, stage int64, outcome string) error {
 	st, err := e.deps.Store.GetStage(ctx, stage)
@@ -95,6 +106,10 @@ func (e *Engine) noteRest(ctx context.Context, stage int64, outcome string) erro
 			return gerr // a machine of your own that is slow is not being throttled
 		}
 		_, err = e.deps.Store.RestModel(ctx, st.Backend, st.Model, "stalled", stallRestBase, stallRestMax, now)
+	case OutcomeInfraCrash:
+		if strings.Contains(st.RawOutput, modelMissingText) {
+			_, err = e.deps.Store.RestModel(ctx, st.Backend, st.Model, "model does not exist", stallRestBase, stallRestMax, now)
+		}
 	default:
 		if !IsInfra(outcome) && outcome != OutcomeDiscarded {
 			_, err = e.deps.Store.ClearModelRest(ctx, st.Backend, st.Model)

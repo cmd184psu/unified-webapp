@@ -133,6 +133,35 @@ func (e *Engine) computeAttention(ctx context.Context) ([]AttentionItem, error) 
 				Message: fmt.Sprintf("Backend %s reached its %s token cap; it rests until %s", b.Name, why, time.UnixMilli(until).UTC().Format("2006-01-02 15:04 MST"))})
 		}
 	}
+	// Models resting because they do not exist (or the account lacks access)
+	// raise one item per backend, like a metered cap.
+	rests, err := s.ModelRests(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byBackend := map[string]struct {
+		models []string
+		since  int64
+	}{}
+	for _, r := range rests {
+		if r.Reason != "model does not exist" || !time.UnixMilli(r.Until).After(now) {
+			continue
+		}
+		m := byBackend[r.Backend]
+		m.models = append(m.models, r.Model)
+		if m.since == 0 || r.Since < m.since {
+			m.since = r.Since
+		}
+		byBackend[r.Backend] = m
+	}
+	for name, m := range byBackend {
+		sort.Strings(m.models)
+		msg := fmt.Sprintf("Backend %s: model %s does not exist or you lack access; it is resting", name, m.models[0])
+		if len(m.models) > 1 {
+			msg = fmt.Sprintf("Backend %s: models %s do not exist or you lack access; they are resting", name, strings.Join(m.models, ", "))
+		}
+		out = append(out, AttentionItem{Backend: name, Kind: "model_missing", Message: msg, Since: m.since})
+	}
 	for _, p := range projects {
 		efforts, err := s.ListEfforts(ctx, p.Slug)
 		if err != nil {
@@ -699,7 +728,10 @@ func (e *Engine) attentionStateSignature(ctx context.Context) (int64, bool) {
 		  COALESCE((SELECT MAX(updated) FROM peer_results), 0) +
 		  COALESCE((SELECT MAX(observed) FROM peer_result_mirrors), 0) +
 		  COALESCE((SELECT MAX(id) FROM baselines), 0) * 1000000 +
-		  COALESCE((SELECT MAX(id) FROM infra_retries), 0) * 1000000`)
+		  COALESCE((SELECT MAX(id) FROM infra_retries), 0) * 1000000 +
+		  COALESCE((SELECT COUNT(*) FROM model_rest), 0) * 1000 +
+		  COALESCE((SELECT MAX(since) FROM model_rest), 0) +
+		  COALESCE((SELECT MAX(until) FROM model_rest), 0)`)
 	if err := row.Scan(&sig); err != nil {
 		return 0, false
 	}
@@ -734,3 +766,9 @@ func (e *Engine) clearAttentionCache() {
 
 // ClearAttentionCache is the exported form of clearAttentionCache.
 func (e *Engine) ClearAttentionCache() { e.clearAttentionCache() }
+
+// AttentionComputations reports how many times Attention has recomputed its
+// cached result. Tests use it to observe that the cache is reused.
+func (e *Engine) AttentionComputations() int {
+	return e.attentionCacheEntry().computations
+}
