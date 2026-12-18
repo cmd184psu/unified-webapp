@@ -292,6 +292,11 @@ func (a *API) unparkEffort(w http.ResponseWriter, r *http.Request) {
 
 // effortDiskUse sums the on-disk bytes attributable to one effort (FR7).
 func (a *API) effortDiskUse(ctx context.Context, ef model.Effort) int64 {
+	return cachedDiskUse(ef.ID, func() int64 { return a.effortDiskUseWalk(ctx, ef) })
+}
+
+// effortDiskUseWalk is the walk behind effortDiskUse.
+func (a *API) effortDiskUseWalk(ctx context.Context, ef model.Effort) int64 {
 	dataDir := filepath.Dir(filepath.Dir(a.deps.Engine.CleanSummaryPath(1)))
 	var total int64
 	stages, _ := a.deps.Store.ListEffortStages(ctx, ef.ID)
@@ -323,6 +328,11 @@ func (a *API) effortDiskUse(ctx context.Context, ef model.Effort) int64 {
 
 // totalDiskUse sums disk use across every effort of every project (FR7).
 func (a *API) totalDiskUse(ctx context.Context) int64 {
+	return cachedDiskUse(0, func() int64 { return a.totalDiskUseWalk(ctx) })
+}
+
+// totalDiskUseWalk is the sum behind totalDiskUse.
+func (a *API) totalDiskUseWalk(ctx context.Context) int64 {
 	var total int64
 	projects, _ := a.deps.Store.ListProjects(ctx)
 	for _, p := range projects {
