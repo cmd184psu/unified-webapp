@@ -712,3 +712,47 @@ func TestLegacyPeerCannotSilentlyDiscardProvider(t *testing.T) {
 		t.Fatalf("legacy status %d, writes %d", code, writes.Load())
 	}
 }
+
+func TestPeerSeatInventoryIncludesAccountEmail(t *testing.T) {
+	f := newPeerSeatFixture(t)
+
+	root := t.TempDir()
+	creds := filepath.Join(root, "homes", f.seatCallsign, ".config", "manicode")
+	if err := os.MkdirAll(creds, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(creds, "credentials.json"), []byte(`{"default":{"email":"seat@example.com","name":"Seat User"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.eb.st.UpdateSettings(context.Background(), "t", map[string]string{"seat_mux": "termsvc:" + root + "/termd.sock"}); err != nil {
+		t.Fatal(err)
+	}
+	f.eb.api.deps.SeatManager = &SeatManager{Store: f.eb.st, Backoff: 0}
+
+	code, body := peerSeatRequest(t, f.srvB, http.MethodGet, "/api/peer/seats", f.keyAtoB, nil)
+	if code != http.StatusOK {
+		t.Fatalf("owning node list = %d: %s", code, body)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatal(err)
+	}
+	seats, _ := out["seats"].([]any)
+	if len(seats) == 0 {
+		t.Fatalf("no seats: %s", body)
+	}
+	var seat map[string]any
+	for _, raw := range seats {
+		m, _ := raw.(map[string]any)
+		if m != nil && m["callsign"] == f.seatCallsign {
+			seat = m
+			break
+		}
+	}
+	if seat == nil {
+		t.Fatalf("builder seat missing: %s", body)
+	}
+	if got, _ := seat["account_email"].(string); got != "seat@example.com" {
+		t.Fatal("peer seat view lacks account_email")
+	}
+}
