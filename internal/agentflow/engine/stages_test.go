@@ -633,6 +633,22 @@ func TestH11_GibberishGetsNoSecondTry(t *testing.T) {
 	}
 }
 
+// R7: an empty final message is not gibberish to be dropped on the first try: it
+// gets the single corrective follow-up, then fails as infra:unparseable.
+func TestR7_EmptyFinalMessageFailsAfterOneFollowUp(t *testing.T) {
+	h := newStageHarness(t)
+	h.fake.Script("reviewer", runner.Step{Reply: ""}, runner.Step{Reply: ""})
+	f := h.attemptStage("alpha", "reviewer")
+	st := h.run(f)
+	if st.Outcome != OutcomeInfraUnparseable {
+		t.Fatalf("outcome = %q, want %s", st.Outcome, OutcomeInfraUnparseable)
+	}
+	calls := h.fake.CallsFor("reviewer")
+	if len(calls) != 2 {
+		t.Fatalf("runner calls = %d, want exactly 2", len(calls))
+	}
+}
+
 // Owned by other tasks: a dependent task's files appear under the heading in the
 // first task's reviewer prompt.
 func TestReviewPromptOwnedByOtherTasksListsDependentFiles(t *testing.T) {
