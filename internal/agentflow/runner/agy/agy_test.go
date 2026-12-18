@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"cmd184psu/unified-webapp/internal/agentflow/prompts"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 )
 
@@ -28,6 +29,35 @@ func TestArgvAndPromptHandling(t *testing.T) {
 	}
 	if txt, rd, err := prompt(big); err != nil || rd != big || !strings.Contains(txt, big) || len(txt) > 1000 {
 		t.Fatalf("big prompt must be read from its file: %q %q %v", txt, rd, err)
+	}
+}
+
+func TestArgvIncludesJSONSchemaForEachRole(t *testing.T) {
+	a := &Adapter{}
+	for _, role := range prompts.Roles {
+		t.Run(role, func(t *testing.T) {
+			argv := a.Argv("agy", runner.Request{Role: role, Model: "gemini-3.8-flash-low", Workdir: "/w"}, "do it", "{}")
+			flag := -1
+			for i, arg := range argv {
+				if arg == "--json-schema" {
+					flag = i
+					break
+				}
+			}
+			if flag < 0 {
+				t.Fatal("argv lacks --json-schema")
+			}
+			if flag+1 >= len(argv) {
+				t.Fatalf("--json-schema has no value: %v", argv)
+			}
+			var sch map[string]any
+			if err := json.Unmarshal([]byte(argv[flag+1]), &sch); err != nil {
+				t.Fatalf("schema is not JSON: %v", err)
+			}
+			if sch["type"] != "object" {
+				t.Fatalf("schema type = %v", sch["type"])
+			}
+		})
 	}
 }
 
