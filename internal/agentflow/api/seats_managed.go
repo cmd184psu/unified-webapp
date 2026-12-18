@@ -5,12 +5,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/peerclient"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/seat"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
@@ -29,6 +31,12 @@ type SeatManager struct {
 
 	// QueueDir holds the queue files of new seats. Empty keeps the old empty-profile behaviour.
 	QueueDir string
+
+	// PeerKeyFunc returns the outbound peer key for a paired peer, used to read
+	// that peer's seat list. Nil disables peer checks. It may be
+	// func(string) (string, error), func(context.Context, string) (string, error),
+	// func(string) string, or func(context.Context, string) string.
+	PeerKeyFunc any
 }
 
 type ManagedSeat struct {
@@ -562,7 +570,7 @@ func (m *SeatManager) removeProfile(ctx context.Context, name string) {
 }
 
 func (m *SeatManager) Start(ctx context.Context, args ...interface{}) (ManagedSeat, error) {
-	node, callsign := m.parseNodeCall(args)
+	node, callsign, force := m.parseStartArgs(args)
 	node = m.nodeDefault(node)
 	if m.Store == nil {
 		return ManagedSeat{}, fmt.Errorf("no store configured")
@@ -571,6 +579,65 @@ func (m *SeatManager) Start(ctx context.Context, args ...interface{}) (ManagedSe
 	if err != nil {
 		return ManagedSeat{}, err
 	}
+	// Guard: refuse to start a seat whose account is already live elsewhere.
+	email, _ := m.seatAccount(ctx, callsign)
+	if strings.TrimSpace(email) != "" {
+		mx, _ := m.mux(ctx)
+		// Local: another seat on this node with the same account and a live session.
+		if mx != nil {
+			seats, _ := m.Store.ListSeats(ctx)
+			for _, other := range seats {
+				if other.Callsign == callsign {
+					continue
+				}
+				if m.nodeDefault(other.Node) != node {
+					continue
+				}
+				otherEmail, _ := m.seatAccount(ctx, other.Callsign)
+				if !strings.EqualFold(strings.TrimSpace(otherEmail), email) {
+					continue
+				}
+				session := strings.TrimSpace(other.Session)
+				if session == "" {
+					continue
+				}
+				if ok, _ := mx.Has(ctx, session); ok {
+					return ManagedSeat{}, fmt.Errorf("your paid account is in use elsewhere: seat %s on node %s holds it", other.Callsign, m.nodeDefault(other.Node))
+				}
+			}
+		}
+		// Peers: a paired peer holding the same account. Skip entirely when PeerKeyFunc is nil.
+		if m.PeerKeyFunc != nil {
+			peers, _ := m.Store.ListPeers(ctx)
+			for _, p := range peers {
+				if !p.Enabled {
+					continue
+				}
+				key, kerr := m.peerKey(p.Name, ctx)
+				if kerr != nil {
+					if !force {
+						return ManagedSeat{}, fmt.Errorf("your paid account is in use elsewhere: peer %s unreachable", p.Name)
+					}
+					continue
+				}
+				client := &peerclient.Client{Peer: p.Name, Timeout: 15 * time.Second, InsecureSkipVerify: p.InsecureSkipVerify}
+				var out peerSeatListResponse
+				url := strings.TrimRight(p.BaseURL, "/") + "/api/peer/seats"
+				if err := client.Do(ctx, http.MethodGet, url, key, p.HostHeader, nil, &out); err != nil {
+					if !force {
+						return ManagedSeat{}, fmt.Errorf("your paid account is in use elsewhere: peer %s unreachable", p.Name)
+					}
+					continue
+				}
+				for _, ps := range out.Seats {
+					if strings.EqualFold(strings.TrimSpace(ps.AccountEmail), email) && ps.Running {
+						return ManagedSeat{}, fmt.Errorf("your paid account is in use elsewhere: seat %s on node %s holds it", ps.Callsign, p.Name)
+					}
+				}
+			}
+		}
+	}
+
 	s.Node = node
 	// A seat with no launch command cannot be started when its session is
 	// missing; refuse before touching the session so the API reports 400.
@@ -605,6 +672,50 @@ func (m *SeatManager) Start(ctx context.Context, args ...interface{}) (ManagedSe
 	return m.seatState(ctx, got, mx), nil
 }
 
+func (m *SeatManager) parseStartArgs(args []interface{}) (string, string, bool) {
+	node := ""
+	callsign := ""
+	strs := []string{}
+	force := false
+	for _, a := range args {
+		switch v := a.(type) {
+		case bool:
+			if v {
+				force = true
+			}
+		case string:
+			s := strings.TrimSpace(v)
+			if strings.EqualFold(s, "force") {
+				force = true
+			} else {
+				strs = append(strs, v)
+			}
+		}
+	}
+	if len(strs) == 1 {
+		callsign = strs[0]
+	} else if len(strs) >= 2 {
+		node = strs[0]
+		callsign = strs[1]
+	}
+	node = m.nodeDefault(node)
+	return node, callsign, force
+}
+
+func (m *SeatManager) peerKey(name string, ctx context.Context) (string, error) {
+	switch f := m.PeerKeyFunc.(type) {
+	case func(string) (string, error):
+		return f(name)
+	case func(context.Context, string) (string, error):
+		return f(ctx, name)
+	case func(string) string:
+		return f(name), nil
+	case func(context.Context, string) string:
+		return f(ctx, name), nil
+	default:
+		return "", fmt.Errorf("invalid PeerKeyFunc")
+	}
+}
 func (m *SeatManager) Stop(ctx context.Context, args ...interface{}) (ManagedSeat, error) {
 	node, callsign := m.parseNodeCall(args)
 	node = m.nodeDefault(node)
