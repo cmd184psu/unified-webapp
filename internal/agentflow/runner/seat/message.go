@@ -12,25 +12,25 @@ import (
 
 // stageMessageVariants are the per-stage header phrasings BuildStageMessage rotates
 // through. They differ in structure and wording, and every one carries the effort,
-// the task title, the role and the queue file path. The variant is chosen from the
+// the task title, the role and the result file path. The variant is chosen from the
 // stage and attempt, so consecutive stages read differently.
 var stageMessageVariants = []string{
-	"agentflow stage: effort `%[1]d`, task `%[2]s`, role `%[3]s`; queue file `%[4]s`",
-	"task `%[2]s` (effort `%[1]d`) — role `%[3]s`; queue file `%[4]s`",
-	"role `%[3]s` handles task `%[2]s` for effort `%[1]d`; queue file `%[4]s`",
-	"effort `%[1]d`: task `%[2]s` via role `%[3]s` (queue file `%[4]s`)",
-	"queue file `%[4]s` — effort `%[1]d`, task `%[2]s`, role `%[3]s`",
-	"for role `%[3]s`, task `%[2]s` (effort `%[1]d`); queue file `%[4]s`",
-	"effort `%[1]d` / task `%[2]s` / role `%[3]s`: queue file `%[4]s`",
-	"task `%[2]s` assigned to role `%[3]s` (effort `%[1]d`); queue file `%[4]s`",
-	"role `%[3]s` takes task `%[2]s` for effort `%[1]d` — queue file `%[4]s`",
-	"queue file `%[4]s`: task `%[2]s` by role `%[3]s` (effort `%[1]d`)",
-	"effort `%[1]d` has task `%[2]s` for role `%[3]s`; queue file `%[4]s`",
-	"task `%[2]s` / role `%[3]s` / effort `%[1]d` via queue file `%[4]s`",
+	"the result file `%[4]s`: agentflow stage: effort `%[1]d`, task `%[2]s`, role `%[3]s`; the result file `%[4]s`",
+	"the result file `%[4]s`: task `%[2]s` (effort `%[1]d`) — role `%[3]s`; the result file `%[4]s`",
+	"the result file `%[4]s`: role `%[3]s` handles task `%[2]s` for effort `%[1]d`; the result file `%[4]s`",
+	"the result file `%[4]s`: effort `%[1]d`: task `%[2]s` via role `%[3]s`; the result file `%[4]s`",
+	"the result file `%[4]s`: effort `%[1]d`, task `%[2]s`, role `%[3]s`; the result file `%[4]s`",
+	"the result file `%[4]s`: for role `%[3]s`, task `%[2]s` (effort `%[1]d`); the result file `%[4]s`",
+	"the result file `%[4]s`: effort `%[1]d` / task `%[2]s` / role `%[3]s`; the result file `%[4]s`",
+	"the result file `%[4]s`: task `%[2]s` assigned to role `%[3]s` (effort `%[1]d`); the result file `%[4]s`",
+	"the result file `%[4]s`: role `%[3]s` takes task `%[2]s` for effort `%[1]d`; the result file `%[4]s`",
+	"the result file `%[4]s`: task `%[2]s` by role `%[3]s` (effort `%[1]d`); the result file `%[4]s`",
+	"the result file `%[4]s`: effort `%[1]d` has task `%[2]s` for role `%[3]s`; the result file `%[4]s`",
+	"the result file `%[4]s`: task `%[2]s` / role `%[3]s` / effort `%[1]d`; the result file `%[4]s`",
 }
 
 // BuildStageMessage is the per-stage message handed to a seat: it names the effort,
-// the task, the role and the queue file the stage's block lives in.
+// the task, the role and the result file the stage's block lives in.
 func BuildStageMessage(req runner.Request, result string, sent ...int) string {
 	task := strings.TrimSpace(req.Job.Task)
 	if task == "" {
