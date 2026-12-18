@@ -48,7 +48,7 @@ type ManagedSeat struct {
 	Role           string `json:"role,omitempty"`
 	Started        int64  `json:"started,omitempty"`
 	// AccountEmail and AccountName say who the seat is signed in as, read from the login file in
-	// the seat's own home; empty when that home has no login. The token is never read.
+	// the seat's home; empty when that home has no login. The token is never read.
 	AccountEmail string `json:"account_email"`
 	AccountName  string `json:"account_name"`
 }
@@ -117,6 +117,34 @@ func (m *SeatManager) profileFor(ctx context.Context, name string) seat.Profile 
 		return seat.Freebuff()
 	}
 	return seat.Profile{}
+}
+
+// homeNameValid reports whether h is one safe path component: letters, digits, dash,
+// underscore and dot only, with no slash and no "..".
+func homeNameValid(h string) bool {
+	if h == "" || h == "." || h == ".." || len(h) > 200 || strings.Contains(h, "..") {
+		return false
+	}
+	for _, r := range h {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+// homeFor is the seat's home directory name: its profile's home when set and safe, its
+// callsign otherwise. Several seats may name the same home to share one login.
+func (m *SeatManager) homeFor(ctx context.Context, callsign string) string {
+	callsign = strings.TrimSpace(callsign)
+	if m.Store != nil && callsign != "" {
+		if s, err := m.Store.GetSeat(ctx, callsign); err == nil {
+			if h := strings.TrimSpace(m.profileFor(ctx, s.Profile).Home); homeNameValid(h) {
+				return h
+			}
+		}
+	}
+	return callsign
 }
 
 func seatHaltText(prof seat.Profile, screen string) string {
@@ -681,7 +709,7 @@ func (m *SeatManager) startSession(ctx context.Context, s store.Seat, mx mux.Mul
 		Dir:  s.Workdir,
 		Argv: s.Command,
 		Env:  env,
-		Home: s.Callsign,
+		Home: m.homeFor(ctx, s.Callsign),
 	})
 }
 

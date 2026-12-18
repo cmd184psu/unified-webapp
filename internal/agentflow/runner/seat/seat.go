@@ -196,6 +196,10 @@ type Profile struct {
 	ContextUseLimit int `json:"context_use_limit,omitempty"`
 	// ContextUsePattern is a regular expression that extracts the seat's current context use from its screen.
 	ContextUsePattern string `json:"context_use_pattern,omitempty"`
+	// Home is the private home directory of the seat, as one safe name under the terminal
+	// service's homes root. Several seats may share one home (one login). Empty means the
+	// seat's callsign.
+	Home string `json:"home,omitempty"`
 }
 
 // Freebuff is the built-in profile: freebuff in the worktree, given the network.

@@ -31,8 +31,9 @@ func isFreebuffSeat(s store.Seat) bool {
 	return len(s.Command) > 0 && filepath.Base(s.Command[0]) == "freebuff"
 }
 
-// Login signs a Freebuff seat in. It runs the program's own login command in the seat's own home
-// (so the login file lands there, for this seat alone) in a terminal session of its own, and
+// Login signs a Freebuff seat in. It runs the program's own login command in the seat's home
+// (its profile's home, shared with other seats of the same account, or its callsign) in a
+// terminal session of its own, and
 // hands back the URL the program prints for the person to open. With poll set it only reports on
 // a login already in progress: "signed_in" once the program says so (the session is then ended),
 // and never starts one. The program is the one that stores the token; AgentFlow reads the URL
@@ -62,7 +63,7 @@ func (m *SeatManager) Login(ctx context.Context, callsign string, poll bool) (Se
 			return SeatLogin{}, store.Invalid("command", "no launch command")
 		}
 		argv := append(append([]string{}, s.Command...), "login")
-		if err := mx.Create(ctx, mux.Spec{Name: name, Dir: s.Workdir, Argv: argv, Env: m.allowlistedEnv(), Home: s.Callsign}); err != nil {
+		if err := mx.Create(ctx, mux.Spec{Name: name, Dir: s.Workdir, Argv: argv, Env: m.allowlistedEnv(), Home: m.homeFor(ctx, s.Callsign)}); err != nil {
 			return SeatLogin{}, err
 		}
 	}

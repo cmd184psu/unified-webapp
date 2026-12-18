@@ -100,6 +100,27 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
+func TestProfileJSONHomeField(t *testing.T) {
+	b, err := json.Marshal(Profile{Home: "shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"home":"shared"`) {
+		t.Fatalf("marshaled profile lacks home: %s", b)
+	}
+	var got Profile
+	if err := json.Unmarshal(b, &got); err != nil || got.Home != "shared" {
+		t.Fatalf("round-trip home = %q (%v)", got.Home, err)
+	}
+	empty, err := json.Marshal(Profile{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(empty), `"home"`) {
+		t.Fatalf("empty home must be omitted: %s", empty)
+	}
+}
+
 func TestSessionName(t *testing.T) {
 	name := SessionName(runner.Job{Project: "demo.app", Effort: 3, Task: "T001", Stage: 42})
 	if name != "af-demo-app-3-T001-42" || !mux.Valid(name) {

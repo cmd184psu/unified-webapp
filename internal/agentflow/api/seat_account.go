@@ -27,15 +27,16 @@ func (m *SeatManager) seatHomesRoot(ctx context.Context) string {
 }
 
 // seatAccount says who a seat is signed in as: the email and name in the login file of the
-// seat's own home. It reads those two fields and nothing else, so the token never leaves the
-// file. Both are empty when the seat has no home or no login there.
+// seat's home (its profile's home when set, its callsign otherwise). It reads those two fields
+// and nothing else, so the token never leaves the file. Both are empty when the seat has no
+// home or no login there.
 func (m *SeatManager) seatAccount(ctx context.Context, callsign string) (email, name string) {
 	root := m.seatHomesRoot(ctx)
-	callsign = strings.TrimSpace(callsign)
-	if root == "" || callsign == "" || strings.ContainsAny(callsign, `/\`) || callsign == "." || callsign == ".." {
+	home := m.homeFor(ctx, callsign)
+	if root == "" || home == "" || strings.ContainsAny(home, `/\`) || home == "." || home == ".." {
 		return "", ""
 	}
-	raw, err := os.ReadFile(filepath.Join(root, callsign, ".config", "manicode", "credentials.json"))
+	raw, err := os.ReadFile(filepath.Join(root, home, ".config", "manicode", "credentials.json"))
 	if err != nil {
 		return "", ""
 	}
