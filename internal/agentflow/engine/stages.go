@@ -654,6 +654,12 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 	// which the sandbox already allows, and the variable points at the copy;
 	// other values pass through unchanged.
 	if st.Role == "worker" {
+		// Default Go parallelism caps, applied unless the project's worker_env
+		// names the same variable (a project value wins).
+		env := map[string]string{
+			"GOFLAGS":    "-p=2",
+			"GOMAXPROCS": "4",
+		}
 		for k, v := range proj.WorkerEnv {
 			if filepath.IsAbs(v) {
 				if fi, err := os.Stat(v); err == nil && fi.Mode().IsRegular() {
@@ -671,7 +677,15 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 					v = dst
 				}
 			}
-			req.Env = append(req.Env, k+"="+v)
+			env[k] = v
+		}
+		keys := make([]string, 0, len(env))
+		for k := range env {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			req.Env = append(req.Env, k+"="+env[k])
 		}
 	}
 	if seat {

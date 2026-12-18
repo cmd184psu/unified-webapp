@@ -786,3 +786,68 @@ func TestH14_CoherentProseGetsTheFollowUp(t *testing.T) {
 		t.Fatalf("runner calls = %d, want 2 (the reply and the corrective follow-up)", len(calls))
 	}
 }
+
+// R5: worker stages get default Go caps.
+func TestR5_WorkerDefaultGoCaps(t *testing.T) {
+	h := newStageHarness(t)
+	h.fake.Script("worker", runner.Step{Reply: workerOK})
+	f := h.attemptStage("alpha", "worker")
+	st := h.run(f)
+	if st.Outcome != OutcomePass {
+		t.Fatalf("outcome = %q, want pass", st.Outcome)
+	}
+	calls := h.fake.CallsFor("worker")
+	if len(calls) != 1 {
+		t.Fatalf("worker calls = %d, want 1", len(calls))
+	}
+	env := map[string]string{}
+	for _, e := range calls[0].Request.Env {
+		parts := strings.SplitN(e, "=", 2)
+		if len(parts) == 2 {
+			env[parts[0]] = parts[1]
+		}
+	}
+	if env["GOFLAGS"] != "-p=2" {
+		t.Fatalf("GOFLAGS = %q, want -p=2 (env=%v)", env["GOFLAGS"], calls[0].Request.Env)
+	}
+	if env["GOMAXPROCS"] != "4" {
+		t.Fatalf("GOMAXPROCS = %q, want 4 (env=%v)", env["GOMAXPROCS"], calls[0].Request.Env)
+	}
+}
+
+// R5: a project value wins over the default Go caps.
+func TestR5_WorkerProjectValueWins(t *testing.T) {
+	h := newStageHarness(t)
+	h.fake.Script("worker", runner.Step{Reply: workerOK})
+	f := h.attemptStage("alpha", "worker")
+	ctx := context.Background()
+	proj, err := h.st.GetProject(ctx, f.payload.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj.WorkerEnv = map[string]string{"GOFLAGS": "-p=4"}
+	if err := h.st.UpdateProject(ctx, "t", proj); err != nil {
+		t.Fatal(err)
+	}
+	st := h.run(f)
+	if st.Outcome != OutcomePass {
+		t.Fatalf("outcome = %q, want pass", st.Outcome)
+	}
+	calls := h.fake.CallsFor("worker")
+	if len(calls) != 1 {
+		t.Fatalf("worker calls = %d, want 1", len(calls))
+	}
+	env := map[string]string{}
+	for _, e := range calls[0].Request.Env {
+		parts := strings.SplitN(e, "=", 2)
+		if len(parts) == 2 {
+			env[parts[0]] = parts[1]
+		}
+	}
+	if env["GOFLAGS"] != "-p=4" {
+		t.Fatalf("GOFLAGS = %q, want -p=4 (env=%v)", env["GOFLAGS"], calls[0].Request.Env)
+	}
+	if env["GOMAXPROCS"] != "4" {
+		t.Fatalf("GOMAXPROCS = %q, want 4 (env=%v)", env["GOMAXPROCS"], calls[0].Request.Env)
+	}
+}
