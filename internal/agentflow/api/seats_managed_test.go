@@ -506,3 +506,169 @@ func TestSeatProfileDefaultCreatesTheQueueDirectory(t *testing.T) {
 		t.Fatalf("queue directory %s was not created: %v", queueDir, err)
 	}
 }
+
+// A second seat of an account that already has a live seat is refused before it starts.
+func TestSeatsManagedStartRefusesDuplicateAccount(t *testing.T) {
+	st, _ := store.Open(t.TempDir() + "/t.db")
+	defer st.Close()
+	root := t.TempDir()
+	if err := st.UpdateSettings(context.Background(), "t", map[string]string{"seat_mux": "termsvc:" + root + "/termd.sock"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, cs := range []string{"fb-1", "fb-2"} {
+		creds := filepath.Join(root, "homes", cs, ".config", "manicode")
+		if err := os.MkdirAll(creds, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		body := `{"default":{"email":"dup@example.com","name":"Dup User"}}`
+		if err := os.WriteFile(filepath.Join(creds, "credentials.json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake := &mux.Fake{}
+	defer fake.KillAll()
+	sm := &SeatManager{Store: st, Mux: func(context.Context) (mux.Multiplexer, error) { return fake, nil }, Backoff: 0}
+	for _, cs := range []string{"fb-1", "fb-2"} {
+		seat := store.Seat{Callsign: cs, Provider: "p", Command: []string{"/bin/sleep", "30"}, Workdir: t.TempDir(), Backend: "b-" + cs, Profile: "freebuff", Session: "sess-" + cs, DesiredState: "stopped"}
+		if cs == "fb-1" {
+			seat.DesiredState = "running"
+		}
+		if _, err := sm.Create(context.Background(), "local", seat); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := sm.Start(context.Background(), "local", "fb-2")
+	if err == nil {
+		t.Fatal("duplicate account not refused")
+	}
+	if !strings.Contains(err.Error(), "your paid account is in use elsewhere") {
+		t.Fatalf("refusal lacks the required text: %v", err)
+	}
+	if !strings.Contains(err.Error(), "fb-1") {
+		t.Fatalf("refusal does not name the holder: %v", err)
+	}
+	if ok, _ := fake.Has(context.Background(), "sess-2"); ok {
+		t.Fatal("a session was created for the refused seat")
+	}
+}
+
+// Different accounts both start (no false positive when emails differ).
+func TestSeatsManagedStartAllowsDifferentAccounts(t *testing.T) {
+	st, _ := store.Open(t.TempDir() + "/t.db")
+	defer st.Close()
+	root := t.TempDir()
+	if err := st.UpdateSettings(context.Background(), "t", map[string]string{"seat_mux": "termsvc:" + root + "/termd.sock"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, cs := range []string{"fb-1", "fb-2"} {
+		creds := filepath.Join(root, "homes", cs, ".config", "manicode")
+		if err := os.MkdirAll(creds, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		email := "user1@example.com"
+		if cs == "fb-2" {
+			email = "user2@example.com"
+		}
+		body := `{"default":{"email":"` + email + `","name":"User"}}`
+		if err := os.WriteFile(filepath.Join(creds, "credentials.json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fake := &mux.Fake{}
+	defer fake.KillAll()
+
+	sm := &SeatManager{Store: st, Mux: func(context.Context) (mux.Multiplexer, error) { return fake, nil }, Backoff: 0}
+
+	for _, cs := range []string{"fb-1", "fb-2"} {
+		seat := store.Seat{Callsign: cs, Provider: "p", Command: []string{"/bin/sleep", "30"}, Workdir: t.TempDir(), Backend: "b-" + cs, Profile: "freebuff", Session: "sess-" + cs, DesiredState: "stopped"}
+		if cs == "fb-1" {
+			seat.DesiredState = "running"
+		}
+		if _, err := sm.Create(context.Background(), "local", seat); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	_, err := sm.Start(context.Background(), "local", "fb-2")
+	if err != nil {
+		t.Fatalf("different accounts should both start: %v", err)
+	}
+	if ok, _ := fake.Has(context.Background(), "sess-fb-2"); !ok {
+		t.Fatal("session was not created for the second seat")
+	}
+}
+
+// A seat with no known account is not refused.
+func TestSeatsManagedStartAllowsNoAccount(t *testing.T) {
+	st, _ := store.Open(t.TempDir() + "/t.db")
+	defer st.Close()
+	root := t.TempDir()
+	if err := st.UpdateSettings(context.Background(), "t", map[string]string{"seat_mux": "termsvc:" + root + "/termd.sock"}); err != nil {
+		t.Fatal(err)
+	}
+	// No credentials file for fb-1
+
+	fake := &mux.Fake{}
+	defer fake.KillAll()
+
+	sm := &SeatManager{Store: st, Mux: func(context.Context) (mux.Multiplexer, error) { return fake, nil }, Backoff: 0}
+
+	seat := store.Seat{Callsign: "fb-1", Provider: "p", Command: []string{"/bin/sleep", "30"}, Workdir: t.TempDir(), Backend: "b-1", Profile: "freebuff", Session: "sess-1", DesiredState: "stopped"}
+	if _, err := sm.Create(context.Background(), "local", seat); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := sm.Start(context.Background(), "local", "fb-1")
+	if err != nil {
+		t.Fatalf("seat with no account should start: %v", err)
+	}
+	if ok, _ := fake.Has(context.Background(), "sess-1"); !ok {
+		t.Fatal("session was not created")
+	}
+}
+
+// A no-account seat starts alongside a live-account holder (exemption tested in required scenario).
+func TestSeatsManagedStartNoAccountBesideLiveAccount(t *testing.T) {
+	st, _ := store.Open(t.TempDir() + "/t.db")
+	defer st.Close()
+	root := t.TempDir()
+	if err := st.UpdateSettings(context.Background(), "t", map[string]string{"seat_mux": "termsvc:" + root + "/termd.sock"}); err != nil {
+		t.Fatal(err)
+	}
+	// fb-1 has an account
+	creds := filepath.Join(root, "homes", "fb-1", ".config", "manicode")
+	if err := os.MkdirAll(creds, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"default":{"email":"live@example.com","name":"Live User"}}`
+	if err := os.WriteFile(filepath.Join(creds, "credentials.json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// fb-2 has NO credentials file
+
+	fake := &mux.Fake{}
+	defer fake.KillAll()
+
+	sm := &SeatManager{Store: st, Mux: func(context.Context) (mux.Multiplexer, error) { return fake, nil }, Backoff: 0}
+
+	// Create fb-1 with account, running
+	seat1 := store.Seat{Callsign: "fb-1", Provider: "p", Command: []string{"/bin/sleep", "30"}, Workdir: t.TempDir(), Backend: "b-1", Profile: "freebuff", Session: "sess-1", DesiredState: "running"}
+	if _, err := sm.Create(context.Background(), "local", seat1); err != nil {
+		t.Fatal(err)
+	}
+	// Create fb-2 without account, stopped
+	seat2 := store.Seat{Callsign: "fb-2", Provider: "p", Command: []string{"/bin/sleep", "30"}, Workdir: t.TempDir(), Backend: "b-2", Profile: "freebuff", Session: "sess-2", DesiredState: "stopped"}
+	if _, err := sm.Create(context.Background(), "local", seat2); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start fb-2 (no account) - should succeed even though fb-1 has a live account
+	_, err := sm.Start(context.Background(), "local", "fb-2")
+	if err != nil {
+		t.Fatalf("no-account seat should start beside live-account holder: %v", err)
+	}
+	if ok, _ := fake.Has(context.Background(), "sess-2"); !ok {
+		t.Fatal("session was not created for no-account seat")
+	}
+}
