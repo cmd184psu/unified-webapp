@@ -229,10 +229,10 @@ func TestSeatsManagedAPIStartForceReachesStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	sm := &SeatManager{
-		Store:   st,
-		Mux:     func(context.Context) (mux.Multiplexer, error) { return fake, nil },
-		Backoff: 0,
-		Actor:   "t",
+		Store:       st,
+		Mux:         func(context.Context) (mux.Multiplexer, error) { return fake, nil },
+		Backoff:     0,
+		Actor:       "t",
 		PeerKeyFunc: func(name string) string { return "k" },
 	}
 	api := New(Deps{Store: st, SeatManager: sm})
