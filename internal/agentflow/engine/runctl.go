@@ -476,6 +476,42 @@ func (r *RunControl) stop(ctx context.Context, actor, project, reason string) er
 			_ = r.recordWhy(ctx, actor, "run.stop", project, eff, model.RunStopped, reason)
 			return err
 		}
+	} else {
+		// No active effort (e.g. a ready/parked effort): clear auto_start on
+		// the project's efforts so a stopped run is not restarted by the tick.
+		efforts, err := s.ListEfforts(ctx, project)
+		if err != nil {
+			_ = r.recordWhy(ctx, actor, "run.stop", project, 0, model.RunStopped, reason)
+			return err
+		}
+		cleared := false
+		var clearedID int64
+		for _, ef := range efforts {
+			if !ef.AutoStart {
+				continue
+			}
+			if ef.Status == model.EffortComplete || ef.Status == model.EffortAbandoned {
+				continue
+			}
+			off := false
+			if _, err := s.UpdateEffort(ctx, actor, ef.ID, store.EffortPatch{AutoStart: &off}); err != nil {
+				_ = r.recordWhy(ctx, actor, "run.stop", project, 0, model.RunStopped, reason)
+				return err
+			}
+			cleared = true
+			if clearedID == 0 {
+				clearedID = ef.ID
+			}
+		}
+		r.mu.Lock()
+		en := r.entry(project)
+		if cleared {
+			en.autoStartCleared = true
+			if en.effort == 0 {
+				en.effort = clearedID
+			}
+		}
+		r.mu.Unlock()
 	}
 	r.kick()
 	return r.recordWhy(ctx, actor, "run.stop", project, eff, model.RunStopped, reason)
