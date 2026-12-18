@@ -631,15 +631,11 @@ var attentionCacheStore sync.Map
 
 func (e *Engine) attentionCacheEntry() *attentionCacheEntry {
 	if c, ok := attentionCacheStore.Load(e); ok {
-		ce := c.(*attentionCacheEntry)
-		e.attentionCache.Store(ce)
-		return ce
+		return c.(*attentionCacheEntry)
 	}
 	c := &attentionCacheEntry{}
 	actual, _ := attentionCacheStore.LoadOrStore(e, c)
-	ce := actual.(*attentionCacheEntry)
-	e.attentionCache.Store(ce)
-	return ce
+	return actual.(*attentionCacheEntry)
 }
 
 func (c *attentionCacheEntry) lookup(sig int64, now time.Time) ([]AttentionItem, error, bool) {
@@ -736,16 +732,5 @@ func (e *Engine) clearAttentionCache() {
 	e.attentionCacheEntry().clear()
 }
 
-// attentionCacheFor returns the cache entry for e; an alias for attentionCacheEntry.
-func attentionCacheFor(e *Engine) *attentionCacheEntry {
-	return e.attentionCacheEntry()
-}
-
 // ClearAttentionCache is the exported form of clearAttentionCache.
 func (e *Engine) ClearAttentionCache() { e.clearAttentionCache() }
-
-// InvalidateAttentionCache is an alias for ClearAttentionCache.
-func (e *Engine) InvalidateAttentionCache() { e.clearAttentionCache() }
-
-// ClearAttention is an alias for ClearAttentionCache.
-func (e *Engine) ClearAttention() { e.clearAttentionCache() }
