@@ -177,24 +177,6 @@ func orderSharedFiles(defs []model.TaskDef) {
 	for _, d := range defs {
 		deps[d.Key] = d.DependsOn
 	}
-	reaches := func(from, to string) bool {
-		seen := map[string]bool{}
-		stack := []string{from}
-		for len(stack) > 0 {
-			k := stack[len(stack)-1]
-			stack = stack[:len(stack)-1]
-			for _, d := range deps[k] {
-				if d == to {
-					return true
-				}
-				if !seen[d] {
-					seen[d] = true
-					stack = append(stack, d)
-				}
-			}
-		}
-		return false
-	}
 	owners := map[string][]int{} // file -> indexes of the tasks that list it, in queue order
 	for i := range defs {
 		for _, f := range defs[i].FilesTouched {
@@ -206,7 +188,7 @@ func orderSharedFiles(defs []model.TaskDef) {
 	for i := range defs {
 		for _, f := range defs[i].FilesTouched {
 			for _, j := range owners[f] {
-				if j >= i || reaches(defs[i].Key, defs[j].Key) || reaches(defs[j].Key, defs[i].Key) {
+				if j >= i || reaches(deps, defs[i].Key, defs[j].Key) || reaches(deps, defs[j].Key, defs[i].Key) {
 					continue
 				}
 				defs[i].DependsOn = append(defs[i].DependsOn, defs[j].Key)
@@ -221,22 +203,6 @@ func unorderedSharedFiles(defs []model.TaskDef) error {
 	for _, d := range defs {
 		deps[d.Key] = d.DependsOn
 	}
-	reach := map[string]map[string]bool{} // task -> every task it depends on, directly or not
-	var walk func(k string) map[string]bool
-	walk = func(k string) map[string]bool {
-		if r, ok := reach[k]; ok {
-			return r
-		}
-		r := map[string]bool{}
-		reach[k] = r
-		for _, d := range deps[k] {
-			r[d] = true
-			for x := range walk(d) {
-				r[x] = true
-			}
-		}
-		return r
-	}
 	owners := map[string][]string{} // file -> the tasks that list it, in queue order
 	for _, d := range defs {
 		for _, f := range d.FilesTouched {
@@ -248,7 +214,7 @@ func unorderedSharedFiles(defs []model.TaskDef) error {
 	for _, d := range defs {
 		for _, f := range d.FilesTouched {
 			for _, other := range owners[f] {
-				if other == d.Key || walk(d.Key)[other] || walk(other)[d.Key] {
+				if other == d.Key || reaches(deps, d.Key, other) || reaches(deps, other, d.Key) {
 					continue
 				}
 				return fmt.Errorf("tasks %s and %s both list %q but neither depends on the other: order them with depends_on, or give each its own file", other, d.Key, f)
