@@ -23,6 +23,9 @@ const (
 	// ErrContext: the model ran out of context window mid-task (finish reason
 	// "length"). The host's setting is at fault, not the model.
 	ErrContext ErrClass = "context_full"
+	// ErrSeatBusy: a seat turned the stage away because it is working or resting. Nobody is
+	// at fault; the stage is re-picked later in the same attempt.
+	ErrSeatBusy ErrClass = "seat_busy"
 	// ErrDetached: the call stopped waiting but the work goes on outside this
 	// process (a seat in a terminal session that outlives a restart). The engine
 	// writes no outcome; the stage is adopted again when the process is back.
@@ -32,7 +35,7 @@ const (
 // Valid reports whether c is one of the defined classes.
 func (c ErrClass) Valid() bool {
 	switch c {
-	case ErrCredentialRejected, ErrNone, ErrRateLimit, ErrUnreachable, ErrCrash, ErrTimeout, ErrContext, ErrDetached:
+	case ErrCredentialRejected, ErrNone, ErrRateLimit, ErrUnreachable, ErrCrash, ErrTimeout, ErrContext, ErrSeatBusy, ErrDetached:
 		return true
 	}
 	return false

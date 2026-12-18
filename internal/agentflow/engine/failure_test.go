@@ -1388,3 +1388,42 @@ func TestH30_QueuedStagePastStallMinutesClearsOnChange(t *testing.T) {
 		}
 	}
 }
+
+// A seat that is busy or resting turns a stage away; the seat is not at fault and neither is the task.
+// The stage is re-picked in the SAME attempt after a short wait: no attempt is abandoned and started
+// over (each restart made a fresh worktree and a fresh stage; 47 of them in one afternoon), and no infra
+// retry is spent, however often the seat says busy.
+func TestBusySeatIsRepickedInTheSameAttemptWithoutAStrike(t *testing.T) {
+	old := seatBusyRepickAfter
+	seatBusyRepickAfter = 10 * time.Millisecond
+	t.Cleanup(func() { seatBusyRepickAfter = old })
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.candidates("global", "", "worker", "gpu/m1")
+	c.candidates("global", "", "reviewer", "gpu/m2")
+	busy := runner.Step{ErrClass: runner.ErrSeatBusy, Err: errors.New("seat fb-1 looks busy; the stage is re-picked later")}
+	c.fake.Script("worker", busy, busy, busy, busy, busy, runner.Step{Reply: workerOK, Edit: writeWork})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	c.run()
+	ctx := context.Background()
+	waitFor(t, "task passed", func() bool { return c.taskStatus() == model.StatusPassed })
+
+	if n := len(c.attempts(0)); n != 1 {
+		t.Fatalf("%d attempts: a busy seat must not abandon the attempt and start another", n)
+	}
+	ss, err := c.st.ListAttemptStages(ctx, c.attempts(0)[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	busyStages := 0
+	for _, s := range ss {
+		if s.Outcome == OutcomeInfraSeatBusy {
+			busyStages++
+		}
+	}
+	if busyStages != 5 {
+		t.Fatalf("%d stages ended infra:seat_busy, want 5 (stages %+v)", busyStages, ss)
+	}
+	if ins, err := c.st.TaskInputs(ctx, c.effort); err != nil || len(ins[0].InfraIDs) != 0 {
+		t.Fatalf("a busy seat spent infra retries %v (%v)", ins[0].InfraIDs, err)
+	}
+}

@@ -436,7 +436,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 	stage := req.Job.Stage
 	// A seat that is resting after a refusal takes no new stage until its rest ends.
 	if info := a.refusalRest(prof.TmuxSession); info != nil && a.now().Before(info.until) {
-		return runner.Result{Incomplete: true}, fmt.Errorf("seat %s is resting after a refusal until %s; the stage is re-picked: %w", prof.TmuxSession, info.until.Format(time.RFC3339), context.Canceled)
+		return runner.Result{Incomplete: true}, &runner.Error{Class: runner.ErrSeatBusy, Msg: fmt.Sprintf("seat %s is resting after a refusal until %s; the stage is re-picked", prof.TmuxSession, info.until.Format(time.RFC3339))}
 	}
 	stageResetDone := false
 	contextResetDone := false
@@ -456,7 +456,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			if ReadScreenState(prof, screen) == ScreenStateWorking {
 				// A working seat takes no task: write nothing (no block, no state) so the
 				// engine re-picks the stage later.
-				return runner.Result{Incomplete: true}, fmt.Errorf("seat %s looks busy (its screen shows a working sign); the stage is re-picked later: %w", prof.TmuxSession, context.Canceled)
+				return runner.Result{Incomplete: true}, &runner.Error{Class: runner.ErrSeatBusy, Msg: fmt.Sprintf("seat %s looks busy (its screen shows a working sign); the stage is re-picked later", prof.TmuxSession)}
 			}
 			if IdleState(prof, screen) {
 				// Before a stage, an idle seat always gets /new (D2/AC2); the

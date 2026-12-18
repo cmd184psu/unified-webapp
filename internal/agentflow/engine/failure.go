@@ -25,6 +25,10 @@ const (
 	infraBackoffCap  = 5 * time.Minute
 )
 
+// seatBusyRepickAfter is how long a stage turned away by a busy or resting seat waits before it
+// is submitted again (a variable so a test can shorten it).
+var seatBusyRepickAfter = 20 * time.Second
+
 // limitsFor is the effective limits the task status is derived with. The
 // dispatcher, the effort completion check and the failure policy must all use
 // it, or they would disagree on when a task is halted.
@@ -203,6 +207,17 @@ func (e *Engine) handleInfra(ctx context.Context, c *chain, last model.Stage) (b
 	}
 	if last.Outcome == OutcomeInfraRerouted {
 		// Its backend was retired: not a failure, so no strike and no backoff.
+		return true, e.resubmit(ctx, c, last)
+	}
+	if last.Outcome == OutcomeInfraSeatBusy {
+		// A busy or resting seat is nobody's fault and not the task's: no strike, and the attempt
+		// is kept (a cancel would abandon it and start a fresh one). The stage is submitted again
+		// after a short wait.
+		due := time.UnixMilli(last.Finished).Add(seatBusyRepickAfter)
+		if wait := due.Sub(e.deps.Clock()); wait > 0 {
+			e.advanceAfter(last.ID, wait)
+			return false, nil
+		}
 		return true, e.resubmit(ctx, c, last)
 	}
 	if last.Outcome == OutcomeInfraRateLimit {

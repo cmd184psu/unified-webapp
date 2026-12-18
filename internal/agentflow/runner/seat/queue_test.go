@@ -1136,9 +1136,9 @@ func TestQueueSeatSingleNudgeThenCancelRepick(t *testing.T) {
 	}
 }
 
-// A stage the queue adapter turns away is still a cancel (the engine re-picks it), but the error
-// says why. It used to be a bare "context canceled", and a task cycling through such cancels could
-// not be told apart from a stop or a shutdown.
+// A stage the queue adapter turns away is its own class (runner.ErrSeatBusy: the engine re-picks it in
+// the same attempt and counts nothing), and the error says why. It used to be a bare "context
+// canceled", which the engine treated as a stop and answered by abandoning the attempt.
 func TestQueueTurnedAwayStageSaysWhy(t *testing.T) {
 	a, _, queue := queueSeat(t, "react")
 	a.Profiles = func(context.Context) map[string]Profile {
@@ -1149,8 +1149,9 @@ func TestQueueTurnedAwayStageSaysWhy(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_, err := a.Run(ctx, queueReq(t, "worker"))
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("a stage turned away from a busy seat must stay a cancel, got %v", err)
+	var re *runner.Error
+	if !errors.As(err, &re) || re.Class != runner.ErrSeatBusy {
+		t.Fatalf("a stage turned away from a busy seat must be a seat_busy error, got %v", err)
 	}
 	if !strings.Contains(err.Error(), "looks busy") {
 		t.Fatalf("the error does not say why: %q", err)
