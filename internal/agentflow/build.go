@@ -31,9 +31,9 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/runner/codex"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/grok"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/muse"
+	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/openaiapi"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/opencode"
-	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/seat"
 	"cmd184psu/unified-webapp/internal/agentflow/sandbox"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
@@ -42,7 +42,8 @@ import (
 	issuetrackerstore "cmd184psu/unified-webapp/internal/issuetracker/store"
 	"cmd184psu/unified-webapp/internal/platform/config"
 	"cmd184psu/unified-webapp/internal/platform/static"
-	"cmd184psu/unified-webapp/internal/taskmaster/golane")
+	"cmd184psu/unified-webapp/internal/taskmaster/golane"
+)
 
 // goModBind is where the host's Go module cache is mounted read-only inside
 // the feedback sandbox. It sits outside the sandbox HOME, which is reserved.
@@ -217,6 +218,15 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		Actor:     "system",
 		SyncLanes: eng.SyncLanes,
 		QueueDir:  filepath.Join(dataDir, "seat-queues"),
+		// Wire the outbound peer key reader so the duplicate-account guard can
+		// query paired peers in production (R8). Mirrors api.readPeerKey.
+		PeerKeyFunc: func(name string) (string, error) {
+			b, err := os.ReadFile(filepath.Join(dataDir, "peers", filepath.Base(name)+".key"))
+			if err != nil {
+				return "", err
+			}
+			return strings.TrimSpace(string(b)), nil
+		},
 	}
 	_ = seatMgr.AdoptExisting(context.Background(), "local")
 
