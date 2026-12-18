@@ -2,6 +2,7 @@ package seat
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
@@ -28,5 +29,25 @@ func TestMessageTenTasksDistinctShapes(t *testing.T) {
 	}
 	if len(shapes) != 10 {
 		t.Fatalf("got %d distinct shapes, want 10", len(shapes))
+	}
+}
+
+func TestBuildStageMessageResultPathFirstAndLast(t *testing.T) {
+	path := "/opt/app/data/agentflow/stages/1270/queue/RESULT.json"
+	req := runner.Request{
+		Role: "worker",
+		Job:  runner.Job{Project: "demo.app", Effort: 139, Task: "T001"},
+	}
+	for i := range stageMessageVariants {
+		msg := BuildStageMessage(req, path, i)
+		if !strings.HasPrefix(msg, "the result file `"+path+"`") {
+			t.Fatalf("variant %d: message does not start with the result file path: %q", i, msg)
+		}
+		if !strings.HasSuffix(msg, "the result file `"+path+"`") {
+			t.Fatalf("variant %d: message does not end with the result file path: %q", i, msg)
+		}
+		if strings.Contains(strings.ToLower(msg), "queue file") {
+			t.Fatalf("variant %d: message mentions queue file: %q", i, msg)
+		}
 	}
 }
