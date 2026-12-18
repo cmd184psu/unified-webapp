@@ -133,6 +133,35 @@ func (e *Engine) computeAttention(ctx context.Context) ([]AttentionItem, error) 
 				Message: fmt.Sprintf("Backend %s reached its %s token cap; it rests until %s", b.Name, why, time.UnixMilli(until).UTC().Format("2006-01-02 15:04 MST"))})
 		}
 	}
+	// Models resting because they do not exist (or the account lacks access)
+	// raise one item per backend, like a metered cap.
+	rests, err := s.ModelRests(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byBackend := map[string]struct {
+		models []string
+		since  int64
+	}{}
+	for _, r := range rests {
+		if r.Reason != "model does not exist" || !time.UnixMilli(r.Until).After(now) {
+			continue
+		}
+		m := byBackend[r.Backend]
+		m.models = append(m.models, r.Model)
+		if m.since == 0 || r.Since < m.since {
+			m.since = r.Since
+		}
+		byBackend[r.Backend] = m
+	}
+	for name, m := range byBackend {
+		sort.Strings(m.models)
+		msg := fmt.Sprintf("Backend %s: model %s does not exist or you lack access; it is resting", name, m.models[0])
+		if len(m.models) > 1 {
+			msg = fmt.Sprintf("Backend %s: models %s do not exist or you lack access; they are resting", name, strings.Join(m.models, ", "))
+		}
+		out = append(out, AttentionItem{Backend: name, Kind: "model_missing", Message: msg, Since: m.since})
+	}
 	for _, p := range projects {
 		efforts, err := s.ListEfforts(ctx, p.Slug)
 		if err != nil {

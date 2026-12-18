@@ -23,6 +23,7 @@ const (
 	rateLimitRestMax  = 60 * time.Minute
 	stallRestBase     = 3 * time.Minute
 	stallRestMax      = 20 * time.Minute
+	modelMissingText  = "does not exist or you lack access"
 )
 
 // maxRateLimitRest caps a rest taken from a renewal time a provider states, so a
@@ -95,6 +96,10 @@ func (e *Engine) noteRest(ctx context.Context, stage int64, outcome string) erro
 			return gerr // a machine of your own that is slow is not being throttled
 		}
 		_, err = e.deps.Store.RestModel(ctx, st.Backend, st.Model, "stalled", stallRestBase, stallRestMax, now)
+	case OutcomeInfraCrash:
+		if strings.Contains(st.RawOutput, modelMissingText) {
+			_, err = e.deps.Store.RestModel(ctx, st.Backend, st.Model, "model does not exist", stallRestBase, stallRestMax, now)
+		}
 	default:
 		if !IsInfra(outcome) && outcome != OutcomeDiscarded {
 			_, err = e.deps.Store.ClearModelRest(ctx, st.Backend, st.Model)
