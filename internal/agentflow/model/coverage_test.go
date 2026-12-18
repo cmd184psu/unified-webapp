@@ -276,3 +276,18 @@ func TestIsModelFileMODELComponent(t *testing.T) {
 		t.Fatal("MODEL_test.go must not count as a declaring model file")
 	}
 }
+
+// internal/agentflow/schema holds the JSON schemas of model replies (roles.go, parse.go, jsonschema.go), not
+// a database schema: a task that edits it needs no declaring model file. Other schema paths still count.
+func TestOutputSchemaPackageIsNotPersistedData(t *testing.T) {
+	for _, p := range []string{"internal/agentflow/schema/jsonschema.go", "internal/agentflow/schema/roles.go", "internal/agentflow/schema/parse.go"} {
+		if isPersistedDataFile(p) {
+			t.Errorf("%s is the output-schema package, not persisted data", p)
+		}
+	}
+	for _, p := range []string{"db/schema/users.go", "internal/agentflow/store/schema.go", "schema.sql", "internal/agentflow/store/migrate_86.go"} {
+		if !isPersistedDataFile(p) {
+			t.Errorf("%s is persisted data and must still count", p)
+		}
+	}
+}

@@ -153,6 +153,10 @@ func isPersistedDataFile(p string) bool {
 	case ".sql", ".db", ".sqlite", ".sqlite3":
 		return true
 	}
+	// The output-schema package holds the JSON schemas of model replies, not a database schema.
+	if strings.HasPrefix(lower, "internal/agentflow/schema/") {
+		return false
+	}
 	segments := strings.Split(lower, "/")
 	for _, seg := range segments {
 		switch seg {
