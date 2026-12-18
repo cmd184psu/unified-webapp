@@ -631,11 +631,15 @@ var attentionCacheStore sync.Map
 
 func (e *Engine) attentionCacheEntry() *attentionCacheEntry {
 	if c, ok := attentionCacheStore.Load(e); ok {
-		return c.(*attentionCacheEntry)
+		ce := c.(*attentionCacheEntry)
+		e.attentionCache.Store(ce)
+		return ce
 	}
 	c := &attentionCacheEntry{}
 	actual, _ := attentionCacheStore.LoadOrStore(e, c)
-	return actual.(*attentionCacheEntry)
+	ce := actual.(*attentionCacheEntry)
+	e.attentionCache.Store(ce)
+	return ce
 }
 
 func (c *attentionCacheEntry) lookup(sig int64, now time.Time) ([]AttentionItem, error, bool) {
