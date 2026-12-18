@@ -719,6 +719,15 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 		if raw == "" {
 			raw = err.Error()
 		}
+		// A missing-model crash must carry the runner's error text so noteRest
+		// rests the model even when the stage also produced partial output.
+		if providerModelMissing(req, err) && !strings.Contains(raw, modelMissingText) {
+			if raw == "" {
+				raw = err.Error()
+			} else {
+				raw = raw + "\n" + err.Error()
+			}
+		}
 		fmt.Fprintf(rc.Log(), "%s: %v\n", outcome, err)
 		return StageResult{Outcome: outcome, Raw: raw, cause: err, modelUnavailable: providerModelUnavailable(req, err)}
 	}

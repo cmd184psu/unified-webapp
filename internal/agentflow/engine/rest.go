@@ -71,6 +71,16 @@ func providerModelUnavailable(req runner.Request, cause error) bool {
 	return name == expected
 }
 
+// providerModelMissing reports whether a crash is the runner saying the model does
+// not exist (or the account lacks access to it).
+func providerModelMissing(req runner.Request, cause error) bool {
+	var re *runner.Error
+	if req.Model == "" || !errors.As(cause, &re) || re.Class != runner.ErrCrash {
+		return false
+	}
+	return strings.Contains(re.Msg, modelMissingText)
+}
+
 // noteRest rests or clears the model of a stage that just ended, by its outcome.
 func (e *Engine) noteRest(ctx context.Context, stage int64, outcome string) error {
 	st, err := e.deps.Store.GetStage(ctx, stage)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -64,6 +65,9 @@ type runEntry struct {
 	// reason is why the run was last stopped by the system; cleared when the
 	// run starts again.
 	reason string
+	// autoStartCleared lists efforts whose auto_start Stop cleared, so Start
+	// can re-enable every one of them.
+	autoStartCleared []int64
 }
 
 // RunControl holds each project's run controller. States live only in memory
@@ -218,9 +222,20 @@ func (r *RunControl) Start(ctx context.Context, actor, project string) error {
 		r.mu.Unlock()
 		return nil
 	}
+	cleared := slices.Contains(en.autoStartCleared, ef.ID)
 	en.effort = ef.ID
 	en.state, en.oneShot, en.budget, en.reason = model.RunRunning, false, 0, ""
 	r.mu.Unlock()
+	if cleared {
+		on := true
+		if _, err := r.e.deps.Store.UpdateEffort(ctx, actor, ef.ID, store.EffortPatch{AutoStart: &on}); err != nil {
+			return err
+		}
+		r.mu.Lock()
+		en = r.entry(project)
+		en.autoStartCleared = slices.DeleteFunc(en.autoStartCleared, func(id int64) bool { return id == ef.ID })
+		r.mu.Unlock()
+	}
 	err = r.record(ctx, actor, "run.start", project, ef.ID, model.RunRunning)
 	r.kick()
 	return err
@@ -433,9 +448,58 @@ func (r *RunControl) stop(ctx context.Context, actor, project, reason string) er
 
 	eff := r.effortID(ctx, project)
 	if eff != 0 {
+		wasAuto := false
+		if ef, err := s.GetEffort(ctx, eff); err == nil {
+			wasAuto = ef.AutoStart
+		}
+		if wasAuto {
+			off := false
+			if _, err := s.UpdateEffort(ctx, actor, eff, store.EffortPatch{AutoStart: &off}); err != nil {
+				_ = r.recordWhy(ctx, actor, "run.stop", project, eff, model.RunStopped, reason)
+				return err
+			}
+			r.mu.Lock()
+			en := r.entry(project)
+			if !slices.Contains(en.autoStartCleared, eff) {
+				en.autoStartCleared = append(en.autoStartCleared, eff)
+			}
+			r.mu.Unlock()
+		}
 		if err := r.cancelInFlight(ctx, eff); err != nil {
 			_ = r.recordWhy(ctx, actor, "run.stop", project, eff, model.RunStopped, reason)
 			return err
+		}
+	} else {
+		// No active effort (e.g. ready efforts in the backlog): clear
+		// auto_start only on the ready efforts the AutoStartBacklog tick
+		// would actually start, and remember every cleared effort so an
+		// explicit Start can re-enable them all. Draft and queue_approved
+		// efforts keep their auto_start.
+		efforts, err := s.ListEfforts(ctx, project)
+		if err != nil {
+			_ = r.recordWhy(ctx, actor, "run.stop", project, 0, model.RunStopped, reason)
+			return err
+		}
+		var cleared []int64
+		for _, ef := range efforts {
+			if ef.Status != model.EffortReady || !ef.AutoStart {
+				continue
+			}
+			off := false
+			if _, err := s.UpdateEffort(ctx, actor, ef.ID, store.EffortPatch{AutoStart: &off}); err != nil {
+				_ = r.recordWhy(ctx, actor, "run.stop", project, 0, model.RunStopped, reason)
+				return err
+			}
+			cleared = append(cleared, ef.ID)
+		}
+		if len(cleared) > 0 {
+			r.mu.Lock()
+			en := r.entry(project)
+			en.autoStartCleared = append(en.autoStartCleared, cleared...)
+			if en.effort == 0 {
+				en.effort = cleared[0]
+			}
+			r.mu.Unlock()
 		}
 	}
 	r.kick()

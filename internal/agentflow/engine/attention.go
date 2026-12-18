@@ -763,3 +763,9 @@ func (e *Engine) clearAttentionCache() {
 
 // ClearAttentionCache is the exported form of clearAttentionCache.
 func (e *Engine) ClearAttentionCache() { e.clearAttentionCache() }
+
+// AttentionComputations reports how many times Attention has recomputed its
+// cached result. Tests use it to observe that the cache is reused.
+func (e *Engine) AttentionComputations() int {
+	return e.attentionCacheEntry().computations
+}
