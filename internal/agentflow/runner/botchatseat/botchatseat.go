@@ -51,6 +51,9 @@ const stateFile = "botchat-seat.json"
 
 // Adapter is the BotChat-seat runner.Runner.
 type Adapter struct {
+	// stateMu orders every read-modify-write of a stage's state file (Cancel and the cursor save):
+	// without it a save can write back the state it read before a cancel was written.
+	stateMu sync.Mutex
 	// Settings returns the BotChat address and the key file, read on every call so a setting
 	// or key change needs no restart. Nil reads nothing and the call fails as unreachable.
 	Settings func(context.Context) (url, keyFile string)
@@ -467,12 +470,16 @@ func (a *Adapter) Alive(_ context.Context, stageDir string) bool {
 
 // Cancel cancels the stage's BotChat task; the running call then returns as cancelled.
 func (a *Adapter) Cancel(ctx context.Context, stage int64, stageDir string) error {
+	a.stateMu.Lock()
 	st, ok := readState(stageDir)
 	if !ok {
+		a.stateMu.Unlock()
 		return nil
 	}
 	st.Cancelled = true
-	if err := writeState(stageDir, st); err != nil {
+	err := writeState(stageDir, st)
+	a.stateMu.Unlock()
+	if err != nil {
 		return err
 	}
 	a.board().Clear(stage)
@@ -487,7 +494,7 @@ func (a *Adapter) Cancel(ctx context.Context, stage int64, stageDir string) erro
 	if a.Client != nil {
 		c = a.Client(url, kf)
 	}
-	_, err := c.Transition(ctx, st.TaskID, botchat.Coordinator, "cancel", nil)
+	_, err = c.Transition(ctx, st.TaskID, botchat.Coordinator, "cancel", nil)
 	return err
 }
 
@@ -555,6 +562,8 @@ func (a *Adapter) git(ctx context.Context, dir string, args ...string) (string, 
 
 // saveCursor stores how far the room has been read, keeping a cancel written meanwhile.
 func (a *Adapter) saveCursor(stageDir string, st state) {
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
 	cur, ok := readState(stageDir)
 	if !ok || cur.TaskID != st.TaskID {
 		return // finished or replaced
