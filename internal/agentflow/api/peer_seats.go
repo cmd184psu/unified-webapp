@@ -269,7 +269,12 @@ func (a *API) peerSeatFor(ctx context.Context, s *coord.Service, cs string, fall
 			}
 		}
 	}
-	return peerSeatView{Node: a.nodeName(), Provider: fallback.Provider, Callsign: cs, Kind: string(fallback.Kind), Policy: peerSafePolicy(fallback.Policy), Status: "registered"}
+	v := peerSeatView{Node: a.nodeName(), Provider: fallback.Provider, Callsign: cs, Kind: string(fallback.Kind), Policy: peerSafePolicy(fallback.Policy), Status: "registered"}
+	if a.deps.SeatManager != nil {
+		email, _ := a.deps.SeatManager.seatAccount(ctx, cs)
+		v.AccountEmail = peerSafeText(email)
+	}
+	return v
 }
 
 func (a *API) peerSeatDelete(w http.ResponseWriter, r *http.Request) {
