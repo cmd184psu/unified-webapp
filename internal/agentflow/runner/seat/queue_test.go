@@ -901,8 +901,9 @@ func TestQueueSeatRefusedRestsAndCancels(t *testing.T) {
 	// new stage dir not needed; reuse would be cancelled. Use fresh stage dir by new req.
 	freshReq := queueReq(t, "worker")
 	o2 := get(t, runAsync(a, context.Background(), freshReq))
-	if !errors.Is(o2.err, context.Canceled) {
-		t.Fatalf("second run err = %v, want context.Canceled (resting)", o2.err)
+	var re2 *runner.Error
+	if !errors.As(o2.err, &re2) || re2.Class != runner.ErrSeatBusy {
+		t.Fatalf("second run err = %v, want a seat_busy error (resting)", o2.err)
 	}
 	if typed := fm.TypedInto(ownerSession); len(typed) != 0 {
 		t.Fatalf("a resting seat was nudged: %v", typed)
@@ -967,8 +968,9 @@ func TestQueueSeatRefusedStrikeOneRestsUntilResetTime(t *testing.T) {
 	}
 	freshReq := queueReq(t, "worker")
 	o2 := get(t, runAsync(a, context.Background(), freshReq))
-	if !errors.Is(o2.err, context.Canceled) {
-		t.Fatalf("second run err = %v, want context.Canceled (resting)", o2.err)
+	var re2 *runner.Error
+	if !errors.As(o2.err, &re2) || re2.Class != runner.ErrSeatBusy {
+		t.Fatalf("second run err = %v, want a seat_busy error (resting)", o2.err)
 	}
 	if typed := fm.TypedInto(ownerSession); len(typed) != 0 {
 		t.Fatalf("a resting seat was nudged: %v", typed)

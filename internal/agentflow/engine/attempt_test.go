@@ -666,10 +666,9 @@ func TestC6_CritiqueCleanDiff(t *testing.T) {
 	runCritiqueScenario(t, false)
 }
 
-// mergeStateFixture builds a reviewer stage whose worktree has an attempt, for
-// the R3 merge-state policy tests. It returns the context, admin git dir,
-// base commit, attempt, stage and payload.
-func mergeStateFixture(t *testing.T, c *chainRun) (context.Context, string, string, model.Attempt, model.Stage, StagePayload) {
+// mergeAttempt creates a task worktree and an open attempt for the first task
+// and returns the context, admin git dir, base commit and attempt.
+func mergeAttempt(t *testing.T, c *chainRun) (context.Context, string, string, model.Attempt) {
 	t.Helper()
 	ctx := context.Background()
 	task := c.tasks[0]
@@ -689,6 +688,14 @@ func mergeStateFixture(t *testing.T, c *chainRun) (context.Context, string, stri
 	if err != nil {
 		t.Fatal(err)
 	}
+	return ctx, admin, head.Commit, att
+}
+
+// mergeStateFixture builds a reviewer stage over a task worktree with an
+// attempt, for the R3 merge-state policy tests.
+func mergeStateFixture(t *testing.T, c *chainRun) (context.Context, string, string, model.Stage, StagePayload) {
+	t.Helper()
+	ctx, admin, commit, att := mergeAttempt(t, c)
 	hash, err := c.st.ApprovedQueueHash(ctx, c.effort)
 	if err != nil {
 		t.Fatal(err)
@@ -697,8 +704,24 @@ func mergeStateFixture(t *testing.T, c *chainRun) (context.Context, string, stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := StagePayload{Project: c.slug, Effort: c.effort, Attempt: att.ID, Stage: stg.ID, Task: task.ID, QueueHash: hash}
-	return ctx, admin, head.Commit, att, stg, p
+	p := StagePayload{Project: c.slug, Effort: c.effort, Attempt: att.ID, Stage: stg.ID, Task: att.Task, QueueHash: hash}
+	return ctx, admin, commit, stg, p
+}
+
+// countPolicyViolations returns the number of policy.violation events.
+func countPolicyViolations(t *testing.T, ctx context.Context, c *chainRun) int {
+	t.Helper()
+	evs, err := c.st.ListEvents(ctx, "stage", "", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range evs {
+		if e.Action == "policy.violation" {
+			n++
+		}
+	}
+	return n
 }
 
 // R3 (c): the engine's own in-progress merge state (MERGE_HEAD present before
@@ -706,7 +729,7 @@ func mergeStateFixture(t *testing.T, c *chainRun) (context.Context, string, stri
 func TestEngineMergeStateNotPolicyViolation(t *testing.T) {
 	c := newChainRun(t, nil, chainDefs()[:1])
 	c.mustResume()
-	ctx, admin, commit, _, stg, p := mergeStateFixture(t, c)
+	ctx, admin, commit, stg, p := mergeStateFixture(t, c)
 	if err := os.WriteFile(filepath.Join(admin, "MERGE_HEAD"), []byte(commit+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -720,14 +743,8 @@ func TestEngineMergeStateNotPolicyViolation(t *testing.T) {
 	if st.Outcome != OutcomePass {
 		t.Fatalf("outcome = %q, want %s", st.Outcome, OutcomePass)
 	}
-	evs, err := c.st.ListEvents(ctx, "stage", "", 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range evs {
-		if e.Action == "policy.violation" {
-			t.Fatal("policy.violation event recorded for engine merge state")
-		}
+	if n := countPolicyViolations(t, ctx, c); n != 0 {
+		t.Fatalf("policy.violation events = %d, want 0", n)
 	}
 }
 
@@ -736,7 +753,7 @@ func TestEngineMergeStateNotPolicyViolation(t *testing.T) {
 func TestEngineMergeStateViolationWhenNew(t *testing.T) {
 	c := newChainRun(t, nil, chainDefs()[:1])
 	c.mustResume()
-	ctx, admin, commit, _, stg, p := mergeStateFixture(t, c)
+	ctx, admin, commit, stg, p := mergeStateFixture(t, c)
 	c.fake.Script("reviewer", runner.Step{Reply: reviewPass, Edit: func(r runner.Request) error {
 		return os.WriteFile(filepath.Join(admin, "MERGE_HEAD"), []byte(commit+"\n"), 0o644)
 	}})
@@ -744,17 +761,7 @@ func TestEngineMergeStateViolationWhenNew(t *testing.T) {
 	if st.Outcome != OutcomePolicyViolation {
 		t.Fatalf("outcome = %q, want %s", st.Outcome, OutcomePolicyViolation)
 	}
-	evs, err := c.st.ListEvents(ctx, "stage", "", 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, e := range evs {
-		if e.Action == "policy.violation" {
-			found = true
-		}
-	}
-	if !found {
+	if n := countPolicyViolations(t, ctx, c); n == 0 {
 		t.Fatal("no policy.violation event recorded")
 	}
 }
