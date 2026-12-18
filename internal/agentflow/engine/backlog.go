@@ -159,10 +159,10 @@ func (e *Engine) AutoStartBacklog(ctx context.Context) error {
 			break
 		}
 		if !ef.AutoStart {
-			continue
+			continue // stop cleared this effort's auto_start
 		}
 		if e.runs.OwnerStopped(ef.Project) {
-			continue
+			continue // an owner stop persists across ticks
 		}
 		p, err := e.deps.Store.GetProject(ctx, ef.Project)
 		if err != nil {

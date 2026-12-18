@@ -197,7 +197,7 @@ func TestR6c_RunStopStaysStoppedAcrossTicks(t *testing.T) {
 	h := newHarness(t)
 	h.start()
 	h.project(t, "p")
-	_ = h.readyEffort(t, "p", 1, 1000)
+	id := h.readyEffort(t, "p", 1, 1000)
 	ctx := context.Background()
 	if err := h.st.UpdateSettings(ctx, "test", map[string]string{"min_running_efforts": "1"}); err != nil {
 		t.Fatal(err)
@@ -210,5 +210,8 @@ func TestR6c_RunStopStaysStoppedAcrossTicks(t *testing.T) {
 	}
 	if st := h.eng.Runs().State("p"); st != model.RunStopped {
 		t.Fatalf("run state = %s, want stopped", st)
+	}
+	if ef, _ := h.st.GetEffort(ctx, id); ef.AutoStart {
+		t.Fatalf("auto_start = true, want cleared")
 	}
 }

@@ -449,6 +449,7 @@ func (r *RunControl) stop(ctx context.Context, actor, project, reason string) er
 	r.mu.Lock()
 	en := r.entry(project)
 	en.state, en.oneShot, en.budget, en.reason = model.RunStopped, false, 0, reason
+	// An owner stop persists across ticks until an explicit Start.
 	en.ownerStopped = true
 	r.mu.Unlock()
 	// An Advance that read the previous state may still be submitting; wait
