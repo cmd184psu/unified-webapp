@@ -627,91 +627,108 @@ type attentionCacheEntry struct {
 	computations int
 }
 
+var attentionCacheStore sync.Map
+
 func (e *Engine) attentionCacheEntry() *attentionCacheEntry {
-	if c := e.attentionCache.Load(); c != nil {
-		return c
+	if c, ok := attentionCacheStore.Load(e); ok {
+		return c.(*attentionCacheEntry)
 	}
 	c := &attentionCacheEntry{}
-	if !e.attentionCache.CompareAndSwap(nil, c) {
-		return e.attentionCache.Load()
+	actual, _ := attentionCacheStore.LoadOrStore(e, c)
+	return actual.(*attentionCacheEntry)
+}
+
+func (c *attentionCacheEntry) lookup(sig int64, now time.Time) ([]AttentionItem, error, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.valid && sig == c.signature && now.Sub(c.at) < attentionCacheWindow {
+		return c.items, c.err, true
 	}
-	return c
+	return nil, nil, false
+}
+
+func (c *attentionCacheEntry) store(sig int64, items []AttentionItem, err error, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.at, c.signature, c.items, c.err, c.valid = now, sig, items, err, true
+	c.computations++
+}
+
+func (c *attentionCacheEntry) clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.valid = false
 }
 
 // attentionStateSignature is a cheap fingerprint of the state Attention depends
 // on; it changes when events, stages or tasks change, so the cache can drop
 // stale results without waiting for the window to expire.
-func (e *Engine) attentionStateSignature(ctx context.Context) int64 {
+func (e *Engine) attentionStateSignature(ctx context.Context) (int64, bool) {
 	var sig int64
 	row := e.deps.Store.DB().QueryRowContext(ctx, `
 		SELECT
 		  COALESCE((SELECT MAX(id) FROM events), 0) * 1000000000000 +
 		  COALESCE((SELECT MAX(id) FROM stages), 0) * 1000000000 +
-		  COALESCE((SELECT MAX(started) FROM stages), 0) / 1000 +
-		  COALESCE((SELECT MAX(finished) FROM stages), 0) / 1000 +
+		  COALESCE((SELECT MAX(started) FROM stages), 0) +
+		  COALESCE((SELECT MAX(finished) FROM stages), 0) +
 		  COALESCE((SELECT SUM(tokens) FROM stages), 0) +
 		  COALESCE((SELECT COUNT(*) FROM tasks), 0) * 1000000 +
 		  COALESCE((SELECT SUM(LENGTH(waiting_reason) + LENGTH(needs_repair_reason)) FROM tasks), 0) +
 		  COALESCE((SELECT MAX(id) FROM attempts), 0) * 1000000 +
-		  COALESCE((SELECT MAX(started) FROM attempts), 0) / 1000 +
-		  COALESCE((SELECT MAX(finished) FROM attempts), 0) / 1000 +
+		  COALESCE((SELECT MAX(started) FROM attempts), 0) +
+		  COALESCE((SELECT MAX(finished) FROM attempts), 0) +
 		  COALESCE((SELECT SUM(LENGTH(outcome) + LENGTH(fingerprint)) FROM attempts), 0) +
 		  COALESCE((SELECT COUNT(*) FROM attempts WHERE outcome <> ''), 0) * 1000 +
 		  COALESCE((SELECT MAX(id) FROM progress_log), 0) * 1000000 +
 		  COALESCE((SELECT MAX(id) FROM task_resets), 0) * 1000000 +
-		  COALESCE((SELECT MAX(at) FROM overrides), 0) / 1000 +
+		  COALESCE((SELECT MAX(at) FROM overrides), 0) +
 		  COALESCE((SELECT COUNT(*) FROM overrides), 0) +
 		  COALESCE((SELECT MAX(id) FROM efforts), 0) * 1000000 +
-		  COALESCE((SELECT MAX(updated) FROM efforts), 0) / 1000 +
+		  COALESCE((SELECT MAX(updated) FROM efforts), 0) +
 		  COALESCE((SELECT SUM(budget_tokens + budget_seconds) FROM efforts), 0) +
-		  COALESCE((SELECT MAX(updated) FROM projects), 0) / 1000 +
-		  COALESCE((SELECT MAX(updated) FROM backends), 0) / 1000 +
-		  COALESCE((SELECT MAX(since) FROM service_hold), 0) / 1000 +
+		  COALESCE((SELECT MAX(updated) FROM projects), 0) +
+		  COALESCE((SELECT MAX(updated) FROM backends), 0) +
+		  COALESCE((SELECT MAX(since) FROM service_hold), 0) +
 		  COALESCE((SELECT MAX(last_ok) FROM peers), 0) +
-		  COALESCE((SELECT MAX(updated) FROM peer_results), 0) / 1000 +
+		  COALESCE((SELECT MAX(updated) FROM peer_results), 0) +
 		  COALESCE((SELECT MAX(observed) FROM peer_result_mirrors), 0) +
 		  COALESCE((SELECT MAX(id) FROM baselines), 0) * 1000000 +
 		  COALESCE((SELECT MAX(id) FROM infra_retries), 0) * 1000000`)
-	_ = row.Scan(&sig)
-	return sig
+	if err := row.Scan(&sig); err != nil {
+		return 0, false
+	}
+	return sig, true
 }
 
 // Attention returns the cached result when it is younger than
 // attentionCacheWindow and the underlying state is unchanged, and recomputes
 // it otherwise. The cache is cleared when an item is resolved.
 func (e *Engine) Attention(ctx context.Context) ([]AttentionItem, error) {
-	now := e.deps.Clock()
-	sig := e.attentionStateSignature(ctx)
+	sig, ok := e.attentionStateSignature(ctx)
 	c := e.attentionCacheEntry()
-	c.mu.Lock()
-	if c.valid && sig == c.signature && now.Sub(c.at) < attentionCacheWindow {
-		items := c.items
-		err := c.err
-		c.mu.Unlock()
-		return items, err
+	if ok {
+		if items, err, hit := c.lookup(sig, e.deps.Clock()); hit {
+			return items, err
+		}
+	} else {
+		c.clear()
 	}
-	c.mu.Unlock()
-
 	items, err := e.computeAttention(ctx)
-
-	c.mu.Lock()
-	c.at = e.deps.Clock()
-	c.signature = sig
-	c.items = items
-	c.err = err
-	c.valid = true
-	c.computations++
-	c.mu.Unlock()
+	if ok {
+		c.store(sig, items, err, e.deps.Clock())
+	}
 	return items, err
 }
 
 // clearAttentionCache drops the cached Attention result so the next call
 // recomputes. Call it when an attention item is resolved.
 func (e *Engine) clearAttentionCache() {
-	c := e.attentionCacheEntry()
-	c.mu.Lock()
-	c.valid = false
-	c.mu.Unlock()
+	e.attentionCacheEntry().clear()
+}
+
+// attentionCacheFor returns the cache entry for e; an alias for attentionCacheEntry.
+func attentionCacheFor(e *Engine) *attentionCacheEntry {
+	return e.attentionCacheEntry()
 }
 
 // ClearAttentionCache is the exported form of clearAttentionCache.

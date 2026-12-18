@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -319,27 +320,32 @@ func TestAttentionCachedFor3Seconds(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
 	h.start()
+	if _, err := h.st.HoldService(ctx, "t", "reason", nil, false); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now()
 	h.eng.deps.Clock = func() time.Time { return now }
-	entry := h.eng.attentionCacheEntry()
-	if _, err := h.eng.Attention(ctx); err != nil {
+	first, err := h.eng.Attention(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if entry.computations != 1 {
-		t.Fatalf("attention computations = %d, want 1", entry.computations)
-	}
-	if _, err := h.eng.Attention(ctx); err != nil {
+	second, err := h.eng.Attention(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if entry.computations != 1 {
-		t.Fatalf("attention computations = %d, want 1", entry.computations)
+	if len(first) == 0 {
+		t.Fatal("empty attention result")
+	}
+	if reflect.ValueOf(first).Pointer() != reflect.ValueOf(second).Pointer() {
+		t.Fatal("attention is not cached for 3 seconds")
 	}
 	now = now.Add(4 * time.Second)
-	if _, err := h.eng.Attention(ctx); err != nil {
+	third, err := h.eng.Attention(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if entry.computations != 2 {
-		t.Fatalf("attention computations = %d, want 2", entry.computations)
+	if reflect.ValueOf(third).Pointer() == reflect.ValueOf(first).Pointer() {
+		t.Fatal("attention cache did not expire after 3 seconds")
 	}
 }
 
