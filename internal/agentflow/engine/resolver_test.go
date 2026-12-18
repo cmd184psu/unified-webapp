@@ -195,8 +195,12 @@ func TestFR4_AnUnpassedTasksFileIsRefusedAndTheFindingIsParkedOnIt(t *testing.T)
 	for _, autoAllow := range []string{"off", "on"} {
 		t.Run("auto_allow_files "+autoAllow, func(t *testing.T) {
 			defs := chainDefs()[:2]
+			defs[1].DependsOn = nil // T2 is unrelated to T1, so it still owns the file
 			defs[1].FilesTouched = []string{"src/extra.go"}
 			c := newChainRun(t, nil, defs)
+			if err := c.st.SetNeedsRepair(ctx, c.tasks[1].ID, "held for the test"); err != nil {
+				t.Fatal(err)
+			}
 			c.addBackend("big", 2, false, false, "claude-sonnet-5-5")
 			c.candidates("global", "", "resolver", "big/claude-sonnet-5-5")
 			c.setLimits(map[string]string{"resolver_mode": "auto", "auto_allow_files": autoAllow})
@@ -256,6 +260,92 @@ func TestFR4_AnUnpassedTasksFileIsRefusedAndTheFindingIsParkedOnIt(t *testing.T)
 	}
 }
 
+// R4: when the unfinished task that lists a file depends on the needing task,
+// directly or through another task, the file is allowed automatically: it is added
+// to the needing task's files_touched and nothing is parked.
+func TestResolverR4_ADependentOwnersFileIsAllowedAutomatically(t *testing.T) {
+	ctx := context.Background()
+	allow := `{"decision":"allow_files","reason":"the finding needs the helper","evidence":["src/extra.go:1"],"finding":"the helper is missing","files":[{"path":"src/extra.go","reason":"helper"}]}`
+	cases := []struct {
+		name string
+		defs func() []model.TaskDef
+	}{
+		{"direct", func() []model.TaskDef {
+			defs := chainDefs()[:2]
+			defs[1].FilesTouched = []string{"src/extra.go"}
+			return defs
+		}},
+		{"through a third task", func() []model.TaskDef {
+			defs := chainDefs()
+			defs[2].DependsOn = []string{"T2"}
+			defs[2].FilesTouched = []string{"src/extra.go"}
+			return defs
+		}},
+	}
+	for _, mode := range []string{"advise", "auto"} {
+		for _, tc := range cases {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				c := newChainRun(t, nil, tc.defs())
+				c.addBackend("big", 2, false, false, "claude-sonnet-5-5")
+				c.candidates("global", "", "resolver", "big/claude-sonnet-5-5")
+				c.setLimits(map[string]string{"resolver_mode": mode})
+				for i := 0; i < 6; i++ {
+					c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork})
+				}
+				c.fake.Script("reviewer", runner.Step{Reply: reviewPhasePlayers1}, runner.Step{Reply: reviewPhasePlayers2}, runner.Step{Reply: allow})
+				for i := 0; i < 6; i++ {
+					c.fake.Script("reviewer", runner.Step{Reply: reviewPhasePlayers1})
+				}
+				c.run()
+				waitFor(t, "the file to be allowed to T1", func() bool {
+					tk, _ := c.st.GetTask(ctx, c.tasks[0].ID)
+					for _, f := range tk.FilesTouched {
+						if f == "src/extra.go" {
+							return true
+						}
+					}
+					return false
+				})
+				waitFor(t, "the task to retry after the file was allowed", func() bool {
+					return len(c.attempts(0)) >= 3
+				})
+				tk, _ := c.st.GetTask(ctx, c.tasks[0].ID)
+				if strings.Contains(tk.WaitingReason, "parked on") || strings.Contains(tk.WaitingReason, "advises allow_files") {
+					t.Fatalf("waiting reason = %q, want the file allowed automatically", tk.WaitingReason)
+				}
+				if evs, err := c.eng.effortEvents(ctx, c.effort, eventTaskDeferred); err != nil || len(evs) != 0 {
+					t.Fatalf("deferred events = %+v %v, want none", evs, err)
+				}
+				owner, _ := c.st.GetTask(ctx, c.tasks[len(c.tasks)-1].ID)
+				if strings.Contains(owner.Prompt, "Deferred from") {
+					t.Fatalf("the finding was parked on %s: %q", owner.Key, owner.Prompt)
+				}
+			})
+		}
+	}
+}
+
+// R4: when the needing task depends on the owner, the file still parks on the owner.
+func TestResolverR4_NeedingTaskDependingOnOwnerStillParks(t *testing.T) {
+	ctx := context.Background()
+	defs := chainDefs()[:2]
+	defs[0].DependsOn = []string{"T2"}
+	defs[1].DependsOn = nil
+	defs[1].FilesTouched = []string{"src/extra.go"}
+	c := newChainRun(t, nil, defs)
+	ef, err := c.st.GetEffort(ctx, c.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, file, err := c.eng.unpassedFileOwner(ctx, ef, c.tasks[0], []schema.NeededFile{{Path: "src/extra.go"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if owner.Key != "T2" || file != "src/extra.go" {
+		t.Fatalf("owner = %q %q, want T2 src/extra.go parked", owner.Key, file)
+	}
+}
+
 // A passed task's files are settled work: a later task may take one.
 func TestFR4_APassedTasksFileDoesNotBlockARuling(t *testing.T) {
 	ctx := context.Background()
@@ -309,6 +399,11 @@ func TestAF13_AutoModeAllowFilesFreeIsAppliedOwnedIsHeld(t *testing.T) {
 	allow := `{"decision":"allow_files","reason":"needs another file","evidence":["a.go:1"],"files":[{"path":"src/extra.go","reason":"helper"}]}`
 	run := func(t *testing.T, defs []model.TaskDef) *chainRun {
 		c := newChainRun(t, nil, defs)
+		if len(c.tasks) > 1 {
+			if err := c.st.SetNeedsRepair(ctx, c.tasks[1].ID, "held for the test"); err != nil {
+				t.Fatal(err)
+			}
+		}
 		c.addBackend("big", 2, false, false, "claude-sonnet-5-5")
 		c.candidates("global", "", "resolver", "big/claude-sonnet-5-5")
 		c.setLimits(map[string]string{"resolver_mode": "auto"})
@@ -331,6 +426,7 @@ func TestAF13_AutoModeAllowFilesFreeIsAppliedOwnedIsHeld(t *testing.T) {
 	})
 	t.Run("a file another task owns is held", func(t *testing.T) {
 		defs := chainDefs()[:2]
+		defs[1].DependsOn = nil // T2 is unrelated to T1
 		defs[1].FilesTouched = []string{"src/extra.go"}
 		c := run(t, defs)
 		waitFor(t, "the held advice", func() bool {

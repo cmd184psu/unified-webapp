@@ -13,6 +13,46 @@ import (
 
 const workerNeedsState = `{"summary":"ported the truce step; the state needs a field","files_changed":["src/rules/truce.go"],"learnings":[],"needs_files":[{"path":"src/game/state.go","reason":"the truce needs a TruceTurns field on State"}]}`
 
+// R4: a worker that needs a file listed by a task that depends on it has the file
+// allowed automatically, without the owner and with nothing parked.
+func TestAF13_NeedsFilesOfADependentOwnerAreAllowedAutomatically(t *testing.T) {
+	ctx := context.Background()
+	defs := []model.TaskDef{
+		{Key: "T005", Phase: "P", Title: "port the truce", Prompt: "Port the truce into `src/rules/truce.go`.",
+			Acceptance: []string{"ok"}, FilesTouched: []string{"src/rules/truce.go"}},
+		{Key: "T006", Phase: "P", Title: "save truce", Prompt: "Save the truce in `src/game/state.go`.",
+			Acceptance: []string{"ok"}, DependsOn: []string{"T005"}, FilesTouched: []string{"src/game/state.go"}},
+	}
+	c := newChainRun(t, nil, defs)
+	c.fake.Script("worker", runner.Step{Reply: workerNeedsState, Edit: func(r runner.Request) error {
+		if err := os.MkdirAll(filepath.Join(r.Workdir, "src/rules"), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(r.Workdir, "src/rules/truce.go"), []byte("package rules\n"), 0o644)
+	}}, runner.Step{Reply: workerOK, Edit: func(r runner.Request) error {
+		if err := os.MkdirAll(filepath.Join(r.Workdir, "src/game"), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(r.Workdir, "src/game/state.go"), []byte("package game\n"), 0o644); err != nil {
+			return err
+		}
+		return writeWork(r)
+	}}, runner.Step{Reply: workerOK, Edit: writeWork})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass}, runner.Step{Reply: reviewPass})
+	c.run()
+	c.waitComplete()
+	tk, _ := c.st.GetTask(ctx, c.tasks[0].ID)
+	if strings.Join(tk.FilesTouched, ",") != "src/rules/truce.go,src/game/state.go" {
+		t.Fatalf("files_touched = %v, want src/game/state.go added automatically", tk.FilesTouched)
+	}
+	if n := len(c.attempts(0)); n != 2 {
+		t.Fatalf("attempts = %d, want 2 (allowed and retried without the owner)", n)
+	}
+	if evs, err := c.eng.effortEvents(ctx, c.effort, eventTaskDeferred); err != nil || len(evs) != 0 {
+		t.Fatalf("deferred events = %+v %v, want none", evs, err)
+	}
+}
+
 // AF-13 (fs3-engine/10, T005): a worker that needs a file outside its list says so; the task
 // stops as needs_input with the file and reason (no second model is tried, nothing is
 // exhausted), and allowing it adds the file to files_touched and retries in the same worktree.

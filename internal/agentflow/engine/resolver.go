@@ -243,8 +243,10 @@ func (e *Engine) resolveTask(ctx context.Context, proj store.Project, ef model.E
 	if out.Decision != "escalate" && ((!auto && !autoApplyAllow) || holdAllow) {
 		// An allow_files ruling for a file another task that has not passed lists never
 		// widens this task: the finding is parked on the task that owns the file (FR4, AC4).
+		// A task that depends on this one cannot finish first, so its file is allowed
+		// automatically (R4).
 		if out.Decision == "allow_files" {
-			owner, file, err := e.unpassedFileOwner(ctx, ef, t, out.Files)
+			owner, file, dependent, err := e.fileOwnerForAllow(ctx, ef, t, out.Files)
 			if err != nil {
 				return err
 			}
@@ -254,6 +256,9 @@ func (e *Engine) resolveTask(ctx context.Context, proj store.Project, ef model.E
 				}
 				return e.noteEffort(ctx, SystemActor, eventTaskResolved, ef.ID, resolvedEvent{Task: t.Key, Decision: out.Decision, Reason: out.Reason, Stage: st.ID,
 					AfterAttempt: last.ID, Model: st.Model, Backend: st.Backend, Advised: true})
+			}
+			if dependent {
+				return e.applyResolution(ctx, ef, t, last, st, out)
 			}
 		}
 		// advise (the default): record the decision for the owner; the task stays halted
@@ -341,7 +346,8 @@ func (e *Engine) applyResolution(ctx context.Context, ef model.Effort, t model.T
 		// A file another task that has not passed lists is that task's work: this ruling
 		// can not widen its task to it. The finding is parked on the task that owns the
 		// file, and the decision stays advice, so applying it again refuses the same way.
-		owner, file, err := e.unpassedFileOwner(ctx, ef, t, out.Files)
+		// A task that depends on this one cannot finish first, so its file is allowed (R4).
+		owner, file, _, err := e.fileOwnerForAllow(ctx, ef, t, out.Files)
 		if err != nil {
 			return err
 		}
@@ -542,10 +548,16 @@ func resolverFiles(out schema.ResolverOut) []string {
 	return files
 }
 
-// unpassedFileOwner is the first task other than t that has not passed and lists
-// one of files, with the file it lists (FR4, AC4). The zero task means no other
-// task of the effort has not passed with that file.
-func (e *Engine) unpassedFileOwner(ctx context.Context, ef model.Effort, t model.Task, files []schema.NeededFile) (model.Task, string, error) {
+// fileOwner is an unpassed task other than t that lists one of the needed files.
+type fileOwner struct {
+	task      model.Task
+	file      string
+	dependent bool // task depends on t, directly or through others
+}
+
+// unpassedFileOwners lists the tasks other than t that have not passed and list
+// one of files, each with the file it lists (FR4, AC4).
+func (e *Engine) unpassedFileOwners(ctx context.Context, ef model.Effort, t model.Task, files []schema.NeededFile) ([]fileOwner, error) {
 	paths := map[string]bool{}
 	for _, f := range files {
 		if p := strings.TrimPrefix(strings.TrimSpace(f.Path), "./"); p != "" {
@@ -553,28 +565,63 @@ func (e *Engine) unpassedFileOwner(ctx context.Context, ef model.Effort, t model
 		}
 	}
 	if len(paths) == 0 {
-		return model.Task{}, "", nil
+		return nil, nil
 	}
 	tasks, err := e.deps.Store.ListTasks(ctx, ef.ID)
 	if err != nil {
-		return model.Task{}, "", err
+		return nil, err
 	}
 	status, err := e.TaskStatuses(ctx, ef.Project, ef.ID)
 	if err != nil {
-		return model.Task{}, "", err
+		return nil, err
 	}
-
+	deps := map[string][]string{}
+	for _, o := range tasks {
+		deps[o.Key] = o.DependsOn
+	}
+	var out []fileOwner
 	for _, o := range tasks {
 		if o.ID == t.ID || status[o.Key] == model.StatusPassed {
 			continue
 		}
 		for _, f := range o.FilesTouched {
 			if p := strings.TrimPrefix(strings.TrimSpace(f), "./"); paths[p] {
-				return o, p, nil
+				out = append(out, fileOwner{task: o, file: p, dependent: reaches(deps, o.Key, t.Key)})
+				break
 			}
 		}
 	}
-	return model.Task{}, "", nil
+	return out, nil
+}
+
+// unpassedFileOwner is the first task other than t that has not passed and lists
+// one of files, with the file it lists (FR4, AC4). The zero task means no other
+// task of the effort has not passed with that file.
+func (e *Engine) unpassedFileOwner(ctx context.Context, ef model.Effort, t model.Task, files []schema.NeededFile) (model.Task, string, error) {
+	owners, err := e.unpassedFileOwners(ctx, ef, t, files)
+	if err != nil || len(owners) == 0 {
+		return model.Task{}, "", err
+	}
+	return owners[0].task, owners[0].file, nil
+}
+
+// fileOwnerForAllow finds the unpassed file owner that blocks an allow_files
+// ruling for t: the first that does not depend on t. When every owner depends on
+// t (directly or through others), the zero task and dependent true are returned:
+// such an owner cannot finish first, so its file is allowed to t automatically.
+func (e *Engine) fileOwnerForAllow(ctx context.Context, ef model.Effort, t model.Task, files []schema.NeededFile) (model.Task, string, bool, error) {
+	owners, err := e.unpassedFileOwners(ctx, ef, t, files)
+	if err != nil {
+		return model.Task{}, "", false, err
+	}
+	dependent := false
+	for _, o := range owners {
+		if !o.dependent {
+			return o.task, o.file, false, nil
+		}
+		dependent = true
+	}
+	return model.Task{}, "", dependent, nil
 }
 
 // deferredFinding is one reviewer finding parked on another task: the task it was

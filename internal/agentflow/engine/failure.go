@@ -11,6 +11,7 @@ import (
 
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/schema"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
@@ -100,6 +101,26 @@ func (e *Engine) failAttempt(ctx context.Context, c *chain, f Failure) error {
 			return nil
 		}
 		return err
+	}
+	// R4: a needed file whose only unfinished owners depend on this task cannot be done
+	// by them first, so allow it without the owner.
+	if outcome == model.OutcomeBlocked {
+		if nf := neededFiles(f.Stage, c.task); len(nf) > 0 {
+			var allow []string
+			for _, n := range nf {
+				owner, _, dependent, err := e.fileOwnerForAllow(ctx, c.eff, c.task, []schema.NeededFile{n})
+				if err == nil && owner.ID == 0 && dependent {
+					allow = append(allow, n.Path)
+				}
+			}
+			if len(allow) > 0 {
+				allowed, err := e.AllowFiles(ctx, SystemActor, c.task.ID, allow)
+				if err == nil {
+					_ = e.noteEffort(ctx, SystemActor, "auto_allow_files", c.eff.ID, map[string]any{"task": c.task.Key, "files": allowed, "dependent_owner": true})
+					return nil
+				}
+			}
+		}
 	}
 	// AF-17 auto-allow files: if the task stopped on needs_files and every
 	// requested path is safe, allow them and retry in the same worktree.
