@@ -158,6 +158,9 @@ func (e *Engine) AutoStartBacklog(ctx context.Context) error {
 		if running >= set.MinRunningEfforts {
 			break
 		}
+		if !ef.AutoStart {
+			continue // stop cleared this effort's auto_start
+		}
 		p, err := e.deps.Store.GetProject(ctx, ef.Project)
 		if err != nil {
 			errs = append(errs, err)
