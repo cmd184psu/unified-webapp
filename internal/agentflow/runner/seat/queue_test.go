@@ -85,7 +85,7 @@ func TestQueueSeatIsNudgedAndReports(t *testing.T) {
 	typed := strings.Join(fm.TypedInto(ownerSession), "|")
 	want := regexp.MustCompile(`^check your queue \(\d\d:\d\d:\d\d\) ` + regexp.QuoteMeta(st.Result) + `\|<Enter>\|<Enter>$`)
 	if !want.MatchString(typed) {
-		t.Fatalf("typed %q, want %v", typed, want)
+		t.Fatalf("nudge missing RESULT.json path")
 	}
 	if got := readFile(t, queue); got != "# The owner's brief\n\nKeep this.\n" {
 		t.Fatalf("queue file after the stage = %q: the block must go and the owner's text stay", got)

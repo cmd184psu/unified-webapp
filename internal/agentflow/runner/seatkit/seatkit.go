@@ -5,10 +5,13 @@
 package seatkit
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+
+	"cmd184psu/unified-webapp/internal/agentflow/model"
 )
 
 // Report statuses.
@@ -42,6 +45,8 @@ type Report struct {
 	Learnings    []string `json:"learnings,omitempty"`
 	// NoChangesReason says the files already satisfied the task.
 	NoChangesReason string `json:"no_changes_reason,omitempty"`
+	// Regression is the Go regression proof a worker supplies for runner-owned red/base and green/head checks.
+	Regression *model.RegressionProof `json:"regression,omitempty"`
 	// Reviewer fields: the verdict JSON the engine already expects.
 	Verdict      string  `json:"verdict,omitempty"`
 	Issues       []Issue `json:"issues,omitempty"`
@@ -101,8 +106,40 @@ func ParseReport(b []byte) (Report, error) {
 	}
 	r.Status = strings.ToLower(strings.TrimSpace(r.Status))
 
+	// blocked may be a JSON boolean: false becomes empty, true becomes "true".
+	// Any other non-string type is an error.
+	if rawBlocked, ok := raw["blocked"]; ok {
+		trimmed := bytes.TrimSpace(rawBlocked)
+		switch {
+		case len(trimmed) > 0 && trimmed[0] == '"':
+			var s string
+			if err := json.Unmarshal(trimmed, &s); err != nil {
+				return r, fmt.Errorf("seat report: blocked must be a string or boolean")
+			}
+			r.Blocked = s
+		case bytes.Equal(trimmed, []byte("true")):
+			r.Blocked = "true"
+		case bytes.Equal(trimmed, []byte("false")):
+			r.Blocked = ""
+		default:
+			return r, fmt.Errorf("seat report: blocked must be a string or boolean")
+		}
+	}
+
 	// Restore the full report from bytes so unknown fields and the output key survive.
-	if err := json.Unmarshal(b, &r); err != nil {
+	// Strip "blocked" first so a boolean value does not break the struct unmarshal.
+	rest := make(map[string]json.RawMessage, len(raw))
+	for k, v := range raw {
+		if k == "blocked" {
+			continue
+		}
+		rest[k] = v
+	}
+	restBytes, err := json.Marshal(rest)
+	if err != nil {
+		return r, fmt.Errorf("seat report is not JSON: %w", err)
+	}
+	if err := json.Unmarshal(restBytes, &r); err != nil {
 		return r, fmt.Errorf("seat report is not JSON: %w", err)
 	}
 	r.Status = strings.ToLower(strings.TrimSpace(r.Status))
@@ -138,6 +175,9 @@ func Final(role string, r Report) (string, error) {
 		}
 		if r.NoChangesReason != "" {
 			w["no_changes_reason"] = r.NoChangesReason
+		}
+		if r.Regression != nil {
+			w["regression"] = r.Regression
 		}
 		out = w
 	case "reviewer":
