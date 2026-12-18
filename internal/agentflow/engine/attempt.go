@@ -683,6 +683,16 @@ func (e *Engine) policedStage(ctx context.Context, rc golane.RunContext, st mode
 			return fail(fmt.Errorf("prepare merger conflict: %w", err))
 		}
 	}
+	// The engine may legitimately have a merge in progress in this worktree
+	// (base refresh / conflict repair). Capture whether MERGE_HEAD existed
+	// before the snapshot; that state pre-existed, so it is not a model
+	// policy violation even if the model touches it.
+	adminDir, aerr := g.AdminGitDir(ctx, proj.RepoPath, att.Worktree)
+	if aerr != nil {
+		return fail(aerr)
+	}
+	_, merr := os.Stat(filepath.Join(adminDir, "MERGE_HEAD"))
+	mergeHeadExisted := merr == nil
 	snap, err := g.Snapshot(ctx, proj.RepoPath, att.Worktree)
 	if err != nil {
 		return fail(err)
@@ -696,6 +706,16 @@ func (e *Engine) policedStage(ctx context.Context, rc golane.RunContext, st mode
 	viols, err := g.DetectAndRevert(context.WithoutCancel(ctx), snap)
 	if err != nil {
 		return fail(fmt.Errorf("revert policy violation: %w", err))
+	}
+	if mergeHeadExisted {
+		filtered := make([]gitsvc.Violation, 0, len(viols))
+		for _, v := range viols {
+			if v.Kind == gitsvc.ViolationMerge {
+				continue
+			}
+			filtered = append(filtered, v)
+		}
+		viols = filtered
 	}
 	if len(viols) > 0 {
 		if err := e.auditViolations(context.WithoutCancel(ctx), st, viols); err != nil {
