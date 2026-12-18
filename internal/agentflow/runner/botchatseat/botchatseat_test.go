@@ -442,3 +442,39 @@ func isDetached(err error) bool {
 	var re *runner.Error
 	return errors.As(err, &re) && re.Class == runner.ErrDetached
 }
+
+// Cancel and the poll loop's cursor save both read the state file, change it and write it back. Without
+// one lock around each, a save that read the file before Cancel wrote it writes the old state back and
+// the cancel is lost: the call then ends as detached instead of cancelled, and only under load, which
+// made TestCancelEndsTheCallAsCancelled fail in verify while the machine was busy.
+func TestCancelSurvivesAConcurrentCursorSave(t *testing.T) {
+	a := &Adapter{}
+	for i := 0; i < 300; i++ {
+		dir := t.TempDir()
+		if err := writeState(dir, state{TaskID: "TASK-1"}); err != nil {
+			t.Fatal(err)
+		}
+		stop := make(chan struct{})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for n := 0; ; n++ {
+				select {
+				case <-stop:
+					return
+				default:
+					a.saveCursor(dir, state{TaskID: "TASK-1", Cursor: int64(n)})
+				}
+			}
+		}()
+		time.Sleep(time.Duration(i%5) * 100 * time.Microsecond)
+		if err := a.Cancel(context.Background(), 1, dir); err != nil {
+			t.Fatal(err)
+		}
+		close(stop)
+		<-done
+		if cur, ok := readState(dir); !ok || !cur.Cancelled {
+			t.Fatalf("round %d: the cancel was lost to a concurrent cursor save (state %+v)", i, cur)
+		}
+	}
+}
