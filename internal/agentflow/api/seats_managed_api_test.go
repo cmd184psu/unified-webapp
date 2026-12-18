@@ -213,3 +213,62 @@ func TestSeatsManagedAPILoginRoute(t *testing.T) {
 		t.Fatalf("an unknown seat = %d, want 404", code)
 	}
 }
+
+// The start route forwards the force query parameter to SeatManager.Start so a stuck peer
+// (unreachable) does not block a forced start (AC16 / R8 force path).
+func TestSeatsManagedAPIStartForceReachesStart(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	fake := &mux.Fake{}
+	t.Cleanup(func() { fake.KillAll() })
+	// An enabled but unreachable peer: Start refuses unless force is passed through.
+	if err := st.UpsertPeer(context.Background(), store.Peer{Name: "p1", BaseURL: "http://127.0.0.1:1", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	sm := &SeatManager{
+		Store:       st,
+		Mux:         func(context.Context) (mux.Multiplexer, error) { return fake, nil },
+		Backoff:     0,
+		Actor:       "t",
+		PeerKeyFunc: func(name string) string { return "k" },
+	}
+	api := New(Deps{Store: st, SeatManager: sm})
+	m := http.NewServeMux()
+	api.Register(m)
+
+	// Give the seat a known account (login file in the termd-style homes dir) so the
+	// duplicate-account guard runs and consults peers.
+	root := t.TempDir()
+	homes := filepath.Join(root, "homes")
+	if err := os.MkdirAll(filepath.Join(homes, "cs", ".config", "manicode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cred := []byte("{\"default\":{\"email\":\"u@example.com\",\"name\":\"U\"}}")
+	if err := os.WriteFile(filepath.Join(homes, "cs", ".config", "manicode", "credentials.json"), cred, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateSettings(context.Background(), "t", map[string]string{"seat_mux": "termsvc:" + filepath.Join(root, "termd.sock")}); err != nil {
+		t.Fatal(err)
+	}
+
+	seat := store.Seat{Callsign: "cs", Provider: "p", Command: []string{"/bin/sleep", "30"}, Workdir: t.TempDir(), Backend: "b", Profile: "freebuff", Session: "sess", DesiredState: "stopped", Node: "local"}
+	code, raw := managedRequest(t, m, "POST", "/api/seats/managed", seat)
+	if code != http.StatusCreated {
+		t.Fatalf("create = %d %s", code, raw)
+	}
+
+	// Without force the unreachable peer refuses the start.
+	code, _ = managedRequest(t, m, "POST", "/api/seats/managed/cs/start?node=local", nil)
+	if code == http.StatusOK {
+		t.Fatal("start without force should be refused when peer is unreachable")
+	}
+
+	// With force the API must pass force through to SeatManager.Start so the start is allowed.
+	code, _ = managedRequest(t, m, "POST", "/api/seats/managed/cs/start?node=local&force=true", nil)
+	if code != http.StatusOK {
+		t.Fatalf("force query parameter did not reach SeatManager.Start")
+	}
+}

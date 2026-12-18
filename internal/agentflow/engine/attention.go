@@ -728,7 +728,10 @@ func (e *Engine) attentionStateSignature(ctx context.Context) (int64, bool) {
 		  COALESCE((SELECT MAX(updated) FROM peer_results), 0) +
 		  COALESCE((SELECT MAX(observed) FROM peer_result_mirrors), 0) +
 		  COALESCE((SELECT MAX(id) FROM baselines), 0) * 1000000 +
-		  COALESCE((SELECT MAX(id) FROM infra_retries), 0) * 1000000`)
+		  COALESCE((SELECT MAX(id) FROM infra_retries), 0) * 1000000 +
+		  COALESCE((SELECT COUNT(*) FROM model_rest), 0) * 1000 +
+		  COALESCE((SELECT MAX(since) FROM model_rest), 0) +
+		  COALESCE((SELECT MAX(until) FROM model_rest), 0)`)
 	if err := row.Scan(&sig); err != nil {
 		return 0, false
 	}
