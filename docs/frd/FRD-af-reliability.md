@@ -1,6 +1,6 @@
 # Mini-FRD: AgentFlow reliability, the fixes that stop the manual nudging and the wasted retries
 
-Status: **DRAFT for owner review (2026-12-17).** Effort 138. These are the items left over from effort 137 after the owner dropped the tmux removal (it stays for another day). Nothing here removes tmux and nothing here touches the Freebuff account and home redesign (docs/frd/FRD-af-cluster-seats.md FR-17 and FR-18).
+Status: **DRAFT for owner review (2026-12-17).** Effort 138. These are the items left over from effort 137 after the owner dropped the tmux removal (it stays for another day). **Update 2026-12-18:** R2 (busy seat), R4 (file claimed from a dependent task) and the compiler rename rule were written by hand while effort 138 was stalled on the very bugs they fix, and are merged and deployed (fc78abab, 8ed83e53, 2f3c7c0c, each with its test). The replacement effort (RELIAB2) carries R1, R3 and R5 to R8. A correction to R2: a busy seat was never counted as a strike (infra:cancel counts nothing); the damage was that the engine read the cancel as a stop and abandoned the attempt, starting a fresh one each time, and the fix is the new outcome infra:seat_busy that keeps the attempt. Nothing here removes tmux and nothing here touches the Freebuff account and home redesign (docs/frd/FRD-af-cluster-seats.md FR-17 and FR-18).
 
 ## 1. Goal
 
