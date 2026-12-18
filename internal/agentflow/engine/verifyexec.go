@@ -208,6 +208,8 @@ func (e *Engine) completeBaseRefresh(ctx context.Context, c *chain, tip string) 
 	if err := e.writeBaseCommit(c.task.ID, tip); err != nil {
 		return nil, err
 	}
+	// The conflict (if any) is resolved now; drop any stale waiting reason.
+	_ = e.deps.Store.SetWaitingReason(ctx, c.task.ID, "")
 	return nil, nil
 }
 

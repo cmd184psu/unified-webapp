@@ -133,7 +133,7 @@ func TestVerifyBaseRefreshCommitsPendingWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(admin, "MERGE_HEAD")); err != nil {
-		t.Fatalf("conflicted base refresh left no merge in progress: %v", err)
+		t.Fatal("conflicted base refresh left no merge in progress:")
 	}
 	if marked := conflictMarkers(taskWorktree, []string{"README"}); len(marked) == 0 {
 		t.Fatal("conflicted file README has no conflict markers left for the repair worker")
