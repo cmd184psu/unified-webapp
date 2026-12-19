@@ -340,16 +340,20 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 		}
 		var sharedVerifyAttempts []failedVerifyAttempt
 		attemptStages := map[int64][]model.Stage{}
+		// One query for all attempts and one for all attempt stages of the
+		// effort, not one pair per task: the per-task reads were thousands of
+		// queries and locks on production-size data.
+		attsByTask, err := e.deps.Store.EffortAttempts(ctx, ef.ID)
+		if err != nil {
+			return nil, err
+		}
+		stsByAttempt, err := e.deps.Store.EffortAttemptStages(ctx, ef.ID)
+		if err != nil {
+			return nil, err
+		}
 		for _, t := range tasks {
-			atts, err := e.deps.Store.ListAttempts(ctx, t.ID)
-			if err != nil {
-				continue
-			}
-			for _, a := range atts {
-				sts, err := e.deps.Store.ListAttemptStages(ctx, a.ID)
-				if err != nil {
-					continue
-				}
+			for _, a := range attsByTask[t.ID] {
+				sts := stsByAttempt[a.ID]
 				stageCandidates = append(stageCandidates, sts...)
 				attemptStages[a.ID] = sts
 				if a.Outcome == model.OutcomeFailed && strings.HasPrefix(a.Fingerprint, "v:") {
@@ -645,7 +649,10 @@ func peerResultBlockerMessage(code string) string {
 	}
 }
 
-// attentionCacheEntry holds one engine's cached Attention result.
+// attentionCacheEntry holds one engine's cached Attention result. computing is
+// non-nil while one caller is recomputing it; other callers (for example the
+// background notification watcher and an API request at the same time) wait
+// for that computation instead of running a second one against the store.
 type attentionCacheEntry struct {
 	mu           sync.Mutex
 	at           time.Time
@@ -654,6 +661,7 @@ type attentionCacheEntry struct {
 	err          error
 	valid        bool
 	computations int
+	computing    chan struct{}
 }
 
 var attentionCacheStore sync.Map
@@ -665,22 +673,6 @@ func (e *Engine) attentionCacheEntry() *attentionCacheEntry {
 	c := &attentionCacheEntry{}
 	actual, _ := attentionCacheStore.LoadOrStore(e, c)
 	return actual.(*attentionCacheEntry)
-}
-
-func (c *attentionCacheEntry) lookup(sig int64, now time.Time) ([]AttentionItem, error, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.valid && sig == c.signature && now.Sub(c.at) < attentionCacheWindow {
-		return c.items, c.err, true
-	}
-	return nil, nil, false
-}
-
-func (c *attentionCacheEntry) store(sig int64, items []AttentionItem, err error, now time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.at, c.signature, c.items, c.err, c.valid = now, sig, items, err, true
-	c.computations++
 }
 
 func (c *attentionCacheEntry) clear() {
@@ -740,22 +732,42 @@ func (e *Engine) attentionStateSignature(ctx context.Context) (int64, bool) {
 
 // Attention returns the cached result when it is younger than
 // attentionCacheWindow and the underlying state is unchanged, and recomputes
-// it otherwise. The cache is cleared when an item is resolved.
+// it otherwise. Concurrent callers share one computation. The cache is cleared
+// when an item is resolved.
 func (e *Engine) Attention(ctx context.Context) ([]AttentionItem, error) {
 	sig, ok := e.attentionStateSignature(ctx)
 	c := e.attentionCacheEntry()
-	if ok {
-		if items, err, hit := c.lookup(sig, e.deps.Clock()); hit {
+	if !ok {
+		c.clear()
+		return e.computeAttention(ctx)
+	}
+	for {
+		now := e.deps.Clock()
+		c.mu.Lock()
+		if c.valid && sig == c.signature && now.Sub(c.at) < attentionCacheWindow {
+			items, err := c.items, c.err
+			c.mu.Unlock()
 			return items, err
 		}
-	} else {
-		c.clear()
+		if ch := c.computing; ch != nil {
+			c.mu.Unlock()
+			<-ch
+			continue
+		}
+		ch := make(chan struct{})
+		c.computing = ch
+		c.mu.Unlock()
+
+		items, err := e.computeAttention(ctx)
+
+		c.mu.Lock()
+		c.at, c.signature, c.items, c.err, c.valid = e.deps.Clock(), sig, items, err, true
+		c.computations++
+		c.computing = nil
+		close(ch)
+		c.mu.Unlock()
+		return items, err
 	}
-	items, err := e.computeAttention(ctx)
-	if ok {
-		c.store(sig, items, err, e.deps.Clock())
-	}
-	return items, err
 }
 
 // clearAttentionCache drops the cached Attention result so the next call

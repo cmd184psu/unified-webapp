@@ -281,13 +281,17 @@ func (e *Engine) beginJob(ctx context.Context, id string, p store.Project, sp Jo
 		}
 	}
 	now := e.deps.Clock()
+	// The checkout is part of the job, so the job's timeout bounds it too: a
+	// stuck fetch or checkout can never hold a job or the queue for ever.
+	prepCtx, cancelPrep := context.WithTimeout(ctx, jobTimeout(sp))
+	defer cancelPrep()
 	// A project's clone lags the repository it was cloned from, so start from the freshly fetched tip.
-	_ = e.deps.Git.Fetch(ctx, p.RepoPath)
+	_ = e.deps.Git.Fetch(prepCtx, p.RepoPath)
 	rev := base
-	if tip, terr := e.deps.Git.BranchTip(ctx, p.RepoPath, base); terr == nil && base != "HEAD" {
+	if tip, terr := e.deps.Git.BranchTip(prepCtx, p.RepoPath, base); terr == nil && base != "HEAD" {
 		rev = tip
 	}
-	wt, err := e.deps.Git.AddReviewWorktree(ctx, p.RepoPath, p.Slug, "job-"+id, rev)
+	wt, err := e.deps.Git.AddReviewWorktree(prepCtx, p.RepoPath, p.Slug, "job-"+id, rev)
 	if err != nil {
 		return JobStatus{}, fmt.Errorf("job checkout: %w", err)
 	}
@@ -402,12 +406,16 @@ func (e *Engine) queuedOrigin(id string) bool {
 	return e.jobs.fromQueue[id]
 }
 
-func (e *Engine) runJob(ctx context.Context, p store.Project, st JobStatus, sp JobSpec, role string, cands []store.Candidate, promptPath string) {
-	limit := time.Duration(sp.TimeoutSeconds) * time.Second
-	if limit <= 0 {
-		limit = 2 * time.Hour
+// jobTimeout is a job's whole-run limit: TimeoutSeconds, or two hours when unset.
+func jobTimeout(sp JobSpec) time.Duration {
+	if d := time.Duration(sp.TimeoutSeconds) * time.Second; d > 0 {
+		return d
 	}
-	ctx, cancel := context.WithTimeout(ctx, limit)
+	return 2 * time.Hour
+}
+
+func (e *Engine) runJob(ctx context.Context, p store.Project, st JobStatus, sp JobSpec, role string, cands []store.Candidate, promptPath string) {
+	ctx, cancel := context.WithTimeout(ctx, jobTimeout(sp))
 	defer cancel()
 	e.jobs.mu.Lock()
 	e.jobs.cancel[st.ID] = cancel
@@ -494,11 +502,7 @@ func (e *Engine) runJob(ctx context.Context, p store.Project, st JobStatus, sp J
 // runVerifyJob runs the project's feedback commands on the checkout, exactly as a standalone
 // review does, and records whether they passed. No model is involved.
 func (e *Engine) runVerifyJob(ctx context.Context, p store.Project, st JobStatus, sp JobSpec) {
-	limit := time.Duration(sp.TimeoutSeconds) * time.Second
-	if limit <= 0 {
-		limit = 2 * time.Hour
-	}
-	ctx, cancel := context.WithTimeout(ctx, limit)
+	ctx, cancel := context.WithTimeout(ctx, jobTimeout(sp))
 	defer cancel()
 	finish := func(err error) {
 		st.Finished = e.deps.Clock().UnixMilli()
@@ -513,7 +517,7 @@ func (e *Engine) runVerifyJob(ctx context.Context, p store.Project, st JobStatus
 		finish(err)
 		return
 	}
-	rep, results, err := e.reviewVerify(ctx, p, st.Worktree, st.Started, set)
+	rep, results, err := e.reviewVerify(ctx, p, st.Worktree, st.Started, set, false)
 	if err != nil {
 		finish(err)
 		return

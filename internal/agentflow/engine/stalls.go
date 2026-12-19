@@ -86,11 +86,14 @@ func (e *Engine) IdleStall(ctx context.Context, project string, ef model.Effort,
 	if waiting {
 		return time.Time{}, nil, nil
 	}
-	v, err := e.newView(ctx)
+	// Only the duty-cap rests matter here; building the dispatcher's full view
+	// also scans the whole strike history and every task's state, which made
+	// Attention slow at production size.
+	resting, err := e.anyBackendResting(ctx)
 	if err != nil {
 		return time.Time{}, nil, err
 	}
-	if len(v.resting) > 0 {
+	if resting {
 		return time.Time{}, nil, nil
 	}
 	var reasons []string
@@ -127,6 +130,30 @@ func (e *Engine) IdleStall(ctx context.Context, project string, ef model.Effort,
 		return time.Time{}, nil, nil
 	}
 	return at, reasons, nil
+}
+
+// anyBackendResting says whether an active backend is resting under its duty
+// cap (H20). It is the cheap subset of newView's resting map that IdleStall
+// needs, without the snapshot, open stages and strike scan newView performs.
+func (e *Engine) anyBackendResting(ctx context.Context) (bool, error) {
+	backends, err := e.deps.Store.ListBackends(ctx)
+	if err != nil {
+		return false, err
+	}
+	now := e.deps.Clock()
+	for _, b := range backends {
+		if b.Retired {
+			continue
+		}
+		until, err := e.deps.Store.BackendRestUntil(ctx, b.Name, b.DutyPercent, now)
+		if err != nil {
+			return false, err
+		}
+		if until > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // stallSettings is what IdleStall needs of the effective settings.

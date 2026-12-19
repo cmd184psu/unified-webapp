@@ -108,6 +108,58 @@ func TestVerifyJobRunsTheProjectsChecksWithoutAModel(t *testing.T) {
 	}
 }
 
+// A verify job on a project whose repo is a clone with an origin remote and
+// no feedback commands must pass at once, even when the checkout holds a
+// toolchain file (go.mod) whose detected test would fail or take minutes:
+// a verify job runs only the project's configured feedback commands.
+func TestVerifyJobOnACloneWithNoFeedbackCommandsPassesAtOnce(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	writeFile(t, c.repo+"/go.mod", "module x\n\ngo 1.22\n")
+	writeFile(t, c.repo+"/x_test.go", "package x\n\nimport \"testing\"\n\nfunc TestBad(t *testing.T) { t.Fatal(\"detected go test ran\") }\n")
+	gitT(t, c.repo, "add", "-A")
+	gitT(t, c.repo, "commit", "-q", "-m", "go")
+	clone := t.TempDir()
+	gitT(t, clone, "clone", "-q", c.repo, ".")
+	p, err := c.st.GetProject(context.Background(), c.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.RepoPath = clone
+	if err := c.st.UpdateProject(context.Background(), "t", p); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	st, err := c.eng.StartJob(context.Background(), JobSpec{Kind: "verify", Project: c.slug, Base: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := waitJob(t, c, st.ID)
+	if got.State != "done" || got.Passed == nil || !*got.Passed {
+		t.Fatalf("job = %+v", got)
+	}
+	if el := time.Since(start); el > 5*time.Second {
+		t.Fatalf("the verify job took %s without feedback commands", el)
+	}
+}
+
+// TimeoutSeconds bounds a verify job: a feedback command that would run far
+// longer ends the job as failed with the deadline rather than running for ever.
+func TestVerifyJobHonoursTimeoutSeconds(t *testing.T) {
+	c := newChainRun(t, []string{"sleep 60"}, chainDefs()[:1])
+	start := time.Now()
+	st, err := c.eng.StartJob(context.Background(), JobSpec{Kind: "verify", Project: c.slug, Base: "main", TimeoutSeconds: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := waitJob(t, c, st.ID)
+	if got.State != "failed" || !strings.Contains(got.Error, "deadline") {
+		t.Fatalf("job = %+v", got)
+	}
+	if el := time.Since(start); el > 15*time.Second {
+		t.Fatalf("a verify job with a 1s timeout ran for %s", el)
+	}
+}
+
 func TestJobRejectsAnUnknownKind(t *testing.T) {
 	c := newChainRun(t, nil, chainDefs()[:1])
 	if _, err := c.eng.StartJob(context.Background(), JobSpec{Kind: "dance", Project: c.slug, Prompt: "x"}); err == nil {

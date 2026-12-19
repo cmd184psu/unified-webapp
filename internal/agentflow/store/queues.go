@@ -126,9 +126,34 @@ func loadTasks(ctx context.Context, q querier, queue int64) ([]model.Task, error
 		return nil, err
 	}
 	rows.Close()
+	deps := map[int64][]string{}
+	drows, err := q.QueryContext(ctx, `SELECT d.task, t.task_key FROM task_deps d
+		JOIN tasks owner ON owner.id = d.task
+		JOIN tasks t ON t.id = d.depends_on
+		WHERE owner.queue = ? ORDER BY t.task_key`, queue)
+	if err != nil {
+		return nil, err
+	}
+	for drows.Next() {
+		var id int64
+		var k string
+		if err := drows.Scan(&id, &k); err != nil {
+			drows.Close()
+			return nil, err
+		}
+		deps[id] = append(deps[id], k)
+	}
+	if err := drows.Err(); err != nil {
+		drows.Close()
+		return nil, err
+	}
+	drows.Close()
 	for i := range out {
 		// JSON lists are always arrays, never null, so clients can read .length.
 		out[i].DependsOn = []string{}
+		if ds := deps[out[i].ID]; len(ds) > 0 {
+			out[i].DependsOn = ds
+		}
 		if out[i].Acceptance == nil {
 			out[i].Acceptance = []string{}
 		}
@@ -141,24 +166,6 @@ func loadTasks(ctx context.Context, q querier, queue int64) ([]model.Task, error
 		if out[i].Risk == "" { // a row written before AF-26 is normal
 			out[i].Risk = model.RiskNormal
 		}
-		drows, err := q.QueryContext(ctx, `SELECT t.task_key FROM task_deps d JOIN tasks t ON t.id = d.depends_on
-			WHERE d.task = ? ORDER BY t.task_key`, out[i].ID)
-		if err != nil {
-			return nil, err
-		}
-		for drows.Next() {
-			var k string
-			if err := drows.Scan(&k); err != nil {
-				drows.Close()
-				return nil, err
-			}
-			out[i].DependsOn = append(out[i].DependsOn, k)
-		}
-		if err := drows.Err(); err != nil {
-			drows.Close()
-			return nil, err
-		}
-		drows.Close()
 	}
 	return out, nil
 }

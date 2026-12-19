@@ -78,7 +78,7 @@ func (e *Engine) RunReview(ctx context.Context, id int64) (model.Review, error) 
 	if err != nil {
 		return fail(err)
 	}
-	rep, results, err := e.reviewVerify(ctx, p, wt.Path, id, set)
+	rep, results, err := e.reviewVerify(ctx, p, wt.Path, id, set, true)
 	if err != nil {
 		return fail(err)
 	}
@@ -217,8 +217,19 @@ func (e *Engine) runReviewModelAs(ctx context.Context, role string, stage int64,
 
 // reviewVerify runs the project's feedback commands on wt exactly as verify
 // does, but with no baseline: a review of a branch has no earlier run to
-// compare with, so every failure is new.
-func (e *Engine) reviewVerify(ctx context.Context, p store.Project, wt string, id int64, set store.Settings) (verify.VerifyReport, []verify.CommandResult, error) {
+// compare with, so every failure is new. detect chooses the commands the
+// worktree's toolchain files imply when the project configures none: a review
+// uses them, a verify job runs only the configured commands, so a project
+// with no feedback commands passes at once.
+func (e *Engine) reviewVerify(ctx context.Context, p store.Project, wt string, id int64, set store.Settings, detect bool) (verify.VerifyReport, []verify.CommandResult, error) {
+	cmds, err := reviewFeedbackCommands(p.FeedbackCmds, wt, detect)
+	if err != nil {
+		return verify.VerifyReport{}, nil, err
+	}
+	cmds = verify.ForToolchains(cmds, p.Toolchains)
+	if len(cmds) == 0 && len(p.RequiredFeedbackEnv) == 0 {
+		return verify.VerifyReport{Pass: true}, nil, nil
+	}
 	admin, err := e.deps.Git.AdminGitDir(ctx, p.RepoPath, wt)
 	if err != nil {
 		return verify.VerifyReport{}, nil, err
@@ -227,14 +238,6 @@ func (e *Engine) reviewVerify(ctx context.Context, p store.Project, wt string, i
 	spec, err := e.feedbackSpec(p, wt, admin, home, p.Toolchains)
 	if err != nil {
 		return verify.VerifyReport{}, nil, err
-	}
-	cmds, err := verify.Commands(p.FeedbackCmds, wt)
-	if err != nil {
-		return verify.VerifyReport{}, nil, err
-	}
-	cmds = verify.ForToolchains(cmds, p.Toolchains)
-	if len(cmds) == 0 && len(p.RequiredFeedbackEnv) == 0 {
-		return verify.VerifyReport{Pass: true}, nil, nil
 	}
 	runWT, writable, err := verifyWorktree(p, wt, home, false)
 	if err != nil {
@@ -261,6 +264,25 @@ func (e *Engine) reviewVerify(ctx context.Context, p store.Project, wt string, i
 	rep := verify.VerifyReport{}
 	verify.Compare(&rep, results, verify.Baseline{}, nil)
 	return rep, results, nil
+}
+
+// reviewFeedbackCommands resolves the commands of a review or verify job:
+// when detect is set, a project with no configured commands gets the ones the
+// worktree's toolchain files imply; otherwise only the configured commands
+// run.
+func reviewFeedbackCommands(stored []string, wt string, detect bool) ([]verify.Argv, error) {
+	if detect {
+		return verify.Commands(stored, wt)
+	}
+	cmds := make([]verify.Argv, 0, len(stored))
+	for _, s := range stored {
+		a, err := verify.ParseArgv(s)
+		if err != nil {
+			return nil, err
+		}
+		cmds = append(cmds, a)
+	}
+	return cmds, nil
 }
 
 // pickReviewer chooses one reviewer candidate whose model family differs from
