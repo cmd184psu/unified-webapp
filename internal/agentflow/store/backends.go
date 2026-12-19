@@ -50,6 +50,9 @@ type Backend struct {
 	// adapter uses it for this backend only. Empty keeps the global opencode_path
 	// (or finds Kilo on PATH for the kilo api type).
 	CLIPath string
+	// Account is an optional label shared by backends that use one account;
+	// empty means the backend's own name is its account.
+	Account string
 	Hosted  bool
 	Paid    bool
 	// Metered marks a backend whose tokens cost money; Paid stays the display
@@ -115,6 +118,9 @@ func validateBackend(b Backend) error {
 	if b.CLIPath != strings.TrimSpace(b.CLIPath) || strings.ContainsAny(b.CLIPath, "\x00\r\n") {
 		return Invalid("cli_path", "must be a single line without leading or trailing whitespace")
 	}
+	if b.Account != strings.TrimSpace(b.Account) || strings.ContainsAny(b.Account, "\x00\r\n") {
+		return Invalid("account", "must be a single line without leading or trailing whitespace")
+	}
 	if b.MemoryBudgetMB < 0 || b.WindowCapTokens < 0 {
 		return Invalid("memory_budget_mb", "memory budget and window cap must be 0 (not set) or more")
 	}
@@ -163,7 +169,7 @@ func validateBackend(b Backend) error {
 // backendDetail is the audit detail for a backend write: the validated fields.
 func backendDetail(b Backend) map[string]any {
 	return map[string]any{
-		"host": b.Host, "api_type": b.APIType, "cli_path": b.CLIPath, "hosted": b.Hosted, "paid": b.Paid,
+		"host": b.Host, "api_type": b.APIType, "cli_path": b.CLIPath, "account": b.Account, "hosted": b.Hosted, "paid": b.Paid,
 		"metered": b.Metered, "daily_token_cap": b.DailyTokenCap, "monthly_token_cap": b.MonthlyTokenCap,
 		"slots": b.Slots, "models": b.Models,
 	}
@@ -223,9 +229,9 @@ func (s *Store) CreateBackend(ctx context.Context, actor string, b Backend) erro
 		}
 		now := time.Now().UnixMilli()
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO backends (name, host, api_type, cli_path, hosted, paid, metered, daily_token_cap, monthly_token_cap, slots, memory_budget_mb, window_cap_tokens, duty_percent, retired, created, updated)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-			b.Name, b.Host, b.APIType, b.CLIPath, b2i(b.Hosted), b2i(b.Paid), b2i(b.Metered), b.DailyTokenCap, b.MonthlyTokenCap, b.Slots, b.MemoryBudgetMB, b.WindowCapTokens, dutyStored(b.DutyPercent), now, now); err != nil {
+			INSERT INTO backends (name, host, api_type, cli_path, account, hosted, paid, metered, daily_token_cap, monthly_token_cap, slots, memory_budget_mb, window_cap_tokens, duty_percent, retired, created, updated)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+			b.Name, b.Host, b.APIType, b.CLIPath, b.Account, b2i(b.Hosted), b2i(b.Paid), b2i(b.Metered), b.DailyTokenCap, b.MonthlyTokenCap, b.Slots, b.MemoryBudgetMB, b.WindowCapTokens, dutyStored(b.DutyPercent), now, now); err != nil {
 			return err
 		}
 		if err := insertModels(ctx, tx, b); err != nil {
@@ -257,9 +263,9 @@ func (s *Store) UpdateBackend(ctx context.Context, actor string, b Backend) erro
 			return err
 		}
 		res, err := tx.ExecContext(ctx, `
-			UPDATE backends SET host = ?, api_type = ?, cli_path = ?, hosted = ?, paid = ?, metered = ?, daily_token_cap = ?, monthly_token_cap = ?, slots = ?, memory_budget_mb = ?, window_cap_tokens = ?, duty_percent = ?, updated = ?
+			UPDATE backends SET host = ?, api_type = ?, cli_path = ?, account = ?, hosted = ?, paid = ?, metered = ?, daily_token_cap = ?, monthly_token_cap = ?, slots = ?, memory_budget_mb = ?, window_cap_tokens = ?, duty_percent = ?, updated = ?
 			WHERE name = ?`,
-			b.Host, b.APIType, b.CLIPath, b2i(b.Hosted), b2i(b.Paid), b2i(b.Metered), b.DailyTokenCap, b.MonthlyTokenCap, b.Slots, b.MemoryBudgetMB, b.WindowCapTokens, dutyStored(b.DutyPercent), time.Now().UnixMilli(), b.Name)
+			b.Host, b.APIType, b.CLIPath, b.Account, b2i(b.Hosted), b2i(b.Paid), b2i(b.Metered), b.DailyTokenCap, b.MonthlyTokenCap, b.Slots, b.MemoryBudgetMB, b.WindowCapTokens, dutyStored(b.DutyPercent), time.Now().UnixMilli(), b.Name)
 		if err != nil {
 			return err
 		}
@@ -417,7 +423,7 @@ func (s *Store) EnableBackend(ctx context.Context, actor, name string) error {
 }
 
 func loadBackends(ctx context.Context, q querier, name string) ([]Backend, error) {
-	query := `SELECT name, host, api_type, cli_path, hosted, paid, metered, daily_token_cap, monthly_token_cap, slots, memory_budget_mb, window_cap_tokens, duty_percent, retired, api_key <> '', created, updated,
+	query := `SELECT name, host, api_type, cli_path, account, hosted, paid, metered, daily_token_cap, monthly_token_cap, slots, memory_budget_mb, window_cap_tokens, duty_percent, retired, api_key <> '', created, updated,
 		EXISTS(SELECT 1 FROM settings WHERE key = ? || backends.name AND value = 'on'), ` + credentialDeadlineSQL + `, COALESCE(credential.id,0) FROM backends` + credentialEvidenceJoin
 	args := []any{unconfinedVerificationPrefix}
 	if name != "" {
@@ -433,7 +439,7 @@ func loadBackends(ctx context.Context, q querier, name string) ([]Backend, error
 		var b Backend
 		var hosted, paid, metered, retired, hasKey int
 		var created, updated int64
-		if err := rows.Scan(&b.Name, &b.Host, &b.APIType, &b.CLIPath, &hosted, &paid, &metered, &b.DailyTokenCap, &b.MonthlyTokenCap, &b.Slots, &b.MemoryBudgetMB, &b.WindowCapTokens, &b.DutyPercent, &retired, &hasKey, &created, &updated, &b.UnconfinedVerification, &b.CredentialRejectedUntil, &b.CredentialRevision); err != nil {
+		if err := rows.Scan(&b.Name, &b.Host, &b.APIType, &b.CLIPath, &b.Account, &hosted, &paid, &metered, &b.DailyTokenCap, &b.MonthlyTokenCap, &b.Slots, &b.MemoryBudgetMB, &b.WindowCapTokens, &b.DutyPercent, &retired, &hasKey, &created, &updated, &b.UnconfinedVerification, &b.CredentialRejectedUntil, &b.CredentialRevision); err != nil {
 			rows.Close()
 			return nil, err
 		}

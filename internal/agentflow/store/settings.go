@@ -42,6 +42,11 @@ type Settings struct {
 	// MinRunningEfforts is how many efforts auto-start keeps running across
 	// projects (AF-15); 0 turns auto-start off.
 	MinRunningEfforts int
+	// JobPerAccountLimit is how many queued jobs may run at once on backends
+	// that share one account label; 4 by default.
+	JobPerAccountLimit int
+	// JobNodeLimit is how many queued jobs may run at once on this node; 4 by default.
+	JobNodeLimit int
 	// StallMinutes is how long a stage may say nothing, and how long a running
 	// effort may sit with nothing in flight, before it counts as stalled (H30).
 	StallMinutes int
@@ -179,6 +184,9 @@ const logKeepDaysKey = "log_keep_days"
 // reviewRepairLimitKey is a setting with a built-in default: it is not stored until set.
 const reviewRepairLimitKey = "review_repair_limit"
 
+// Job concurrency limits have built-in defaults too.
+const jobPerAccountLimitKey, jobNodeLimitKey = "job_per_account_limit", "job_node_limit"
+
 const (
 	ResolverOff, LintOff      = "off", "off"
 	ResolverAdvise, LintWarn  = "advise", "warn"
@@ -295,6 +303,20 @@ func parseSettings(m map[string]string) (Settings, error) {
 		return s, err
 	}
 	if s.MinRunningEfforts, err = validateInt("min_running_efforts", m["min_running_efforts"], 0, 64); err != nil {
+		return s, err
+	}
+	jpa := m[jobPerAccountLimitKey]
+	if strings.TrimSpace(jpa) == "" {
+		jpa = "4"
+	}
+	if s.JobPerAccountLimit, err = validateInt(jobPerAccountLimitKey, jpa, 1, 1000); err != nil {
+		return s, err
+	}
+	jnode := m[jobNodeLimitKey]
+	if strings.TrimSpace(jnode) == "" {
+		jnode = "4"
+	}
+	if s.JobNodeLimit, err = validateInt(jobNodeLimitKey, jnode, 1, 1000); err != nil {
 		return s, err
 	}
 	if s.StallMinutes, err = validateInt("stall_minutes", m["stall_minutes"], 0, 100); err != nil {
@@ -741,7 +763,7 @@ func (s *Store) UpdateSettings(ctx context.Context, actor string, patch map[stri
 			if strings.HasPrefix(k, requiredFeedbackEnvPrefix) {
 				return Invalid(k, "set required_feedback_env on the project")
 			}
-			if _, known := m[k]; !known && k != stageHomePressureKey && k != reviewRepairLimitKey && k != logKeepDaysKey && k != lintModeKey {
+			if _, known := m[k]; !known && k != stageHomePressureKey && k != reviewRepairLimitKey && k != logKeepDaysKey && k != lintModeKey && k != jobPerAccountLimitKey && k != jobNodeLimitKey {
 				return Invalid(k, "unknown setting")
 			}
 			m[k] = strings.TrimSpace(v)

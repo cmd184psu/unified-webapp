@@ -71,6 +71,8 @@ type BackendView struct {
 	// CLIPath overrides the program an opencode-type backend runs; empty keeps
 	// the global opencode_path (or finds kilo on PATH for api_type kilo).
 	CLIPath string `json:"cli_path,omitempty"`
+	// Account is an optional label shared by backends that use one account.
+	Account string `json:"account,omitempty"`
 	Hosted  bool   `json:"hosted"`
 	Paid    bool   `json:"paid"`
 	// Metered marks a backend whose tokens cost money; its daily and monthly caps
@@ -106,7 +108,7 @@ func dutyShown(d int) int {
 }
 
 func (a *API) backendView(b store.Backend) BackendView {
-	v := BackendView{Name: b.Name, Host: b.Host, APIType: b.APIType, CLIPath: b.CLIPath, Hosted: b.Hosted, Paid: b.Paid,
+	v := BackendView{Name: b.Name, Host: b.Host, APIType: b.APIType, CLIPath: b.CLIPath, Account: b.Account, Hosted: b.Hosted, Paid: b.Paid,
 		Metered: b.Metered, DailyTokenCap: b.DailyTokenCap, MonthlyTokenCap: b.MonthlyTokenCap,
 		Slots: b.Slots, MemoryBudgetMB: b.MemoryBudgetMB, WindowCapTokens: b.WindowCapTokens, DutyPercent: dutyShown(b.DutyPercent), Retired: b.Retired,
 		UnconfinedVerification: b.UnconfinedVerification, HasKey: b.HasKey, Models: []BackendModelView{}}
@@ -165,6 +167,7 @@ type backendBody struct {
 	Host            *string             `json:"host"`
 	APIType         *string             `json:"api_type"`
 	CLIPath         *string             `json:"cli_path"`
+	Account         *string             `json:"account"`
 	Hosted          *bool               `json:"hosted"`
 	Paid            *bool               `json:"paid"`
 	Metered         *bool               `json:"metered"`
@@ -191,6 +194,9 @@ func (bb backendBody) apply(b *store.Backend) {
 	}
 	if bb.CLIPath != nil {
 		b.CLIPath = strings.TrimSpace(*bb.CLIPath)
+	}
+	if bb.Account != nil {
+		b.Account = strings.TrimSpace(*bb.Account)
 	}
 	if bb.Hosted != nil {
 		b.Hosted = *bb.Hosted

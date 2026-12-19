@@ -135,6 +135,7 @@ var migrations = []migration{
 	{84, "INSERT OR IGNORE INTO settings (key, value) VALUES ('lint_mode', 'warn');"},
 	{85, migration85SQL},
 	{86, migration86SQL},
+	{87, migration87SQL},
 }
 
 // migration78SQL (AF-??) adds the effort review-dry-spell column: the family
@@ -1514,4 +1515,12 @@ CREATE TABLE jobs (
   finished INTEGER NOT NULL DEFAULT 0,
   body TEXT NOT NULL
 );
+`
+
+// migration87SQL adds the optional account label on backends and the two job
+// concurrency limits: jobs per account and jobs per node.
+const migration87SQL = `
+ALTER TABLE backends ADD COLUMN account TEXT NOT NULL DEFAULT '';
+INSERT OR IGNORE INTO settings (key, value) VALUES ('job_per_account_limit', '4');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('job_node_limit', '4');
 `

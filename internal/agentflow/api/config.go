@@ -37,6 +37,7 @@ type configBackend struct {
 	Name            string `json:"name"`
 	Host            string `json:"host"`
 	APIType         string `json:"api_type"`
+	Account         string `json:"account,omitempty"`
 	Hosted          bool   `json:"hosted"`
 	Paid            bool   `json:"paid"`
 	Metered         bool   `json:"metered,omitempty"`
@@ -68,7 +69,8 @@ type ConfigDoc struct {
 // are on the machine that imports.
 var portableSettings = []string{"max_attempts", "stuck_threshold", "max_infra_retries", "plan_max_rounds", "stall_minutes", "acceptance_rounds", "review_panel", "risky_review_panel",
 	"worker_timeout", "review_timeout", "plan_timeout", "verify_timeout", "merger_timeout", "backend_cooldown", "context_floor_tokens", "resolver_mode",
-	"coordinator_check_minutes", "coordinator_runs_per_day", "coordinator_timeout", "coordinator_actions_per_run"}
+	"coordinator_check_minutes", "coordinator_runs_per_day", "coordinator_timeout", "coordinator_actions_per_run",
+	"job_per_account_limit", "job_node_limit"}
 
 // configRoles are the roles that have a global candidate list.
 var configRoles = []string{"planner", "architect", "critic", "compiler", "worker", "reviewer", "resolver", "merger", "coordinator", "critique"}
@@ -87,7 +89,7 @@ func (a *API) exportConfig(w http.ResponseWriter, r *http.Request) {
 		doc.Settings[k] = all[k]
 	}
 	for _, b := range snap.Backends {
-		cb := configBackend{Name: b.Name, Host: b.Host, APIType: b.APIType, Hosted: b.Hosted, Paid: b.Paid, Slots: b.Slots,
+		cb := configBackend{Name: b.Name, Host: b.Host, APIType: b.APIType, Account: b.Account, Hosted: b.Hosted, Paid: b.Paid, Slots: b.Slots,
 			Metered: b.Metered, DailyTokenCap: b.DailyTokenCap, MonthlyTokenCap: b.MonthlyTokenCap,
 			MemoryBudgetMB: b.MemoryBudgetMB, WindowCapTokens: b.WindowCapTokens, DutyPercent: b.DutyPercent, Retired: b.Retired, HasKey: b.HasKey, Models: []BackendModelView{}}
 		for _, m := range b.Models {
@@ -162,7 +164,7 @@ func (a *API) importConfig(w http.ResponseWriter, r *http.Request) {
 			rep.Warnings = append(rep.Warnings, "skipped retired backend "+cb.Name)
 			continue
 		}
-		b := store.Backend{Name: cb.Name, Host: cb.Host, APIType: cb.APIType, Hosted: cb.Hosted, Paid: cb.Paid, Metered: cb.Metered, DailyTokenCap: cb.DailyTokenCap, MonthlyTokenCap: cb.MonthlyTokenCap, Slots: cb.Slots, MemoryBudgetMB: cb.MemoryBudgetMB, WindowCapTokens: cb.WindowCapTokens, DutyPercent: cb.DutyPercent}
+		b := store.Backend{Name: cb.Name, Host: cb.Host, APIType: cb.APIType, Account: cb.Account, Hosted: cb.Hosted, Paid: cb.Paid, Metered: cb.Metered, DailyTokenCap: cb.DailyTokenCap, MonthlyTokenCap: cb.MonthlyTokenCap, Slots: cb.Slots, MemoryBudgetMB: cb.MemoryBudgetMB, WindowCapTokens: cb.WindowCapTokens, DutyPercent: cb.DutyPercent}
 		for _, m := range cb.Models {
 			bm := store.BackendModel{Model: m.Model, Paid: m.Paid, MaxConcurrent: m.MaxConcurrent, ContextTokens: m.ContextTokens, WindowTokens: m.WindowTokens, Tier: m.Tier}
 			if bm.WindowTokens > 0 {

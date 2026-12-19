@@ -290,6 +290,7 @@ func (a *API) peerBackendFromItem(item peerBackendSyncItem) store.Backend {
 		Host:                   item.Host,
 		APIType:                item.APIType,
 		CLIPath:                strings.TrimSpace(item.CLIPath),
+		Account:                strings.TrimSpace(item.Account),
 		Hosted:                 item.Hosted,
 		Paid:                   item.Paid,
 		Metered:                item.Metered,
@@ -325,6 +326,9 @@ func (a *API) peerBackendFieldsChanged(item peerBackendSyncItem, existing store.
 	}
 	if strings.TrimSpace(item.CLIPath) != existing.CLIPath {
 		fields = append(fields, "cli_path")
+	}
+	if strings.TrimSpace(item.Account) != existing.Account {
+		fields = append(fields, "account")
 	}
 	if item.Hosted != existing.Hosted {
 		fields = append(fields, "hosted")

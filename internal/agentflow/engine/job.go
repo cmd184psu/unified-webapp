@@ -67,11 +67,20 @@ type JobStatus struct {
 	Finished int64    `json:"finished,omitempty"`
 }
 
+// jobLease is the seat and account a running job holds. seat is empty for a
+// verify job, which uses no model seat.
+type jobLease struct {
+	seat    string
+	account string
+}
+
 // jobBook tracks the jobs running in this process, so a job left "running" on disk by an earlier
 // process is reported as interrupted instead of running for ever.
 type jobBook struct {
 	mu   sync.Mutex
 	live map[string]chan struct{}
+	// leases maps a running job to the seat and account it occupies.
+	leases map[string]jobLease
 	// stage maps a running job to its synthetic stage id.
 	stage map[string]int64
 	// fromQueue marks the jobs that came off the queue; pickMu serialises picking the next one.
@@ -257,11 +266,12 @@ func (e *Engine) StartJob(ctx context.Context, sp JobSpec) (JobStatus, error) {
 		go e.jobTick(context.WithoutCancel(ctx))
 		return st, nil
 	}
-	return e.beginJob(ctx, id, p, sp)
+	return e.beginJob(ctx, id, p, sp, nil)
 }
 
-// beginJob checks the project out and runs the job in the background.
-func (e *Engine) beginJob(ctx context.Context, id string, p store.Project, sp JobSpec) (JobStatus, error) {
+// beginJob checks the project out and runs the job in the background. preferred,
+// when set, is the candidate seat the queue reserved for this job.
+func (e *Engine) beginJob(ctx context.Context, id string, p store.Project, sp JobSpec, preferred *store.Candidate) (JobStatus, error) {
 	verifyOnly := sp.Kind == "verify"
 	role := sp.Role
 	if role == "" {
@@ -272,6 +282,16 @@ func (e *Engine) beginJob(ctx context.Context, id string, p store.Project, sp Jo
 		var err error
 		if cands, err = e.jobTarget(ctx, p, sp, role); err != nil {
 			return JobStatus{}, err
+		}
+		if preferred != nil {
+			for i := range cands {
+				if cands[i].Backend == preferred.Backend && cands[i].Model == preferred.Model {
+					pc := cands[i]
+					copy(cands[1:i+1], cands[:i])
+					cands[0] = pc
+					break
+				}
+			}
 		}
 	}
 	base := strings.TrimSpace(sp.Base)
@@ -324,6 +344,7 @@ func (e *Engine) beginJob(ctx context.Context, id string, p store.Project, sp Jo
 		defer func() {
 			e.jobs.mu.Lock()
 			delete(e.jobs.live, id)
+			delete(e.jobs.leases, id)
 			delete(e.jobs.stage, id)
 			delete(e.jobs.cancel, id)
 			delete(e.jobs.apiType, id)
@@ -343,9 +364,67 @@ func (e *Engine) beginJob(ctx context.Context, id string, p store.Project, sp Jo
 	return st, nil
 }
 
-// jobTick starts the oldest queued job when nothing queued is running and the engine is not
-// held. It runs after every job and on the engine's periodic tick, so a queue left by a
-// restart picks up again by itself.
+// backendAccount is the account a backend's jobs count against: its account
+// label, or its own name when unlabelled.
+func backendAccount(b store.Backend) string {
+	if a := strings.TrimSpace(b.Account); a != "" {
+		return a
+	}
+	return b.Name
+}
+
+// acquireJobLease reserves seat and account for job id when the seat is free
+// and the account is under its limit.
+func (e *Engine) acquireJobLease(id, seat, account string, perAccount int) bool {
+	e.jobs.mu.Lock()
+	defer e.jobs.mu.Unlock()
+	if e.jobs.leases == nil {
+		e.jobs.leases = map[string]jobLease{}
+	}
+	if seat != "" {
+		for other, l := range e.jobs.leases {
+			if other != id && l.seat == seat {
+				return false
+			}
+		}
+	}
+	if account != "" && perAccount > 0 {
+		n := 0
+		for other, l := range e.jobs.leases {
+			if other != id && l.account == account {
+				n++
+			}
+		}
+		if n >= perAccount {
+			return false
+		}
+	}
+	e.jobs.leases[id] = jobLease{seat: seat, account: account}
+	return true
+}
+
+func (e *Engine) releaseJobLease(id string) {
+	e.jobs.mu.Lock()
+	delete(e.jobs.leases, id)
+	e.jobs.mu.Unlock()
+}
+
+func (e *Engine) jobLeaseSeat(id string) string {
+	e.jobs.mu.Lock()
+	defer e.jobs.mu.Unlock()
+	return e.jobs.leases[id].seat
+}
+
+func (e *Engine) jobRunningCount() int {
+	e.jobs.mu.Lock()
+	defer e.jobs.mu.Unlock()
+	return len(e.jobs.live)
+}
+
+// jobTick starts as many queued jobs as free seats and the per-account and node
+// limits allow, oldest first. A job that cannot start yet is skipped so it
+// never blocks a younger job that can. It runs after every job and on the
+// engine's periodic tick, so a queue left by a restart picks up again by itself.
 func (e *Engine) jobTick(ctx context.Context) {
 	e.mu.Lock()
 	held := e.holding
@@ -355,40 +434,80 @@ func (e *Engine) jobTick(ctx context.Context) {
 	}
 	e.jobs.pickMu.Lock()
 	defer e.jobs.pickMu.Unlock()
+	set, err := e.deps.Store.GetSettings(ctx)
+	if err != nil {
+		return
+	}
 	rows, err := e.deps.Store.ListJobRows(ctx, 500)
 	if err != nil {
 		return
 	}
-	var next *JobStatus
+	backends, err := e.deps.Store.ListBackends(ctx)
+	if err != nil {
+		return
+	}
+	accounts := map[string]string{}
+	for _, b := range backends {
+		accounts[b.Name] = backendAccount(b)
+	}
 	for i := len(rows) - 1; i >= 0; i-- { // oldest first
 		var st JobStatus
 		if json.Unmarshal(rows[i].Body, &st) != nil {
 			continue
 		}
-		if st.State == "running" && e.jobIsLive(st.ID) && st.Spec == nil && e.queuedOrigin(st.ID) {
-			return
+		if st.State != "queued" || st.Spec == nil {
+			continue
 		}
-		if st.State == "queued" && next == nil {
-			cp := st
-			next = &cp
+		if e.jobRunningCount() >= set.JobNodeLimit {
+			break
 		}
-	}
-	if next == nil || next.Spec == nil {
-		return
-	}
-	p, err := e.deps.Store.GetProject(ctx, next.Project)
-	if err == nil {
+		p, err := e.deps.Store.GetProject(ctx, st.Project)
+		if err != nil {
+			st.State, st.Error, st.Finished = "failed", err.Error(), e.deps.Clock().UnixMilli()
+			_ = e.saveJob(st)
+			continue
+		}
+		verifyOnly := st.Kind == "verify"
+		var chosen *store.Candidate
+		if !verifyOnly {
+			role := st.Spec.Role
+			if role == "" {
+				role = "worker"
+			}
+			cands, terr := e.jobTarget(ctx, p, *st.Spec, role)
+			if terr != nil {
+				st.State, st.Error, st.Finished = "failed", terr.Error(), e.deps.Clock().UnixMilli()
+				_ = e.saveJob(st)
+				continue
+			}
+			for _, c := range cands {
+				seat := modelKey(c.Backend, c.Model)
+				account := accounts[c.Backend]
+				if account == "" {
+					account = c.Backend
+				}
+				if e.acquireJobLease(st.ID, seat, account, set.JobPerAccountLimit) {
+					cc := c
+					chosen = &cc
+					break
+				}
+			}
+			if chosen == nil {
+				continue
+			}
+		}
 		e.jobs.mu.Lock()
 		if e.jobs.fromQueue == nil {
 			e.jobs.fromQueue = map[string]bool{}
 		}
-		e.jobs.fromQueue[next.ID] = true
+		e.jobs.fromQueue[st.ID] = true
 		e.jobs.mu.Unlock()
-		_, err = e.beginJob(ctx, next.ID, p, *next.Spec)
-	}
-	if err != nil {
-		next.State, next.Error, next.Finished = "failed", err.Error(), e.deps.Clock().UnixMilli()
-		_ = e.saveJob(*next)
+		_, err = e.beginJob(ctx, st.ID, p, *st.Spec, chosen)
+		if err != nil {
+			e.releaseJobLease(st.ID)
+			st.State, st.Error, st.Finished = "failed", err.Error(), e.deps.Clock().UnixMilli()
+			_ = e.saveJob(st)
+		}
 	}
 }
 
@@ -397,13 +516,6 @@ func (e *Engine) jobIsLive(id string) bool {
 	defer e.jobs.mu.Unlock()
 	_, ok := e.jobs.live[id]
 	return ok
-}
-
-// queuedOrigin says the running job came off the queue (so it holds the queue's one slot).
-func (e *Engine) queuedOrigin(id string) bool {
-	e.jobs.mu.Lock()
-	defer e.jobs.mu.Unlock()
-	return e.jobs.fromQueue[id]
 }
 
 // jobTimeout is a job's whole-run limit: TimeoutSeconds, or two hours when unset.
@@ -428,6 +540,11 @@ func (e *Engine) runJob(ctx context.Context, p store.Project, st JobStatus, sp J
 		}
 		_ = e.saveJob(st)
 	}
+	set, err := e.deps.Store.GetSettings(ctx)
+	if err != nil {
+		finish(st, err)
+		return
+	}
 	e.jobs.mu.Lock()
 	stage := e.jobs.stage[st.ID]
 	e.jobs.mu.Unlock()
@@ -442,6 +559,17 @@ func (e *Engine) runJob(ctx context.Context, p store.Project, st JobStatus, sp J
 			}
 			b := v.candidateBackend(c.Backend)
 			if b == nil {
+				e.releaseJobLease(st.ID)
+				busy++
+				continue
+			}
+			seat := modelKey(c.Backend, c.Model)
+			account := backendAccount(*b)
+			if e.jobLeaseSeat(st.ID) != seat {
+				e.releaseJobLease(st.ID)
+			}
+			if !e.acquireJobLease(st.ID, seat, account, set.JobPerAccountLimit) {
+				busy++
 				continue
 			}
 			e.jobs.mu.Lock()
@@ -462,6 +590,7 @@ func (e *Engine) runJob(ctx context.Context, p store.Project, st JobStatus, sp J
 			}
 			var re *runner.Error
 			if errors.As(err, &re) && re.Class == runner.ErrSeatBusy {
+				e.releaseJobLease(st.ID)
 				busy++
 				continue
 			}

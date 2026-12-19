@@ -52,7 +52,11 @@ func TestMigration85RebuildsRoleAndStageCheckConstraints(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Seed a backend+model so the pre-migration CHECK (not an FK) decides.
-	if err := s1.CreateBackend(ctx, "tester", goodBackend("b")); err != nil {
+	// Raw rows: CreateBackend writes columns a later migration adds (account).
+	if _, err := s1.db.Exec(`INSERT INTO backends (name, host, api_type, slots, created, updated) VALUES ('b', 'http://localhost:11434', 'ollama', 2, 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s1.db.Exec(`INSERT INTO backend_models (backend, model) VALUES ('b', 'free-model')`); err != nil {
 		t.Fatal(err)
 	}
 	// On the pre-critique schema, critique is not yet a valid role.
