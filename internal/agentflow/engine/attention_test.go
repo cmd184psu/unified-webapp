@@ -389,3 +389,81 @@ func TestBudgetAttentionItem(t *testing.T) {
 		t.Fatalf("budget attention item missing: %+v", items)
 	}
 }
+
+func TestAttentionBudgetSurvivesStaleGuidanceConflict(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.start()
+	st := h.st
+	repo := t.TempDir()
+	gitT(t, repo, "init", "-q", "-b", "main")
+	if err := st.CreateProject(ctx, "t", store.Project{Slug: "proj", RepoPath: repo, ModelScope: "any"}); err != nil {
+		t.Fatal(err)
+	}
+	ef, err := st.CreateEffort(ctx, "t", "proj", "e", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := model.EffortRunning
+	if updated, err := st.UpdateEffort(ctx, "t", ef.ID, store.EffortPatch{Status: &status}); err != nil {
+		t.Fatal(err)
+	} else {
+		ef = updated
+	}
+	q, err := st.SaveQueue(ctx, "t", ef.ID, []model.TaskDef{
+		{Key: "T1", Phase: "P", Title: "one", Prompt: "do", Acceptance: []string{"ok"}, FilesTouched: []string{"a.txt"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ApproveQueue(ctx, "t", ef.ID, q.Hash); err != nil {
+		t.Fatal(err)
+	}
+	budget := int64(10)
+	if _, err := st.UpdateEffort(ctx, "t", ef.ID, store.EffortPatch{BudgetTokens: &budget}); err != nil {
+		t.Fatal(err)
+	}
+	sg, err := st.CreateStage(ctx, store.StageSpec{Effort: ef.ID, Role: "verify", Backend: "b", Model: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordStageTokens(ctx, sg.ID, 9); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.eng.noteEffort(ctx, "t", "guidance.conflict", ef.ID, map[string]string{"task": "T404", "note": "stale"}); err != nil {
+		t.Fatal(err)
+	}
+	items, err := h.eng.Attention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundBudget := false
+	for _, it := range items {
+		if it.Kind == "budget_cap" && it.Effort == ef.ID && strings.Contains(it.Message, "token budget") {
+			foundBudget = true
+		}
+		if it.Kind == "conflicting_guidance" && it.Task == "T404" {
+			t.Fatalf("stale conflicting_guidance item was added: %+v", it)
+		}
+	}
+	if !foundBudget {
+		t.Fatalf("budget attention item missing after stale guidance conflict: %+v", items)
+	}
+
+	if err := h.eng.noteEffort(ctx, "t", "guidance.conflict", ef.ID, map[string]string{"task": "T1", "note": "current conflict"}); err != nil {
+		t.Fatal(err)
+	}
+	items, err = h.eng.Attention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundCurrent := false
+	for _, it := range items {
+		if it.Kind == "conflicting_guidance" && it.Task == "T1" && it.Effort == ef.ID {
+			foundCurrent = true
+		}
+	}
+	if !foundCurrent {
+		t.Fatalf("current task conflicting_guidance item missing: %+v", items)
+	}
+}
