@@ -587,17 +587,16 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 						return nil, err
 					}
 				}
-				if st, current := status[d.Task]; !current || st.Done() {
-					return out, nil
-				}
-				for i, item := range out {
-					if item.Kind == "conflicting_guidance" && item.Task == d.Task {
-						out = append(out[:i], out[i+1:]...)
-						break
+				if st, current := status[d.Task]; current && !st.Done() {
+					for i, item := range out {
+						if item.Kind == "conflicting_guidance" && item.Task == d.Task {
+							out = append(out[:i], out[i+1:]...)
+							break
+						}
 					}
+					add("conflicting_guidance", d.Task, d.Note, ev.TS)
 				}
 			}
-			add("conflicting_guidance", d.Task, d.Note, ev.TS)
 		}
 	}
 	// A budget at 90 percent stops dispatch quietly; name which budget and
