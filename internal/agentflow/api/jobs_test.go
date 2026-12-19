@@ -40,10 +40,13 @@ func TestJobsAPIStartsReadsAndWaits(t *testing.T) {
 	fj := &fakeJobs{}
 	e.api.deps.Jobs = fj
 	raw := e.ok("POST", "/api/jobs", map[string]any{
-		"project": "p", "prompt": "do x", "backend": "fb-1", "model": "deepseek", "kind": "model",
+		"project": "p", "prompt": "do x", "backend": "fb-1", "model": "deepseek", "kind": "model", "queue": true,
 	}, http.StatusAccepted)
 	if st := decode[engine.JobStatus](t, raw); st.ID != "j1" || st.State != "running" {
 		t.Fatalf("start = %+v", st)
+	}
+	if !fj.got.Queue {
+		t.Fatalf("the queue flag was dropped: %+v", fj.got)
 	}
 	if fj.got.Backend != "fb-1" || fj.got.Model != "deepseek" || fj.got.Prompt != "do x" {
 		t.Fatalf("spec = %+v", fj.got)

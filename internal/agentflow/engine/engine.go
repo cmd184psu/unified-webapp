@@ -241,6 +241,7 @@ func New(d Deps) (*Engine, error) {
 	e.tickHooks = append(e.tickHooks, func(ctx context.Context) { _ = e.CoordinatorTick(ctx) })
 	e.tickHooks = append(e.tickHooks, e.watchStalls)
 	e.tickHooks = append(e.tickHooks, e.retrySweep)
+	e.tickHooks = append(e.tickHooks, e.jobTick)
 	e.tickHooks = append(e.tickHooks, func(ctx context.Context) { e.retryTrackerOutbox(ctx) })
 	if d.Git != nil {
 		if e.deps.Verify == nil {
@@ -267,6 +268,7 @@ func (e *Engine) Resume(ctx context.Context) error {
 	e.mu.Lock()
 	e.holding = false
 	e.mu.Unlock()
+	go e.jobTick(context.WithoutCancel(ctx))
 	return e.SyncLanes(ctx)
 }
 
