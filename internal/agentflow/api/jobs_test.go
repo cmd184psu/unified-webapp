@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,5 +79,23 @@ func TestJobWaitIsNotCutOffByTheReadDeadline(t *testing.T) {
 	}
 	if st := decode[engine.JobStatus](t, e.ok("GET", "/api/jobs/j1?wait=5", nil, http.StatusOK)); st.State != "done" {
 		t.Fatalf("get = %+v", st)
+	}
+}
+
+type nilListJobs struct{ fakeJobs }
+
+func (n *nilListJobs) ListJobs(context.Context) []engine.JobStatus { return nil }
+
+func TestJobsAPIEmptyListReturnsArray(t *testing.T) {
+	mux := http.NewServeMux()
+	New(Deps{Jobs: &nilListJobs{}}).Register(mux)
+	req := httptest.NewRequest(http.MethodGet, "/api/jobs", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	if got := strings.TrimSpace(rec.Body.String()); got != "[]" {
+		t.Fatalf("expected [] got %s", rec.Body.String())
 	}
 }
