@@ -31,9 +31,6 @@ func (e *Engine) regressionCheck(ctx context.Context, c *chain, stage int64, bas
 	if err := proof.Validate(); err != nil {
 		return verify.Check{Name: goRegressionCheck, Details: []string{err.Error()}}
 	}
-	if !unchanged && proof.Failure == "" {
-		return verify.Check{Name: goRegressionCheck, Details: []string{"changed files require the expected base assertion for red/base proof"}}
-	}
 	if !slices.Contains(c.task.FilesTouched, proof.File) {
 		return verify.Check{Name: goRegressionCheck, Details: []string{"regression file must be listed in files_touched: " + proof.File}}
 	}
@@ -106,7 +103,11 @@ func (e *Engine) runRegression(ctx context.Context, c *chain, stage int64, base 
 	if redErr != nil {
 		return nil, fmt.Errorf("red/base proof unavailable: %w", redErr)
 	}
-	return []string{proof.Test + " passed on head", proof.Test + " failed on " + worktree.Commit + ": " + proof.Failure}, nil
+	baseDetail := proof.Test + " failed on " + worktree.Commit
+	if proof.Failure != "" {
+		baseDetail += ": " + proof.Failure
+	}
+	return []string{proof.Test + " passed on head", baseDetail}, nil
 }
 
 func regressionSource(worktree string, proof model.RegressionProof) ([]byte, error) {

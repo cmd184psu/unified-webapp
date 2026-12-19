@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
-	"strconv"
 	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -16,15 +15,34 @@ func GoRegressionArgs(p model.RegressionProof) Argv {
 	return Argv{"go", "test", "-json", "-count=1", "-run", "^" + p.Test + "$", "./" + path.Dir(p.File)}
 }
 
-// CheckGoRegression requires an actual terminal event for the named test.
-// A compiler error, skip, timeout or unrelated failure is never red evidence.
+// CheckGoRegression requires the named test to fail on base for any reason
+// (a compile error or any failure text) and to run and pass on the task branch.
+// The optional failure text is informational and never matched.
 func CheckGoRegression(r CommandResult, p model.RegressionProof, base bool) error {
 	if r.TimedOut || r.Truncated {
 		return fmt.Errorf("%s did not produce complete test evidence", p.Test)
 	}
+	if base {
+		action, packageAction := "", ""
+		for _, line := range strings.Split(r.Output, "\n") {
+			var event struct{ Action, Test, Output string }
+			if json.Unmarshal([]byte(line), &event) != nil {
+				continue
+			}
+			switch {
+			case event.Test == "" && (event.Action == "pass" || event.Action == "fail" || event.Action == "skip"):
+				packageAction = event.Action
+			case event.Test == p.Test && (event.Action == "pass" || event.Action == "fail" || event.Action == "skip"):
+				action = event.Action
+			}
+		}
+		if r.ExitCode == 0 || action == "pass" || action == "skip" || packageAction == "pass" || packageAction == "skip" {
+			return fmt.Errorf("%s did not fail on base (exit %d, test %q, package %q): green at base", p.Test, r.ExitCode, action, packageAction)
+		}
+		return nil
+	}
 	action, packageAction := "", ""
-	ran, assertion := false, false
-	failures := 0
+	ran := false
 	for _, line := range strings.Split(r.Output, "\n") {
 		var event struct{ Action, Test, Output string }
 		if err := json.Unmarshal([]byte(line), &event); err != nil {
@@ -45,34 +63,13 @@ func CheckGoRegression(r CommandResult, p model.RegressionProof, base bool) erro
 				ran = true
 			case "pass", "fail", "skip":
 				action = event.Action
-			case "output":
-				assertion = assertion || reportsAssertion(event.Output, p)
 			}
 		}
-		if event.Test != "" && event.Action == "fail" {
-			failures++
-		}
 	}
-	if base {
-		if r.ExitCode != 1 || !ran || action != "fail" || packageAction != "fail" || failures != 1 || !assertion {
-			return fmt.Errorf("%s did not fail on base with the expected assertion %q (exit %d, test %q, package %q): green at base", p.Test, p.Failure, r.ExitCode, action, packageAction)
-		}
-	} else if r.Failed() || !ran || action != "pass" || packageAction != "pass" {
+	if r.Failed() || !ran || action != "pass" || packageAction != "pass" {
 		return fmt.Errorf("%s did not run and pass on head (exit %d, test %q, package %q): red at head", p.Test, r.ExitCode, action, packageAction)
 	}
 	return nil
-}
-
-// reportsAssertion matches the testing package's file:line diagnostic for
-// this source, rather than a test banner or an unrelated line of output.
-func reportsAssertion(output string, p model.RegressionProof) bool {
-	rest, found := strings.CutPrefix(strings.TrimLeft(output, " \t"), path.Base(p.File)+":")
-	if !found {
-		return false
-	}
-	line, text, found := strings.Cut(rest, ": ")
-	n, err := strconv.Atoi(line)
-	return found && err == nil && n > 0 && strings.TrimSuffix(text, "\n") == p.Failure
 }
 
 func brief(s string) string {

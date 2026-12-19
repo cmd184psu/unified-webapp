@@ -198,6 +198,11 @@ func TestFR7_RiskyPanelWideningSkipsReviewedFamily(t *testing.T) {
 	c.addBackend("gpu2", 3, false, false, "m3", "m4", "m5")
 	c.candidates("global", "", "worker", "gpu2/m3")
 	c.candidates("global", "", "reviewer", "gpu2/m3", "gpu2/m4", "gpu2/m5")
+	for _, fam := range []string{"claude", "openai"} {
+		if err := c.st.AddFamily(context.Background(), "t", fam); err != nil && !errors.Is(err, store.ErrConflict) {
+			t.Fatal(err)
+		}
+	}
 	if err := c.st.UpdateBackend(context.Background(), "t", store.Backend{
 		Name:    "gpu2",
 		Host:    "http://127.0.0.1:11434",
@@ -236,6 +241,11 @@ func TestFR7_RiskyPanelWideningMayUseWorkerFamily(t *testing.T) {
 	c.addBackend("gpu2", 3, false, false, "claude-sonnet", "claude-opus", "gpt-6")
 	c.candidates("global", "", "worker", "gpu2/claude-sonnet")
 	c.candidates("global", "", "reviewer", "gpu2/claude-sonnet", "gpu2/claude-opus", "gpu2/gpt-6")
+	for _, fam := range []string{"claude", "openai"} {
+		if err := c.st.AddFamily(context.Background(), "t", fam); err != nil && !errors.Is(err, store.ErrConflict) {
+			t.Fatal(err)
+		}
+	}
 	if err := c.st.UpdateBackend(context.Background(), "t", store.Backend{
 		Name:    "gpu2",
 		Host:    "http://127.0.0.1:11434",

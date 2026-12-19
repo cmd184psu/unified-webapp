@@ -117,6 +117,20 @@ func (s *Store) StartStage(ctx context.Context, id int64, laneJobID string) erro
 	return nil
 }
 
+// SetStageInputHash replaces a stage's recorded input hash. The verify executor
+// refreshes a task's base after the stage was submitted, so the stage records
+// the inputs it actually verified.
+func (s *Store) SetStageInputHash(ctx context.Context, id int64, hash string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE stages SET input_hash = ? WHERE id = ?`, hash, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("stage %d: %w", id, ErrNotFound)
+	}
+	return nil
+}
+
 // FinishStage closes a stage with its outcome, raw output and parsed JSON in
 // one statement. A stage that is already done is ErrConflict.
 func (s *Store) FinishStage(ctx context.Context, id int64, outcome, raw string, parsed json.RawMessage) error {

@@ -44,4 +44,4 @@ Your final message must be exactly one JSON object and nothing else: no markdown
 
 `summary` is required. `files_changed` and `learnings` are arrays and may be empty.
 
-Include `regression` only for a task requiring Go regression evidence. Give `file` and `test` for the runner’s check, and give `failure` only when the task changes files.
+Include `regression` only for a task requiring Go regression evidence, which is reserved for a real bug fix. Give `file` and `test` for the runner’s check. The optional `failure` text is informational only: any failure of the named test on base counts.

@@ -403,7 +403,7 @@ func TestCoordinatorAttentionClearsResolvedTaskQuestion(t *testing.T) {
 func TestCoordinatorExcludesClaudeAtSelectionAndExecution(t *testing.T) {
 	ctx := context.Background()
 	h := newDispHarness(t)
-	h.addBackend("gateway", 2, false, false, "claude-sonnet-5-5", "beam")
+	h.addBackend("gateway", 2, false, false, "claude", "beam")
 	direct := h.backend("native", 2)
 	direct.APIType = "claude"
 	direct.Models = []store.BackendModel{{Model: "sonnet"}}
@@ -425,7 +425,7 @@ func TestCoordinatorExcludesClaudeAtSelectionAndExecution(t *testing.T) {
 		}
 	}
 	assertPick("unconfigured", "")
-	h.candidates("global", "", "coordinator", "native/sonnet", "gateway/claude-sonnet-5-5", "gateway/beam")
+	h.candidates("global", "", "coordinator", "native/sonnet", "gateway/claude", "gateway/beam")
 	assertPick("global", "beam")
 	if _, err := h.st.RestModel(ctx, "native", "sonnet", "rate limit", time.Hour, time.Hour, time.Now()); err != nil {
 		t.Fatal(err)
@@ -434,7 +434,7 @@ func TestCoordinatorExcludesClaudeAtSelectionAndExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertPick("excluded candidate holding its rest", "beam")
-	h.candidates("project", p.Slug, "coordinator", "gateway/claude-sonnet-5-5")
+	h.candidates("project", p.Slug, "coordinator", "gateway/claude")
 	assertPick("only excluded in project", "")
 	st := model.Stage{Role: "coordinator", Backend: "native", Model: "sonnet"}
 	var tokens int64

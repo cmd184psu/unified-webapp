@@ -130,6 +130,36 @@ func TestStandardsDocumentHasTwentyRules(t *testing.T) {
 	}
 }
 
+// The regression qualifier is only for real bug fixes, and red/green proof
+// wording belongs in the engine, not in an FRD.
+func TestRegressionQualifierIsReservedForBugFixes(t *testing.T) {
+	for _, role := range []string{"compiler", "planner", "worker"} {
+		s, err := Load(role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(s, "real bug fix") {
+			t.Fatalf("%s prompt must reserve [regression:go] for a real bug fix", role)
+		}
+	}
+	for _, role := range []string{"compiler", "planner", "drafter"} {
+		s, err := Load(role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(strings.ToLower(s), "red/green") || !strings.Contains(s, "FRD") {
+			t.Fatalf("%s prompt must keep red/green wording out of FRDs", role)
+		}
+	}
+	s, err := Load("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(s, "failure") || !strings.Contains(strings.ToLower(s), "informational") {
+		t.Fatal("worker prompt must say the regression failure text is informational")
+	}
+}
+
 func TestNoSynonymsRulePresent(t *testing.T) {
 	for _, role := range []string{"worker", "reviewer", "acceptance"} {
 		s, err := Load(role)

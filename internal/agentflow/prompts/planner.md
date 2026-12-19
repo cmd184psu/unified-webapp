@@ -46,4 +46,4 @@ Your final message must be exactly one JSON object and nothing else: no markdown
 
 Every field except `premortem` and `test_plan` is required, and `options` needs at least two entries.
 
-When an acceptance criterion needs red/base and green/head evidence, assign collecting it to the runner. Plan the test source as part of implementation. For a named Go regression, include `[regression:go]` with its requirement in the phase’s `tasks_description` so the compiler carries the runner-owned evidence into the task’s acceptance.
+Reserve `[regression:go]` for a real bug fix: an existing behavior that is broken and must now have a named Go test that fails on base and passes on the task branch. For such a bug fix, include `[regression:go]` with its requirement in the phase’s `tasks_description` so the compiler carries the runner-owned evidence into the task’s acceptance. Never use it for new features or ordinary test-writing tasks. Assign collecting red/green evidence to the runner and plan the test source as part of implementation. Keep red/green wording out of FRDs: they state the required behavior, not how the proof is collected.

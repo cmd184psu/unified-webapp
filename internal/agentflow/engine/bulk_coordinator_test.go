@@ -10,7 +10,7 @@ import (
 func TestBulkCoordinatorAppendMaintainsConfiguredDispatchOrder(t *testing.T) {
 	h := newDispHarness(t)
 	h.project(t, "demo")
-	h.addBackend("pool", 3, false, false, "beam", "first", "second", "claude-sonnet-5-5", "sonnet")
+	h.addBackend("pool", 3, false, false, "beam", "first", "second", "claude", "sonnet")
 	project, err := h.st.GetProject(t.Context(), "demo")
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +53,7 @@ func TestBulkCoordinatorAppendMaintainsConfiguredDispatchOrder(t *testing.T) {
 		}
 	}
 	pick("")
-	appendTo("", "claude-sonnet-5-5", "skipped")
+	appendTo("", "claude", "skipped")
 	appendTo("", "sonnet", "skipped")
 	order("global")
 	pick("")

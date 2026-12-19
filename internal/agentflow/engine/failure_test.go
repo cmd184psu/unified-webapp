@@ -1011,6 +1011,22 @@ func TestRiskyReviewPanelWaitsOnSameFamilyPair(t *testing.T) {
 	c.addBackend("gpu2", 3, false, false, "gpt-4", "gpt-4o", "o3")
 	c.candidates("global", "", "worker", "gpu2/gpt-4")
 	c.candidates("global", "", "reviewer", "gpu2/gpt-4o", "gpu2/o3")
+	if err := c.st.AddFamily(context.Background(), "t", "openai"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.st.UpdateBackend(context.Background(), "t", store.Backend{
+		Name:    "gpu2",
+		Host:    "http://127.0.0.1:11434",
+		APIType: "ollama",
+		Slots:   3,
+		Models: []store.BackendModel{
+			{Model: "gpt-4", Family: "openai"},
+			{Model: "gpt-4o", Family: "openai"},
+			{Model: "o3", Family: "openai"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := c.st.UpdateSettings(context.Background(), "t", map[string]string{"risky_review_panel": "2"}); err != nil {
 		t.Fatal(err)
 	}

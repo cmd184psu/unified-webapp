@@ -565,6 +565,11 @@ func TestH2_ReviewerPrefersAnotherFamily(t *testing.T) {
 				b.Models[i].Family = "mistral"
 			}
 		}
+		for _, fam := range []string{"qwen", "mistral"} {
+			if err := h.st.AddFamily(ctx, "t", fam); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := h.eng.UpdateBackend(ctx, "t", b); err != nil {
 			t.Fatal(err)
 		}

@@ -136,6 +136,15 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 									return *res, nil
 								}
 							}
+							// The refresh changed the worktree after the stage's input
+							// hash was recorded; record the hash of the tree this
+							// stage actually verifies so the post-stage staleness
+							// check does not discard it.
+							if ih, herr := e.stageInputHash(ctx, p.Project, st); herr == nil {
+								if err := e.deps.Store.SetStageInputHash(ctx, st.ID, ih); err != nil {
+									return StageResult{}, err
+								}
+							}
 						}
 					}
 				}

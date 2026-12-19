@@ -67,9 +67,9 @@ func CheckCompiledVerification(prompt string, acceptance, files []string) error 
 	return nil
 }
 
-// RegressionProof selects a Go test and the exact assertion text expected on
-// the task's pinned base when there is a patch. The runner chooses the argv,
-// sandbox and revisions.
+// RegressionProof selects a Go test that must fail on the task's pinned base
+// (for any reason) and pass on the task branch. The failure text is optional
+// and informational. The runner chooses the argv, sandbox and revisions.
 type RegressionProof struct {
 	File    string `json:"file"`
 	Test    string `json:"test"`

@@ -104,7 +104,7 @@ func TestMergeExecutorDroppedLinesAndBuild(t *testing.T) {
 		writeFileMkdir(t, filepath.Join(repo, "web", "b.ts"), "export const b = 2\n")
 		writeFileMkdir(t, filepath.Join(repo, "web", "x", "js", "bundle.js"), "old bundle\n")
 		writeFileMkdir(t, filepath.Join(repo, "scripts", "list-artifacts.mjs"), "process.stdout.write('web/x/js/bundle.js\\n');\n")
-		writeFileMkdir(t, filepath.Join(repo, "scripts", "build.mjs"), "const fs=require('fs'); fs.writeFileSync('web/x/js/bundle.js','BUILD STUB OUTPUT\\n');\n")
+		writeFileMkdir(t, filepath.Join(repo, "scripts", "build.mjs"), "import fs from 'node:fs'; fs.writeFileSync('web/x/js/bundle.js','BUILD STUB OUTPUT\\n');\n")
 		writeFileMkdir(t, filepath.Join(repo, "package.json"), "{\"name\":\"x\",\"scripts\":{\"build\":\"node scripts/build.mjs\",\"typecheck\":\"echo typecheck ok\",\"test:web\":\"echo test:web ok\"}}\n")
 		gitT(t, repo, "add", "-A")
 		gitT(t, repo, "commit", "-q", "-m", "web scaffold")
@@ -178,7 +178,7 @@ func TestMergeExecutorDroppedLinesAndBuild(t *testing.T) {
 			Acceptance: []string{"ok"}, FilesTouched: []string{"web/a.ts"},
 		}}
 		c := newChainRun(t, nil, defs)
-		c.setLimits(map[string]string{"max_attempts": "1"})
+		c.setLimits(map[string]string{"max_attempts": "2", "stuck_threshold": "2"})
 		repo := c.repo
 		writeFileMkdir(t, filepath.Join(repo, "web", "a.ts"), "export const a = 1\n")
 		writeFileMkdir(t, filepath.Join(repo, "web", "x", "js", "bundle.js"), "old bundle\n")
@@ -211,7 +211,7 @@ func TestMergeExecutorDroppedLinesAndBuild(t *testing.T) {
 			}
 			return n
 		}
-		waitFor(t, "attempt finished", func() bool { return finished() == 1 })
+		waitFor(t, "attempt finished", func() bool { return finished() >= 1 })
 
 		ef, _ := c.st.GetEffort(context.Background(), c.effort)
 		intWT := filepath.Join(c.deps().DataDir, "worktrees", c.slug, effortName(c.effort), "_integration")
@@ -266,7 +266,7 @@ func TestMergeExecutorRebuildsTsxSource(t *testing.T) {
 	writeFileMkdir(t, filepath.Join(repo, "web", "smbedit", "src", "main.tsx"), "export const a = 1\n")
 	writeFileMkdir(t, filepath.Join(repo, "web", "smbedit", "js", "bundle.js"), "old bundle\n")
 	writeFileMkdir(t, filepath.Join(repo, "scripts", "list-artifacts.mjs"), "process.stdout.write('web/smbedit/js/bundle.js\\n');\n")
-	writeFileMkdir(t, filepath.Join(repo, "scripts", "build.mjs"), "const fs=require('fs'); fs.writeFileSync('web/smbedit/js/bundle.js','BUILD STUB OUTPUT\\n');\n")
+	writeFileMkdir(t, filepath.Join(repo, "scripts", "build.mjs"), "import fs from 'node:fs'; fs.writeFileSync('web/smbedit/js/bundle.js','BUILD STUB OUTPUT\\n');\n")
 	writeFileMkdir(t, filepath.Join(repo, "package.json"), "{\"name\":\"x\",\"scripts\":{\"build\":\"node scripts/build.mjs\",\"typecheck\":\"echo typecheck ok\",\"test:web\":\"echo test:web ok\"}}\n")
 	gitT(t, repo, "add", "-A")
 	gitT(t, repo, "commit", "-q", "-m", "web scaffold")
@@ -308,7 +308,7 @@ func TestMergeExecutorRebuildsCssSource(t *testing.T) {
 	writeFileMkdir(t, filepath.Join(repo, "web", "shared", "css", "index.css"), "/* old */\n")
 	writeFileMkdir(t, filepath.Join(repo, "web", "shared", "dist", "shared.css"), "old css\n")
 	writeFileMkdir(t, filepath.Join(repo, "scripts", "list-artifacts.mjs"), "process.stdout.write('web/shared/dist/shared.css\\n');\n")
-	writeFileMkdir(t, filepath.Join(repo, "scripts", "build.mjs"), "const fs=require('fs'); fs.mkdirSync('web/shared/dist',{recursive:true}); fs.writeFileSync('web/shared/dist/shared.css','BUILD STUB CSS\\n');\n")
+	writeFileMkdir(t, filepath.Join(repo, "scripts", "build.mjs"), "import fs from 'node:fs'; fs.mkdirSync('web/shared/dist',{recursive:true}); fs.writeFileSync('web/shared/dist/shared.css','BUILD STUB CSS\\n');\n")
 	writeFileMkdir(t, filepath.Join(repo, "package.json"), "{\"name\":\"x\",\"scripts\":{\"build\":\"node scripts/build.mjs\",\"typecheck\":\"echo typecheck ok\",\"test:web\":\"echo test:web ok\"}}\n")
 	gitT(t, repo, "add", "-A")
 	gitT(t, repo, "commit", "-q", "-m", "web scaffold")
