@@ -75,6 +75,9 @@ func (e *Engine) retryClean(ctx context.Context, task int64) error {
 	}
 	wt := e.taskWorktreePath(proj.Slug, ef.ID, t)
 	if _, err := os.Lstat(wt); err == nil {
+		if err := e.abortStaleBaseRefresh(ctx, proj, t.ID, wt, head.Commit); err != nil {
+			return e.needsRepair(ctx, task, "the task worktree's stale base-refresh merge could not be ended: "+err.Error())
+		}
 		if reason := e.taskWorktreeIssue(ctx, proj, wt); reason != "" {
 			return e.needsRepair(ctx, task, reason)
 		}

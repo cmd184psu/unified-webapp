@@ -556,3 +556,137 @@ func TestR3BaseRefreshConflictCompletesMerge(t *testing.T) {
 		t.Fatalf("base not refreshed after engine completed merge: got %s want %s", strings.TrimSpace(string(b)), tipCommit)
 	}
 }
+
+// TestRetryCleanEndsStaleBaseRefreshMerge covers the stalled case: a base
+// refresh conflict is left for the model with markers, the model does not
+// resolve them and its attempts end, and the task halts with MERGE_HEAD still
+// present. A clean retry must end that engine-owned merge before rebuilding the
+// worktree, instead of refusing it forever with "unfinished merge".
+func TestRetryCleanEndsStaleBaseRefreshMerge(t *testing.T) {
+	ctx := context.Background()
+	repo := t.TempDir()
+	gitT(t, repo, "init", "-q", "-b", "main")
+	writeFile(t, filepath.Join(repo, "README"), "base\n")
+	gitT(t, repo, "add", ".")
+	gitT(t, repo, "commit", "-q", "-m", "base")
+	baseCommit := gitT(t, repo, "rev-parse", "HEAD")
+
+	dataDir := t.TempDir()
+	g, err := gitsvc.New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t)
+	h.tweak = func(d *Deps) { d.Git, d.DataDir = g, dataDir }
+	h.start()
+	t.Cleanup(h.eng.Close)
+
+	if err := h.st.CreateProject(ctx, "t", store.Project{Slug: "proj", RepoPath: repo, ModelScope: "any"}); err != nil {
+		t.Fatal(err)
+	}
+	ef, err := h.st.CreateEffort(ctx, "t", "proj", "e", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj, err := h.st.GetProject(ctx, "proj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, intWT, err := h.eng.ensureIntegration(ctx, proj, ef.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(intWT, "README"), "tip change\n")
+	gitT(t, intWT, "add", ".")
+	gitT(t, intWT, "commit", "-q", "-m", "tip")
+	tipCommit := gitT(t, intWT, "rev-parse", "HEAD")
+
+	defs := []model.TaskDef{{Key: "T1", Phase: "P", Title: "first", Prompt: "do", Acceptance: []string{"ok"}, FilesTouched: []string{"README"}}}
+	q, err := h.st.SaveQueue(ctx, "t", ef.ID, defs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.st.ApproveQueue(ctx, "t", ef.ID, q.Hash); err != nil {
+		t.Fatal(err)
+	}
+	tasks, err := h.st.ListTasks(ctx, ef.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := tasks[0]
+
+	wt, err := g.AddTaskWorktree(ctx, repo, "proj", effortName(ef.ID), taskName(task), baseCommit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskWorktree := wt.Path
+	writeFile(t, filepath.Join(taskWorktree, "README"), "task change\n")
+	gitT(t, taskWorktree, "add", "README")
+	gitT(t, taskWorktree, "-c", "user.name=u", "-c", "user.email=u@example.com", "commit", "-q", "-m", "task change")
+	writeFile(t, filepath.Join(taskWorktree, "README"), "pending worker edit\n")
+
+	att, err := h.st.StartAttempt(ctx, task.ID, model.AttemptNormal, taskWorktree, "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(h.eng.baseCommitFile(task.ID)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(h.eng.baseCommitFile(task.ID), []byte(baseCommit), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stg, err := h.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "verify", Backend: "verify", QueueHash: q.Hash})
+	if err != nil {
+		t.Fatal(err)
+	}
+	es, err := h.st.ListEfforts(ctx, "proj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := StagePayload{Project: "proj", Effort: es[0].ID, Attempt: att.ID, Stage: stg.ID}
+
+	res, err := (verifyExecutor{e: h.eng}).Execute(ctx, nil, stg, p)
+	if err != nil {
+		t.Fatalf("first execute: %v", err)
+	}
+	if res.Outcome != OutcomeRepair || res.Raw != "task base refresh conflict: README" {
+		t.Fatalf("first outcome = %s, raw = %q; want the base-refresh conflict", res.Outcome, res.Raw)
+	}
+	// The model does not edit the conflicted file; the next verify still sees
+	// markers and leaves the merge in progress.
+	res, err = (verifyExecutor{e: h.eng}).Execute(ctx, nil, stg, p)
+	if err != nil {
+		t.Fatalf("second execute: %v", err)
+	}
+	if res.Outcome != OutcomeRepair || !strings.Contains(res.Raw, "task base refresh conflict: ") {
+		t.Fatalf("second outcome = %s, raw = %q; want the unresolved base-refresh conflict", res.Outcome, res.Raw)
+	}
+	admin, err := g.AdminGitDir(ctx, repo, taskWorktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(admin, "MERGE_HEAD")); err != nil {
+		t.Fatalf("unresolved refresh did not leave MERGE_HEAD: %v", err)
+	}
+
+	// The task halts with the merge still in progress.
+	if err := h.st.SetNeedsRepair(ctx, task.ID, needsRepairPrefix+"exhausted resolving base refresh"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.eng.Retry(ctx, "alice", task.ID, true); err != nil {
+		t.Fatalf("clean retry = %v, want the stale base-refresh merge ended", err)
+	}
+	admin, err = g.AdminGitDir(ctx, repo, taskWorktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(admin, "MERGE_HEAD")); err == nil {
+		t.Fatal("clean retry left MERGE_HEAD behind")
+	}
+	if got := gitT(t, taskWorktree, "status", "--porcelain"); got != "" {
+		t.Fatalf("recreated worktree is not clean: %q", got)
+	}
+	if got := gitT(t, taskWorktree, "rev-parse", "HEAD"); got != tipCommit {
+		t.Fatalf("worktree HEAD = %s, want integration tip %s", got, tipCommit)
+	}
+}

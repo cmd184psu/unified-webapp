@@ -200,6 +200,31 @@ func mergeInProgress(admin string) bool {
 	return err == nil
 }
 
+// abortStaleBaseRefresh ends an engine-owned base-refresh merge left in a
+// halted task's worktree while the task's recorded base is still behind the
+// integration tip. retryClean calls it before rebuilding the worktree; an
+// arbitrary merge marker with no pending base refresh is left alone so
+// retryClean keeps refusing it.
+func (e *Engine) abortStaleBaseRefresh(ctx context.Context, proj store.Project, taskID int64, wt, tip string) error {
+	admin, err := e.deps.Git.AdminGitDir(ctx, proj.RepoPath, wt)
+	if err != nil || !mergeInProgress(admin) {
+		return nil
+	}
+	b, err := os.ReadFile(e.baseCommitFile(taskID))
+	if err != nil {
+		return nil
+	}
+	base := strings.TrimSpace(string(b))
+	if base == "" || base == tip {
+		return nil
+	}
+	mb, err := e.deps.Git.MergeBase(ctx, proj.RepoPath, base, tip)
+	if err != nil || mb != base {
+		return nil
+	}
+	return e.deps.Git.AbortMerge(ctx, proj.RepoPath, wt)
+}
+
 // completeBaseRefresh finishes a prepared merge (clean, or resolved by the
 // model in a previous repair attempt) and refreshes the task's base commit.
 // It returns a stage result to return when the merge could not be completed,
