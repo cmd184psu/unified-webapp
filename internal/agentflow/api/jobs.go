@@ -77,7 +77,11 @@ func (a *API) listJobs(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, errorBody{Error: "the engine is not configured"})
 		return
 	}
-	writeJSON(w, http.StatusOK, jr.ListJobs(r.Context()))
+	jobs := jr.ListJobs(r.Context())
+	if jobs == nil {
+		jobs = []engine.JobStatus{}
+	}
+	writeJSON(w, http.StatusOK, jobs)
 }
 
 func (a *API) cancelJob(w http.ResponseWriter, r *http.Request) {
