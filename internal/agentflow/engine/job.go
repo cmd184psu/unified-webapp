@@ -699,6 +699,9 @@ func (e *Engine) runJob(ctx context.Context, p store.Project, st JobStatus, sp J
 func (e *Engine) runVerifyJob(ctx context.Context, p store.Project, st JobStatus, sp JobSpec) {
 	ctx, cancel := context.WithTimeout(ctx, jobTimeout(sp))
 	defer cancel()
+	e.jobs.mu.Lock()
+	e.jobs.cancel[st.ID] = cancel
+	e.jobs.mu.Unlock()
 	finish := func(err error) {
 		st.Finished = e.deps.Clock().UnixMilli()
 		st.State = "done"
@@ -713,6 +716,13 @@ func (e *Engine) runVerifyJob(ctx context.Context, p store.Project, st JobStatus
 		return
 	}
 	rep, results, err := e.reviewVerify(ctx, p, st.Worktree, st.Started, set, false)
+	e.jobs.mu.Lock()
+	wasCancelled := e.jobs.cancelled[st.ID]
+	e.jobs.mu.Unlock()
+	if wasCancelled {
+		finish(errors.New("cancelled"))
+		return
+	}
 	if err != nil {
 		finish(err)
 		return

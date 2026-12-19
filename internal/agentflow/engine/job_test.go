@@ -225,6 +225,32 @@ func TestJobCanBeCancelled(t *testing.T) {
 	}
 }
 
+func TestCancelRunningVerifyJob(t *testing.T) {
+	c := newChainRun(t, []string{"sleep 60"}, chainDefs()[:1])
+	st, err := c.eng.StartJob(context.Background(), JobSpec{Kind: "verify", Project: c.slug, Base: "main", TimeoutSeconds: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 100; i++ {
+		if got, _ := c.eng.GetJob(context.Background(), st.ID); got.State == "running" && len(c.eng.openJobStages()) > 0 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond)
+	start := time.Now()
+	if err := c.eng.CancelJob(context.Background(), st.ID); err != nil {
+		t.Fatal(err)
+	}
+	got := waitJob(t, c, st.ID)
+	if got.State != "failed" || !strings.Contains(got.Error, "cancelled") {
+		t.Fatalf("job = %+v", got)
+	}
+	if el := time.Since(start); el > 5*time.Second {
+		t.Fatalf("a cancelled verify job ended after %s", el)
+	}
+}
+
 func queueSpec(c *chainRun, prompt string) JobSpec {
 	return JobSpec{Project: c.slug, Prompt: prompt, Base: "main", Queue: true}
 }
