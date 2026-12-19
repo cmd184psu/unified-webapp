@@ -654,6 +654,12 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 	// which the sandbox already allows, and the variable points at the copy;
 	// other values pass through unchanged.
 	if st.Role == "worker" {
+		// Default Go parallelism caps, applied unless the project's worker_env
+		// names the same variable (a project value wins).
+		env := map[string]string{
+			"GOFLAGS":    "-p=2",
+			"GOMAXPROCS": "4",
+		}
 		for k, v := range proj.WorkerEnv {
 			if filepath.IsAbs(v) {
 				if fi, err := os.Stat(v); err == nil && fi.Mode().IsRegular() {
@@ -671,7 +677,15 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 					v = dst
 				}
 			}
-			req.Env = append(req.Env, k+"="+v)
+			env[k] = v
+		}
+		keys := make([]string, 0, len(env))
+		for k := range env {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			req.Env = append(req.Env, k+"="+env[k])
 		}
 	}
 	if seat {
@@ -704,6 +718,15 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 		raw := res.Final
 		if raw == "" {
 			raw = err.Error()
+		}
+		// A missing-model crash must carry the runner's error text so noteRest
+		// rests the model even when the stage also produced partial output.
+		if providerModelMissing(req, err) && !strings.Contains(raw, modelMissingText) {
+			if raw == "" {
+				raw = err.Error()
+			} else {
+				raw = raw + "\n" + err.Error()
+			}
 		}
 		fmt.Fprintf(rc.Log(), "%s: %v\n", outcome, err)
 		return StageResult{Outcome: outcome, Raw: raw, cause: err, modelUnavailable: providerModelUnavailable(req, err)}
@@ -750,7 +773,12 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 	// only cost minutes. Give up on the first try; the retry goes to another
 	// model (H11). A coherent prose summary lacks only the object: that gets
 	// the corrective follow-up below (H14).
-	if errors.Is(perr, schema.ErrNoObject) && schema.Incoherent(res.Final) {
+	// An empty final message is not gibberish to be dropped on the first try:
+	// it gets the single corrective follow-up below, then fails as
+	// infra:unparseable if it is still empty or unparseable (R7). Other
+	// incoherent replies (a handful of words, mostly symbols) still fail at
+	// once (H11).
+	if errors.Is(perr, schema.ErrNoObject) && strings.TrimSpace(res.Final) != "" && schema.Incoherent(res.Final) {
 		return failed(res, OutcomeInfraUnparseable, perr)
 	}
 

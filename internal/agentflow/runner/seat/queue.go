@@ -221,6 +221,37 @@ func queueTask(req runner.Request, result string, sent ...int) (string, error) {
 	return b.String(), nil
 }
 
+// screenHasResultJSON reports whether screen contains a JSON object that parses as a stage result.
+func screenHasResultJSON(screen string) bool {
+	for i := 0; i < len(screen); i++ {
+		if screen[i] != '{' {
+			continue
+		}
+		dec := json.NewDecoder(strings.NewReader(screen[i:]))
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			continue
+		}
+		if _, err := seatkit.ParseReport(raw); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// nudgeWithResult makes the nudge text carry the stage's RESULT.json path.
+func nudgeWithResult(prof Profile, result string) Profile {
+	if result != "" && !strings.Contains(prof.NudgeText, result) {
+		prof.NudgeText = strings.TrimSpace(prof.NudgeText) + " " + result
+	}
+	return prof
+}
+
+// screenResultMessage is the attention notice for a seat whose screen shows a result but wrote no file.
+func screenResultMessage(result, attach string) string {
+	return fmt.Sprintf("The seat's screen shows a valid result but no %s was written; attach with `%s`", result, attach)
+}
+
 // nudgeWait is how long a nudged screen may stand still before the next nudge.
 func nudgeWait(prof Profile) time.Duration {
 	if prof.NudgeWait > 0 {
@@ -767,7 +798,11 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			if st.Engaged || questionOpen {
 				if st.Engaged && !questionOpen && a.EngagedStall > 0 && st.Nudges >= maxNudges && !silent && a.now().Sub(lastChange) >= a.EngagedStall {
 					silent = true
-					notice(runner.SeatBlocked, fmt.Sprintf("The seat was nudged %d times, took the task, then showed nothing new for %s and wrote no result; attach with `%s`", st.Nudges, a.EngagedStall.Round(time.Second), attach))
+					if screenHasResultJSON(screen) {
+						notice(runner.SeatBlocked, screenResultMessage(st.Result, attach))
+					} else {
+						notice(runner.SeatBlocked, fmt.Sprintf("The seat was nudged %d times, took the task, then showed nothing new for %s and wrote no result; attach with `%s`", st.Nudges, a.EngagedStall.Round(time.Second), attach))
+					}
 				}
 				if req.Budget > 0 && !silent && a.now().Sub(lastChange) >= req.Budget {
 					silent = true
@@ -798,7 +833,11 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 					}
 					return runner.Result{Incomplete: true}, context.Canceled
 				}
-				notice(runner.SeatBlocked, fmt.Sprintf("The seat was nudged %d times and its screen never changed; attach with `%s`", st.Nudges, attach))
+				if screenHasResultJSON(screen) {
+					notice(runner.SeatBlocked, screenResultMessage(st.Result, attach))
+				} else {
+					notice(runner.SeatBlocked, fmt.Sprintf("The seat was nudged %d times and its screen never changed; attach with `%s`", st.Nudges, attach))
+				}
 				break
 			}
 			if seatBusy(prof, screen) {
@@ -807,7 +846,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			if !a.nudgeAllowed(st.Session) {
 				break // rate limited: the next poll tries again
 			}
-			if err := a.nudge(ctx, m, st.Session, a.queueNudge(prof, stage, st.Nudges, st.Session)); err != nil {
+			if err := a.nudge(ctx, m, st.Session, nudgeWithResult(a.queueNudge(prof, stage, st.Nudges, st.Session), st.Result)); err != nil {
 				if ctx.Err() != nil {
 					return a.queueStopped(ctx, req.StageDir)
 				}

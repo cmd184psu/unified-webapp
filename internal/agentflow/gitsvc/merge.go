@@ -345,6 +345,27 @@ func (s *Service) PrepareConflictRepair(ctx context.Context, repo, taskWT, integ
 	return nil, nil
 }
 
+// CompleteMerge completes an in-progress merge in the worktree by staging the
+// resolved files and creating the merge commit from the in-progress merge
+// message (MERGE_MSG). It is a no-op when no merge is in progress.
+func (s *Service) CompleteMerge(ctx context.Context, repo, wt string) error {
+	pre, admin, err := s.wtPre(ctx, repo, wt)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(admin, "MERGE_HEAD")); err != nil {
+		// No merge in progress.
+		return nil
+	}
+	if _, err := s.runIn(ctx, repo, wt, pre, nil, addAllArgs...); err != nil {
+		return err
+	}
+	_, err = s.runIn(ctx, repo, wt, pre, nil,
+		"-c", "user.name="+engineName, "-c", "user.email="+engineEmail,
+		"commit", "--no-verify", "--no-edit")
+	return err
+}
+
 // ResetIntegration moves the integration branch back to commit with a hard
 // reset in the integration worktree, undoing a merge whose post-merge verify
 // failed (PX3). commit must be an ancestor the caller recorded before the

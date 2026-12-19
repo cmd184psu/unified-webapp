@@ -96,16 +96,20 @@ func newChainRun(t *testing.T, feedback []string, defs []model.TaskDef) *chainRu
 	return &chainRun{harness: h, repo: repo, slug: slug, effort: ef.ID, tasks: tasks}
 }
 
-// run starts the engine and the project's run.
-func (c *chainRun) run() {
-	c.t.Helper()
-	ctx := context.Background()
-	if err := c.eng.Start(ctx); err != nil {
-		c.t.Fatal(err)
+// run starts the engine and the project's run (no args), or runs one fixture stage.
+func (c *chainRun) run(args ...fixture) model.Stage {
+	if len(args) == 0 {
+		c.t.Helper()
+		ctx := context.Background()
+		if err := c.eng.Start(ctx); err != nil {
+			c.t.Fatal(err)
+		}
+		if err := c.eng.Runs().Start(ctx, "t", c.slug); err != nil {
+			c.t.Fatal(err)
+		}
+		return model.Stage{}
 	}
-	if err := c.eng.Runs().Start(ctx, "t", c.slug); err != nil {
-		c.t.Fatal(err)
-	}
+	return c.harness.run(args[0])
 }
 
 // script queues n workers that each write <task>.txt in their worktree and n
@@ -660,4 +664,104 @@ func TestC6_CritiqueBloatedDiff(t *testing.T) {
 }
 func TestC6_CritiqueCleanDiff(t *testing.T) {
 	runCritiqueScenario(t, false)
+}
+
+// mergeAttempt creates a task worktree and an open attempt for the first task
+// and returns the context, admin git dir, base commit and attempt.
+func mergeAttempt(t *testing.T, c *chainRun) (context.Context, string, string, model.Attempt) {
+	t.Helper()
+	ctx := context.Background()
+	task := c.tasks[0]
+	head, err := c.deps().Git.Head(ctx, c.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt, err := c.deps().Git.AddTaskWorktree(ctx, c.repo, c.slug, effortName(c.effort), taskName(task), head.Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, err := c.st.StartAttempt(ctx, task.ID, model.AttemptNormal, wt.Path, "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := c.deps().Git.AdminGitDir(ctx, c.repo, wt.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ctx, admin, head.Commit, att
+}
+
+// mergeStateFixture builds a reviewer stage over a task worktree with an
+// attempt, for the R3 merge-state policy tests.
+func mergeStateFixture(t *testing.T, c *chainRun) (context.Context, string, string, model.Stage, StagePayload) {
+	t.Helper()
+	ctx, admin, commit, att := mergeAttempt(t, c)
+	hash, err := c.st.ApprovedQueueHash(ctx, c.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stg, err := c.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "reviewer", Backend: "gpu", Model: "m2", QueueHash: hash})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := StagePayload{Project: c.slug, Effort: c.effort, Attempt: att.ID, Stage: stg.ID, Task: att.Task, QueueHash: hash}
+	return ctx, admin, commit, stg, p
+}
+
+// countPolicyViolations returns the number of policy.violation events.
+func countPolicyViolations(t *testing.T, ctx context.Context, c *chainRun) int {
+	t.Helper()
+	evs, err := c.st.ListEvents(ctx, "stage", "", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range evs {
+		if e.Action == "policy.violation" {
+			n++
+		}
+	}
+	return n
+}
+
+// R3 (c): the engine's own in-progress merge state (MERGE_HEAD present before
+// the snapshot) is not counted as a policy violation.
+func TestEngineMergeStateNotPolicyViolation(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.mustResume()
+	ctx, admin, commit, stg, p := mergeStateFixture(t, c)
+	if err := os.WriteFile(filepath.Join(admin, "MERGE_HEAD"), []byte(commit+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass, Edit: func(r runner.Request) error {
+		return os.Remove(filepath.Join(admin, "MERGE_HEAD"))
+	}})
+	st := c.run(fixture{payload: p, stage: stg, lane: c.lane(BackendLane("gpu"))})
+	if st.Outcome == OutcomePolicyViolation {
+		t.Fatal("engine merge state counted as a policy violation")
+	}
+	if st.Outcome != OutcomePass {
+		t.Fatalf("outcome = %q, want %s", st.Outcome, OutcomePass)
+	}
+	if n := countPolicyViolations(t, ctx, c); n != 0 {
+		t.Fatalf("policy.violation events = %d, want 0", n)
+	}
+}
+
+// Companion: when MERGE_HEAD did not exist before the snapshot and the stage
+// writes it, the audit records a policy.violation event and the stage fails.
+func TestEngineMergeStateViolationWhenNew(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.mustResume()
+	ctx, admin, commit, stg, p := mergeStateFixture(t, c)
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass, Edit: func(r runner.Request) error {
+		return os.WriteFile(filepath.Join(admin, "MERGE_HEAD"), []byte(commit+"\n"), 0o644)
+	}})
+	st := c.run(fixture{payload: p, stage: stg, lane: c.lane(BackendLane("gpu"))})
+	if st.Outcome != OutcomePolicyViolation {
+		t.Fatalf("outcome = %q, want %s", st.Outcome, OutcomePolicyViolation)
+	}
+	if n := countPolicyViolations(t, ctx, c); n == 0 {
+		t.Fatal("no policy.violation event recorded")
+	}
 }

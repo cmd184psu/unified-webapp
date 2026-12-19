@@ -80,6 +80,32 @@ func TestParseReport_MalformedReportBadStatus(t *testing.T) {
 	}
 }
 
+func TestParseReport_BooleanBlockedAccepted(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"true is string true", `{"status":"blocked","blocked":true}`, "true"},
+		{"false is empty", `{"status":"blocked","blocked":false}`, ""},
+		{"string is unchanged", `{"status":"blocked","blocked":"reason"}`, "reason"},
+	}
+	for _, tc := range cases {
+		r, err := ParseReport([]byte(tc.input))
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", tc.name, err)
+		}
+		if r.Blocked != tc.want {
+			t.Fatalf("%s: blocked = %q, want %q", tc.name, r.Blocked, tc.want)
+		}
+	}
+	for _, other := range []string{`1`, `null`, `[]`, `{}`} {
+		if _, err := ParseReport([]byte(`{"status":"blocked","blocked":` + other + `}`)); err == nil {
+			t.Fatalf("blocked %s: expected error, got nil", other)
+		}
+	}
+}
+
 func TestAGapsAnswerFromAReviewingSeatReadsAsARepair(t *testing.T) {
 	r, err := ParseReport([]byte(`{"status":"done","verdict":"gaps","summary":"s","gaps":[{"requirement":"FR1","evidence":"a.ts:3","problem":"p","fix":"f"}]}`))
 	if err != nil {

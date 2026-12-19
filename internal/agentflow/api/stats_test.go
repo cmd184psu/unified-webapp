@@ -288,3 +288,14 @@ func TestH3b_ModelStatsFamilyFromResolverLabel(t *testing.T) {
 		t.Fatalf("stats = %+v, want family deepseek", got)
 	}
 }
+
+// R5: GET /api/attention uses the engine's cached attention result, so two
+// calls inside the cache window compute once.
+func TestR5_AttentionHandlerUsesCache(t *testing.T) {
+	e := newEnv(t, envOpt{})
+	e.ok("GET", "/api/attention", nil, http.StatusOK)
+	e.ok("GET", "/api/attention", nil, http.StatusOK)
+	if got := e.eng.AttentionComputations(); got != 1 {
+		t.Fatalf("attention computations = %d, want 1", got)
+	}
+}
