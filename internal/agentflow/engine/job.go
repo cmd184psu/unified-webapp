@@ -26,7 +26,10 @@ import (
 type JobSpec struct {
 	// Kind is what the job does: model (the default) runs a prompt on a seat or backend; verify runs the
 	// project's own checks on Base with no model at all.
-	Kind    string `json:"kind,omitempty"`
+	Kind string `json:"kind,omitempty"`
+	// Queue puts the job on the queue instead of starting it: queued jobs run one at a time, oldest
+	// first, and a failed one does not stop the rest.
+	Queue   bool   `json:"queue,omitempty"`
 	Project string `json:"project"`
 	Prompt  string `json:"prompt"`
 	// Base is the branch, tag or commit the checkout starts from; empty means the project's release branch or HEAD.
@@ -48,6 +51,8 @@ type JobStatus struct {
 	ID    string `json:"id"`
 	State string `json:"state"` // running, done, failed
 	Kind  string `json:"kind,omitempty"`
+	// Spec is the request of a queued job, kept until it starts.
+	Spec *JobSpec `json:"spec,omitempty"`
 	// Passed is set by a verify job: whether every check passed.
 	Passed   *bool    `json:"passed,omitempty"`
 	Project  string   `json:"project"`
@@ -69,6 +74,9 @@ type jobBook struct {
 	live map[string]chan struct{}
 	// stage maps a running job to its synthetic stage id.
 	stage map[string]int64
+	// fromQueue marks the jobs that came off the queue; pickMu serialises picking the next one.
+	fromQueue map[string]bool
+	pickMu    sync.Mutex
 	// cancel stops a running job; apiType is the api type of the backend it is calling now;
 	// cancelled marks a job the owner stopped.
 	cancel    map[string]context.CancelFunc
@@ -144,19 +152,29 @@ func (e *Engine) ListJobs(ctx context.Context) []JobStatus {
 
 // WaitJob returns when the job is no longer running, or after wait, whichever is first.
 func (e *Engine) WaitJob(ctx context.Context, id string, wait time.Duration) (JobStatus, error) {
-	e.jobs.mu.Lock()
-	done := e.jobs.live[id]
-	e.jobs.mu.Unlock()
-	if done != nil && wait > 0 {
-		t := time.NewTimer(wait)
-		defer t.Stop()
-		select {
-		case <-done:
-		case <-t.C:
-		case <-ctx.Done():
+	deadline := time.Now().Add(wait)
+	for {
+		st, err := e.GetJob(ctx, id)
+		if err != nil || (st.State != "queued" && st.State != "running") || !time.Now().Before(deadline) {
+			return st, err
 		}
+		e.jobs.mu.Lock()
+		done := e.jobs.live[id]
+		e.jobs.mu.Unlock()
+		pause := time.NewTimer(min(200*time.Millisecond, time.Until(deadline)))
+		var finished <-chan struct{}
+		if done != nil {
+			finished = done
+		}
+		select {
+		case <-finished:
+		case <-pause.C:
+		case <-ctx.Done():
+			pause.Stop()
+			return st, nil
+		}
+		pause.Stop()
 	}
-	return e.GetJob(ctx, id)
 }
 
 // jobTarget lists the (backend, model) pairs a spec may use, in order. It fails at once when the
@@ -221,6 +239,34 @@ func (e *Engine) StartJob(ctx context.Context, sp JobSpec) (JobStatus, error) {
 	if err != nil {
 		return JobStatus{}, err
 	}
+	if !verifyOnly {
+		if _, err := e.jobTarget(ctx, p, sp, role); err != nil {
+			return JobStatus{}, err
+		}
+	}
+	now := e.deps.Clock()
+	id := "j" + strconv.FormatInt(now.UnixMilli(), 36) + strconv.FormatInt(e.jobs.serial.Add(1), 36)
+	if sp.Queue {
+		// A queued job waits its turn: nothing is checked out until it starts, so it starts from
+		// the tip of the moment it runs.
+		sp.Queue = false
+		st := JobStatus{ID: id, Kind: sp.Kind, State: "queued", Project: p.Slug, Spec: &sp, Started: now.UnixMilli()}
+		if err := e.saveJob(st); err != nil {
+			return st, err
+		}
+		go e.jobTick(context.WithoutCancel(ctx))
+		return st, nil
+	}
+	return e.beginJob(ctx, id, p, sp)
+}
+
+// beginJob checks the project out and runs the job in the background.
+func (e *Engine) beginJob(ctx context.Context, id string, p store.Project, sp JobSpec) (JobStatus, error) {
+	verifyOnly := sp.Kind == "verify"
+	role := sp.Role
+	if role == "" {
+		role = "worker"
+	}
 	var cands []store.Candidate
 	if !verifyOnly {
 		var err error
@@ -235,7 +281,6 @@ func (e *Engine) StartJob(ctx context.Context, sp JobSpec) (JobStatus, error) {
 		}
 	}
 	now := e.deps.Clock()
-	id := "j" + strconv.FormatInt(now.UnixMilli(), 36) + strconv.FormatInt(e.jobs.serial.Add(1), 36)
 	// A project's clone lags the repository it was cloned from, so start from the freshly fetched tip.
 	_ = e.deps.Git.Fetch(ctx, p.RepoPath)
 	rev := base
@@ -279,8 +324,11 @@ func (e *Engine) StartJob(ctx context.Context, sp JobSpec) (JobStatus, error) {
 			delete(e.jobs.cancel, id)
 			delete(e.jobs.apiType, id)
 			delete(e.jobs.cancelled, id)
+			delete(e.jobs.fromQueue, id)
 			e.jobs.mu.Unlock()
 			close(done)
+			// The next queued job starts as soon as this one ends.
+			e.jobTick(context.WithoutCancel(ctx))
 		}()
 		if verifyOnly {
 			e.runVerifyJob(context.WithoutCancel(ctx), p, st, sp)
@@ -289,6 +337,69 @@ func (e *Engine) StartJob(ctx context.Context, sp JobSpec) (JobStatus, error) {
 		e.runJob(context.WithoutCancel(ctx), p, st, sp, role, cands, promptPath)
 	}()
 	return st, nil
+}
+
+// jobTick starts the oldest queued job when nothing queued is running and the engine is not
+// held. It runs after every job and on the engine's periodic tick, so a queue left by a
+// restart picks up again by itself.
+func (e *Engine) jobTick(ctx context.Context) {
+	e.mu.Lock()
+	held := e.holding
+	e.mu.Unlock()
+	if held {
+		return
+	}
+	e.jobs.pickMu.Lock()
+	defer e.jobs.pickMu.Unlock()
+	rows, err := e.deps.Store.ListJobRows(ctx, 500)
+	if err != nil {
+		return
+	}
+	var next *JobStatus
+	for i := len(rows) - 1; i >= 0; i-- { // oldest first
+		var st JobStatus
+		if json.Unmarshal(rows[i].Body, &st) != nil {
+			continue
+		}
+		if st.State == "running" && e.jobIsLive(st.ID) && st.Spec == nil && e.queuedOrigin(st.ID) {
+			return
+		}
+		if st.State == "queued" && next == nil {
+			cp := st
+			next = &cp
+		}
+	}
+	if next == nil || next.Spec == nil {
+		return
+	}
+	p, err := e.deps.Store.GetProject(ctx, next.Project)
+	if err == nil {
+		e.jobs.mu.Lock()
+		if e.jobs.fromQueue == nil {
+			e.jobs.fromQueue = map[string]bool{}
+		}
+		e.jobs.fromQueue[next.ID] = true
+		e.jobs.mu.Unlock()
+		_, err = e.beginJob(ctx, next.ID, p, *next.Spec)
+	}
+	if err != nil {
+		next.State, next.Error, next.Finished = "failed", err.Error(), e.deps.Clock().UnixMilli()
+		_ = e.saveJob(*next)
+	}
+}
+
+func (e *Engine) jobIsLive(id string) bool {
+	e.jobs.mu.Lock()
+	defer e.jobs.mu.Unlock()
+	_, ok := e.jobs.live[id]
+	return ok
+}
+
+// queuedOrigin says the running job came off the queue (so it holds the queue's one slot).
+func (e *Engine) queuedOrigin(id string) bool {
+	e.jobs.mu.Lock()
+	defer e.jobs.mu.Unlock()
+	return e.jobs.fromQueue[id]
 }
 
 func (e *Engine) runJob(ctx context.Context, p store.Project, st JobStatus, sp JobSpec, role string, cands []store.Candidate, promptPath string) {
@@ -428,6 +539,10 @@ func (e *Engine) CancelJob(ctx context.Context, id string) error {
 	}
 	e.jobs.mu.Unlock()
 	if !live {
+		if st, err := e.GetJob(ctx, id); err == nil && st.State == "queued" {
+			st.State, st.Error, st.Finished = "failed", "cancelled", e.deps.Clock().UnixMilli()
+			return e.saveJob(st)
+		}
 		return fmt.Errorf("job %s is not running: %w", id, store.ErrConflict)
 	}
 	if e.deps.Seats != nil && apiType != "" && e.deps.Seats.IsSeat(apiType) {

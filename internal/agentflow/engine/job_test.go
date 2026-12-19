@@ -172,3 +172,108 @@ func TestJobCanBeCancelled(t *testing.T) {
 		t.Fatalf("job = %+v", got)
 	}
 }
+
+func queueSpec(c *chainRun, prompt string) JobSpec {
+	return JobSpec{Project: c.slug, Prompt: prompt, Base: "main", Queue: true}
+}
+
+func TestQueuedJobsRunOneAtATimeInOrder(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	resume(t, c)
+	d := 150 * time.Millisecond
+	c.fake.Script("worker", runner.Step{Reply: jobReply, Delay: d}, runner.Step{Reply: jobReply, Delay: d}, runner.Step{Reply: jobReply, Delay: d})
+	start := time.Now()
+	var ids []string
+	for _, p := range []string{"first", "second", "third"} {
+		st, err := c.eng.StartJob(context.Background(), queueSpec(c, p))
+		if err != nil || st.State != "queued" {
+			t.Fatalf("enqueue %s = %+v %v", p, st, err)
+		}
+		ids = append(ids, st.ID)
+	}
+	for _, id := range ids {
+		if got := waitJob(t, c, id); got.State != "done" {
+			t.Fatalf("job %s = %+v", id, got)
+		}
+	}
+	if el := time.Since(start); el < 3*d {
+		t.Fatalf("three queued jobs finished in %s: they overlapped", el)
+	}
+	var order []string
+	for _, call := range c.fake.CallsFor("worker") {
+		order = append(order, call.Prompt)
+	}
+	if strings.Join(order, ",") != "first,second,third" {
+		t.Fatalf("order = %v", order)
+	}
+}
+
+func TestQueuedFailureDoesNotStopTheQueue(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	resume(t, c)
+	c.fake.Script("worker", runner.Step{ErrClass: runner.ErrCrash}, runner.Step{Reply: jobReply})
+	a, _ := c.eng.StartJob(context.Background(), queueSpec(c, "a"))
+	b, _ := c.eng.StartJob(context.Background(), queueSpec(c, "b"))
+	if got := waitJob(t, c, a.ID); got.State != "failed" {
+		t.Fatalf("a = %+v", got)
+	}
+	if got := waitJob(t, c, b.ID); got.State != "done" {
+		t.Fatalf("b = %+v", got)
+	}
+}
+
+func TestQueuedJobCanBeCancelledBeforeItRuns(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	resume(t, c)
+	c.fake.Script("worker", runner.Step{Block: true})
+	a, _ := c.eng.StartJob(context.Background(), queueSpec(c, "a"))
+	b, _ := c.eng.StartJob(context.Background(), queueSpec(c, "b"))
+	for i := 0; i < 100; i++ {
+		if got, _ := c.eng.GetJob(context.Background(), a.ID); got.State == "running" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if err := c.eng.CancelJob(context.Background(), b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := c.eng.GetJob(context.Background(), b.ID); got.State != "failed" || !strings.Contains(got.Error, "cancelled") {
+		t.Fatalf("b = %+v", got)
+	}
+	if err := c.eng.CancelJob(context.Background(), a.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitJob(t, c, a.ID)
+	if n := len(c.fake.CallsFor("worker")); n != 1 {
+		t.Fatalf("the cancelled queued job still ran: %d worker calls", n)
+	}
+}
+
+func TestQueueWaitsWhileTheEngineIsHeld(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.fake.Script("worker", runner.Step{Reply: jobReply})
+	c.eng.mu.Lock()
+	c.eng.holding = true
+	c.eng.mu.Unlock()
+	st, _ := c.eng.StartJob(context.Background(), queueSpec(c, "a"))
+	time.Sleep(300 * time.Millisecond)
+	if got, _ := c.eng.GetJob(context.Background(), st.ID); got.State != "queued" {
+		t.Fatalf("a held engine started a queued job: %+v", got)
+	}
+	c.eng.mu.Lock()
+	c.eng.holding = false
+	c.eng.mu.Unlock()
+	c.eng.jobTick(context.Background())
+	if got := waitJob(t, c, st.ID); got.State != "done" {
+		t.Fatalf("job = %+v", got)
+	}
+}
+
+// resume lifts the test engine's start-up hold, the state a running service is in.
+func resume(t *testing.T, c *chainRun) {
+	t.Helper()
+	if err := c.eng.Resume(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
