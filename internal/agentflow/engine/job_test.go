@@ -113,3 +113,26 @@ func TestJobRejectsAnUnknownKind(t *testing.T) {
 		t.Fatal("an unknown kind was accepted")
 	}
 }
+
+func TestJobCallsCarryAStageIDTheSeatSweepKeepsOpen(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.fake.Script("worker", runner.Step{Reply: jobReply, Delay: 300 * time.Millisecond})
+	st, err := c.eng.StartJob(context.Background(), JobSpec{Project: c.slug, Prompt: "x", Base: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// While the job runs, its stage id counts as open for the orphan sweep.
+	time.Sleep(100 * time.Millisecond)
+	ids := c.eng.openJobStages()
+	if len(ids) != 1 || ids[0] < jobStageBase {
+		t.Fatalf("open job stages = %v", ids)
+	}
+	waitJob(t, c, st.ID)
+	calls := c.fake.CallsFor("worker")
+	if len(calls) != 1 || calls[0].Request.Job.Stage != ids[0] {
+		t.Fatalf("calls = %+v, want stage %d", calls, ids[0])
+	}
+	if got := c.eng.openJobStages(); len(got) != 0 {
+		t.Fatalf("a finished job still counts as open: %v", got)
+	}
+}

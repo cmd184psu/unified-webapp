@@ -65,9 +65,27 @@ type JobStatus struct {
 // jobBook tracks the jobs running in this process, so a job left "running" on disk by an earlier
 // process is reported as interrupted instead of running for ever.
 type jobBook struct {
-	mu     sync.Mutex
-	live   map[string]chan struct{}
+	mu   sync.Mutex
+	live map[string]chan struct{}
+	// stage maps a running job to its synthetic stage id.
+	stage  map[string]int64
 	serial atomic.Int64
+}
+
+// jobStageBase starts the range of synthetic stage ids jobs use. A seat keys its session on a
+// stage id and the orphan sweep ends sessions whose stage is not open, so a job needs an id that
+// no real stage will ever have (stage ids count up from 1) and that the sweep counts as open.
+const jobStageBase = int64(1) << 50
+
+// openJobStages lists the stage ids of the jobs running now.
+func (e *Engine) openJobStages() []int64 {
+	e.jobs.mu.Lock()
+	defer e.jobs.mu.Unlock()
+	var out []int64
+	for _, s := range e.jobs.stage {
+		out = append(out, s)
+	}
+	return out
 }
 
 // jobRetryEvery is how long a job waits before trying the seats again when all are busy.
@@ -234,11 +252,16 @@ func (e *Engine) StartJob(ctx context.Context, sp JobSpec) (JobStatus, error) {
 		e.jobs.live = map[string]chan struct{}{}
 	}
 	e.jobs.live[id] = done
+	if e.jobs.stage == nil {
+		e.jobs.stage = map[string]int64{}
+	}
+	e.jobs.stage[id] = jobStageBase + now.UnixMilli()*16 + e.jobs.serial.Load()%16
 	e.jobs.mu.Unlock()
 	go func() {
 		defer func() {
 			e.jobs.mu.Lock()
 			delete(e.jobs.live, id)
+			delete(e.jobs.stage, id)
 			e.jobs.mu.Unlock()
 			close(done)
 		}()
@@ -266,6 +289,9 @@ func (e *Engine) runJob(ctx context.Context, p store.Project, st JobStatus, sp J
 		}
 		_ = e.saveJob(st)
 	}
+	e.jobs.mu.Lock()
+	stage := e.jobs.stage[st.ID]
+	e.jobs.mu.Unlock()
 	dir := e.jobDir(st.ID)
 	for {
 		busy := 0
@@ -279,7 +305,7 @@ func (e *Engine) runJob(ctx context.Context, p store.Project, st JobStatus, sp J
 			if b == nil {
 				continue
 			}
-			res, err := e.runReviewModelAs(ctx, role, p, "job-"+st.ID, *b, c.Model, st.Worktree, dir, promptPath, 0)
+			res, err := e.runReviewModelAs(ctx, role, stage, p, "job-"+st.ID, *b, c.Model, st.Worktree, dir, promptPath, 0)
 			var re *runner.Error
 			if errors.As(err, &re) && re.Class == runner.ErrSeatBusy {
 				busy++

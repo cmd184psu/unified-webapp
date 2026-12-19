@@ -172,6 +172,9 @@ func (e *Engine) sweepSeats(ctx context.Context) {
 	for _, st := range open {
 		ids[st.ID] = true
 	}
+	for _, id := range e.openJobStages() {
+		ids[id] = true
+	}
 	_ = e.deps.Seats.Sweep(ctx, func(id int64) bool { return ids[id] })
 }
 
