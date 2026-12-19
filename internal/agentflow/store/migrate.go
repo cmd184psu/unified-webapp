@@ -136,6 +136,7 @@ var migrations = []migration{
 	{85, migration85SQL},
 	{86, migration86SQL},
 	{87, migration87SQL},
+	{88, migration88SQL},
 }
 
 // migration78SQL (AF-??) adds the effort review-dry-spell column: the family
@@ -1523,4 +1524,9 @@ const migration87SQL = `
 ALTER TABLE backends ADD COLUMN account TEXT NOT NULL DEFAULT '';
 INSERT OR IGNORE INTO settings (key, value) VALUES ('job_per_account_limit', '4');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('job_node_limit', '4');
+`
+
+// migration88SQL seeds the per-node build (verify job) limit.
+const migration88SQL = `
+INSERT OR IGNORE INTO settings (key, value) VALUES ('job_build_limit', '2');
 `

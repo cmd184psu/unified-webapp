@@ -59,6 +59,7 @@ func settingsView(s store.Settings) map[string]any {
 		"min_running_efforts":   s.MinRunningEfforts,
 		"job_per_account_limit": s.JobPerAccountLimit,
 		"job_node_limit":        s.JobNodeLimit,
+		"job_build_limit":       s.JobBuildLimit,
 		"stall_minutes":         s.StallMinutes,
 		"acceptance_rounds":     s.AcceptanceRounds,
 		"review_panel":          s.ReviewPanel,

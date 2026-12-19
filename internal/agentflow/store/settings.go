@@ -47,6 +47,8 @@ type Settings struct {
 	JobPerAccountLimit int
 	// JobNodeLimit is how many queued jobs may run at once on this node; 4 by default.
 	JobNodeLimit int
+	// JobBuildLimit is how many verify (build) jobs may run at once on this node; 2 by default.
+	JobBuildLimit int
 	// StallMinutes is how long a stage may say nothing, and how long a running
 	// effort may sit with nothing in flight, before it counts as stalled (H30).
 	StallMinutes int
@@ -185,7 +187,7 @@ const logKeepDaysKey = "log_keep_days"
 const reviewRepairLimitKey = "review_repair_limit"
 
 // Job concurrency limits have built-in defaults too.
-const jobPerAccountLimitKey, jobNodeLimitKey = "job_per_account_limit", "job_node_limit"
+const jobPerAccountLimitKey, jobNodeLimitKey, jobBuildLimitKey = "job_per_account_limit", "job_node_limit", "job_build_limit"
 
 const (
 	ResolverOff, LintOff      = "off", "off"
@@ -317,6 +319,13 @@ func parseSettings(m map[string]string) (Settings, error) {
 		jnode = "4"
 	}
 	if s.JobNodeLimit, err = validateInt(jobNodeLimitKey, jnode, 1, 1000); err != nil {
+		return s, err
+	}
+	jbuild := m[jobBuildLimitKey]
+	if strings.TrimSpace(jbuild) == "" {
+		jbuild = "2"
+	}
+	if s.JobBuildLimit, err = validateInt(jobBuildLimitKey, jbuild, 1, 1000); err != nil {
 		return s, err
 	}
 	if s.StallMinutes, err = validateInt("stall_minutes", m["stall_minutes"], 0, 100); err != nil {
@@ -763,7 +772,7 @@ func (s *Store) UpdateSettings(ctx context.Context, actor string, patch map[stri
 			if strings.HasPrefix(k, requiredFeedbackEnvPrefix) {
 				return Invalid(k, "set required_feedback_env on the project")
 			}
-			if _, known := m[k]; !known && k != stageHomePressureKey && k != reviewRepairLimitKey && k != logKeepDaysKey && k != lintModeKey && k != jobPerAccountLimitKey && k != jobNodeLimitKey {
+			if _, known := m[k]; !known && k != stageHomePressureKey && k != reviewRepairLimitKey && k != logKeepDaysKey && k != lintModeKey && k != jobPerAccountLimitKey && k != jobNodeLimitKey && k != jobBuildLimitKey {
 				return Invalid(k, "unknown setting")
 			}
 			m[k] = strings.TrimSpace(v)

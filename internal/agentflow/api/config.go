@@ -70,7 +70,7 @@ type ConfigDoc struct {
 var portableSettings = []string{"max_attempts", "stuck_threshold", "max_infra_retries", "plan_max_rounds", "stall_minutes", "acceptance_rounds", "review_panel", "risky_review_panel",
 	"worker_timeout", "review_timeout", "plan_timeout", "verify_timeout", "merger_timeout", "backend_cooldown", "context_floor_tokens", "resolver_mode",
 	"coordinator_check_minutes", "coordinator_runs_per_day", "coordinator_timeout", "coordinator_actions_per_run",
-	"job_per_account_limit", "job_node_limit"}
+	"job_per_account_limit", "job_node_limit", "job_build_limit"}
 
 // configRoles are the roles that have a global candidate list.
 var configRoles = []string{"planner", "architect", "critic", "compiler", "worker", "reviewer", "resolver", "merger", "coordinator", "critique"}

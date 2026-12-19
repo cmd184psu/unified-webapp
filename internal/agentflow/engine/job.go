@@ -51,6 +51,8 @@ type JobStatus struct {
 	ID    string `json:"id"`
 	State string `json:"state"` // running, done, failed
 	Kind  string `json:"kind,omitempty"`
+	// Type is derived from Kind: "build" for a verify job, "model" for a model job.
+	Type string `json:"type,omitempty"`
 	// Spec is the request of a queued job, kept until it starts.
 	Spec *JobSpec `json:"spec,omitempty"`
 	// Passed is set by a verify job: whether every check passed.
@@ -81,6 +83,8 @@ type jobBook struct {
 	live map[string]chan struct{}
 	// leases maps a running job to the seat and account it occupies.
 	leases map[string]jobLease
+	// builds holds the verify (build) jobs that hold a node build slot.
+	builds map[string]bool
 	// stage maps a running job to its synthetic stage id.
 	stage map[string]int64
 	// fromQueue marks the jobs that came off the queue; pickMu serialises picking the next one.
@@ -144,6 +148,7 @@ func (e *Engine) GetJob(ctx context.Context, id string) (JobStatus, error) {
 			st.State, st.Error = "failed", "interrupted: agentflow restarted while the job was running"
 		}
 	}
+	st.Type = jobType(st.Kind)
 	return st, nil
 }
 
@@ -259,12 +264,33 @@ func (e *Engine) StartJob(ctx context.Context, sp JobSpec) (JobStatus, error) {
 		// A queued job waits its turn: nothing is checked out until it starts, so it starts from
 		// the tip of the moment it runs.
 		sp.Queue = false
-		st := JobStatus{ID: id, Kind: sp.Kind, State: "queued", Project: p.Slug, Spec: &sp, Started: now.UnixMilli()}
+		st := JobStatus{ID: id, Kind: sp.Kind, Type: jobType(sp.Kind), State: "queued", Project: p.Slug, Spec: &sp, Started: now.UnixMilli()}
 		if err := e.saveJob(st); err != nil {
 			return st, err
 		}
 		go e.jobTick(context.WithoutCancel(ctx))
 		return st, nil
+	}
+	if verifyOnly {
+		set, err := e.deps.Store.GetSettings(ctx)
+		if err != nil {
+			return JobStatus{}, err
+		}
+		if !e.acquireBuildSlot(id, set.JobBuildLimit) {
+			// A direct verify start when the build gate is full waits queued, like a queued job.
+			sp.Queue = false
+			st := JobStatus{ID: id, Kind: sp.Kind, Type: jobType(sp.Kind), State: "queued", Project: p.Slug, Spec: &sp, Started: now.UnixMilli()}
+			if err := e.saveJob(st); err != nil {
+				return st, err
+			}
+			go e.jobTick(context.WithoutCancel(ctx))
+			return st, nil
+		}
+		st, err := e.beginJob(ctx, id, p, sp, nil)
+		if err != nil {
+			e.releaseBuildSlot(id)
+		}
+		return st, err
 	}
 	return e.beginJob(ctx, id, p, sp, nil)
 }
@@ -315,7 +341,7 @@ func (e *Engine) beginJob(ctx context.Context, id string, p store.Project, sp Jo
 	if err != nil {
 		return JobStatus{}, fmt.Errorf("job checkout: %w", err)
 	}
-	st := JobStatus{ID: id, Kind: sp.Kind, State: "running", Project: p.Slug, Worktree: wt.Path, Started: now.UnixMilli()}
+	st := JobStatus{ID: id, Kind: sp.Kind, Type: jobType(sp.Kind), State: "running", Project: p.Slug, Worktree: wt.Path, Started: now.UnixMilli()}
 	promptPath := filepath.Join(e.jobDir(id), "prompt.md")
 	if err := os.MkdirAll(e.jobDir(id), 0o700); err != nil {
 		return st, err
@@ -345,6 +371,7 @@ func (e *Engine) beginJob(ctx context.Context, id string, p store.Project, sp Jo
 			e.jobs.mu.Lock()
 			delete(e.jobs.live, id)
 			delete(e.jobs.leases, id)
+			delete(e.jobs.builds, id)
 			delete(e.jobs.stage, id)
 			delete(e.jobs.cancel, id)
 			delete(e.jobs.apiType, id)
@@ -421,6 +448,30 @@ func (e *Engine) jobRunningCount() int {
 	return len(e.jobs.live)
 }
 
+// acquireBuildSlot reserves a node build slot for verify job id when fewer
+// than limit are held; a job that already holds one gets it again.
+func (e *Engine) acquireBuildSlot(id string, limit int) bool {
+	e.jobs.mu.Lock()
+	defer e.jobs.mu.Unlock()
+	if e.jobs.builds == nil {
+		e.jobs.builds = map[string]bool{}
+	}
+	if e.jobs.builds[id] {
+		return true
+	}
+	if limit > 0 && len(e.jobs.builds) >= limit {
+		return false
+	}
+	e.jobs.builds[id] = true
+	return true
+}
+
+func (e *Engine) releaseBuildSlot(id string) {
+	e.jobs.mu.Lock()
+	delete(e.jobs.builds, id)
+	e.jobs.mu.Unlock()
+}
+
 // jobTick starts as many queued jobs as free seats and the per-account and node
 // limits allow, oldest first. A job that cannot start yet is skipped so it
 // never blocks a younger job that can. It runs after every job and on the
@@ -468,6 +519,10 @@ func (e *Engine) jobTick(ctx context.Context) {
 			continue
 		}
 		verifyOnly := st.Kind == "verify"
+		if verifyOnly && !e.acquireBuildSlot(st.ID, set.JobBuildLimit) {
+			// The build gate is full: skip this build job so a model job behind it can start.
+			continue
+		}
 		var chosen *store.Candidate
 		if !verifyOnly {
 			role := st.Spec.Role
@@ -505,6 +560,9 @@ func (e *Engine) jobTick(ctx context.Context) {
 		_, err = e.beginJob(ctx, st.ID, p, *st.Spec, chosen)
 		if err != nil {
 			e.releaseJobLease(st.ID)
+			if verifyOnly {
+				e.releaseBuildSlot(st.ID)
+			}
 			st.State, st.Error, st.Finished = "failed", err.Error(), e.deps.Clock().UnixMilli()
 			_ = e.saveJob(st)
 		}
@@ -516,6 +574,14 @@ func (e *Engine) jobIsLive(id string) bool {
 	defer e.jobs.mu.Unlock()
 	_, ok := e.jobs.live[id]
 	return ok
+}
+
+// jobType reports a job's type from its kind: build for verify, model otherwise.
+func jobType(kind string) string {
+	if kind == "verify" {
+		return "build"
+	}
+	return "model"
 }
 
 // jobTimeout is a job's whole-run limit: TimeoutSeconds, or two hours when unset.

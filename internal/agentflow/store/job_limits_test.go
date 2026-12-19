@@ -36,6 +36,37 @@ func TestJobLimitSettingsDefaultsAndValidation(t *testing.T) {
 	}
 }
 
+func TestJobBuildLimitDefaultAndValidation(t *testing.T) {
+	s, _ := openTemp(t)
+	got, err := s.GetSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.JobBuildLimit != 2 {
+		t.Fatalf("job_build_limit default = %d, want 2", got.JobBuildLimit)
+	}
+	for _, tc := range []struct {
+		name  string
+		patch map[string]string
+		field string
+	}{
+		{"zero", map[string]string{"job_build_limit": "0"}, "job_build_limit"},
+		{"negative", map[string]string{"job_build_limit": "-1"}, "job_build_limit"},
+		{"text", map[string]string{"job_build_limit": "many"}, "job_build_limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wantField(t, s.UpdateSettings(ctx, "t", tc.patch), tc.field)
+		})
+	}
+	if err := s.UpdateSettings(ctx, "t", map[string]string{"job_build_limit": "3"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.GetSettings(ctx)
+	if err != nil || got.JobBuildLimit != 3 {
+		t.Fatalf("job_build_limit = %d, %v; want 3", got.JobBuildLimit, err)
+	}
+}
+
 func TestBackendAccountLabelStoredAndValidated(t *testing.T) {
 	s, _ := openTemp(t)
 	b := goodBackend("a")
