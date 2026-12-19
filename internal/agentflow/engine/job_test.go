@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -134,5 +135,40 @@ func TestJobCallsCarryAStageIDTheSeatSweepKeepsOpen(t *testing.T) {
 	}
 	if got := c.eng.openJobStages(); len(got) != 0 {
 		t.Fatalf("a finished job still counts as open: %v", got)
+	}
+}
+
+func TestJobStartsFromTheFreshOriginTip(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	up := t.TempDir()
+	gitT(t, up, "clone", "-q", c.repo, ".")
+	writeFile(t, up+"/fresh.txt", "new\n")
+	gitT(t, up, "add", "-A")
+	gitT(t, up, "commit", "-q", "-m", "ahead")
+	gitT(t, c.repo, "remote", "add", "origin", up)
+	c.fake.Script("worker", runner.Step{Reply: jobReply})
+	st, err := c.eng.StartJob(context.Background(), JobSpec{Project: c.slug, Prompt: "x", Base: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(st.Worktree + "/fresh.txt"); err != nil {
+		t.Fatalf("the checkout did not start from origin's tip: %v", err)
+	}
+	waitJob(t, c, st.ID)
+}
+
+func TestJobCanBeCancelled(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.fake.Script("worker", runner.Step{Block: true})
+	st, err := c.eng.StartJob(context.Background(), JobSpec{Project: c.slug, Prompt: "x", Base: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if err := c.eng.CancelJob(context.Background(), st.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := waitJob(t, c, st.ID); got.State != "failed" || !strings.Contains(got.Error, "cancelled") {
+		t.Fatalf("job = %+v", got)
 	}
 }

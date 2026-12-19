@@ -68,8 +68,13 @@ type jobBook struct {
 	mu   sync.Mutex
 	live map[string]chan struct{}
 	// stage maps a running job to its synthetic stage id.
-	stage  map[string]int64
-	serial atomic.Int64
+	stage map[string]int64
+	// cancel stops a running job; apiType is the api type of the backend it is calling now;
+	// cancelled marks a job the owner stopped.
+	cancel    map[string]context.CancelFunc
+	apiType   map[string]string
+	cancelled map[string]bool
+	serial    atomic.Int64
 }
 
 // jobStageBase starts the range of synthetic stage ids jobs use. A seat keys its session on a
@@ -231,7 +236,13 @@ func (e *Engine) StartJob(ctx context.Context, sp JobSpec) (JobStatus, error) {
 	}
 	now := e.deps.Clock()
 	id := "j" + strconv.FormatInt(now.UnixMilli(), 36) + strconv.FormatInt(e.jobs.serial.Add(1), 36)
-	wt, err := e.deps.Git.AddReviewWorktree(ctx, p.RepoPath, p.Slug, "job-"+id, base)
+	// A project's clone lags the repository it was cloned from, so start from the freshly fetched tip.
+	_ = e.deps.Git.Fetch(ctx, p.RepoPath)
+	rev := base
+	if tip, terr := e.deps.Git.BranchTip(ctx, p.RepoPath, base); terr == nil && base != "HEAD" {
+		rev = tip
+	}
+	wt, err := e.deps.Git.AddReviewWorktree(ctx, p.RepoPath, p.Slug, "job-"+id, rev)
 	if err != nil {
 		return JobStatus{}, fmt.Errorf("job checkout: %w", err)
 	}
@@ -255,6 +266,9 @@ func (e *Engine) StartJob(ctx context.Context, sp JobSpec) (JobStatus, error) {
 	if e.jobs.stage == nil {
 		e.jobs.stage = map[string]int64{}
 	}
+	if e.jobs.cancel == nil {
+		e.jobs.cancel, e.jobs.apiType, e.jobs.cancelled = map[string]context.CancelFunc{}, map[string]string{}, map[string]bool{}
+	}
 	e.jobs.stage[id] = jobStageBase + now.UnixMilli()*16 + e.jobs.serial.Load()%16
 	e.jobs.mu.Unlock()
 	go func() {
@@ -262,6 +276,9 @@ func (e *Engine) StartJob(ctx context.Context, sp JobSpec) (JobStatus, error) {
 			e.jobs.mu.Lock()
 			delete(e.jobs.live, id)
 			delete(e.jobs.stage, id)
+			delete(e.jobs.cancel, id)
+			delete(e.jobs.apiType, id)
+			delete(e.jobs.cancelled, id)
 			e.jobs.mu.Unlock()
 			close(done)
 		}()
@@ -281,6 +298,9 @@ func (e *Engine) runJob(ctx context.Context, p store.Project, st JobStatus, sp J
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
+	e.jobs.mu.Lock()
+	e.jobs.cancel[st.ID] = cancel
+	e.jobs.mu.Unlock()
 	finish := func(st JobStatus, err error) {
 		st.Finished = e.deps.Clock().UnixMilli()
 		st.State = "done"
@@ -305,7 +325,22 @@ func (e *Engine) runJob(ctx context.Context, p store.Project, st JobStatus, sp J
 			if b == nil {
 				continue
 			}
+			e.jobs.mu.Lock()
+			e.jobs.apiType[st.ID] = b.APIType
+			wasCancelled := e.jobs.cancelled[st.ID]
+			e.jobs.mu.Unlock()
+			if wasCancelled {
+				finish(st, errors.New("cancelled"))
+				return
+			}
 			res, err := e.runReviewModelAs(ctx, role, stage, p, "job-"+st.ID, *b, c.Model, st.Worktree, dir, promptPath, 0)
+			e.jobs.mu.Lock()
+			wasCancelled = e.jobs.cancelled[st.ID]
+			e.jobs.mu.Unlock()
+			if wasCancelled {
+				finish(st, errors.New("cancelled"))
+				return
+			}
 			var re *runner.Error
 			if errors.As(err, &re) && re.Class == runner.ErrSeatBusy {
 				busy++
@@ -380,4 +415,24 @@ func (e *Engine) runVerifyJob(ctx context.Context, p store.Project, st JobStatus
 		st.Summary = reviewFindings(rep, results)
 	}
 	finish(nil)
+}
+
+// CancelJob stops a running job: its call is cancelled, its seat session is ended, and the job
+// reports failed with "cancelled".
+func (e *Engine) CancelJob(ctx context.Context, id string) error {
+	e.jobs.mu.Lock()
+	cancel, live := e.jobs.cancel[id]
+	apiType, stage := e.jobs.apiType[id], e.jobs.stage[id]
+	if live {
+		e.jobs.cancelled[id] = true
+	}
+	e.jobs.mu.Unlock()
+	if !live {
+		return fmt.Errorf("job %s is not running: %w", id, store.ErrConflict)
+	}
+	if e.deps.Seats != nil && apiType != "" && e.deps.Seats.IsSeat(apiType) {
+		_ = e.deps.Seats.Cancel(ctx, apiType, stage, e.jobDir(id))
+	}
+	cancel()
+	return nil
 }

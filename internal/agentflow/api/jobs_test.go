@@ -22,6 +22,12 @@ func (f *fakeJobs) GetJob(_ context.Context, id string) (engine.JobStatus, error
 	}
 	return engine.JobStatus{ID: "j1", State: "done", Summary: "did it"}, nil
 }
+func (f *fakeJobs) CancelJob(_ context.Context, id string) error {
+	if id != "j1" {
+		return store.ErrConflict
+	}
+	return nil
+}
 func (f *fakeJobs) ListJobs(context.Context) []engine.JobStatus {
 	return []engine.JobStatus{{ID: "j1", State: "done"}}
 }
@@ -49,6 +55,8 @@ func TestJobsAPIStartsReadsAndWaits(t *testing.T) {
 		t.Fatalf("list = %+v", list)
 	}
 	e.ok("GET", "/api/jobs/nope", nil, http.StatusNotFound)
+	e.ok("POST", "/api/jobs/j1/cancel", nil, http.StatusAccepted)
+	e.ok("POST", "/api/jobs/zz/cancel", nil, http.StatusConflict)
 }
 
 type slowJobs struct{ fakeJobs }

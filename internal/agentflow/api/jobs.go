@@ -14,6 +14,7 @@ type JobRunner interface {
 	StartJob(ctx context.Context, sp engine.JobSpec) (engine.JobStatus, error)
 	GetJob(ctx context.Context, id string) (engine.JobStatus, error)
 	ListJobs(ctx context.Context) []engine.JobStatus
+	CancelJob(ctx context.Context, id string) error
 	WaitJob(ctx context.Context, id string, wait time.Duration) (engine.JobStatus, error)
 }
 
@@ -21,6 +22,7 @@ func (a *API) registerJobs(mux muxer) {
 	mux.HandleFunc("GET /api/jobs", a.listJobs)
 	mux.HandleFunc("GET /api/jobs/{id}", a.getJob)
 	mux.HandleFunc("POST /api/jobs", a.createJob)
+	mux.HandleFunc("POST /api/jobs/{id}/cancel", a.cancelJob)
 }
 
 func (a *API) jobs() JobRunner {
@@ -76,4 +78,17 @@ func (a *API) listJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, jr.ListJobs(r.Context()))
+}
+
+func (a *API) cancelJob(w http.ResponseWriter, r *http.Request) {
+	jr := a.jobs()
+	if jr == nil {
+		writeJSON(w, http.StatusServiceUnavailable, errorBody{Error: "the engine is not configured"})
+		return
+	}
+	if err := jr.CancelJob(r.Context(), r.PathValue("id")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"id": r.PathValue("id"), "state": "cancelling"})
 }
