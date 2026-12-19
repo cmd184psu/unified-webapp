@@ -50,3 +50,21 @@ func TestJobsAPIStartsReadsAndWaits(t *testing.T) {
 	}
 	e.ok("GET", "/api/jobs/nope", nil, http.StatusNotFound)
 }
+
+type slowJobs struct{ fakeJobs }
+
+func (f *slowJobs) WaitJob(ctx context.Context, id string, d time.Duration) (engine.JobStatus, error) {
+	time.Sleep(300 * time.Millisecond)
+	return f.GetJob(ctx, id)
+}
+
+func TestJobWaitIsNotCutOffByTheReadDeadline(t *testing.T) {
+	e := newEnv(t, envOpt{})
+	e.api.deps.Jobs = &slowJobs{}
+	if err := e.st.UpdateSettings(context.Background(), "test", map[string]string{"api_read_timeout_ms": "100"}); err != nil {
+		t.Fatal(err)
+	}
+	if st := decode[engine.JobStatus](t, e.ok("GET", "/api/jobs/j1?wait=5", nil, http.StatusOK)); st.State != "done" {
+		t.Fatalf("get = %+v", st)
+	}
+}
