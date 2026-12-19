@@ -184,6 +184,11 @@ func (e *Engine) RunReview(ctx context.Context, id int64) (model.Review, error) 
 }
 
 func (e *Engine) runReviewModel(ctx context.Context, p store.Project, task string, backend store.Backend, reviewer, worktree, dir, promptPath string, timeout time.Duration) (runner.Result, error) {
+	return e.runReviewModelAs(ctx, "reviewer", p, task, backend, reviewer, worktree, dir, promptPath, timeout)
+}
+
+// runReviewModelAs is runReviewModel for any role: a standalone review plays reviewer, a job plays worker or reviewer.
+func (e *Engine) runReviewModelAs(ctx context.Context, role string, p store.Project, task string, backend store.Backend, reviewer, worktree, dir, promptPath string, timeout time.Duration) (runner.Result, error) {
 	be := runner.Backend{Name: backend.Name, Host: backend.Host, APIType: backend.APIType, CLIPath: backend.CLIPath, Slots: backend.Slots}
 	if e.deps.FreezeConfig != nil {
 		fb := FrozenBackend{Backend: be, Plugins: p.Plugins}
@@ -195,7 +200,7 @@ func (e *Engine) runReviewModel(ctx context.Context, p store.Project, task strin
 		}
 	}
 	req := runner.Request{
-		Role: "reviewer", Backend: be, Model: reviewer, Workdir: worktree, StageDir: dir,
+		Role: role, Backend: be, Model: reviewer, Workdir: worktree, StageDir: dir,
 		PromptPath: promptPath, Message: promptMessage, Plugins: p.Plugins,
 		Job: runner.Job{Project: p.Slug, Task: task},
 	}

@@ -154,6 +154,8 @@ type Engine struct {
 
 	mu      sync.Mutex
 	handles map[string]golane.Lane
+	// jobs tracks the a-la-carte jobs running in this process (job.go).
+	jobs jobBook
 	// holding keeps every lane paused until Resume (RC4).
 	holding bool
 

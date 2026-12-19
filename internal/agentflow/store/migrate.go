@@ -134,6 +134,7 @@ var migrations = []migration{
 	{83, migration83SQL},
 	{84, "INSERT OR IGNORE INTO settings (key, value) VALUES ('lint_mode', 'warn');"},
 	{85, migration85SQL},
+	{86, migration86SQL},
 }
 
 // migration78SQL (AF-??) adds the effort review-dry-spell column: the family
@@ -1501,4 +1502,16 @@ CREATE TABLE seat_rest (
 // model still references as an explicit label is kept.
 const migration83SQL = `
 DELETE FROM families WHERE name IN ('qwen','mistral','gpt-oss','openai','llama','deepseek','gemma','phi','kimi','claude','glm','minimax','granite','cohere','nemotron') AND NOT EXISTS (SELECT 1 FROM backend_models WHERE family = families.name);
+`
+
+// migration86SQL creates the jobs table: a-la-carte jobs an agent hands to a seat or runs as a
+// deterministic check outside every effort. body holds the job's status as JSON.
+const migration86SQL = `
+CREATE TABLE jobs (
+  id TEXT PRIMARY KEY,
+  state TEXT NOT NULL,
+  started INTEGER NOT NULL,
+  finished INTEGER NOT NULL DEFAULT 0,
+  body TEXT NOT NULL
+);
 `

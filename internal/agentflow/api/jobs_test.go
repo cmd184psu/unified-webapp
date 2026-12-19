@@ -1,0 +1,52 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"testing"
+	"time"
+
+	"cmd184psu/unified-webapp/internal/agentflow/engine"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
+)
+
+type fakeJobs struct{ got engine.JobSpec }
+
+func (f *fakeJobs) StartJob(_ context.Context, sp engine.JobSpec) (engine.JobStatus, error) {
+	f.got = sp
+	return engine.JobStatus{ID: "j1", State: "running", Project: sp.Project}, nil
+}
+func (f *fakeJobs) GetJob(_ context.Context, id string) (engine.JobStatus, error) {
+	if id != "j1" {
+		return engine.JobStatus{}, store.ErrNotFound
+	}
+	return engine.JobStatus{ID: "j1", State: "done", Summary: "did it"}, nil
+}
+func (f *fakeJobs) ListJobs(context.Context) []engine.JobStatus {
+	return []engine.JobStatus{{ID: "j1", State: "done"}}
+}
+func (f *fakeJobs) WaitJob(_ context.Context, id string, _ time.Duration) (engine.JobStatus, error) {
+	return f.GetJob(context.Background(), id)
+}
+
+func TestJobsAPIStartsReadsAndWaits(t *testing.T) {
+	e := newEnv(t, envOpt{})
+	fj := &fakeJobs{}
+	e.api.deps.Jobs = fj
+	raw := e.ok("POST", "/api/jobs", map[string]any{
+		"project": "p", "prompt": "do x", "backend": "fb-1", "model": "deepseek", "kind": "model",
+	}, http.StatusAccepted)
+	if st := decode[engine.JobStatus](t, raw); st.ID != "j1" || st.State != "running" {
+		t.Fatalf("start = %+v", st)
+	}
+	if fj.got.Backend != "fb-1" || fj.got.Model != "deepseek" || fj.got.Prompt != "do x" {
+		t.Fatalf("spec = %+v", fj.got)
+	}
+	if st := decode[engine.JobStatus](t, e.ok("GET", "/api/jobs/j1?wait=5", nil, http.StatusOK)); st.State != "done" || st.Summary != "did it" {
+		t.Fatalf("get = %+v", st)
+	}
+	if list := decode[[]engine.JobStatus](t, e.ok("GET", "/api/jobs", nil, http.StatusOK)); len(list) != 1 {
+		t.Fatalf("list = %+v", list)
+	}
+	e.ok("GET", "/api/jobs/nope", nil, http.StatusNotFound)
+}

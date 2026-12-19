@@ -48,6 +48,8 @@ type Deps struct {
 	SeatManager *SeatManager
 	// ReviewRunner runs a stored review (AF-14). Nil uses Engine. Tests replace it.
 	ReviewRunner ReviewRunner
+	// Jobs runs a-la-carte jobs (job.go in the engine). Nil uses Engine. Tests replace it.
+	Jobs JobRunner
 	// DataDir is agentflow's data directory (for peer key files).
 	DataDir string
 	// PeerKeySink mirrors an inbound peer key's hash into the platform auth
@@ -201,6 +203,7 @@ func (a *API) Register(m muxer) {
 	a.registerSeatsManaged(mux)
 	a.registerCoord(mux)
 	a.registerReviews(mux)
+	a.registerJobs(mux)
 	a.registerPeers(mux)
 	a.registerPeerVisibility(mux)
 	a.registerPeerResults(mux)

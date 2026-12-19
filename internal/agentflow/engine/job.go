@@ -1,0 +1,357 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
+)
+
+// A job is one a-la-carte piece of work handed to a seat (or any worker backend) outside every
+// effort: the caller names the prompt, optionally the backend, model or family, and AF picks a
+// free one, runs it in a detached checkout of the project, and records the result. Nothing a job
+// writes ever reaches a branch; the caller reviews the checkout and decides what to keep.
+
+// JobSpec is a request for one job.
+type JobSpec struct {
+	// Kind is what the job does: model (the default) runs a prompt on a seat or backend; verify runs the
+	// project's own checks on Base with no model at all.
+	Kind    string `json:"kind,omitempty"`
+	Project string `json:"project"`
+	Prompt  string `json:"prompt"`
+	// Base is the branch, tag or commit the checkout starts from; empty means the project's release branch or HEAD.
+	Base string `json:"base,omitempty"`
+	// Backend and Model, both set, name exactly the backend and model to use, whether or not the
+	// project lists them as workers. Either alone narrows the project's worker list. Family
+	// narrows it to one model family (for example deepseek).
+	Backend string `json:"backend,omitempty"`
+	Model   string `json:"model,omitempty"`
+	Family  string `json:"family,omitempty"`
+	// Role is the stage role the job plays, worker by default (it may write); reviewer is read only.
+	Role string `json:"role,omitempty"`
+	// TimeoutSeconds bounds the whole job, waiting for a free seat included; zero means two hours.
+	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
+}
+
+// JobStatus is what a job reports.
+type JobStatus struct {
+	ID    string `json:"id"`
+	State string `json:"state"` // running, done, failed
+	Kind  string `json:"kind,omitempty"`
+	// Passed is set by a verify job: whether every check passed.
+	Passed   *bool    `json:"passed,omitempty"`
+	Project  string   `json:"project"`
+	Backend  string   `json:"backend,omitempty"`
+	Model    string   `json:"model,omitempty"`
+	Worktree string   `json:"worktree,omitempty"`
+	Summary  string   `json:"summary,omitempty"`
+	Files    []string `json:"files_changed,omitempty"`
+	Reply    string   `json:"reply,omitempty"`
+	Error    string   `json:"error,omitempty"`
+	Started  int64    `json:"started"`
+	Finished int64    `json:"finished,omitempty"`
+}
+
+// jobBook tracks the jobs running in this process, so a job left "running" on disk by an earlier
+// process is reported as interrupted instead of running for ever.
+type jobBook struct {
+	mu     sync.Mutex
+	live   map[string]chan struct{}
+	serial atomic.Int64
+}
+
+// jobRetryEvery is how long a job waits before trying the seats again when all are busy.
+var jobRetryEvery = 20 * time.Second
+
+func (e *Engine) jobDir(id string) string { return filepath.Join(e.deps.DataDir, "jobs", id) }
+
+func (e *Engine) saveJob(st JobStatus) error {
+	b, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	// A job finishing after its request ended still has to be recorded.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return e.deps.Store.SaveJob(ctx, store.JobRow{ID: st.ID, State: st.State, Started: st.Started, Finished: st.Finished, Body: b})
+}
+
+// GetJob reads a job's status.
+func (e *Engine) GetJob(ctx context.Context, id string) (JobStatus, error) {
+	row, err := e.deps.Store.GetJobRow(ctx, id)
+	if err != nil {
+		return JobStatus{}, fmt.Errorf("job %q: %w", id, err)
+	}
+	var st JobStatus
+	if err := json.Unmarshal(row.Body, &st); err != nil {
+		return JobStatus{}, err
+	}
+	if st.State == "running" {
+		e.jobs.mu.Lock()
+		_, live := e.jobs.live[id]
+		e.jobs.mu.Unlock()
+		if !live {
+			st.State, st.Error = "failed", "interrupted: agentflow restarted while the job was running"
+		}
+	}
+	return st, nil
+}
+
+// ListJobs returns every job, newest first.
+func (e *Engine) ListJobs(ctx context.Context) []JobStatus {
+	rows, _ := e.deps.Store.ListJobRows(ctx, 100)
+	var out []JobStatus
+	for _, r := range rows {
+		if st, err := e.GetJob(ctx, r.ID); err == nil {
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
+// WaitJob returns when the job is no longer running, or after wait, whichever is first.
+func (e *Engine) WaitJob(ctx context.Context, id string, wait time.Duration) (JobStatus, error) {
+	e.jobs.mu.Lock()
+	done := e.jobs.live[id]
+	e.jobs.mu.Unlock()
+	if done != nil && wait > 0 {
+		t := time.NewTimer(wait)
+		defer t.Stop()
+		select {
+		case <-done:
+		case <-t.C:
+		case <-ctx.Done():
+		}
+	}
+	return e.GetJob(ctx, id)
+}
+
+// jobTarget lists the (backend, model) pairs a spec may use, in order. It fails at once when the
+// spec names something that does not exist.
+func (e *Engine) jobTarget(ctx context.Context, p store.Project, sp JobSpec, role string) ([]store.Candidate, error) {
+	v, err := e.newView(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if sp.Backend != "" && sp.Model != "" {
+		b := v.candidateBackend(sp.Backend)
+		if b == nil || b.Retired {
+			return nil, fmt.Errorf("backend %q is not available", sp.Backend)
+		}
+		for _, m := range b.Models {
+			if m.Model == sp.Model {
+				return []store.Candidate{{Role: role, Backend: sp.Backend, Model: sp.Model}}, nil
+			}
+		}
+		return nil, fmt.Errorf("backend %q has no model %q", sp.Backend, sp.Model)
+	}
+	var out []store.Candidate
+	for _, c := range v.candidates(role, p.Slug) {
+		if sp.Backend != "" && c.Backend != sp.Backend || sp.Model != "" && c.Model != sp.Model {
+			continue
+		}
+		if sp.Family != "" && (v.families == nil || !strings.EqualFold(v.families.Of(c.Backend, c.Model), sp.Family)) {
+			continue
+		}
+		if skipReason(v, p, c, false) != "" {
+			continue
+		}
+		out = append(out, c)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no %s candidate matches backend=%q model=%q family=%q", role, sp.Backend, sp.Model, sp.Family)
+	}
+	return out, nil
+}
+
+// StartJob checks the project out, then runs the prompt in the background on the first matching
+// seat that is free. It returns as soon as the job is recorded.
+func (e *Engine) StartJob(ctx context.Context, sp JobSpec) (JobStatus, error) {
+	if sp.Kind != "" && sp.Kind != "model" && sp.Kind != "verify" {
+		return JobStatus{}, store.Invalid("kind", "a job is model or verify")
+	}
+	verifyOnly := sp.Kind == "verify"
+	role := sp.Role
+	if role == "" {
+		role = "worker"
+	}
+	if role != "worker" && role != "reviewer" {
+		return JobStatus{}, store.Invalid("role", "a job plays worker or reviewer")
+	}
+	if !verifyOnly && strings.TrimSpace(sp.Prompt) == "" {
+		return JobStatus{}, store.Invalid("prompt", "a job needs a prompt")
+	}
+	if e.deps.Git == nil {
+		return JobStatus{}, errors.New("job: the git service is not configured")
+	}
+	p, err := e.deps.Store.GetProject(ctx, sp.Project)
+	if err != nil {
+		return JobStatus{}, err
+	}
+	var cands []store.Candidate
+	if !verifyOnly {
+		var err error
+		if cands, err = e.jobTarget(ctx, p, sp, role); err != nil {
+			return JobStatus{}, err
+		}
+	}
+	base := strings.TrimSpace(sp.Base)
+	if base == "" {
+		if base = p.ReleaseBranch; base == "" {
+			base = "HEAD"
+		}
+	}
+	now := e.deps.Clock()
+	id := "j" + strconv.FormatInt(now.UnixMilli(), 36) + strconv.FormatInt(e.jobs.serial.Add(1), 36)
+	wt, err := e.deps.Git.AddReviewWorktree(ctx, p.RepoPath, p.Slug, "job-"+id, base)
+	if err != nil {
+		return JobStatus{}, fmt.Errorf("job checkout: %w", err)
+	}
+	st := JobStatus{ID: id, Kind: sp.Kind, State: "running", Project: p.Slug, Worktree: wt.Path, Started: now.UnixMilli()}
+	promptPath := filepath.Join(e.jobDir(id), "prompt.md")
+	if err := os.MkdirAll(e.jobDir(id), 0o700); err != nil {
+		return st, err
+	}
+	if err := e.saveJob(st); err != nil {
+		return st, err
+	}
+	if err := os.WriteFile(promptPath, []byte(sp.Prompt), 0o600); err != nil {
+		return st, err
+	}
+	done := make(chan struct{})
+	e.jobs.mu.Lock()
+	if e.jobs.live == nil {
+		e.jobs.live = map[string]chan struct{}{}
+	}
+	e.jobs.live[id] = done
+	e.jobs.mu.Unlock()
+	go func() {
+		defer func() {
+			e.jobs.mu.Lock()
+			delete(e.jobs.live, id)
+			e.jobs.mu.Unlock()
+			close(done)
+		}()
+		if verifyOnly {
+			e.runVerifyJob(context.WithoutCancel(ctx), p, st, sp)
+			return
+		}
+		e.runJob(context.WithoutCancel(ctx), p, st, sp, role, cands, promptPath)
+	}()
+	return st, nil
+}
+
+func (e *Engine) runJob(ctx context.Context, p store.Project, st JobStatus, sp JobSpec, role string, cands []store.Candidate, promptPath string) {
+	limit := time.Duration(sp.TimeoutSeconds) * time.Second
+	if limit <= 0 {
+		limit = 2 * time.Hour
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	finish := func(st JobStatus, err error) {
+		st.Finished = e.deps.Clock().UnixMilli()
+		st.State = "done"
+		if err != nil {
+			st.State, st.Error = "failed", err.Error()
+		}
+		_ = e.saveJob(st)
+	}
+	dir := e.jobDir(st.ID)
+	for {
+		busy := 0
+		for _, c := range cands {
+			v, err := e.newView(ctx)
+			if err != nil {
+				finish(st, err)
+				return
+			}
+			b := v.candidateBackend(c.Backend)
+			if b == nil {
+				continue
+			}
+			res, err := e.runReviewModelAs(ctx, role, p, "job-"+st.ID, *b, c.Model, st.Worktree, dir, promptPath, 0)
+			var re *runner.Error
+			if errors.As(err, &re) && re.Class == runner.ErrSeatBusy {
+				busy++
+				continue
+			}
+			st.Backend, st.Model = c.Backend, c.Model
+			if err != nil {
+				finish(st, fmt.Errorf("%s/%s: %w", c.Backend, c.Model, err))
+				return
+			}
+			st.Reply = res.Final
+			var out struct {
+				Summary string   `json:"summary"`
+				Files   []string `json:"files_changed"`
+				Blocked string   `json:"blocked"`
+			}
+			if json.Unmarshal([]byte(res.Final), &out) == nil {
+				st.Summary, st.Files = out.Summary, out.Files
+				if out.Blocked != "" {
+					finish(st, fmt.Errorf("the seat reported blocked: %s", out.Blocked))
+					return
+				}
+			}
+			finish(st, nil)
+			return
+		}
+		if busy == 0 {
+			finish(st, errors.New("no candidate could run the job"))
+			return
+		}
+		select {
+		case <-ctx.Done():
+			finish(st, fmt.Errorf("every matching seat stayed busy: %w", ctx.Err()))
+			return
+		case <-time.After(jobRetryEvery):
+		}
+	}
+}
+
+// runVerifyJob runs the project's feedback commands on the checkout, exactly as a standalone
+// review does, and records whether they passed. No model is involved.
+func (e *Engine) runVerifyJob(ctx context.Context, p store.Project, st JobStatus, sp JobSpec) {
+	limit := time.Duration(sp.TimeoutSeconds) * time.Second
+	if limit <= 0 {
+		limit = 2 * time.Hour
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	finish := func(err error) {
+		st.Finished = e.deps.Clock().UnixMilli()
+		st.State = "done"
+		if err != nil {
+			st.State, st.Error = "failed", err.Error()
+		}
+		_ = e.saveJob(st)
+	}
+	set, err := e.deps.Store.EffectiveSettings(ctx, p.Slug)
+	if err != nil {
+		finish(err)
+		return
+	}
+	rep, results, err := e.reviewVerify(ctx, p, st.Worktree, st.Started, set)
+	if err != nil {
+		finish(err)
+		return
+	}
+	pass := rep.Pass
+	st.Passed = &pass
+	if pass {
+		st.Summary = "every check passed"
+	} else {
+		st.Summary = reviewFindings(rep, results)
+	}
+	finish(nil)
+}
