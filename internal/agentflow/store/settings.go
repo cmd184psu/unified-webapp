@@ -110,6 +110,9 @@ type Settings struct {
 	ContextFloor int
 	// BackendCooldown is how long an unreachable backend is skipped (MB7).
 	BackendCooldown time.Duration
+	// SeatInUseRest is how long a seat's backend/model rests after being in
+	// use before the next pick may use it (R3); 10 minutes by default.
+	SeatInUseRest time.Duration
 	// SeatMux is the multiplexer interactive seats run in ("tmux").
 	SeatMux string
 	// SeatProfiles is a JSON object of interactive seat profiles by name, overriding the
@@ -496,6 +499,13 @@ func parseSettings(m map[string]string) (Settings, error) {
 	if s.BackendCooldown, err = validateTimeout("backend_cooldown", m["backend_cooldown"]); err != nil {
 		return s, err
 	}
+	if s.SeatInUseRest, err = validateTimeout("seat_in_use_rest", m["seat_in_use_rest"]); err != nil {
+		if strings.TrimSpace(m["seat_in_use_rest"]) == "" {
+			s.SeatInUseRest = 10 * time.Minute
+		} else {
+			return s, err
+		}
+	}
 	if s.BrowseRoots, err = parseBrowseRoots(m["browse_roots"]); err != nil {
 		return s, err
 	}
@@ -772,7 +782,7 @@ func (s *Store) UpdateSettings(ctx context.Context, actor string, patch map[stri
 			if strings.HasPrefix(k, requiredFeedbackEnvPrefix) {
 				return Invalid(k, "set required_feedback_env on the project")
 			}
-			if _, known := m[k]; !known && k != stageHomePressureKey && k != reviewRepairLimitKey && k != logKeepDaysKey && k != lintModeKey && k != jobPerAccountLimitKey && k != jobNodeLimitKey && k != jobBuildLimitKey {
+			if _, known := m[k]; !known && k != stageHomePressureKey && k != reviewRepairLimitKey && k != logKeepDaysKey && k != lintModeKey && k != jobPerAccountLimitKey && k != jobNodeLimitKey && k != jobBuildLimitKey && k != "seat_in_use_rest" {
 				return Invalid(k, "unknown setting")
 			}
 			m[k] = strings.TrimSpace(v)
