@@ -126,3 +126,7 @@ unified-webapp.json
 /web/todo/js/shell.js.map
 /web/utuber/js/bundle.js
 /web/utuber/js/bundle.js.map
+/web/obsidianoid/js/app.js
+/web/obsidianoid/js/threads.js
+/web/slideshow/js/app.js
+/web/todo/js/shell.js
