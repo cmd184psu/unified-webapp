@@ -104,10 +104,6 @@ var api = {
   startManagedSeat: (callsign, node = "local", o2) => send("POST", `/api/seats/managed/${enc(callsign)}/start${node ? `?node=${enc(node)}` : ""}`, void 0, o2),
   stopManagedSeat: (callsign, node = "local", o2) => send("POST", `/api/seats/managed/${enc(callsign)}/stop${node ? `?node=${enc(node)}` : ""}`, void 0, o2),
   restartManagedSeat: (callsign, node = "local", o2) => send("POST", `/api/seats/managed/${enc(callsign)}/restart${node ? `?node=${enc(node)}` : ""}`, void 0, o2),
-  /** Starts the seat’s Freebuff login in its own home and returns the URL the person opens. */
-  startSeatLogin: (callsign, o2) => send("POST", `/api/seats/managed/${enc(callsign)}/login`, {}, o2),
-  /** Reports on the login in progress; never starts one. */
-  pollSeatLogin: (callsign, o2) => send("POST", `/api/seats/managed/${enc(callsign)}/login`, { poll: true }, o2),
   /** Metadata for the local terminal sub-tab; no terminal bytes are allocated. */
   seatTerminalInfo: (callsign, o2) => get(`/api/seats/${encodeURIComponent(callsign)}/terminal/info`, o2),
   /** Metadata for a terminal on a paired owning node. */
@@ -532,7 +528,7 @@ async function setupAlerts() {
   prepareAudio();
 }
 function isSeatBlocked(i) {
-  return i.kind === "seat_question" || i.kind === "seat_silent" || i.kind === "seat_blocked" || i.kind === "seat_in_use";
+  return i.kind === "seat_question" || i.kind === "seat_silent" || i.kind === "seat_blocked";
 }
 function playAttentionSound() {
   if (isAttentionMuted()) return;
@@ -7398,9 +7394,6 @@ function mountStats(host) {
   return new StatsView(host, defaultStatsDeps()).mount();
 }
 
-// web/agentflow/js/seatspage.ts
-import { copyText as copyText4, openModal as openModal5 } from "/shared/dist/shared.mjs";
-
 // web/agentflow/js/seatbacklog.ts
 var STATES = ["ready", "fed", "done"];
 function seatsOf(tasks) {
@@ -7575,60 +7568,48 @@ var SeatTerminalWorkspace = class {
     this.tabs = [];
     this.activeKey = "";
     this.status = "";
-    this.title = h("span", { class: "ui-term-title", text: "Seat terminals", attrs: { "data-role": "seat-terminal-title" } });
-    this.state = h("span", { class: "ui-term-status", attrs: { "data-role": "seat-terminal-state" } });
-    this.tabBar = h("nav", { class: "seat-terminal-tabs", attrs: { role: "tablist", "data-role": "seat-terminal-tabs", hidden: true } });
-    this.meta = h("p", { class: "seat-terminal-meta", attrs: { "data-role": "seat-terminal-meta" } });
-    this.notice = h("p", { class: "seat-terminal-notice", attrs: { "data-role": "seat-terminal-status", hidden: true } });
-    this.hint = h("p", { class: "seat-terminal-hint", text: "Select a seat to attach its terminal." });
+    this.tabBar = h("nav", { class: "seat-terminal-tabs", attrs: { role: "tablist", "data-role": "seat-terminal-tabs" } });
+    this.meta = h("p", { class: "field-hint", attrs: { "data-role": "seat-terminal-meta" } });
+    this.notice = h("p", { class: "field-hint", attrs: { "data-role": "seat-terminal-status", hidden: true } });
+    this.hint = h("p", { class: "field-hint", text: "Select a seat to attach its terminal." });
     this.terminalHost = h("div", { class: "seat-terminal-host", attrs: { "data-role": "seat-terminal-host" } });
     this.input = h("input", {
-      class: "seat-terminal-input",
       attrs: { type: "text", placeholder: "Send text to the selected seat", "data-role": "seat-terminal-input" }
     });
     this.send = h("button", {
       text: "Send",
-      class: "ui-modal-btn ui-modal-btn-primary",
       attrs: { type: "button", "data-role": "seat-terminal-send" },
       on: { click: () => this.sendLine() }
     });
+    this.request = h("button", {
+      text: "Request update",
+      attrs: { type: "button", "data-role": "seat-terminal-update" },
+      on: { click: () => void this.requestUpdate() }
+    });
     this.disconnect = h("button", {
       text: "Disconnect",
-      class: "ui-modal-btn",
       attrs: { type: "button", "data-role": "seat-terminal-disconnect" },
       on: { click: () => this.disconnectView() }
     });
     this.reattach = h("button", {
       text: "Reattach",
-      class: "ui-modal-btn",
       attrs: { type: "button", "data-role": "seat-terminal-reattach" },
       on: { click: () => this.select(this.activeKey, true) }
     });
-    this.actions = h("div", { class: "seat-terminal-actions" }, this.reattach, this.disconnect);
-    this.closeButton = null;
+    this.controls = h("div", { class: "row-actions seat-terminal-controls" }, this.input, this.send, this.request, this.disconnect, this.reattach);
     this.view = null;
     this.connected = false;
     this.tabButtons = /* @__PURE__ */ new Map();
-    const header = h(
-      "header",
-      { class: "ui-term-header" },
-      h("span", { class: "ui-term-dot" }),
-      this.title,
-      this.state,
-      this.tabBar,
-      h("span", { class: "ui-term-spacer" }),
-      this.actions
-    );
-    const body = h("div", { class: "ui-term-body seat-terminal-pane" }, this.hint, this.terminalHost);
-    const footer = h("footer", { class: "seat-terminal-footer" }, this.input, this.send);
+    const terminalPane = h("div", { class: "seat-terminal-pane" }, this.hint, this.terminalHost);
     this.el = h(
       "section",
-      { class: "ui-term seat-terminal-workspace", attrs: { "data-role": "seat-terminal-workspace", "data-status": "disconnected" } },
-      header,
+      { class: "seat-terminal-workspace", attrs: { "data-role": "seat-terminal-workspace" } },
+      h("h3", { text: "Seat terminals" }),
+      this.tabBar,
       this.meta,
+      this.controls,
       this.notice,
-      body,
-      footer
+      terminalPane
     );
     this.input.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") {
@@ -7708,9 +7689,7 @@ var SeatTerminalWorkspace = class {
   showNone() {
     this.activeKey = "";
     this.disposeView();
-    setText(this.title, "Seat terminals");
     setText(this.meta, "");
-    this.setState("");
     setHidden(this.hint, false);
     setHidden(this.terminalHost, true);
     this.status = "";
@@ -7720,15 +7699,14 @@ var SeatTerminalWorkspace = class {
   }
   showTab(tab, attach) {
     this.activeKey = tab.key;
-    const where = tab.session ? ` \xB7 session ${tab.session}` : "";
+    const where = tab.session ? ` \xB7 tmux ${tab.session}` : "";
     const queue = tab.queueFile ? ` \xB7 queue ${tab.queueFile}` : "";
-    setText(this.title, tab.callsign);
-    setText(this.meta, `${tab.node} \xB7 ${tab.provider ? `Provider ${tab.provider}` : "Provider not configured"} \xB7 ${tab.kind}${where} \xB7 seat ${tab.callsign} \xB7 ${tab.account ? `account ${tab.account}` : "not signed in"}${queue}`);
+    setText(this.meta, `${tab.node} \xB7 ${tab.provider ? `Provider ${tab.provider}` : "Provider not configured"} \xB7 ${tab.kind}${where} \xB7 seat ${tab.callsign}${queue}`);
     this.renderTabs();
     if (!this.isTerminal(tab)) {
       this.disposeView();
       setHidden(this.hint, false);
-      setText(this.hint, "This is a GUI-only seat or has no terminal session: use its existing controls.");
+      setText(this.hint, "This is a GUI-only seat or has no tmux session: use its existing controls below.");
       setHidden(this.terminalHost, true);
       this.updateControls();
       return;
@@ -7752,19 +7730,8 @@ var SeatTerminalWorkspace = class {
   onStatus(status, message) {
     this.connected = status === "connected";
     this.status = message ? `${status}: ${message}` : status;
-    this.setState(status);
-    this.showStatus(message ? this.status : "");
+    this.showStatus(this.status);
     this.updateControls();
-  }
-  /** setState shows the connection state beside the seat's name; the shared terminal styles read data-status. */
-  setState(status) {
-    setText(this.state, status);
-    this.el.setAttribute("data-status", status || "disconnected");
-  }
-  /** setCloser adds a Close button to the header that calls fn, or removes it for null. A lightbox hosting the workspace sets it. */
-  setCloser(fn2) {
-    this.closeButton = fn2 ? h("button", { text: "Close", class: "ui-modal-btn", attrs: { type: "button", "data-role": "seat-terminal-close", "aria-label": "Close terminal" }, on: { click: fn2 } }) : null;
-    replace(this.actions, this.reattach, this.disconnect, this.closeButton);
   }
   showStatus(text) {
     setText(this.notice, text);
@@ -7798,11 +7765,10 @@ var SeatTerminalWorkspace = class {
       setText(node, counts2.get(tab.callsign) === 1 ? tab.callsign : `${tab.callsign} (${nodeLabel})`);
       const active2 = tab.key === this.activeKey;
       node.setAttribute("aria-selected", active2 ? "true" : "false");
-      node.className = "seat-terminal-tab tab-btn" + (active2 ? " active" : "");
+      node.className = "seat-terminal-tab" + (active2 ? " active" : "");
       return node;
     });
     replace(this.tabBar, ...nodes);
-    setHidden(this.tabBar, nodes.length < 2);
   }
   sendLine() {
     const text = this.input.value;
@@ -7811,10 +7777,19 @@ var SeatTerminalWorkspace = class {
     this.view.sendLine(text);
     this.input.value = "";
   }
+  async requestUpdate() {
+    const tab = this.activeTab();
+    if (!tab || !this.deps.requestUpdate) return;
+    try {
+      const result = await this.deps.requestUpdate(tab);
+      this.showStatus(typeof result === "string" && result ? result : `update requested for ${tab.callsign}`);
+    } catch (err) {
+      this.showStatus(err instanceof Error ? err.message : String(err));
+    }
+  }
   disconnectView() {
     if (this.view && typeof this.view.disconnect === "function") this.view.disconnect();
     this.connected = false;
-    this.setState("disconnected");
     this.updateControls();
     this.showStatus("disconnected; the seat session keeps running");
   }
@@ -7824,6 +7799,7 @@ var SeatTerminalWorkspace = class {
     const live = term && !!this.view && this.connected;
     this.input.disabled = !live;
     this.send.disabled = !live;
+    this.request.disabled = !term;
     this.disconnect.disabled = !live;
     this.reattach.disabled = !term;
   }
@@ -16988,13 +16964,6 @@ var o = class {
   }
 };
 
-// web/agentflow/js/seatinput.ts
-var ENTER_GAP_MS = 250;
-function sendLinePaced(send2, text, gapMs = ENTER_GAP_MS, later = (fn2, ms2) => void setTimeout(fn2, ms2)) {
-  if (text !== "") send2(text);
-  later(() => send2("\r"), gapMs);
-}
-
 // web/agentflow/js/seatterminal.ts
 var encoder = new TextEncoder();
 var createSeatTerminal = (host, url, onStatus) => new XtermSeatTerminal(host, url, onStatus);
@@ -17020,9 +16989,6 @@ var XtermSeatTerminal = class {
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
       fontSize: 13,
       scrollback: 5e3,
-      // The program colours its text for a dark terminal; this raises any colour that would be hard
-      // to read on the page's own background (the light theme) to a readable contrast.
-      minimumContrastRatio: 4.5,
       theme: theme()
     });
     this.fit = new o();
@@ -17067,7 +17033,7 @@ var XtermSeatTerminal = class {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(encoder.encode(data));
   }
   sendLine(text) {
-    sendLinePaced((data) => this.sendBytes(data), text);
+    this.sendBytes(text + "\r");
     this.term.focus();
   }
   resize() {
@@ -17192,12 +17158,6 @@ function managedStarted(s15) {
   }
   return 0;
 }
-function isFreebuffSeat(s15) {
-  const any = s15;
-  if (String(any.provider ?? "").toLowerCase() === "freebuff") return true;
-  const cmd = Array.isArray(any.command) ? any.command : [];
-  return cmd.length > 0 && /(^|\/)freebuff$/.test(cmd[0]);
-}
 var SeatsPage = class {
   constructor(host, deps, third) {
     this.host = host;
@@ -17206,9 +17166,7 @@ var SeatsPage = class {
     this.managedMsg = "";
     this.managed = [];
     this.editing = /* @__PURE__ */ new Set();
-    this.logins = /* @__PURE__ */ new Map();
     this.backlogHost = h("div", { attrs: { "data-role": "seat-backlog-panel" } });
-    this.lightbox = null;
     let ws2 = third;
     if (third && typeof third === "object" && typeof third.open !== "function") {
       ws2 = third.terminalWorkspace ?? third.workspace ?? third.terminals ?? third.seatTerminals ?? null;
@@ -17223,7 +17181,6 @@ var SeatsPage = class {
     void this.load();
     return () => {
       unmountBacklog();
-      this.lightbox?.close();
       this.terminalWorkspace?.destroy?.();
     };
   }
@@ -17313,7 +17270,6 @@ var SeatsPage = class {
     const children = [
       h("strong", { text: s15.callsign }),
       h("span", { attrs: { "data-role": "managed-seat-state" }, text: ` \u2014 state: ${state}` }),
-      h("span", { class: "field-hint", attrs: { "data-role": "managed-seat-account" }, text: s15.account_email ? ` \xB7 ${s15.account_email}` : " \xB7 not signed in" }),
       h(
         "span",
         { attrs: { "data-role": "managed-seat-stage" }, text: detail },
@@ -17334,11 +17290,6 @@ var SeatsPage = class {
     } } }));
     children.push(h("button", { text: "Delete", attrs: { type: "button", "data-role": "managed-delete" }, on: { click: () => void this.deleteManaged(s15.callsign) } }));
     children.push(h("button", { text: "Open terminal", attrs: { type: "button", "data-role": "managed-open-terminal" }, on: { click: () => this.openTerminal(s15) } }));
-    if (isFreebuffSeat(s15)) {
-      children.push(h("button", { text: "Freebuff login", attrs: { type: "button", "data-role": "managed-login" }, on: { click: () => void this.startLogin(s15.callsign) } }));
-      const login = this.logins.get(s15.callsign);
-      if (login) children.push(this.loginBlock(s15.callsign, login));
-    }
     if (isEditing) {
       const providerInput = h("input", { attrs: { "data-field": "managed-provider", value: s15.provider ?? "" } });
       const commandInput = h("input", { attrs: { "data-field": "managed-command", value: (s15.command ?? []).join(" ") } });
@@ -17421,68 +17372,6 @@ var SeatsPage = class {
     }
     await this.load();
   }
-  /** loginBlock shows a seat's sign-in: the URL to copy or open while it waits, then who signed in. */
-  loginBlock(callsign, login) {
-    const parts = [];
-    if (login.state === "waiting" && login.url) {
-      parts.push(
-        h("span", { class: "field-hint", text: " sign in at: " }),
-        h("code", { class: "mono", attrs: { "data-role": "managed-login-url" }, text: login.url }),
-        h("button", { text: "Copy login URL", attrs: { type: "button", "data-role": "managed-login-copy" }, on: { click: () => void this.copyLogin(callsign, login.url) } }),
-        h("a", { text: "Open \u2197", attrs: { "data-role": "managed-login-open", href: login.url, target: "_blank", rel: "noopener noreferrer" } })
-      );
-    }
-    const note = login.state === "signed_in" ? `signed in as ${login.email || "the account"}` : login.state === "failed" ? "the login program ended without signing in" : login.state === "waiting" && !login.url ? "waiting for the login URL..." : login.note ?? "";
-    if (note) parts.push(h("span", { class: "field-hint", attrs: { "data-role": "managed-login-note" }, text: ` ${note}` }));
-    return h("span", { attrs: { "data-role": "managed-login-block", "data-seat": callsign } }, ...parts);
-  }
-  async copyLogin(callsign, url) {
-    const login = this.logins.get(callsign);
-    const ok = await (this.deps.copyText ?? copyText4)(url);
-    if (login) login.note = ok ? "copied" : "could not copy: select the URL and copy it by hand";
-    await this.load();
-  }
-  /** startLogin runs the seat's Freebuff login and polls it until the person has signed in. */
-  async startLogin(callsign) {
-    const start = this.deps.startSeatLogin;
-    if (!start) {
-      this.managedMsg = "Freebuff login is not available on this page";
-      await this.load();
-      return;
-    }
-    try {
-      this.logins.set(callsign, await start(callsign));
-    } catch (err) {
-      this.logins.delete(callsign);
-      this.managedMsg = err instanceof Error ? err.message : String(err);
-      await this.load();
-      return;
-    }
-    await this.load();
-    const poll = this.deps.pollSeatLogin;
-    if (!poll) return;
-    for (let i = 0; i < 600; i++) {
-      await new Promise((r2) => setTimeout(r2, this.deps.loginPollMs ?? 2e3));
-      if (!this.logins.has(callsign)) return;
-      let r;
-      try {
-        r = await poll(callsign);
-      } catch {
-        continue;
-      }
-      if (r.state === "waiting") {
-        const cur = this.logins.get(callsign);
-        if (cur && r.url && r.url !== cur.url) {
-          this.logins.set(callsign, { ...cur, ...r });
-          await this.load();
-        }
-        continue;
-      }
-      this.logins.set(callsign, r);
-      await this.load();
-      return;
-    }
-  }
   async restartManaged(callsign) {
     const fn2 = this.deps.restartManagedSeat;
     if (!fn2) return;
@@ -17538,37 +17427,13 @@ var SeatsPage = class {
       provider: seat.provider ?? "",
       session: seat.session ?? seat.terminal ?? "",
       queueFile: seat.queue_file ?? seat.queueFile,
-      account: seat.account_email ?? "",
       terminal: seat.terminal
     };
-    this.showLightbox(ws2);
     if (typeof ws2.open === "function") ws2.open(tab);
     else if (typeof ws2.openTab === "function") ws2.openTab(tab);
     else if (typeof ws2.openTerminal === "function") ws2.openTerminal(tab);
     else if (typeof ws2.addTab === "function") ws2.addTab(tab);
     this.deps.openTerminal?.(tab);
-  }
-  /**
-   * showLightbox puts the terminal workspace in a lightbox over the page. In a terminal Escape and
-   * Tab belong to the program, so the lightbox does not close on Escape or trap Tab; it closes from
-   * its Close button or a click on the backdrop. Closing detaches the viewer only, the seat session
-   * keeps running, and opening it again reattaches.
-   */
-  showLightbox(ws2) {
-    if (this.lightbox) return;
-    const modal = openModal5(ws2.el, {
-      panelClass: "seat-terminal-lightbox",
-      closeOnEscape: false,
-      trapFocus: false,
-      onClose: () => {
-        this.lightbox = null;
-        ws2.setCloser(null);
-        ws2.detach();
-      }
-    });
-    modal.panel.setAttribute("aria-label", "Seat terminal");
-    ws2.setCloser(() => modal.close());
-    this.lightbox = modal;
   }
   ensureWorkspace() {
     if (this.terminalWorkspace) return this.terminalWorkspace;
@@ -17576,6 +17441,7 @@ var SeatsPage = class {
     const url = this.deps.terminalUrl ?? ((tab) => tab?.node && tab.node !== "local" ? peerSeatTerminalURL(tab.node, tab.callsign) : seatTerminalURL(tab.callsign));
     const ws2 = new SeatTerminalWorkspace({ factory, url });
     this.terminalWorkspace = ws2;
+    this.host.append(ws2.el);
     return ws2;
   }
   async showQueue(cs2) {

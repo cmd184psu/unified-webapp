@@ -8,14 +8,13 @@ function getFocusable(root) {
 function openModal(contentEl, opts = {}) {
   const defaultCloseOnEscape = opts.closeOnEscape !== false;
   const defaultCloseOnOverlayClick = opts.closeOnOverlayClick !== false;
-  const trapFocus = opts.trapFocus !== false;
   let closeOnEscape = defaultCloseOnEscape;
   let closeOnOverlayClick = defaultCloseOnOverlayClick;
   const previouslyFocused = document.activeElement;
   const overlay = document.createElement("div");
   overlay.className = "ui-modal-overlay";
   const panel = document.createElement("div");
-  panel.className = opts.panelClass ? `ui-modal-panel ${opts.panelClass}` : "ui-modal-panel";
+  panel.className = "ui-modal-panel";
   panel.setAttribute("role", "dialog");
   panel.setAttribute("aria-modal", "true");
   panel.tabIndex = -1;
@@ -35,7 +34,7 @@ function openModal(contentEl, opts = {}) {
       close();
       return;
     }
-    if (e.key === "Tab" && trapFocus) {
+    if (e.key === "Tab") {
       const focusable2 = getFocusable(panel);
       if (focusable2.length === 0) {
         e.preventDefault();
