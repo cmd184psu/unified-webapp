@@ -43,6 +43,10 @@ init-config:
 
 clean:
 	rm -f $(BINARY) $(BINARY)-arm64-linux taskmasterctl taskmasterctl-arm64-linux
+	# Generated web files only: the esbuild outputs and their maps, and the botchat dist. Never data or node_modules.
+	node scripts/list-artifacts.mjs | while read -r f; do rm -f "$$f" "$$f.map"; done
+	rm -f internal/botchat/server/dist/index.html internal/botchat/server/dist/shell.js internal/botchat/server/dist/assets/*
+	-rmdir internal/botchat/server/dist/assets
 
 # Wipes ONLY the local-test taskmaster SQLite DB (not build artifacts —
 # deliberately separate from `clean`, so rebuilding never silently discards
