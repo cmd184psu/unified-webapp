@@ -1,6 +1,9 @@
 package store
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestLintModeDefault(t *testing.T) {
 	s, _ := openTemp(t)
@@ -58,4 +61,30 @@ func TestLintModeNotOverridable(t *testing.T) {
 	err := s.CreateProject(ctx, "t", Project{Slug: "p", RepoPath: repo, ModelScope: "local",
 		Limits: map[string]string{"lint_mode": "off"}})
 	wantField(t, err, "limits.lint_mode")
+}
+
+func TestSeatInUseRestDefaultAndParse(t *testing.T) {
+	s, _ := openTemp(t)
+	got, err := s.GetSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SeatInUseRest != 10*time.Minute {
+		t.Fatalf("default SeatInUseRest = %v, want %v", got.SeatInUseRest, 10*time.Minute)
+	}
+	if err := s.UpdateSettings(ctx, "t", map[string]string{"seat_in_use_rest": "5m"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.GetSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SeatInUseRest != 5*time.Minute {
+		t.Fatalf("SeatInUseRest = %v, want %v", got.SeatInUseRest, 5*time.Minute)
+	}
+	if err := s.UpdateSettings(ctx, "t", map[string]string{"seat_in_use_rest": "bogus"}); err == nil {
+		t.Fatal("expected error for invalid duration")
+	} else {
+		wantField(t, err, "seat_in_use_rest")
+	}
 }
