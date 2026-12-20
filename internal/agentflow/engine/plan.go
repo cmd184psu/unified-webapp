@@ -1204,13 +1204,13 @@ func (e *Engine) effortInfra(ctx context.Context, p store.Project, stages []mode
 	strikes := 0
 	for i := len(stages) - 1; i >= 0 && IsInfra(stages[i].Outcome); i-- {
 		switch stages[i].Outcome {
-		case OutcomeInfraCancel, OutcomeInfraLost, OutcomeInfraRerouted, OutcomeInfraCredential, OutcomeInfraSeatBusy:
+		case OutcomeInfraCancel, OutcomeInfraLost, OutcomeInfraRerouted, OutcomeInfraCredential, OutcomeInfraSeatBusy, OutcomeInfraSeatInUse:
 		default:
 			strikes++
 		}
 	}
 	switch last.Outcome {
-	case OutcomeInfraCancel, OutcomeInfraLost, OutcomeInfraRerouted, OutcomeInfraCredential, OutcomeInfraSeatBusy:
+	case OutcomeInfraCancel, OutcomeInfraLost, OutcomeInfraRerouted, OutcomeInfraCredential, OutcomeInfraSeatBusy, OutcomeInfraSeatInUse:
 		return retry("")
 	}
 	set, err := e.deps.Store.EffectiveSettings(ctx, p.Slug)

@@ -1063,6 +1063,41 @@ func TestFR6_LaterPlanRunClearsHaltedWaitingReason(t *testing.T) {
 	}
 }
 
+// R1: an in-use seat is accounted like a busy seat in effortInfra: it ends the
+// planner stage with no strike and is retried on the same backend at once
+// (seats in use are in both no-strike switch lists).
+func TestPlanSeatInUseIsNoStrikeInEffortInfra(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.addBackend("gpu", 2, false, false, "m1", "m2", "m3", "m4", "m5", "m6")
+	f.candidates("global", "", "planner", "gpu/m1")
+	f.candidates("global", "", "architect", "gpu/m2")
+	f.candidates("global", "", "critic", "gpu/m3", "gpu/m4", "gpu/m5", "gpu/m6")
+	ctx := context.Background()
+	if err := f.st.UpdateSettings(ctx, "t", map[string]string{"max_infra_retries": "2"}); err != nil {
+		t.Fatal(err)
+	}
+	f.eng.deps.Clock = func() time.Time { return time.Now().Add(time.Hour) }
+	inUse := runner.Step{ErrClass: runner.ErrSeatInUse, Err: errors.New("seat is in use elsewhere")}
+	crash := runner.Step{ErrClass: runner.ErrCrash, Err: os.ErrInvalid}
+	f.fake.Script("planner", inUse, crash, runner.Step{Reply: planReply})
+	f.fake.Script("architect", runner.Step{Reply: approveReply})
+	f.fake.Script("critic", runner.Step{Reply: approveReply})
+	f.startEngine()
+	if err := f.eng.GeneratePlan(ctx, "alice", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(model.EffortPlanReady)
+	stages := f.effortStages("planner")
+	if len(stages) != 3 || stages[0].Outcome != OutcomeInfraSeatInUse || stages[1].Outcome != OutcomeInfraCrash || stages[2].Outcome != OutcomePass {
+		t.Fatalf("planner stages = %+v", stages)
+	}
+	for _, st := range stages {
+		if st.Backend != "gpu" {
+			t.Fatalf("planner stage ran on %q, want gpu (no backend avoidance for a seat in use)", st.Backend)
+		}
+	}
+}
+
 // AC1/D10: a non-converging plan in auto resolver mode ends plan_ready, not
 // critic-approved, carrying the unresolved issues as a warning; other modes halt.
 func TestPlanNonConvergenceResolverMode(t *testing.T) {

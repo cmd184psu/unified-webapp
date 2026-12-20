@@ -99,7 +99,7 @@ export const requestAlerts = setupAlerts;
 export const allowAlert = setupAlerts;
 /** isSeatBlocked reports whether an attention item is a seat waiting on the owner. */
 function isSeatBlocked(i: AttentionItem): boolean {
-  return i.kind === 'seat_question' || i.kind === 'seat_silent' || i.kind === 'seat_blocked';
+  return i.kind === 'seat_question' || i.kind === 'seat_silent' || i.kind === 'seat_blocked' || i.kind === 'seat_in_use';
 }
 
 /** playAttentionSound plays a short beep unless muted. */

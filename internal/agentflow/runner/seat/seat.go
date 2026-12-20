@@ -369,6 +369,10 @@ type Adapter struct {
 	// Store, when set, records a refusal rest persistently so the Seats page and
 	// the engine see it and it survives a restart (FR4).
 	Store *store.Store
+	// SeatInUseRest is how long a seat's backend/model rests after it is shown in
+	// use elsewhere (R3). The seat_in_use_rest setting wins when Store is set;
+	// ten minutes when neither is set.
+	SeatInUseRest time.Duration
 	// OnRefusalRest, when set, is invoked by runQueue's refused branch with the
 	// session, backend, model, strike count and reset time. It may bridge the
 	// refusal to a persistent store.
@@ -386,6 +390,21 @@ var _ runner.Runner = (*Adapter)(nil)
 
 // Version names the runner; the program behind a profile reports nothing headless.
 func (a *Adapter) Version(context.Context) (string, error) { return "interactive seats", nil }
+
+// seatInUseRestDuration returns how long a seat's backend/model rests after it is
+// shown in use elsewhere: the seat_in_use_rest setting first, then the adapter
+// field, then ten minutes.
+func (a *Adapter) seatInUseRestDuration(ctx context.Context) time.Duration {
+	if a.Store != nil {
+		if settings, err := a.Store.GetSettings(ctx); err == nil && settings.SeatInUseRest > 0 {
+			return settings.SeatInUseRest
+		}
+	}
+	if a.SeatInUseRest > 0 {
+		return a.SeatInUseRest
+	}
+	return 10 * time.Minute
+}
 
 // idleThreshold returns how long an interactive seat may show no screen or report change
 // before it is reported blocked. Zero disables the check.

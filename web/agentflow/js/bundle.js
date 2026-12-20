@@ -532,7 +532,7 @@ async function setupAlerts() {
   prepareAudio();
 }
 function isSeatBlocked(i) {
-  return i.kind === "seat_question" || i.kind === "seat_silent" || i.kind === "seat_blocked";
+  return i.kind === "seat_question" || i.kind === "seat_silent" || i.kind === "seat_blocked" || i.kind === "seat_in_use";
 }
 function playAttentionSound() {
   if (isAttentionMuted()) return;
