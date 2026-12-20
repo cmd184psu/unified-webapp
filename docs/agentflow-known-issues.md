@@ -31,7 +31,7 @@ Written 2026-12-20. Scope of v0.1 is bug fixes only. Everything here is somethin
 
 - **Generated web bundles are tracked in git** in this repository (bundle.js, shared.css and similar). The rule is never to commit generated files; deploy hides three of them with skip-worktree in the install checkout. Untracking them is not done.
 - **Some files are not gofmt-clean** from before v0.1 (engine/clean.go, seats.go, store/seat_rest.go and test). They were left alone to keep diffs small.
-- **The full engine test package takes about 20 minutes.**
+- **The full engine test package takes about 20 minutes.** One test, TestMergeExecutorDroppedLinesEngine, takes about 7 seconds alone but can exceed its 20-second wait during a full run on a busy machine (seen once, passes alone every time); treat a single failure of it as a flake and re-run it alone.
 
 ## Fixed during the v0.1 work (for the record)
 
