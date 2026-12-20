@@ -26,6 +26,9 @@ const (
 	// ErrSeatBusy: a seat turned the stage away because it is working or resting. Nobody is
 	// at fault; the stage is re-picked later in the same attempt.
 	ErrSeatBusy ErrClass = "seat_busy"
+	// ErrSeatInUse: the seat's screen shows it is in use elsewhere; the stage is
+	// re-picked like ErrSeatBusy.
+	ErrSeatInUse ErrClass = "seat_in_use"
 	// ErrDetached: the call stopped waiting but the work goes on outside this
 	// process (a seat in a terminal session that outlives a restart). The engine
 	// writes no outcome; the stage is adopted again when the process is back.
@@ -35,7 +38,7 @@ const (
 // Valid reports whether c is one of the defined classes.
 func (c ErrClass) Valid() bool {
 	switch c {
-	case ErrCredentialRejected, ErrNone, ErrRateLimit, ErrUnreachable, ErrCrash, ErrTimeout, ErrContext, ErrSeatBusy, ErrDetached:
+	case ErrCredentialRejected, ErrNone, ErrRateLimit, ErrUnreachable, ErrCrash, ErrTimeout, ErrContext, ErrSeatBusy, ErrSeatInUse, ErrDetached:
 		return true
 	}
 	return false
