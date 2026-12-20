@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Manage haproxy: Homebrew services on macOS, systemd on Linux.
+# Usage: ./service-haproxy {start|stop|restart|reload|status|check|logs|enable|disable}
+set -euo pipefail
+
+NAME=haproxy
+
+usage() {
+	echo "Usage: $0 {start|stop|restart|reload|status|check|logs|enable|disable}" >&2
+	exit 1
+}
+
+die() { echo "error: $*" >&2; exit 1; }
+
+cmd="${1:-}"
+[ -n "$cmd" ] || usage
+
+case "$(uname -s)" in
+Darwin)
+	command -v brew >/dev/null || die "homebrew not found"
+	PREFIX="$(brew --prefix)"
+	CFG="$PREFIX/etc/haproxy.cfg"
+	LOG="$PREFIX/var/log/haproxy.log"
+	LABEL=sh.brew.haproxy
+	# :443 needs root, so brew manages this as a system LaunchDaemon (sudo)
+	TARGET="system/$LABEL"
+	SUDO=""
+	[ "$(id -u)" -eq 0 ] || SUDO="sudo"
+
+	case "$cmd" in
+	start | stop | restart)
+		$SUDO brew services "$cmd" "$NAME"
+		;;
+	enable)
+		$SUDO brew services start "$NAME"
+		;;
+	disable)
+		$SUDO brew services stop "$NAME"
+		;;
+	reload)
+		# brew's plist has no reload hook; validate, then restart
+		"$PREFIX/bin/haproxy" -c -f "$CFG"
+		$SUDO brew services restart "$NAME"
+		;;
+	check)
+		"$PREFIX/bin/haproxy" -c -f "$CFG"
+		;;
+	status)
+		$SUDO brew services info "$NAME"
+		launchctl print "$TARGET" 2>/dev/null | grep -E 'state|pid|last exit code' || true
+		;;
+	logs)
+		exec tail -n 100 -f "$LOG"
+		;;
+	*) usage ;;
+	esac
+	;;
+
+Linux)
+	SUDO=""
+	[ "$(id -u)" -eq 0 ] || SUDO="sudo"
+
+	case "$cmd" in
+	start | stop | restart | reload | enable | disable)
+		$SUDO systemctl "$cmd" "$NAME.service"
+		;;
+	check)
+		$SUDO haproxy -c -f /etc/haproxy/haproxy.cfg
+		;;
+	status)
+		systemctl status "$NAME.service" --no-pager
+		;;
+	logs)
+		exec journalctl -u "$NAME.service" -n 100 -f
+		;;
+	*) usage ;;
+	esac
+	;;
+
+*)
+	die "unsupported OS: $(uname -s)"
+	;;
+esac
