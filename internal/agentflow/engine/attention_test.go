@@ -467,3 +467,76 @@ func TestAttentionBudgetSurvivesStaleGuidanceConflict(t *testing.T) {
 		t.Fatalf("current task conflicting_guidance item missing: %+v", items)
 	}
 }
+
+func TestSeatInUseAttentionNamesTheLogin(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.start()
+	st := h.st
+	if err := h.eng.AddBackend(ctx, "t", store.Backend{Name: "fb", APIType: seatAPI, Slots: 1, Account: "label@example.com", Models: []store.BackendModel{{Model: "freebuff"}}}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if _, err := st.RestSeat(ctx, "fb", "freebuff", "in use", 1, now, now.Add(10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	items, err := h.eng.computeAttention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, it := range items {
+		if it.Kind == "seat_in_use" {
+			found = true
+			if it.Backend != "fb" {
+				t.Fatalf("backend = %q, want fb", it.Backend)
+			}
+			if !strings.Contains(it.Message, "fb") || !strings.Contains(it.Message, "label@example.com") {
+				t.Fatalf("message = %q, want seat and login", it.Message)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("seat_in_use attention item missing: %+v", items)
+	}
+
+	if _, err := st.ClearSeatRest(ctx, "fb", "freebuff"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RestSeat(ctx, "fb", "freebuff", "in use: user@example.com", 1, now, now.Add(10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	items, err = h.eng.computeAttention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found = false
+	for _, it := range items {
+		if it.Kind == "seat_in_use" {
+			found = true
+			if !strings.Contains(it.Message, "user@example.com") {
+				t.Fatalf("message = %q, want login", it.Message)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("seat_in_use attention item missing: %+v", items)
+	}
+
+	// expired rest clears the item
+	if _, err := st.ClearSeatRest(ctx, "fb", "freebuff"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RestSeat(ctx, "fb", "freebuff", "in use: user@example.com", 1, now.Add(-20*time.Minute), now.Add(-10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	items, err = h.eng.computeAttention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items {
+		if it.Kind == "seat_in_use" {
+			t.Fatalf("expired seat_in_use item should be gone: %+v", items)
+		}
+	}
+}

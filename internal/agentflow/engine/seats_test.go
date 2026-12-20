@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -632,4 +633,52 @@ func TestSeatRestingSeatIsSkipped(t *testing.T) {
 	if got := skipReason(v, store.Project{}, c, false); got != "" {
 		t.Fatalf("a resting seat still could serve later; got %q", got)
 	}
+}
+
+func TestSeatInUseRestsTheSeat(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.start()
+	st := h.st
+	if err := h.eng.AddBackend(ctx, "t", store.Backend{Name: "fb", APIType: seatAPI, Slots: 1, Models: []store.BackendModel{{Model: "freebuff"}}}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if _, err := st.RestSeat(ctx, "fb", "freebuff", "in use: user@example.com", 1, now, now.Add(10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	items, err := h.eng.computeAttention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, it := range items {
+		if it.Kind == "seat_in_use" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("seat_in_use item missing while resting: %+v", items)
+	}
+	if _, err := st.ClearSeatRest(ctx, "fb", "freebuff"); err != nil {
+		t.Fatal(err)
+	}
+	items, err = h.eng.computeAttention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items {
+		if it.Kind == "seat_in_use" {
+			t.Fatalf("seat_in_use item should clear when rest ends: %+v", items)
+		}
+	}
+}
+
+func TestSeatInUseTaskFinishesOnAnotherSeat(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	inUse := runner.Step{ErrClass: runner.ErrSeatInUse, Err: fmt.Errorf("seat fb-1 is in use elsewhere")}
+	c.fake.Script("worker", inUse, runner.Step{Reply: workerOK, Edit: writeWork})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	c.run()
+	waitFor(t, "task passed", func() bool { return c.taskStatus() == model.StatusPassed })
 }
