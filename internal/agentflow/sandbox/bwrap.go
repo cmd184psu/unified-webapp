@@ -35,7 +35,7 @@ func loopbackIP() (string, error) {
 var etcEntries = []string{
 	"ld.so.cache", "ld.so.conf", "ld.so.conf.d", "passwd", "group",
 	"nsswitch.conf", "resolv.conf", "hosts", "host.conf", "ssl", "pki",
-	"ca-certificates", "localtime", "alternatives",
+	"ca-certificates", "crypto-policies", "localtime", "alternatives",
 }
 
 // rootLinks are top-level names that are symlinks into /usr on merged-/usr

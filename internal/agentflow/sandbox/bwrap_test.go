@@ -502,3 +502,15 @@ func TestReadOnlyRepoStage(t *testing.T) {
 		t.Error("writable repo-as-worktree accepted")
 	}
 }
+
+// On Red Hat family hosts /etc/pki/tls/openssl.cnf includes /etc/crypto-policies/...; without that
+// directory OpenSSL, and so node and npm, fail at start with "OpenSSL configuration error".
+func TestCryptoPoliciesVisibleWhenTheHostHasThem(t *testing.T) {
+	if _, err := os.Stat("/etc/crypto-policies"); err != nil {
+		t.Skip("host has no /etc/crypto-policies")
+	}
+	f := newFixture(t)
+	if out, err := f.run(t, sh(f, "test -d /etc/crypto-policies/back-ends")); err != nil {
+		t.Fatalf("/etc/crypto-policies is not visible in the sandbox: %v\n%s", err, out)
+	}
+}
