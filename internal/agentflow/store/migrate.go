@@ -1533,11 +1533,13 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('job_build_limit', '2');
 `
 
 // migration89SQL stores effort clean summaries in SQLite (DBS1) instead of
-// loose files under <data>/clean-summaries.
+// loose files under <data>/clean-summaries, and seeds the seat_in_use_rest
+// setting (R3) with its 10-minute default.
 const migration89SQL = `
 CREATE TABLE effort_clean_summaries (
   effort INTEGER PRIMARY KEY,
   body TEXT NOT NULL,
   updated INTEGER NOT NULL
 );
+INSERT OR IGNORE INTO settings (key, value) VALUES ('seat_in_use_rest', '10m');
 `
