@@ -43,6 +43,9 @@ const (
 	// OutcomeInfraSeatBusy: the seat was working or resting and took no stage. No strike, and
 	// the attempt is kept (handleInfra).
 	OutcomeInfraSeatBusy = "infra:seat_busy"
+	// OutcomeInfraSeatInUse: the seat's screen shows it is in use elsewhere and it
+	// took no stage. Accounted exactly like OutcomeInfraSeatBusy.
+	OutcomeInfraSeatInUse = "infra:seat_in_use"
 )
 
 // IsInfra reports whether a stage outcome is an infrastructure failure.
@@ -84,6 +87,8 @@ func classifyRun(parent context.Context, role string, err error) string {
 		return OutcomeInfraContext
 	case runner.ErrSeatBusy:
 		return OutcomeInfraSeatBusy
+	case runner.ErrSeatInUse:
+		return OutcomeInfraSeatInUse
 	case runner.ErrTimeout:
 		// A stage deadline is an infrastructure failure for every role (AF-13 3b): it is
 		// retried without spending an attempt, up to max_infra_retries, after which the
