@@ -76,6 +76,10 @@ unified-webapp.json
 /termd
 
 # Generated web files (never committed; built by build-web.mjs / vite)
+/internal/botchat/server/dist/assets/index-B3ERKByU.js
+/internal/botchat/server/dist/assets/index-QxvgeCP8.css
+/internal/botchat/server/dist/index.html
+/internal/botchat/server/dist/shell.js
 /web/admin/js/bundle.js
 /web/admin/js/bundle.js.map
 /web/agentflow/js/bundle.js
