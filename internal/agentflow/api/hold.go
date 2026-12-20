@@ -128,8 +128,13 @@ func (a *API) liftHoldNow(ctx context.Context, actor string) (store.ServiceHold,
 	if err != nil {
 		return h, err
 	}
+	runs := a.deps.Engine.Runs()
 	for _, slug := range h.Paused {
-		if err := a.deps.Engine.Runs().Start(ctx, actor, slug); err != nil {
+		// A project stopped during the hold stays stopped.
+		if runs.State(slug) == model.RunStopped {
+			continue
+		}
+		if err := runs.Start(ctx, actor, slug); err != nil {
 			log.Printf("agentflow: lifting the hold: start %s: %v", slug, err)
 		}
 	}

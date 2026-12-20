@@ -96,6 +96,37 @@ func (s *Store) HoldService(ctx context.Context, actor, reason string, paused []
 	return out, err
 }
 
+// RemoveServiceHoldPaused drops one project from the active hold's paused list,
+// so lifting the hold does not start it again: the operator paused or stopped
+// it during the hold. A service that is not held, or a slug not in the list,
+// is left as it is.
+func (s *Store) RemoveServiceHoldPaused(ctx context.Context, actor, slug string) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		cur, err := readHold(ctx, tx)
+		if err != nil || !cur.Active {
+			return err
+		}
+		kept := make([]string, 0, len(cur.Paused))
+		found := false
+		for _, p := range cur.Paused {
+			if p == slug {
+				found = true
+				continue
+			}
+			kept = append(kept, p)
+		}
+		if !found {
+			return nil
+		}
+		b, err := json.Marshal(kept)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE service_hold SET paused = ? WHERE id = 1`, string(b))
+		return err
+	})
+}
+
 // LiftServiceHold removes the hold and returns what it was, so the caller can
 // start again the projects it paused. Lifting a service that is not held is
 // not an error. Both are audited.

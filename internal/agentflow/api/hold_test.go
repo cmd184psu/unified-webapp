@@ -94,6 +94,43 @@ func TestAF10_HoldPausesAndLiftsExactlyThePausedProjects(t *testing.T) {
 	e.field("POST", "/api/service/hold", map[string]any{}, "reason")
 }
 
+// AF-10: an operator pause or stop during a hold wins over the hold: lifting
+// the hold starts again only the projects the hold paused and the operator
+// did not take over.
+func TestAF10_LiftHoldDoesNotResumeOperatorPausedProject(t *testing.T) {
+	e := newEnv(t, envOpt{})
+	for _, slug := range []string{"p1", "p2", "p3"} {
+		e.approvedProject(slug)
+	}
+	for _, slug := range []string{"p1", "p2", "p3"} {
+		e.ok("POST", "/api/projects/"+slug+"/run/start", nil, http.StatusOK)
+	}
+	h := decode[HoldView](t, e.ok("POST", "/api/service/hold", map[string]any{"reason": "trying something"}, http.StatusOK))
+	if strings.Join(h.Paused, ",") != "p1,p2,p3" {
+		t.Fatalf("hold = %+v", h)
+	}
+	// The operator pauses p2 and stops p3 while the hold is active.
+	e.ok("POST", "/api/projects/p2/run/pause", nil, http.StatusOK)
+	e.ok("POST", "/api/projects/p3/run/stop", nil, http.StatusOK)
+	if st := e.eng.Runs().State("p2"); st != model.RunPaused {
+		t.Fatalf("p2 is %s after the operator pause, want paused", st)
+	}
+	if st := e.eng.Runs().State("p3"); st != model.RunStopped {
+		t.Fatalf("p3 is %s after the operator stop, want stopped", st)
+	}
+	// Lifting the hold resumes p1 only.
+	e.ok("DELETE", "/api/service/hold", nil, http.StatusOK)
+	if st := e.eng.Runs().State("p1"); st != model.RunRunning {
+		t.Fatalf("p1 is %s after lifting the hold, want running", st)
+	}
+	if st := e.eng.Runs().State("p2"); st != model.RunPaused {
+		t.Fatalf("p2 is %s after lifting the hold, want paused", st)
+	}
+	if st := e.eng.Runs().State("p3"); st != model.RunStopped {
+		t.Fatalf("p3 is %s after lifting the hold, want stopped", st)
+	}
+}
+
 // AF-10: a restart that runs out of time becomes a hold with the reason and the
 // projects it paused; lifting the hold abandons that restart.
 func TestAF10_DrainTimeoutBecomesAHold(t *testing.T) {

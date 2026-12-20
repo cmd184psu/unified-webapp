@@ -46,6 +46,24 @@ func TestServiceHoldSurvivesReopen(t *testing.T) {
 	if again, err := s2.LiftServiceHold(ctx, "owner2"); err != nil || again.Active {
 		t.Fatalf("lifting a service that is not held: %+v, %v", again, err)
 	}
+	if _, err := s2.HoldService(ctx, "owner", "held again", []string{"p1", "p2"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.RemoveServiceHoldPaused(ctx, "owner", "p2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.RemoveServiceHoldPaused(ctx, "owner", "p9"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s2.ServiceHold(ctx); err != nil || len(got.Paused) != 1 || got.Paused[0] != "p1" {
+		t.Fatalf("after removing p2: %+v, %v", got, err)
+	}
+	if _, err := s2.LiftServiceHold(ctx, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.RemoveServiceHoldPaused(ctx, "owner", "p1"); err != nil {
+		t.Fatalf("removing from a service that is not held: %v", err)
+	}
 	evs, err := s2.ListEvents(ctx, "service", "hold", 0)
 	if err != nil {
 		t.Fatal(err)
@@ -54,7 +72,7 @@ func TestServiceHoldSurvivesReopen(t *testing.T) {
 	for _, ev := range evs {
 		actions = append(actions, ev.Action)
 	}
-	if len(actions) != 3 || actions[0] != "service.hold" || actions[1] != "service.hold" || actions[2] != "service.unhold" {
+	if len(actions) != 5 || actions[0] != "service.hold" || actions[1] != "service.hold" || actions[2] != "service.unhold" || actions[3] != "service.hold" || actions[4] != "service.unhold" {
 		t.Fatalf("events = %v", actions)
 	}
 }
