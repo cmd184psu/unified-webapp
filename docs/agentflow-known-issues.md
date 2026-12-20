@@ -17,7 +17,6 @@ Written 2026-12-20. Scope of v0.1 is bug fixes only. Everything here is somethin
 ## Jobs
 
 - **Jobs have no UI.** They are visible only through the API. Post v0.1.
-- **A queued job's timeout starts when it runs, not when it is queued.**
 - **Two jobs that edit the same file at the same time will conflict.** Send them one after the other. UNIFIED-160 (post v0.1).
 - **Builds run on the node that runs the job.** The limit is 2 builds per node. Farming builds to other nodes is not built. There is no job kind that merges.
 
@@ -26,6 +25,7 @@ Written 2026-12-20. Scope of v0.1 is bug fixes only. Everything here is somethin
 - **The compile stage can need many attempts.** With a long FRD the free compiler backends returned unparseable JSON or ran out of context; AF retried on other backends and passed on attempt 7 with no hand step. A shorter FRD helps.
 - **A Freebuff seat can finish on screen without writing its result file.** It happened twice (a review on fb-2, a critique on fb-3). AF nudges three times, raises `seat_blocked`, and reroutes the stage by itself after about 14 minutes. It costs time, not a hand step. Ending such a stage sooner is the second half of UNIFIED-162 and is not done.
 - **Two rate-limited release reviews in a row block the release.** The release reviewer must not be an author of the effort's tasks, so the eligible pool can be one free backend. When it is rate limited twice (`releaseStrikes` is 2) the release blocks with "Release review did not pass" even though no verdict was given. The block clears when the candidate changes (for example when `dev` moves), which restarts verification and review. A better pick (skip a backend that is resting) is not done.
+- **Publishing a release to the main checkout fails if the effort committed regenerated web bundles.** The merge step regenerates and commits the tracked bundles (bundle.js, shared.css, shared.mjs) when web source changes, and the main checkout hides those files with skip-worktree, so it refuses the update. A refused publish now blocks the release with the remote's message (commit 312d30c5) instead of looping silently. The root fix is to stop tracking generated bundles in git, which is waiting for the owner.
 
 ## Operations
 
@@ -35,4 +35,4 @@ Written 2026-12-20. Scope of v0.1 is bug fixes only. Everything here is somethin
 
 ## Fixed during the v0.1 work (for the record)
 
-Job concurrency and limits; the N-node account guard; the release sync of a checked-out branch; the clean summary moved into SQLite (migration 89); `run/stop` that stays stopped; lifting a service hold no longer resumes projects the operator paused or stopped; eleven failing tests (stale or uncovered) fixed.
+Job concurrency and limits; the N-node account guard; the release sync of a checked-out branch; the clean summary moved into SQLite (migration 89); `run/stop` that stays stopped; lifting a service hold no longer resumes projects the operator paused or stopped; eleven failing tests (stale or uncovered) fixed. UNIFIED-162 (a seat whose login is in use elsewhere ends the stage and rests); a queued job's timeout counts its wait in the queue; the budget attention item names the effort, the use and the setting; a refused publish blocks with the remote's message.
