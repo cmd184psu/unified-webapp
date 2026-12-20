@@ -509,6 +509,14 @@ func (e *Engine) jobTick(ctx context.Context) {
 		if st.State != "queued" || st.Spec == nil {
 			continue
 		}
+		now := e.deps.Clock()
+		waited := now.Sub(time.UnixMilli(st.Started))
+		limit := jobTimeout(*st.Spec)
+		if waited >= limit {
+			st.State, st.Error, st.Finished = "failed", "timed out waiting in the queue", now.UnixMilli()
+			_ = e.saveJob(st)
+			continue
+		}
 		if e.jobRunningCount() >= set.JobNodeLimit {
 			break
 		}
@@ -557,7 +565,9 @@ func (e *Engine) jobTick(ctx context.Context) {
 		}
 		e.jobs.fromQueue[st.ID] = true
 		e.jobs.mu.Unlock()
-		_, err = e.beginJob(ctx, st.ID, p, *st.Spec, chosen)
+		spec := *st.Spec
+		spec.TimeoutSeconds = max(1, int((limit-waited)/time.Second))
+		_, err = e.beginJob(ctx, st.ID, p, spec, chosen)
 		if err != nil {
 			e.releaseJobLease(st.ID)
 			if verifyOnly {
