@@ -128,4 +128,5 @@ unified-webapp.json
 /web/todo/js/shell.js
 
 # botchat dist: file names carry a content hash, so the directory is listed, not each file
-/internal/botchat/server/dist/
+/internal/botchat/server/dist/*
+!/internal/botchat/server/dist/.gitkeep
