@@ -11,7 +11,7 @@ export default defineConfig({
   plugins: [react()],
   build: {
     outDir: embeddedDist,
-    emptyOutDir: true,
+    emptyOutDir: false,
   },
   server: {
     port: 5173,

@@ -24,6 +24,7 @@ web/botchat/node_modules/.stamp: web/botchat/package.json web/botchat/package-lo
 	touch $@
 
 web-gen: node_modules/.web-stamp web/botchat/node_modules/.stamp
+	rm -f internal/botchat/server/dist/index.html internal/botchat/server/dist/shell.js internal/botchat/server/dist/assets/*
 	node scripts/build-web.mjs
 	npm run build --prefix web/botchat
 
