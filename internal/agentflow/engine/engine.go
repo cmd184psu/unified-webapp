@@ -166,6 +166,7 @@ type Engine struct {
 	netEvery time.Duration
 	netMu    sync.Mutex
 	netAt    map[string]time.Time
+	pubStall map[int64]int // consecutive rejected publishes whose sync moved nothing
 	// tickHooks run after every periodic reconcile.
 	tickHooks []func(context.Context)
 	ticker    *tickerState

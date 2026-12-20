@@ -137,6 +137,24 @@ func TestPublishIsNeverForcedAndNeverMain(t *testing.T) {
 	}
 }
 
+func TestPublishRefusedByHookIsNotARejection(t *testing.T) {
+	s, repo, remote, _ := pubFixture(t)
+	write(t, remote, filepath.Join("hooks", "pre-receive"), "#!/bin/sh\necho 'pre-receive policy: push refused'\nexit 1\n")
+	if err := os.Chmod(filepath.Join(remote, "hooks", "pre-receive"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.PublishRelease(bg, repo, "origin", "dev")
+	if errors.Is(err, ErrPublishRejected) {
+		t.Fatalf("a hook refusal must not look like a moved-ahead remote: %v", err)
+	}
+	if !errors.Is(err, ErrPublishRefused) {
+		t.Fatalf("err = %v, want ErrPublishRefused", err)
+	}
+	if !strings.Contains(err.Error(), "pre-receive policy: push refused") {
+		t.Fatalf("error does not carry the remote message: %v", err)
+	}
+}
+
 func TestRetireMergedDeletesOnlyWhatIsMergedAndPublished(t *testing.T) {
 	s, repo, remote, _ := pubFixture(t)
 	mk := func(branch, file string) {

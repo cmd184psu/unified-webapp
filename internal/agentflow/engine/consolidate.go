@@ -53,6 +53,21 @@ func (e *Engine) netDue(key string, every time.Duration) bool {
 	return true
 }
 
+// publishStall counts consecutive publish rejections whose sync moved nothing. reset clears the count.
+func (e *Engine) publishStall(effort int64, reset bool) int {
+	e.netMu.Lock()
+	defer e.netMu.Unlock()
+	if reset {
+		delete(e.pubStall, effort)
+		return 0
+	}
+	if e.pubStall == nil {
+		e.pubStall = map[int64]int{}
+	}
+	e.pubStall[effort]++
+	return e.pubStall[effort]
+}
+
 // syncRelease takes the remote's release branch into the local one. ok is false when the release is blocked (the reason is
 // recorded) or on error; moved is true when the local branch changed, so a candidate prepared against the old tip is stale.
 func (e *Engine) syncRelease(ctx context.Context, p store.Project, effort int64, force bool) (ok, moved bool, err error) {
@@ -107,10 +122,22 @@ func (e *Engine) finishRelease(ctx context.Context, p store.Project, ef model.Ef
 			}
 			tip, err := g.PublishRelease(ctx, p.RepoPath, p.PublishRemote, p.ReleaseBranch)
 			switch {
+			case errors.Is(err, gitsvc.ErrPublishRefused):
+				msg := strings.TrimPrefix(err.Error(), gitsvc.ErrPublishRefused.Error()+": ")
+				return e.releaseBlocked(ctx, ef.ID, p.ReleaseBranch, "Could not publish "+p.ReleaseBranch+" to "+p.PublishRemote+": "+clip(msg, 300))
 			case errors.Is(err, gitsvc.ErrPublishRejected):
 				// The remote moved on. Take its commits in; the next pass publishes the merge.
-				if ok, _, serr := e.syncRelease(ctx, p, ef.ID, true); serr != nil || !ok {
+				ok, moved, serr := e.syncRelease(ctx, p, ef.ID, true)
+				if serr != nil || !ok {
 					return false, serr
+				}
+				if moved {
+					e.publishStall(ef.ID, true)
+					return false, nil
+				}
+				if n := e.publishStall(ef.ID, false); n >= 3 {
+					msg := strings.TrimPrefix(err.Error(), gitsvc.ErrPublishRejected.Error()+": ")
+					return e.releaseBlocked(ctx, ef.ID, p.ReleaseBranch, "Could not publish "+p.ReleaseBranch+" to "+p.PublishRemote+": the remote keeps rejecting the push: "+clip(msg, 300))
 				}
 				return false, nil
 			case errors.Is(err, gitsvc.ErrReleaseCheckedOut):
@@ -125,6 +152,7 @@ func (e *Engine) finishRelease(ctx context.Context, p store.Project, ef model.Ef
 			}{p.ReleaseBranch, p.PublishRemote, tip}); err != nil {
 				return false, err
 			}
+			e.publishStall(ef.ID, true)
 			e.changed()
 		}
 	}

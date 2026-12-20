@@ -15,7 +15,14 @@ import (
 
 // consolidation runs one effort end to end against a project whose release branch has a bare remote. Another clone pushes
 // to the release branch before the run, so the release has to take it in.
-func consolidation(t *testing.T, mutate func(*store.Project), adopt func(repo string) string) (f *planFix, repo, remote, mainCommit string) {
+func consolidation(t *testing.T, mutate func(*store.Project), adopt func(repo string) string, before func(repo, remote string)) (f *planFix, repo, remote, mainCommit string) {
+	f, repo, remote, mainCommit = startConsolidation(t, mutate, adopt, before)
+	f.waitStatus(model.EffortComplete)
+	return f, repo, remote, mainCommit
+}
+
+// startConsolidation sets the consolidation fixture up and starts the engine without waiting for an effort status.
+func startConsolidation(t *testing.T, mutate func(*store.Project), adopt func(repo string) string, before func(repo, remote string)) (f *planFix, repo, remote, mainCommit string) {
 	t.Helper()
 	ctx := context.Background()
 	fastPoll(t)
@@ -80,6 +87,9 @@ func consolidation(t *testing.T, mutate func(*store.Project), adopt func(repo st
 	}})
 	f.fake.Script("reviewer", runner.Step{Reply: reviewPass}, runner.Step{Reply: acceptOK}, runner.Step{Reply: acceptOK})
 	logReleaseFailure(t, f.st, f.eng, f.effort)
+	if before != nil {
+		before(repo, remote)
+	}
 	f.startEngine()
 	if adopt != nil {
 		branch := adopt(repo)
@@ -93,13 +103,12 @@ func consolidation(t *testing.T, mutate func(*store.Project), adopt func(repo st
 	if err := f.eng.GeneratePlan(ctx, "owner", f.effort); err != nil {
 		t.Fatal(err)
 	}
-	f.waitStatus(model.EffortComplete)
 	return f, repo, remote, mainCommit
 }
 
 func TestConsolidationSyncsPublishesAndRetiresTheEffortBranches(t *testing.T) {
 	ctx := context.Background()
-	f, repo, remote, mainCommit := consolidation(t, nil, nil)
+	f, repo, remote, mainCommit := consolidation(t, nil, nil, nil)
 
 	tip := gitT(t, repo, "rev-parse", releaseTestBranch)
 	if got := gitT(t, remote, "rev-parse", releaseTestBranch); got != tip {
@@ -128,8 +137,45 @@ func TestConsolidationSyncsPublishesAndRetiresTheEffortBranches(t *testing.T) {
 	}
 }
 
+func TestConsolidationBlocksOnRefusedPublish(t *testing.T) {
+	ctx := context.Background()
+	f, _, _, _ := startConsolidation(t, nil, nil, func(_, remote string) {
+		writeFile(t, filepath.Join(remote, "hooks", "pre-receive"), "#!/bin/sh\necho 'pre-receive policy: push refused'\nexit 1\n")
+		if err := os.Chmod(filepath.Join(remote, "hooks", "pre-receive"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	})
+	waitFor(t, "release blocked on refused publish", func() bool {
+		r, _ := f.eng.ReleaseStatus(ctx, f.effort)
+		return r != nil && r.State == "blocked" && strings.Contains(r.Reason, "Could not publish "+releaseTestBranch+" to origin") && strings.Contains(r.Reason, "pre-receive policy: push refused")
+	})
+	r, err := f.eng.ReleaseStatus(ctx, f.effort)
+	if err != nil || r == nil || r.State != "blocked" {
+		t.Fatalf("release status = %+v, %v", r, err)
+	}
+	items, err := f.eng.Attention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, it := range items {
+		if it.Effort == f.effort && it.Kind == "release_blocked" {
+			found = true
+			if !strings.Contains(it.Message, "pre-receive policy: push refused") {
+				t.Fatalf("attention message = %q, want the remote message", it.Message)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("release blocker missing from attention: %+v", items)
+	}
+	if ef, err := f.st.GetEffort(ctx, f.effort); err != nil || ef.Status == model.EffortComplete {
+		t.Fatalf("refused publish must not complete the effort: %+v, %v", ef, err)
+	}
+}
+
 func TestConsolidationKeepsBranchesWhenAsked(t *testing.T) {
-	_, repo, remote, _ := consolidation(t, func(p *store.Project) { p.KeepMergedBranches = true }, nil)
+	_, repo, remote, _ := consolidation(t, func(p *store.Project) { p.KeepMergedBranches = true }, nil, nil)
 	if got := gitT(t, repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/af"); !strings.Contains(got, "af/effort-") {
 		t.Fatalf("keep_merged_branches=true must leave the integration branch, got %q", got)
 	}
@@ -139,7 +185,7 @@ func TestConsolidationKeepsBranchesWhenAsked(t *testing.T) {
 }
 
 func TestConsolidationWithoutARemoteStaysLocal(t *testing.T) {
-	_, repo, remote, _ := consolidation(t, func(p *store.Project) { p.PublishRemote = "" }, nil)
+	_, repo, remote, _ := consolidation(t, func(p *store.Project) { p.PublishRemote = "" }, nil, nil)
 	if gitT(t, remote, "rev-parse", releaseTestBranch) == gitT(t, repo, "rev-parse", releaseTestBranch) {
 		t.Fatal("no publish_remote: nothing may be pushed")
 	}
@@ -160,7 +206,7 @@ func featureBranch(repo string, t *testing.T) string {
 }
 
 func TestAdoptedFeatureBranchIsResumedMergedAndRetired(t *testing.T) {
-	f, repo, remote, _ := consolidation(t, nil, func(repo string) string { return featureBranch(repo, t) })
+	f, repo, remote, _ := consolidation(t, nil, func(repo string) string { return featureBranch(repo, t) }, nil)
 	for _, file := range []string{"music.txt", "a.txt", "elsewhere.txt"} {
 		if gitT(t, repo, "cat-file", "-t", releaseTestBranch+":"+file) != "blob" {
 			t.Fatalf("%s did not reach the release branch: the adopted work or the effort's own was lost", file)

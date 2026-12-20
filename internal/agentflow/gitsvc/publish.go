@@ -24,6 +24,8 @@ import (
 var (
 	// ErrPublishRejected means the remote refused a push because it moved ahead of the local release branch.
 	ErrPublishRejected = errors.New("gitsvc: the remote rejected the push; it has commits the release branch lacks")
+	// ErrPublishRefused means the remote refused the push for another reason (a hook, a checkout rule). Its message is kept.
+	ErrPublishRefused = errors.New("gitsvc: the remote refused the push")
 	// ErrRemoteUnreachable wraps a failure to talk to the remote (network, credentials, a missing remote).
 	ErrRemoteUnreachable = errors.New("gitsvc: remote unreachable")
 	// ErrNotMerged means a branch still holds commits the release branch does not contain.
@@ -262,8 +264,12 @@ func (s *Service) PublishRelease(ctx context.Context, repo, remote, branch strin
 	_, err = s.netGit(ctx, repo, "push", "--no-verify", "--no-follow-tags", "--", remote, tip+":refs/heads/"+branch)
 	if err != nil {
 		msg := gitStderr(err)
-		if strings.Contains(msg, "rejected") || strings.Contains(msg, "non-fast-forward") || strings.Contains(msg, "fetch first") {
+		lower := strings.ToLower(msg)
+		if strings.Contains(lower, "non-fast-forward") || strings.Contains(lower, "fetch first") {
 			return tip, fmt.Errorf("%w: %s", ErrPublishRejected, strings.TrimSpace(msg))
+		}
+		if strings.Contains(lower, "rejected") || strings.Contains(lower, "denied") {
+			return tip, fmt.Errorf("%w: %s", ErrPublishRefused, strings.TrimSpace(msg))
 		}
 		return tip, fmt.Errorf("%w: %s", ErrRemoteUnreachable, strings.TrimSpace(msg))
 	}
