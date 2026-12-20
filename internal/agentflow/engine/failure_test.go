@@ -1443,3 +1443,36 @@ func TestBusySeatIsRepickedInTheSameAttemptWithoutAStrike(t *testing.T) {
 		t.Fatalf("a busy seat spent infra retries %v (%v)", ins[0].InfraIDs, err)
 	}
 }
+
+// A seat in use elsewhere resubmits the stage at once in the same attempt, with no strike.
+func TestSeatInUseResubmitsAtOnceWithoutAStrike(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.candidates("global", "", "worker", "gpu/m1")
+	c.candidates("global", "", "reviewer", "gpu/m2")
+	inUse := runner.Step{ErrClass: runner.ErrSeatInUse, Err: errors.New("seat fb-1 is in use elsewhere")}
+	c.fake.Script("worker", inUse, runner.Step{Reply: workerOK, Edit: writeWork})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	c.run()
+	ctx := context.Background()
+	waitFor(t, "task passed", func() bool { return c.taskStatus() == model.StatusPassed })
+
+	if n := len(c.attempts(0)); n != 1 {
+		t.Fatalf("%d attempts: a seat in use must not abandon the attempt and start another", n)
+	}
+	ss, err := c.st.ListAttemptStages(ctx, c.attempts(0)[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inUseStages := 0
+	for _, s := range ss {
+		if s.Outcome == OutcomeInfraSeatInUse {
+			inUseStages++
+		}
+	}
+	if inUseStages != 1 {
+		t.Fatalf("%d stages ended infra:seat_in_use, want 1 (stages %+v)", inUseStages, ss)
+	}
+	if ins, err := c.st.TaskInputs(ctx, c.effort); err != nil || len(ins[0].InfraIDs) != 0 {
+		t.Fatalf("a seat in use spent infra retries %v (%v)", ins[0].InfraIDs, err)
+	}
+}
