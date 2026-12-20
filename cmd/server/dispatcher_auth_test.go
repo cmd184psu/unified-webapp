@@ -1314,6 +1314,11 @@ func allModulesRouteConfig(t *testing.T) (cfg *config.Config, adminPIN string) {
 	cfg.Timetracker.StaticDir = mkStaticDir(t)
 	cfg.Timetracker.DataFile = filepath.Join(t.TempDir(), "timetracker.json")
 
+	cfg.Botchat.DataDir = t.TempDir()
+	cfg.Agentflow.DataDir = t.TempDir()
+	cfg.Haproxy.DataDir = t.TempDir()
+	cfg.Termsvc.DataDir = t.TempDir()
+
 	adminPIN = "9999"
 	cfg.Auth = config.AuthConfig{
 		AdminPINFile: modulePinFile(t, adminPIN),
@@ -1548,4 +1553,21 @@ func TestCertmachineRouteHasNonEmptyClosers(t *testing.T) {
 // bug, and this gate keeps it that way.
 func TestMain(m *testing.M) {
 	goleak.VerifyTestMain(m)
+}
+
+// TestRouteConfigKeepsEveryModuleOutOfLiveData: building every module for a
+// test must not open the live data (botchat defaults to /opt/unified-webapp/data)
+// or write into the source tree (agentflow, haproxy and termsvc default to ./data).
+func TestRouteConfigKeepsEveryModuleOutOfLiveData(t *testing.T) {
+	cfg, _ := allModulesRouteConfig(t)
+	for name, dir := range map[string]string{
+		"botchat":   cfg.Botchat.DataDir,
+		"agentflow": cfg.Agentflow.DataDir,
+		"haproxy":   cfg.Haproxy.DataDir,
+		"termsvc":   cfg.Termsvc.DataDir,
+	} {
+		if !strings.HasPrefix(dir, os.TempDir()) {
+			t.Errorf("%s data dir %q is not under the test temp dir", name, dir)
+		}
+	}
 }

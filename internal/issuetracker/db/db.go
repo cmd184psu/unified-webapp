@@ -21,9 +21,11 @@ func Open(path string) (*sql.DB, error) {
 	}
 	d.SetMaxOpenConns(1) // sqlite: serialize writes, avoids "database is locked"
 	if err := d.Ping(); err != nil {
+		d.Close()
 		return nil, fmt.Errorf("ping db: %w", err)
 	}
 	if _, err := d.Exec(schema); err != nil {
+		d.Close()
 		return nil, fmt.Errorf("apply schema: %w", err)
 	}
 	return d, nil
