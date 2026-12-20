@@ -2,6 +2,7 @@ package seat
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"strconv"
 	"strings"
@@ -125,3 +126,48 @@ func resetToIdle(ctx context.Context, m mux.Multiplexer, session string, prof Pr
 // resetSettle is the least time ResetToIdle waits after sending the reset: Freebuff needs about a
 // second to clear the chat, and a task typed sooner is read together with the reset.
 var resetSettle = 1200 * time.Millisecond
+
+// maxEndedRestarts is how many times one stage restarts an ended session before the seat is blocked.
+const maxEndedRestarts = 5
+
+// endedCount is how many lines of the screen carry one of the profile's session-ended texts.
+func endedCount(prof Profile, screen string) int {
+	if len(prof.SessionEndedTexts) == 0 {
+		return 0
+	}
+	n := 0
+	for _, line := range normalizedLines(screen) {
+		for _, text := range prof.SessionEndedTexts {
+			if text != "" && lineContains([]string{line}, normalizeScreen(text)) {
+				n++
+				break
+			}
+		}
+	}
+	return n
+}
+
+// restartEndedSession starts a new session in a seat whose session ended (the reset command and two
+// Enters, which is what the program wants) and, once it is settled, submits the stage again with the
+// ordinary queue nudge.
+func (a *Adapter) restartEndedSession(ctx context.Context, m mux.Multiplexer, session string, prof Profile, stage int64, result string) error {
+	if strings.TrimSpace(prof.ResetCommand) == "" {
+		return errors.New("seat: the profile has no reset command to start a new session")
+	}
+	if err := m.SendText(ctx, session, prof.ResetCommand); err != nil {
+		return err
+	}
+	if err := m.SendKeys(ctx, session, "Enter", "Enter"); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(resetSettle):
+	}
+	if err := a.nudge(ctx, m, session, nudgeWithResult(a.queueNudge(prof, stage, 0, session), result)); err != nil {
+		return err
+	}
+	a.noteNudge(session)
+	return nil
+}

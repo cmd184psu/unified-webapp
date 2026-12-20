@@ -190,6 +190,9 @@ type Profile struct {
 	// IdleMinutes is the same threshold in minutes.
 	IdleMinutes int `json:"idle_minutes,omitempty"`
 
+	// SessionEndedTexts are screen texts that mean the seat's session ended under a running stage (for
+	// freebuff, "free session ended"). The seat then waits for a message that starts a new session.
+	SessionEndedTexts []string `json:"session_ended_texts,omitempty"`
 	// ResetCommand is typed to reset an idle seat to idle before its task (for freebuff, "/new").
 	ResetCommand string `json:"reset_command,omitempty"`
 	// ContextUseLimit is the context-use threshold above which a seat is reset to idle before its task.
@@ -220,7 +223,9 @@ func Freebuff() Profile {
 		// own freebuff elsewhere.
 		HaltTexts:    []string{"in use elsewhere", "Take over to move it here", "Press ENTER to login"},
 		ResetCommand: "/new",
-		Idle:         Duration(5 * time.Minute),
+		// "Your free session ended, so the agent stopped here. Send a message to start a new session and continue."
+		SessionEndedTexts: []string{"free session ended"},
+		Idle:              Duration(5 * time.Minute),
 		ScreenTexts: map[ScreenState][]string{
 			ScreenStateIdle: {"Enter a coding task", "Type a message"},
 			// The live signs only: the status line above the input box ("working...", "thinking...") and

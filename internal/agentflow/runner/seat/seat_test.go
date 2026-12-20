@@ -883,3 +883,12 @@ func (l *eventList) snapshot() []string {
 	defer l.mu.Unlock()
 	return append([]string(nil), l.list...)
 }
+
+func TestFreebuffProfileRecognisesAnEndedSession(t *testing.T) {
+	if got := endedCount(Freebuff(), "Error\nYour free session ended, so the agent stopped here. Send a message to start a new session and continue.\n"); got != 1 {
+		t.Fatalf("endedCount = %d, want 1", got)
+	}
+	if got := endedCount(Freebuff(), "Enter a coding task or / for commands\n"); got != 0 {
+		t.Fatalf("endedCount on an ordinary screen = %d, want 0", got)
+	}
+}

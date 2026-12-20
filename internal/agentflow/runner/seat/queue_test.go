@@ -1368,3 +1368,39 @@ func TestQueueTurnedAwayStageSaysWhy(t *testing.T) {
 		t.Fatalf("the error does not say why: %q", err)
 	}
 }
+
+// A free Freebuff session can end in the middle of a stage ("Your free session ended ... send a message to
+// start a new session"). The seat then shows an idle prompt and will never write the result. The adapter
+// must notice, start a new session with the reset command and submit the stage again.
+func TestQueueSeatRestartsAnEndedSessionAndSubmitsTheStageAgain(t *testing.T) {
+	a, fm, queue := queueSeat(t, "ended")
+	a.Profiles = func(context.Context) map[string]Profile {
+		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+			ResetCommand: "/new", SessionEndedTexts: []string{"free session ended"},
+			ScreenTexts: map[ScreenState][]string{ScreenStateIdle: {"owner seat idle"}},
+			HaltTexts:   []string{"in use elsewhere"}}}
+	}
+	events := &eventList{}
+	req := queueReq(t, "worker")
+	req.OnEvent = func(e runner.Event) { events.add(e.Type) }
+	res, err := a.Run(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w, err := schema.Parse[schema.WorkerOut](json.RawMessage(res.Final)); err != nil || w.Summary != "queue task done" {
+		t.Fatalf("final %s: %v", res.Final, err)
+	}
+	typed := strings.Join(fm.TypedInto(ownerSession), "|")
+	if !strings.Contains(typed, "/new|<Enter>|<Enter>") {
+		t.Fatalf("no /new with two Enters typed: %s", typed)
+	}
+	restarted := false
+	for _, e := range events.snapshot() {
+		if e == "seat.session_restarted" {
+			restarted = true
+		}
+	}
+	if !restarted {
+		t.Fatalf("no seat.session_restarted event: %v", events.snapshot())
+	}
+}
