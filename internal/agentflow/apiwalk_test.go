@@ -18,6 +18,8 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/api"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
+	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 	"cmd184psu/unified-webapp/internal/platform/config"
 	"cmd184psu/unified-webapp/internal/taskmaster/worker"
 )
@@ -38,6 +40,13 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	var terminated atomic.Int32
 	SetTerminateForTest(func() { terminated.Add(1) })
 	t.Cleanup(func() { SetTerminateForTest(nil) })
+	// Managed seats use the fake multiplexer so the walk starts no real terminal.
+	fakeMux := &mux.Fake{}
+	t.Cleanup(func() { fakeMux.KillAll() })
+	SetSeatMuxFactoryForTest(func(*store.Store) func(context.Context) (mux.Multiplexer, error) {
+		return func(context.Context) (mux.Multiplexer, error) { return fakeMux, nil }
+	})
+	t.Cleanup(func() { SetSeatMuxFactoryForTest(nil) })
 	worker.SetPollIntervalForTest(20 * time.Millisecond)
 	t.Cleanup(func() { worker.SetPollIntervalForTest(5 * time.Second) })
 
@@ -136,6 +145,13 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("PUT", "/api/holds?backend=gpu&model=m1&hold=true", "", 204)
 	ok("PUT", "/api/holds?backend=gpu&model=m1&hold=maybe", "", 400)
 	ok("PUT", "/api/holds?backend=gpu&model=m1&hold=false", "", 204)
+
+	// Families: add, list, rename, rename an unknown one, delete.
+	ok("GET", "/api/families", "", 200)
+	ok("POST", "/api/families", `{"name":"walk-fam"}`, 201)
+	ok("PATCH", "/api/families", `{"old":"walk-fam","new":"walk-fam2"}`, 200)
+	ok("PATCH", "/api/families", `{"old":"nope","new":"x"}`, 404)
+	ok("DELETE", "/api/families", `{"name":"walk-fam2"}`, 204)
 
 	// Settings, candidates, statistics.
 	ok("GET", "/api/settings", "", 200)
@@ -243,6 +259,9 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	id := strconv.FormatInt(ef.ID, 10)
 	ok("GET", "/api/projects/demo/efforts", "", 200)
 	ok("GET", base, "", 200)
+	ok("GET", base+"/candidate", "", 404) // no release candidate yet
+	ok("POST", "/api/efforts/"+id+"/review-dry-spell", `{"action":"hold"}`, 200)
+	ok("POST", base+"/review-dry-spell", `{"action":"bogus"}`, 400)
 	ok("PATCH", base, `{"deliberate":false}`, 200)
 	ok("PUT", base+"/frd", `{"id":"FRD-W","title":"walk","objective":"o","requirements":[{"id":"R1","description":"d"}],"acceptance_criteria":[{"id":"AC1","criterion":"c"}]}`, 200)
 	ok("GET", base+"/frd", "", 200)
@@ -391,6 +410,24 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("POST", "/api/projects/demo/run/start", ``, 200)
 	e.waitEffort("demo", ef.ID, model.EffortComplete)
 	ok("POST", "/api/projects/demo/run/run-one", ``, 409) // nothing left to run
+	ok("POST", base+"/plan/reopen", ``, 409)              // a complete effort cannot reopen its plan
+	// Jobs: one model job the fake worker finishes, one queued job cancelled.
+	fake.Script("worker", runner.Step{Reply: e2eWorker}, runner.Step{Reply: e2eWorker})
+	var job struct{ ID string }
+	if err := json.Unmarshal(ok("POST", "/api/jobs", `{"project":"demo","prompt":"walk a job","backend":"gpu","model":"m1"}`, 202), &job); err != nil || job.ID == "" {
+		t.Fatalf("create job: %v", err)
+	}
+	if out := ok("GET", "/api/jobs/"+job.ID+"?wait=10", "", 200); !strings.Contains(string(out), `"state":"done"`) {
+		t.Fatalf("job %s did not finish: %s", job.ID, out)
+	}
+	if out := ok("GET", "/api/jobs", "", 200); !strings.Contains(string(out), job.ID) {
+		t.Fatalf("jobs list: %s", out)
+	}
+	var cancelJob struct{ ID string }
+	if err := json.Unmarshal(ok("POST", "/api/jobs", `{"project":"demo","prompt":"walk cancel","backend":"gpu","model":"m1","queue":true}`, 202), &cancelJob); err != nil || cancelJob.ID == "" {
+		t.Fatalf("create queued job: %v", err)
+	}
+	ok("POST", "/api/jobs/"+cancelJob.ID+"/cancel", "", 202)
 	ok("GET", base+"/git-commands", "", 200)
 	var bundle []byte
 	bundle = ok("GET", "/api/efforts/"+id+"/export", "", 200)
@@ -407,6 +444,8 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	}
 	ok("POST", base+"/frd/parts/2/start", ``, 409) // already started
 	ok("POST", "/api/projects/demo/efforts/"+strconv.FormatInt(part.ID, 10)+"/abandon", `{"confirm":true}`, 0)
+	ok("POST", "/api/efforts/"+strconv.FormatInt(part.ID, 10)+"/clean", ``, 200)
+	ok("GET", "/api/efforts/999999/clean", ``, 404) // the bare route form, unknown effort
 
 	// A second effort: import an FRD, then abandon it.
 	imp := ok("POST", "/api/projects/demo/efforts/import", `{"id":"FRD-I","title":"imported","objective":"o","requirements":[{"id":"R1","description":"d"}],"acceptance_criteria":[{"id":"AC1","criterion":"c"}]}`, 0)
@@ -485,6 +524,25 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("GET", "/api/peers/foo/seat-stages", "", 404)
 	ok("POST", "/api/peers/foo/seat-stages/1/answer", `{"text":"x"}`, 404)
 	ok("POST", "/api/peers/foo/seat-stages/1/cancel", `{}`, 404)
+
+	// Peer backend sync: peers are disabled, so both directions refuse with 404.
+	ok("POST", "/api/peer/backends/sync", `{"backends":[],"dry_run":true}`, 404)
+	ok("POST", "/api/peers/foo/backends/sync", `{}`, 404)
+
+	// Managed seats through the fake multiplexer: create, list, get, patch,
+	// start, login, stop, restart, delete.
+	seatBody := `{"callsign":"walk-seat","provider":"freebuff","command":["/bin/sh","-c","echo https://freebuff.com/login?auth_code=walk; sleep 5"],"workdir":` + strconv.Quote(t.TempDir()) + `,"backend":"walk-seat","profile":"freebuff","session":"walk-seat-sess","desired_state":"stopped","node":"local"}`
+	if out := ok("POST", "/api/seats/managed", seatBody, 201); !strings.Contains(string(out), `"callsign":"walk-seat"`) {
+		t.Fatalf("create managed seat: %s", out)
+	}
+	ok("GET", "/api/seats/managed", "", 200)
+	ok("GET", "/api/seats/managed/walk-seat", "", 200) // the /api/seats/ subtree dispatcher
+	ok("PATCH", "/api/seats/managed/walk-seat", `{"desired_state":"stopped"}`, 200)
+	ok("POST", "/api/seats/managed/walk-seat/start", ``, 200)
+	ok("POST", "/api/seats/managed/walk-seat/login", `{}`, 200)
+	ok("POST", "/api/seats/managed/walk-seat/stop", ``, 200)
+	ok("POST", "/api/seats/managed/walk-seat/restart", ``, 200)
+	ok("DELETE", "/api/seats/managed/walk-seat", "", 204)
 
 	var missing []string
 	for _, p := range api.Patterns() {
