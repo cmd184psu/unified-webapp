@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -372,13 +373,14 @@ func TestReleaseBlockedOnDirtyTrackedPublishTarget(t *testing.T) {
 	gitT(t, repo, "switch", "-q", releaseTestBranch)
 	writeFile(t, filepath.Join(repo, "README"), "dirty tracked change\n")
 
+	tick := make(chan time.Time, 4)
 	h := newHarness(t)
 	data := t.TempDir()
 	g, err := gitsvc.New(data)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.tweak = func(d *Deps) { d.Git, d.DataDir = g, data }
+	h.tweak = func(d *Deps) { d.Git, d.DataDir, d.Tick = g, data, tick }
 	h.start()
 	f := seedPlanFix(t, h, repo)
 	h.eng.deps.Verify = testReleaseExecutor{eng: h.eng}
@@ -440,6 +442,7 @@ func TestReleaseBlockedOnDirtyTrackedPublishTarget(t *testing.T) {
 
 	// Clean the dirty tracked file; the release finishes without a manual step.
 	gitT(t, repo, "checkout", "--", "README")
+	tick <- time.Now()
 	f.waitStatus(model.EffortComplete)
 }
 
