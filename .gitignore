@@ -130,3 +130,11 @@ unified-webapp.json
 # botchat dist: file names carry a content hash, so the directory is listed, not each file
 /internal/botchat/server/dist/*
 !/internal/botchat/server/dist/.gitkeep
+
+# machine-local files: secrets, helper binaries, rollback copies, linux binary, python caches
+/.api_key
+/bin/
+/unified-webapp.prev
+/unified-webapp.json.backup
+/unified-webapp-linux
+__pycache__/
