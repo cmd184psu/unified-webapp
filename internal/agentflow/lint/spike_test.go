@@ -100,7 +100,7 @@ func TestSpikeParseRepositoryFiles(t *testing.T) {
 	if errs > 0 {
 		t.Fatalf("parse errors: %d", errs)
 	}
-	if elapsed > 5*time.Second {
+	if !raceEnabled && elapsed > 5*time.Second {
 		t.Fatalf("parse took %v, want < 5s", elapsed)
 	}
 }

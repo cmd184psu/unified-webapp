@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -863,4 +864,22 @@ func TestInteractiveSeatCapsRejectedResults(t *testing.T) {
 	if len(rejected) > rejectedResultsKept {
 		t.Fatalf("kept %d rejected results, want at most %d", len(rejected), rejectedResultsKept)
 	}
+}
+
+// eventList collects events from the seat's goroutine for a test goroutine that polls it.
+type eventList struct {
+	mu   sync.Mutex
+	list []string
+}
+
+func (l *eventList) add(s string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.list = append(l.list, s)
+}
+
+func (l *eventList) snapshot() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.list...)
 }

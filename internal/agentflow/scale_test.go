@@ -50,6 +50,9 @@ const (
 // proves the bounds hold at size, so it runs before a promotion
 // (docs/guides/agentflow.md) and is skipped with -short.
 func TestScale_ReadRoutesStayUnderTwoSeconds(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the 2 second bound is a wall-clock budget; the race detector makes it meaningless")
+	}
 	if testing.Short() {
 		t.Skip("scale test seeds 200000 progress/event rows; skipped with -short")
 	}

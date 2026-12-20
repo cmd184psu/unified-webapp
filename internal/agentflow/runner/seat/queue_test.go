@@ -556,12 +556,12 @@ func TestRestartWithTheSamePromptStillAdopts(t *testing.T) {
 	waitFor(t, "the block", func() bool { return strings.Contains(readFile(t, queue), "agentflow stage 42 begin") })
 	cancel()
 	get(t, ch)
-	events := []string{}
-	req.OnEvent = func(e runner.Event) { events = append(events, e.Type) }
+	events := &eventList{}
+	req.OnEvent = func(e runner.Event) { events.add(e.Type) }
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	ch2 := runAsync(a, ctx2, req)
 	waitFor(t, "adoption", func() bool {
-		for _, e := range events {
+		for _, e := range events.snapshot() {
 			if e == "seat.adopted" {
 				return true
 			}
@@ -1215,17 +1215,17 @@ func TestQueueSeatReportsWorkingState(t *testing.T) {
 			},
 			HaltTexts: []string{"in use elsewhere"}}}
 	}
-	events := []string{}
+	events := &eventList{}
 	req := queueReq(t, "worker")
 	req.OnEvent = func(e runner.Event) {
 		if e.Type == "seat.state" {
-			events = append(events, e.Text)
+			events.add(e.Text)
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	ch := runAsync(a, ctx, req)
 	waitFor(t, "the working-for state event", func() bool {
-		for _, e := range events {
+		for _, e := range events.snapshot() {
 			if strings.HasPrefix(e, "working for ") && strings.HasSuffix(e, " minutes") {
 				return true
 			}
@@ -1244,17 +1244,17 @@ func TestQueueSeatReportsIdleState(t *testing.T) {
 			ScreenTexts: map[ScreenState][]string{ScreenStateIdle: {"owner seat idle"}},
 			HaltTexts:   []string{"in use elsewhere"}}}
 	}
-	events := []string{}
+	events := &eventList{}
 	req := queueReq(t, "worker")
 	req.OnEvent = func(e runner.Event) {
 		if e.Type == "seat.state" {
-			events = append(events, e.Text)
+			events.add(e.Text)
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	ch := runAsync(a, ctx, req)
 	waitFor(t, "idle state event", func() bool {
-		for _, e := range events {
+		for _, e := range events.snapshot() {
 			if e == "idle with no result" {
 				return true
 			}
