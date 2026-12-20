@@ -59,7 +59,7 @@ func newE2E(t *testing.T, cfg config.AgentflowConfig, fake runner.Runner) *e2e {
 		h.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{Method: "ldap", Subject: "alice"})))
 	})}
 	// A test must not depend on how busy the host is: open the load, memory and disk gate fully.
-	e.must("PUT", "/api/settings", `{"load_cap_tenths":100,"min_free_mem_gb":0,"min_free_space_gb":0}`, 200)
+	e.must("PUT", "/api/settings", `{"load_cap_tenths":100,"min_free_mem_gb":0,"min_free_space_gb":1}`, 200)
 	return e
 }
 

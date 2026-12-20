@@ -152,6 +152,7 @@ func TestEnvExactlyAllowlist(t *testing.T) {
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_OPTIONAL_LOCKS=0",
 		"GIT_TERMINAL_PROMPT=0", "GOCACHE=/home/agent/.cache/go-build",
 		"GOMODCACHE=/home/agent/go/pkg/mod", "GOPATH=/home/agent/go", "GOTOOLCHAIN=local",
+		"GOFLAGS=-modcacherw",
 		"HOME=/home/agent", "LANG=C.UTF-8",
 		"PATH=/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin", "RUNNER_EXTRA=1",
 		// PWD is set by bwrap itself for --chdir; it is the worktree path.
