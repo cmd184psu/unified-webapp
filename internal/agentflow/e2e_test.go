@@ -55,9 +55,12 @@ func newE2E(t *testing.T, cfg config.AgentflowConfig, fake runner.Runner) *e2e {
 		t.Fatalf("Build: %v", err)
 	}
 	t.Cleanup(func() { _ = h.(io.Closer).Close() })
-	return &e2e{t: t, h: h, host: tm.Handler(), api: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	e := &e2e{t: t, h: h, host: tm.Handler(), api: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{Method: "ldap", Subject: "alice"})))
 	})}
+	// A test must not depend on how busy the host is: open the load, memory and disk gate fully.
+	e.must("PUT", "/api/settings", `{"load_cap_tenths":100,"min_free_mem_gb":0,"min_free_space_gb":0}`, 200)
+	return e
 }
 
 // call sends one JSON request and returns status and body.

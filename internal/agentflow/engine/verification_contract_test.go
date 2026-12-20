@@ -204,7 +204,7 @@ func TestVerificationContractLegacyHandoffProvesBaseAndHead(t *testing.T) {
 				// when the test host denies nested sandbox execution.
 				cmd := exec.CommandContext(ctx, args[0][0], args[0][1:]...)
 				cmd.Dir = cfg.Spec.Worktree
-				cmd.Env = append(os.Environ(), "GOPROXY=off", "GOWORK=off", "GOFLAGS=")
+				cmd.Env = append(os.Environ(), "GOPROXY=off", "GOWORK=off", "GOFLAGS=-modcacherw")
 				output, err := cmd.CombinedOutput()
 				result := verify.CommandResult{Argv: args[0], Output: string(output)}
 				if err != nil {
@@ -321,7 +321,7 @@ func TestVerificationContractMissingProofIsReaskedNotFailed(t *testing.T) {
 	c.eng.regressionFeedback = func(ctx context.Context, cfg verify.FeedbackConfig, args []verify.Argv) ([]verify.CommandResult, error) {
 		cmd := exec.CommandContext(ctx, args[0][0], args[0][1:]...)
 		cmd.Dir = cfg.Spec.Worktree
-		cmd.Env = append(os.Environ(), "GOPROXY=off", "GOWORK=off", "GOFLAGS=")
+		cmd.Env = append(os.Environ(), "GOPROXY=off", "GOWORK=off", "GOFLAGS=-modcacherw")
 		output, err := cmd.CombinedOutput()
 		result := verify.CommandResult{Argv: args[0], Output: string(output)}
 		if err != nil {

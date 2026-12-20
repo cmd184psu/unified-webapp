@@ -205,6 +205,7 @@ func dockerEnv(d *Docker) map[string]string {
 		"GOMODCACHE":          h + "/go/pkg/mod",
 		"GOPATH":              h + "/go",
 		"GOTOOLCHAIN":         "local",
+		"GOFLAGS":             "-modcacherw",
 	}
 	if d.Proxy != "" {
 		for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {

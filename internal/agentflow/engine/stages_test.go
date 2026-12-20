@@ -823,8 +823,8 @@ func TestR5_WorkerDefaultGoCaps(t *testing.T) {
 			env[parts[0]] = parts[1]
 		}
 	}
-	if env["GOFLAGS"] != "-p=2" {
-		t.Fatalf("GOFLAGS = %q, want -p=2 (env=%v)", env["GOFLAGS"], calls[0].Request.Env)
+	if env["GOFLAGS"] != "-p=2 -modcacherw" {
+		t.Fatalf("GOFLAGS = %q, want -p=2 -modcacherw (env=%v)", env["GOFLAGS"], calls[0].Request.Env)
 	}
 	if env["GOMAXPROCS"] != "4" {
 		t.Fatalf("GOMAXPROCS = %q, want 4 (env=%v)", env["GOMAXPROCS"], calls[0].Request.Env)

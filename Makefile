@@ -41,10 +41,10 @@ build-rpi: web-gen
 
 # test is the light run: every package except the two slow ones (engine, gitsvc), no -race.
 # full-test is the CI run: everything, with -race, 2 hour limit.
-test:
+test: web-gen
 	go test -timeout 10m $$(go list ./cmd/... ./internal/... | grep -v -e '/internal/agentflow/engine$$' -e '/internal/agentflow/gitsvc$$')
 
-full-test:
+full-test: web-gen
 	go test -race -timeout 2h ./cmd/... ./internal/...
 
 init-config:

@@ -28,6 +28,7 @@ func baseEnv(path string) map[string]string {
 		"GOMODCACHE":          h + "/go/pkg/mod",
 		"GOPATH":              h + "/go",
 		"GOTOOLCHAIN":         "local",
+		"GOFLAGS":             "-modcacherw",
 	}
 }
 
