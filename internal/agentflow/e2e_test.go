@@ -89,7 +89,11 @@ func (e *e2e) effortStatus(slug string, id int64) string {
 
 func (e *e2e) waitEffort(slug string, id int64, want string) {
 	e.t.Helper()
-	deadline := time.Now().Add(90 * time.Second)
+	limit := 90 * time.Second
+	if raceEnabled {
+		limit *= 4 // the race detector makes the engine several times slower
+	}
+	deadline := time.Now().Add(limit)
 	for e.effortStatus(slug, id) != want {
 		if time.Now().After(deadline) {
 			e.t.Fatalf("effort %d never reached %s (now %s)", id, want, e.effortStatus(slug, id))
