@@ -15,6 +15,7 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
 	"cmd184psu/unified-webapp/internal/agentflow/schema"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 const ownerSession = "owner-seat"
@@ -167,13 +168,42 @@ func TestADeafQueueSeatIsNudgedThreeTimesThenNeedsAttention(t *testing.T) {
 }
 
 func TestAQueueSeatShowingAHaltTextGetsNoKeys(t *testing.T) {
-	a, fm, _ := queueSeat(t, "halt")
+	a, fm, queue := queueSeat(t, "halt")
+	bg := context.Background()
+	if err := fm.Kill(bg, ownerSession); err != nil {
+		t.Fatal(err)
+	}
+	script, err := filepath.Abs("testdata/queueseat.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginScript := filepath.Join(t.TempDir(), "queueseat-login.sh")
+	loginBody := strings.Replace(string(body), "Your paid session is in use elsewhere. Take over to move it here", "Press ENTER to login", 1)
+	if err := os.WriteFile(loginScript, []byte(loginBody), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := fm.Create(bg, mux.Spec{Name: ownerSession, Argv: []string{"/bin/sh", loginScript},
+		Env: []string{"QSEAT_MODE=halt", "QUEUE_FILE=" + queue, "PATH=/usr/bin:/bin"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the owner's login session", func() bool {
+		s, _ := fm.Capture(bg, ownerSession, 0)
+		return strings.Contains(s, "Press ENTER to login")
+	})
+	a.Profiles = func(context.Context) map[string]Profile {
+		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+			HaltTexts: []string{"Press ENTER to login"}}}
+	}
 	req := queueReq(t, "worker")
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(bg)
 	ch := runAsync(a, ctx, req)
 	waitFor(t, "the halt notice", func() bool {
 		n, ok := a.Board.Get(42)
-		return ok && n.Kind == runner.SeatQuestion && strings.Contains(n.Message, "in use elsewhere")
+		return ok && n.Kind == runner.SeatQuestion && strings.Contains(n.Message, "Press ENTER to login")
 	})
 	time.Sleep(100 * time.Millisecond)
 	if typed := fm.TypedInto(ownerSession); len(typed) != 0 {
@@ -1063,6 +1093,113 @@ func TestBusySeatIsNotNudgedUntilItIsIdle(t *testing.T) {
 	}
 	cancel()
 	get(t, ch)
+}
+
+// A queue seat showing the in-use-elsewhere text ends with ErrSeatInUse, drops its block,
+// marks the stage cancelled, records the rest, and never receives typed text or Enter.
+func TestQueueSeatInUseNeverTakesOver(t *testing.T) {
+	a, fm, queue := queueSeat(t, "halt")
+	req := queueReq(t, "worker")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	o := get(t, runAsync(a, ctx, req))
+	var re *runner.Error
+	if !errors.As(o.err, &re) || re.Class != runner.ErrSeatInUse {
+		t.Fatalf("err = %v, want ErrSeatInUse", o.err)
+	}
+	if !o.res.Incomplete || o.res.ErrClass != runner.ErrSeatInUse {
+		t.Fatalf("result = %+v, want incomplete ErrSeatInUse", o.res)
+	}
+	if typed := fm.TypedInto(ownerSession); len(typed) != 0 {
+		t.Fatalf("typed %q into a queue seat showing the in-use screen", typed)
+	}
+	if got := readFile(t, queue); got != "# The owner's brief\n\nKeep this.\n" {
+		t.Fatalf("queue file after in-use = %q: the block must be dropped and the owner's text stay", got)
+	}
+	st, ok := readQueueState(req.StageDir)
+	if !ok || !st.Cancelled {
+		t.Fatalf("queue state = %+v, want it marked cancelled", st)
+	}
+	if until, ok := a.inUseRest(ownerSession); !ok || !until.After(a.now()) {
+		t.Fatalf("in-use rest = %v, %v; want a future rest", until, ok)
+	}
+}
+
+// The in-use screen records a persistent rest with the login; while resting the queue seat is
+// skipped with ErrSeatInUse and gets no block, and a normal start clears both rests.
+func TestQueueSeatInUseRecordsRestAndClearsOnNormalStart(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.Local)
+	st, err := store.Open(filepath.Join(t.TempDir(), "agentflow.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	if err := st.UpdateSettings(ctx, "test", map[string]string{"seat_in_use_rest": "5m"}); err != nil {
+		t.Fatal(err)
+	}
+	a, fm, queue := queueSeat(t, "halt")
+	a.Store = st
+	a.Clock = func() time.Time { return now }
+	req := queueReq(t, "worker")
+	runCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	o := get(t, runAsync(a, runCtx, req))
+	var re *runner.Error
+	if !errors.As(o.err, &re) || re.Class != runner.ErrSeatInUse {
+		t.Fatalf("err = %v, want ErrSeatInUse", o.err)
+	}
+	rests, err := st.SeatRests(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	until := now.Add(5 * time.Minute)
+	if len(rests) != 1 || rests[0].Backend != "fb" || rests[0].Model != "q" ||
+		!strings.HasPrefix(rests[0].Reason, "in use:") || rests[0].Until != until.UnixMilli() {
+		t.Fatalf("seat rests = %+v, want one in-use rest until %s", rests, until.Format(time.RFC3339))
+	}
+	// While resting, the seat takes no stage and gets nothing typed into it.
+	restingReq := queueReq(t, "worker")
+	o = get(t, runAsync(a, ctx, restingReq))
+	if !errors.As(o.err, &re) || re.Class != runner.ErrSeatInUse {
+		t.Fatalf("while resting err = %v, want ErrSeatInUse", o.err)
+	}
+	if got := readFile(t, queue); strings.Contains(got, "agentflow stage") {
+		t.Fatalf("a resting seat still got a block: %q", got)
+	}
+	if typed := fm.TypedInto(ownerSession); len(typed) != 0 {
+		t.Fatalf("a resting seat was nudged: %q", typed)
+	}
+	// After the rest ends, the same seat in react mode gets a normal start that clears both rests.
+	now = now.Add(6 * time.Minute)
+	if err := fm.Kill(ctx, ownerSession); err != nil {
+		t.Fatal(err)
+	}
+	script, err := filepath.Abs("testdata/queueseat.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fm.Create(ctx, mux.Spec{Name: ownerSession, Argv: []string{"/bin/sh", script},
+		Env: []string{"QSEAT_MODE=react", "QUEUE_FILE=" + queue, "PATH=/usr/bin:/bin"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the owner's react session", func() bool {
+		s, _ := fm.Capture(ctx, ownerSession, 0)
+		return strings.Contains(s, "owner seat idle")
+	})
+	if _, err := a.Run(ctx, queueReq(t, "worker")); err != nil {
+		t.Fatalf("after the rest: %v", err)
+	}
+	rests, err = st.SeatRests(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rests) != 0 {
+		t.Fatalf("normal start kept seat rests %+v", rests)
+	}
+	if _, ok := a.inUseRest(ownerSession); ok {
+		t.Fatal("normal start kept the in-memory in-use rest")
+	}
 }
 
 // State reporting: a seat that is idle when the stage starts and shows a working sign

@@ -438,7 +438,7 @@ func (a *Adapter) nudge(ctx context.Context, m mux.Multiplexer, session string, 
 func (a *Adapter) nudgeResult(ctx context.Context, m mux.Multiplexer, session string, prof Profile) (NudgeResult, error) {
 	if screen, err := m.Capture(ctx, session, 200); err != nil {
 		return NudgeResult{}, err
-	} else if halted(prof, screen) != "" {
+	} else if halted(prof, screen) != "" || inUseHalt(prof, screen) {
 		return NudgeResult{}, errHalted
 	}
 	text := prof.NudgeText
@@ -469,12 +469,20 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 	if info := a.refusalRest(prof.TmuxSession); info != nil && a.now().Before(info.until) {
 		return runner.Result{Incomplete: true}, &runner.Error{Class: runner.ErrSeatBusy, Msg: fmt.Sprintf("seat %s is resting after a refusal until %s; the stage is re-picked", prof.TmuxSession, info.until.Format(time.RFC3339))}
 	}
+	// A seat that is resting after showing the in-use-elsewhere text takes no new stage until its rest ends.
+	if until, ok := a.inUseRest(prof.TmuxSession); ok && a.now().Before(until) {
+		return runner.Result{Incomplete: true, ErrClass: runner.ErrSeatInUse}, &runner.Error{Class: runner.ErrSeatInUse, Msg: fmt.Sprintf("seat %s is resting after being in use elsewhere until %s", prof.TmuxSession, until.Format(time.RFC3339))}
+	}
 	stageResetDone := false
 	contextResetDone := false
 	st, have := readQueueState(req.StageDir)
 	if have && st.Cancelled {
 		return runner.Result{Incomplete: true}, fmt.Errorf("this stage was already cancelled on seat %s (rejected results or no result); it is re-picked: %w", prof.TmuxSession, context.Canceled)
 	}
+	if a.Store != nil {
+		_, _ = a.Store.ClearInUseSeatRest(ctx, req.Backend.Name, req.Model)
+	}
+	a.clearInUseRest(prof.TmuxSession)
 	round := promptRound(req)
 	if have && st.Round != "" && st.Round != round {
 		// The engine is sending this stage a corrective follow-up: drop the old block and start a fresh round,
@@ -489,7 +497,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				// engine re-picks the stage later.
 				return runner.Result{Incomplete: true}, &runner.Error{Class: runner.ErrSeatBusy, Msg: fmt.Sprintf("seat %s looks busy (its screen shows a working sign); the stage is re-picked later", prof.TmuxSession)}
 			}
-			if IdleState(prof, screen) {
+			if IdleState(prof, screen) && !inUseHalt(prof, screen) {
 				// Before a stage, an idle seat always gets /new (D2/AC2); the
 				// ContextUseLimit gate applies only to between-message resets.
 				if rerr := resetToIdle(ctx, m, prof.TmuxSession, prof, true); rerr != nil {
@@ -657,6 +665,21 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			screen, cerr := m.Capture(ctx, st.Session, 200)
 			if cerr != nil {
 				break
+			}
+			if inUseHalt(prof, screen) {
+				login := a.seatInUseLogin(ctx, req, prof, HomeDir(req.StageDir))
+				now := a.now()
+				until := now.Add(a.seatInUseRestDuration(ctx))
+				st.Cancelled = true
+				_ = writeQueueState(req.StageDir, st)
+				if st.QueueFile != "" {
+					_ = dropBlock(st.QueueFile, stage)
+				}
+				a.recordInUseRest(st.Session, until)
+				if a.Store != nil {
+					_, _ = a.Store.RestSeat(ctx, req.Backend.Name, req.Model, "in use: "+login, 1, now, until)
+				}
+				return runner.Result{Incomplete: true, ErrClass: runner.ErrSeatInUse}, &runner.Error{Class: runner.ErrSeatInUse, Msg: fmt.Sprintf("seat %s is in use elsewhere (%s); resting until %s, the stage is re-picked", st.Session, login, until.Format(time.RFC3339))}
 			}
 			if h := halted(prof, screen); h != "" {
 				notice(runner.SeatQuestion, fmt.Sprintf("The seat shows %q and needs the owner; agentflow types nothing until it is gone. Attach with `%s`", h, attach))
