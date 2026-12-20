@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -353,5 +354,110 @@ func resume(t *testing.T, c *chainRun) {
 	t.Helper()
 	if err := c.eng.Resume(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// jobClock is a settable clock for queue-timeout tests; safe to move while the
+// engine's goroutines read it. It starts on a whole millisecond so a job with no
+// wait sees a zero wait.
+type jobClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func newJobClock() *jobClock {
+	return &jobClock{now: time.UnixMilli(time.Now().UnixMilli())}
+}
+
+func (c *jobClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *jobClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
+func enqueueHeld(t *testing.T, c *chainRun, sp JobSpec) JobStatus {
+	t.Helper()
+	st, err := c.eng.StartJob(context.Background(), sp)
+	if err != nil || st.State != "queued" {
+		t.Fatalf("enqueue = %+v %v", st, err)
+	}
+	return st
+}
+
+func releaseAndTick(c *chainRun) {
+	c.eng.mu.Lock()
+	c.eng.holding = false
+	c.eng.mu.Unlock()
+	c.eng.jobTick(context.Background())
+}
+
+func TestQueuedJobTimesOutWhileWaiting(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.fake.Script("worker", runner.Step{Reply: jobReply})
+	clk := newJobClock()
+	c.eng.deps.Clock = clk.Now
+	st := enqueueHeld(t, c, JobSpec{Project: c.slug, Prompt: "a", Base: "main", Queue: true, TimeoutSeconds: 5})
+	clk.Advance(5 * time.Second)
+	releaseAndTick(c)
+	got := waitJob(t, c, st.ID)
+	if got.State != "failed" {
+		t.Fatalf("job state = %q, want failed", got.State)
+	}
+	if got.Error != "timed out waiting in the queue" || got.Finished == 0 {
+		t.Fatalf("job = %+v", got)
+	}
+	if n := len(c.fake.CallsFor("worker")); n != 0 {
+		t.Fatalf("a job that timed out in the queue still ran: %d worker calls", n)
+	}
+}
+
+func TestQueuedJobStartsWithTheRemainingTimeout(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.fake.Script("worker", runner.Step{Block: true})
+	clk := newJobClock()
+	c.eng.deps.Clock = clk.Now
+	st := enqueueHeld(t, c, JobSpec{Project: c.slug, Prompt: "a", Base: "main", Queue: true, TimeoutSeconds: 5})
+	clk.Advance(2600 * time.Millisecond)
+	start := time.Now()
+	releaseAndTick(c)
+	got := waitJob(t, c, st.ID)
+	if got.State != "failed" || !strings.Contains(got.Error, "deadline") {
+		t.Fatalf("job = %+v", got)
+	}
+	if n := len(c.fake.CallsFor("worker")); n != 1 {
+		t.Fatalf("worker calls = %d, want 1", n)
+	}
+	if el := time.Since(start); el > 4*time.Second {
+		t.Fatalf("a queued job with 2.4s of its 5s timeout left ran for %s", el)
+	}
+}
+
+func TestQueuedJobWithoutWaitKeepsItsTimeout(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.fake.Script("worker", runner.Step{Block: true}, runner.Step{Reply: jobReply})
+	clk := newJobClock()
+	c.eng.deps.Clock = clk.Now
+	st := enqueueHeld(t, c, JobSpec{Project: c.slug, Prompt: "a", Base: "main", Queue: true, TimeoutSeconds: 2})
+	start := time.Now()
+	releaseAndTick(c)
+	got := waitJob(t, c, st.ID)
+	if got.State != "failed" || !strings.Contains(got.Error, "deadline") {
+		t.Fatalf("queued job = %+v", got)
+	}
+	if el := time.Since(start); el < 1500*time.Millisecond || el > 5*time.Second {
+		t.Fatalf("a queued job with no wait kept %s instead of its full 2s timeout", el)
+	}
+	direct, err := c.eng.StartJob(context.Background(), JobSpec{Project: c.slug, Prompt: "b", Base: "main", TimeoutSeconds: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dg := waitJob(t, c, direct.ID); dg.State != "done" || dg.Backend != "gpu" || dg.Model != "m1" {
+		t.Fatalf("direct job = %+v", dg)
 	}
 }
