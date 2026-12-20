@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -722,5 +723,61 @@ func TestSeatsManagedStartNoAccountBesideLiveAccount(t *testing.T) {
 	}
 	if ok, _ := fake.Has(context.Background(), "sess-2"); !ok {
 		t.Fatal("session was not created for no-account seat")
+	}
+}
+
+// The check is this node against every other node, not one named pair: with three nodes, the login live on the third is
+// still refused, and a peer that holds a different login does not matter.
+func TestSeatsManagedStartRefusesAccountLiveOnAnyOfSeveralPeers(t *testing.T) {
+	st, _ := store.Open(t.TempDir() + "/t.db")
+	defer st.Close()
+	root := t.TempDir()
+	if err := st.UpdateSettings(context.Background(), "t", map[string]string{"seat_mux": "termsvc:" + root + "/termd.sock"}); err != nil {
+		t.Fatal(err)
+	}
+	creds := filepath.Join(root, "homes", "fb-1", ".config", "manicode")
+	if err := os.MkdirAll(creds, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(creds, "credentials.json"), []byte(`{"default":{"email":"shared@example.com","name":"S"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	peer := func(node, email string, running bool) string {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/peer/seats" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"node":%q,"seats":[{"callsign":"fb-%s","account_email":%q,"running":%v}]}`, node, node, email, running)
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	for name, url := range map[string]string{
+		"node-a": peer("node-a", "other@example.com", true),
+		"node-b": peer("node-b", "shared@example.com", true),
+	} {
+		if err := st.UpsertPeer(context.Background(), store.Peer{Name: name, BaseURL: url, Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake := &mux.Fake{}
+	defer fake.KillAll()
+	sm := &SeatManager{
+		Store:       st,
+		Mux:         func(context.Context) (mux.Multiplexer, error) { return fake, nil },
+		PeerKeyFunc: func(name string) string { return "k" },
+	}
+	seat := store.Seat{Callsign: "fb-1", Provider: "p", Command: []string{"/bin/sleep", "30"}, Workdir: t.TempDir(), Backend: "b-1", Profile: "freebuff", Session: "sess-1", DesiredState: "stopped", Node: "local"}
+	if _, err := sm.Create(context.Background(), "local", seat); err != nil {
+		t.Fatal(err)
+	}
+	_, err := sm.Start(context.Background(), "local", "fb-1")
+	if err == nil || !strings.Contains(err.Error(), "fb-node-b") {
+		t.Fatalf("err = %v, want a refusal naming the seat on node-b", err)
+	}
+	if ok, _ := fake.Has(context.Background(), "sess-1"); ok {
+		t.Fatal("a refused seat was started")
 	}
 }
