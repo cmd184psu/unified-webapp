@@ -9,7 +9,7 @@ CONFIG    := ~/.unified-webapp.json
 BUILD_TIME := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS    := -X cmd184psu/unified-webapp/internal/taskmaster/coordinator.BuildTime=$(BUILD_TIME)
 
-.PHONY: web-gen deploy deploy-local deploy-builder rollback run build build-linux build-rpi test clean clean-local-test-db init-config web typecheck web-verify gates test-web check install verify
+.PHONY: full-test web-gen deploy deploy-local deploy-builder rollback run build build-linux build-rpi test clean clean-local-test-db init-config web typecheck web-verify gates test-web check install verify
 
 run:
 	go run $(CMD) -config $(CONFIG)
@@ -39,8 +39,13 @@ build-rpi: web-gen
 	GOOS=linux GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o $(BINARY)-arm64-linux $(CMD)
 	GOOS=linux GOARCH=arm64 go build -o taskmasterctl-arm64-linux ./cmd/taskmasterctl
 
+# test is the light run: every package except the two slow ones (engine, gitsvc), no -race.
+# full-test is the CI run: everything, with -race, and no time limit.
 test:
-	go test -race ./cmd/... ./internal/...
+	go test -timeout 10m $$(go list ./cmd/... ./internal/... | grep -v -e '/internal/agentflow/engine$$' -e '/internal/agentflow/gitsvc$$')
+
+full-test:
+	go test -race -timeout 0 ./cmd/... ./internal/...
 
 init-config:
 	go run $(CMD) -init-config -config $(CONFIG)
