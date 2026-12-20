@@ -13,6 +13,7 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
 	"cmd184psu/unified-webapp/internal/agentflow/schema"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 	"reflect"
 )
 
@@ -97,6 +98,28 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 			t.Fatalf("timed out waiting for %s", what)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestSeatInUseRestDurationPrecedence(t *testing.T) {
+	ctx := context.Background()
+	if got := (&Adapter{}).seatInUseRestDuration(ctx); got != 10*time.Minute {
+		t.Fatalf("default seatInUseRestDuration = %v, want 10m", got)
+	}
+	if got := (&Adapter{SeatInUseRest: 7 * time.Minute}).seatInUseRestDuration(ctx); got != 7*time.Minute {
+		t.Fatalf("field seatInUseRestDuration = %v, want 7m", got)
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "agentflow.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	if err := st.UpdateSettings(ctx, "test", map[string]string{"seat_in_use_rest": "5m"}); err != nil {
+		t.Fatal(err)
+	}
+	a := &Adapter{Store: st, SeatInUseRest: 7 * time.Minute}
+	if got := a.seatInUseRestDuration(ctx); got != 5*time.Minute {
+		t.Fatalf("store seatInUseRestDuration = %v, want 5m", got)
 	}
 }
 
