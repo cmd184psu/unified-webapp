@@ -189,11 +189,12 @@ func (e *Engine) watchStalls(ctx context.Context) {
 			continue
 		}
 		for _, ef := range efforts {
-			// D1: an effort that is running in status but whose in-memory run
-			// controller is stopped (e.g. after an engine restart) is restarted
-			// once, so its stages can be dispatched again. A run that is already
-			// running is left alone.
-			if ef.Status == model.EffortRunning && e.runs.State(p.Slug) == model.RunStopped {
+			// D1: an effort whose persisted run_state still says running but
+			// whose in-memory run controller is stopped (e.g. after an engine
+			// restart) is restarted once, so its stages can be dispatched again.
+			// A deliberate stop writes run_state stopped, so it stays stopped;
+			// a run that is already running is left alone.
+			if ef.RunState == model.RunRunning && e.runs.State(p.Slug) == model.RunStopped {
 				_ = e.runs.Start(ctx, SystemActor, p.Slug)
 				_ = e.AdvancePlans(ctx)
 				_ = e.Advance(ctx)

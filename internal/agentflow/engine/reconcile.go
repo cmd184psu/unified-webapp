@@ -349,7 +349,10 @@ func (e *Engine) Start(ctx context.Context) error {
 				}
 				continue
 			}
-			if ef.RunState != model.RunRunning && ef.Status != model.EffortRunning {
+			// Restore on the persisted run state; the Status fallback is only
+			// for legacy rows whose run_state is empty. A deliberate stop
+			// writes run_state stopped and must survive the restart.
+			if ef.RunState != model.RunRunning && !(ef.RunState == "" && ef.Status == model.EffortRunning) {
 				continue
 			}
 			if err := e.runs.Start(ctx, SystemActor, p.Slug); err != nil {
