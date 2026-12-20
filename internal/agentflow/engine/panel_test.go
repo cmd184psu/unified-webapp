@@ -77,7 +77,7 @@ func TestPanelFindingsMergeInFamilyOrder(t *testing.T) {
 	text := b.String()
 
 	// claude < openai < qwen, whatever order the stages arrived in.
-	ci, gi, qi := strings.Index(text, "[claude/"), strings.Index(text, "[openai/"), strings.Index(text, "[qwen/")
+	ci, gi, qi := strings.Index(text, "[claude-sonnet-5]"), strings.Index(text, "[gpt-5]"), strings.Index(text, "[qwen3-coder]")
 	if ci < 0 || gi < 0 || qi < 0 || !(ci < gi && gi < qi) {
 		t.Fatalf("members are not in family order:\n%s", text)
 	}

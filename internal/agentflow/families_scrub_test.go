@@ -158,7 +158,7 @@ func checkFamiliesEditorButtons(t *testing.T, root string) {
 		if counts.openers > 1 {
 			t.Errorf("%s: %d buttons open the families editor (%d list openers), want one", path, counts.openers, counts.openers)
 		}
-		if filepath.Base(path) == "bundle.js" {
+		if familiesGeneratedFile(path) {
 			continue
 		}
 		total.labelled += counts.labelled
@@ -170,6 +170,13 @@ func checkFamiliesEditorButtons(t *testing.T, root string) {
 	if total.openers > 1 {
 		t.Errorf("%d buttons open the families editor, want one", total.openers)
 	}
+}
+
+// familiesGeneratedFile reports whether path is a generated artifact (the
+// bundle or a source map) that mirrors source already counted elsewhere.
+func familiesGeneratedFile(path string) bool {
+	base := filepath.Base(path)
+	return base == "bundle.js" || strings.HasSuffix(base, ".map")
 }
 
 func countFamiliesEditorButtons(t *testing.T, path string, labelled *regexp.Regexp) familiesButtonCounts {

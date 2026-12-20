@@ -290,7 +290,7 @@ func TestE2E_FullJourneyOverHTTP(t *testing.T) {
 	if after := userTree(t, repo); after != before {
 		t.Fatalf("user repo changed (AC-PX1/AC-ST2):\n--- before\n%s\n--- after\n%s", before, after)
 	}
-	branch := "agentflow/effort-" + strconv.FormatInt(ef.ID, 10)
+	branch := "af/effort-" + strconv.FormatInt(ef.ID, 10)
 	files := e2eGit(t, repo, "ls-tree", "-r", "--name-only", branch)
 	for _, f := range []string{"T001.txt", "T002.txt", "T003.txt", "README", "check.sh"} {
 		if !strings.Contains(files, f) {
@@ -507,7 +507,7 @@ func TestE2E_YOLOJourneyNeedsNoGateClicks(t *testing.T) {
 	e.must("POST", base+"/plan/generate", ``, 202) // the only other request
 	e.waitEffort("demo", ef.ID, model.EffortComplete)
 
-	branch := "agentflow/effort-" + strconv.FormatInt(ef.ID, 10)
+	branch := "af/effort-" + strconv.FormatInt(ef.ID, 10)
 	if files := e2eGit(t, repo, "ls-tree", "-r", "--name-only", branch); strings.Count(files, ".txt") != 3 {
 		t.Errorf("%s holds:\n%s", branch, files)
 	}

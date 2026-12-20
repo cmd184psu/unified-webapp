@@ -320,6 +320,17 @@ func violationKey(v Violation) string {
 }
 
 func runReferenceCount(t *testing.T, env, effort string) {
+	violations := referenceViolations(t, env)
+	logReferenceCounts(t, effort, violations)
+	expected, ok := expectedReferenceFindings[effort]
+	if !ok {
+		return
+	}
+	compareReferenceFindings(t, effort, violations, expected)
+}
+
+// referenceViolations reads the diff file named by env and lints it.
+func referenceViolations(t *testing.T, env string) []Violation {
 	path := os.Getenv(env)
 	if path == "" {
 		t.Skipf("no diff file provided via %s", env)
@@ -328,7 +339,11 @@ func runReferenceCount(t *testing.T, env, effort string) {
 	if err != nil {
 		t.Skipf("cannot read %s: %v", path, err)
 	}
-	violations := LintDiff(string(data))
+	return LintDiff(string(data))
+}
+
+// logReferenceCounts logs the total and per-rule counts for one effort.
+func logReferenceCounts(t *testing.T, effort string, violations []Violation) {
 	counts := map[string]int{}
 	for _, v := range violations {
 		counts[v.Rule]++
@@ -337,14 +352,11 @@ func runReferenceCount(t *testing.T, env, effort string) {
 	for _, name := range referenceRuleNames {
 		t.Logf("effort %s rule %s: %d", effort, name, counts[name])
 	}
-	expected, ok := expectedReferenceFindings[effort]
-	if !ok {
-		return
-	}
-	got := make([]string, 0, len(violations))
-	for _, v := range violations {
-		got = append(got, violationKey(v))
-	}
+}
+
+// compareReferenceFindings fails unless the sorted findings equal expected.
+func compareReferenceFindings(t *testing.T, effort string, violations []Violation, expected []string) {
+	got := violationKeys(violations)
 	sort.Strings(got)
 	want := append([]string(nil), expected...)
 	sort.Strings(want)
@@ -356,6 +368,14 @@ func runReferenceCount(t *testing.T, env, effort string) {
 			t.Fatalf("effort %s: finding mismatch at %d: got %q want %q", effort, i, got[i], want[i])
 		}
 	}
+}
+
+func violationKeys(violations []Violation) []string {
+	got := make([]string, 0, len(violations))
+	for _, v := range violations {
+		got = append(got, violationKey(v))
+	}
+	return got
 }
 
 func itoa(n int) string {
