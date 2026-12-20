@@ -127,12 +127,45 @@ func (s *Service) releaseGitIn(ctx context.Context, repo, dir string, args ...st
 // copy is exactly at the candidate's base with no tracked changes, no staged changes and no operation in progress.
 // Untracked files are left alone; Git itself refuses the merge if one would be overwritten.
 func (s *Service) advanceCheckedOut(ctx context.Context, repo, path, branch, source string, c ReleaseCandidate) error {
+	if err := s.checkedOutReady(ctx, repo, path, c.Base); err != nil {
+		return err
+	}
+	// The source must still be the commit the candidate was built from.
+	live, err := s.releaseGit(ctx, repo, nil, "show-ref", "--verify", "--hash", "refs/heads/"+source)
+	if err != nil {
+		return err
+	}
+	if live != c.Source {
+		return ErrReleaseStale
+	}
+	if _, err := s.releaseGitIn(ctx, repo, path, "merge", "--ff-only", "--no-edit", "--no-verify", c.Commit); err != nil {
+		return errors.Join(ErrReleaseCheckedOut, err)
+	}
+	return nil
+}
+
+// fastForwardCheckedOut moves a checked-out branch from old to next, a descendant, under the same rules as
+// advanceCheckedOut. A sync that finds the remote ahead uses it instead of a bare ref move, which Git would leave out of
+// step with the working copy.
+func (s *Service) fastForwardCheckedOut(ctx context.Context, repo, path, old, next string) error {
+	if err := s.checkedOutReady(ctx, repo, path, old); err != nil {
+		return err
+	}
+	if _, err := s.releaseGitIn(ctx, repo, path, "merge", "--ff-only", "--no-edit", "--no-verify", next); err != nil {
+		return errors.Join(ErrReleaseCheckedOut, err)
+	}
+	return nil
+}
+
+// checkedOutReady is nil when the working copy at path is exactly at base with no tracked changes, no staged changes and
+// no operation in progress: nothing a fast-forward could disturb.
+func (s *Service) checkedOutReady(ctx context.Context, repo, path, base string) error {
 	unclean := func(why string) error { return fmt.Errorf("%w: %s", ErrReleaseCheckoutUnclean, why) }
 	head, err := s.releaseGitIn(ctx, repo, path, "rev-parse", "--verify", "HEAD")
 	if err != nil {
 		return err
 	}
-	if head != c.Base {
+	if head != base {
 		return ErrReleaseStale
 	}
 	for _, name := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer"} {
@@ -162,17 +195,6 @@ func (s *Service) advanceCheckedOut(ctx context.Context, repo, path, branch, sou
 	}
 	if status != "" {
 		return unclean("it has uncommitted changes in " + path)
-	}
-	// The source must still be the commit the candidate was built from.
-	live, err := s.releaseGit(ctx, repo, nil, "show-ref", "--verify", "--hash", "refs/heads/"+source)
-	if err != nil {
-		return err
-	}
-	if live != c.Source {
-		return ErrReleaseStale
-	}
-	if _, err := s.releaseGitIn(ctx, repo, path, "merge", "--ff-only", "--no-edit", "--no-verify", c.Commit); err != nil {
-		return errors.Join(ErrReleaseCheckedOut, err)
 	}
 	return nil
 }

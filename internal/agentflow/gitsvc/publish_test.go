@@ -266,3 +266,53 @@ func TestAdoptBranchLetsAgentflowWorkOnAndRetireAnExistingBranch(t *testing.T) {
 	}
 	tgit(t, repo, "rev-parse", "--verify", "feature/sfx")
 }
+
+// The release branch is checked out in the repository's own working copy, as it is for a project whose clone is also
+// somebody's checkout. A sync that only fast-forwards must move the branch and the files together, not refuse.
+func TestSyncFastForwardsACheckedOutReleaseBranch(t *testing.T) {
+	s, repo, _, other := pubFixture(t)
+	if _, err := s.PublishRelease(bg, repo, "origin", "dev"); err != nil {
+		t.Fatal(err)
+	}
+	tgit(t, repo, "checkout", "-q", "dev")
+	write(t, repo, "untracked.txt", "kept\n")
+	theirs := otherPush(t, other, "r.txt", "remote\n")
+	r, err := s.SyncRelease(bg, repo, "origin", "dev")
+	if err != nil || r.Action != "fast-forward" {
+		t.Fatalf("sync = %+v, %v", r, err)
+	}
+	if got := tgit(t, repo, "rev-parse", "dev"); got != theirs {
+		t.Fatalf("dev at %s, want %s", got, theirs)
+	}
+	if got := tgit(t, repo, "rev-parse", "HEAD"); got != theirs {
+		t.Fatalf("checkout at %s, want %s", got, theirs)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "r.txt")); err != nil {
+		t.Fatalf("files not updated: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "untracked.txt")); err != nil {
+		t.Fatal("untracked file lost")
+	}
+}
+
+// An edited tracked file in that working copy stops the sync, says so and names the edit, and moves nothing.
+func TestSyncRefusesACheckedOutReleaseBranchWithEditsAndSaysWhy(t *testing.T) {
+	s, repo, _, other := pubFixture(t)
+	if _, err := s.PublishRelease(bg, repo, "origin", "dev"); err != nil {
+		t.Fatal(err)
+	}
+	tgit(t, repo, "checkout", "-q", "dev")
+	otherPush(t, other, "r.txt", "remote\n")
+	before := tgit(t, repo, "rev-parse", "dev")
+	write(t, repo, "a.txt", "edited\n")
+	_, err := s.SyncRelease(bg, repo, "origin", "dev")
+	if !errors.Is(err, ErrReleaseCheckoutUnclean) || !errors.Is(err, ErrReleaseCheckedOut) {
+		t.Fatalf("err = %v, want an unclean checkout", err)
+	}
+	if !strings.Contains(err.Error(), "uncommitted changes") {
+		t.Fatalf("reason missing: %v", err)
+	}
+	if tgit(t, repo, "rev-parse", "dev") != before || tgit(t, repo, "rev-parse", "HEAD") != before {
+		t.Fatal("a refused sync moved something")
+	}
+}

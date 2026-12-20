@@ -219,7 +219,14 @@ func (s *Service) SyncRelease(ctx context.Context, repo, remote, branch string) 
 	if ok, err := s.isAncestor(ctx, repo, local, remoteTip); err != nil {
 		return res, err
 	} else if ok {
-		if err := s.moveBranch(ctx, repo, branch, local, remoteTip); err != nil {
+		// A working copy with the branch checked out is advanced the way a pull would be.
+		if path, err := s.humanCheckout(ctx, repo, branch); err != nil {
+			return res, err
+		} else if path != "" {
+			if err := s.fastForwardCheckedOut(ctx, repo, path, local, remoteTip); err != nil {
+				return res, err
+			}
+		} else if err := s.moveBranch(ctx, repo, branch, local, remoteTip); err != nil {
 			return res, err
 		}
 		res.Action, res.Local = "fast-forward", remoteTip
