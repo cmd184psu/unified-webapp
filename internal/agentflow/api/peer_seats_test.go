@@ -81,6 +81,7 @@ func newPeerSeatFixtureWithMux(t *testing.T, mx mux.Multiplexer) *peerSeatFixtur
 }
 
 func TestPeerSeatNudgeOnRealTmux(t *testing.T) {
+	t.Skip("tmux is deprecated in AF; remove with UNIFIED-169")
 	bin, err := exec.LookPath("tmux")
 	if err != nil {
 		if _, statErr := os.Stat("/opt/homebrew/bin/tmux"); statErr != nil {

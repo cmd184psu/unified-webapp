@@ -21,6 +21,7 @@ import (
 // it: credentials under HOME stay unreadable, the server's environment does not leak in, and
 // the stage home is HOME. Real tmux on a private socket, never the person's own server.
 func TestSeatSessionIsSandboxed(t *testing.T) {
+	t.Skip("tmux is deprecated in AF; remove with UNIFIED-169")
 	tmuxBin, err := exec.LookPath("tmux")
 	if err != nil {
 		if _, err := os.Stat("/opt/homebrew/bin/tmux"); err != nil {

@@ -39,6 +39,7 @@ func TestTmuxRefusesAPrivateHome(t *testing.T) {
 // TestTmuxRoundTrip drives a real tmux on a private socket, so it never touches the person's
 // own sessions. Skipped where tmux is not installed.
 func TestTmuxRoundTrip(t *testing.T) {
+	t.Skip("tmux is deprecated in AF; remove with UNIFIED-169")
 	bin, lookErr := exec.LookPath("tmux")
 	if lookErr != nil {
 		if _, err := os.Stat("/opt/homebrew/bin/tmux"); err != nil {

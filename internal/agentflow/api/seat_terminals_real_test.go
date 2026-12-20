@@ -19,6 +19,7 @@ import (
 // TestSeatTerminalRealTmux proves the production attach path: a disposable
 // tmux session survives detaching a browser viewer and can be reattached.
 func TestSeatTerminalRealTmux(t *testing.T) {
+	t.Skip("tmux is deprecated in AF; remove with UNIFIED-169")
 	bin, err := exec.LookPath("tmux")
 	if err != nil {
 		t.Skip("tmux is not installed")

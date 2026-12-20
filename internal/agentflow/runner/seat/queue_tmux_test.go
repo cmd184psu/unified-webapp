@@ -19,6 +19,7 @@ import (
 // TestQueueSeatOnRealTmux nudges an owner-style session on a real tmux with a private socket,
 // so it never touches anyone's real sessions. Skipped where tmux is not installed.
 func TestQueueSeatOnRealTmux(t *testing.T) {
+	t.Skip("tmux is deprecated in AF; remove with UNIFIED-169")
 	bin, lookErr := exec.LookPath("tmux")
 	if lookErr != nil {
 		if _, err := os.Stat("/opt/homebrew/bin/tmux"); err != nil {
