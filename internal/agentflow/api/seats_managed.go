@@ -615,37 +615,10 @@ func (m *SeatManager) Start(ctx context.Context, args ...interface{}) (ManagedSe
 	if err != nil {
 		return ManagedSeat{}, err
 	}
-	// Guard: refuse to start a seat whose account is already live elsewhere.
+	// Guard: refuse to start a seat whose account is already live on another node
+	// (a paired peer). Seats on the same node may share one login and home.
 	email, _ := m.seatAccount(ctx, callsign)
 	if strings.TrimSpace(email) != "" {
-		// Local: another seat on this node with the same account and a live session.
-		seats, err := m.Store.ListSeats(ctx)
-		if err != nil {
-			return ManagedSeat{}, fmt.Errorf("cannot list seats: %w", err)
-		}
-		for _, other := range seats {
-			if other.Callsign == callsign {
-				continue
-			}
-			if m.nodeDefault(other.Node) != node {
-				continue
-			}
-			otherEmail, _ := m.seatAccount(ctx, other.Callsign)
-			if !strings.EqualFold(strings.TrimSpace(otherEmail), email) {
-				continue
-			}
-			session := strings.TrimSpace(other.Session)
-			if session == "" {
-				continue
-			}
-			live, hasErr := mx.Has(ctx, session)
-			if hasErr != nil {
-				return ManagedSeat{}, fmt.Errorf("cannot check whether seat %s is live: %w", other.Callsign, hasErr)
-			}
-			if live {
-				return ManagedSeat{}, fmt.Errorf("your paid account is in use elsewhere: seat %s on node %s holds it", other.Callsign, m.nodeDefault(other.Node))
-			}
-		}
 		// Peers: a paired peer holding the same account. Skip entirely when PeerKeyFunc is nil.
 		if m.PeerKeyFunc != nil {
 			peers, err := m.Store.ListPeers(ctx)

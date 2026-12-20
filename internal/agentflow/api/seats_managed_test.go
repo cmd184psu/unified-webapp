@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -507,8 +509,9 @@ func TestSeatProfileDefaultCreatesTheQueueDirectory(t *testing.T) {
 	}
 }
 
-// A second seat of an account that already has a live seat is refused before it starts.
-func TestSeatsManagedStartRefusesDuplicateAccount(t *testing.T) {
+// Two seats of one account may run at the same time on the same node (owner rule:
+// up to four seats share one login and home on a node).
+func TestSeatsManagedStartAllowsSameAccountOnSameNode(t *testing.T) {
 	st, _ := store.Open(t.TempDir() + "/t.db")
 	defer st.Close()
 	root := t.TempDir()
@@ -537,17 +540,66 @@ func TestSeatsManagedStartRefusesDuplicateAccount(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, err := sm.Start(context.Background(), "local", "fb-2")
+	if _, err := sm.Start(context.Background(), "local", "fb-2"); err != nil {
+		t.Fatalf("a second seat of the same account on the same node must start: %v", err)
+	}
+	if ok, _ := fake.Has(context.Background(), "sess-fb-2"); !ok {
+		t.Fatal("session was not created for the second seat")
+	}
+}
+
+// The same login live on a paired peer is still refused: one paid login must not be
+// used on two machines.
+func TestSeatsManagedStartRefusesAccountLiveOnPeer(t *testing.T) {
+	st, _ := store.Open(t.TempDir() + "/t.db")
+	defer st.Close()
+	root := t.TempDir()
+	if err := st.UpdateSettings(context.Background(), "t", map[string]string{"seat_mux": "termsvc:" + root + "/termd.sock"}); err != nil {
+		t.Fatal(err)
+	}
+	creds := filepath.Join(root, "homes", "fb-1", ".config", "manicode")
+	if err := os.MkdirAll(creds, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"default":{"email":"peer@example.com","name":"Peer User"}}`
+	if err := os.WriteFile(filepath.Join(creds, "credentials.json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/peer/seats" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"node":"rockymac","seats":[{"callsign":"fb-peer","account_email":"peer@example.com","running":true}]}`))
+	}))
+	defer srv.Close()
+	if err := st.UpsertPeer(context.Background(), store.Peer{Name: "rockymac", BaseURL: srv.URL, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	fake := &mux.Fake{}
+	defer fake.KillAll()
+	sm := &SeatManager{
+		Store:       st,
+		Mux:         func(context.Context) (mux.Multiplexer, error) { return fake, nil },
+		Backoff:     0,
+		PeerKeyFunc: func(name string) string { return "k" },
+	}
+	seat := store.Seat{Callsign: "fb-1", Provider: "p", Command: []string{"/bin/sleep", "30"}, Workdir: t.TempDir(), Backend: "b-1", Profile: "freebuff", Session: "sess-1", DesiredState: "stopped", Node: "local"}
+	if _, err := sm.Create(context.Background(), "local", seat); err != nil {
+		t.Fatal(err)
+	}
+	_, err := sm.Start(context.Background(), "local", "fb-1")
 	if err == nil {
-		t.Fatal("duplicate account not refused")
+		t.Fatal("an account live on a peer was not refused")
 	}
 	if !strings.Contains(err.Error(), "your paid account is in use elsewhere") {
 		t.Fatalf("refusal lacks the required text: %v", err)
 	}
-	if !strings.Contains(err.Error(), "fb-1") {
-		t.Fatalf("refusal does not name the holder: %v", err)
+	if !strings.Contains(err.Error(), "fb-peer") {
+		t.Fatalf("refusal does not name the peer's seat: %v", err)
 	}
-	if ok, _ := fake.Has(context.Background(), "sess-2"); ok {
+	if ok, _ := fake.Has(context.Background(), "sess-1"); ok {
 		t.Fatal("a session was created for the refused seat")
 	}
 }
