@@ -115,16 +115,13 @@ if [ -d "$LIVE/.git" ]; then
 fi
 
 stamp=$(date -u +%FT%TZ)
-ld="-X cmd184psu/unified-webapp/internal/taskmaster/coordinator.BuildTime=$stamp"
 mkdir -p "$STAGE_DIR"
 say "building $head ($stamp)"
-# The server embeds generated web files (botchat dist); generate them in the tree being compiled.
-(cd "$SRC" && run make web-gen)
 if [ "$do_local" = 1 ]; then
-  (cd "$SRC" && run go build -ldflags "$ld" -o "$STAGE_DIR/unified-webapp.next" ./cmd/server)
+  (cd "$SRC" && run make build && run cp unified-webapp "$STAGE_DIR/unified-webapp.next")
 fi
 if [ "$do_builder" = 1 ]; then
-  (cd "$SRC" && GOOS=linux GOARCH=amd64 run go build -ldflags "$ld" -o "$STAGE_DIR/unified-webapp-linux" ./cmd/server)
+  (cd "$SRC" && run make build-linux && run cp unified-webapp-linux "$STAGE_DIR/unified-webapp-linux")
 fi
 
 if [ "$do_local" = 1 ]; then

@@ -9,7 +9,7 @@ CONFIG    := ~/.unified-webapp.json
 BUILD_TIME := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS    := -X cmd184psu/unified-webapp/internal/taskmaster/coordinator.BuildTime=$(BUILD_TIME)
 
-.PHONY: web-gen deploy deploy-local deploy-builder rollback run build build-rpi test clean clean-local-test-db init-config web typecheck web-verify gates test-web check install verify
+.PHONY: web-gen deploy deploy-local deploy-builder rollback run build build-linux build-rpi test clean clean-local-test-db init-config web typecheck web-verify gates test-web check install verify
 
 run:
 	go run $(CMD) -config $(CONFIG)
@@ -31,6 +31,9 @@ build: web-gen
 	go build -ldflags "$(LDFLAGS)" -o $(BINARY) $(CMD)
 	go build -o taskmasterctl ./cmd/taskmasterctl
 
+build-linux: web-gen
+	GOOS=linux GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o $(BINARY)-linux $(CMD)
+
 build-rpi: web-gen
 	GOOS=linux GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o $(BINARY)-arm64-linux $(CMD)
 	GOOS=linux GOARCH=arm64 go build -o taskmasterctl-arm64-linux ./cmd/taskmasterctl
@@ -42,7 +45,7 @@ init-config:
 	go run $(CMD) -init-config -config $(CONFIG)
 
 clean:
-	rm -f $(BINARY) $(BINARY)-arm64-linux taskmasterctl taskmasterctl-arm64-linux
+	rm -f $(BINARY) $(BINARY)-linux $(BINARY)-arm64-linux taskmasterctl taskmasterctl-arm64-linux
 	# Generated web files only: the esbuild outputs and their maps, and the botchat dist. Never data or node_modules.
 	node scripts/list-artifacts.mjs | while read -r f; do rm -f "$$f" "$$f.map"; done
 	rm -f internal/botchat/server/dist/index.html internal/botchat/server/dist/shell.js internal/botchat/server/dist/assets/*
