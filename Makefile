@@ -40,12 +40,12 @@ build-rpi: web-gen
 	GOOS=linux GOARCH=arm64 go build -o taskmasterctl-arm64-linux ./cmd/taskmasterctl
 
 # test is the light run: every package except the two slow ones (engine, gitsvc), no -race.
-# full-test is the CI run: everything, with -race, and no time limit.
+# full-test is the CI run: everything, with -race, 2 hour limit.
 test:
 	go test -timeout 10m $$(go list ./cmd/... ./internal/... | grep -v -e '/internal/agentflow/engine$$' -e '/internal/agentflow/gitsvc$$')
 
 full-test:
-	go test -race -timeout 0 ./cmd/... ./internal/...
+	go test -race -timeout 2h ./cmd/... ./internal/...
 
 init-config:
 	go run $(CMD) -init-config -config $(CONFIG)
