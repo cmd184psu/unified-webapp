@@ -92,6 +92,7 @@ func TestMergeVerifyHonoursLintModeOff(t *testing.T) {
 // dropped-line refusal and web-artifact regeneration with a real repository
 // and a stub build script.
 func TestMergeExecutorDroppedLinesAndBuild(t *testing.T) {
+	stubTsc(t)
 	// --- build regenerates web artifacts and commits them ---
 	{
 		defs := []model.TaskDef{{
@@ -257,6 +258,7 @@ func TestMergeExecutorDroppedLinesAndBuild(t *testing.T) {
 // TestMergeExecutorRebuildsTsxSource closes the FR6 gap: a merge that changes a
 // .tsx source (smbedit) triggers the web rebuild and regenerates its bundle.
 func TestMergeExecutorRebuildsTsxSource(t *testing.T) {
+	stubTsc(t)
 	defs := []model.TaskDef{{
 		Key: "T1", Phase: "P", Title: "web", Prompt: "do",
 		Acceptance: []string{"ok"}, FilesTouched: []string{"web/smbedit/src/main.tsx"},
@@ -299,6 +301,7 @@ func TestMergeExecutorRebuildsTsxSource(t *testing.T) {
 
 // TestMergeExecutorRebuildsCssSource closes the FR6 gap for the shared CSS entry.
 func TestMergeExecutorRebuildsCssSource(t *testing.T) {
+	stubTsc(t)
 	defs := []model.TaskDef{{
 		Key: "T1", Phase: "P", Title: "web", Prompt: "do",
 		Acceptance: []string{"ok"}, FilesTouched: []string{"web/shared/css/index.css"},
@@ -475,4 +478,15 @@ func TestMergeExecutorDroppedLinesEngine(t *testing.T) {
 	if !found {
 		t.Fatal("no merge stage with kind dropped")
 	}
+}
+
+// stubTsc puts a no-op tsc first on PATH: preflight refuses web work when no tsc is installed, and
+// a test must not depend on whether the host has TypeScript installed globally.
+func stubTsc(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tsc"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }

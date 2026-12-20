@@ -247,6 +247,7 @@ func TestFR3_PreflightWebDeps(t *testing.T) {
 	})
 
 	t.Run("all present", func(t *testing.T) {
+		stubTsc(t)
 		// ensure global tools are found; do not wipe PATH
 		slug, eng := setupRepo(t, func(repo string) {
 			os.MkdirAll(filepath.Join(repo, "web", "node_modules", "dep"), 0o755)
