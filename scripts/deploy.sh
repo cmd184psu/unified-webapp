@@ -76,12 +76,9 @@ check_open_stages() {
 }
 
 peer_line() {
-  curl -s -H "Host: $HOSTHDR" "$API/api/peers/$PEER/status" | python3 -c '
-import sys, json
-d = json.load(sys.stdin)
-s = d.get("status", {})
-print("peer %s: ok=%s schema=%s protocol=%s accepting=%s" % (s.get("node", "?"), d.get("ok"), s.get("schema"), s.get("protocol"), s.get("accepting")))
-' 2>/dev/null || echo "peer: no answer"
+  curl -s -H "Host: $HOSTHDR" "$API/api/peers/$PEER/status" |
+    jq -er '"peer \(.status.node // "?"): ok=\(.ok) schema=\(.status.schema) protocol=\(.status.protocol) accepting=\(.status.accepting)"' 2>/dev/null ||
+    echo "peer: no answer"
 }
 
 if [ "$mode" = rollback ]; then
