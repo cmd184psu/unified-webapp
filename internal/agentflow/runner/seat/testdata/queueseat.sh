@@ -10,6 +10,12 @@ echo "owner seat idle"
 while read -r line; do
   [ -z "$line" ] && continue
   case "$QSEAT_MODE" in deaf|halt) continue ;; esac
+  case "$QSEAT_MODE" in
+  working)
+    case "$line" in "check your queue"*) echo "agent working..." ;; esac
+    continue
+    ;;
+  esac
   case "$line" in
   "check your queue"*)
     echo "reading the queue"

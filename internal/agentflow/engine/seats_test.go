@@ -287,6 +287,12 @@ func TestSeatStageSurvivesARestart(t *testing.T) {
 func TestASeatResultWhileStoppedIsKeptForTheResume(t *testing.T) {
 	seats := newFakeSeats()
 	c := newSeatChain(t, seats, nil)
+	// Build the chain with the effort's auto_start off, so it does not start
+	// the run again by itself.
+	off := false
+	if _, err := c.st.UpdateEffort(context.Background(), "t", c.effort, store.EffortPatch{AutoStart: &off}); err != nil {
+		t.Fatal(err)
+	}
 	c.run()
 	waitUntil(t, "the seat call", func() bool { return seats.callCount() == 1 })
 	st := c.openSeatStage()
@@ -294,6 +300,12 @@ func TestASeatResultWhileStoppedIsKeptForTheResume(t *testing.T) {
 		t.Fatal("no open seat stage")
 	}
 	c.eng.Close() // a crash: no drain, no pause
+	// The stored run state is stopped, so the restarted engine boots stopped
+	// while the adopted seat keeps working.
+	stopped := model.RunStopped
+	if _, err := c.st.UpdateEffort(context.Background(), "t", c.effort, store.EffortPatch{RunState: &stopped}); err != nil {
+		t.Fatal(err)
+	}
 	c.restart()
 	if err := c.eng.Start(context.Background()); err != nil {
 		t.Fatal(err)

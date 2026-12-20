@@ -1065,14 +1065,18 @@ func TestBusySeatIsNotNudgedUntilItIsIdle(t *testing.T) {
 	get(t, ch)
 }
 
-// State reporting: a working seat reports "working for N minutes" through seat.state.
+// State reporting: a seat that is idle when the stage starts and shows a working sign
+// afterwards reports "working for N minutes" through seat.state.
 func TestQueueSeatReportsWorkingState(t *testing.T) {
-	a, _, queue := queueSeat(t, "react")
+	a, _, queue := queueSeat(t, "working")
 	a.Clock = func() time.Time { return time.Date(2026, 12, 10, 12, 0, 0, 0, time.Local) }
 	a.Profiles = func(context.Context) map[string]Profile {
 		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
-			ScreenTexts: map[ScreenState][]string{ScreenStateWorking: {"owner seat idle"}},
-			HaltTexts:   []string{"in use elsewhere"}}}
+			ScreenTexts: map[ScreenState][]string{
+				ScreenStateIdle:    {"owner seat idle"},
+				ScreenStateWorking: {"agent working..."},
+			},
+			HaltTexts: []string{"in use elsewhere"}}}
 	}
 	events := []string{}
 	req := queueReq(t, "worker")
@@ -1081,20 +1085,18 @@ func TestQueueSeatReportsWorkingState(t *testing.T) {
 			events = append(events, e.Text)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	if _, err := a.Run(ctx, req); err != nil {
-		t.Fatalf("run: %v", err)
-	}
-	found := false
-	for _, e := range events {
-		if strings.HasPrefix(e, "working for ") && strings.HasSuffix(e, " minutes") {
-			found = true
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := runAsync(a, ctx, req)
+	waitFor(t, "the working-for state event", func() bool {
+		for _, e := range events {
+			if strings.HasPrefix(e, "working for ") && strings.HasSuffix(e, " minutes") {
+				return true
+			}
 		}
-	}
-	if !found {
-		t.Fatalf("no working-for state event: %v", events)
-	}
+		return false
+	})
+	cancel()
+	get(t, ch)
 }
 
 // State reporting: an idle seat with no result reports "idle with no result".
