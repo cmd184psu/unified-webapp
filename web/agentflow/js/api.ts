@@ -254,7 +254,7 @@ export interface AttentionItem {
   task?: string;
   /** the backend a metered_cap item is about */
   backend?: string;
-  kind: 'stalled' | 'draft_failed' | 'plan_halted' | 'compile_halted' | 'task_halted' | 'task_needs_files' | 'task_resolved' | 'task_unassignable' | 'seat_question' | 'seat_silent' | 'seat_blocked' | 'service_hold' | 'metered_cap'
+  kind: 'stalled' | 'draft_failed' | 'plan_halted' | 'compile_halted' | 'task_halted' | 'task_needs_files' | 'task_resolved' | 'task_unassignable' | 'seat_question' | 'seat_silent' | 'seat_blocked' | 'seat_in_use' | 'service_hold' | 'metered_cap'
     | 'conflicting_guidance' | 'conflicting_guidance_summary' | 'started_from_backlog';
   message: string;
   /** Unix ms, 0 when not known */
