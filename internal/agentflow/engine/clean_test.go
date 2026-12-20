@@ -292,7 +292,8 @@ func TestCleanEffortRemovesReviewCheckoutOfASupersededCandidate(t *testing.T) {
 	}
 }
 
-// The summary is stored once, at CleanSummaryPath, and nowhere else.
+// The summary is stored once, in the effort_clean_summaries table, and no
+// loose file is written.
 func TestCleanSummaryIsStoredOnce(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
@@ -306,19 +307,65 @@ func TestCleanSummaryIsStoredOnce(t *testing.T) {
 	if err := h.eng.StoreCleanSummary(ctx, 9, want); err != nil {
 		t.Fatal(err)
 	}
-	var found []string
-	_ = filepath.WalkDir(data, func(p string, d os.DirEntry, _ error) error {
-		if d != nil && !d.IsDir() && strings.Contains(p, "summar") {
-			found = append(found, p)
-		}
-		return nil
-	})
-	if len(found) != 1 || found[0] != h.eng.CleanSummaryPath(9) {
-		t.Fatalf("summary files = %v, want only %s", found, h.eng.CleanSummaryPath(9))
+	if _, err := os.Stat(h.eng.CleanSummaryPath(9)); !os.IsNotExist(err) {
+		t.Fatalf("loose summary file exists: %v", err)
+	}
+	body, err := h.st.GetEffortCleanSummary(ctx, 9)
+	if err != nil || len(body) == 0 {
+		t.Fatalf("stored summary body = %q, err = %v", body, err)
+	}
+	var n int
+	if err := h.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM effort_clean_summaries WHERE effort = 9`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("summary rows = %d, err = %v", n, err)
 	}
 	got, err := h.eng.CleanSummary(ctx, 9)
 	if err != nil || got.BytesFreed != 42 || got.EffortID != 9 || len(got.Leftovers) != 1 || got.Mode != "live" {
 		t.Fatalf("read back %+v, %v", got, err)
+	}
+}
+
+// An old-style summary file is still read, copied into the table, and left in
+// place; after that the row answers even once the file is gone.
+func TestCleanSummaryReadsAndMigratesOldFile(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.start()
+	data := h.eng.deps.DataDir
+	if data == "" {
+		data = t.TempDir()
+		h.eng.deps.DataDir = data
+	}
+	want := CleanSummary{EffortID: 11, BytesFreed: 77, Leftovers: []CleanPlanLeftover{{Path: "/old", Reason: "kept"}}, Mode: "live"}
+	b, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := h.eng.CleanSummaryPath(11)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, append(b, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := h.eng.CleanSummary(ctx, 11)
+	if err != nil || got.EffortID != 11 || got.BytesFreed != 77 || len(got.Leftovers) != 1 || got.Mode != "live" {
+		t.Fatalf("read old file %+v, %v", got, err)
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatalf("old summary file should be left alone: %v", err)
+	}
+	if _, err := h.st.GetEffortCleanSummary(ctx, 11); err != nil {
+		t.Fatalf("old summary not migrated into table: %v", err)
+	}
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	got2, err := h.eng.CleanSummary(ctx, 11)
+	if err != nil || got2.BytesFreed != 77 || got2.EffortID != 11 {
+		t.Fatalf("read migrated row %+v, %v", got2, err)
+	}
+	if _, err := h.eng.CleanSummary(ctx, 12); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing summary err = %v, want os.ErrNotExist", err)
 	}
 }
 

@@ -6,8 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"time"
-
-	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 // cleanSweep is the catch-up half of the cleanup pass. A pass that records
@@ -121,9 +119,8 @@ func (e *Engine) hasCleanRecord(ctx context.Context, effort int64) bool {
 	if ev, err := s.LatestEffortEvent(ctx, effort, eventCleanupSkipped); err == nil && ev.ID != 0 {
 		return true
 	}
-	if _, err := os.Stat(e.CleanSummaryPath(effort)); err == nil {
+	if _, err := e.CleanSummary(ctx, effort); err == nil {
 		return true
 	}
-	_ = store.ErrNotFound
 	return false
 }

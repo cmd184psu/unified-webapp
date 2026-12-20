@@ -490,7 +490,7 @@ func (e *Engine) CleanEffortManual(ctx context.Context, effort int64) error {
 
 // CleanSummary records what a cleanup pass removed for one effort (FR7/AC7), so
 // the effort page can show bytes freed, a leftovers line (path + reason) and the
-// removed paths. It is stored once, at CleanSummaryPath.
+// removed paths. It is stored once, in the effort_clean_summaries table.
 type CleanSummary struct {
 	EffortID   int64               `json:"effort_id"`
 	BytesFreed int64               `json:"bytes_freed"`
@@ -523,27 +523,38 @@ type CleanAttemptAudit struct {
 	LinesAdded      int      `json:"lines_added"`
 }
 
-// CleanSummaryPath returns the file storing an effort's CleanSummary.
+// CleanSummaryPath returns the legacy file path for an effort's CleanSummary.
+// New summaries live in the effort_clean_summaries table; this path is only
+// read to migrate an old file and to locate the data dir from the API.
 func (e *Engine) CleanSummaryPath(effort int64) string {
 	return filepath.Join(e.deps.DataDir, "clean-summaries", strconv.FormatInt(effort, 10)+".json")
 }
 
-// StoreCleanSummary persists a CleanSummary for an effort.
+// StoreCleanSummary persists a CleanSummary for an effort in SQLite.
 func (e *Engine) StoreCleanSummary(ctx context.Context, effort int64, cs CleanSummary) error {
 	cs.EffortID = effort
-	p := e.CleanSummaryPath(effort)
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return err
-	}
 	b, err := json.Marshal(cs)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(p, append(b, '\n'), 0o644)
+	return e.deps.Store.SaveEffortCleanSummary(ctx, effort, b, e.deps.Clock().Unix())
 }
 
 // CleanSummary reads an effort's stored CleanSummary; os.ErrNotExist when none.
+// It reads the table first and falls back to an old-style file, copying that
+// file's summary into the table and leaving the file alone.
 func (e *Engine) CleanSummary(ctx context.Context, effort int64) (CleanSummary, error) {
+	body, err := e.deps.Store.GetEffortCleanSummary(ctx, effort)
+	if err == nil {
+		var cs CleanSummary
+		if err := json.Unmarshal(body, &cs); err != nil {
+			return CleanSummary{}, err
+		}
+		return cs, nil
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		return CleanSummary{}, err
+	}
 	b, err := os.ReadFile(e.CleanSummaryPath(effort))
 	if err != nil {
 		return CleanSummary{}, err
@@ -552,6 +563,7 @@ func (e *Engine) CleanSummary(ctx context.Context, effort int64) (CleanSummary, 
 	if err := json.Unmarshal(b, &cs); err != nil {
 		return CleanSummary{}, err
 	}
+	_ = e.deps.Store.SaveEffortCleanSummary(ctx, effort, b, e.deps.Clock().Unix())
 	return cs, nil
 }
 

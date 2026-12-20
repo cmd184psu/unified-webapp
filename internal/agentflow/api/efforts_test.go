@@ -16,8 +16,7 @@ func TestEffortsViewCleanedSummary(t *testing.T) {
 	ef := decode[EffortView](t, e.ok("POST", "/api/projects/p1/efforts", map[string]any{"title": "src"}, http.StatusCreated))
 
 	// Seed a cleaned effort's summary through the engine store helper so the
-	// effort page reads the same persisted file it would after a real cleanup
-	// pass.
+	// effort page reads the same stored row it would after a real cleanup pass.
 	expectation := engine.CleanSummary{
 		EffortID:   ef.ID,
 		BytesFreed: 1_000_000,

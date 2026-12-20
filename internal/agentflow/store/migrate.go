@@ -137,6 +137,7 @@ var migrations = []migration{
 	{86, migration86SQL},
 	{87, migration87SQL},
 	{88, migration88SQL},
+	{89, migration89SQL},
 }
 
 // migration78SQL (AF-??) adds the effort review-dry-spell column: the family
@@ -1529,4 +1530,14 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('job_node_limit', '4');
 // migration88SQL seeds the per-node build (verify job) limit.
 const migration88SQL = `
 INSERT OR IGNORE INTO settings (key, value) VALUES ('job_build_limit', '2');
+`
+
+// migration89SQL stores effort clean summaries in SQLite (DBS1) instead of
+// loose files under <data>/clean-summaries.
+const migration89SQL = `
+CREATE TABLE effort_clean_summaries (
+  effort INTEGER PRIMARY KEY,
+  body TEXT NOT NULL,
+  updated INTEGER NOT NULL
+);
 `
