@@ -118,6 +118,8 @@ stamp=$(date -u +%FT%TZ)
 ld="-X cmd184psu/unified-webapp/internal/taskmaster/coordinator.BuildTime=$stamp"
 mkdir -p "$STAGE_DIR"
 say "building $head ($stamp)"
+# The server embeds generated web files (botchat dist); generate them in the tree being compiled.
+(cd "$SRC" && run make web-gen)
 if [ "$do_local" = 1 ]; then
   (cd "$SRC" && run go build -ldflags "$ld" -o "$STAGE_DIR/unified-webapp.next" ./cmd/server)
 fi
@@ -144,7 +146,7 @@ ignored_bundles() {
 }
 if [ "$do_local" = 1 ] || [ "$do_builder" = 1 ]; then
   say "building the generated web bundles"
-  run bash -c "cd '$LIVE' && ([ -d node_modules ] || npm ci) && node scripts/build-web.mjs --ignored"
+  run make -C "$LIVE" web-gen
 fi
 
 if [ "$do_builder" = 1 ]; then

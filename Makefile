@@ -9,16 +9,29 @@ CONFIG    := ~/.unified-webapp.json
 BUILD_TIME := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS    := -X cmd184psu/unified-webapp/internal/taskmaster/coordinator.BuildTime=$(BUILD_TIME)
 
-.PHONY: deploy deploy-local deploy-builder rollback run build build-rpi test clean clean-local-test-db init-config web typecheck web-verify gates test-web check install verify
+.PHONY: web-gen deploy deploy-local deploy-builder rollback run build build-rpi test clean clean-local-test-db init-config web typecheck web-verify gates test-web check install verify
 
 run:
 	go run $(CMD) -config $(CONFIG)
 
-build:
+# web-gen generates every git-ignored web file (idempotent). build needs it: the server embeds them.
+node_modules/.web-stamp: package.json package-lock.json $(wildcard shared/ts/package.json web/termsvc/js/package.json)
+	npm ci
+	touch $@
+
+web/botchat/node_modules/.stamp: web/botchat/package.json web/botchat/package-lock.json
+	npm ci --prefix web/botchat
+	touch $@
+
+web-gen: node_modules/.web-stamp web/botchat/node_modules/.stamp
+	node scripts/build-web.mjs
+	npm run build --prefix web/botchat
+
+build: web-gen
 	go build -ldflags "$(LDFLAGS)" -o $(BINARY) $(CMD)
 	go build -o taskmasterctl ./cmd/taskmasterctl
 
-build-rpi:
+build-rpi: web-gen
 	GOOS=linux GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o $(BINARY)-arm64-linux $(CMD)
 	GOOS=linux GOARCH=arm64 go build -o taskmasterctl-arm64-linux ./cmd/taskmasterctl
 
