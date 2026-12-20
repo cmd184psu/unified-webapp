@@ -290,6 +290,16 @@ func halted(prof Profile, screen string) string {
 	return ""
 }
 
+// inUseHalt reports whether the screen shows the in-use-elsewhere prompt.
+// A login prompt is not an in-use halt.
+func inUseHalt(prof Profile, screen string) bool {
+	lower := strings.ToLower(screen)
+	if strings.Contains(lower, "press enter to login") {
+		return false
+	}
+	return strings.Contains(lower, "in use elsewhere") || strings.Contains(lower, "take over to move it here")
+}
+
 // errHalted: the program shows a halt text; nothing may be typed until the owner acts.
 var errHalted = errors.New("the seat waits for the owner")
 
@@ -369,6 +379,10 @@ type Adapter struct {
 	// Store, when set, records a refusal rest persistently so the Seats page and
 	// the engine see it and it survives a restart (FR4).
 	Store *store.Store
+	// SeatInUseRest is how long a seat's backend/model rests after it is shown in
+	// use elsewhere (R3). The seat_in_use_rest setting wins when Store is set;
+	// ten minutes when neither is set.
+	SeatInUseRest time.Duration
 	// OnRefusalRest, when set, is invoked by runQueue's refused branch with the
 	// session, backend, model, strike count and reset time. It may bridge the
 	// refusal to a persistent store.
@@ -386,6 +400,105 @@ var _ runner.Runner = (*Adapter)(nil)
 
 // Version names the runner; the program behind a profile reports nothing headless.
 func (a *Adapter) Version(context.Context) (string, error) { return "interactive seats", nil }
+
+// seatInUseRestDuration returns how long a seat's backend/model rests after it is
+// shown in use elsewhere: the seat_in_use_rest setting first, then the adapter
+// field, then ten minutes.
+func (a *Adapter) seatInUseRestDuration(ctx context.Context) time.Duration {
+	if a.Store != nil {
+		if settings, err := a.Store.GetSettings(ctx); err == nil && settings.SeatInUseRest > 0 {
+			return settings.SeatInUseRest
+		}
+	}
+	if a.SeatInUseRest > 0 {
+		return a.SeatInUseRest
+	}
+	return 10 * time.Minute
+}
+
+// inUseRestInfo is one in-memory in-use rest deadline.
+type inUseRestInfo struct {
+	until time.Time
+}
+
+var (
+	inUseRestsMu sync.Mutex
+	inUseRests   = map[*Adapter]map[string]inUseRestInfo{}
+)
+
+// inUseRest returns the session's in-memory in-use rest deadline, when one is recorded.
+func (a *Adapter) inUseRest(session string) (time.Time, bool) {
+	inUseRestsMu.Lock()
+	defer inUseRestsMu.Unlock()
+	info, ok := inUseRests[a][session]
+	return info.until, ok
+}
+
+// recordInUseRest records an in-memory in-use rest for the session until the given time.
+func (a *Adapter) recordInUseRest(session string, until time.Time) {
+	inUseRestsMu.Lock()
+	defer inUseRestsMu.Unlock()
+	if inUseRests[a] == nil {
+		inUseRests[a] = map[string]inUseRestInfo{}
+	}
+	inUseRests[a][session] = inUseRestInfo{until: until}
+}
+
+// clearInUseRest forgets the session's in-memory in-use rest.
+func (a *Adapter) clearInUseRest(session string) {
+	inUseRestsMu.Lock()
+	defer inUseRestsMu.Unlock()
+	delete(inUseRests[a], session)
+}
+
+// seatInUseLogin names the login behind a seat's in-use screen: the email in the
+// stage home's credentials file, then the backend's account label, then the
+// seat's callsign.
+func (a *Adapter) seatInUseLogin(ctx context.Context, req runner.Request, prof Profile, home string) string {
+	if email := credentialEmail(prof, home); email != "" {
+		return email
+	}
+	if a.Store != nil {
+		if b, err := a.Store.GetBackend(ctx, req.Backend.Name); err == nil {
+			if account := strings.TrimSpace(b.Account); account != "" {
+				return account
+			}
+		}
+	}
+	if name := strings.TrimSpace(req.Backend.Name); name != "" {
+		return name
+	}
+	return strings.TrimSpace(req.Model)
+}
+
+// credentialEmail reads the account email from the stage home's credentials file.
+// It reads only that field, never logging the file.
+func credentialEmail(prof Profile, stageHome string) string {
+	var candidates []string
+	if prof.ConfigDir != "" {
+		if _, cfg, err := configDirs(prof, stageHome); err == nil {
+			candidates = append(candidates, filepath.Join(cfg, "credentials.json"))
+		}
+	}
+	candidates = append(candidates, filepath.Join(stageHome, ".config", "manicode", "credentials.json"))
+	for _, path := range candidates {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var f struct {
+			Default struct {
+				Email string `json:"email"`
+			} `json:"default"`
+		}
+		if json.Unmarshal(b, &f) == nil {
+			if email := strings.TrimSpace(f.Default.Email); email != "" {
+				return email
+			}
+		}
+	}
+	return ""
+}
 
 // idleThreshold returns how long an interactive seat may show no screen or report change
 // before it is reported blocked. Zero disables the check.
@@ -583,6 +696,13 @@ func (a *Adapter) run(ctx context.Context, req runner.Request) (runner.Result, e
 	if info := a.refusalRest(name); info != nil && a.now().Before(info.until) {
 		return runner.Result{Incomplete: true}, context.Canceled
 	}
+	if until, ok := a.inUseRest(name); ok && a.now().Before(until) {
+		return runner.Result{Incomplete: true, ErrClass: runner.ErrSeatInUse}, &runner.Error{Class: runner.ErrSeatInUse, Msg: fmt.Sprintf("seat %s is resting after being in use elsewhere until %s", name, until.Format(time.RFC3339))}
+	}
+	if a.Store != nil {
+		_, _ = a.Store.ClearInUseSeatRest(ctx, req.Backend.Name, req.Model)
+	}
+	a.clearInUseRest(name)
 	home := HomeDir(req.StageDir)
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return failed(runner.ErrCrash, "seat: stage home", err)
@@ -828,13 +948,14 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 	lastScreen, lastChange := "", a.now()
 	silent, haltedNow := false, false
 	refused := false
+	inUse := false
 	nudged := false
 	// reportedWrongShape remembers that the current wrong-shaped RESULT file has already been
 	// answered, so a file that survives a poll (or is polled more than once) is not answered
 	// again; it is cleared when a later poll reads an accepted (or no) result file.
 	reportedWrongShape := false
 	defer func() {
-		if ctx.Err() == nil && !refused {
+		if ctx.Err() == nil && !refused && !inUse {
 			board.Clear(stage)
 		}
 	}()
@@ -981,6 +1102,19 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 				}
 				refused = true
 				return runner.Result{Incomplete: true}, context.Canceled
+			}
+			if inUseHalt(prof, screen) {
+				login := a.seatInUseLogin(ctx, req, prof, home)
+				now := a.now()
+				until := now.Add(a.seatInUseRestDuration(ctx))
+				_ = m.Kill(context.WithoutCancel(ctx), name)
+				a.forgetLogin(ctx, st, home)
+				a.recordInUseRest(name, until)
+				if a.Store != nil {
+					_, _ = a.Store.RestSeat(ctx, req.Backend.Name, req.Model, "in use: "+login, 1, now, until)
+				}
+				inUse = true
+				return runner.Result{Incomplete: true, ErrClass: runner.ErrSeatInUse}, &runner.Error{Class: runner.ErrSeatInUse}
 			}
 			if h := halted(prof, screen); h != "" {
 				board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatQuestion, Since: a.now(), Session: name, Attach: attach,

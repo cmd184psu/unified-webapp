@@ -73,7 +73,7 @@ type AttentionItem struct {
 	// Backend is the backend an item is about (a metered cap), empty for an effort item.
 	Backend string `json:"backend,omitempty"`
 	// Kind is started_from_backlog, stalled, draft_failed, plan_halted, compile_halted, task_halted,
-	// task_needs_files, task_resolved, task_unassignable, seat_question, seat_silent, service_hold or
+	// task_needs_files, task_resolved, task_unassignable, seat_question, seat_in_use, seat_silent, service_hold or
 	// metered_cap (Project and Effort are then zero).
 	Kind    string `json:"kind"`
 	Message string `json:"message"`
@@ -161,6 +161,35 @@ func (e *Engine) computeAttention(ctx context.Context) ([]AttentionItem, error) 
 			msg = fmt.Sprintf("Backend %s: models %s do not exist or you lack access; they are resting", name, strings.Join(m.models, ", "))
 		}
 		out = append(out, AttentionItem{Backend: name, Kind: "model_missing", Message: msg, Since: m.since})
+	}
+	// Seats resting because they are in use elsewhere raise one item per
+	// non-expired seat_rest row whose reason starts with "in use".
+	seatRests, err := s.SeatRests(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range seatRests {
+		if !strings.HasPrefix(r.Reason, "in use") {
+			continue
+		}
+		if !time.UnixMilli(r.Until).After(now) {
+			continue
+		}
+		login := strings.TrimSpace(strings.TrimPrefix(r.Reason, "in use"))
+		login = strings.TrimLeft(login, ": ")
+		login = strings.TrimSpace(login)
+		if login == "" {
+			if b, err := s.GetBackend(ctx, r.Backend); err == nil {
+				if acc := strings.TrimSpace(b.Account); acc != "" {
+					login = acc
+				}
+			}
+		}
+		if login == "" {
+			login = r.Backend
+		}
+		msg := fmt.Sprintf("Seat %s is in use by %s", r.Backend, login)
+		out = append(out, AttentionItem{Backend: r.Backend, Kind: "seat_in_use", Message: msg, Since: r.Since})
 	}
 	for _, p := range projects {
 		efforts, err := s.ListEfforts(ctx, p.Slug)
@@ -713,7 +742,9 @@ func (e *Engine) attentionStateSignature(ctx context.Context) (int64, bool) {
 		  COALESCE((SELECT MAX(updated) FROM projects), 0) +
 		  COALESCE((SELECT MAX(updated) FROM backends), 0) +
 		  COALESCE((SELECT MAX(updated) FROM seats), 0) +
+		  COALESCE((SELECT COUNT(*) FROM seat_rest), 0) * 1000 +
 		  COALESCE((SELECT MAX(since) FROM seat_rest), 0) +
+		  COALESCE((SELECT MAX(until) FROM seat_rest), 0) +
 		  COALESCE((SELECT MAX(since) FROM service_hold), 0) +
 		  COALESCE((SELECT MAX(last_ok) FROM peers), 0) +
 		  COALESCE((SELECT MAX(updated) FROM peer_results), 0) +

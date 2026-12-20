@@ -287,6 +287,21 @@ func TestJobCancelFreesPlace(t *testing.T) {
 	cancelRunningJobs(t, c, []string{first.ID, second.ID})
 }
 
+// A seat whose screen shows it is in use elsewhere is released and the job moves
+// on to the next candidate, like a busy seat.
+func TestJobInUseSeatMovesOnToTheNextCandidate(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.candidates("global", "", "worker", "gpu/m1", "gpu/m2")
+	c.fake.Script("worker", runner.Step{ErrClass: runner.ErrSeatInUse}, runner.Step{Reply: jobReply})
+	st, err := c.eng.StartJob(context.Background(), JobSpec{Project: c.slug, Prompt: "x", Base: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitJob(t, c, st.ID); got.State != "done" || got.Model != "m2" {
+		t.Fatalf("job = %+v", got)
+	}
+}
+
 // A failed job frees its place for the next queued job.
 func TestJobFailureFreesPlace(t *testing.T) {
 	c := newChainRun(t, nil, chainDefs()[:1])

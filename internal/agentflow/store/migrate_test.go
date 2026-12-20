@@ -121,3 +121,37 @@ func TestMigration85RebuildsRoleAndStageCheckConstraints(t *testing.T) {
 		t.Fatalf("version after reopen = %d, want %d", v, len(migrations))
 	}
 }
+
+// TestMigration89SeedsSeatInUseRest checks that migration 89 seeds the
+// seat_in_use_rest setting with its default value of "10m" when upgrading a
+// database that predates it.
+func TestMigration89SeedsSeatInUseRest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agentflow.db")
+
+	s1, err := openWith(path, migrations[:88])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := schemaVersion(t, s1.db); v != 88 {
+		t.Fatalf("base database at version %d, want 88", v)
+	}
+	s1.Close()
+
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatalf("upgrade: %v", err)
+	}
+	defer s2.Close()
+
+	if v := schemaVersion(t, s2.db); v != len(migrations) {
+		t.Fatalf("version = %d, want %d", v, len(migrations))
+	}
+
+	var value string
+	if err := s2.db.QueryRow(`SELECT value FROM settings WHERE key = 'seat_in_use_rest'`).Scan(&value); err != nil {
+		t.Fatalf("read seat_in_use_rest: %v", err)
+	}
+	if value != "10m" {
+		t.Fatalf("seat_in_use_rest = %q, want 10m", value)
+	}
+}

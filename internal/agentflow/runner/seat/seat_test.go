@@ -13,6 +13,7 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
 	"cmd184psu/unified-webapp/internal/agentflow/schema"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 	"reflect"
 )
 
@@ -97,6 +98,28 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 			t.Fatalf("timed out waiting for %s", what)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestSeatInUseRestDurationPrecedence(t *testing.T) {
+	ctx := context.Background()
+	if got := (&Adapter{}).seatInUseRestDuration(ctx); got != 10*time.Minute {
+		t.Fatalf("default seatInUseRestDuration = %v, want 10m", got)
+	}
+	if got := (&Adapter{SeatInUseRest: 7 * time.Minute}).seatInUseRestDuration(ctx); got != 7*time.Minute {
+		t.Fatalf("field seatInUseRestDuration = %v, want 7m", got)
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "agentflow.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	if err := st.UpdateSettings(ctx, "test", map[string]string{"seat_in_use_rest": "5m"}); err != nil {
+		t.Fatal(err)
+	}
+	a := &Adapter{Store: st, SeatInUseRest: 7 * time.Minute}
+	if got := a.seatInUseRestDuration(ctx); got != 5*time.Minute {
+		t.Fatalf("store seatInUseRestDuration = %v, want 5m", got)
 	}
 }
 
@@ -420,14 +443,35 @@ func TestADroppedLineIsTypedAgain(t *testing.T) {
 	}
 }
 
-// A program asking the owner to take over its session (which would stop the owner's other
-// instance) or to log in gets no keys at all, not even an answer; the stage waits as needing
-// attention and goes on once the prompt is gone.
+// A program asking the owner to log in gets no keys at all, not even an answer; the stage
+// waits as needing attention and goes on once the prompt is gone.
 func TestHaltTextStopsAllTyping(t *testing.T) {
 	fm := &mux.Fake{}
 	t.Cleanup(fm.KillAll)
 	goFile := filepath.Join(t.TempDir(), "go")
 	a := fakeSeat(t, fm, "halt", map[string]string{"SEAT_GO": goFile})
+	script, err := filepath.Abs("testdata/fakeseat.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginScript := filepath.Join(t.TempDir(), "fakeseat-login.sh")
+	loginBody := strings.Replace(string(body), "Your paid session is in use elsewhere. Take over to move it here", "Press ENTER to login", 1)
+	if err := os.WriteFile(loginScript, []byte(loginBody), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	base := a.Profiles
+	a.Profiles = func(ctx context.Context) map[string]Profile {
+		ps := base(ctx)
+		p := ps["fake"]
+		p.Command = []string{"/bin/sh", loginScript}
+		p.HaltTexts = []string{"Press ENTER to login"}
+		ps["fake"] = p
+		return ps
+	}
 	req := seatReq(t, "worker")
 	name := SessionName(req.Job)
 	ch := runAsync(a, context.Background(), req)
@@ -439,7 +483,7 @@ func TestHaltTextStopsAllTyping(t *testing.T) {
 		default:
 		}
 		n, ok := a.Board.Get(42)
-		return ok && n.Kind == runner.SeatQuestion && strings.Contains(n.Message, "in use elsewhere")
+		return ok && n.Kind == runner.SeatQuestion && strings.Contains(n.Message, "Press ENTER to login")
 	})
 	time.Sleep(50 * time.Millisecond)
 	if typed := fm.TypedInto(name); len(typed) != 0 {
@@ -457,6 +501,139 @@ func TestHaltTextStopsAllTyping(t *testing.T) {
 	o := get(t, ch)
 	if o.err != nil || !strings.Contains(o.res.Final, "did it") {
 		t.Fatalf("after the halt: %s %v", o.res.Final, o.err)
+	}
+}
+
+// The in-use-elsewhere screen ends the stage at once with ErrSeatInUse and no
+// SeatQuestion notice, instead of waiting for the owner.
+func TestSeatInUseEndsTheStageAtOnce(t *testing.T) {
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	goal := filepath.Join(t.TempDir(), "go")
+	a := fakeSeat(t, fm, "halt", map[string]string{"SEAT_GO": goal})
+	req := seatReq(t, "worker")
+	name := SessionName(req.Job)
+	ch := runAsync(a, context.Background(), req)
+	var o outcome
+	select {
+	case o = <-ch:
+	case <-time.After(2 * time.Second):
+		screen, _ := fm.Capture(context.Background(), name, 0)
+		t.Fatalf("the in-use screen did not end the stage at once; screen %q", screen)
+	}
+	var re *runner.Error
+	if !errors.As(o.err, &re) || re.Class != runner.ErrSeatInUse {
+		t.Fatalf("err = %v, want ErrSeatInUse", o.err)
+	}
+	if !o.res.Incomplete || o.res.ErrClass != runner.ErrSeatInUse {
+		t.Fatalf("result = %+v, want incomplete ErrSeatInUse", o.res)
+	}
+	if n, ok := a.Board.Get(42); ok && n.Kind == runner.SeatQuestion {
+		t.Fatalf("in-use screen raised SeatQuestion %q", n.Message)
+	}
+	if ok, _ := fm.Has(context.Background(), name); ok {
+		t.Fatal("the in-use screen must kill the session")
+	}
+}
+
+// While the in-use screen shows, the adapter types nothing and presses no key.
+func TestSeatInUseNeverTakesOver(t *testing.T) {
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	goal := filepath.Join(t.TempDir(), "go")
+	a := fakeSeat(t, fm, "halt", map[string]string{"SEAT_GO": goal})
+	req := seatReq(t, "worker")
+	name := SessionName(req.Job)
+	ch := runAsync(a, context.Background(), req)
+	select {
+	case o := <-ch:
+		var re *runner.Error
+		if !errors.As(o.err, &re) || re.Class != runner.ErrSeatInUse {
+			t.Fatalf("err = %v, want ErrSeatInUse", o.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the in-use screen did not end the stage at once")
+	}
+	if typed := fm.TypedInto(name); len(typed) != 0 {
+		t.Fatalf("typed %q into a seat showing the in-use screen", typed)
+	}
+}
+
+// The in-use screen records the rest with the seat login, skips the session
+// while resting, and a normal start clears both the persistent and memory rest.
+func TestSeatInUseRecordsRestAndLogin(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	st, err := store.Open(filepath.Join(t.TempDir(), "agentflow.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cfg := filepath.Join(home, ".config", "seatcfg")
+	if err := os.MkdirAll(cfg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg, "credentials.json"), []byte(`{"default":{"email":"seat@example.com"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	goal := filepath.Join(t.TempDir(), "go")
+	a := fakeSeat(t, fm, "halt", map[string]string{"SEAT_GO": goal})
+	a.Store = st
+	a.Clock = func() time.Time { return now }
+	withLogin := func(mode string) func(context.Context) map[string]Profile {
+		return func(ctx context.Context) map[string]Profile {
+			ps := fakeSeat(t, fm, mode, nil).Profiles(ctx)
+			p := ps["fake"]
+			p.ConfigDir, p.CopyFiles = "~/.config/seatcfg", []string{"credentials.json"}
+			ps["fake"] = p
+			return ps
+		}
+	}
+	a.Profiles = withLogin("halt")
+	req := seatReq(t, "worker")
+	name := SessionName(req.Job)
+	o := get(t, runAsync(a, ctx, req))
+	var re *runner.Error
+	if !errors.As(o.err, &re) || re.Class != runner.ErrSeatInUse {
+		t.Fatalf("err = %v, want ErrSeatInUse", o.err)
+	}
+	rests, err := st.SeatRests(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rests) != 1 || rests[0].Backend != "fb" || rests[0].Model != "fake" ||
+		rests[0].Reason != "in use: seat@example.com" || rests[0].Until != now.Add(10*time.Minute).UnixMilli() {
+		t.Fatalf("seat rests = %+v, want one in-use rest naming the login", rests)
+	}
+	if _, err := os.Stat(loginCopy(req)); err == nil {
+		t.Fatal("the in-use screen must forget the stage login copy")
+	}
+	short := get(t, runAsync(a, ctx, req))
+	if !errors.As(short.err, &re) || re.Class != runner.ErrSeatInUse {
+		t.Fatalf("while resting err = %v, want ErrSeatInUse", short.err)
+	}
+	if ok, _ := fm.Has(ctx, name); ok {
+		t.Fatal("a resting seat must not start a session")
+	}
+	now = now.Add(11 * time.Minute)
+	a.Profiles = withLogin("done")
+	o = get(t, runAsync(a, ctx, req))
+	if o.err != nil {
+		t.Fatalf("after the rest: %v", o.err)
+	}
+	rests, err = st.SeatRests(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rests) != 0 {
+		t.Fatalf("normal start kept seat rests %+v", rests)
+	}
+	if _, ok := a.inUseRest(name); ok {
+		t.Fatal("normal start kept the in-memory in-use rest")
 	}
 }
 

@@ -655,7 +655,7 @@ func (e *Engine) runJob(ctx context.Context, p store.Project, st JobStatus, sp J
 				return
 			}
 			var re *runner.Error
-			if errors.As(err, &re) && re.Class == runner.ErrSeatBusy {
+			if errors.As(err, &re) && (re.Class == runner.ErrSeatBusy || re.Class == runner.ErrSeatInUse) {
 				e.releaseJobLease(st.ID)
 				busy++
 				continue

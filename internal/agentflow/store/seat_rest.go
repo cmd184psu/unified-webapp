@@ -41,6 +41,18 @@ func (s *Store) ClearSeatRest(ctx context.Context, backend, model string) (bool,
 	return n > 0, err
 }
 
+// ClearInUseSeatRest ends a seat's rest only when it was recorded because the
+// seat was in use elsewhere: it deletes seat_rest rows whose reason starts
+// with "in use". It reports whether such a row existed.
+func (s *Store) ClearInUseSeatRest(ctx context.Context, backend, model string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM seat_rest WHERE backend = ? AND model = ? AND reason LIKE 'in use%'`, backend, model)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 // RestSeat rests a seat (backend/model). It accepts, after ctx, backend, model and
 // an optional reason, then any of: a strike count (int), base/max durations
 // (time.Duration), a "now" time (time.Time) and an explicit "until" time
