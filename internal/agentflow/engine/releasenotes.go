@@ -126,6 +126,7 @@ func (e *Engine) writeReleaseNotesImpl(ctx context.Context, p store.Project, ef 
 	name := releaseNotesFileName(ef)
 	path := filepath.Join(dir, name)
 	markers := e.releaseNotesMarkers(ctx, ef.ID)
+	overrides := e.releaseNotesOverrides(ctx, ef.ID)
 
 	// Read any existing file so a retry or an inherited title-derived path
 	// preserves prior notes instead of being discarded.
@@ -134,29 +135,36 @@ func (e *Engine) writeReleaseNotesImpl(ctx context.Context, p store.Project, ef 
 
 	if fileExists {
 		content := string(existing)
-		// Only touch the file when there are markers to add that are missing.
-		needAdd := false
+		// Only touch the file when there are markers or the accepted-overrides
+		// section to add that are missing.
+		needMarkers := false
 		for _, m := range markers {
 			if !strings.Contains(content, m) {
-				needAdd = true
+				needMarkers = true
 				break
 			}
 		}
-		if !needAdd || len(markers) == 0 {
+		haveOverrides := overrides == "" || strings.Contains(content, releaseOverridesHeading)
+		if !needMarkers && haveOverrides {
 			return nil
 		}
-		if !strings.Contains(content, "## Work not delivered") {
-			content = strings.TrimRight(content, "\n") + "\n\n## Work not delivered\n\n" + strings.Join(markers, "\n") + "\n"
-		} else {
-			var missing []string
-			for _, m := range markers {
-				if !strings.Contains(content, m) {
-					missing = append(missing, m)
+		if needMarkers && len(markers) > 0 {
+			if !strings.Contains(content, "## Work not delivered") {
+				content = strings.TrimRight(content, "\n") + "\n\n## Work not delivered\n\n" + strings.Join(markers, "\n") + "\n"
+			} else {
+				var missing []string
+				for _, m := range markers {
+					if !strings.Contains(content, m) {
+						missing = append(missing, m)
+					}
+				}
+				if len(missing) > 0 {
+					content = strings.TrimRight(content, "\n") + "\n" + strings.Join(missing, "\n") + "\n"
 				}
 			}
-			if len(missing) > 0 {
-				content = strings.TrimRight(content, "\n") + "\n" + strings.Join(missing, "\n") + "\n"
-			}
+		}
+		if !haveOverrides {
+			content = strings.TrimRight(content, "\n") + "\n\n" + overrides
 		}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
@@ -179,6 +187,9 @@ func (e *Engine) writeReleaseNotesImpl(ctx context.Context, p store.Project, ef 
 	if len(markers) > 0 {
 		content += "\n## Work not delivered\n\n" + strings.Join(markers, "\n") + "\n"
 	}
+	if overrides != "" {
+		content += "\n" + overrides
+	}
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		return err
 	}
@@ -191,6 +202,69 @@ func (e *Engine) writeReleaseNotesImpl(ctx context.Context, p store.Project, ef 
 
 // releaseNotesMarkers collects work-not-delivered markers recorded for tasks in
 // the effort that were overridden with skip (D5).
+func eventDetailReason(detailJSON string) string {
+	var detail map[string]any
+	if json.Unmarshal([]byte(detailJSON), &detail) != nil {
+		return ""
+	}
+	r, _ := detail["reason"].(string)
+	return strings.TrimSpace(r)
+}
+
+const releaseOverridesHeading = "## Work not delivered (overridden)"
+
+// releaseNotesOverrides builds the accepted-overrides section from the latest
+// release.overrides_accepted event and each task's task.override event. It
+// returns an empty string when the effort has no accepted-overrides event.
+func (e *Engine) releaseNotesOverrides(ctx context.Context, effortID int64) string {
+	s := e.deps.Store
+	ev, err := s.LatestEffortEvent(ctx, effortID, eventReleaseOverridesAccepted)
+	if err != nil || ev.ID == 0 {
+		return ""
+	}
+	var accepted releaseOverridesDetail
+	if err := json.Unmarshal([]byte(ev.DetailJSON), &accepted); err != nil {
+		return ""
+	}
+	tasks, err := s.ListTasks(ctx, effortID)
+	if err != nil {
+		return ""
+	}
+	var lines []string
+	for _, t := range tasks {
+		found := false
+		overrideReason := ""
+		evs, err := s.ListEvents(ctx, "task", strconv.FormatInt(t.ID, 10), 1000000)
+		if err == nil {
+			for _, tev := range evs {
+				if tev.Action == "task.override" {
+					found = true
+					overrideReason = eventDetailReason(tev.DetailJSON)
+					break
+				}
+			}
+		}
+		if !found {
+			continue
+		}
+		line := "- " + t.Key + ": " + t.Title
+		if overrideReason != "" {
+			line += " (override reason: " + overrideReason + ")"
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(releaseOverridesHeading + "\n\n")
+	if reason := strings.TrimSpace(accepted.Reason); reason != "" {
+		b.WriteString("Acceptance reason: " + reason + "\n\n")
+	}
+	b.WriteString(strings.Join(lines, "\n") + "\n")
+	return b.String()
+}
+
 func (e *Engine) releaseNotesMarkers(ctx context.Context, effortID int64) []string {
 	s := e.deps.Store
 	tasks, err := s.ListTasks(ctx, effortID)
@@ -210,13 +284,7 @@ func (e *Engine) releaseNotesMarkers(ctx context.Context, effortID int64) []stri
 			for _, ev := range evs {
 				if ev.Action == "task.work_skipped" {
 					skipped = true
-					// Extract the reason if present.
-					var detail map[string]any
-					if json.Unmarshal([]byte(ev.DetailJSON), &detail) == nil {
-						if r, ok := detail["reason"].(string); ok && strings.TrimSpace(r) != "" {
-							reason = strings.TrimSpace(r)
-						}
-					}
+					reason = eventDetailReason(ev.DetailJSON)
 					break
 				}
 			}

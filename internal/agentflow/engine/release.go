@@ -18,16 +18,17 @@ import (
 )
 
 const (
-	eventReleasePrepared  = "release.prepared"
-	eventReleaseVerifying = "release.verifying"
-	eventReleaseReviewing = "release.reviewing"
-	eventReleaseBlocked   = "release.blocked"
-	eventReleaseMerged    = "release.merged"
-	eventReleaseResumed   = "release.resumed"
-	eventReleaseGaps      = "release.gaps"
-	releaseVerifyPrefix   = "release-verify:"
-	releaseReviewPrefix   = "release-review:"
-	releaseStrikes        = 2
+	eventReleasePrepared          = "release.prepared"
+	eventReleaseVerifying         = "release.verifying"
+	eventReleaseReviewing         = "release.reviewing"
+	eventReleaseBlocked           = "release.blocked"
+	eventReleaseMerged            = "release.merged"
+	eventReleaseResumed           = "release.resumed"
+	eventReleaseGaps              = "release.gaps"
+	eventReleaseOverridesAccepted = "release.overrides_accepted"
+	releaseVerifyPrefix           = "release-verify:"
+	releaseReviewPrefix           = "release-review:"
+	releaseStrikes                = 2
 )
 
 // ReleaseView describes delivery to the project's local release branch.
@@ -49,6 +50,58 @@ type releasePlan struct {
 	FRDRevision   int                     `json:"frd_revision"`
 	RunStart      int64                   `json:"run_start"`
 	ProjectUpdate int64                   `json:"project_update"`
+}
+
+// releaseOverridesDetail is the audit event and acceptance record of the operator's
+// confirmation that overridden tasks may be released.
+type releaseOverridesDetail struct {
+	Tasks  []string `json:"tasks"`
+	Reason string   `json:"reason"`
+}
+
+// AcceptReleaseOverrides records the operator's confirmation that the effort's
+// overridden tasks may be released. A task overridden after this event is not
+// in its task list, so the release blocks again until it is confirmed too.
+func (e *Engine) AcceptReleaseOverrides(ctx context.Context, actor string, effort int64, reason string) error {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return store.Invalid("reason", "a reason is required")
+	}
+	s := e.deps.Store
+	ef, err := s.GetEffort(ctx, effort)
+	if err != nil {
+		return err
+	}
+	proj, err := s.GetProject(ctx, ef.Project)
+	if err != nil {
+		return err
+	}
+	if ef.Status == model.EffortComplete || ef.Status == model.EffortAbandoned {
+		return fmt.Errorf("effort %d is %s: %w", effort, ef.Status, store.ErrConflict)
+	}
+	set, err := s.EffectiveSettings(ctx, proj.Slug)
+	if err != nil {
+		return err
+	}
+	statuses, err := s.TaskStatuses(ctx, effort, e.limitsFor(set))
+	if err != nil {
+		return err
+	}
+	var tasks []string
+	for key, st := range statuses {
+		if st == model.StatusOverridden {
+			tasks = append(tasks, key)
+		}
+	}
+	if len(tasks) == 0 {
+		return fmt.Errorf("effort %d has no overridden task: %w", effort, store.ErrConflict)
+	}
+	sort.Strings(tasks)
+	if err := e.noteEffort(ctx, actor, eventReleaseOverridesAccepted, effort, releaseOverridesDetail{Tasks: tasks, Reason: reason}); err != nil {
+		return err
+	}
+	e.changed()
+	return nil
 }
 
 func isReleaseVerify(st model.Stage) bool {
@@ -143,9 +196,35 @@ func (e *Engine) completeRelease(ctx context.Context, p store.Project, ef model.
 	if ok, err := e.releaseAllowed(ctx, p.Slug); err != nil || !ok {
 		return false, err
 	}
-	for _, st := range statuses {
+	var overridden []string
+	for key, st := range statuses {
 		if st == model.StatusOverridden {
-			return block("Release requires every task to pass verification and review, including overridden tasks.")
+			overridden = append(overridden, key)
+		}
+	}
+	sort.Strings(overridden)
+	if len(overridden) > 0 {
+		accepted := map[string]bool{}
+		if ev, err := s.LatestEffortEvent(ctx, ef.ID, eventReleaseOverridesAccepted); err != nil {
+			return false, err
+		} else if ev.ID != 0 {
+			var detail releaseOverridesDetail
+			if err := json.Unmarshal([]byte(ev.DetailJSON), &detail); err != nil {
+				return false, err
+			}
+			for _, key := range detail.Tasks {
+				accepted[key] = true
+			}
+		}
+		covered := true
+		for _, key := range overridden {
+			if !accepted[key] {
+				covered = false
+				break
+			}
+		}
+		if !covered {
+			return block(fmt.Sprintf("Release requires every task to pass verification and review, including overridden tasks: %s. Confirm release with overridden tasks (POST /api/projects/%s/efforts/%d/release/accept-overrides with a reason) to accept the missing work.", strings.Join(overridden, ","), p.Slug, ef.ID))
 		}
 	}
 	if left, err := s.LatestEffortEvent(ctx, ef.ID, eventAcceptanceLeft); err != nil {
