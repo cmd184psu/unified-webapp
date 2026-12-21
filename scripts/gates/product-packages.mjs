@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-// Compare the Go packages selected by Make with product files in the index.
+// Compare the Go packages selected by Make with product files in the index. full-test (the CI run) and
+// check must each cover every product package; test is the light developer run and may leave the slow
+// packages out.
 // The index is read directly because this gate must not invoke Git.
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -69,8 +71,8 @@ export function verify(rootArg) {
   const tracked = productDirectories(indexedPaths(readFileSync(indexPath(root))));
   if (!tracked.length) throw new Error('index contains no product Go packages');
   const results = {};
-  for (const target of ['test', 'check']) {
-    const recipes = run('make', ['-n', target], root).split('\n');
+  for (const target of ['full-test', 'check']) {
+    const recipes = run('make', ['-n', '-o', 'web-gen', target], root).split('\n');
     const tests = recipes.filter((line) => /^\s*go\s+test\s/.test(line));
     if (tests.length !== 1) throw new Error(`${target}: expected exactly one go test recipe, found ${tests.length}`);
     const words = tests[0].trim().split(/\s+/);

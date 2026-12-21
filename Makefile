@@ -45,7 +45,7 @@ test: web-gen
 	go test -timeout 10m $$(go list ./cmd/... ./internal/... | grep -v -e '/internal/agentflow/engine$$' -e '/internal/agentflow/gitsvc$$')
 
 full-test: web-gen
-	go test -race -timeout 2h ./cmd/... ./internal/...
+	go test -race -timeout=2h ./cmd/... ./internal/...
 
 init-config:
 	go run $(CMD) -init-config -config $(CONFIG)
@@ -98,7 +98,7 @@ test-web:
 	npm run typecheck
 	npm run test:web
 
-check: web-verify test-web gates test
+check: web-verify test-web gates full-test
 
 # Last step before a delivery: ten ordered checks (base, gofmt, vet, tests,
 # size, scope, migrations, secrets, named test, web) in the current worktree,

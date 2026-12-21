@@ -54,7 +54,7 @@ function fixture(makefileContents) {
 }
 
 function make(root, target) {
-  return spawnSync('make', ['-o', 'web-verify', '-o', 'test-web', '-o', 'gates', target], {
+  return spawnSync('make', ['-o', 'web-gen', '-o', 'web-verify', '-o', 'test-web', '-o', 'gates', target], {
     cwd: root, encoding: 'utf8',
   });
 }
@@ -69,14 +69,14 @@ test('disposable staged package: compare both targets and exercise Make', (t) =>
   // The supplied historical evidence identifies 4b13dbf's Go recipe and says
   // the kept Makefile matches ce59156 and fc24ce7. The fixtures reproduce the
   // recipe change; they are not checkouts of the historical commits.
-  const baseMakefile = makefile.replace('go test -race ./cmd/... ./internal/...', 'go test -race ./...');
+  const baseMakefile = makefile.replace('go test -race -timeout=2h ./cmd/... ./internal/...', 'go test -race -timeout=2h ./...');
   assert.notEqual(baseMakefile, makefile, 'candidate Go recipe must match the supplied evidence');
   t.diagnostic('The coordinator verified commit ancestry and Makefile recipes; runtime results for full historical checkouts are unavailable under the Git restriction.');
   const base = fixture(baseMakefile);
   const candidate = fixture(makefile);
   try {
-    assert.throws(() => verify(base), /test: generated packages selected:.*data\/agentflow\/worktrees\/staged/);
-    for (const target of ['test', 'check']) {
+    assert.throws(() => verify(base), /full-test: generated packages selected:.*data\/agentflow\/worktrees\/staged/);
+    for (const target of ['full-test', 'check']) {
       const run = make(base, target);
       assert.equal(run.error, undefined);
       assert.notEqual(run.status, 0, `${target} on the synthetic base must fail`);
@@ -84,7 +84,7 @@ test('disposable staged package: compare both targets and exercise Make', (t) =>
       t.diagnostic(`4b13dbf recipe fixture ${target}: reached the staged workspace and failed on broken.go.`);
     }
     const result = verify(candidate);
-    for (const target of ['test', 'check']) {
+    for (const target of ['full-test', 'check']) {
       assert.deepEqual(result[target].missing, []);
       assert.deepEqual(result[target].generated, []);
       assert.deepEqual(result[target].tracked, ['cmd/app', 'internal/ready']);
@@ -102,7 +102,7 @@ test('disposable staged package: compare both targets and exercise Make', (t) =>
 });
 
 test('guard rejects a missing product package', () => {
-  const root = fixture(makefile.replace('./cmd/... ./internal/...', './cmd/...'));
+  const root = fixture(makefile.replace('-timeout=2h ./cmd/... ./internal/...', '-timeout=2h ./cmd/...'));
   try {
     assert.throws(() => verify(root), /tracked packages not selected: internal\/ready/);
   } finally {
