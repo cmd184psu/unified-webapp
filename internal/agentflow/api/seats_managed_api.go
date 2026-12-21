@@ -14,6 +14,7 @@ func (a *API) registerSeatsManaged(mux muxer) {
 	mux.HandleFunc("POST /api/seats/managed/{callsign}/start", a.startManagedSeat)
 	mux.HandleFunc("POST /api/seats/managed/{callsign}/stop", a.stopManagedSeat)
 	mux.HandleFunc("POST /api/seats/managed/{callsign}/restart", a.restartManagedSeat)
+	mux.HandleFunc("POST /api/seats/managed/{callsign}/rename", a.renameManagedSeat)
 	mux.HandleFunc("POST /api/seats/managed/{callsign}/login", a.loginManagedSeat)
 	// GET /api/seats/managed/{callsign} conflicts with the terminal route
 	// /api/seats/{callsign}/terminal on Go's ServeMux (both match

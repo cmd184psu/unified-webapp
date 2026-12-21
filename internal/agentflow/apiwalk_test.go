@@ -542,6 +542,9 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("POST", "/api/seats/managed/walk-seat/login", `{}`, 200)
 	ok("POST", "/api/seats/managed/walk-seat/stop", ``, 200)
 	ok("POST", "/api/seats/managed/walk-seat/restart", ``, 200)
+	ok("POST", "/api/seats/managed/walk-seat/stop", ``, 200)
+	ok("POST", "/api/seats/managed/walk-seat/rename", `{"to":"walk-seat-b"}`, 200) // a stopped seat takes a new callsign
+	ok("POST", "/api/seats/managed/walk-seat-b/rename", `{"to":"walk-seat"}`, 200)
 	ok("DELETE", "/api/seats/managed/walk-seat", "", 204)
 
 	var missing []string
