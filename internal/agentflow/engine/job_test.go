@@ -2,7 +2,7 @@ package engine
 
 import (
 	"context"
-	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -32,7 +32,7 @@ func TestJobRunsOnTheProjectsWorkerAndReportsDone(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := waitJob(t, c, st.ID)
-	if got.State != "done" || got.Backend != "gpu" || got.Model != "m1" || got.Summary != "did it" || got.Worktree == "" {
+	if got.State != "done" || got.Backend != "gpu" || got.Model != "m1" || got.Summary != "did it" {
 		t.Fatalf("job = %+v", got)
 	}
 }
@@ -204,7 +204,7 @@ func TestJobStartsFromTheFreshOriginTip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(st.Worktree + "/fresh.txt"); err != nil {
+	if err := exec.Command("git", "-C", c.repo, "cat-file", "-e", st.Base+":fresh.txt").Run(); err != nil {
 		t.Fatalf("the checkout did not start from origin's tip: %v", err)
 	}
 	waitJob(t, c, st.ID)

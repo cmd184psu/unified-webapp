@@ -11,10 +11,14 @@ import (
 	"strings"
 )
 
+// JobRefPrefix is the namespace a finished job's work is kept under: refs/agentflow-jobs/<job id>.
+const JobRefPrefix = "refs/agentflow-jobs/"
+
 // UpdateRef points a ref at a commit, creating it if needed. Delegation uses
-// it to give the base commit a name that a bundle can carry.
+// it to give the base commit a name that a bundle can carry. A finished job keeps its
+// commit under JobRefPrefix. No other ref can be written here.
 func (s *Service) UpdateRef(ctx context.Context, repo, ref, commit string) error {
-	if !strings.HasPrefix(ref, "refs/agentflow-delegated/") {
+	if !strings.HasPrefix(ref, "refs/agentflow-delegated/") && !strings.HasPrefix(ref, JobRefPrefix) {
 		return fmt.Errorf("%w: %q", ErrForbiddenRef, ref)
 	}
 	if _, err := s.resolveCommit(ctx, repo, commit); err != nil {

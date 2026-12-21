@@ -52,22 +52,29 @@ Keep it to one brick. Two bricks that edit the same file should not run at the s
 
 ## Watch
 
-`GET /api/jobs/{id}` gives `state`: `queued`, `running`, `done` or `failed`, plus `summary`, `files_changed`, `error` and
-`worktree`. `GET /api/jobs` lists all. Typical time is 5 to 25 minutes. `POST /api/jobs/{id}/cancel` stops one.
+`GET /api/jobs/{id}` gives `state`: `queued`, `running`, `done` or `failed`, plus `summary`, `files_changed`, `error`,
+`base`, `commit` and `report` (and `worktree` while it runs). `GET /api/jobs` lists all. Typical time is 5 to 25 minutes. `POST /api/jobs/{id}/cancel` stops one.
 
 You do not need to poll fast. A check every few minutes is enough, and `done` means the seat has stopped, not that the work is right.
 
 ## Take the result
 
-`worktree` is the seat's checkout. Read `DONE.txt` there, then look at the change yourself:
+The seat's checkout is removed when the job ends, so read the result from the job, not from a folder:
+
+- `report` holds what the seat wrote in the checkout root: `done` (DONE.txt), `blocked` (BLOCKED.txt) and `result`
+  (RESULT.json), each cut at 64 KB.
+- `base` is the commit the checkout started from. `commit` is the last commit of the seat's work: its own, or one AF made
+  of what it left uncommitted (without the report files). It is kept under `refs/agentflow-jobs/{id}` in the project
+  repository. `commit` is empty when the seat changed nothing.
+
+Read `report.done`, then look at the change yourself:
 
 ```
-git -C <worktree> status --short
-git -C <worktree> diff HEAD              # uncommitted work
-git -C <worktree> log --oneline <base>..HEAD   # or commits the seat made
+git -C <project repo> diff <base> <commit>
+git -C <project repo> log --oneline <base>..<commit>
 ```
 
-Bring it into your own branch with `git apply --3way` (diff) or `git cherry-pick` (commits fetched from the worktree),
+Bring it into your own branch with `git cherry-pick <base>..<commit>` or `git diff <base> <commit> | git apply --3way`,
 **run the tests yourself**, and read the diff. A seat's own "tests pass" is a claim, not a proof. If it is wrong or
 partial, resend a corrected, narrower job. Do not hand-fix large amounts; that defeats the point.
 

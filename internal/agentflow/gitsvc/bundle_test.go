@@ -73,3 +73,28 @@ func TestBundleRefusesForeignRef(t *testing.T) {
 		t.Fatalf("err = %v, want ErrForbiddenRef", err)
 	}
 }
+
+// A finished job's work is kept under refs/agentflow-jobs/<id>; no other ref outside agentflow's
+// own namespaces can be written through UpdateRef.
+func TestUpdateRefAllowsTheJobNamespaceOnly(t *testing.T) {
+	svc, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := newRepo(t)
+	tip := tgit(t, repo, "rev-parse", "HEAD")
+	if err := svc.UpdateRef(bg, repo, "refs/agentflow-jobs/jmx1", tip); err != nil {
+		t.Fatalf("job ref: %v", err)
+	}
+	if got := tgit(t, repo, "rev-parse", "refs/agentflow-jobs/jmx1"); got != tip {
+		t.Fatalf("job ref = %s, want %s", got, tip)
+	}
+	if err := svc.UpdateRef(bg, repo, "refs/agentflow-delegated/x", tip); err != nil {
+		t.Fatalf("delegation ref must still work: %v", err)
+	}
+	for _, bad := range []string{"refs/heads/main", "refs/agentflow-jobs", "refs/agentflow-jobsX/y", "refs/tags/v1"} {
+		if err := svc.UpdateRef(bg, repo, bad, tip); !errors.Is(err, ErrForbiddenRef) {
+			t.Errorf("UpdateRef(%q) = %v, want ErrForbiddenRef", bad, err)
+		}
+	}
+}

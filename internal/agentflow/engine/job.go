@@ -56,17 +56,31 @@ type JobStatus struct {
 	// Spec is the request of a queued job, kept until it starts.
 	Spec *JobSpec `json:"spec,omitempty"`
 	// Passed is set by a verify job: whether every check passed.
-	Passed   *bool    `json:"passed,omitempty"`
-	Project  string   `json:"project"`
-	Backend  string   `json:"backend,omitempty"`
-	Model    string   `json:"model,omitempty"`
-	Worktree string   `json:"worktree,omitempty"`
-	Summary  string   `json:"summary,omitempty"`
-	Files    []string `json:"files_changed,omitempty"`
-	Reply    string   `json:"reply,omitempty"`
-	Error    string   `json:"error,omitempty"`
-	Started  int64    `json:"started"`
-	Finished int64    `json:"finished,omitempty"`
+	Passed   *bool  `json:"passed,omitempty"`
+	Project  string `json:"project"`
+	Backend  string `json:"backend,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Worktree string `json:"worktree,omitempty"`
+	// Base is the commit the job's checkout started from. Commit is the last commit of the job's work (the
+	// agent's own, or one made of what it left uncommitted); it is kept under refs/agentflow-jobs/<id>
+	// after the checkout is removed. Report holds the files the agent leaves in the checkout root.
+	Base     string     `json:"base,omitempty"`
+	Commit   string     `json:"commit,omitempty"`
+	Report   *JobReport `json:"report,omitempty"`
+	Summary  string     `json:"summary,omitempty"`
+	Files    []string   `json:"files_changed,omitempty"`
+	Reply    string     `json:"reply,omitempty"`
+	Error    string     `json:"error,omitempty"`
+	Started  int64      `json:"started"`
+	Finished int64      `json:"finished,omitempty"`
+}
+
+// JobReport is what a job's agent wrote for the coordinator: DONE.txt (what changed), BLOCKED.txt (why it
+// stopped) and RESULT.json, each cut at jobReportLimit bytes.
+type JobReport struct {
+	Done    string `json:"done,omitempty"`
+	Blocked string `json:"blocked,omitempty"`
+	Result  string `json:"result,omitempty"`
 }
 
 // jobLease is the seat and account a running job holds. seat is empty for a
@@ -341,7 +355,7 @@ func (e *Engine) beginJob(ctx context.Context, id string, p store.Project, sp Jo
 	if err != nil {
 		return JobStatus{}, fmt.Errorf("job checkout: %w", err)
 	}
-	st := JobStatus{ID: id, Kind: sp.Kind, Type: jobType(sp.Kind), State: "running", Project: p.Slug, Worktree: wt.Path, Started: now.UnixMilli()}
+	st := JobStatus{ID: id, Kind: sp.Kind, Type: jobType(sp.Kind), State: "running", Project: p.Slug, Worktree: wt.Path, Base: wt.Commit, Started: now.UnixMilli()}
 	promptPath := filepath.Join(e.jobDir(id), "prompt.md")
 	if err := os.MkdirAll(e.jobDir(id), 0o700); err != nil {
 		return st, err
@@ -614,6 +628,7 @@ func (e *Engine) runJob(ctx context.Context, p store.Project, st JobStatus, sp J
 		if err != nil {
 			st.State, st.Error = "failed", err.Error()
 		}
+		e.retireJobCheckout(context.WithoutCancel(ctx), p, &st)
 		_ = e.saveJob(st)
 	}
 	set, err := e.deps.Store.GetSettings(ctx)
@@ -718,6 +733,7 @@ func (e *Engine) runVerifyJob(ctx context.Context, p store.Project, st JobStatus
 		if err != nil {
 			st.State, st.Error = "failed", err.Error()
 		}
+		e.retireJobCheckout(context.WithoutCancel(ctx), p, &st)
 		_ = e.saveJob(st)
 	}
 	set, err := e.deps.Store.EffectiveSettings(ctx, p.Slug)
@@ -770,3 +786,6 @@ func (e *Engine) CancelJob(ctx context.Context, id string) error {
 	cancel()
 	return nil
 }
+
+// jobReportLimit cuts each report file kept with a finished job.
+const jobReportLimit = 64 << 10

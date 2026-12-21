@@ -113,6 +113,12 @@ func (e *GitlinkError) Is(target error) bool { return target == ErrGitlink }
 // disabled (see Hardened), so file bytes are committed raw: no git-lfs, no
 // eol conversion.
 func (s *Service) CommitAll(ctx context.Context, repo, wt, msg string, tr Trailers) (string, error) {
+	return s.CommitAllExcept(ctx, repo, wt, msg, tr, nil)
+}
+
+// CommitAllExcept is CommitAll leaving out the named files (plain file names, matched literally). A
+// file left out is never staged, so a tracked one is not committed as an edit or a deletion.
+func (s *Service) CommitAllExcept(ctx context.Context, repo, wt, msg string, tr Trailers, exclude []string) (string, error) {
 	if !s.underRoot(wt) {
 		return "", fmt.Errorf("%w: %s", ErrOutsideDataDir, wt)
 	}
@@ -125,7 +131,11 @@ func (s *Service) CommitAll(ctx context.Context, repo, wt, msg string, tr Traile
 		return "", err
 	}
 	pre := []string{"--git-dir=" + admin, "--work-tree=" + resolve(wt)}
-	if _, err := s.runIn(ctx, repo, wt, pre, nil, addAllArgs...); err != nil {
+	addArgs := append([]string(nil), addAllArgs...)
+	for _, name := range exclude {
+		addArgs = append(addArgs, ":(exclude,literal)"+name)
+	}
+	if _, err := s.runIn(ctx, repo, wt, pre, nil, addArgs...); err != nil {
 		return "", err
 	}
 	raw, err := s.runIn(ctx, repo, wt, pre, nil, "diff", "--cached", "--raw", "--no-ext-diff", "--no-textconv", "--no-renames")
