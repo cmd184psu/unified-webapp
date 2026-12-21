@@ -745,3 +745,163 @@ func TestPickReleaseReviewerSameFamilyBlocked(t *testing.T) {
 		t.Fatalf("availableLater = true, want false (block, not wait)")
 	}
 }
+
+func TestReleaseReviewerPrefersListOrderOverUnusedFamily(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.start()
+	for _, fam := range []string{"deepseek", "beam", "third-family", "kilo"} {
+		if err := h.st.AddFamily(ctx, "t", fam); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.addBackend("ds", 5, false, false, "mds")
+	h.addBackend("bm", 5, false, false, "mbm")
+	h.addBackend("tf", 5, false, false, "mtf")
+	h.addBackend("kl", 5, false, false, "mkl")
+	for _, spec := range []struct {
+		backend, model, family string
+	}{
+		{"ds", "mds", "deepseek"},
+		{"bm", "mbm", "beam"},
+		{"tf", "mtf", "third-family"},
+		{"kl", "mkl", "kilo"},
+	} {
+		b, err := h.st.GetBackend(ctx, spec.backend)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range b.Models {
+			if b.Models[i].Model == spec.model {
+				b.Models[i].Family = spec.family
+			}
+		}
+		if err := h.eng.UpdateBackend(ctx, "t", b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.candidates("global", "", "reviewer", "bm/mbm", "tf/mtf", "kl/mkl")
+
+	f := h.dispProject("proj", "any", indep(1))
+	tk := f.tasks[0]
+	att, err := h.st.StartAttempt(ctx, tk.ID, model.AttemptNormal, "wt", "mds")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := h.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "worker", Backend: "ds", Model: "mds"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.FinishStage(ctx, ws.ID, OutcomePass, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := h.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "reviewer", Backend: "bm", Model: "mbm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.FinishStage(ctx, rs.ID, OutcomePass, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.FinishAttempt(ctx, att.ID, model.OutcomePassed, "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	p, err := h.st.GetProject(ctx, f.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pick, availableLater, err := h.eng.pickReleaseReviewer(ctx, p, f.effort, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if availableLater {
+		t.Fatalf("availableLater = true, want false")
+	}
+	if pick != (Pick{Backend: "bm", Model: "mbm"}) {
+		t.Fatalf("pick = %+v, want bm/mbm", pick)
+	}
+}
+
+func TestReleaseReviewerNeverPicksAuthorFamily(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.start()
+	for _, fam := range []string{"deepseek", "beam", "third-family", "kilo"} {
+		if err := h.st.AddFamily(ctx, "t", fam); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.addBackend("ds", 5, false, false, "mds")
+	h.addBackend("ds2", 5, false, false, "mds2")
+	h.addBackend("bm", 5, false, false, "mbm")
+	h.addBackend("tf", 5, false, false, "mtf")
+	h.addBackend("kl", 5, false, false, "mkl")
+	for _, spec := range []struct {
+		backend, model, family string
+	}{
+		{"ds", "mds", "deepseek"},
+		{"ds2", "mds2", "deepseek"},
+		{"bm", "mbm", "beam"},
+		{"tf", "mtf", "third-family"},
+		{"kl", "mkl", "kilo"},
+	} {
+		b, err := h.st.GetBackend(ctx, spec.backend)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range b.Models {
+			if b.Models[i].Model == spec.model {
+				b.Models[i].Family = spec.family
+			}
+		}
+		if err := h.eng.UpdateBackend(ctx, "t", b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.candidates("global", "", "reviewer", "ds/mds", "ds2/mds2", "bm/mbm", "tf/mtf", "kl/mkl")
+
+	f := h.dispProject("proj", "any", indep(1))
+	tk := f.tasks[0]
+	att, err := h.st.StartAttempt(ctx, tk.ID, model.AttemptNormal, "wt", "mds")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := h.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "worker", Backend: "ds", Model: "mds"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.FinishStage(ctx, ws.ID, OutcomePass, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := h.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "reviewer", Backend: "bm", Model: "mbm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.FinishStage(ctx, rs.ID, OutcomePass, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.FinishAttempt(ctx, att.ID, model.OutcomePassed, "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	p, err := h.st.GetProject(ctx, f.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.AllowSameFamilyReview = false
+	if err := h.st.UpdateProject(ctx, "t", p); err != nil {
+		t.Fatal(err)
+	}
+	p, _ = h.st.GetProject(ctx, f.slug)
+
+	pick, availableLater, err := h.eng.pickReleaseReviewer(ctx, p, f.effort, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pick != (Pick{Backend: "bm", Model: "mbm"}) {
+		t.Fatalf("pick = %+v, want bm/mbm (deepseek not chosen)", pick)
+	}
+	if availableLater {
+		t.Fatalf("availableLater = true, want false")
+	}
+}
