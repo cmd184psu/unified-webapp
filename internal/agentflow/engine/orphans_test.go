@@ -2,7 +2,10 @@ package engine
 
 import (
 	"context"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -94,5 +97,94 @@ func TestOrphanWorktreesIgnoresLiveEffortsAndRunningJobs(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Fatalf("orphans = %+v, want none (under %s)", got, root)
+	}
+}
+
+func TestAttentionRaisesOneOrphanItemPerProject(t *testing.T) {
+	ctx := context.Background()
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.eng.ClearAttentionCache()
+
+	itemOf := func() *AttentionItem {
+		items, err := c.eng.Attention(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range items {
+			if items[i].Kind == "orphan_worktrees" {
+				return &items[i]
+			}
+		}
+		return nil
+	}
+	if it := itemOf(); it != nil {
+		t.Fatalf("orphan_worktrees item with no orphans = %+v", it)
+	}
+
+	deletedWT := filepath.Join(c.eng.deps.Git.WorktreeRoot(), c.slug, "effort-99999", "T1")
+	if _, err := c.eng.deps.Git.AddTaskWorktree(ctx, c.repo, c.slug, "effort-99999", "T1", "main"); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(deletedWT, "dirty.txt"), "uncommitted\n")
+	deadWT := filepath.Join(c.eng.deps.Git.WorktreeRoot(), c.slug, "_reviews", "job-jdead1")
+	if _, err := c.eng.deps.Git.AddReviewWorktree(ctx, c.repo, c.slug, "job-jdead1", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.eng.saveJob(JobStatus{ID: "jdead1", State: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	c.eng.ClearAttentionCache()
+
+	before, err := c.eng.computeAttention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	var it AttentionItem
+	for _, x := range before {
+		if x.Kind == "orphan_worktrees" {
+			n++
+			it = x
+		}
+	}
+	if n != 1 {
+		t.Fatalf("orphan_worktrees items = %d, want 1", n)
+	}
+	if it.Project != c.slug {
+		t.Fatalf("project = %q, want %q", it.Project, c.slug)
+	}
+	if !strings.Contains(it.Message, "2 leftover worktree") || !strings.Contains(it.Message, "1 with uncommitted files") {
+		t.Fatalf("message missing counts: %q", it.Message)
+	}
+	if !strings.Contains(it.Message, deletedWT) || !strings.Contains(it.Message, deadWT) {
+		t.Fatalf("message missing paths: %q", it.Message)
+	}
+	if !strings.Contains(it.Message, "AF removes nothing") {
+		t.Fatalf("message missing removal note: %q", it.Message)
+	}
+}
+
+func TestOrphanReportRemovesNothing(t *testing.T) {
+	ctx := context.Background()
+	c := newChainRun(t, nil, chainDefs()[:1])
+	if _, err := c.eng.deps.Git.AddTaskWorktree(ctx, c.repo, c.slug, "effort-99999", "T1", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.eng.OrphanWorktrees(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.eng.Attention(ctx); err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(c.eng.deps.Git.WorktreeRoot(), c.slug, "effort-99999", "T1")
+	if _, err := os.Stat(wt); err != nil {
+		t.Fatalf("orphan path removed: %v", err)
+	}
+	out, err := exec.Command("git", "-C", c.repo, "worktree", "list").CombinedOutput()
+	if err != nil {
+		t.Fatalf("git worktree list: %v %s", err, out)
+	}
+	if !strings.Contains(string(out), wt) {
+		t.Fatalf("git worktree list does not name %s:\n%s", wt, out)
 	}
 }
