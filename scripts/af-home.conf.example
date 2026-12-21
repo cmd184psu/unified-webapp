@@ -1,0 +1,12 @@
+# Copy to ~/.config/af-home.conf (or point AF_HOME_CONF at it). No accounts or seat names are needed:
+# which seats belong to a home is read from the seat profiles.
+MAC_API=http://localhost:8787
+MAC_HOST=agentflow.mac.example
+ROCKY_API=http://rocky.example:8787
+ROCKY_HOST=agentflow.rocky.example
+# projects whose role lists are edited
+PROJECTS="unified-webapp"
+# roles a seat gets back when nothing was saved for it
+DEFAULT_ROLES="worker reviewer critique"
+# where role-list membership is remembered between runs
+STATE_DIR=/opt/af-work/seat-shift
