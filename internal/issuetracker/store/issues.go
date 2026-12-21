@@ -105,8 +105,9 @@ func (s *Store) ListIssues(f IssueFilter) ([]models.Issue, error) {
 			where = append(where, "(i.title LIKE ? OR i.description LIKE ? OR ("+cond+"))")
 			args = append(args, like, like)
 			args = append(args, numArgs...)
-			rank = "CASE WHEN (" + cond + ") THEN 0 ELSE 1 END, "
-			rankArgs = numArgs
+			// The issue with that number comes first; if several teams have one, the newest first.
+			rank = "CASE WHEN (" + cond + ") THEN 0 ELSE 1 END, CASE WHEN (" + cond + ") THEN i.rowid END DESC, "
+			rankArgs = append(append([]any{}, numArgs...), numArgs...)
 		} else {
 			where = append(where, "(i.title LIKE ? OR i.description LIKE ?)")
 			args = append(args, like, like)

@@ -142,3 +142,26 @@ func TestEmptySearchKeepsTheUsualOrder(t *testing.T) {
 		t.Fatalf("all issues: %d, want 22", n)
 	}
 }
+
+// When several teams have an issue with the searched number, the newest comes first: that is the one
+// being worked on now.
+func TestSearchByNumberPutsTheNewestIssueWithThatNumberFirst(t *testing.T) {
+	database, err := db.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := New(database)
+	old, _ := st.CreateTeam("OLD", "older project", "#888888")
+	recent, _ := st.CreateTeam("NEW", "newer project", "#888888")
+	title := "an issue"
+	for _, team := range []string{old.ID, recent.ID} { // OLD-1 is created before NEW-1
+		team := team
+		if _, err := st.CreateIssue(IssueInput{TeamID: &team, Title: &title}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := idents(t, st, IssueFilter{Search: "1"})
+	if len(got) != 2 || got[0] != "NEW-1" || got[1] != "OLD-1" {
+		t.Fatalf("got %v, want NEW-1 then OLD-1", got)
+	}
+}
