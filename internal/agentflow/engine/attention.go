@@ -73,8 +73,8 @@ type AttentionItem struct {
 	// Backend is the backend an item is about (a metered cap), empty for an effort item.
 	Backend string `json:"backend,omitempty"`
 	// Kind is started_from_backlog, budget_cap, stalled, draft_failed, plan_halted, compile_halted, task_halted,
-	// task_needs_files, task_resolved, task_unassignable, seat_question, seat_in_use, seat_silent, service_hold or
-	// metered_cap (Project and Effort are then zero).
+	// task_needs_files, task_resolved, task_unassignable, seat_question, seat_in_use, seat_silent, service_hold,
+	// orphan_worktrees or metered_cap (Project and Effort are then zero).
 	Kind    string `json:"kind"`
 	Message string `json:"message"`
 	// Since is when it happened (Unix ms) when the engine knows; 0 otherwise.
@@ -191,7 +191,18 @@ func (e *Engine) computeAttention(ctx context.Context) ([]AttentionItem, error) 
 		msg := fmt.Sprintf("Seat %s is in use by %s", r.Backend, login)
 		out = append(out, AttentionItem{Backend: r.Backend, Kind: "seat_in_use", Message: msg, Since: r.Since})
 	}
+	orphans, err := e.OrphanWorktrees(ctx)
+	if err != nil {
+		return nil, err
+	}
+	orphansByProject := map[string][]OrphanWorktree{}
+	for _, o := range orphans {
+		orphansByProject[o.Project] = append(orphansByProject[o.Project], o)
+	}
 	for _, p := range projects {
+		if list := orphansByProject[p.Slug]; len(list) > 0 {
+			out = append(out, AttentionItem{Project: p.Slug, Kind: "orphan_worktrees", Message: orphanWorktreesMessage(list)})
+		}
 		efforts, err := s.ListEfforts(ctx, p.Slug)
 		if err != nil {
 			return nil, err
@@ -227,6 +238,27 @@ func (e *Engine) computeAttention(ctx context.Context) ([]AttentionItem, error) 
 	out = capConflictingGuidance(out)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Since > out[j].Since })
 	return out, nil
+}
+
+// orphanWorktreesMessage describes a project's leftover worktrees: how many
+// there are, how many hold uncommitted files, and up to five paths. AF never
+// removes them; the message says the owner must.
+func orphanWorktreesMessage(list []OrphanWorktree) string {
+	dirty := 0
+	for _, o := range list {
+		if o.Dirty > 0 {
+			dirty++
+		}
+	}
+	paths := make([]string, 0, 5)
+	for i := 0; i < len(list) && i < 5; i++ {
+		paths = append(paths, list[i].Path)
+	}
+	msg := fmt.Sprintf("%d leftover worktree(s), %d with uncommitted files: %s", len(list), dirty, strings.Join(paths, ", "))
+	if len(list) > len(paths) {
+		msg += fmt.Sprintf(" (and %d more)", len(list)-len(paths))
+	}
+	return msg + "; AF removes nothing, so remove them by hand or with a sweep"
 }
 
 // capConflictingGuidance enforces the owner-banner budget: at most
