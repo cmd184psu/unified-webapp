@@ -3,7 +3,7 @@
 // tabs agree; by default it is the active effort, else the newest one.
 
 import type { EffortView } from './api.js';
-import { chip, h } from './dom.js';
+import { chip, h, needsAttentionBadge } from './dom.js';
 import { selectInput } from './forms.js';
 import { yoloBadge, yoloControl, type YoloDeps } from './yolo.js';
 
@@ -66,6 +66,7 @@ export function effortBar(
   return h('div', { class: 'console-header' },
     h('span', { class: 'pane-title', text: 'Effort' }), sel,
     current ? chip(current.status) : null,
+    current?.needs_attention ? needsAttentionBadge(current) : null,
     current?.yolo && !yolo ? yoloBadge() : null,
     current && yolo ? yoloControl(slug, current, yolo.deps, yolo.onChanged) : null);
 }

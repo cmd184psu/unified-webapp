@@ -821,3 +821,25 @@ func (e *Engine) AttentionComputations() int {
 	defer c.mu.Unlock()
 	return c.computations
 }
+
+// NeedsOwner is false for the advisory attention kinds that are advice for the agents and never call
+// for the owner: a same-task conflicting-guidance note, and a task started from the backlog.
+func NeedsOwner(kind string) bool {
+	switch kind {
+	case "conflicting_guidance", "conflicting_guidance_summary", "started_from_backlog":
+		return false
+	}
+	return true
+}
+
+// EffortAttention picks the attention items about one effort that need the owner, in the order they
+// are listed. Items about the whole service (effort 0) are not about any effort.
+func EffortAttention(items []AttentionItem, effort int64) []AttentionItem {
+	var out []AttentionItem
+	for _, it := range items {
+		if it.Effort == effort && effort != 0 && NeedsOwner(it.Kind) {
+			out = append(out, it)
+		}
+	}
+	return out
+}

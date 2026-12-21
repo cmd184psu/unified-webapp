@@ -258,7 +258,10 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	base := "/api/projects/demo/efforts/" + strconv.FormatInt(ef.ID, 10)
 	id := strconv.FormatInt(ef.ID, 10)
 	ok("GET", "/api/projects/demo/efforts", "", 200)
-	ok("GET", base, "", 200)
+	// UNIFIED-180: an effort says for itself whether something needs the owner.
+	if out := ok("GET", base, "", 200); !strings.Contains(string(out), `"needs_attention":false`) {
+		t.Fatalf("the effort carries no needs_attention flag: %s", out)
+	}
 	ok("GET", base+"/candidate", "", 404) // no release candidate yet
 	ok("POST", "/api/efforts/"+id+"/review-dry-spell", `{"action":"hold"}`, 200)
 	ok("POST", base+"/review-dry-spell", `{"action":"bogus"}`, 400)

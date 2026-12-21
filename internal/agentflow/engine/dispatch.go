@@ -125,6 +125,9 @@ type view struct {
 	free     map[string]int
 	// down are the backends in their unreachable cooldown (MB7).
 	down map[string]bool
+	// stoppedSeat holds the backends of managed seats the owner stopped (UNIFIED-179). They are also in
+	// down, so every picker passes them over; this map only gives the reason.
+	stoppedSeat map[string]string
 	// resting maps a backend under a duty cap (H20) that is resting to the time
 	// it may start work again, for the reason a task waits.
 	resting map[string]time.Time
@@ -181,7 +184,7 @@ func (e *Engine) newView(ctx context.Context) (*view, error) {
 		return nil, err
 	}
 	families := model.NewFamilies(familiesMap)
-	v := &view{snap: snap, families: &families, Families: &families, free: map[string]int{}, down: map[string]bool{}, resting: map[string]time.Time{}, restModel: map[string]store.ModelRest{}, restSeat: map[string]store.SeatRest{}, metered: map[string]time.Time{}, modelFree: map[string]int{}, strikes: strikes, hold: hold.Active, avoid: map[string]bool{}, panelAvoid: map[string]bool{}}
+	v := &view{snap: snap, families: &families, Families: &families, free: map[string]int{}, down: map[string]bool{}, stoppedSeat: map[string]string{}, resting: map[string]time.Time{}, restModel: map[string]store.ModelRest{}, restSeat: map[string]store.SeatRest{}, metered: map[string]time.Time{}, modelFree: map[string]int{}, strikes: strikes, hold: hold.Active, avoid: map[string]bool{}, panelAvoid: map[string]bool{}}
 	now := e.deps.Clock()
 	if v.failing, err = e.failedChecks(ctx, now); err != nil {
 		return nil, err
@@ -214,6 +217,18 @@ func (e *Engine) newView(ctx context.Context) (*view, error) {
 	}
 	for b := range e.health.active(e.deps.Clock()) {
 		v.down[b] = true
+	}
+	// A managed seat whose desired state is stopped takes no new stage: AF never starts its session,
+	// so a stage sent to it would wait for ever.
+	seats, err := e.deps.Store.ListSeats(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range seats {
+		if s.DesiredState == "stopped" {
+			v.down[s.Backend] = true
+			v.stoppedSeat[s.Backend] = s.Callsign
+		}
 	}
 	for _, b := range snap.Backends {
 		if e.health.credentialDeadline(b.Name, b.CredentialRevision, b.CredentialRejectedUntil) > now.UnixMilli() {
@@ -848,6 +863,8 @@ func skipReason(v *view, p store.Project, c store.Candidate, needSlot bool) stri
 		return fmt.Sprintf("model %s on %s is resting until %s (%s)", c.Model, c.Backend, time.UnixMilli(r.Until).Format("15:04"), r.Reason)
 	case needSlot && !restTime(v, c).IsZero():
 		return restReason(c, restTime(v, c), restWhy(v, c))
+	case needSlot && v.stoppedSeat[c.Backend] != "":
+		return "seat " + v.stoppedSeat[c.Backend] + " is stopped"
 	case needSlot && v.down[c.Backend]:
 		return "backend " + c.Backend + " is down"
 	case needSlot && !v.resting[c.Backend].IsZero():

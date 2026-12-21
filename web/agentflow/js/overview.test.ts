@@ -343,4 +343,29 @@ test('AC6: an unchanged stage past stall_minutes renders the stalled style', asy
   stop();
 });
 
+// UNIFIED-180: an effort whose task is halted still has status "running"; the row now says that
+// something needs the owner, and what.
+test('a project whose effort needs the owner says so next to its status, with the reason on hover', async () => {
+  const base = proj('alpha').effort!;
+  const stuck = proj('alpha', { effort: { ...base, needs_attention: true, attention: [{ project: 'alpha', effort: 1, task: 'T001', kind: 'task_halted', message: 'T001 "Add tooltip" is stuck', since: 0 }] } as never });
+  const t = harness([stuck, proj('beta')]);
+  const stop = t.ov.mount();
+  await flush();
+  const badges = findAll(t.host, (e) => e.getAttribute('data-role') === 'needs-attention');
+  eq(badges.length, 1, 'only the project with a halted task has the badge');
+  ok(badges[0].textContent.includes('needs attention'), badges[0].textContent);
+  ok((badges[0].getAttribute('title') ?? '').includes('T001 "Add tooltip" is stuck'), 'reason: ' + badges[0].getAttribute('title'));
+  ok(t.host.textContent.includes('Effort alpha · running'), 'the status text is still there');
+  stop();
+});
+
+test('an effort with nothing wrong has no needs-attention badge', async () => {
+  const base = proj('alpha').effort!;
+  const t = harness([proj('alpha', { effort: { ...base, needs_attention: false } as never })]);
+  const stop = t.ov.mount();
+  await flush();
+  eq(findAll(t.host, (e) => e.getAttribute('data-role') === 'needs-attention').length, 0);
+  stop();
+});
+
 void run('agentflow-overview');

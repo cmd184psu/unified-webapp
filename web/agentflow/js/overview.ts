@@ -5,7 +5,7 @@
 import { confirmDialog, copyText } from '@shared';
 import { api, type Effort, type GitCommands, type ProjectView, type RunOp, type WorkItem } from './api.js';
 import { forgetEfforts } from './current.js';
-import { chip, h, replace } from './dom.js';
+import { chip, h, needsAttentionBadge, replace } from './dom.js';
 import { button } from './forms.js';
 import type { IconName } from './icons.js';
 import { elapsedText } from './plan-view.js';
@@ -329,7 +329,9 @@ export class Overview {
         } }),
         runnable ? chip(p.run_state) : null,
         ef?.yolo ? yoloBadge() : null),
-      h('div', { class: 'task-item-meta', text: ef ? `${ef.title} · ${ef.status.replace(/_/g, ' ')}` : 'no active effort' }),
+      h('div', { class: 'task-item-meta' },
+        ef ? `${ef.title} · ${ef.status.replace(/_/g, ' ')}` : 'no active effort',
+        ef?.needs_attention ? needsAttentionBadge(ef) : null),
       bar,
       h('div', { class: 'progress-pct', text: text }),
       ...work,

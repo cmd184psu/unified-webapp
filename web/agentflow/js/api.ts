@@ -55,6 +55,9 @@ export interface PeerBoardView {
 
 export interface Effort {
   release?: GitCommands['release'];
+  /** True while something about this effort needs the owner (a halted task, a stalled stage); attention says what. */
+  needs_attention?: boolean;
+  attention?: { project: string; effort: number; task?: string; kind: string; message: string; since: number }[];
   id: number;
   project: string;
   title: string;

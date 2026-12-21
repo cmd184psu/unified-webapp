@@ -80,3 +80,11 @@ export function statusKey(status: string): string {
 export function chip(status: string): HTMLElement {
   return h('span', { class: `status-chip status-${statusKey(status)}`, text: status.replace(/_/g, ' ') });
 }
+
+/** needsAttentionBadge marks an effort that needs the owner (a halted task, a stalled stage); hovering shows why. */
+export function needsAttentionBadge(ef: { attention?: { message: string }[] }): HTMLElement {
+  const el = chip('needs attention');
+  el.setAttribute('data-role', 'needs-attention');
+  el.setAttribute('title', (ef.attention ?? []).map((a) => a.message).join('\n'));
+  return el;
+}

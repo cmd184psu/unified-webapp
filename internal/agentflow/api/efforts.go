@@ -56,6 +56,10 @@ type EffortView struct {
 	Queue   *QueueInfo          `json:"queue"`
 	Budget  *BudgetView         `json:"budget"`
 	Release *engine.ReleaseView `json:"release,omitempty"`
+	// NeedsAttention is true while something about this effort needs the owner: a halted task, a stalled
+	// stage, a seat question. Status alone stays "running" through all of those; Attention says what.
+	NeedsAttention bool                   `json:"needs_attention"`
+	Attention      []engine.AttentionItem `json:"attention,omitempty"`
 	// CleanSummary is what the effort's cleanup pass removed: bytes freed,
 	// leftovers with reasons, removed paths, mode (FR7/AC7). Nil until cleaned.
 	CleanSummary *engine.CleanSummary `json:"clean_summary,omitempty"`
@@ -86,6 +90,11 @@ func (a *API) docInfo(ctx context.Context, effort int64, kind string) (DocInfo, 
 func (a *API) effortView(ctx context.Context, ef model.Effort) (EffortView, error) {
 	v := EffortView{Effort: ef}
 	var err error
+	// Best effort: the attention list is cached and a failure to compute it must not hide the effort.
+	if items, aerr := a.deps.Engine.Attention(ctx); aerr == nil {
+		v.Attention = engine.EffortAttention(items, ef.ID)
+		v.NeedsAttention = len(v.Attention) > 0
+	}
 	if v.Release, err = a.deps.Engine.ReleaseStatus(ctx, ef.ID); err != nil {
 		return v, err
 	}

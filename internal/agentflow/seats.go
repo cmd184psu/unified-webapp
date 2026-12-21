@@ -215,13 +215,7 @@ func (s *seats) Notices() []runner.SeatNotice { return s.board.List() }
 // notifiableKind is false for advisory attention kinds that never need the owner: a same-task
 // conflicting-guidance note is advice for the agents and, capped to a top ten, it moves in and out of the
 // list and used to re-fire the same notification over and over (owner 11-24).
-func notifiableKind(kind string) bool {
-	switch kind {
-	case "conflicting_guidance", "conflicting_guidance_summary", "started_from_backlog":
-		return false
-	}
-	return true
-}
+func notifiableKind(kind string) bool { return engine.NeedsOwner(kind) }
 
 // attentionWatcher sends the one notification text when the attention list gains an item.
 func attentionWatcher(eng *engine.Engine, st *store.Store) *notify.Watcher {

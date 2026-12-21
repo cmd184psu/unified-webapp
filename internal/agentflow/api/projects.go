@@ -128,6 +128,9 @@ type ProjectView struct {
 type ProjectActiveEffort struct {
 	model.Effort
 	Release *engine.ReleaseView `json:"release,omitempty"`
+	// NeedsAttention is true while something about the effort needs the owner; Attention says what.
+	NeedsAttention bool                   `json:"needs_attention"`
+	Attention      []engine.AttentionItem `json:"attention,omitempty"`
 }
 
 // projectView assembles the overview of one project.
@@ -185,6 +188,10 @@ func (a *API) projectView(ctx context.Context, p store.Project) (ProjectView, er
 		return v, err
 	}
 	v.Effort, v.Remembered = &ProjectActiveEffort{Effort: ef, Release: release}, ef.RunState
+	if items, aerr := a.deps.Engine.Attention(ctx); aerr == nil {
+		v.Effort.Attention = engine.EffortAttention(items, ef.ID)
+		v.Effort.NeedsAttention = len(v.Effort.Attention) > 0
+	}
 	v.ReviewDrySpell = ef.ReviewDrySpell
 	statuses, err := a.deps.Engine.TaskStatuses(ctx, p.Slug, ef.ID)
 	if errors.Is(err, store.ErrNotFound) {
