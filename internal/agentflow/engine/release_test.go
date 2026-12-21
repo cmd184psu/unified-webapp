@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -448,6 +449,163 @@ func TestReleaseBlockedOnDirtyTrackedPublishTarget(t *testing.T) {
 
 // Scenario 1 (FR7): authors in family A, with task reviewers only in family B,
 // picks the family-B reviewer as independent (no block).
+// releaseOverridesFixture prepares a chainRun with an approved FRD, a release
+// branch and a manual reconcile tick, and an integration branch already made.
+func releaseOverridesFixture(t *testing.T, c *chainRun) {
+	t.Helper()
+	ctx := context.Background()
+	c.eng.deps.Tick = make(chan time.Time)
+	c.eng.deps.Verify = testReleaseExecutor{eng: c.eng}
+	c.frd()
+	if _, err := c.st.ApproveDoc(ctx, "owner", c.effort, model.DocFRD, 1); err != nil {
+		t.Fatal(err)
+	}
+	p, err := c.st.GetProject(ctx, c.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.ReleaseBranch = releaseTestBranch
+	p.AllowSameFamilyReview = true
+	if err := c.st.UpdateProject(ctx, "owner", p); err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, c.repo, "branch", releaseTestBranch)
+	if _, _, err := c.eng.ensureIntegration(ctx, p, c.effort); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// haltFirstTask scripts two worker replies that change nothing so the first
+// task becomes stuck after two attempts.
+func haltFirstTask(t *testing.T, c *chainRun) {
+	t.Helper()
+	c.setLimits(map[string]string{"max_attempts": "2", "stuck_threshold": "2"})
+	c.fake.Script("worker", runner.Step{Reply: workerOK}, runner.Step{Reply: workerOK})
+	if got := c.runAttempts(2); got[1] != model.StatusStuck {
+		t.Fatalf("setup: status = %s, want stuck", got[1])
+	}
+}
+
+func overriddenReason(slug string, effort int64, keys string) string {
+	return fmt.Sprintf("Release requires every task to pass verification and review, including overridden tasks: %s. Confirm release with overridden tasks (POST /api/projects/%s/efforts/%d/release/accept-overrides with a reason) to accept the missing work.", keys, slug, effort)
+}
+
+// AC1: an overridden task blocks the release, names the task and leaves the
+// release branch unmoved until the operator accepts the overrides.
+func TestReleaseBlockedOnOverriddenTaskUntilOperatorAccepts(t *testing.T) {
+	ctx := context.Background()
+	c := newChainRun(t, nil, chainDefs()[:1])
+	releaseOverridesFixture(t, c)
+	haltFirstTask(t, c)
+	before := gitT(t, c.repo, "rev-parse", releaseTestBranch)
+
+	if err := c.eng.Override(ctx, "owner", c.tasks[0].ID, "fixed by hand", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.eng.Runs().Start(ctx, "owner", c.slug); err != nil {
+		t.Fatal(err)
+	}
+	c.fake.Script("reviewer", runner.Step{Reply: acceptOK}, runner.Step{Reply: acceptOK})
+	if err := c.eng.Advance(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "release blocked on overridden task", func() bool {
+		r, _ := c.eng.ReleaseStatus(ctx, c.effort)
+		return r != nil && r.State == "blocked" && r.Reason == overriddenReason(c.slug, c.effort, "T1")
+	})
+	if got := gitT(t, c.repo, "rev-parse", releaseTestBranch); got != before {
+		t.Fatalf("blocked release moved %s to %s", before, got)
+	}
+
+	if err := c.eng.AcceptReleaseOverrides(ctx, "owner", c.effort, "operator accepts the overridden task"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.eng.Advance(ctx); err != nil {
+		t.Fatal(err)
+	}
+	c.waitComplete()
+	r, err := c.eng.ReleaseStatus(ctx, c.effort)
+	if err != nil || r == nil || r.State != "merged" {
+		t.Fatalf("release after acceptance = %+v, %v", r, err)
+	}
+}
+
+// AC2: a task overridden after the operator's acceptance is not in the
+// accepted set, so the release blocks again and names it.
+func TestReleaseBlocksAgainWhenAnotherTaskIsOverriddenAfterAcceptance(t *testing.T) {
+	ctx := context.Background()
+	c := newChainRun(t, nil, chainDefs()[:2])
+	releaseOverridesFixture(t, c)
+	haltFirstTask(t, c)
+	before := gitT(t, c.repo, "rev-parse", releaseTestBranch)
+
+	if err := c.eng.Override(ctx, "owner", c.tasks[0].ID, "fixed by hand", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.eng.Runs().Start(ctx, "owner", c.slug); err != nil {
+		t.Fatal(err)
+	}
+	// T2 runs once T1 is overridden: one worker edit, one passing review,
+	// then the acceptance check and the release review.
+	c.script(1, reviewPass, nil)
+	c.fake.Script("reviewer", runner.Step{Reply: acceptOK}, runner.Step{Reply: acceptOK})
+	waitFor(t, "release blocked on overridden task T1", func() bool {
+		r, _ := c.eng.ReleaseStatus(ctx, c.effort)
+		return r != nil && r.State == "blocked" && strings.Contains(r.Reason, "including overridden tasks: T1.")
+	})
+
+	if err := c.eng.AcceptReleaseOverrides(ctx, "owner", c.effort, "accept T1"); err != nil {
+		t.Fatal(err)
+	}
+	// T2 passed normally; the operator marks it overridden after acceptance.
+	if err := c.st.OverrideTask(ctx, "owner", c.tasks[1].ID, "second manual override"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.eng.Advance(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "release blocked again on T2", func() bool {
+		r, _ := c.eng.ReleaseStatus(ctx, c.effort)
+		return r != nil && r.State == "blocked" && r.Reason == overriddenReason(c.slug, c.effort, "T1,T2")
+	})
+	if got := gitT(t, c.repo, "rev-parse", releaseTestBranch); got != before {
+		t.Fatalf("re-blocked release moved %s to %s", before, got)
+	}
+}
+
+// AC3: AcceptReleaseOverrides refuses an empty reason, an effort with no
+// overridden task, a complete effort and an abandoned effort.
+func TestAcceptReleaseOverridesRefusals(t *testing.T) {
+	ctx := context.Background()
+	c := newChainRun(t, nil, chainDefs()[:1])
+	var field *store.FieldError
+	if err := c.eng.AcceptReleaseOverrides(ctx, "owner", c.effort, "   "); !errors.As(err, &field) || field.Field != "reason" {
+		t.Fatalf("empty reason = %v, want a reason FieldError", err)
+	}
+	if err := c.eng.AcceptReleaseOverrides(ctx, "owner", c.effort, "a reason"); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("no overridden task = %v, want ErrConflict", err)
+	}
+
+	complete := haltedRun(t, chainDefs()[:1])
+	if err := complete.eng.Override(ctx, "owner", complete.tasks[0].ID, "fixed by hand", ""); err != nil {
+		t.Fatal(err)
+	}
+	if ef, err := complete.st.GetEffort(ctx, complete.effort); err != nil || ef.Status != model.EffortComplete {
+		t.Fatalf("setup: effort = %+v, %v", ef, err)
+	}
+	if err := complete.eng.AcceptReleaseOverrides(ctx, "owner", complete.effort, "late"); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("complete effort = %v, want ErrConflict", err)
+	}
+
+	abandoned := haltedRun(t, chainDefs()[:1])
+	if err := abandoned.eng.AbandonEffort(ctx, "owner", abandoned.effort); err != nil {
+		t.Fatal(err)
+	}
+	if err := abandoned.eng.AcceptReleaseOverrides(ctx, "owner", abandoned.effort, "late"); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("abandoned effort = %v, want ErrConflict", err)
+	}
+}
+
 func TestReleaseDiffSummaryParsesFiles(t *testing.T) {
 	diff := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1,2 +1,2 @@\n-package x\n+package y\n-func old() {}\n+func NewExport() {}\n"
 	files := parseReleaseDiff(diff)

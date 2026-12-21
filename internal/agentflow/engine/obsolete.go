@@ -90,7 +90,7 @@ func (e *Engine) effortObsoleteSeen(ctx context.Context, effort int64, visiting 
 		return false, "effort has no tasks", nil
 	}
 	for key, st := range statuses {
-		if st != model.StatusPassed {
+		if st != model.StatusPassed && st != model.StatusOverridden {
 			return false, fmt.Sprintf("task %s is %s, not passed", key, st), nil
 		}
 	}
