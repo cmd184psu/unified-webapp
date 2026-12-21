@@ -57,6 +57,8 @@ const suites = [
   { name: "shared-toast", entry: "web/shared/ts/toast.test.ts", runner: "esbuild-cjs" },
   { name: "shared-theme", entry: "web/shared/ts/theme.test.ts", runner: "esbuild-cjs" },
   { name: "shared-menu", entry: "web/shared/ts/menu.test.ts", runner: "esbuild-cjs" },
+  { name: "issuetracker-filters", entry: "web/issuetracker/src/issueFilters.test.ts", runner: "esbuild-cjs" },
+  { name: "issuetracker-indexhtml", entry: "web/issuetracker/src/indexhtml.test.ts", runner: "esbuild-cjs" },
   { name: "shared-patchlist", entry: "web/shared/ts/patchlist.test.ts", runner: "esbuild-cjs" },
   { name: "shared-queuepanel", entry: "web/shared/ts/queuepanel.test.ts", runner: "esbuild-cjs" },
   { name: "shared-filepicker", entry: "web/shared/ts/filepicker.test.ts", runner: "esbuild-cjs" },
