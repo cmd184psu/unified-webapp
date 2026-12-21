@@ -59,6 +59,37 @@ func (s *Service) listWorktrees(ctx context.Context, repo string) ([]worktreeEnt
 	return list, nil
 }
 
+// WorktreeInfo is a read-only view of one registered agentflow worktree.
+type WorktreeInfo struct {
+	Path     string
+	Branch   string
+	Detached bool
+	Dirty    int
+}
+
+// AgentflowWorktrees lists the registered worktrees of repo that lie under the
+// worktree root, counting uncommitted files. Prunable entries and paths outside
+// the root are skipped. It never writes, removes or prunes.
+func (s *Service) AgentflowWorktrees(ctx context.Context, repo string) ([]WorktreeInfo, error) {
+	list, err := s.listWorktrees(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	var out []WorktreeInfo
+	for _, e := range list {
+		if e.Prunable || !s.underRoot(e.Path) {
+			continue
+		}
+		out = append(out, WorktreeInfo{
+			Path:     e.Path,
+			Branch:   e.Branch,
+			Detached: e.Branch == "",
+			Dirty:    len(s.dirtyFiles(ctx, repo, e.Path)),
+		})
+	}
+	return out, nil
+}
+
 // underRoot reports whether p is strictly inside the worktree root.
 func (s *Service) underRoot(p string) bool {
 	rel, err := filepath.Rel(s.WorktreeRoot(), resolve(p))
