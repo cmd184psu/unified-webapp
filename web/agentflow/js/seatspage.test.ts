@@ -436,4 +436,12 @@ test('Rename shows the refusal from the server and keeps the old name', async ()
   eq(f.role('managed-msg').length, 1);
 });
 
+test('the Rename button explains itself in a tooltip', async () => {
+  const f = renameFixture({ prompt: async () => null, rename: async () => ({}) });
+  await f.page.load();
+  const btns = findAll(f.host, (e) => e.getAttribute('data-role') === 'managed-rename');
+  eq(btns.length, 1);
+  eq(btns[0].getAttribute('title'), 'Give this stopped seat a new name. Its login stays.');
+});
+
 void run('agentflow-seatspage');
