@@ -3,8 +3,85 @@ package gitsvc
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestAgentflowWorktreesCountsDirtyFiles(t *testing.T) {
+	repo := newRepo(t)
+	s, _ := newSvc(t)
+	head, err := s.Head(bg, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wt, err := s.AddTaskWorktree(bg, repo, "p", "e1", "t1", head.Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := os.MkdirAll(filepath.Dir(outside), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tgit(t, repo, "worktree", "add", "--detach", "--end-of-options", outside, head.Commit)
+	write(t, outside, "outside-dirty.txt", "x\n")
+
+	write(t, wt.Path, "dirty1.txt", "a\n")
+	write(t, wt.Path, "dirty2.txt", "b\n")
+
+	before := worktreeSnapshot(t, repo, wt.Path, outside)
+	list, err := s.AgentflowWorktrees(bg, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("AgentflowWorktrees returned %d entries, want 1: %+v", len(list), list)
+	}
+	got := list[0]
+	if got.Path != wt.Path {
+		t.Fatalf("Path = %s, want %s", got.Path, wt.Path)
+	}
+	if got.Branch != wt.Branch || got.Detached {
+		t.Fatalf("Branch = %q, Detached = %v, want %q, false", got.Branch, got.Detached, wt.Branch)
+	}
+	if got.Dirty != 2 {
+		t.Fatalf("Dirty = %d, want 2", got.Dirty)
+	}
+	if after := worktreeSnapshot(t, repo, wt.Path, outside); after != before {
+		t.Fatalf("AgentflowWorktrees changed worktrees:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+// worktreeSnapshot records the registered worktrees and every non-.git file and
+// content under each dir, so a read-only call can be checked byte for byte.
+func worktreeSnapshot(t *testing.T, repo string, dirs ...string) string {
+	t.Helper()
+	var lines []string
+	lines = append(lines, "list "+tgit(t, repo, "worktree", "list", "--porcelain"))
+	for _, dir := range dirs {
+		err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				if d.Name() == ".git" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			lines = append(lines, p+" "+string(b))
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
 
 func TestWorktreeInternalLifecycleCreateListRemove(t *testing.T) {
 	repo := newRepo(t)
