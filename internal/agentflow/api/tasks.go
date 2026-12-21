@@ -19,6 +19,7 @@ func (a *API) registerTasks(mux muxer) {
 	mux.HandleFunc("POST "+e+"/tasks/{key}/allow-files", a.allowTaskFiles)
 	mux.HandleFunc("POST "+e+"/tasks/{key}/resolution/apply", a.applyResolution)
 	mux.HandleFunc("POST "+e+"/tasks/{key}/override", a.overrideTask)
+	mux.HandleFunc("POST "+e+"/release/accept-overrides", a.acceptReleaseOverrides)
 	mux.HandleFunc("POST "+e+"/abandon", a.abandonEffort)
 	mux.HandleFunc("POST "+e+"/adopt-branch", a.adoptBranch)
 	mux.HandleFunc("GET "+e+"/git-commands", a.gitCommands)
@@ -349,6 +350,26 @@ func (a *API) adoptBranch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.emit("effort.update", map[string]any{"project": ef.Project, "effort": ef.ID})
+	a.respondEffort(w, r, ef.ID, http.StatusOK)
+}
+
+// acceptReleaseOverrides records the operator's confirmation that the effort's
+// overridden tasks may be released, with a reason.
+func (a *API) acceptReleaseOverrides(w http.ResponseWriter, r *http.Request) {
+	ef, ok := a.loadEffort(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	if !decodeBody(w, r, &body, false) {
+		return
+	}
+	if err := a.deps.Engine.AcceptReleaseOverrides(r.Context(), actorOf(r), ef.ID, body.Reason); err != nil {
+		writeErr(w, err)
+		return
+	}
 	a.respondEffort(w, r, ef.ID, http.StatusOK)
 }
 
