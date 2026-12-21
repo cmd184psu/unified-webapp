@@ -242,7 +242,7 @@ export class SeatsPage {
     children.push(h('button', { text: 'Start', attrs: { type: 'button', 'data-role': 'managed-start' }, on: { click: () => void this.startManaged(s.callsign) } }));
     children.push(h('button', { text: 'Stop', attrs: { type: 'button', 'data-role': 'managed-stop' }, on: { click: () => void this.stopManaged(s.callsign) } }));
     children.push(h('button', { text: 'Restart', attrs: { type: 'button', 'data-role': 'managed-restart' }, on: { click: () => void this.restartManaged(s.callsign) } }));
-    children.push(h('button', { text: 'Rename', attrs: { type: 'button', 'data-role': 'managed-rename' }, on: { click: () => void this.renameManaged(s.callsign) } }));
+    children.push(h('button', { text: 'Rename', attrs: { type: 'button', 'data-role': 'managed-rename', title: 'Give this stopped seat a new name. Its login stays.' }, on: { click: () => void this.renameManaged(s.callsign) } }));
     children.push(h('button', { text: 'Edit', attrs: { type: 'button', 'data-role': 'managed-edit' }, on: { click: () => { if (isEditing) this.editing.delete(s.callsign); else this.editing.add(s.callsign); void this.load(); } } }));
     children.push(h('button', { text: 'Delete', attrs: { type: 'button', 'data-role': 'managed-delete' }, on: { click: () => void this.deleteManaged(s.callsign) } }));
     children.push(h('button', { text: 'Open terminal', attrs: { type: 'button', 'data-role': 'managed-open-terminal' }, on: { click: () => this.openTerminal(s) } }));
