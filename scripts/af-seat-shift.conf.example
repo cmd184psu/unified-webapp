@@ -9,5 +9,7 @@ SHIFT_ACCOUNTS="login3@example.com login4@example.com"
 PROJECTS="unified-webapp"
 # roles a seat gets when nothing was saved for it
 DEFAULT_ROLES="worker reviewer critique"
+# seat names are fb-<login 1..4><a..d>, the same on both nodes; status warns about any that are not
+SEAT_NAME_PATTERN='^fb-[1-4][a-d]$'
 # where role-list membership is remembered between runs
 STATE_DIR=/opt/af-work/seat-shift

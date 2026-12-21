@@ -22,6 +22,7 @@ CONF=${AF_SEAT_SHIFT_CONF:-$HOME/.config/af-seat-shift.conf}
 . "$CONF"
 : "${MAC_API:?}" "${MAC_HOST:?}" "${ROCKY_API:?}" "${ROCKY_HOST:?}" "${SHIFT_ACCOUNTS:?}" "${PROJECTS:?}"
 DEFAULT_ROLES=${DEFAULT_ROLES:-"worker reviewer critique"}
+SEAT_NAME_PATTERN=${SEAT_NAME_PATTERN:-'^fb-[1-4][a-d]$'}
 STATE_DIR=${STATE_DIR:-/opt/af-work/seat-shift}
 WAIT_SECONDS=${WAIT_SECONDS:-90}
 STATE="$STATE_DIR/lists.json"
@@ -170,6 +171,31 @@ show_status() {
     done
     say "  running efforts+jobs: $(busy "$node")"
   done
+  check_names
+}
+
+# check_names: the shared logins' seats are named fb-<login><a..d> (SEAT_NAME_PATTERN) and carry the same
+# names on both nodes, so a login moves by name. Prints what is off; never changes anything.
+check_names() {
+  local node cs st _a mac_names rocky_names bad=0
+  for node in mac rocky; do
+    while IFS=$'\t' read -r cs st _a; do
+      [ -n "$cs" ] || continue
+      if ! printf '%s\n' "$cs" | grep -Eq "$SEAT_NAME_PATTERN"; then
+        warn "$node: seat $cs does not match $SEAT_NAME_PATTERN (rename it with the Rename button or POST /api/seats/managed/$cs/rename)"
+        bad=1
+      fi
+    done <<<"$(shift_seats "$node")"
+  done
+  mac_names=$(shift_seats mac | cut -f1 | sort)
+  rocky_names=$(shift_seats rocky | cut -f1 | sort)
+  if [ -n "$rocky_names" ] && [ "$mac_names" != "$rocky_names" ]; then
+    warn "the two nodes name the shared logins' seats differently:"
+    diff <(printf '%s\n' "$mac_names") <(printf '%s\n' "$rocky_names") | sed 's/^/  /' >&2 || true
+    bad=1
+  fi
+  [ "$bad" = 0 ] && say "names: ok"
+  return 0
 }
 
 # shift_logins FROM TO: stop FROM's seats for the shared logins, then start TO's seats for them.
