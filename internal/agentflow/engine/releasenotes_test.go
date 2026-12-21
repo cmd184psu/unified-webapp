@@ -161,6 +161,52 @@ func TestReleaseNotesWrittenToEffortBranch(t *testing.T) {
 	}
 }
 
+// AC4, R4: an accepted overrides event puts a Work not delivered (overridden)
+// section in the release notes with the task key, title, override reason and
+// acceptance reason, and a second call leaves the branch unchanged.
+func TestReleaseNotesNameAcceptedOverrides(t *testing.T) {
+	ctx := context.Background()
+	c := haltedRun(t, chainDefs()[:2])
+	if err := c.st.OverrideTask(ctx, "owner", c.tasks[0].ID, "fixed by hand"); err != nil {
+		t.Fatal(err)
+	}
+	acceptReason := "operator accepts the overridden task"
+	if err := c.eng.AcceptReleaseOverrides(ctx, "owner", c.effort, acceptReason); err != nil {
+		t.Fatal(err)
+	}
+	p, err := c.st.GetProject(ctx, c.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.eng.ensureIntegration(ctx, p, c.effort); err != nil {
+		t.Fatal(err)
+	}
+	ef, err := c.st.GetEffort(ctx, c.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err = c.st.GetProject(ctx, c.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.eng.writeReleaseNotes(ctx, p, ef); err != nil {
+		t.Fatal(err)
+	}
+	notes := gitT(t, c.repo, "show", ef.IntegrationBranch+":docs/releases/"+releaseNotesFileName(ef))
+	for _, want := range []string{"Work not delivered (overridden)", c.tasks[0].Key, c.tasks[0].Title, "fixed by hand", acceptReason} {
+		if !strings.Contains(notes, want) {
+			t.Fatalf("release notes lack %q:\n%s", want, notes)
+		}
+	}
+	before := gitT(t, c.repo, "rev-parse", ef.IntegrationBranch)
+	if err := c.eng.writeReleaseNotes(ctx, p, ef); err != nil {
+		t.Fatal(err)
+	}
+	if after := gitT(t, c.repo, "rev-parse", ef.IntegrationBranch); after != before {
+		t.Fatalf("second call changed the branch: %s -> %s", before, after)
+	}
+}
+
 // A title with slashes and colons must not name a path: the notes file lands
 // directly in docs/releases.
 func TestReleaseNotesFileNameIsAPlainName(t *testing.T) {
