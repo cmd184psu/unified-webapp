@@ -8,8 +8,7 @@
 #   af-home.sh enable  NODE HOME...   put them back in the role lists and start them
 #
 # NODE is mac or rocky. Options: --dry-run (print, change nothing), --force (act while an effort or job
-# is running on that node). A login is never live on two nodes: enable refuses while the same home has
-# a seat running on the other node.
+# is running on that node).
 #
 # Disable remembers where each seat was in the role lists (STATE_DIR/lists.json); enable puts it back
 # there, or in DEFAULT_ROLES when nothing was saved. Seats are never created or deleted here.
@@ -49,7 +48,6 @@ warn() { printf 'warning: %s\n' "$*" >&2; }
 die() { printf 'af-home: %s\n' "$*" >&2; exit 1; }
 
 check_node() { case $1 in mac | rocky) ;; *) die "node must be mac or rocky, not '$1'" ;; esac; }
-other_node() { case $1 in mac) echo rocky ;; rocky) echo mac ;; esac; }
 base() { case $1 in mac) echo "$MAC_API" ;; rocky) echo "$ROCKY_API" ;; esac; }
 host() { case $1 in mac) echo "$MAC_HOST" ;; rocky) echo "$ROCKY_HOST" ;; esac; }
 
@@ -122,8 +120,9 @@ drop_from_lists() {
 
 # add_to_lists NODE CALLSIGN: put the seat back in the roles it had (or DEFAULT_ROLES).
 add_to_lists() {
-  local node=$1 cs=$2 p roles
+  local node=$1 cs=$2 p roles mdl
   state_init
+  mdl=$(api "$node" GET /api/backends | jq -r --arg cs "$cs" '[.[] | select(.name == $cs) | .models[0].model] | first // $cs')
   for p in $PROJECTS; do
     roles=$(jq -c --arg n "$node" --arg cs "$cs" --arg p "$p" '.[$n][$cs][$p] // empty' "$STATE")
     [ -n "$roles" ] || roles=$(printf '%s\n' $DEFAULT_ROLES | jq -R . | jq -sc .)
@@ -132,7 +131,7 @@ add_to_lists() {
     [ "$roles" = "[]" ] && continue
     say "  $node: $p: add $cs to $(printf '%s' "$roles" | jq -r 'join(", ")')"
     [ "$dry" = 1 ] || api "$node" POST "/api/projects/$p/candidates/append" \
-      "$(jq -nc --arg cs "$cs" --argjson r "$roles" '{backend: $cs, model: $cs, roles: $r}')" >/dev/null
+      "$(jq -nc --arg cs "$cs" --arg m "$mdl" --argjson r "$roles" '{backend: $cs, model: $m, roles: $r}')" >/dev/null
   done
 }
 
@@ -191,16 +190,12 @@ do_disable() {
 }
 
 do_enable() {
-  local node=$1 other h cs st seats there
+  local node=$1 h cs st seats
   shift
   [ $# -ge 1 ] || usage
-  other=$(other_node "$node")
-  # a login is never live on two nodes: check every home before touching any
+  # every home must have seats on this node before anything is touched
   for h in "$@"; do
-    seats=$(home_seats "$node" "$h")
-    [ -n "$seats" ] || die "$node has no seats for $h; create them in the Seats UI first (nothing was changed)"
-    there=$(home_seats "$other" "$h" | awk -F'\t' '$2 != "stopped" {print $1}' | tr '\n' ' ')
-    [ -z "$there" ] || die "$h is on in $other (running: $there); disable it there first (nothing was changed)"
+    [ -n "$(home_seats "$node" "$h")" ] || die "$node has no seats for $h; create them in the Seats UI first (nothing was changed)"
   done
   refuse_if_busy "$node"
   [ "$dry" = 1 ] && say "(dry run: nothing is changed)"
