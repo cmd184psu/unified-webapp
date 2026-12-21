@@ -1255,6 +1255,9 @@ export const api = {
     send('POST', `/api/seats/managed/${enc(callsign)}/stop${node ? `?node=${enc(node)}` : ''}`, undefined, o),
   restartManagedSeat: (callsign: string, node = 'local', o?: FetchOptions): Promise<ManagedSeat> =>
     send('POST', `/api/seats/managed/${enc(callsign)}/restart${node ? `?node=${enc(node)}` : ''}`, undefined, o),
+  /** Gives a stopped seat a new callsign; its backend, session, role-list entries and Freebuff login follow it. */
+  renameManagedSeat: (callsign: string, to: string, node = 'local', o?: FetchOptions): Promise<ManagedSeat> =>
+    send('POST', `/api/seats/managed/${enc(callsign)}/rename${node ? `?node=${enc(node)}` : ''}`, { to, node }, o),
   /** Starts the seat’s Freebuff login in its own home and returns the URL the person opens. */
   startSeatLogin: (callsign: string, o?: FetchOptions): Promise<SeatLogin> =>
     send('POST', `/api/seats/managed/${enc(callsign)}/login`, {}, o),

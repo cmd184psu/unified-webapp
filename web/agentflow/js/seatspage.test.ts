@@ -368,4 +368,72 @@ test('a needs-attention seat terminal link opens a terminal tab', async () => {
   }
 });
 
+// Rename: the button asks for a new name in the shared prompt dialog and sends it through the
+// rename route; the list then shows the seat under that name. Nothing is sent when the prompt is
+// cancelled or the name is unchanged, and the API's refusal is shown as it is.
+function renameFixture(over: { prompt: (message: string, o?: any) => Promise<string | null>; rename: (cs: string, to: string, node?: string) => Promise<any> }) {
+  const host = new FakeEl('DIV');
+  let managed: any[] = [{ callsign: 'fb-3', node: 'local', provider: 'freebuff', backend: 'fb-3', profile: 'fb-3', session: 'fb-3', desired_state: 'stopped', state: 'stopped', status: 'stopped', needs_attention: false, terminal: 'termctl attach fb-3' }];
+  const prompts: { message: string; opts: any }[] = [];
+  const renames: string[] = [];
+  const page = new SeatsPage(asEl(host), {
+    seatTasks: async () => [],
+    createSeatTask: async () => { throw new Error('unused'); },
+    setSeatTaskState: async () => { throw new Error('unused'); },
+    deleteSeatTask: async () => { throw new Error('unused'); },
+    coordStatus: async () => status,
+    externalSeats: async () => [],
+    seatQueue: async (cs: string) => ({ callsign: cs, text: '' }),
+    nudgeSeat: async (cs: string) => ({ nudged: cs }),
+    coordRun: async () => status.last_run!,
+    managedSeats: async () => managed,
+    promptName: async (message: string, opts?: any) => { prompts.push({ message, opts }); return over.prompt(message, opts); },
+    renameManagedSeat: async (cs: string, to: string, node?: string) => {
+      renames.push(`${cs}>${to}@${node}`);
+      const out = await over.rename(cs, to, node);
+      managed = managed.map((m) => (m.callsign === cs ? { ...m, callsign: to, backend: to, profile: to, session: to } : m));
+      return out;
+    },
+  } as any);
+  const role = (name: string) => findAll(host, (e) => e.getAttribute('data-role') === name);
+  return { host, page, prompts, renames, role };
+}
+
+test('Rename asks for a name in the prompt, sends it, and the list shows the new name', async () => {
+  const f = renameFixture({ prompt: async () => 'fb-3a', rename: async (_cs, to) => ({ callsign: to }) });
+  await f.page.load();
+  eq(f.role('managed-rename').length, 1, 'each managed seat has a Rename button');
+  f.role('managed-rename')[0].click();
+  await flush();
+  eq(f.prompts.length, 1);
+  eq(f.prompts[0].opts.defaultValue, 'fb-3', 'the prompt starts from the current name');
+  eq(f.prompts[0].opts.title, 'Rename seat');
+  eq(f.renames.join(','), 'fb-3>fb-3a@local');
+  const rows = f.role('managed-seat');
+  eq(rows.length, 1);
+  eq(rows[0].getAttribute('data-seat'), 'fb-3a', 'the row now carries the new name');
+  ok(f.host.textContent.includes('fb-3 renamed to fb-3a'), f.host.textContent);
+});
+
+test('Rename sends nothing when the prompt is cancelled, left blank or unchanged', async () => {
+  for (const answer of [null, '', '   ', 'fb-3']) {
+    const f = renameFixture({ prompt: async () => answer, rename: async () => { throw new Error('must not be called'); } });
+    await f.page.load();
+    f.role('managed-rename')[0].click();
+    await flush();
+    eq(f.prompts.length, 1, `prompt shown for ${JSON.stringify(answer)}`);
+    eq(f.renames.length, 0, `no rename for ${JSON.stringify(answer)}`);
+    eq(f.role('managed-seat')[0].getAttribute('data-seat'), 'fb-3');
+  }
+});
+
+test('Rename shows the refusal from the server and keeps the old name', async () => {
+  const f = renameFixture({ prompt: async () => 'fb-3a', rename: async () => { throw new Error('seat "fb-3" is running: stop the seat first'); } });
+  await f.page.load();
+  f.role('managed-rename')[0].click();
+  await flush();
+  ok(f.host.textContent.includes('stop the seat first'), f.host.textContent);
+  eq(f.role('managed-msg').length, 1);
+});
+
 void run('agentflow-seatspage');

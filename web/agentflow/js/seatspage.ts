@@ -4,7 +4,7 @@
 // decisions with a "Dry run now" button. Managed seats (D1-D7) are listed alongside, with
 // state, current stage, lifecycle actions and Open terminal. Text goes through h().
 
-import { copyText, openModal, type ModalHandle } from '@shared';
+import { copyText, openModal, promptDialog, type ModalHandle } from '@shared';
 import { api, type CoordReport, type ExternalSeat, type ManagedSeat, seatTerminalURL, peerSeatTerminalURL } from './api.js';
 import { h, replace } from './dom.js';
 import { elapsedText } from './plan-view.js';
@@ -23,6 +23,8 @@ export type SeatsPageDeps = Partial<typeof api> & {
   copyText?: (text: string) => Promise<boolean>;
   /** Milliseconds between polls of a login in progress. */
   loginPollMs?: number;
+  /** Asks for a line of text in a dialog and resolves it, or null when cancelled; the page default is the shared promptDialog. */
+  promptName?: (message: string, opts?: { title?: string; defaultValue?: string; confirmLabel?: string }) => Promise<string | null>;
 };
 
 function seatState(s: ExternalSeat): string {
@@ -240,6 +242,7 @@ export class SeatsPage {
     children.push(h('button', { text: 'Start', attrs: { type: 'button', 'data-role': 'managed-start' }, on: { click: () => void this.startManaged(s.callsign) } }));
     children.push(h('button', { text: 'Stop', attrs: { type: 'button', 'data-role': 'managed-stop' }, on: { click: () => void this.stopManaged(s.callsign) } }));
     children.push(h('button', { text: 'Restart', attrs: { type: 'button', 'data-role': 'managed-restart' }, on: { click: () => void this.restartManaged(s.callsign) } }));
+    children.push(h('button', { text: 'Rename', attrs: { type: 'button', 'data-role': 'managed-rename' }, on: { click: () => void this.renameManaged(s.callsign) } }));
     children.push(h('button', { text: 'Edit', attrs: { type: 'button', 'data-role': 'managed-edit' }, on: { click: () => { if (isEditing) this.editing.delete(s.callsign); else this.editing.add(s.callsign); void this.load(); } } }));
     children.push(h('button', { text: 'Delete', attrs: { type: 'button', 'data-role': 'managed-delete' }, on: { click: () => void this.deleteManaged(s.callsign) } }));
     children.push(h('button', { text: 'Open terminal', attrs: { type: 'button', 'data-role': 'managed-open-terminal' }, on: { click: () => this.openTerminal(s) } }));
@@ -372,6 +375,19 @@ export class SeatsPage {
     const fn = this.deps.restartManagedSeat;
     if (!fn) return;
     try { await fn(callsign, 'local'); this.managedMsg = `${callsign} restarted`; }
+    catch (err) { this.managedMsg = err instanceof Error ? err.message : String(err); }
+    await this.load();
+  }
+
+  /** Rename asks for the new name in the shared prompt dialog and sends it; a stopped seat keeps its login. */
+  private async renameManaged(callsign: string): Promise<void> {
+    const fn = this.deps.renameManagedSeat;
+    if (!fn) return;
+    const ask = this.deps.promptName ?? promptDialog;
+    const answer = await ask(`New name for ${callsign}:`, { title: 'Rename seat', defaultValue: callsign, confirmLabel: 'Rename' });
+    const to = (answer ?? '').trim();
+    if (!to || to === callsign) return;
+    try { await fn(callsign, to, 'local'); this.managedMsg = `${callsign} renamed to ${to}`; }
     catch (err) { this.managedMsg = err instanceof Error ? err.message : String(err); }
     await this.load();
   }
