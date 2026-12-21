@@ -4,7 +4,7 @@ Written 2026-12-20. Scope of v0.1 is bug fixes only. Everything here is somethin
 
 ## Releases
 
-- **An effort with overridden tasks does not release.** `completeRelease` (engine/release.go) refuses any effort with a task the operator overrode or skipped, because that task has no passing attempt. Marking the task with the `deliver` action avoids the block. There is no way yet for the operator to confirm and release anyway. A design for one (a recorded confirmation) was written up but not built. Not tracked as a fix; a design decision for the owner.
+- **An effort with overridden tasks does not release:** the operator can accept them with `POST /api/projects/<slug>/efforts/<id>/release/accept-overrides` and a reason.
 - **A release into a checked-out branch needs a clean checkout.** AF advances a checked-out release branch like a pull would. If that working copy has edited tracked files the release stays blocked and says which path. The release resumes by itself within one reconcile tick (60 seconds by default) of the checkout being cleaned. The AF clone of a project is a normal working copy; anything that edits tracked files there (including a seat started in it) can block releases. Fixed so far: sync of a checked-out branch (commit 869496a4).
 
 ## Seats
