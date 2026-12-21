@@ -71,7 +71,7 @@ func TestNativeReleaseFromApprovedFRD(t *testing.T) {
 		runner.Step{Reply: reviewPass},
 		runner.Step{Reply: acceptOK},
 		runner.Step{Reply: acceptOK, Edit: func(r runner.Request) error {
-			if r.Model != "m3" {
+			if r.Model != "m2" {
 				return fmt.Errorf("release reviewer model is %s", r.Model)
 			}
 			for _, name := range []string{"a.txt", "target.txt"} {

@@ -473,8 +473,8 @@ func (e *Engine) advancePreparedRelease(ctx context.Context, p store.Project, ef
 	return e.finishRelease(ctx, p, ef)
 }
 
-// Release review is a fresh session. Exclude models that performed work and
-// prefer a model from a family that did not participate in implementation.
+// Release review is a fresh session. The release reviewer is the first eligible
+// candidate in the reviewer role list whose family did not author the effort.
 func (e *Engine) pickReleaseReviewer(ctx context.Context, p store.Project, effort int64, avoid string) (Pick, bool, error) {
 	v, err := e.newView(ctx)
 	if err != nil {
@@ -515,9 +515,7 @@ func (e *Engine) pickReleaseReviewer(ctx context.Context, p store.Project, effor
 			}
 		}
 	}
-	// Preference: another family; with AllowSameFamilyReview, a different model of
-	// the same family; and only then, as a last resort, the author model itself.
-	var sameFamily, authorModel, tried, independent Pick
+	var sameFamily, authorModel Pick
 	availableLater := false
 	for _, c := range v.candidates("reviewer", p.Slug) {
 		if (authors[c.Model] && !p.AllowSameFamilyReview) || skipReason(v, p, c, false) != "" {
@@ -529,26 +527,20 @@ func (e *Engine) pickReleaseReviewer(ctx context.Context, p store.Project, effor
 		}
 		pick := Pick{Backend: c.Backend, Model: c.Model}
 		if avoided(avoid, avoidKey(c.Backend, c.Model)) {
-			if tried.Model == "" {
-				tried = pick
-			}
-		} else if !avoidedFamilies[fams.Of(c.Backend, c.Model)] {
-			return pick, false, nil
-		} else if !authorFamilies[fams.Of(c.Backend, c.Model)] {
-			// A family that only reviewed tasks still did not author them.
-			if independent.Model == "" {
-				independent = pick
-			}
-		} else if authors[c.Model] {
-			if authorModel.Model == "" {
-				authorModel = pick
-			}
-		} else if sameFamily.Model == "" {
-			sameFamily = pick
+			continue
 		}
-	}
-	if independent.Model != "" {
-		return independent, false, nil
+		if !authorFamilies[fams.Of(c.Backend, c.Model)] {
+			return pick, false, nil
+		}
+		if p.AllowSameFamilyReview {
+			if authors[c.Model] {
+				if authorModel.Model == "" {
+					authorModel = pick
+				}
+			} else if sameFamily.Model == "" {
+				sameFamily = pick
+			}
+		}
 	}
 	if p.AllowSameFamilyReview {
 		if sameFamily.Model != "" {
@@ -558,7 +550,7 @@ func (e *Engine) pickReleaseReviewer(ctx context.Context, p store.Project, effor
 			return authorModel, false, nil
 		}
 	}
-	return tried, availableLater, nil
+	return Pick{}, availableLater, nil
 }
 
 func (e *Engine) releasePlanForStage(ctx context.Context, st model.Stage) (releasePlan, error) {

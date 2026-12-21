@@ -32,7 +32,6 @@ Written 2026-12-20. Scope of v0.1 is bug fixes only. Everything here is somethin
 - **Generated web bundles are tracked in git** in this repository (bundle.js, shared.css and similar). The rule is never to commit generated files; deploy hides three of them with skip-worktree in the install checkout. Untracking them is not done.
 - **Some files are not gofmt-clean** from before v0.1 (engine/clean.go, seats.go, store/seat_rest.go and test). They were left alone to keep diffs small.
 - **The full engine test package takes about 20 minutes.** One test, TestMergeExecutorDroppedLinesEngine, takes about 7 seconds alone but can exceed its 20-second wait during a full run on a busy machine (seen once, passes alone every time); treat a single failure of it as a flake and re-run it alone.
-- **The release reviewer is the first backend in the role list whose family took no part in the effort, however weak.** With DeepSeek workers and a Beam task reviewer, that was `kilo` (context full on a large diff) then `opencode-free` (rate limit); two infrastructure failures block the release for good (UNIFIED-193 covers the re-review rule). Keep a strong third-family seat (`fb-4d`, Solar Pro 4) ahead of the weak backends in the reviewer list. Setting a seat's model is by `/model` in its terminal and is saved in the home's settings, so AF should choose the model whenever it engages a seat for an effort.
 
 ## Fixed during the v0.1 work (for the record)
 
