@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -19,6 +21,10 @@ type Screens interface {
 	Capture(ctx context.Context, session string, lines int) (string, error)
 	Nudge(ctx context.Context, session string, prof seat.Profile) error
 	ProfileNamed(ctx context.Context, name string) (seat.Profile, error)
+	// SetModel claims the seat for an approved model family and reports the result.
+	SetModel(ctx context.Context, session string, prof seat.Profile, family string) (seat.EnsureResult, error)
+	// CurrentModel reads the banner and approved family from a capture only; it types nothing.
+	CurrentModel(ctx context.Context, session string, prof seat.Profile) (banner, family string, err error)
 }
 
 // SeatState is what the watcher knows about one hand-run seat.
@@ -225,6 +231,76 @@ func (w *Watcher) NudgeNowResult(ctx context.Context, callsign string) (seat.Nud
 
 // ErrUnknownSeat: no configured seat has that callsign (or it has no session).
 var ErrUnknownSeat = errors.New("coord: no such seat")
+
+// ErrSeatBusy: the seat has a task in its queue file; it must not be flipped mid-stage (R6).
+var ErrSeatBusy = errors.New("coord: the seat has a task in its queue file")
+
+// ModelResult is what Watcher.SetModel did: the seat, the approved family, the banner after
+// the flip, and the steps and attempts it took.
+type ModelResult struct {
+	Callsign string `json:"callsign"`
+	Family   string `json:"family"`
+	Banner   string `json:"banner"`
+	Steps    int    `json:"steps"`
+	Attempts int    `json:"attempts"`
+}
+
+// stageBlockRE matches an agentflow stage block in a seat's queue file.
+var stageBlockRE = regexp.MustCompile(`(?m)^<!-- agentflow stage \d+ begin -->`)
+
+// seatBusy reports whether the seat's queue file holds a task: a CURRENT TASK section or an
+// agentflow stage block.
+func (w *Watcher) seatBusy(callsign string) bool {
+	if w.Cfg == nil || strings.TrimSpace(w.Cfg.QueueDir) == "" {
+		return false
+	}
+	b, err := os.ReadFile(filepath.Join(w.Cfg.QueueDir, callsign+".md"))
+	if err != nil {
+		return false
+	}
+	text := string(b)
+	return strings.Contains(text, "## CURRENT TASK:") || stageBlockRE.MatchString(text)
+}
+
+// SetModel flips an idle seat to the approved model of family. Its seat lookup and profile are
+// the same as NudgeNowResult's (ErrUnknownSeat when there is none). It returns
+// seat.ErrModelNotApproved when family is not approved, ErrSeatBusy while the seat has a task
+// in its queue file (R6), and seat.ErrHalted when a halt text shows; nothing is typed then.
+func (w *Watcher) SetModel(ctx context.Context, callsign, family string) (ModelResult, error) {
+	s, ok := w.Cfg.seat(callsign)
+	if !ok || s.Session == "" {
+		return ModelResult{}, ErrUnknownSeat
+	}
+	prof := w.profile(ctx, s)
+	approved := false
+	for _, m := range seat.ApprovedModels(prof) {
+		if m.Family == family && strings.TrimSpace(m.Entry) != "" {
+			approved = true
+			break
+		}
+	}
+	if !approved {
+		return ModelResult{}, seat.ErrModelNotApproved
+	}
+	if w.seatBusy(callsign) {
+		return ModelResult{}, ErrSeatBusy
+	}
+	res, err := w.Screens.SetModel(ctx, s.Session, prof, family)
+	if err != nil {
+		return ModelResult{}, err
+	}
+	return ModelResult{Callsign: callsign, Family: family, Banner: res.Banner, Steps: res.Steps, Attempts: res.Attempts}, nil
+}
+
+// CurrentModel reports the seat's banner and the approved family its entry names, from a
+// capture only (it types nothing). ErrUnknownSeat when there is no such seat or session.
+func (w *Watcher) CurrentModel(ctx context.Context, callsign string) (banner, family string, err error) {
+	s, ok := w.Cfg.seat(callsign)
+	if !ok || s.Session == "" {
+		return "", "", ErrUnknownSeat
+	}
+	return w.Screens.CurrentModel(ctx, s.Session, w.profile(ctx, s))
+}
 
 func lastLines(s string, n int) string {
 	var kept []string

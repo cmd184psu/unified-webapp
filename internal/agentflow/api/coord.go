@@ -31,6 +31,8 @@ func (a *API) registerCoord(mux muxer) {
 	mux.HandleFunc("POST /api/seats/external/{callsign}/pause", a.pauseSeat)
 	mux.HandleFunc("GET /api/seats/{callsign}/queue", a.seatQueue)
 	mux.HandleFunc("POST /api/seats/{callsign}/nudge", a.seatNudge)
+	mux.HandleFunc("POST /api/seats/{callsign}/model", a.seatSetModel)
+	mux.HandleFunc("GET /api/seats/{callsign}/model", a.seatCurrentModel)
 	mux.HandleFunc("GET /api/seat/{callsign}/next", a.remoteSeatNext)
 	mux.HandleFunc("POST /api/seat/{callsign}/ack", a.remoteSeatAck)
 	mux.HandleFunc("POST /api/seat/{callsign}/blocked", a.remoteSeatBlocked)
@@ -315,6 +317,64 @@ func (a *API) seatNudge(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 	default:
 		writeJSON(w, http.StatusOK, map[string]string{"nudged": r.PathValue("callsign")})
+	}
+}
+
+// seatSetModel is POST /api/seats/{callsign}/model {"family": "beam"}: claim the idle seat
+// for an approved model family. 409 in dry-run mode, while a halt text shows, or while the
+// seat has a task in its queue file; nothing is typed then.
+func (a *API) seatSetModel(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.coordOn(w)
+	if !ok {
+		return
+	}
+	if s.Cfg.DryRun {
+		writeJSON(w, http.StatusConflict, errorBody{Error: "the coordinator is in dry-run mode: nothing is typed"})
+		return
+	}
+	var body struct {
+		Family string `json:"family"`
+	}
+	if !decodeBody(w, r, &body, false) {
+		return
+	}
+	res, err := s.Watch.SetModel(r.Context(), r.PathValue("callsign"), body.Family)
+	switch {
+	case errors.Is(err, coord.ErrUnknownSeat):
+		writeJSON(w, http.StatusNotFound, errorBody{Error: "no such seat, or it has no session"})
+	case errors.Is(err, seat.ErrModelNotApproved):
+		writeJSON(w, http.StatusBadRequest, errorBody{Error: "the model family is not approved: " + body.Family})
+	case errors.Is(err, coord.ErrSeatBusy):
+		writeJSON(w, http.StatusConflict, errorBody{Error: "the seat has a task in its queue file: only an idle seat is flipped"})
+	case errors.Is(err, seat.ErrHalted):
+		writeJSON(w, http.StatusConflict, errorBody{Error: "the seat's screen shows a halt text: the owner must act"})
+	case errors.Is(err, seat.ErrSeatUnresponsive):
+		writeJSON(w, http.StatusServiceUnavailable, errorBody{Error: err.Error()})
+	case errors.Is(err, seat.ErrModelUnconfirmed), errors.Is(err, seat.ErrModelNotInMenu):
+		writeJSON(w, http.StatusBadGateway, errorBody{Error: err.Error()})
+	case err != nil:
+		writeErr(w, err)
+	default:
+		writeJSON(w, http.StatusOK, res)
+	}
+}
+
+// seatCurrentModel is GET /api/seats/{callsign}/model: the seat's banner and the approved
+// family its entry names, from a capture only (it types nothing).
+func (a *API) seatCurrentModel(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.coordOn(w)
+	if !ok {
+		return
+	}
+	cs := r.PathValue("callsign")
+	banner, family, err := s.Watch.CurrentModel(r.Context(), cs)
+	switch {
+	case errors.Is(err, coord.ErrUnknownSeat):
+		writeJSON(w, http.StatusNotFound, errorBody{Error: "no such seat, or it has no session"})
+	case err != nil:
+		writeErr(w, err)
+	default:
+		writeJSON(w, http.StatusOK, map[string]string{"callsign": cs, "banner": banner, "family": family})
 	}
 }
 
