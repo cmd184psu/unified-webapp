@@ -10,10 +10,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 )
@@ -43,6 +46,9 @@ type Adapter struct {
 	HTTP *http.Client
 	// MaxTurns bounds the model calls of one run; zero uses DefaultMaxTurns.
 	MaxTurns int
+	// Heartbeat is how often a lasting runner state is repeated as a heartbeat
+	// event; zero uses DefaultHeartbeat. It never cancels or retries anything.
+	Heartbeat time.Duration
 }
 
 var _ runner.Runner = (*Adapter)(nil)
@@ -64,6 +70,12 @@ func (a *Adapter) key(req runner.Request) string {
 	return key
 }
 
+// DefaultHeartbeat is the interval between heartbeat events of a lasting state.
+const DefaultHeartbeat = 30 * time.Second
+
+// deltaBatchInterval is the shortest gap between two delta event writes.
+const deltaBatchInterval = time.Second
+
 type run struct {
 	a      *Adapter
 	req    runner.Request
@@ -71,11 +83,28 @@ type run struct {
 	events *os.File
 	res    runner.Result
 	usage  runner.Usage
+
+	mu               sync.Mutex
+	state            string
+	stateSince       time.Time
+	stateDetail      string
+	tokens           int
+	pendingReasoning strings.Builder
+	pendingText      strings.Builder
+	lastDelta        time.Time
+	stateCh          chan struct{}
+	stopCh           chan struct{}
 }
 
 // emit records one event: in the result, in events.jsonl and to OnEvent. Text
 // is redacted of the key first.
 func (r *run) emit(typ string, v map[string]any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.emitLocked(typ, v)
+}
+
+func (r *run) emitLocked(typ string, v map[string]any) {
 	if v == nil {
 		v = map[string]any{}
 	}
@@ -91,6 +120,162 @@ func (r *run) emit(typ string, v map[string]any) {
 	if r.req.OnEvent != nil {
 		r.req.OnEvent(ev)
 	}
+}
+
+// setState emits a state event when the state changes. A new state resets the
+// heartbeat clock.
+func (r *run) setState(state, detail string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.setStateLocked(state, detail)
+}
+
+func (r *run) setStateLocked(state, detail string) {
+	if r.state == state {
+		r.stateDetail = detail
+		return
+	}
+	r.state = state
+	r.stateSince = time.Now()
+	r.stateDetail = detail
+	r.emitLocked("state", map[string]any{
+		"state":  state,
+		"since":  r.stateSince.UTC().Format(time.RFC3339),
+		"detail": detail,
+	})
+	select {
+	case r.stateCh <- struct{}{}:
+	default:
+	}
+}
+
+func (r *run) clearState() {
+	r.mu.Lock()
+	r.state = ""
+	r.stateDetail = ""
+	r.mu.Unlock()
+}
+
+// firstByte moves the state to receiving when the first byte of a reply arrives.
+func (r *run) firstByte() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.state != "receiving" {
+		r.setStateLocked("receiving", fmt.Sprintf("%d tokens", r.tokens))
+	}
+}
+
+// addDelta counts an arriving token piece and queues its delta event, writing
+// at most one batch per deltaBatchInterval.
+func (r *run) addDelta(kind, text string) {
+	if text == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.state == "receiving" {
+		r.tokens++
+		r.stateDetail = fmt.Sprintf("%d tokens", r.tokens)
+	}
+	if kind == "reasoning" {
+		r.pendingReasoning.WriteString(text)
+	} else {
+		r.pendingText.WriteString(text)
+	}
+	now := time.Now()
+	if r.lastDelta.IsZero() || now.Sub(r.lastDelta) >= deltaBatchInterval {
+		r.lastDelta = now
+		r.flushDeltasLocked()
+	}
+}
+
+func (r *run) flushDeltas() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.flushDeltasLocked()
+}
+
+func (r *run) flushDeltasLocked() {
+	if r.pendingReasoning.Len() > 0 {
+		text := r.pendingReasoning.String()
+		r.pendingReasoning.Reset()
+		r.emitLocked("reasoning_delta", map[string]any{"text": text})
+	}
+	if r.pendingText.Len() > 0 {
+		text := r.pendingText.String()
+		r.pendingText.Reset()
+		r.emitLocked("text_delta", map[string]any{"text": text})
+	}
+}
+
+// startHeartbeat repeats the current state as a heartbeat event with its
+// elapsed time. The returned function stops the goroutine.
+func (r *run) startHeartbeat() func() {
+	interval := r.a.Heartbeat
+	if interval <= 0 {
+		interval = DefaultHeartbeat
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			r.mu.Lock()
+			state := r.state
+			since := r.stateSince
+			r.mu.Unlock()
+			if state == "" {
+				select {
+				case <-r.stopCh:
+					return
+				case <-r.stateCh:
+					continue
+				}
+			}
+			wait := interval - time.Since(since)
+			if wait < 0 {
+				wait = interval
+			}
+			timer := time.NewTimer(wait)
+			select {
+			case <-r.stopCh:
+				timer.Stop()
+				return
+			case <-r.stateCh:
+				timer.Stop()
+				continue
+			case <-timer.C:
+				r.mu.Lock()
+				if r.state != "" && r.state == state {
+					r.emitLocked("heartbeat", map[string]any{
+						"state":   r.state,
+						"since":   r.stateSince.UTC().Format(time.RFC3339),
+						"detail":  r.stateDetail,
+						"elapsed": time.Since(r.stateSince).Round(time.Millisecond).String(),
+					})
+				}
+				r.mu.Unlock()
+			}
+		}
+	}()
+	return func() {
+		close(r.stopCh)
+		<-done
+	}
+}
+
+// toolDetail names the tool and gives the first 200 characters of its command.
+func toolDetail(name, rawArgs string) string {
+	cmd := rawArgs
+	var args struct {
+		Command string `json:"command"`
+	}
+	if json.Unmarshal([]byte(rawArgs), &args) == nil && args.Command != "" {
+		cmd = args.Command
+	}
+	if len(cmd) > 200 {
+		cmd = cmd[:200]
+	}
+	return name + ": " + cmd
 }
 
 func sessionPath(stageDir string) string { return filepath.Join(stageDir, "session.json") }
@@ -117,7 +302,8 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 		return res, errors.New("openaiapi: events log: " + err.Error())
 	}
 	defer events.Close()
-	r := &run{a: a, req: req, key: a.key(req), events: events}
+	r := &run{a: a, req: req, key: a.key(req), events: events, stateCh: make(chan struct{}, 1), stopCh: make(chan struct{})}
+	stopHeartbeat := r.startHeartbeat()
 
 	var msgs []message
 	if req.SessionID != "" {
@@ -131,6 +317,9 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	msgs = append(msgs, message{Role: "user", Content: str(string(prompt))})
 
 	out, err := r.loop(ctx, &msgs, temp)
+	r.flushDeltas()
+	r.clearState()
+	stopHeartbeat()
 	r.res.SessionID = sessionID
 	if b, merr := json.Marshal(msgs); merr == nil {
 		_ = os.WriteFile(sessionPath(req.StageDir), b, 0o600)
@@ -174,9 +363,12 @@ func (r *run) loop(ctx context.Context, msgs *[]message, temp float64) (string, 
 			return "", err
 		}
 		r.emit("step_start", nil)
-		resp, err := r.a.complete(ctx, url, r.key, chatRequest{
-			Model: r.req.Model, Messages: *msgs, Tools: tools, Temperature: temp, TopP: 0.9,
-		})
+		r.setState("waiting_api", "request sent, waiting for the first byte")
+		sink := &streamSink{onFirst: r.firstByte, onDelta: r.addDelta}
+		resp, err := r.a.completeWith(ctx, url, r.key, chatRequest{
+			Model: r.req.Model, Messages: *msgs, Tools: tools, Temperature: temp, TopP: 0.9, Stream: true,
+		}, sink)
+		r.flushDeltas()
 		if err != nil {
 			return "", err
 		}
@@ -195,6 +387,7 @@ func (r *run) loop(ctx context.Context, msgs *[]message, temp float64) (string, 
 			r.emit("text", map[string]any{"text": content})
 		}
 		r.emit("step_finish", map[string]any{"reason": ch.FinishReason, "tokens": resp.Usage.TotalTokens})
+		r.setState("idle", "between steps")
 		if ch.FinishReason == "length" {
 			return "", &runner.Error{Class: runner.ErrContext, Tokens: resp.Usage.TotalTokens,
 				Msg: "the reply was cut off at the length limit (finish reason length)"}
@@ -209,12 +402,14 @@ func (r *run) loop(ctx context.Context, msgs *[]message, temp float64) (string, 
 		}
 		for _, tc := range ch.Message.ToolCalls {
 			r.emit("tool_use", map[string]any{"tool": tc.Function.Name, "text": tc.Function.Arguments})
+			r.setState("running_tool", toolDetail(tc.Function.Name, tc.Function.Arguments))
 			result := r.a.runTool(ctx, r.req, tc.Function.Name, tc.Function.Arguments)
 			if err := ctx.Err(); err != nil {
 				return "", err
 			}
 			r.emit("tool_result", map[string]any{"tool": tc.Function.Name, "text": clip(result)})
 			*msgs = append(*msgs, message{Role: "tool", ToolCallID: tc.ID, Content: str(result)})
+			r.setState("idle", "between steps")
 		}
 	}
 	return "", &runner.Error{Class: runner.ErrTimeout, Msg: "turn limit reached without a final answer"}

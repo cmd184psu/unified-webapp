@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -131,10 +132,20 @@ func (a *Adapter) runTool(ctx context.Context, req runner.Request, name, rawArgs
 		cctx, cancel := context.WithTimeout(ctx, bashTimeout)
 		defer cancel()
 		var code int
-		var o string
-		o, code, err = a.Exec(cctx, req, args.Command)
-		if err == nil {
-			out = fmt.Sprintf("%s\nexit %d", clip(o), code)
+		var outPayload string
+		var execErr error
+		outPayload, code, execErr = a.Exec(cctx, req, args.Command)
+		switch {
+		case execErr == nil:
+			out = fmt.Sprintf("%s\nexit %d", clip(outPayload), code)
+		case ctx.Err() != nil:
+			return ""
+		case errors.Is(execErr, exec.ErrWaitDelay):
+			// The command exited but a child process still holds a pipe open;
+			// return what was read and tell the model.
+			out = fmt.Sprintf("%s\nexit %d\nchild process kept the pipe open", clip(outPayload), code)
+		default:
+			return "error: " + execErr.Error()
 		}
 	default:
 		return "error: unknown tool " + name

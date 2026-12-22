@@ -2,10 +2,13 @@ package agentflow
 
 import (
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 )
@@ -48,5 +51,22 @@ func TestShellExecWorkerWritesAndReaderCannot(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(rwt, "made.txt")); err == nil {
 		t.Error("read-only role's file exists")
+	}
+}
+
+// A command that leaves a background child holding its output pipe returns what it printed, with
+// exec.ErrWaitDelay, instead of waiting for the child (UNIFIED-200, R6).
+func TestShellExecReturnsWhenAChildHoldsThePipe(t *testing.T) {
+	old := shellWaitDelay
+	shellWaitDelay = 200 * time.Millisecond
+	defer func() { shellWaitDelay = old }()
+	run, _ := shellFixture(t, "worker")
+	start := time.Now()
+	out, code, err := run("sleep 20 & echo started")
+	if !errors.Is(err, exec.ErrWaitDelay) || code != 0 || !strings.Contains(out, "started") {
+		t.Fatalf("out=%q code=%d err=%v, want the output and exec.ErrWaitDelay", out, code, err)
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Fatalf("took %s: the command waited for the child", time.Since(start))
 	}
 }

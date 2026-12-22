@@ -4,14 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 )
@@ -621,6 +625,145 @@ func TestOllamaBackendUsesTheV1EndpointWithoutAKey(t *testing.T) {
 	}
 }
 
+func mustJSON(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+// A streamed reply assembles into the same response as the non-streaming body.
+func TestCompleteStreamsAndAssembles(t *testing.T) {
+	var got []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var m map[string]any
+		_ = json.Unmarshal(body, &m)
+		got = append(got, m)
+		if m["stream"] == true {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fl, _ := w.(http.Flusher)
+			chunks := []any{
+				map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"role": "assistant", "reasoning_content": "think "}}}},
+				map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"reasoning_content": "more"}}}},
+				map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": "Hel"}}}},
+				map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": "lo"}}}},
+				map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": "c1", "type": "function", "function": map[string]any{"name": "read", "arguments": `{"pa`}}}}}}},
+				map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"tool_calls": []any{map[string]any{"index": 0, "function": map[string]any{"arguments": `th":"a.txt"}`}}}}}}},
+				map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "tool_calls"}}},
+				map[string]any{"choices": []any{}, "usage": map[string]any{"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18}},
+			}
+			for _, c := range chunks {
+				_, _ = io.WriteString(w, "data: "+mustJSON(c)+"\n\n")
+				if fl != nil {
+					fl.Flush()
+				}
+			}
+			_, _ = io.WriteString(w, "data: [DONE]\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		b, _ := json.Marshal(map[string]any{
+			"choices": []any{map[string]any{
+				"index": 0, "finish_reason": "tool_calls",
+				"message": map[string]any{"role": "assistant", "content": "Hello", "reasoning_content": "think more",
+					"tool_calls": []any{map[string]any{"id": "c1", "type": "function", "function": map[string]any{"name": "read", "arguments": `{"path":"a.txt"}`}}}},
+			}},
+			"usage": map[string]any{"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18},
+		})
+		_, _ = w.Write(b)
+	}))
+	defer srv.Close()
+	a := &Adapter{HTTP: srv.Client()}
+	url := srv.URL + "/v1/chat/completions"
+	streamed, err := a.complete(context.Background(), url, "k", chatRequest{Model: "m", Stream: true})
+	if err != nil {
+		t.Fatalf("streamed complete: %v", err)
+	}
+	plain, err := a.complete(context.Background(), url, "k", chatRequest{Model: "m"})
+	if err != nil {
+		t.Fatalf("plain complete: %v", err)
+	}
+	if !reflect.DeepEqual(streamed, plain) {
+		t.Errorf("streamed response differs from plain:\nstreamed: %s\nplain:    %s", mustJSON(streamed), mustJSON(plain))
+	}
+	if len(got) != 2 || got[0]["stream"] != true {
+		t.Errorf("first request did not ask for streaming: %v", got)
+	}
+	so, _ := got[0]["stream_options"].(map[string]any)
+	if so["include_usage"] != true {
+		t.Errorf("stream_options = %v, want include_usage true", got[0]["stream_options"])
+	}
+	if got[1]["stream"] == true {
+		t.Errorf("non-streaming request asked for streaming: %v", got[1])
+	}
+}
+
+// A stream that stops before [DONE] and before a finish_reason is unreachable.
+func TestStreamCutOffIsUnreachable(t *testing.T) {
+	payload := "data: " + mustJSON(map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": "partial"}}}}) + "\n\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, payload)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+	}))
+	defer srv.Close()
+	a := &Adapter{HTTP: srv.Client()}
+	_, err := a.complete(context.Background(), srv.URL+"/v1/chat/completions", "k", chatRequest{Model: "m", Stream: true})
+	var re *runner.Error
+	if !errors.As(err, &re) || re.Class != runner.ErrUnreachable {
+		t.Fatalf("err = %v, want runner.Error unreachable", err)
+	}
+	if !strings.Contains(re.Error(), fmt.Sprintf("%d bytes", len(payload))) {
+		t.Errorf("error %q does not carry the byte count %d", re.Error(), len(payload))
+	}
+}
+
+// A backend that answers a stream request with HTTP 400 mentioning stream is
+// retried once without streaming, and the host is not streamed again.
+func TestStreamUnsupportedFallsBack(t *testing.T) {
+	var mu sync.Mutex
+	streamAttempts, plainAttempts := 0, 0
+	var streamFlags []any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var m map[string]any
+		_ = json.Unmarshal(body, &m)
+		mu.Lock()
+		streamFlags = append(streamFlags, m["stream"])
+		if m["stream"] == true {
+			streamAttempts++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"message":"stream is not supported by this backend"}}`)
+			return
+		}
+		plainAttempts++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(text("ok", "stop").body))
+	}))
+	defer srv.Close()
+	a := &Adapter{HTTP: srv.Client()}
+	url := srv.URL + "/v1/chat/completions"
+	for i := 0; i < 2; i++ {
+		resp, err := a.complete(context.Background(), url, "k", chatRequest{Model: "m", Stream: true})
+		if err != nil {
+			t.Fatalf("call %d: %v", i+1, err)
+		}
+		if resp.Choices[0].Message.Content == nil || *resp.Choices[0].Message.Content != "ok" {
+			t.Errorf("call %d: bad reply %+v", i+1, resp)
+		}
+	}
+	if streamAttempts != 1 || plainAttempts != 2 {
+		t.Errorf("stream attempts = %d, plain attempts = %d, want 1 and 2", streamAttempts, plainAttempts)
+	}
+	if len(streamFlags) != 3 {
+		t.Errorf("requests = %v, want 3", streamFlags)
+	}
+}
+
 // A backend may be stored with the full endpoint as its host (openrouter was
 // entered as .../api/v1/chat/completions); the path is not appended twice.
 func TestHostThatAlreadyNamesTheEndpointIsUsedAsIs(t *testing.T) {
@@ -632,5 +775,49 @@ func TestHostThatAlreadyNamesTheEndpointIsUsedAsIs(t *testing.T) {
 	}
 	if got := f.s.paths[0]; got != "/api/v1/chat/completions" {
 		t.Errorf("path = %q, want /api/v1/chat/completions", got)
+	}
+}
+
+// TestRunToolReturnsWhenChildHoldsPipe: a command that starts a background child holding stdout open and then exits
+// returns its output within the test's deadline, with a pipe note appended.
+func TestRunToolReturnsWhenChildHoldsPipe(t *testing.T) {
+	f := newFixture(t, toolCall("c1", "bash", `{"command":"/bin/sh -c 'echo hello; sleep 2 &'"}`), text("done", "stop"))
+	// Model the sandbox hook: Wait returns ErrWaitDelay when the command
+	// exited but a child still holds the output pipe.
+	f.a.Exec = func(ctx context.Context, req runner.Request, command string) (string, int, error) {
+		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
+		cmd.WaitDelay = 200 * time.Millisecond
+		out, err := cmd.CombinedOutput()
+		var ee *exec.ExitError
+		switch {
+		case err == nil:
+			return string(out), 0, nil
+		case errors.As(err, &ee):
+			return string(out), ee.ExitCode(), nil
+		}
+		return string(out), 0, err
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.a.Run(context.Background(), f.req("worker", "p"))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return while a child held the pipe open")
+	}
+	got := f.toolMessages(1)
+	if len(got) != 1 {
+		t.Fatalf("tool result = %d event, want 1", len(got))
+	}
+	if !strings.Contains(got[0], "hello") {
+		t.Errorf("result missing output: %q", got[0])
+	}
+	if !strings.Contains(got[0], "child process kept the pipe open") {
+		t.Errorf("pipe note missing: %q", got[0])
 	}
 }

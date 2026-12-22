@@ -6,12 +6,18 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/openaiapi"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/opencode"
 	"cmd184psu/unified-webapp/internal/agentflow/sandbox"
 )
+
+// shellWaitDelay is how long a command's output pipes may stay open after the command itself has
+// exited (a background child inherited them). The command's output so far is returned with
+// exec.ErrWaitDelay, which the native runner passes on to the model; no running command is cut short.
+var shellWaitDelay = 5 * time.Second
 
 // shellExec runs the shell commands of a direct-API stage in the same sandbox
 // opencode stages run in: the worktree is read-write only for the roles that
@@ -47,6 +53,7 @@ func shellExec(gd opencode.GitDirs, df opencode.DockerFor) openaiapi.ExecFunc {
 		if err != nil {
 			return "", 0, fmt.Errorf("sandbox: %w", err)
 		}
+		cmd.WaitDelay = shellWaitDelay
 		out, err := cmd.CombinedOutput()
 		var ee *exec.ExitError
 		switch {
