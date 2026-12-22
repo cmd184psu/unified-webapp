@@ -193,9 +193,12 @@ func Selected(rf RulingFile, files []string, am AreaMap) []Ruling {
 // Header builds the ruling header injected into a stage prompt. root is the
 // absolute path to the checkout root (worktree for attempt stages, repo path for
 // effort stages); rulingsFile is the setting value (relative to root, may be
-// empty = off). When the setting is empty or the file does not exist, Header
-// returns "". Otherwise it returns preamble + the selected rulings (id, topic,
-// ruling) + the full file path the agent can read for the rest.
+// empty = off). When the setting is empty, the file does not exist, or no
+// ruling applies to the task (none matches its files and none is tagged
+// "process"), Header returns "": a task the oracle has nothing to say about is
+// not told that an oracle exists, which only invites a hunt for it. Otherwise it
+// returns preamble + the selected rulings (id, topic, ruling) + the full file
+// path the agent can read for the rest.
 func Header(root, rulingsFile string, files []string, am AreaMap) string {
 	if rulingsFile == "" {
 		return ""
@@ -209,16 +212,15 @@ func Header(root, rulingsFile string, files []string, am AreaMap) string {
 		return ""
 	}
 	sel := Selected(rf, files, am)
+	if len(sel) == 0 {
+		return ""
+	}
 	var b strings.Builder
 	b.WriteString("## Rulings (the oracle) injected for this task\n\n")
 	b.WriteString(rf.Preamble)
 	b.WriteString("\n\nThe rulings below apply to this task; the full file is at ")
 	b.WriteString(full)
 	b.WriteString(" — read it for anything not listed.\n\n")
-	if len(sel) == 0 {
-		b.WriteString("_No ruling matches this task's files; only the process rulings above apply._\n\n")
-		return b.String()
-	}
 	b.WriteString("| id | topic | ruling |\n|---|---|---|\n")
 	for _, r := range sel {
 		b.WriteString(fmt.Sprintf("| %s | %s | %s |\n", r.ID, r.Topic, r.Ruling))

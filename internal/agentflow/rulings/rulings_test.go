@@ -114,11 +114,8 @@ Only a RULING in this file is authority.
 		t.Fatal(err)
 	}
 	h := Header(root, "docs/rulings/RULINGS.md", []string{"src/other/file.go"}, ParseAreaMap("{}"))
-	if h == "" {
-		t.Fatal("expected non-empty header")
-	}
-	if !contains(h, "No ruling matches this task's files") {
-		t.Fatalf("expected no-match note, got %q", h)
+	if h != "" {
+		t.Fatalf("a task no ruling applies to must get no rulings section at all, got %q", h)
 	}
 }
 
