@@ -71,7 +71,7 @@ func TestNativeReleaseFromApprovedFRD(t *testing.T) {
 		runner.Step{Reply: reviewPass},
 		runner.Step{Reply: acceptOK},
 		runner.Step{Reply: acceptOK, Edit: func(r runner.Request) error {
-			if r.Model != "m3" {
+			if r.Model != "m2" {
 				return fmt.Errorf("release reviewer model is %s", r.Model)
 			}
 			for _, name := range []string{"a.txt", "target.txt"} {
@@ -744,4 +744,341 @@ func TestPickReleaseReviewerSameFamilyBlocked(t *testing.T) {
 	if availableLater {
 		t.Fatalf("availableLater = true, want false (block, not wait)")
 	}
+}
+
+func TestReleaseReviewerPrefersListOrderOverUnusedFamily(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.start()
+	for _, fam := range []string{"deepseek", "beam", "third-family", "kilo"} {
+		if err := h.st.AddFamily(ctx, "t", fam); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.addBackend("ds", 5, false, false, "mds")
+	h.addBackend("bm", 5, false, false, "mbm")
+	h.addBackend("tf", 5, false, false, "mtf")
+	h.addBackend("kl", 5, false, false, "mkl")
+	for _, spec := range []struct {
+		backend, model, family string
+	}{
+		{"ds", "mds", "deepseek"},
+		{"bm", "mbm", "beam"},
+		{"tf", "mtf", "third-family"},
+		{"kl", "mkl", "kilo"},
+	} {
+		b, err := h.st.GetBackend(ctx, spec.backend)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range b.Models {
+			if b.Models[i].Model == spec.model {
+				b.Models[i].Family = spec.family
+			}
+		}
+		if err := h.eng.UpdateBackend(ctx, "t", b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.candidates("global", "", "reviewer", "bm/mbm", "tf/mtf", "kl/mkl")
+
+	f := h.dispProject("proj", "any", indep(1))
+	tk := f.tasks[0]
+	att, err := h.st.StartAttempt(ctx, tk.ID, model.AttemptNormal, "wt", "mds")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := h.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "worker", Backend: "ds", Model: "mds"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.FinishStage(ctx, ws.ID, OutcomePass, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := h.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "reviewer", Backend: "bm", Model: "mbm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.FinishStage(ctx, rs.ID, OutcomePass, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.FinishAttempt(ctx, att.ID, model.OutcomePassed, "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	p, err := h.st.GetProject(ctx, f.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pick, availableLater, err := h.eng.pickReleaseReviewer(ctx, p, f.effort, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if availableLater {
+		t.Fatalf("availableLater = true, want false")
+	}
+	if pick != (Pick{Backend: "bm", Model: "mbm"}) {
+		t.Fatalf("pick = %+v, want bm/mbm", pick)
+	}
+}
+
+func TestReleaseReviewerNeverPicksAuthorFamily(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.start()
+	for _, fam := range []string{"deepseek", "beam", "third-family", "kilo"} {
+		if err := h.st.AddFamily(ctx, "t", fam); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.addBackend("ds", 5, false, false, "mds")
+	h.addBackend("ds2", 5, false, false, "mds2")
+	h.addBackend("bm", 5, false, false, "mbm")
+	h.addBackend("tf", 5, false, false, "mtf")
+	h.addBackend("kl", 5, false, false, "mkl")
+	for _, spec := range []struct {
+		backend, model, family string
+	}{
+		{"ds", "mds", "deepseek"},
+		{"ds2", "mds2", "deepseek"},
+		{"bm", "mbm", "beam"},
+		{"tf", "mtf", "third-family"},
+		{"kl", "mkl", "kilo"},
+	} {
+		b, err := h.st.GetBackend(ctx, spec.backend)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range b.Models {
+			if b.Models[i].Model == spec.model {
+				b.Models[i].Family = spec.family
+			}
+		}
+		if err := h.eng.UpdateBackend(ctx, "t", b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.candidates("global", "", "reviewer", "ds/mds", "ds2/mds2", "bm/mbm", "tf/mtf", "kl/mkl")
+
+	f := h.dispProject("proj", "any", indep(1))
+	tk := f.tasks[0]
+	att, err := h.st.StartAttempt(ctx, tk.ID, model.AttemptNormal, "wt", "mds")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := h.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "worker", Backend: "ds", Model: "mds"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.FinishStage(ctx, ws.ID, OutcomePass, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := h.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "reviewer", Backend: "bm", Model: "mbm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.FinishStage(ctx, rs.ID, OutcomePass, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.FinishAttempt(ctx, att.ID, model.OutcomePassed, "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	p, err := h.st.GetProject(ctx, f.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.AllowSameFamilyReview = false
+	if err := h.st.UpdateProject(ctx, "t", p); err != nil {
+		t.Fatal(err)
+	}
+	p, _ = h.st.GetProject(ctx, f.slug)
+
+	pick, availableLater, err := h.eng.pickReleaseReviewer(ctx, p, f.effort, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pick != (Pick{Backend: "bm", Model: "mbm"}) {
+		t.Fatalf("pick = %+v, want bm/mbm (deepseek not chosen)", pick)
+	}
+	if availableLater {
+		t.Fatalf("availableLater = true, want false")
+	}
+}
+
+func TestReleaseReviewRetriesPastTwoInfraFailures(t *testing.T) {
+	ctx := context.Background()
+	fastPoll(t)
+	repo := t.TempDir()
+	gitT(t, repo, "init", "-q", "-b", "main")
+	writeFile(t, filepath.Join(repo, "README"), "start\n")
+	gitT(t, repo, "add", ".")
+	gitT(t, repo, "commit", "-qm", "initial")
+	gitT(t, repo, "switch", "-qc", releaseTestBranch)
+	writeFile(t, filepath.Join(repo, "target.txt"), "target-only\n")
+	gitT(t, repo, "add", ".")
+	gitT(t, repo, "commit", "-qm", "advance target")
+	gitT(t, repo, "switch", "-q", "main")
+
+	h := newHarness(t)
+	data := t.TempDir()
+	g, err := gitsvc.New(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.tweak = func(d *Deps) { d.Git, d.DataDir = g, data }
+	h.start()
+	f := seedPlanFix(t, h, repo)
+	h.eng.deps.Verify = testReleaseExecutor{eng: h.eng}
+	if _, err := f.st.ApproveDoc(ctx, "owner", f.effort, model.DocFRD, 1); err != nil {
+		t.Fatal(err)
+	}
+	f.standardPool()
+	f.candidates("global", "", "worker", "gpu/m1")
+	f.candidates("global", "", "reviewer", "gpu/m1", "gpu/m2", "gpu/m3")
+	p, err := f.st.GetProject(ctx, f.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.ReleaseBranch = releaseTestBranch
+	p.AllowSameFamilyReview = true
+	p.FeedbackCmds = []string{"test -r README"}
+	if err := f.st.UpdateProject(ctx, "owner", p); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.Script("planner", runner.Step{Reply: planReply})
+	f.fake.Script("compiler", runner.Step{Reply: compileOne})
+	f.fake.Script("worker", runner.Step{Reply: workerOK, Edit: func(r runner.Request) error {
+		return os.WriteFile(filepath.Join(r.Workdir, "a.txt"), []byte("from effort\n"), 0o644)
+	}})
+	f.fake.Script("reviewer",
+		runner.Step{Reply: reviewPass},
+		runner.Step{Reply: acceptOK},
+		runner.Step{ErrClass: runner.ErrContext, Err: errors.New("context full")},
+		runner.Step{ErrClass: runner.ErrRateLimit, Err: errors.New("rate limit")},
+		runner.Step{Reply: acceptOK},
+	)
+	logReleaseFailure(t, f.st, f.eng, f.effort)
+	f.startEngine()
+	if err := f.eng.SetYOLO(ctx, "owner", f.effort, true, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.eng.GeneratePlan(ctx, "owner", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(model.EffortComplete)
+	calls := f.fake.CallsFor("reviewer")
+	if got := len(calls); got != 5 {
+		t.Fatalf("reviewer calls = %d, want 5 (task review, acceptance, 3 release reviews)", got)
+	}
+	if calls[4].Request.Model != "m1" {
+		t.Fatalf("third release review ran on %s, want m1", calls[4].Request.Model)
+	}
+	r, _ := f.eng.ReleaseStatus(ctx, f.effort)
+	if r == nil || r.State == "blocked" {
+		t.Fatalf("release blocked: %+v", r)
+	}
+}
+
+func TestReleaseBlocksWhenNoReviewerLeftAfterInfraFailures(t *testing.T) {
+	ctx := context.Background()
+	fastPoll(t)
+	repo := t.TempDir()
+	gitT(t, repo, "init", "-q", "-b", "main")
+	writeFile(t, filepath.Join(repo, "README"), "start\n")
+	gitT(t, repo, "add", ".")
+	gitT(t, repo, "commit", "-qm", "initial")
+	gitT(t, repo, "switch", "-qc", releaseTestBranch)
+	writeFile(t, filepath.Join(repo, "target.txt"), "target-only\n")
+	gitT(t, repo, "add", ".")
+	gitT(t, repo, "commit", "-qm", "advance target")
+	gitT(t, repo, "switch", "-q", "main")
+
+	h := newHarness(t)
+	data := t.TempDir()
+	g, err := gitsvc.New(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.tweak = func(d *Deps) { d.Git, d.DataDir = g, data }
+	h.start()
+	f := seedPlanFix(t, h, repo)
+	h.eng.deps.Verify = testReleaseExecutor{eng: h.eng}
+	if _, err := f.st.ApproveDoc(ctx, "owner", f.effort, model.DocFRD, 1); err != nil {
+		t.Fatal(err)
+	}
+	f.standardPool()
+	f.candidates("global", "", "worker", "gpu/m1")
+	f.candidates("global", "", "reviewer", "gpu/m1", "gpu/m2", "gpu/m3")
+	p, err := f.st.GetProject(ctx, f.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.ReleaseBranch = releaseTestBranch
+	p.AllowSameFamilyReview = true
+	p.FeedbackCmds = []string{"test -r README"}
+	if err := f.st.UpdateProject(ctx, "owner", p); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.Script("planner", runner.Step{Reply: planReply})
+	f.fake.Script("compiler", runner.Step{Reply: compileOne})
+	f.fake.Script("worker", runner.Step{Reply: workerOK, Edit: func(r runner.Request) error {
+		return os.WriteFile(filepath.Join(r.Workdir, "a.txt"), []byte("from effort\n"), 0o644)
+	}})
+	f.fake.Script("reviewer",
+		runner.Step{Reply: reviewPass},
+		runner.Step{Reply: acceptOK},
+		runner.Step{ErrClass: runner.ErrContext, Err: errors.New("context full")},
+		runner.Step{ErrClass: runner.ErrRateLimit, Err: errors.New("rate limit")},
+		runner.Step{ErrClass: runner.ErrContext, Err: errors.New("context full")},
+	)
+	logReleaseFailure(t, f.st, f.eng, f.effort)
+	f.startEngine()
+	if err := f.eng.SetYOLO(ctx, "owner", f.effort, true, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.eng.GeneratePlan(ctx, "owner", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "release blocked", func() bool {
+		r, _ := f.eng.ReleaseStatus(ctx, f.effort)
+		return r != nil && r.State == "blocked" && strings.Contains(r.Reason, "No eligible release reviewer left:")
+	})
+	r, _ := f.eng.ReleaseStatus(ctx, f.effort)
+	if !strings.Contains(r.Reason, "gpu infra:context_full") || !strings.Contains(r.Reason, "gpu infra:rate_limit") {
+		t.Fatalf("block reason = %q", r.Reason)
+	}
+}
+
+func TestReleaseReviewVerdictFailureStillBlocks(t *testing.T) {
+	ctx := context.Background()
+	c := newChainRun(t, []string{"test -r README"}, chainDefs()[:1])
+	c.eng.deps.Verify = testReleaseExecutor{eng: c.eng}
+	c.frd()
+	if _, err := c.st.ApproveDoc(ctx, "owner", c.effort, model.DocFRD, 1); err != nil {
+		t.Fatal(err)
+	}
+	p, err := c.st.GetProject(ctx, c.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.ReleaseBranch = releaseTestBranch
+	p.AllowSameFamilyReview = true
+	if err := c.st.UpdateProject(ctx, "owner", p); err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, c.repo, "branch", releaseTestBranch)
+	for i := 0; i < 2; i++ {
+		if err := c.eng.noteEffort(ctx, SystemActor, eventReleaseGaps, c.effort, map[string]any{"round": i + 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.script(1, reviewPass, nil)
+	c.fake.Script("reviewer", runner.Step{Reply: acceptOK}, runner.Step{Reply: acceptGap})
+	logReleaseFailure(t, c.st, c.eng, c.effort)
+	c.run()
+	waitFor(t, "release blocked on review gap", func() bool {
+		r, _ := c.eng.ReleaseStatus(ctx, c.effort)
+		return r != nil && r.State == "blocked" && strings.Contains(r.Reason, "Release review did not pass")
+	})
 }
