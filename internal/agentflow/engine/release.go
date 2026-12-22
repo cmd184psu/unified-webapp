@@ -360,10 +360,17 @@ func (e *Engine) advancePreparedRelease(ctx context.Context, p store.Project, ef
 			}
 		}
 	}
-	retry := func(stages []model.Stage) bool {
+	verifyRetry := func(stages []model.Stage) bool {
 		return len(stages) == 0 || IsInfra(stages[len(stages)-1].Outcome) && infraRun(stages) < releaseStrikes
 	}
-	if retry(verifications) {
+	reviewRetry := func(stages []model.Stage) bool {
+		if len(stages) == 0 {
+			return true
+		}
+		last := stages[len(stages)-1].Outcome
+		return IsInfra(last) && last != OutcomeInfraCredential
+	}
+	if verifyRetry(verifications) {
 		if _, _, err := e.Submit(ctx, VerifyLane, store.StageSpec{Effort: ef.ID, Role: "verify", Backend: "verify", PromptRef: verifyRef, QueueHash: plan.QueueHash},
 			StagePayload{Project: p.Slug, Effort: ef.ID, QueueHash: plan.QueueHash}); err != nil {
 			return false, err
@@ -380,7 +387,7 @@ func (e *Engine) advancePreparedRelease(ctx context.Context, p store.Project, ef
 		check.Kind != "release_verify" || check.Report == nil || !reportOK(*check.Report) {
 		return block("Release verification did not pass. See stage " + strconv.FormatInt(verified.ID, 10) + " for details.")
 	}
-	if retry(reviews) {
+	if reviewRetry(reviews) {
 		// Release notes (D11) must be committed before the review stage is
 		// submitted, and never after cleanup removed the branch.
 		if err := e.writeReleaseNotes(ctx, p, ef); err != nil {
@@ -393,6 +400,13 @@ func (e *Engine) advancePreparedRelease(ctx context.Context, p store.Project, ef
 		if pick.Model == "" {
 			if availableLater {
 				return false, nil
+			}
+			if len(reviews) > 0 && IsInfra(reviews[len(reviews)-1].Outcome) {
+				pairs := make([]string, len(reviews))
+				for i, st := range reviews {
+					pairs[i] = st.Backend + " " + st.Outcome
+				}
+				return block("No eligible release reviewer left: " + strings.Join(pairs, ", ") + ".")
 			}
 			return block("Release needs an eligible reviewer who did not author its tasks.")
 		}
@@ -521,12 +535,12 @@ func (e *Engine) pickReleaseReviewer(ctx context.Context, p store.Project, effor
 		if (authors[c.Model] && !p.AllowSameFamilyReview) || skipReason(v, p, c, false) != "" {
 			continue
 		}
-		if skipReason(v, p, c, true) != "" {
-			availableLater = true
-			continue
-		}
 		pick := Pick{Backend: c.Backend, Model: c.Model}
 		if avoided(avoid, avoidKey(c.Backend, c.Model)) {
+			continue
+		}
+		if r := skipReason(v, p, c, true); r != "" {
+			availableLater = true
 			continue
 		}
 		if !authorFamilies[fams.Of(c.Backend, c.Model)] {
