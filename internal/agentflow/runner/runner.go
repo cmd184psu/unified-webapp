@@ -69,6 +69,9 @@ type Request struct {
 	Model   string
 	// Workdir is the directory the agent works in (the task worktree).
 	Workdir string
+	// Damaged, set for a stage that may only read, lists the files changed or deleted since it
+	// started. A runner that cannot confine its agent polls it and stops the agent.
+	Damaged func(context.Context) []string
 	// StageDir is the per-stage directory holding prompt.md, the frozen runner
 	// config and the agent's private home.
 	StageDir string

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -587,10 +588,41 @@ func (e *Engine) reviewEvidence(ctx context.Context, attempt int64) (string, err
 	}
 	for i := len(stages) - 1; i >= 0; i-- {
 		if st := stages[i]; st.Role == "verify" && len(st.Parsed) > 0 {
+			if short, ok := passedReport(st.Parsed); ok {
+				return "\n\n## Verify report (engine evidence)\n\n" + short, nil
+			}
 			return "\n\n## Verify report (engine evidence)\n\n```json\n" + string(st.Parsed) + "\n```\n", nil
 		}
 	}
 	return "", nil
+}
+
+// passedReport says a verification that passed in a few lines: what was checked, the warnings
+// and the failures that were there before. ok is false for any other report, which is shown whole.
+func passedReport(parsed []byte) (string, bool) {
+	var r model.VerifyReport
+	// Strict: a report with anything more than these fields, such as the proof that a new test
+	// failed before the change, is evidence the reviewer must see.
+	dec := json.NewDecoder(bytes.NewReader(parsed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&r); err != nil || !r.Pass || len(r.NewFailures) > 0 || len(r.Checks) == 0 {
+		return "", false
+	}
+	names := make([]string, 0, len(r.Checks))
+	for _, c := range r.Checks {
+		if !c.Pass || c.Detail != "" {
+			return "", false
+		}
+		names = append(names, c.Name)
+	}
+	out := "Verification passed. Every one of these checks passed: " + strings.Join(names, "; ") + ".\n"
+	if len(r.Warnings) > 0 {
+		out += "Warnings: " + strings.Join(r.Warnings, "; ") + ".\n"
+	}
+	if len(r.BaselineFailures) > 0 {
+		out += "Failures that were there before this task: " + strings.Join(r.BaselineFailures, "; ") + ".\n"
+	}
+	return out, true
 }
 
 // ownedByOthers are the files that the effort's other tasks are to write and

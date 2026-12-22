@@ -69,6 +69,7 @@ type scriptSeat struct {
 	plan      []string
 	inputs    []seatInput
 	queueFile string
+	task      string // the task file named by the last line that named one
 	worked    int
 	drawn     bool // the modal screen has been captured at least once: a key reaches it only after that
 	rng       *rand.Rand
@@ -76,6 +77,10 @@ type scriptSeat struct {
 }
 
 var resultPathRE = regexp.MustCompile("write the file `([^`]*RESULT\\.json)`")
+
+// taskPathRE finds the task file a nudge names, checkWordRE the check word a real seat repeats.
+var taskPathRE = regexp.MustCompile(`/[^ ]*TASK-[^ ]*\.md`)
+var checkWordRE = regexp.MustCompile("Check word: `([^`]+)`")
 
 func newScriptSeat(name, queueFile, history string, plan ...string) *scriptSeat {
 	s := &scriptSeat{name: name, alive: true, queueFile: queueFile, history: history, plan: plan}
@@ -152,9 +157,10 @@ func (s *scriptSeat) work() {
 		s.mode = "stuck"
 		s.show(screenStrike)
 	default:
-		if b, err := os.ReadFile(s.queueFile); err == nil {
-			if m := resultPathRE.FindSubmatch(b); m != nil {
-				_ = os.WriteFile(string(m[1]), []byte(`{"status":"done","summary":"queue task done","files_changed":["a.go"]}`), 0o600)
+		if b, err := os.ReadFile(s.task); err == nil {
+			m, word := resultPathRE.FindSubmatch(b), checkWordRE.FindSubmatch(b)
+			if m != nil && word != nil {
+				_ = os.WriteFile(string(m[1]), []byte(`{"status":"done","summary":"queue task done","files_changed":["a.go"],"end_marker":"`+string(word[1])+`"}`), 0o600)
 			}
 		}
 		s.worked++
@@ -163,6 +169,9 @@ func (s *scriptSeat) work() {
 }
 
 func (s *scriptSeat) submit(line string) {
+	if named := taskPathRE.FindString(line); named != "" {
+		s.task = named
+	}
 	if line == "" {
 		if s.mode == "released" && s.drawn {
 			s.idle()
@@ -573,7 +582,7 @@ func TestStressRandomGlitchesAcrossManyStages(t *testing.T) {
 // profile names none. A real seat reads any of them; the adapter rotates through them.
 func isBuiltinNudge(line string) bool {
 	for _, n := range builtinNudges {
-		if strings.HasPrefix(line, n) {
+		if strings.HasPrefix(line, strings.Split(n, "{queue}")[0]) {
 			return true
 		}
 	}
@@ -584,7 +593,7 @@ func isBuiltinNudge(line string) bool {
 func firstBuiltinNudge(log string) int {
 	first := -1
 	for _, n := range builtinNudges {
-		if i := strings.Index(log, n); i >= 0 && (first < 0 || i < first) {
+		if i := strings.Index(log, strings.Split(n, "{queue}")[0]); i >= 0 && (first < 0 || i < first) {
 			first = i
 		}
 	}

@@ -84,7 +84,7 @@ func TestQueueSeatIsNudgedAndReports(t *testing.T) {
 	}
 	st, _ := readQueueState(req.StageDir)
 	typed := strings.Join(fm.TypedInto(ownerSession), "|")
-	want := regexp.MustCompile(`^check your queue ` + regexp.QuoteMeta(st.Result) + `\|<Enter>\|<Enter>$`)
+	want := regexp.MustCompile(`^do this task: ` + regexp.QuoteMeta(st.TaskFile+" "+st.Result) + `\|<Enter>\|<Enter>$`)
 	if !want.MatchString(typed) {
 		t.Fatalf("nudge missing RESULT.json path")
 	}
@@ -105,18 +105,20 @@ func TestQueueBlockNamesTheWorktreeAndAnAbsoluteResult(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ch := runAsync(a, ctx, req)
-	waitFor(t, "the block and state", func() bool {
-		b, _ := os.ReadFile(queue)
+	waitFor(t, "the task and state", func() bool {
 		st, ok := readQueueState(req.StageDir)
-		return ok && st.Result != "" && strings.Contains(string(b), "agentflow stage 42 begin")
+		return ok && st.TaskFile != ""
 	})
-	text := readFile(t, queue)
-	if !strings.HasPrefix(text, "# The owner's brief\n\nKeep this.\n\n<!-- agentflow stage 42 begin -->") || !strings.Contains(text, "`"+req.Workdir+"`") || !strings.Contains(text, "Add a feature.") {
-		t.Fatalf("queue file = %q", text)
-	}
 	st, _ := readQueueState(req.StageDir)
+	text := readFile(t, st.TaskFile)
+	if got := readFile(t, queue); got != "# The owner's brief\n\nKeep this.\n" {
+		t.Fatalf("the seat's own file was written: %q", got)
+	}
+	if !strings.Contains(text, "`"+req.Workdir+"`") || !strings.Contains(text, "Add a feature.") {
+		t.Fatalf("task file = %q", text)
+	}
 	if !filepath.IsAbs(st.Result) || !strings.Contains(text, st.Result) {
-		t.Fatalf("result path %q must be absolute and in the block", st.Result)
+		t.Fatalf("result path %q must be absolute and in the task", st.Result)
 	}
 	cancel()
 	get(t, ch)
@@ -155,8 +157,8 @@ func TestADeafQueueSeatIsNudgedThreeTimesThenNeedsAttention(t *testing.T) {
 	})
 	time.Sleep(300 * time.Millisecond) // more than one nudge wait: no fourth nudge
 	st, _ := readQueueState(req.StageDir)
-	result := regexp.QuoteMeta(st.Result)
-	want := regexp.MustCompile(`^check your queue ` + result + `\|<Enter>\|<Enter>\|please take a look at your queue ` + result + `\|<Enter>\|<Enter>\|please check your queue for work ` + result + `\|<Enter>\|<Enter>$`)
+	named := regexp.QuoteMeta(st.TaskFile + " " + st.Result)
+	want := regexp.MustCompile(`^do this task: ` + named + `\|<Enter>\|<Enter>\|can you do this task\? ` + named + `\|<Enter>\|<Enter>\|please take a look at ` + named + `\|<Enter>\|<Enter>$`)
 	if got := strings.Join(fm.TypedInto(ownerSession), "|"); !want.MatchString(got) {
 		t.Fatalf("unexpected nudge sequence: %q", got)
 	}
@@ -283,7 +285,7 @@ func TestARestartAdoptsAQueuedStageWithoutWritingItAgain(t *testing.T) {
 	if got := readFile(t, queue); got != before {
 		t.Fatalf("the adopted stage rewrote the queue file:\n%s", got)
 	}
-	if err := os.WriteFile(st.Result, []byte(`{"status":"done","summary":"by hand"}`), 0o600); err != nil {
+	if err := os.WriteFile(st.Result, []byte(`{"status":"done","summary":"by hand","end_marker":"`+st.Marker+`"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if o := get(t, ch); o.err != nil || !strings.Contains(o.res.Final, "by hand") {
@@ -308,25 +310,27 @@ func TestQueueSeatSessionNotRunningIsAttentionNotACrash(t *testing.T) {
 	get(t, ch)
 }
 
-func TestQueueBlocksKeepOtherText(t *testing.T) {
-	f := filepath.Join(t.TempDir(), "q.md")
-	if err := putBlock(f, 1, "one"); err != nil {
-		t.Fatal(err)
+// Every task has its own file, so nothing from an earlier one can be read in place of it.
+func TestQueueTasksHaveTheirOwnFiles(t *testing.T) {
+	a, _, queue := queueSeat(t, "react")
+	before := readFile(t, queue)
+	var files []string
+	for range 2 {
+		req := queueReq(t, "worker")
+		if res, err := a.Run(context.Background(), req); err != nil || !strings.Contains(res.Final, "queue task done") {
+			t.Fatalf("%q %v", res.Final, err)
+		}
+		st, _ := readQueueState(req.StageDir)
+		if filepath.Dir(st.TaskFile) != filepath.Dir(st.Result) || !strings.Contains(readFile(t, st.TaskFile), st.Result) {
+			t.Fatalf("task file %q does not sit with its result %q and name it", st.TaskFile, st.Result)
+		}
+		files = append(files, st.TaskFile)
 	}
-	if err := putBlock(f, 2, "two"); err != nil {
-		t.Fatal(err)
+	if files[0] == files[1] || readFile(t, queue) != before {
+		t.Fatalf("files %v, seat file %q", files, readFile(t, queue))
 	}
-	if err := dropBlock(f, 1); err != nil {
-		t.Fatal(err)
-	}
-	if got := readFile(t, f); got != "<!-- agentflow stage 2 begin -->\ntwo\n<!-- agentflow stage 2 end -->\n" {
-		t.Fatalf("%q", got)
-	}
-	if err := dropBlock(f, 2); err != nil {
-		t.Fatal(err)
-	}
-	if got := readFile(t, f); got != "" {
-		t.Fatalf("%q", got)
+	if a.Holds(ownerSession) {
+		t.Fatal("the seat is still held after its tasks")
 	}
 }
 
@@ -410,7 +414,7 @@ func TestQueueSeatUsesProfileNudgeTexts(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, _ := readQueueState(req.StageDir)
-	want := regexp.MustCompile(`^check your queue ` + regexp.QuoteMeta(queue) + `: stage 42 is waiting\. ` + regexp.QuoteMeta(st.Result) + `\|<Enter>\|<Enter>$`)
+	want := regexp.MustCompile(`^check your queue ` + regexp.QuoteMeta(st.TaskFile) + `: stage 42 is waiting\. ` + regexp.QuoteMeta(st.Result) + `\|<Enter>\|<Enter>$`)
 	if got := strings.Join(fm.TypedInto(ownerSession), "|"); !want.MatchString(got) {
 		t.Fatalf("typed %q, want %v", got, want)
 	}
@@ -549,11 +553,11 @@ func TestCorrectiveFollowUpStartsAFreshQueueRound(t *testing.T) {
 }
 
 func TestRestartWithTheSamePromptStillAdopts(t *testing.T) {
-	a, _, queue := queueSeat(t, "deaf")
+	a, _, _ := queueSeat(t, "deaf")
 	req := queueReq(t, "worker")
 	ctx, cancel := context.WithCancel(context.Background())
 	ch := runAsync(a, ctx, req)
-	waitFor(t, "the block", func() bool { return strings.Contains(readFile(t, queue), "agentflow stage 42 begin") })
+	waitFor(t, "the task", func() bool { st, ok := readQueueState(req.StageDir); return ok && st.TaskFile != "" })
 	cancel()
 	get(t, ch)
 	events := &eventList{}
@@ -665,7 +669,7 @@ func TestQueueIdleSeatGetsResetThenTask(t *testing.T) {
 	if len(typed) < 5 || typed[0] != "/new" || typed[1] != "<Enter>" {
 		t.Fatalf("typed %v, want /new then Enter before the task", typed)
 	}
-	if !strings.Contains(typed[2], "check your queue") {
+	if !strings.Contains(typed[2], "TASK-") {
 		t.Fatalf("typed %v, want the nudge after the reset", typed)
 	}
 }
@@ -703,7 +707,7 @@ func TestQueueSeatResetOnContextUseOverLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := filepath.Join(t.TempDir(), "q.sh")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'owner seat idle'\necho 'context: 90%'\nwhile read -r line; do\n  [ -z \"$line\" ] && continue\n  case \"$line\" in\n  \"check your queue\"*)\n    result=$(sed -n 's/.*write the file `\\(.*RESULT\\.json\\)`.*/\\1/p' \"$QUEUE_FILE\" | head -1)\n    printf '{\"status\":\"done\",\"summary\":\"queue task done\"}' > \"$result\"\n    ;;\n  *) echo \"got: $line\" ;;\n  esac\ndone\n"), 0o700); err != nil {
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'owner seat idle'\necho 'context: 90%'\nwhile read -r line; do\n  [ -z \"$line\" ] && continue\n  named=$(printf '%s\\n' \"$line\" | sed -n 's/^[^/]*\\(\\/[^ ]*TASK-[^ ]*\\.md\\).*/\\1/p'); [ -n \"$named\" ] && task=$named\n  case \"$line\" in\n  \"do this task:\"*)\n    result=$(sed -n 's/.*write the file `\\(.*RESULT\\.json\\)`.*/\\1/p' \"$task\" | head -1)\n    word=$(sed -n 's/.*Check word: `\\([^`]*\\)`.*/\\1/p' \"$task\" | head -1)\n    printf '{\"status\":\"done\",\"summary\":\"queue task done\",\"end_marker\":\"%s\"}' \"$word\" > \"$result\"\n    ;;\n  *) echo \"got: $line\" ;;\n  esac\ndone\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := fm.Create(context.Background(), mux.Spec{Name: ownerSession, Argv: []string{"/bin/sh", script},
@@ -1103,8 +1107,9 @@ func TestBusySeatIsNotNudgedUntilItIsIdle(t *testing.T) {
 			BusyTexts: []string{"owner seat idle"}}} // the fake shows this line from the start
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	ch := runAsync(a, ctx, queueReq(t, "worker"))
-	waitFor(t, "the block", func() bool { return strings.Contains(readFile(t, queue), "agentflow stage 42 begin") })
+	req := queueReq(t, "worker")
+	ch := runAsync(a, ctx, req)
+	waitFor(t, "the task", func() bool { st, ok := readQueueState(req.StageDir); return ok && st.TaskFile != "" })
 	time.Sleep(600 * time.Millisecond)
 	if typed := fm.TypedInto(ownerSession); len(typed) != 0 {
 		t.Fatalf("a busy seat was nudged: %q", typed)
@@ -1518,7 +1523,7 @@ func TestQueueSeatRecoversARefusedMessageWithoutRestarting(t *testing.T) {
 		t.Fatalf("the seat was not told to continue: %s", typed)
 	}
 	// The one /new is the ordinary reset before a stage starts; none may follow the error.
-	if i := strings.Index(typed, "continue"); i < 0 || strings.Contains(typed[:i][strings.Index(typed, "check your queue"):], "/new") || strings.Contains(typed[i:], "/new") {
+	if i := strings.Index(typed, "continue"); i < 0 || strings.Contains(typed[:i][strings.Index(typed, "do this task"):], "/new") || strings.Contains(typed[i:], "/new") {
 		t.Fatalf("a restart (/new) was typed after the error; the job must carry on in the same session: %s", typed)
 	}
 	var recovered, restarted bool
@@ -1628,7 +1633,7 @@ func TestQueueSeatTraceRecordsEverythingWhenDebugIsOn(t *testing.T) {
 		if kinds["typed"] == 0 || kinds["keys"] == 0 || kinds["screen"] == 0 || kinds["note"] == 0 {
 			t.Fatalf("the trace is missing a kind of record: %v", kinds)
 		}
-		want := DefaultNudgeText // the fake seat answers the built-in wording
+		want := strings.Split(DefaultNudgeText, "{queue}")[0] // the fake seat answers the built-in wording
 		if len(typed) == 0 || !strings.HasPrefix(typed[0], want) {
 			t.Fatalf("the nudge text was not recorded in full: %q", typed)
 		}

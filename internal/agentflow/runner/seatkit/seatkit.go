@@ -55,6 +55,8 @@ type Report struct {
 	Gaps []Gap `json:"gaps,omitempty"`
 	// Output is the role's whole final object, for roles other than worker and reviewer.
 	Output json.RawMessage `json:"output,omitempty"`
+	// EndMarker is the check word from the last line of the task, proof the seat read that far.
+	EndMarker string `json:"end_marker,omitempty"`
 }
 
 // Gap is one finding of an acceptance or release review.
@@ -95,6 +97,15 @@ func ParseReport(b []byte) (Report, error) {
 		// A bare role object (a JSON object with no status key) is a done report: keep the whole
 		// object as the role's final Output.
 		r.Status = StatusDone
+		if word, ok := raw["end_marker"]; ok {
+			_ = json.Unmarshal(word, &r.EndMarker) // not a string: stays empty and is refused as missing
+			delete(raw, "end_marker")
+			rest, err := json.Marshal(raw)
+			if err != nil {
+				return r, fmt.Errorf("seat report is not JSON: %w", err)
+			}
+			b = rest
+		}
 		r.Output = json.RawMessage(b)
 		return r, nil
 	}
@@ -261,7 +272,7 @@ func Instructions(role, resultPath string) string {
 	case "worker", "cleanup":
 		b.WriteString("Finished:\n```json\n{\"status\":\"done\",\"summary\":\"what you did\",\"files_changed\":[\"path/one.go\"],\"branch\":\"<branch>\",\"commit\":\"\"}\n```\n")
 	case "reviewer":
-		b.WriteString("Finished reviewing (verdict is \"pass\" or \"repair\"; severity is minor, major or blocker):\n```json\n{\"status\":\"done\",\"verdict\":\"pass\",\"summary\":\"why\",\"issues\":[{\"description\":\"...\",\"severity\":\"major\",\"file\":\"a.go\",\"line\":12}],\"repair_prompt\":\"what to fix, when repair\"}\n```\n")
+		b.WriteString("Finished reviewing (verdict is \"pass\" or \"repair\"; severity is minor, major or blocker; if you cannot judge, use the blocked form below and never invent a verdict):\n```json\n{\"status\":\"done\",\"verdict\":\"pass\",\"summary\":\"why\",\"issues\":[{\"description\":\"...\",\"severity\":\"major\",\"file\":\"a.go\",\"line\":12}],\"repair_prompt\":\"what to fix, when repair\"}\n```\n")
 	default:
 		b.WriteString("Finished: `{\"status\":\"done\",\"output\":{ ...the JSON object the instructions above ask for... }}`\n")
 	}

@@ -384,6 +384,24 @@ func (e *Engine) resubmit(ctx context.Context, c *chain, last model.Stage) error
 	return err
 }
 
+// skipQueueSeats takes every terminal seat out of the pick when one of them was the backend that
+// found the task too big: they all read a task the same way, so another one is no help.
+func skipQueueSeats(v *view, failed string) {
+	const seatType = "freebuff_seat"
+	wasSeat := false
+	for _, b := range v.snap.Backends {
+		wasSeat = wasSeat || b.Name == failed && b.APIType == seatType
+	}
+	if !wasSeat {
+		return
+	}
+	for _, b := range v.snap.Backends {
+		if b.APIType == seatType {
+			v.down[b.Name] = true
+		}
+	}
+}
+
 // resubmitModel reports whether an eligible candidate was admitted.
 func (e *Engine) resubmitModel(ctx context.Context, c *chain, last model.Stage, charge bool) (bool, error) {
 	pick := func(avoid string, skipModel bool) (Pick, string, error) {
@@ -393,6 +411,9 @@ func (e *Engine) resubmitModel(ctx context.Context, c *chain, last model.Stage, 
 		}
 		if avoid != "" {
 			v.down[avoid] = true // like a backend in cooldown: try the others first
+		}
+		if last.Outcome == OutcomeInfraContext {
+			skipQueueSeats(v, last.Backend)
 		}
 		unusable := last.Outcome == OutcomeInfraUnparseable || last.Outcome == OutcomeInfraContext ||
 			last.Outcome == OutcomeInfraTimeout // a model that stalled

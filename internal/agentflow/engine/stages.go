@@ -320,15 +320,21 @@ func (e *Engine) buildStagePrompt(ctx context.Context, st model.Stage, project s
 	// get the ruling header that matches this task.
 	if h := e.rulingHeader(ctx, st, project, task.FilesTouched); h != "" {
 		text += "\n\n" + h
+	} else {
+		// Nothing was injected, so the text on how to treat rulings has nothing to act on.
+		text = cutSection(text, "## Oracle rulings")
+	}
+	if listFiles && st.Role == "reviewer" {
+		// A seat is told how to answer by its own finishing instructions; a second format
+		// that says "reply with the JSON" made a seat write its result in the wrong place.
+		text = cutSection(text, "## Output")
 	}
 	var b strings.Builder
+	repair := att.Kind == model.AttemptRepair && (st.Role == "worker" || st.Role == "reviewer")
 	if st.Role == "reviewer" || st.Role == "critique" {
-		taskJSON, _ := json.Marshal(map[string]any{"key": task.Key, "title": task.Title, "prompt": task.Prompt,
-			"acceptance": task.Acceptance, "files_touched": task.FilesTouched, "reference": task.Reference})
-		text = strings.ReplaceAll(text, "{{TASK_JSON}}", string(taskJSON))
+		text = strings.ReplaceAll(text, "{{TASK_JSON}}", reviewTaskJSON(task, repair))
 	}
 	b.WriteString(text)
-	repair := att.Kind == model.AttemptRepair && (st.Role == "worker" || st.Role == "reviewer")
 	if !repair {
 		writeTaskRequirements(&b, task)
 	}
@@ -454,6 +460,31 @@ func critiqueRepairPrompt(st model.Stage) string {
 		return ""
 	}
 	return critiqueRepairText(st.Parsed)
+}
+
+// cutSection removes the "## " section whose heading starts with heading, up to the next one.
+func cutSection(text, heading string) string {
+	start := strings.Index(text, "\n"+heading)
+	if start < 0 {
+		return text
+	}
+	rest := text[start+1:]
+	next := strings.Index(rest, "\n## ")
+	if next < 0 {
+		return text[:start]
+	}
+	return text[:start] + rest[next:]
+}
+
+// reviewTaskJSON is the task as a reviewer's template carries it. The task's words follow as
+// text, so they are in the JSON only for a repair attempt, whose prompt has no such text there.
+func reviewTaskJSON(task model.Task, repair bool) string {
+	fields := map[string]any{"key": task.Key, "title": task.Title, "files_touched": task.FilesTouched}
+	if repair {
+		fields["prompt"], fields["acceptance"], fields["reference"] = task.Prompt, task.Acceptance, task.Reference
+	}
+	out, _ := json.Marshal(fields)
+	return string(out)
 }
 
 func writeTaskRequirements(b *strings.Builder, task model.Task) {
@@ -652,6 +683,21 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 			}
 			rc.Progress(-1, st.Role+": "+ev.Type)
 		},
+	}
+	if file := e.fileGuard(st.ID); readsOnly(st.Role) && d.Git != nil {
+		if _, err := os.Stat(file); err == nil {
+			req.Damaged = func(ctx context.Context) []string {
+				guard, err := d.Git.GuardFiles(ctx, proj.RepoPath, workdir, file)
+				if err != nil {
+					return nil
+				}
+				changed, _, err := d.Git.Damage(ctx, proj.RepoPath, workdir, guard)
+				if err != nil {
+					return nil
+				}
+				return changed
+			}
+		}
 	}
 	// A worker may need files the project names in worker_env, such as an
 	// oracle save (AF-14). A regular file is copied into the stage directory,

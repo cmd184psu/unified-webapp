@@ -200,7 +200,8 @@ func Selected(rf RulingFile, files []string, am AreaMap) []Ruling {
 // returns preamble + the selected rulings (id, topic, ruling) + the full file
 // path the agent can read for the rest.
 func Header(root, rulingsFile string, files []string, am AreaMap) string {
-	if rulingsFile == "" {
+	// A blank project setting means "inherit", so "off" is how one project says it has none.
+	if rulingsFile == "" || strings.EqualFold(rulingsFile, "off") {
 		return ""
 	}
 	full := filepath.Join(root, filepath.Clean(rulingsFile))

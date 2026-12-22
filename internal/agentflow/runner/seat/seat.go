@@ -167,7 +167,7 @@ type Profile struct {
 	// QueueFile is the queue seat's queue file (absolute or "~/..."): the stage's task is
 	// written into it as a marked block, removed when the stage ends or is cancelled.
 	QueueFile string `json:"queue_file,omitempty"`
-	// NudgeText is typed to wake a queue seat (default "check your queue"), then Enter, a
+	// NudgeText is typed to wake a queue seat (default "do this task: {queue}"), then Enter, a
 	// pause and Enter again.
 	NudgeText string `json:"nudge_text,omitempty"`
 	// NudgeWait is how long a nudged screen may stand still before the next nudge (60s);
@@ -410,6 +410,10 @@ type Sandboxer func(req runner.Request, o SandboxOpts) (Launch, error)
 
 // Adapter is the interactive seat runner.
 type Adapter struct {
+	heldMu sync.Mutex
+	held   map[string][]int64 // the stages and jobs running on each queue session
+	// GuardEvery is how often a review's files are checked; 0 is ten seconds.
+	GuardEvery time.Duration
 	// Mux returns the multiplexer (read per call, so the setting needs no restart).
 	Mux func(ctx context.Context) (mux.Multiplexer, error)
 	// Profiles returns the configured profiles; missing names fall back to the built-ins.
@@ -1417,6 +1421,7 @@ func (a *Adapter) Alive(ctx context.Context, stage int64, stageDir string) bool 
 // session is never killed: its task leaves the queue file instead.
 func (a *Adapter) Kill(ctx context.Context, stage int64, stageDir string) error {
 	if isQueue(stageDir) {
+		a.stopCancelled(ctx, stage, stageDir)
 		return a.cancelQueue(stage, stageDir)
 	}
 	n, err := a.SessionFor(ctx, stage)
