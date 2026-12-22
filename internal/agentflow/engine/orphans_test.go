@@ -164,6 +164,22 @@ func TestAttentionRaisesOneOrphanItemPerProject(t *testing.T) {
 	}
 }
 
+func TestOrphanWorktreesSkipsAProjectThatIsNotARepository(t *testing.T) {
+	ctx := context.Background()
+	c := newChainRun(t, nil, chainDefs()[:1])
+	p, err := c.st.GetProject(ctx, c.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The repository has gone since the project was added.
+	if err := os.Rename(filepath.Join(p.RepoPath, ".git"), filepath.Join(p.RepoPath, "not-git")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.eng.OrphanWorktrees(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestOrphanReportRemovesNothing(t *testing.T) {
 	ctx := context.Background()
 	c := newChainRun(t, nil, chainDefs()[:1])

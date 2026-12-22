@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"log"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -38,7 +39,10 @@ func (e *Engine) OrphanWorktrees(ctx context.Context) ([]OrphanWorktree, error) 
 		}
 		entries, err := e.deps.Git.AgentflowWorktrees(ctx, p.RepoPath)
 		if err != nil {
-			return nil, err
+			// One project whose repository is gone or unreadable must not hide every other
+			// project's attention items.
+			log.Printf("agentflow: leftover worktrees of %s not checked: %v", p.Slug, err)
+			continue
 		}
 		root := filepath.Join(e.deps.Git.WorktreeRoot(), p.Slug)
 		for _, wt := range entries {
