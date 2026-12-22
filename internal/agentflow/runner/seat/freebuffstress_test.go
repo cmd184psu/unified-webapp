@@ -14,6 +14,7 @@ package seat
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -40,6 +41,17 @@ const (
 	historyWithWords = "• Read internal/agentflow/runner/seat/errors.go\n  the error path: login refused, ad banner sponsor, I can't find the file\n"
 )
 
+// scaleLimit is how long a scenario may run: the base limit, six times that when the seat takes seconds.
+func scaleLimit(seed int64, d time.Duration) time.Duration {
+	if seed >= secondsSeed {
+		return 6 * d
+	}
+	return d
+}
+
+// secondsSeed marks the stress mode in which the seat takes seconds to answer.
+const secondsSeed = 100
+
 type seatInput struct {
 	text   string // typed text, or "<Key>" for a pressed key
 	screen string // the screen showing when it was typed
@@ -59,6 +71,8 @@ type scriptSeat struct {
 	queueFile string
 	worked    int
 	drawn     bool // the modal screen has been captured at least once: a key reaches it only after that
+	rng       *rand.Rand
+	maxDelay  time.Duration // 0: the seat answers at once; else every answer takes up to this long
 }
 
 var resultPathRE = regexp.MustCompile("write the file `([^`]*RESULT\\.json)`")
@@ -67,6 +81,41 @@ func newScriptSeat(name, queueFile, history string, plan ...string) *scriptSeat 
 	s := &scriptSeat{name: name, alive: true, queueFile: queueFile, history: history, plan: plan}
 	s.idle()
 	return s
+}
+
+// jitter makes the seat answer like a real model under load: every answer (the work, a glitch, the redraw
+// after /new) shows up after a random delay of up to maxDelay, drawn from a seeded source so a failing seed
+// can be replayed. Until then the screen still shows what it did before.
+func (s *scriptSeat) jitter(seed int64, maxDelay time.Duration) {
+	s.rng, s.maxDelay = rand.New(rand.NewSource(seed)), maxDelay
+}
+
+// then runs first and then second, each after a random delay and in that order (so a slow "working..."
+// indicator never lands after the result it belongs to). The caller holds the lock.
+func (s *scriptSeat) then(first, second func()) {
+	if s.maxDelay <= 0 || s.rng == nil {
+		first()
+		second()
+		return
+	}
+	d1 := time.Duration(s.rng.Int63n(int64(s.maxDelay)))
+	d2 := time.Duration(s.rng.Int63n(int64(s.maxDelay)))
+	time.AfterFunc(d1, func() { s.mu.Lock(); defer s.mu.Unlock(); first() })
+	time.AfterFunc(d1+d2, func() { s.mu.Lock(); defer s.mu.Unlock(); second() })
+}
+
+// later runs f with the lock held after the seat's delay (at once when it has none). The caller holds the lock.
+func (s *scriptSeat) later(f func()) {
+	if s.maxDelay <= 0 || s.rng == nil {
+		f()
+		return
+	}
+	d := time.Duration(s.rng.Int63n(int64(s.maxDelay)))
+	time.AfterFunc(d, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		f()
+	})
 }
 
 func (s *scriptSeat) idle() { s.mode, s.screen = "", s.history+screenIdleLine+"\n" }
@@ -125,21 +174,27 @@ func (s *scriptSeat) submit(line string) {
 	case "refused":
 		if line == "continue" {
 			s.mode = ""
-			s.work()
+			s.then(func() {
+				if s.maxDelay > 0 {
+					s.screen = s.history + "working...\nAdd to the current task\n"
+				}
+			}, s.work)
 		}
 	case "ended":
 		if line == "/new" {
-			s.history = ""
-			s.idle()
+			s.later(func() { s.history = ""; s.idle() })
 		}
 	case "released":
 	default:
 		switch {
 		case line == "/new":
-			s.history = ""
-			s.idle()
+			s.later(func() { s.history = ""; s.idle() })
 		case strings.HasPrefix(line, DefaultNudgeText):
-			s.work()
+			s.then(func() {
+				if s.maxDelay > 0 {
+					s.screen = s.history + "working...\nAdd to the current task\n"
+				}
+			}, s.work)
 		}
 	}
 }
@@ -224,10 +279,29 @@ func (s *scriptSeat) AttachCommand(name string) string                    { retu
 
 var _ mux.Multiplexer = (*scriptSeat)(nil)
 
+// eachLatency runs a scenario with a seat that answers at once and with seats that answer after random
+// delays (two fixed seeds), because a timing bug shows only when the answer is not instant.
+func eachLatency(t *testing.T, body func(t *testing.T, seed int64)) {
+	seeds := []int64{0, 1, 2}
+	if !testing.Short() {
+		seeds = append(seeds, secondsSeed) // answers that take seconds, a 250ms poll: seconds of wall clock per scenario
+	}
+	for _, seed := range seeds {
+		name := "instant"
+		switch {
+		case seed >= secondsSeed:
+			name = "seconds"
+		case seed != 0:
+			name = fmt.Sprintf("seed%d", seed)
+		}
+		t.Run(name, func(t *testing.T) { body(t, seed) })
+	}
+}
+
 // stressSeat is an adapter whose "q" profile is the built-in Freebuff profile as a queue seat, which
 // is what a stored seat profile looks like on a real seat: no approved models, ended texts or
 // recover texts of its own.
-func stressSeat(t *testing.T, history string, plan ...string) (*Adapter, *scriptSeat) {
+func stressSeat(t *testing.T, seed int64, history string, plan ...string) (*Adapter, *scriptSeat) {
 	t.Helper()
 	old := resetSettle
 	resetSettle = 20 * time.Millisecond
@@ -237,13 +311,28 @@ func stressSeat(t *testing.T, history string, plan ...string) (*Adapter, *script
 		t.Fatal(err)
 	}
 	s := newScriptSeat(ownerSession, queue, history, plan...)
+	secondsScale := seed >= secondsSeed
+	switch {
+	case secondsScale:
+		s.jitter(seed, 3*time.Second)
+		t.Logf("seat jitter: seed %d, up to 3s per answer step, 250ms poll", seed)
+	case seed != 0:
+		s.jitter(seed, 40*time.Millisecond)
+		t.Logf("seat jitter: seed %d, up to 40ms per answer", seed)
+	}
 	prof := Freebuff()
 	prof.Command, prof.Models, prof.SessionEndedTexts = nil, nil, nil
 	prof.TmuxSession, prof.QueueFile, prof.NudgeWait = ownerSession, queue, Duration(150*time.Millisecond)
+	if secondsScale {
+		prof.NudgeWait = Duration(4 * time.Second) // longer than the seat's slowest step, as 1m is in production
+	}
 	a := &Adapter{
 		Mux:      func(context.Context) (mux.Multiplexer, error) { return s, nil },
 		Profiles: func(context.Context) map[string]Profile { return map[string]Profile{"q": prof} },
 		Instance: "stress", Board: &runner.SeatBoard{}, Poll: 5 * time.Millisecond, NudgeGap: time.Millisecond,
+	}
+	if secondsScale {
+		a.Poll = 250 * time.Millisecond
 	}
 	return a, s
 }
@@ -315,120 +404,138 @@ func newStageStartsWithNew(t *testing.T, s *scriptSeat) {
 }
 
 func TestStressRefusedMessageRecoversInPlace(t *testing.T) {
-	a, s := stressSeat(t, "", "refused")
-	r := runStress(t, a, 20*time.Second)
-	r.done(t)
-	if s.count("continue") != 1 || !r.saw("seat.session_recovered") || r.saw("seat.session_restarted") {
-		t.Errorf("typed %s, events %v", s.typedLog(), r.events)
-	}
-	if got := strings.Count(s.typedLog(), "/new"); got != 1 { // only the reset before the stage
-		t.Errorf("%d /new in %s: a refused message is not a restart", got, s.typedLog())
-	}
-	neverTypedOnAHaltScreen(t, s)
+	eachLatency(t, func(t *testing.T, seed int64) {
+		a, s := stressSeat(t, seed, "", "refused")
+		r := runStress(t, a, scaleLimit(seed, 20*time.Second))
+		r.done(t)
+		if s.count("continue") != 1 || !r.saw("seat.session_recovered") || r.saw("seat.session_restarted") {
+			t.Errorf("typed %s, events %v", s.typedLog(), r.events)
+		}
+		if got := strings.Count(s.typedLog(), "/new"); got != 1 { // only the reset before the stage
+			t.Errorf("%d /new in %s: a refused message is not a restart", got, s.typedLog())
+		}
+		neverTypedOnAHaltScreen(t, s)
+	})
 }
 
 func TestStressFreeSessionEndedRestartsAndResubmits(t *testing.T) {
-	a, s := stressSeat(t, "", "ended")
-	r := runStress(t, a, 20*time.Second)
-	r.done(t)
-	if !r.saw("seat.session_restarted") || s.count("continue") != 0 {
-		t.Errorf("typed %s, events %v", s.typedLog(), r.events)
-	}
-	neverTypedOnAHaltScreen(t, s)
+	eachLatency(t, func(t *testing.T, seed int64) {
+		a, s := stressSeat(t, seed, "", "ended")
+		r := runStress(t, a, scaleLimit(seed, 20*time.Second))
+		r.done(t)
+		if !r.saw("seat.session_restarted") || s.count("continue") != 0 {
+			t.Errorf("typed %s, events %v", s.typedLog(), r.events)
+		}
+		neverTypedOnAHaltScreen(t, s)
+	})
 }
 
 func TestStressReleasedSessionIsRetried(t *testing.T) {
-	a, s := stressSeat(t, "", "released")
-	r := runStress(t, a, 20*time.Second)
-	r.done(t)
-	if !r.saw("seat.session_retried") {
-		t.Errorf("typed %s, events %v", s.typedLog(), r.events)
-	}
-	neverTypedOnAHaltScreen(t, s)
+	eachLatency(t, func(t *testing.T, seed int64) {
+		a, s := stressSeat(t, seed, "", "released")
+		r := runStress(t, a, scaleLimit(seed, 20*time.Second))
+		r.done(t)
+		if !r.saw("seat.session_retried") {
+			t.Errorf("typed %s, events %v", s.typedLog(), r.events)
+		}
+		neverTypedOnAHaltScreen(t, s)
+	})
 }
 
 func TestStressTwoGlitchesInOneStage(t *testing.T) {
-	a, s := stressSeat(t, "", "refused", "refused", "ended")
-	r := runStress(t, a, 30*time.Second)
-	r.done(t)
-	if s.count("continue") != 2 || !r.saw("seat.session_restarted") {
-		t.Errorf("typed %s, events %v", s.typedLog(), r.events)
-	}
-	neverTypedOnAHaltScreen(t, s)
+	eachLatency(t, func(t *testing.T, seed int64) {
+		a, s := stressSeat(t, seed, "", "refused", "refused", "ended")
+		r := runStress(t, a, scaleLimit(seed, 30*time.Second))
+		r.done(t)
+		if s.count("continue") != 2 || !r.saw("seat.session_restarted") {
+			t.Errorf("typed %s, events %v", s.typedLog(), r.events)
+		}
+		neverTypedOnAHaltScreen(t, s)
+	})
 }
 
 // A seat that keeps refusing is not asked for ever: it is blocked after maxEndedRestarts tries.
 func TestStressAPersistentGlitchIsBlockedNotLoopedForever(t *testing.T) {
-	plan := make([]string, 50)
-	for i := range plan {
-		plan[i] = "refused"
-	}
-	a, s := stressSeat(t, "", plan...)
-	r := runStress(t, a, 3*time.Second)
-	if r.err == nil {
-		t.Fatalf("a seat that never works finished: %s", r.res.Final)
-	}
-	if got := s.count("continue"); got != maxEndedRestarts {
-		t.Errorf("asked to continue %d times, want %d", got, maxEndedRestarts)
-	}
-	if n, ok := a.Board.Get(42); !ok || n.Kind != runner.SeatBlocked {
-		t.Errorf("seat not blocked: %+v", n)
-	}
+	eachLatency(t, func(t *testing.T, seed int64) {
+		plan := make([]string, 50)
+		for i := range plan {
+			plan[i] = "refused"
+		}
+		a, s := stressSeat(t, seed, "", plan...)
+		r := runStress(t, a, scaleLimit(seed, 6*time.Second))
+		if r.err == nil {
+			t.Fatalf("a seat that never works finished: %s", r.res.Final)
+		}
+		if got := s.count("continue"); got != maxEndedRestarts {
+			t.Errorf("asked to continue %d times, want %d", got, maxEndedRestarts)
+		}
+		if n, ok := a.Board.Get(42); !ok || n.Kind != runner.SeatBlocked {
+			t.Errorf("seat not blocked: %+v", n)
+		}
+	})
 }
 
 // The take-over prompt must never get a key: Enter there stops the owner's own session.
 func TestStressTakeOverPromptGetsNoInput(t *testing.T) {
-	a, s := stressSeat(t, "", "inuse")
-	r := runStress(t, a, 2*time.Second)
-	if r.err == nil {
-		t.Fatalf("finished on a take-over prompt: %s", r.res.Final)
-	}
-	neverTypedOnAHaltScreen(t, s)
+	eachLatency(t, func(t *testing.T, seed int64) {
+		a, s := stressSeat(t, seed, "", "inuse")
+		r := runStress(t, a, scaleLimit(seed, 2*time.Second))
+		if r.err == nil {
+			t.Fatalf("finished on a take-over prompt: %s", r.res.Final)
+		}
+		neverTypedOnAHaltScreen(t, s)
+	})
 }
 
 // A strike (red "refused" text) is not answered with more typing.
 func TestStressStrikeGetsNoFurtherInput(t *testing.T) {
-	a, s := stressSeat(t, "", "strike")
-	runStress(t, a, 2*time.Second)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	after, seen := 0, false
-	for _, in := range s.inputs {
-		if seen {
-			after++
+	eachLatency(t, func(t *testing.T, seed int64) {
+		a, s := stressSeat(t, seed, "", "strike")
+		runStress(t, a, scaleLimit(seed, 2*time.Second))
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		after, seen := 0, false
+		for _, in := range s.inputs {
+			if seen {
+				after++
+			}
+			if strings.Contains(in.screen, "Strike count") {
+				seen = true
+			}
 		}
-		if strings.Contains(in.screen, "Strike count") {
-			seen = true
+		if after > 0 {
+			t.Errorf("%d inputs after the strike screen showed", after)
 		}
-	}
-	if after > 0 {
-		t.Errorf("%d inputs after the strike screen showed", after)
-	}
+	})
 }
 
 // Words in the chat history that the screen classifier reads as another state (error, refused, login,
 // ad) must not stop a new stage from starting with /new.
 func TestStressNewStageStartsWithNewWhateverTheHistorySays(t *testing.T) {
-	for name, history := range map[string]string{"clean": "", "words": historyWithWords} {
-		t.Run(name, func(t *testing.T) {
-			a, s := stressSeat(t, history)
-			r := runStress(t, a, 20*time.Second)
-			r.done(t)
-			newStageStartsWithNew(t, s)
-		})
-	}
+	eachLatency(t, func(t *testing.T, seed int64) {
+		for name, history := range map[string]string{"clean": "", "words": historyWithWords} {
+			t.Run(name, func(t *testing.T) {
+				a, s := stressSeat(t, seed, history)
+				r := runStress(t, a, scaleLimit(seed, 20*time.Second))
+				r.done(t)
+				newStageStartsWithNew(t, s)
+			})
+		}
+	})
 }
 
 // An old "session ended before this request" line left in the history belongs to the last task, not to
 // this stage: nothing is sent to recover it.
 func TestStressAStaleGlitchInTheHistoryIsNotAnswered(t *testing.T) {
-	a, s := stressSeat(t, screenRefused+"\n")
-	r := runStress(t, a, 20*time.Second)
-	r.done(t)
-	if s.count("continue") != 0 {
-		t.Errorf("answered a stale glitch: %s", s.typedLog())
-	}
-	newStageStartsWithNew(t, s)
+	eachLatency(t, func(t *testing.T, seed int64) {
+		a, s := stressSeat(t, seed, screenRefused+"\n")
+		r := runStress(t, a, scaleLimit(seed, 20*time.Second))
+		r.done(t)
+		if s.count("continue") != 0 {
+			t.Errorf("answered a stale glitch: %s", s.typedLog())
+		}
+		newStageStartsWithNew(t, s)
+	})
 }
 
 // Many stages in a row with glitches drawn at random from a fixed seed: every stage ends done, never
@@ -445,8 +552,12 @@ func TestStressRandomGlitchesAcrossManyStages(t *testing.T) {
 		if rng.Intn(2) == 0 {
 			history = historyWithWords
 		}
-		a, s := stressSeat(t, history, plan...)
-		r := runStress(t, a, 30*time.Second)
+		seed := int64(0)
+		if i%3 != 0 {
+			seed = int64(i)
+		}
+		a, s := stressSeat(t, seed, history, plan...)
+		r := runStress(t, a, scaleLimit(seed, 30*time.Second))
 		if r.err != nil {
 			t.Fatalf("stage %d (plan %v, history %v): %v\ntyped %s", i, plan, history != "", r.err, s.typedLog())
 		}

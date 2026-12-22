@@ -188,6 +188,10 @@ func (a *Adapter) restartEndedSession(ctx context.Context, m mux.Multiplexer, se
 	if strings.TrimSpace(prof.ResetCommand) == "" {
 		return 0, errors.New("seat: the profile has no reset command to start a new session")
 	}
+	shown := 0 // ended lines on the visible screen before the reset
+	if s, err := m.Capture(ctx, session, 0); err == nil {
+		shown = endedCount(prof, s)
+	}
 	if err := m.SendText(ctx, session, prof.ResetCommand); err != nil {
 		return 0, err
 	}
@@ -198,6 +202,27 @@ func (a *Adapter) restartEndedSession(ctx context.Context, m mux.Multiplexer, se
 	case <-ctx.Done():
 		return 0, ctx.Err()
 	case <-time.After(resetSettle):
+	}
+	// Freebuff can take seconds to redraw under load, and a line typed before it has is lost. The stage
+	// has used its nudge by now, so nothing would send it again before the idle limit. Wait until the
+	// ended text has left the visible screen and the prompt is back, for as long as the profile waits
+	// for a screen to change; if it never leaves, go on as before.
+	if shown > 0 {
+		deadline := time.Now().Add(modelWait(prof))
+		for {
+			s, err := m.Capture(ctx, session, 0)
+			if err == nil && endedCount(prof, s) == 0 && resetReady(prof, s) {
+				break
+			}
+			if !time.Now().Before(deadline) {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			case <-time.After(modelPoll):
+			}
+		}
 	}
 	base := 0
 	if s, err := m.Capture(ctx, session, 200); err == nil {

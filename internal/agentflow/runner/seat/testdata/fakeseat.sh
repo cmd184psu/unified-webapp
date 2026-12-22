@@ -3,7 +3,7 @@
 # answers as SEAT_MODE says. done: report at once. question: ask, read the answer, then report.
 # wait: report once the file named by SEAT_GO exists. silent: never report. exit: quit.
 # halt: show a takeover prompt until SEAT_GO exists, then clear the screen and act as done.
-# deafonce: swallow the first line without showing it (a TUI still drawing), then as done.
+# SEAT_DELAY_MS=N delays every answer by a random time up to N ms. deafonce: swallow the first line without showing it (a TUI still drawing), then as done.
 if [ "$SEAT_MODE" = halt ]; then
   # like freebuff when its one session is live elsewhere: wait for the owner, then clear
   echo "Your paid session is in use elsewhere. Take over to move it here"
@@ -14,6 +14,8 @@ fi
 echo "fake seat ready"
 if [ "$SEAT_MODE" = deafonce ]; then read -r dropped; SEAT_MODE=done; fi
 read -r line
+# SEAT_DELAY_MS: like a real model under load, take a random time (up to that many ms) before answering.
+if [ -n "$SEAT_DELAY_MS" ]; then sleep "$(awk -v m="$SEAT_DELAY_MS" 'BEGIN{srand(); printf "%.3f", rand()*m/1000}')"; fi
 echo "got: $line"
 result=$(printf '%s\n' "$line" | sed -n 's/.*write \(.*RESULT\.json\) as.*/\1/p')
 case "$SEAT_MODE" in

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"strings"
@@ -279,24 +280,78 @@ func TestStillViewDropsOnlyQuietLines(t *testing.T) {
 	}
 }
 
-// A restart: the first process stops waiting, the session lives on, the next process adopts
-// it by name without starting or typing again.
-func TestARestartAdoptsTheSession(t *testing.T) {
+// slowMux is a transport under load: every key press lands at once, but the call returns only after a
+// random time (up to max), like a send-keys round trip on a busy machine. The seeded source makes a
+// failing run replayable.
+type slowMux struct {
+	mux.Multiplexer
+	mu  sync.Mutex
+	rng *rand.Rand
+	max time.Duration
+}
+
+func (s *slowMux) pause() {
+	if s.max <= 0 {
+		return
+	}
+	s.mu.Lock()
+	d := time.Duration(s.rng.Int63n(int64(s.max)))
+	s.mu.Unlock()
+	time.Sleep(d)
+}
+
+func (s *slowMux) SendText(ctx context.Context, name, text string) error {
+	err := s.Multiplexer.SendText(ctx, name, text)
+	s.pause()
+	return err
+}
+
+func (s *slowMux) SendKeys(ctx context.Context, name string, keys ...string) error {
+	err := s.Multiplexer.SendKeys(ctx, name, keys...)
+	s.pause()
+	return err
+}
+
+// adoptAfterRestart is a restart: the first process stops waiting, the session lives on, the next process
+// adopts it by name without starting or typing again. The seat answers after a random time (seatDelayMS,
+// like a model that is busy) and the transport returns slowly (slow). With recorded set the first process is
+// stopped once it has recorded the line as sent, which is when a restart is safe; without it the process
+// is stopped the moment the line lands, inside the window before that record is written.
+func adoptAfterRestart(t *testing.T, recorded bool, seatDelayMS string, slow, poll time.Duration) {
 	fm := &mux.Fake{}
 	t.Cleanup(fm.KillAll)
 	goFile := filepath.Join(t.TempDir(), "go")
-	a := fakeSeat(t, fm, "wait", map[string]string{"SEAT_GO": goFile})
+	env := map[string]string{"SEAT_GO": goFile}
+	if seatDelayMS != "" {
+		env["SEAT_DELAY_MS"] = seatDelayMS
+	}
+	a := fakeSeat(t, fm, "wait", env)
+	if poll > 0 {
+		a.Poll = poll
+	}
+	a.Mux = func(context.Context) (mux.Multiplexer, error) {
+		return &slowMux{Multiplexer: fm, rng: rand.New(rand.NewSource(7)), max: slow}, nil
+	}
 	req := seatReq(t, "worker")
 	name := SessionName(req.Job)
 	ctx, cancel := context.WithCancel(context.Background())
 	ch := runAsync(a, ctx, req)
 	waitFor(t, "the line", func() bool { return len(fm.TypedInto(name)) == 2 })
+	if recorded {
+		waitFor(t, "the line recorded as sent", func() bool {
+			st, ok := readState(req.StageDir)
+			return ok && st.PromptSent
+		})
+	}
 	cancel()
 	var re *runner.Error
 	if o := get(t, ch); !errors.As(o.err, &re) || re.Class != runner.ErrDetached {
 		t.Fatalf("err = %v, want detached", o.err)
 	}
-	b := fakeSeat(t, fm, "wait", map[string]string{"SEAT_GO": goFile}) // the next process
+	b := fakeSeat(t, fm, "wait", env) // the next process
+	if poll > 0 {
+		b.Poll = poll
+	}
 	if !b.Alive(context.Background(), 42, req.StageDir) {
 		t.Fatal("the next process should see the session")
 	}
@@ -311,6 +366,25 @@ func TestARestartAdoptsTheSession(t *testing.T) {
 	if typed := fm.TypedInto(name); len(typed) != 2 {
 		t.Fatalf("typed %q: the adopted session must not be started or typed into again", typed)
 	}
+}
+
+func TestARestartAdoptsTheSession(t *testing.T) { adoptAfterRestart(t, true, "", 0, 0) }
+
+// The same restart with a busy model and a slow transport: what a loaded machine does to the timing. The
+// delays are scaled to the test's 5 ms poll (the adapter waits 20 polls for its line to show before it types
+// it again; in production a poll is 3 s), so they are tens of milliseconds, not seconds.
+func TestARestartAdoptsTheSessionUnderLoad(t *testing.T) {
+	adoptAfterRestart(t, true, "40", 30*time.Millisecond, 0)
+}
+
+// The same in absolute terms: a model that takes up to 3 s to answer and a transport that takes up to 0.8 s
+// to return, with a 250 ms poll (so the adapter waits 5 s for its line to show). A few seconds of test time,
+// so it runs only without -short.
+func TestARestartAdoptsTheSessionWhenTheModelTakesSeconds(t *testing.T) {
+	if testing.Short() {
+		t.Skip("takes seconds of wall clock; skipped with -short")
+	}
+	adoptAfterRestart(t, true, "3000", 800*time.Millisecond, 250*time.Millisecond)
 }
 
 func TestProgramExitWithoutReportIsACrash(t *testing.T) {
