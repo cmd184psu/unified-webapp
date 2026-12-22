@@ -306,27 +306,6 @@ func TestAllowSameFamilyReviewUsesTheOnlyModelButPrefersAnother(t *testing.T) {
 	}
 }
 
-// Reviewer is sticky per task (AT3) while it stays eligible.
-func TestAT3_ReviewerSticky(t *testing.T) {
-	h := newDispHarness(t)
-	h.addBackend("gpu", 5, false, false, "m1", "m2", "m3")
-	h.candidates("global", "", "worker", "gpu/m1")
-	h.candidates("global", "", "reviewer", "gpu/m2", "gpu/m3")
-	f := h.dispProject("alpha", "any", indep(1))
-	ctx := context.Background()
-	att, err := h.st.StartAttempt(ctx, f.tasks[0].ID, model.AttemptNormal, "wt", "m1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := h.st.FinishAttempt(ctx, att.ID, model.OutcomeFailed, "fp", "m3"); err != nil {
-		t.Fatal(err)
-	}
-	pk, why, err := h.eng.pickBackend(ctx, "reviewer", f.tasks[0], store.Project{Slug: "alpha", ModelScope: "any"}, "m1")
-	if err != nil || why != "" || pk.Model != "m3" {
-		t.Fatalf("pick = %+v %q %v, want sticky m3", pk, why, err)
-	}
-}
-
 // AC-PP1: a local project whose only free backend is hosted never gets a
 // stage and shows the reason.
 func TestPP1_LocalScopeSkipsHosted(t *testing.T) {

@@ -24,3 +24,27 @@ func TestClassifyMessageUsageTapped(t *testing.T) {
 		t.Error("usage_tapped must be a valid class")
 	}
 }
+
+// "quota exceeded" alone is how providers phrase a per-minute limit, which lifts by itself; only the
+// specific phrases below mean the key is used up until a stated reset (agy's own test expects the first
+// one to stay a rate limit).
+func TestQuotaExceededAloneStaysARateLimit(t *testing.T) {
+	for _, msg := range []string{
+		"quota exceeded: rate limit",
+		"Quota exceeded for quota metric 'Requests' per minute",
+		"quota reached, try again in 30 seconds",
+	} {
+		if got := ClassifyMessage(msg); got != ErrRateLimit {
+			t.Fatalf("%q = %v, want rate_limit", msg, got)
+		}
+	}
+	for _, msg := range []string{
+		"Key limit exceeded (daily limit) $250.06 of $250.00 used; resets 2026-12-22T00:00:00.000Z",
+		"insufficient quota",
+		"you are out of credits",
+	} {
+		if got := ClassifyMessage(msg); got != ErrUsageTapped {
+			t.Fatalf("%q = %v, want usage_tapped", msg, got)
+		}
+	}
+}

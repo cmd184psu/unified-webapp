@@ -399,10 +399,6 @@ func (e *Engine) resubmitModel(ctx context.Context, c *chain, last model.Stage, 
 		if skipModel && unusable && last.Model != "" {
 			v.avoid = map[string]bool{last.Model: true} // an unreadable or stalled reply: another model, not another try of the same one
 		}
-		sticky, err := e.stickyReviewer(ctx, c.task)
-		if err != nil {
-			return Pick{}, "", err
-		}
 		if last.Role == "reviewer" && skipModel {
 			for _, st := range c.stages { // a panel member that failed is replaced by a model that has not yet passed
 				if st.Role == "reviewer" && st.Outcome == OutcomePass && st.Model != "" {
@@ -414,11 +410,11 @@ func (e *Engine) resubmitModel(ctx context.Context, c *chain, last model.Stage, 
 			}
 		}
 		if last.Role == "reviewer" {
-			pk, why := reviewerFor(v, c.proj, sticky, c.workerBackend(), c.workerModel(), true)
+			pk, why := reviewerFor(v, c.proj, c.workerBackend(), c.workerModel(), true)
 			return pk, why, nil
 		}
 		e.needFor(v, c.proj, c.task)
-		pk, why := pickWorker(v, c.proj, sticky, nil, 0, e.workerRequirements(c.proj.Slug, c.eff.ID, c.task))
+		pk, why := pickWorker(v, c.proj, nil, 0, e.workerRequirements(c.proj.Slug, c.eff.ID, c.task))
 		return pk, why, nil
 	}
 	pk, why, err := pick(last.Backend, true)

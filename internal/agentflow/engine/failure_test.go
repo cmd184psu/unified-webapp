@@ -442,7 +442,7 @@ func TestH11_RetryAfterGibberishUsesAnotherModel(t *testing.T) {
 }
 
 // A reviewer that stalls is not asked again: the retry goes to another reviewer
-// model, even on the same backend and even though the first one is sticky.
+// model, even on the same backend.
 func TestStalledReviewerGoesToAnotherModel(t *testing.T) {
 	c := newChainRun(t, nil, chainDefs()[:1])
 	c.addBackend("gpu2", 1, false, false, "m3", "m4")
@@ -1064,20 +1064,14 @@ func newUnavailableReviewerRun(t *testing.T, clock func() time.Time) *chainRun {
 	return c
 }
 
-func TestUnavailableStickyReviewerRetriesOnIndependentModel(t *testing.T) {
+func TestUnavailableReviewerRetriesOnIndependentModel(t *testing.T) {
 	ctx := context.Background()
+	_ = ctx
 	now := time.Now().Add(time.Minute)
 	c := newUnavailableReviewerRun(t, func() time.Time { return now })
-	// Put the alternate first to prove the earlier attempt supplies stickiness.
-	c.candidates("global", "", "reviewer", unavailableReviewerBackend+"/"+alternateReviewerModel,
-		unavailableReviewerBackend+"/"+unavailableReviewerModel)
-	prior, err := c.st.StartAttempt(ctx, c.tasks[0].ID, model.AttemptNormal, "", "m1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := c.st.FinishAttempt(ctx, prior.ID, model.OutcomeAbandoned, "", unavailableReviewerModel); err != nil {
-		t.Fatal(err)
-	}
+	// The unavailable model is first in the list, so the first review goes to it and crashes.
+	c.candidates("global", "", "reviewer", unavailableReviewerBackend+"/"+unavailableReviewerModel,
+		unavailableReviewerBackend+"/"+alternateReviewerModel)
 	crash := unavailableReviewerCrash(unavailableReviewerModel)
 	// The second crash is available only to demonstrate the bad base pick.
 	c.fake.Script("reviewer", crash, crash, runner.Step{
@@ -1088,16 +1082,16 @@ func TestUnavailableStickyReviewerRetriesOnIndependentModel(t *testing.T) {
 	waitFor(t, "second reviewer dispatched", func() bool { return len(c.fake.CallsFor("reviewer")) >= 2 })
 	calls := c.fake.CallsFor("reviewer")
 	if calls[0].Request.Model != unavailableReviewerModel || calls[1].Request.Model != alternateReviewerModel {
-		t.Fatalf("reviewer calls = %q, %q, want sticky model then independent same-backend alternate",
+		t.Fatalf("reviewer calls = %q, %q, want the first-listed model then the independent same-backend alternate",
 			calls[0].Request.Model, calls[1].Request.Model)
 	}
 	waitFor(t, "task passed", func() bool { return c.taskStatus() == model.StatusPassed })
 	atts := c.attempts(0)
-	if len(atts) != 2 || atts[1].N != 2 || atts[1].Outcome != model.OutcomePassed ||
-		atts[1].ReviewerModel != alternateReviewerModel || atts[1].ReviewIndependence != model.IndependenceFamily {
-		t.Fatalf("attempts = %+v, want one new passing attempt with an independent reviewer", atts)
+	if len(atts) != 1 || atts[0].N != 1 || atts[0].Outcome != model.OutcomePassed ||
+		atts[0].ReviewerModel != alternateReviewerModel || atts[0].ReviewIndependence != model.IndependenceFamily {
+		t.Fatalf("attempts = %+v, want one passing attempt with an independent reviewer", atts)
 	}
-	stages, err := c.st.ListAttemptStages(ctx, atts[1].ID)
+	stages, err := c.st.ListAttemptStages(ctx, atts[0].ID)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1203,3 +1203,67 @@ func TestTaskReviewPicksAnEarlierWorkerFamilyAheadOfALaterListedModel(t *testing
 		}
 	}
 }
+
+// UNIFIED-201, the owner's scenario: attempt 1 had Family A as worker and Family B as reviewer and failed;
+// attempt 2's worker is Family C. Family A is a fine reviewer for attempt 2, and the earlier reviewer gets
+// no preference (K3: no sticky reviewer), so the first-listed eligible reviewer is chosen, never kilo.
+func TestReviewerAfterAFamilyAWorkerFamilyBReviewerAttemptCanBeFamilyA(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.start()
+	for _, fam := range []string{"A", "B", "C", "K"} {
+		if err := h.st.AddFamily(ctx, "t", fam); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setFamily := func(backend, fam string, models ...string) {
+		h.addBackend(backend, 5, false, false, models...)
+		b, err := h.st.GetBackend(ctx, backend)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range b.Models {
+			b.Models[i].Family = fam
+		}
+		if err := h.eng.UpdateBackend(ctx, "t", b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setFamily("fa", "A", "wa", "ra")
+	setFamily("fb", "B", "rb")
+	setFamily("fc", "C", "wc")
+	setFamily("fk", "K", "rk")
+	h.candidates("global", "", "reviewer", "fa/ra", "fb/rb", "fk/rk")
+	h.candidates("global", "", "critique", "fa/ra", "fb/rb", "fk/rk")
+
+	f := h.dispProject("proj", "any", indep(1))
+	tk := f.tasks[0]
+	a1, err := h.st.StartAttempt(ctx, tk.ID, model.AttemptNormal, "wt1", "wa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.FinishAttempt(ctx, a1.ID, model.OutcomeFailed, "review_repair", "rb"); err != nil { // reviewed by B
+		t.Fatal(err)
+	}
+	p, _ := h.st.GetProject(ctx, f.slug)
+
+	pick := func(role string) Pick {
+		pk, why, err := h.eng.pickBackend(ctx, role, tk, p, "fc", "wc")
+		if err != nil || why != "" {
+			t.Fatalf("%s: %q, %v", role, why, err)
+		}
+		return pk
+	}
+	for _, role := range []string{"reviewer", "critique"} {
+		if pk := pick(role); pk.Model != "ra" {
+			t.Fatalf("%s: %+v, want ra (Family A is first listed and eligible; no preference for the earlier reviewer)", role, pk)
+		}
+	}
+	// A cannot serve now: Family B reviews, not kilo.
+	if err := h.st.RestModelUntil(ctx, "fa", "ra", "test", time.Now().Add(time.Hour), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if pk := pick("reviewer"); pk.Model != "rb" {
+		t.Fatalf("reviewer with A resting: %+v, want rb, not kilo", pk)
+	}
+}

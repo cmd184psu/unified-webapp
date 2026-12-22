@@ -395,11 +395,6 @@ func (e *Engine) dispatchOne(ctx context.Context, v *view, p store.Project) (boo
 		if st := status[t.Key]; (st != model.StatusReady && st != model.StatusRepair) || coScheduleConflict(tasks, t, inflight) {
 			continue
 		}
-		sticky, err := e.stickyReviewer(ctx, t)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
 		avoid, err := e.repeatFailers(ctx, t, eff.StuckThreshold)
 		if err != nil {
 			errs = append(errs, err)
@@ -411,7 +406,7 @@ func (e *Engine) dispatchOne(ctx context.Context, v *view, p store.Project) (boo
 			continue
 		}
 		e.needFor(v, p, t)
-		pk, reason := pickWorker(v, p, sticky, avoid, maxTier, e.workerRequirements(p.Slug, ef.ID, t))
+		pk, reason := pickWorker(v, p, avoid, maxTier, e.workerRequirements(p.Slug, ef.ID, t))
 		v.need = 0
 		if reason != "" {
 			errs = append(errs, e.setWaiting(ctx, t, reason))
@@ -491,7 +486,7 @@ func (e *Engine) setWaiting(ctx context.Context, t model.Task, reason string) er
 // way repeatedly (H7): they are passed over for another model, unless no other
 // model could ever serve, in which case the repeat is allowed so the task
 // reaches stuck instead of waiting for ever.
-func pickWorker(v *view, p store.Project, sticky string, avoid map[string]int, maxTier int, required workerRequirements) (Pick, string) {
+func pickWorker(v *view, p store.Project, avoid map[string]int, maxTier int, required workerRequirements) (Pick, string) {
 	var reasons []string
 	cands := v.candidates("worker", p.Slug)
 	skipExecution := func(c store.Candidate) string {
@@ -523,7 +518,7 @@ func pickWorker(v *view, p store.Project, sticky string, avoid map[string]int, m
 			reasons = append(reasons, fmt.Sprintf("model %s (tier %d) is not stronger than the tier-%d model that failed this task twice", c.Model, effectiveTier(v.snap, c.Backend, c.Model), maxTier+1))
 			continue
 		}
-		if _, why := reviewerFor(v, p, sticky, c.Backend, c.Model, false); why != "" {
+		if _, why := reviewerFor(v, p, c.Backend, c.Model, false); why != "" {
 			return Pick{}, why
 		}
 		return Pick{Backend: c.Backend, Model: c.Model}, ""
@@ -537,9 +532,9 @@ func pickWorker(v *view, p store.Project, sticky string, avoid map[string]int, m
 		}
 		if !ever { // nothing better could ever serve: relax the escalation first, then the avoidance
 			if maxTier > 0 {
-				return pickWorker(v, p, sticky, avoid, 0, required)
+				return pickWorker(v, p, avoid, 0, required)
 			}
-			return pickWorker(v, p, sticky, nil, 0, required)
+			return pickWorker(v, p, nil, 0, required)
 		}
 	}
 	return Pick{}, noEligible("worker", reasons)
@@ -596,7 +591,7 @@ func (e *Engine) repeatFailers(ctx context.Context, t model.Task, stuckThreshold
 
 // pickBackend chooses the backend and model for a stage of role for task t of
 // project p, walking the role's candidates in order (MB4). A reviewer is
-// sticky per task (AT3) and never the worker's model (MB6); workerModel is
+// never the worker's model (MB6); workerModel is
 // the attempt's worker model. It reads a fresh snapshot and the in-flight
 // stages from the DB; the string is empty on success and otherwise the reason
 // no candidate is eligible, which is also recorded on the task (SV3). C6 calls
@@ -611,13 +606,9 @@ func (e *Engine) pickBackend(ctx context.Context, role string, t model.Task, p s
 	var pk Pick
 	var reason string
 	if role == "reviewer" || role == "critique" {
-		sticky, err := e.stickyReviewer(ctx, t)
-		if err != nil {
-			return Pick{}, "", err
-		}
 		wb, wm := resolveWorkerArgs(v, workerArgs...)
 		if role == "reviewer" {
-			pk, reason = reviewerFor(v, p, sticky, wb, wm, true)
+			pk, reason = reviewerFor(v, p, wb, wm, true)
 		} else {
 			pk, reason = critiqueFor(v, p, wb, wm, true)
 		}
@@ -654,23 +645,23 @@ func (e *Engine) pickBackend(ctx context.Context, role string, t model.Task, p s
 // A reviewer no weaker than the worker is wanted, but when the pool has none
 // the task would wait for ever for a model that is never coming: a weaker
 // one reviews instead (H28).
-func reviewerFor(v *view, p store.Project, sticky string, args ...interface{}) (Pick, string) {
+func reviewerFor(v *view, p store.Project, args ...interface{}) (Pick, string) {
 	wb, wm, needSlot, _ := resolveReviewerArgs(v, args...)
-	pk, why := reviewerPickImpl(v, p, sticky, wb, wm, needSlot, true)
+	pk, why := reviewerPickImpl(v, p, wb, wm, needSlot, true)
 	if why != "" && strings.Contains(why, "is weaker than the worker") {
-		if pk2, why2 := reviewerPickImpl(v, p, sticky, wb, wm, needSlot, false); why2 == "" {
+		if pk2, why2 := reviewerPickImpl(v, p, wb, wm, needSlot, false); why2 == "" {
 			return pk2, ""
 		}
 	}
 	return pk, why
 }
 
-func reviewerPick(v *view, p store.Project, sticky string, args ...interface{}) (Pick, string) {
+func reviewerPick(v *view, p store.Project, args ...interface{}) (Pick, string) {
 	wb, wm, needSlot, notWeaker := resolveReviewerPickArgs(v, args...)
-	return reviewerPickImpl(v, p, sticky, wb, wm, needSlot, notWeaker)
+	return reviewerPickImpl(v, p, wb, wm, needSlot, notWeaker)
 }
 
-func reviewerPickImpl(v *view, p store.Project, sticky, workerBackend, workerModel string, needSlot, notWeaker bool) (Pick, string) {
+func reviewerPickImpl(v *view, p store.Project, workerBackend, workerModel string, needSlot, notWeaker bool) (Pick, string) {
 	cands := v.candidates("reviewer", p.Slug)
 	fams := v.families
 	if fams == nil {
@@ -725,13 +716,6 @@ func reviewerPickImpl(v *view, p store.Project, sticky, workerBackend, workerMod
 	for _, c := range cands {
 		if skipReviewer(v, p, c, workerModel, false, notWeaker) == "" && level(c) < best {
 			best = level(c)
-		}
-	}
-	if sticky != "" {
-		for _, c := range cands {
-			if c.Model == sticky && level(c) == best && skipReviewer(v, p, c, workerModel, needSlot, notWeaker) == "" {
-				return Pick{Backend: c.Backend, Model: c.Model}, ""
-			}
 		}
 	}
 	var reasons []string
@@ -801,21 +785,6 @@ func skipReviewer(v *view, p store.Project, c store.Candidate, workerModel strin
 		return fmt.Sprintf("reviewer model %s (tier %d) is weaker than the worker %s (tier %d)", c.Model, effectiveTier(v.snap, c.Backend, c.Model), workerModel, wt)
 	}
 	return skipReason(v, p, c, needSlot)
-}
-
-// stickyReviewer is the reviewer model of the task's earliest attempt that
-// had one, or "" (AT3).
-func (e *Engine) stickyReviewer(ctx context.Context, t model.Task) (string, error) {
-	atts, err := e.deps.Store.ListAttempts(ctx, t.ID)
-	if err != nil {
-		return "", err
-	}
-	for _, a := range atts {
-		if a.ReviewerModel != "" {
-			return a.ReviewerModel, nil
-		}
-	}
-	return "", nil
 }
 
 func (v *view) candidateBackend(name string) *store.Backend {

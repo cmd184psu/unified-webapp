@@ -7,7 +7,7 @@ var (
 	netMsgRe  = regexp.MustCompile(`(?i)connection (refused|reset)|dns|no such host|timed? ?out|network|unreachable|ECONN|\b50[234]\b`)
 	// tappedMsgRe is a provider saying this key or account is used up until a later time, as in
 	// "Key limit exceeded (daily limit) ... $250.06 of $250.00 used; resets 2026-12-22T00:00:00.000Z".
-	tappedMsgRe = regexp.MustCompile(`(?i)key limit exceeded|daily limit|per.?api key limit|out of credits|insufficient (credits|quota|balance)|quota (exceeded|reached)`)
+	tappedMsgRe = regexp.MustCompile(`(?i)key limit exceeded|daily limit|per.?api key limit|out of credits|insufficient (credits|quota|balance)`)
 	loginMsgRe  = regexp.MustCompile(`(?i)not signed in|log ?in|unauthori[sz]ed|\b401\b`)
 )
 
