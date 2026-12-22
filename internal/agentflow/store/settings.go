@@ -36,6 +36,10 @@ type Settings struct {
 	LogKeepDays int
 	// StageHomePressureEnabled enables the engine-owned bounded disk-pressure pass.
 	StageHomePressureEnabled bool
+	// DebugMode is the owner's debug switch (2026-12-22), off by default: while on, nothing is cleaned up
+	// (stage homes, worktrees, branches, baselines, old logs, an abandoned or finished effort's records) and
+	// the queue seats record a full trace of what was typed and shown. Normal operation keeps nothing.
+	DebugMode bool
 	// SaveCriticFindings is a TEMPORARY option (owner, 2026-12-21): while on, every finished critique
 	// appends its issues to critic-findings.jsonl in the data directory, so the recurring minor
 	// findings can be studied. A finished effort's rows are deleted, so nothing else keeps them.
@@ -188,6 +192,9 @@ type Settings struct {
 // Resolver modes.
 const stageHomePressureKey, lintModeKey = "stage_home_pressure_enabled", "lint_mode"
 
+// debugModeKey is the debug switch (default off); it is not stored until set.
+const debugModeKey = "debug_mode"
+
 // saveCriticFindingsKey is the temporary save-critic-findings option (default off).
 const saveCriticFindingsKey = "save_critic_findings"
 
@@ -311,6 +318,14 @@ func parseSettings(m map[string]string) (Settings, error) {
 		s.StageHomePressureEnabled = false
 	default:
 		return s, Invalid(stageHomePressureKey, "must be on or off")
+	}
+	switch strings.ToLower(strings.TrimSpace(m[debugModeKey])) {
+	case "", "off", "false", "0", "no":
+		s.DebugMode = false
+	case "on", "true", "1", "yes":
+		s.DebugMode = true
+	default:
+		return s, Invalid(debugModeKey, "must be on or off")
 	}
 	switch strings.ToLower(strings.TrimSpace(m[saveCriticFindingsKey])) {
 	case "", "off", "false", "0", "no":
@@ -798,7 +813,7 @@ func (s *Store) UpdateSettings(ctx context.Context, actor string, patch map[stri
 			if strings.HasPrefix(k, requiredFeedbackEnvPrefix) {
 				return Invalid(k, "set required_feedback_env on the project")
 			}
-			if _, known := m[k]; !known && k != stageHomePressureKey && k != saveCriticFindingsKey && k != reviewRepairLimitKey && k != logKeepDaysKey && k != lintModeKey && k != jobPerAccountLimitKey && k != jobNodeLimitKey && k != jobBuildLimitKey && k != "seat_in_use_rest" {
+			if _, known := m[k]; !known && k != stageHomePressureKey && k != saveCriticFindingsKey && k != debugModeKey && k != reviewRepairLimitKey && k != logKeepDaysKey && k != lintModeKey && k != jobPerAccountLimitKey && k != jobNodeLimitKey && k != jobBuildLimitKey && k != "seat_in_use_rest" {
 				return Invalid(k, "unknown setting")
 			}
 			m[k] = strings.TrimSpace(v)
@@ -889,6 +904,9 @@ func loadCleanupSettings(ctx context.Context, q querier, effortID int64) (Settin
 		base.CleanupAfterMerge = false
 	default:
 		return Settings{}, Invalid("cleanup_after_merge", "must be on or off")
+	}
+	if base.DebugMode {
+		base.CleanupAfterMerge = false // debug mode keeps everything, whatever the effort or project says
 	}
 	return base, nil
 }

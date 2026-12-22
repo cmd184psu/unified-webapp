@@ -20,6 +20,9 @@ func (e *Engine) cleanSweep(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if e.debugMode(ctx) {
+		return // nothing is swept, pruned or cleaned while debug mode is on
+	}
 	defer func() {
 		pruneOldDirEntries(ctx, e, filepath.Join(e.deps.DataDir, "clean-log"), "clean-log age prune")
 		pruneOldDirEntries(ctx, e, filepath.Join(e.deps.DataDir, "archive"), "archive age prune")

@@ -53,6 +53,11 @@ func newSeats(dataDir string, git *gitsvc.Service, st *store.Store) *seats {
 				}
 				return seatProfiles(set.SeatProfiles)
 			},
+			// Debug mode keeps everything and records a trace of what was typed and shown on each queue seat.
+			Debug: func(ctx context.Context) bool {
+				set, err := st.GetSettings(ctx)
+				return err == nil && set.DebugMode
+			},
 			Sandbox:  seatSandbox(gitDirs(git, st)),
 			Instance: seat.InstanceID(dataDir),
 			Board:    board,

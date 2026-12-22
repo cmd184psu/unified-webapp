@@ -44,6 +44,9 @@ func (e *Engine) checkStageDiskAdmission(ctx context.Context) error {
 }
 
 func (e *Engine) maintainStageHomePressure(ctx context.Context) {
+	if e.debugMode(ctx) {
+		return
+	}
 	ctx, cancel := context.WithTimeout(ctx, stageHomePassBudget)
 	defer cancel()
 	e.mu.Lock()

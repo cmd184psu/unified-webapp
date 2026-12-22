@@ -189,7 +189,7 @@ func (s *scriptSeat) submit(line string) {
 		switch {
 		case line == "/new":
 			s.later(func() { s.history = ""; s.idle() })
-		case strings.HasPrefix(line, DefaultNudgeText):
+		case isBuiltinNudge(line):
 			s.then(func() {
 				if s.maxDelay > 0 {
 					s.screen = s.history + "working...\nAdd to the current task\n"
@@ -394,7 +394,7 @@ func neverTypedOnAHaltScreen(t *testing.T, s *scriptSeat) {
 func newStageStartsWithNew(t *testing.T, s *scriptSeat) {
 	t.Helper()
 	log := s.typedLog()
-	nudge := strings.Index(log, DefaultNudgeText)
+	nudge := firstBuiltinNudge(log)
 	if nudge < 0 {
 		t.Fatalf("the stage was never nudged: %s", log)
 	}
@@ -567,4 +567,26 @@ func TestStressRandomGlitchesAcrossManyStages(t *testing.T) {
 			t.Fatalf("stage %d (plan %v, history %v) broke an invariant; typed %s", i, plan, history != "", s.typedLog())
 		}
 	}
+}
+
+// isBuiltinNudge reports whether a typed line is one of the wordings a queue seat is nudged with when its
+// profile names none. A real seat reads any of them; the adapter rotates through them.
+func isBuiltinNudge(line string) bool {
+	for _, n := range builtinNudges {
+		if strings.HasPrefix(line, n) {
+			return true
+		}
+	}
+	return false
+}
+
+// firstBuiltinNudge is the index of the earliest built-in nudge wording in log, or -1.
+func firstBuiltinNudge(log string) int {
+	first := -1
+	for _, n := range builtinNudges {
+		if i := strings.Index(log, n); i >= 0 && (first < 0 || i < first) {
+			first = i
+		}
+	}
+	return first
 }

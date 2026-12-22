@@ -278,15 +278,19 @@ func keptDirty(err error) bool {
 func (e *Engine) completeAttempt(ctx context.Context, c *chain) error {
 	g := e.deps.Git
 	name := effortName(c.eff.ID)
-	if err := g.RemoveWorktree(ctx, c.proj.RepoPath, c.att.Worktree); err != nil &&
-		!errors.Is(err, gitsvc.ErrNotRegistered) && !keptDirty(err) {
-		return fmt.Errorf("remove task worktree: %w", err)
-	}
-	// Already merged, so the branch only clutters the user's repo. A re-run
-	// finds it gone.
-	_ = g.DeleteBranch(ctx, c.proj.RepoPath, gitsvc.TaskBranch(name, taskName(c.task)))
-	if err := os.RemoveAll(filepath.Dir(e.baseCommitFile(c.task.ID))); err != nil {
-		return err
+	if e.debugMode(ctx) {
+		keptForDebug("the worktree, branch and base commit of task " + c.task.Key)
+	} else {
+		if err := g.RemoveWorktree(ctx, c.proj.RepoPath, c.att.Worktree); err != nil &&
+			!errors.Is(err, gitsvc.ErrNotRegistered) && !keptDirty(err) {
+			return fmt.Errorf("remove task worktree: %w", err)
+		}
+		// Already merged, so the branch only clutters the user's repo. A re-run
+		// finds it gone.
+		_ = g.DeleteBranch(ctx, c.proj.RepoPath, gitsvc.TaskBranch(name, taskName(c.task)))
+		if err := os.RemoveAll(filepath.Dir(e.baseCommitFile(c.task.ID))); err != nil {
+			return err
+		}
 	}
 	if err := e.appendProgress(ctx, c, "passed"); err != nil {
 		return err
@@ -334,11 +338,15 @@ func (e *Engine) completeEffort(ctx context.Context, proj store.Project, ef mode
 	if err != nil {
 		return err
 	}
-	if err := e.deps.Git.RemoveWorktree(ctx, proj.RepoPath, intWT); err != nil && !errors.Is(err, gitsvc.ErrNotRegistered) && !keptDirty(err) {
-		return fmt.Errorf("remove integration worktree: %w", err)
-	}
-	if err := os.RemoveAll(filepath.Join(e.deps.DataDir, "baselines", strconv.FormatInt(ef.ID, 10))); err != nil {
-		return err
+	if e.debugMode(ctx) {
+		keptForDebug("the integration worktree and baselines of effort " + strconv.FormatInt(ef.ID, 10))
+	} else {
+		if err := e.deps.Git.RemoveWorktree(ctx, proj.RepoPath, intWT); err != nil && !errors.Is(err, gitsvc.ErrNotRegistered) && !keptDirty(err) {
+			return fmt.Errorf("remove integration worktree: %w", err)
+		}
+		if err := os.RemoveAll(filepath.Join(e.deps.DataDir, "baselines", strconv.FormatInt(ef.ID, 10))); err != nil {
+			return err
+		}
 	}
 	done := model.EffortComplete
 	if _, err = e.deps.Store.UpdateEffort(ctx, SystemActor, ef.ID, store.EffortPatch{Status: &done}); err != nil {

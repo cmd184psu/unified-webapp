@@ -267,13 +267,15 @@ func (a *Adapter) nudgeGap() time.Duration {
 	return 2 * time.Second
 }
 
+// builtinNudges are the wordings a queue seat gets when its profile names none.
+var builtinNudges = [...]string{DefaultNudgeText, "please take a look at your queue", "please check your queue for work"}
+
 // QueueNudge rotates the built-in reminder while keeping explicit profile instructions verbatim.
 func QueueNudge(prof Profile, sent int) Profile {
 	if prof.NudgeText != "" {
 		return prof
 	}
-	phrases := [...]string{DefaultNudgeText, "please take a look at your queue", "please check your queue for work"}
-	prof.NudgeText = phrases[sent%len(phrases)]
+	prof.NudgeText = builtinNudges[sent%len(builtinNudges)]
 	return prof
 }
 
@@ -351,30 +353,57 @@ func (a *Adapter) nudgeSave() {
 }
 
 // queueNudge is the nudge for one stage: a wording chosen from the profile's alternatives by stage and
-// attempt, with the queue file and stage id filled in, and never a text recently typed into the session.
+// attempt, with the queue file and stage id filled in. It never types the same text twice in a row into a
+// session: it prefers a wording the session has not had lately, else the one it had longest ago. The text is
+// plain on purpose, with no time of day or counter; only a profile with a single wording, asked twice in a
+// row, gets a "(reminder N)" tail, since nothing else can tell the two apart.
 func (a *Adapter) queueNudge(prof Profile, stage int64, sent int, session string) Profile {
-	text := QueueNudge(prof, sent).NudgeText
-	if n := len(prof.NudgeTexts); n > 0 {
-		text = prof.NudgeTexts[(int(stage%int64(n))+sent)%n]
+	var wordings []string // in the order this stage and attempt would try them
+	switch n := len(prof.NudgeTexts); {
+	case n > 0:
+		for i := 0; i < n; i++ {
+			wordings = append(wordings, prof.NudgeTexts[(int(stage%int64(n))+sent+i)%n])
+		}
+	case prof.NudgeText == "":
+		for i := range builtinNudges {
+			wordings = append(wordings, builtinNudges[(sent+i)%len(builtinNudges)])
+		}
+	default:
+		wordings = []string{prof.NudgeText}
 	}
-	text = strings.NewReplacer("{queue}", prof.QueueFile, "{stage}", fmt.Sprint(stage)).Replace(text)
+	fill := strings.NewReplacer("{queue}", prof.QueueFile, "{stage}", fmt.Sprint(stage))
 	a.nudgeMu.Lock()
 	defer a.nudgeMu.Unlock()
 	a.nudgeLoad()
 	recent := a.nudgeState.Texts[session]
-	seen := func(t string) bool {
-		for _, r := range recent {
-			if r == t {
-				return true
+	last := ""
+	if len(recent) > 0 {
+		last = recent[len(recent)-1]
+	}
+	age := func(t string) int { // index in recent (newest last); -1: not typed lately
+		for i := len(recent) - 1; i >= 0; i-- {
+			if recent[i] == t {
+				return i
 			}
 		}
-		return false
+		return -1
 	}
-	// Every nudge carries the time of day, so no two can ever read alike, whatever the state file held.
-	text = strings.TrimSpace(text) + " (" + a.now().Format("15:04:05") + ")"
-	base := text
-	for i := 1; seen(text); i++ {
-		text = fmt.Sprintf("%s (reminder %d)", base, i)
+	text, best := "", len(recent)+1
+	for _, w := range wordings {
+		t := strings.TrimSpace(fill.Replace(w))
+		if t == last {
+			continue
+		}
+		if g := age(t); g < best {
+			text, best = t, g
+		}
+	}
+	if text == "" { // one wording only, and it was the last thing typed
+		base := strings.TrimSpace(fill.Replace(wordings[0]))
+		text = base
+		for i := 1; age(text) >= 0; i++ {
+			text = fmt.Sprintf("%s (reminder %d)", base, i)
+		}
 	}
 	recent = append(recent, text)
 	if len(recent) > nudgeTextsKept {
@@ -483,6 +512,12 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 	if until, ok := a.inUseRest(prof.TmuxSession); ok && a.now().Before(until) {
 		return runner.Result{Incomplete: true, ErrClass: runner.ErrSeatInUse}, &runner.Error{Class: runner.ErrSeatInUse, Msg: fmt.Sprintf("seat %s is resting after being in use elsewhere until %s", prof.TmuxSession, until.Format(time.RFC3339))}
 	}
+	if a.Debug != nil && a.Debug(ctx) && req.StageDir != "" {
+		if tm := newTraceMux(m, filepath.Join(req.StageDir, TraceFile), prof.TmuxSession); tm != nil {
+			m = tm
+			traceNote(m, fmt.Sprintf("stage %d starts on session %s (profile %s, effort %d)", stage, prof.TmuxSession, profName, req.Job.Effort))
+		}
+	}
 	endedHandled, endedRestarts := 0, 0
 	retryHandled, retries := false, 0
 	var retryAt time.Time
@@ -576,6 +611,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 		if n, ok := board.Get(stage); ok && n.Kind == kind && n.Message == msg {
 			return
 		}
+		traceNote(m, "notice "+kind+": "+msg)
 		if kind == runner.SeatBlocked {
 			// Keep what the seat was showing when it was marked blocked, so the cause can be read later.
 			if scr, err := m.Capture(ctx, st.Session, 60); err == nil {
@@ -896,6 +932,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			view := stillView(prof, screen)
 			if view != lastScreen {
 				if lastScreen != "" && st.Nudges > 0 && !st.Engaged {
+					traceNote(m, fmt.Sprintf("the screen changed after nudge %d: treated as the seat taking the task (an error box looks the same)", st.Nudges))
 					st.Engaged = true
 					_ = saveQueueState(req.StageDir, &st)
 					clearOwn("nudged")
@@ -974,6 +1011,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			if !a.nudgeAllowed(st.Session) {
 				break // rate limited: the next poll tries again
 			}
+			traceNote(m, fmt.Sprintf("nudging: screen state %v, not busy, %d nudge(s) so far, last nudge %s ago, engaged=%v", screenState, st.Nudges, a.now().Sub(st.LastNudge).Round(time.Second), st.Engaged))
 			if err := a.nudge(ctx, m, st.Session, nudgeWithResult(a.queueNudge(prof, stage, st.Nudges, st.Session), st.Result)); err != nil {
 				if ctx.Err() != nil {
 					return a.queueStopped(ctx, req.StageDir)

@@ -106,6 +106,7 @@ func settingsView(s store.Settings) map[string]any {
 		"stage_home_pressure_enabled": onOff(s.StageHomePressureEnabled),
 		// Temporary (owner, 2026-12-21): keep each critique's issues in critic-findings.jsonl.
 		"save_critic_findings": onOff(s.SaveCriticFindings),
+		"debug_mode":           onOff(s.DebugMode),
 	}
 }
 

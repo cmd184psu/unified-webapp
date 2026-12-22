@@ -421,6 +421,9 @@ type Adapter struct {
 	Instance string
 	// Board receives the stage's question and silence notices.
 	Board *runner.SeatBoard
+	// Debug reports whether the owner's debug mode is on (read per stage). While it is on, a queue seat's
+	// stage folder gets a full trace (seat-trace.jsonl) of what was typed and shown. Nil means off.
+	Debug func(ctx context.Context) bool
 	// Poll is how often RESULT.json and the screen are read (default 3s).
 	Poll  time.Duration
 	Clock func() time.Time

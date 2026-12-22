@@ -606,6 +606,10 @@ func (e *Engine) CleanAbandonedEffort(ctx context.Context, effort int64) error {
 // guarded CleanPlan actions executed by the in-process executor (FR0/D13),
 // instead of direct git/os calls. Each step tolerates having already happened.
 func (e *Engine) abandonTeardown(ctx context.Context, proj store.Project, ef model.Effort, tasks []model.Task) error {
+	if e.debugMode(ctx) {
+		keptForDebug("the worktrees, branches and baselines of abandoned effort " + strconv.FormatInt(ef.ID, 10))
+		return nil
+	}
 	g := e.deps.Git
 	var actions []CleanAction
 	if g != nil {

@@ -84,7 +84,7 @@ func TestQueueSeatIsNudgedAndReports(t *testing.T) {
 	}
 	st, _ := readQueueState(req.StageDir)
 	typed := strings.Join(fm.TypedInto(ownerSession), "|")
-	want := regexp.MustCompile(`^check your queue \(\d\d:\d\d:\d\d\) ` + regexp.QuoteMeta(st.Result) + `\|<Enter>\|<Enter>$`)
+	want := regexp.MustCompile(`^check your queue ` + regexp.QuoteMeta(st.Result) + `\|<Enter>\|<Enter>$`)
 	if !want.MatchString(typed) {
 		t.Fatalf("nudge missing RESULT.json path")
 	}
@@ -156,7 +156,7 @@ func TestADeafQueueSeatIsNudgedThreeTimesThenNeedsAttention(t *testing.T) {
 	time.Sleep(300 * time.Millisecond) // more than one nudge wait: no fourth nudge
 	st, _ := readQueueState(req.StageDir)
 	result := regexp.QuoteMeta(st.Result)
-	want := regexp.MustCompile(`^check your queue \(\d\d:\d\d:\d\d\) ` + result + `\|<Enter>\|<Enter>\|please take a look at your queue \(\d\d:\d\d:\d\d\) ` + result + `\|<Enter>\|<Enter>\|please check your queue for work \(\d\d:\d\d:\d\d\) ` + result + `\|<Enter>\|<Enter>$`)
+	want := regexp.MustCompile(`^check your queue ` + result + `\|<Enter>\|<Enter>\|please take a look at your queue ` + result + `\|<Enter>\|<Enter>\|please check your queue for work ` + result + `\|<Enter>\|<Enter>$`)
 	if got := strings.Join(fm.TypedInto(ownerSession), "|"); !want.MatchString(got) {
 		t.Fatalf("unexpected nudge sequence: %q", got)
 	}
@@ -410,7 +410,7 @@ func TestQueueSeatUsesProfileNudgeTexts(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, _ := readQueueState(req.StageDir)
-	want := regexp.MustCompile(`^check your queue ` + regexp.QuoteMeta(queue) + `: stage 42 is waiting\. \(\d\d:\d\d:\d\d\) ` + regexp.QuoteMeta(st.Result) + `\|<Enter>\|<Enter>$`)
+	want := regexp.MustCompile(`^check your queue ` + regexp.QuoteMeta(queue) + `: stage 42 is waiting\. ` + regexp.QuoteMeta(st.Result) + `\|<Enter>\|<Enter>$`)
 	if got := strings.Join(fm.TypedInto(ownerSession), "|"); !want.MatchString(got) {
 		t.Fatalf("typed %q, want %v", got, want)
 	}
@@ -540,7 +540,7 @@ func TestCorrectiveFollowUpStartsAFreshQueueRound(t *testing.T) {
 		t.Fatalf("the corrective round never ran: %v", err)
 	}
 	typed := strings.Join(fm.TypedInto(ownerSession), "|")
-	if strings.Count(typed, "check your queue") != 2 {
+	if strings.Count(typed, "|<Enter>|<Enter>") != 2 { // one nudge, with its two Enters, per round
 		t.Fatalf("each round is nudged once, typed %q", typed)
 	}
 	if got := readFile(t, queue); strings.Contains(got, "agentflow stage") {
@@ -582,14 +582,16 @@ func TestNudgeMemorySurvivesARestart(t *testing.T) {
 		return &Adapter{NudgeLoad: func() ([]byte, error) { return saved, nil }, NudgeSave: func(b []byte) error { saved = append([]byte(nil), b...); return nil }, Clock: func() time.Time { return now }, NudgeMinGap: 30 * time.Second, NudgeHourlyMax: 3}
 	}
 	typed := map[string]bool{}
+	prev := ""
 	first := newAdapter()
 	for i := 0; i < 3; i++ {
 		// a fresh adapter each time, as after each restart, asking again for the very same stage and attempt
 		a := newAdapter()
 		got := a.queueNudge(prof, 6077, 0, "fb-1").NudgeText
-		if typed[got] {
-			t.Fatalf("restart %d repeated a text: %q", i, got)
+		if got == prev {
+			t.Fatalf("restart %d typed the same text twice in a row: %q", i, got)
 		}
+		prev = got
 		typed[got] = true
 	}
 	first.noteNudge("fb-1")
@@ -1532,6 +1534,93 @@ func TestRecoverCountNeverAnswersAHaltPrompt(t *testing.T) {
 	} {
 		if got := recoverCount(prof, screen); got != 0 {
 			t.Fatalf("recoverCount = %d on %q: nothing may be typed there", got, screen)
+		}
+	}
+}
+
+// A nudge reads like a person wrote it: no time of day, no counter, and never the same text twice in a row,
+// with the wordings a Freebuff profile carries today.
+func TestQueueNudgeIsPlainAndNeverTwiceInARow(t *testing.T) {
+	a := &Adapter{}
+	prof := Profile{QueueFile: "/q/fb-1.md", NudgeTexts: []string{"do this task: {queue}", "can you do this task? {queue}"}}
+	stamp := regexp.MustCompile(`\d\d:\d\d|reminder`)
+	last := ""
+	for stage := int64(1); stage <= 12; stage++ {
+		got := a.queueNudge(prof, stage, 0, "fb-1").NudgeText
+		if stamp.MatchString(got) {
+			t.Fatalf("the nudge carries a clock or a counter: %q", got)
+		}
+		if !strings.Contains(got, "/q/fb-1.md") || got == last {
+			t.Fatalf("stage %d: %q (last %q)", stage, got, last)
+		}
+		last = got
+	}
+	// A profile with no wordings of its own rotates the built-in ones, also with no suffix.
+	last = ""
+	for stage := int64(1); stage <= 6; stage++ {
+		got := a.queueNudge(Profile{QueueFile: "/q/x.md"}, stage, 0, "fb-9").NudgeText
+		if stamp.MatchString(got) || got == last {
+			t.Fatalf("built-in wording, stage %d: %q (last %q)", stage, got, last)
+		}
+		last = got
+	}
+}
+
+// Debug mode records everything a queue seat was typed and shown, in the stage folder; off, it writes nothing.
+func TestQueueSeatTraceRecordsEverythingWhenDebugIsOn(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		a, fm, queue := queueSeat(t, "react")
+		a.Debug = func(context.Context) bool { return on }
+		a.Profiles = func(context.Context) map[string]Profile {
+			return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond)}}
+		}
+		req := queueReq(t, "worker")
+		if _, err := a.Run(context.Background(), req); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(filepath.Join(req.StageDir, TraceFile))
+		if !on {
+			if err == nil {
+				t.Fatalf("debug mode is off but a trace was written: %s", raw)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("debug mode is on but there is no trace: %v", err)
+		}
+		kinds := map[string]int{}
+		var typed []string
+		var notes []string
+		for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+			var rec struct {
+				Kind string   `json:"kind"`
+				Text string   `json:"text"`
+				Keys []string `json:"keys"`
+				T    string   `json:"t"`
+			}
+			if err := json.Unmarshal([]byte(line), &rec); err != nil || rec.T == "" {
+				t.Fatalf("a trace line is not JSON with a time: %q (%v)", line, err)
+			}
+			kinds[rec.Kind]++
+			switch rec.Kind {
+			case "typed":
+				typed = append(typed, rec.Text)
+			case "note":
+				notes = append(notes, rec.Text)
+			}
+		}
+		if kinds["typed"] == 0 || kinds["keys"] == 0 || kinds["screen"] == 0 || kinds["note"] == 0 {
+			t.Fatalf("the trace is missing a kind of record: %v", kinds)
+		}
+		want := DefaultNudgeText // the fake seat answers the built-in wording
+		if len(typed) == 0 || !strings.HasPrefix(typed[0], want) {
+			t.Fatalf("the nudge text was not recorded in full: %q", typed)
+		}
+		if typedLog := strings.Join(fm.TypedInto(ownerSession), "|"); !strings.Contains(typedLog, want) {
+			t.Fatalf("the trace changed what was sent: %q", typedLog)
+		}
+		if !strings.Contains(strings.Join(notes, "\n"), "nudging:") {
+			t.Fatalf("no decision note for the nudge: %q", notes)
 		}
 	}
 }

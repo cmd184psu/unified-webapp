@@ -419,6 +419,9 @@ func (e *Engine) StageHomeKeepDays(ctx context.Context) (int, error) {
 
 // pruneAfterStage deletes the home directory when the keep window is zero.
 func (e *Engine) pruneAfterStage(ctx context.Context, stage int64) {
+	if e.debugMode(ctx) {
+		return
+	}
 	set, err := e.deps.Store.GetSettings(ctx)
 	if err != nil || set.StageHomeKeepDays != 0 {
 		return
