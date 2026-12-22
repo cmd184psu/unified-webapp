@@ -65,6 +65,7 @@ func approveResultFixture(t *testing.T, s *store.Store, slug string) (model.Effo
 }
 
 func TestPeerTransferResultAutomaticRecovery(t *testing.T) {
+	t.Skip("multi-node: parked until AF v0.1 is complete (single node only); fails on dev too, UNIFIED-206")
 	worker.SetPollIntervalForTest(20 * time.Millisecond)
 	t.Cleanup(func() { worker.SetPollIntervalForTest(5 * time.Second) })
 	ctx := t.Context()

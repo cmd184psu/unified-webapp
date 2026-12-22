@@ -25,6 +25,9 @@ const serverPackage = "cmd184psu/unified-webapp/cmd/server"
 // build time for each, and records the gotreesitter cost to binary size and
 // build time so the figures exist next to the NOTICE entry.
 func TestSpikeCrossPlatformBuildRecordsGOTreesitterCost(t *testing.T) {
+	if testing.Short() {
+		t.Skip("cross-builds the server for two platforms; skipped with -short")
+	}
 	// Build the server for both target platforms with CGO disabled, without
 	// writing build output into the repository.
 	darwinOut := filepath.Join(t.TempDir(), "darwin_arm64_server")
@@ -70,6 +73,9 @@ func buildServerForSpike(t *testing.T, goos, goarch, out string) (int64, time.Du
 // TestSpikeParseRepositoryFiles parses every Go and TypeScript file in the
 // repository, including the largest, in under 5 seconds.
 func TestSpikeParseRepositoryFiles(t *testing.T) {
+	if testing.Short() {
+		t.Skip("parses every source file in the repository; skipped with -short")
+	}
 	start := time.Now()
 	root := filepath.Join("..", "..", "..")
 
@@ -107,7 +113,7 @@ func TestSpikeParseRepositoryFiles(t *testing.T) {
 
 func collectParsePaths(root string) []string {
 	paths := []string{}
-	collector := &parsePathCollector{paths: &paths}
+	collector := &parsePathCollector{paths: &paths, root: root}
 	err := filepath.Walk(root, collector.visit)
 	if err != nil {
 		return paths
@@ -117,6 +123,7 @@ func collectParsePaths(root string) []string {
 
 type parsePathCollector struct {
 	paths *[]string
+	root  string
 }
 
 func (pc *parsePathCollector) visit(path string, info os.FileInfo, err error) error {
@@ -125,6 +132,10 @@ func (pc *parsePathCollector) visit(path string, info os.FileInfo, err error) er
 	}
 	if info.IsDir() {
 		if info.Name() == "vendor" || info.Name() == "node_modules" || info.Name() == ".git" {
+			return filepath.SkipDir
+		}
+		// data/ is runtime state (AgentFlow's worktrees, each a full copy of the repo), not source.
+		if info.Name() == "data" && filepath.Dir(path) == filepath.Clean(pc.root) {
 			return filepath.SkipDir
 		}
 		return nil
