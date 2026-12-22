@@ -52,6 +52,30 @@ func parseRateLimitRenewal(msg string, now time.Time) (time.Time, bool) {
 	return t, true
 }
 
+// usageTappedRestDefault is how long a backend rests when its usage-tapped message gives no reset time.
+const usageTappedRestDefault = time.Hour
+
+// resetRE finds the RFC 3339 time a provider gives for when a used-up key resets, as in
+// "resets 2026-12-22T00:00:00.000Z".
+var resetRE = regexp.MustCompile(`(?i)\bresets?\b[^0-9]{0,40}(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))`)
+
+// parseUsageReset reads the reset time out of a usage-tapped message. It reports false when there is
+// none or it is already past, and clamps a far one to maxRateLimitRest.
+func parseUsageReset(msg string, now time.Time) (time.Time, bool) {
+	m := resetRE.FindStringSubmatch(msg)
+	if m == nil {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, m[1])
+	if err != nil || !t.After(now) {
+		return time.Time{}, false
+	}
+	if limit := now.Add(maxRateLimitRest); t.After(limit) {
+		t = limit
+	}
+	return t, true
+}
+
 // providerModelUnavailable checks the exact model reference sent by the adapter.
 // For example opencode-free dispatches an unqualified model as opencode/<id>.
 func providerModelUnavailable(req runner.Request, cause error) bool {
@@ -92,6 +116,12 @@ func (e *Engine) noteRest(ctx context.Context, stage int64, outcome string) erro
 	}
 	now := e.deps.Clock()
 	switch outcome {
+	case OutcomeInfraUsageTapped:
+		until, ok := parseUsageReset(st.RawOutput, now)
+		if !ok {
+			until = now.Add(usageTappedRestDefault)
+		}
+		err = e.deps.Store.RestBackendUntil(ctx, st.Backend, "usage tapped, resets "+until.Local().Format("Jan 2 15:04"), until, now)
 	case OutcomeInfraRateLimit:
 		if until, ok := parseRateLimitRenewal(st.RawOutput, now); ok && until.Sub(now) > rateLimitRestMax {
 			// The provider said when the limit renews and it is further off than the
@@ -115,7 +145,7 @@ func (e *Engine) noteRest(ctx context.Context, stage int64, outcome string) erro
 			_, err = e.deps.Store.ClearModelRest(ctx, st.Backend, st.Model)
 		}
 	}
-	if err == nil && e.deps.Kick != nil && (outcome == OutcomeInfraRateLimit || outcome == OutcomeInfraTimeout || outcome == OutcomeTimeout) {
+	if err == nil && e.deps.Kick != nil && (outcome == OutcomeInfraUsageTapped || outcome == OutcomeInfraRateLimit || outcome == OutcomeInfraTimeout || outcome == OutcomeTimeout) {
 		e.deps.Kick()
 	}
 	return err

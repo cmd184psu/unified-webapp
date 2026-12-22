@@ -408,7 +408,7 @@ func (e *Engine) advancePreparedRelease(ctx context.Context, p store.Project, ef
 				}
 				return block("No eligible release reviewer left: " + strings.Join(pairs, ", ") + ".")
 			}
-			return block("Release needs an eligible reviewer who did not author its tasks.")
+			return block("Release needs an eligible reviewer.")
 		}
 		status, err := e.ReleaseStatus(ctx, ef.ID)
 		if err != nil {
@@ -428,6 +428,11 @@ func (e *Engine) advancePreparedRelease(ctx context.Context, p store.Project, ef
 		}
 		if err := e.noteEffort(ctx, SystemActor, eventReleaseReviewing, ef.ID, ReleaseView{Branch: plan.Branch, Candidate: &plan.Candidate}); err != nil {
 			return false, err
+		}
+		if pick.Note != "" {
+			if err := e.noteEffort(ctx, SystemActor, "release.reviewer_fallback", ef.ID, map[string]string{"backend": pick.Backend, "model": pick.Model, "note": pick.Note}); err != nil {
+				return false, err
+			}
 		}
 		e.changed()
 		return false, nil
@@ -487,8 +492,15 @@ func (e *Engine) advancePreparedRelease(ctx context.Context, p store.Project, ef
 	return e.finishRelease(ctx, p, ef)
 }
 
-// Release review is a fresh session. The release reviewer is the first eligible
-// candidate in the reviewer role list whose family did not author the effort.
+// Release review is a fresh session, and a release is always reviewed when any reviewer can serve:
+// a pool of only the families that wrote the work still reviews it (UNIFIED-201). Among the eligible
+// reviewers the pick is, in order:
+//  1. a family that authored none of the effort's tasks, first in list order;
+//  2. else the family that authored the fewest tasks, with the pick noted on the release
+//     ("reviewed by a family that also authored N of M tasks");
+//  3. within a family, a model that did not author before one that did.
+//
+// It returns no pick only when no reviewer is available at all (availableLater says one may be soon).
 func (e *Engine) pickReleaseReviewer(ctx context.Context, p store.Project, effort int64, avoid string) (Pick, bool, error) {
 	v, err := e.newView(ctx)
 	if err != nil {
@@ -498,7 +510,8 @@ func (e *Engine) pickReleaseReviewer(ctx context.Context, p store.Project, effor
 	if err != nil {
 		return Pick{}, false, err
 	}
-	authors, avoidedFamilies, authorFamilies := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	authors := map[string]bool{}
+	familyTasks := map[string]int{} // family -> tasks it authored (a task counts once per family)
 	fams := v.families
 	if fams == nil {
 		empty := model.Families{}
@@ -509,6 +522,7 @@ func (e *Engine) pickReleaseReviewer(ctx context.Context, p store.Project, effor
 		if err != nil {
 			return Pick{}, false, err
 		}
+		taskFamilies := map[string]bool{}
 		for _, a := range attempts {
 			stages, err := e.deps.Store.ListAttemptStages(ctx, a.ID)
 			if err != nil {
@@ -518,53 +532,36 @@ func (e *Engine) pickReleaseReviewer(ctx context.Context, p store.Project, effor
 				if st.Outcome != OutcomePass {
 					continue
 				}
-				if st.Role != "worker" && st.Role != "cleanup" && st.Role != "merger" && st.Role != "reviewer" {
-					continue
-				}
 				if st.Role == "worker" || st.Role == "cleanup" || st.Role == "merger" {
 					authors[st.Model] = true
-					authorFamilies[fams.Of(st.Backend, st.Model)] = true
+					taskFamilies[fams.Of(st.Backend, st.Model)] = true
 				}
-				avoidedFamilies[fams.Of(st.Backend, st.Model)] = true
 			}
 		}
+		for f := range taskFamilies {
+			familyTasks[f]++
+		}
 	}
-	var sameFamily, authorModel Pick
+	var best Pick
+	bestFamilyTasks, bestAuthor := 0, false
 	availableLater := false
 	for _, c := range v.candidates("reviewer", p.Slug) {
-		if (authors[c.Model] && !p.AllowSameFamilyReview) || skipReason(v, p, c, false) != "" {
-			continue
-		}
-		pick := Pick{Backend: c.Backend, Model: c.Model}
-		if avoided(avoid, avoidKey(c.Backend, c.Model)) {
+		if skipReason(v, p, c, false) != "" || avoided(avoid, avoidKey(c.Backend, c.Model)) {
 			continue
 		}
 		if r := skipReason(v, p, c, true); r != "" {
 			availableLater = true
 			continue
 		}
-		if !authorFamilies[fams.Of(c.Backend, c.Model)] {
-			return pick, false, nil
-		}
-		if p.AllowSameFamilyReview {
-			if authors[c.Model] {
-				if authorModel.Model == "" {
-					authorModel = pick
-				}
-			} else if sameFamily.Model == "" {
-				sameFamily = pick
-			}
+		n, isAuthor := familyTasks[fams.Of(c.Backend, c.Model)], authors[c.Model]
+		if best.Model == "" || n < bestFamilyTasks || (n == bestFamilyTasks && bestAuthor && !isAuthor) {
+			best, bestFamilyTasks, bestAuthor = Pick{Backend: c.Backend, Model: c.Model}, n, isAuthor
 		}
 	}
-	if p.AllowSameFamilyReview {
-		if sameFamily.Model != "" {
-			return sameFamily, false, nil
-		}
-		if authorModel.Model != "" {
-			return authorModel, false, nil
-		}
+	if best.Model != "" && bestFamilyTasks > 0 {
+		best.Note = fmt.Sprintf("reviewed by a family that also authored %d of %d tasks", bestFamilyTasks, len(tasks))
 	}
-	return Pick{}, availableLater, nil
+	return best, availableLater, nil
 }
 
 func (e *Engine) releasePlanForStage(ctx context.Context, st model.Stage) (releasePlan, error) {

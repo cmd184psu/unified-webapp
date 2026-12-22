@@ -80,6 +80,16 @@ func (s *Store) RestModelUntil(ctx context.Context, backend, model, reason strin
 	return err
 }
 
+// RestBackendUntil rests every model of a backend until a time, for a provider that says the key or
+// account is used up (usage tapped). Like RestModelUntil it keeps an existing row's streak and since.
+func (s *Store) RestBackendUntil(ctx context.Context, backend, reason string, until, now time.Time) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO model_rest (backend, model, until, reason, streak, since)
+		SELECT backend, model, ?, ?, 1, ? FROM backend_models WHERE backend = ?
+		ON CONFLICT (backend, model) DO UPDATE SET until = excluded.until, reason = excluded.reason`,
+		until.UnixMilli(), reason, now.UnixMilli(), backend)
+	return err
+}
+
 // ClearModelRest ends a model's rest and its streak; it reports whether there was one.
 func (s *Store) ClearModelRest(ctx context.Context, backend, model string) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM model_rest WHERE backend = ? AND model = ?`, backend, model)

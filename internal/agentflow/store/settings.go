@@ -36,6 +36,11 @@ type Settings struct {
 	LogKeepDays int
 	// StageHomePressureEnabled enables the engine-owned bounded disk-pressure pass.
 	StageHomePressureEnabled bool
+	// SaveCriticFindings is a TEMPORARY option (owner, 2026-12-21): while on, every finished critique
+	// appends its issues to critic-findings.jsonl in the data directory, so the recurring minor
+	// findings can be studied. A finished effort's rows are deleted, so nothing else keeps them.
+	// Default off; remove it once the study is done.
+	SaveCriticFindings bool
 	// MinFreeSpaceGB is the free-disk threshold below which agentflow stops
 	// starting new stages (AF-15b); 20 by default.
 	MinFreeSpaceGB int
@@ -183,6 +188,9 @@ type Settings struct {
 // Resolver modes.
 const stageHomePressureKey, lintModeKey = "stage_home_pressure_enabled", "lint_mode"
 
+// saveCriticFindingsKey is the temporary save-critic-findings option (default off).
+const saveCriticFindingsKey = "save_critic_findings"
+
 // logKeepDaysKey is a setting with a built-in default: it is not stored until set.
 const logKeepDaysKey = "log_keep_days"
 
@@ -303,6 +311,14 @@ func parseSettings(m map[string]string) (Settings, error) {
 		s.StageHomePressureEnabled = false
 	default:
 		return s, Invalid(stageHomePressureKey, "must be on or off")
+	}
+	switch strings.ToLower(strings.TrimSpace(m[saveCriticFindingsKey])) {
+	case "", "off", "false", "0", "no":
+		s.SaveCriticFindings = false
+	case "on", "true", "1", "yes":
+		s.SaveCriticFindings = true
+	default:
+		return s, Invalid(saveCriticFindingsKey, "must be on or off")
 	}
 	if s.MinFreeSpaceGB, err = validateInt("min_free_space_gb", m["min_free_space_gb"], 1, 10000); err != nil {
 		return s, err
@@ -782,7 +798,7 @@ func (s *Store) UpdateSettings(ctx context.Context, actor string, patch map[stri
 			if strings.HasPrefix(k, requiredFeedbackEnvPrefix) {
 				return Invalid(k, "set required_feedback_env on the project")
 			}
-			if _, known := m[k]; !known && k != stageHomePressureKey && k != reviewRepairLimitKey && k != logKeepDaysKey && k != lintModeKey && k != jobPerAccountLimitKey && k != jobNodeLimitKey && k != jobBuildLimitKey && k != "seat_in_use_rest" {
+			if _, known := m[k]; !known && k != stageHomePressureKey && k != saveCriticFindingsKey && k != reviewRepairLimitKey && k != logKeepDaysKey && k != lintModeKey && k != jobPerAccountLimitKey && k != jobNodeLimitKey && k != jobBuildLimitKey && k != "seat_in_use_rest" {
 				return Invalid(k, "unknown setting")
 			}
 			m[k] = strings.TrimSpace(v)

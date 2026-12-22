@@ -9,6 +9,16 @@ fi
 echo "owner seat idle"
 dead=0; died=0
 while read -r line; do
+  if [ "$QSEAT_MODE" = released ]; then
+    # released: the first nudge ends the session with a retry prompt; one Enter (an empty line) restarts it.
+    if [ -z "$line" ]; then [ "$dead" = 1 ] && { dead=0; echo "owner seat idle"; }; continue; fi
+    case "$line" in
+    "check your queue"*)
+      if [ "$died" = 0 ]; then died=1; dead=1; echo "This session was released. Enter: retry"; continue; fi
+      [ "$dead" = 1 ] && continue ;;
+    *) continue ;;
+    esac
+  fi
   [ -z "$line" ] && continue
   if [ "$QSEAT_MODE" = ended ]; then
     case "$line" in

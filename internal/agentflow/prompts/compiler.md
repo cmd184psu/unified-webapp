@@ -58,4 +58,12 @@ Emit only these fields, and `toolchains` only for a .NET task (see rule 17). Any
 
 20. A rename or a signature change goes in ONE task together with every file that uses it (found by search), even if the task is large, so a rename does not ripple into other tasks' files.
 
+21. A task whose tests need a fixture or harness that does not exist yet is split: one task builds the fixture together with its own test, and a later task, which depends on it, carries the code and its tests. The later task's `prompt` names each helper it relies on. Code and its tests still go in the same task (rule 10); only missing test infrastructure becomes a task of its own.
+
+22. The verifier runs only these commands, and a test outside their packages is never run:
+
+{{CHECK_SCOPE}}
+
+An FRD acceptance criterion that needs a command or package outside them is not copied into a task as something to run. Cite its behavior in the task's `acceptance`, and keep the criterion's id so the requirement stays covered.
+
 Produce the full queue now.

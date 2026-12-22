@@ -251,7 +251,7 @@ func followUpTasksKeyed(prefix string, round int, gaps []schema.Gap) []model.Tas
 func infraRun(stages []model.Stage) int {
 	n := 0
 	for i := len(stages) - 1; i >= 0 && IsInfra(stages[i].Outcome); i-- {
-		if stages[i].Outcome != OutcomeInfraCredential {
+		if stages[i].Outcome != OutcomeInfraCredential && stages[i].Outcome != OutcomeInfraUsageTapped {
 			n++
 		}
 	}

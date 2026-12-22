@@ -171,3 +171,43 @@ func (a *Adapter) restartEndedSession(ctx context.Context, m mux.Multiplexer, se
 	a.noteNudge(session)
 	return nil
 }
+
+// defaultRetryTexts is what a profile without RetryTexts treats as "press Enter to retry".
+var defaultRetryTexts = []string{"This session was released"}
+
+// retryShown reports whether the screen asks for an Enter to start the program again. It is
+// never true while a halt text or the in-use-elsewhere prompt shows: Enter there would take over
+// the owner's own session (UNIFIED-205).
+func retryShown(prof Profile, screen string) bool {
+	if halted(prof, screen) != "" || inUseHalt(prof, screen) {
+		return false
+	}
+	texts := prof.RetryTexts
+	if len(texts) == 0 {
+		texts = defaultRetryTexts
+	}
+	for _, t := range texts {
+		if t != "" && strings.Contains(screen, t) {
+			return true
+		}
+	}
+	return false
+}
+
+// retryReleasedSession presses Enter once on a seat that waits to retry and, once it is settled,
+// submits the stage again with the ordinary queue nudge.
+func (a *Adapter) retryReleasedSession(ctx context.Context, m mux.Multiplexer, session string, prof Profile, stage int64, result string) error {
+	if err := m.SendKeys(ctx, session, "Enter"); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(resetSettle):
+	}
+	if err := a.nudge(ctx, m, session, nudgeWithResult(a.queueNudge(prof, stage, 0, session), result)); err != nil {
+		return err
+	}
+	a.noteNudge(session)
+	return nil
+}

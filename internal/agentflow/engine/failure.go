@@ -245,7 +245,7 @@ func (e *Engine) handleInfra(ctx context.Context, c *chain, last model.Stage) (b
 		// In use elsewhere is nobody's fault: no strike, and the stage is resubmitted at once.
 		return true, e.resubmit(ctx, c, last)
 	}
-	if last.Outcome == OutcomeInfraRateLimit {
+	if last.Outcome == OutcomeInfraRateLimit || last.Outcome == OutcomeInfraUsageTapped {
 		// A rate limit is nobody's fault and not the task's: the model is resting (noteRest),
 		// so the stage goes to another model, or waits for one, and no strike is spent.
 		return true, e.resubmit(ctx, c, last)

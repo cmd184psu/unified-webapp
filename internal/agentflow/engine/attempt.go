@@ -517,49 +517,96 @@ func (e *Engine) acceptGapDone(ctx context.Context, c *chain, last model.Stage) 
 	return true, e.completeNoChanges(ctx, c, c.noChangesReason())
 }
 
-// afterCritique takes the step after a passing critique: straight to review
-// when the critique was clean, or to a worker repair stage that carries the
-// critique repair prompt (D8) when it listed findings.
+// afterCritique takes the step after a critique that ran. The rule, in plain words:
+//   - the critic found something serious (a blocker or major issue, or an issue with no usable
+//     severity): repair it, whatever verdict word the critic wrote;
+//   - the critic found nothing, or only minor things: go to review, where the reviewer is the
+//     second check;
+//   - the critique is unusable: fail the attempt visibly, never stall silently (UNIFIED-204).
 func (e *Engine) afterCritique(ctx context.Context, c *chain, last model.Stage) (bool, error) {
 	if last.Outcome != OutcomePass && last.Outcome != OutcomeRepair {
 		return true, e.fail(ctx, c, failureOf(last))
 	}
-	if c.critiqueClean(last) {
+	e.saveCriticFindings(ctx, c.task.Key, last)
+	switch critiqueNext(last) {
+	case critiqueGoReview:
 		return e.submitReviewer(ctx, c, last)
+	case critiqueGoRepair:
+		return e.submitCritiqueRepair(ctx, c, last)
 	}
-	if err := e.setCritiqueRepairPrompt(ctx, c, last); err != nil {
-		return false, err
-	}
-	return e.submitCritiqueRepair(ctx, c, last)
+	return true, e.fail(ctx, c, Failure{Kind: FailUnparseable, Stage: last})
 }
 
-// critiqueClean reports whether a passing critique asked for no changes.
-func (c *chain) critiqueClean(last model.Stage) bool {
-	var out struct {
-		Verdict string `json:"verdict"`
-		Issues  []any  `json:"issues"`
-	}
-	if json.Unmarshal(last.Parsed, &out) != nil {
-		return false
-	}
-	return strings.EqualFold(strings.TrimSpace(out.Verdict), "pass") && len(out.Issues) == 0
+type critiqueStep int
+
+const (
+	critiqueGoBad critiqueStep = iota
+	critiqueGoReview
+	critiqueGoRepair
+)
+
+// critiqueRead is what the engine needs from a critique: its verdict, the repair prompt the critic
+// wrote, and the issues that are serious enough to repair.
+type critiqueRead struct {
+	verdict string
+	prompt  string
+	serious []string
+	ok      bool
 }
 
-// setCritiqueRepairPrompt validates the critique's repair prompt.
-func (e *Engine) setCritiqueRepairPrompt(ctx context.Context, c *chain, last model.Stage) error {
-	_ = ctx
-	_ = c
+func readCritique(parsed []byte) critiqueRead {
 	var out struct {
 		Verdict      string `json:"verdict"`
 		RepairPrompt string `json:"repair_prompt"`
+		Issues       []struct {
+			Description string `json:"description"`
+			Severity    string `json:"severity"`
+			File        string `json:"file"`
+			Line        int    `json:"line"`
+		} `json:"issues"`
 	}
-	if json.Unmarshal(last.Parsed, &out) != nil || !strings.EqualFold(strings.TrimSpace(out.Verdict), "repair") {
-		return fmt.Errorf("critique stage did not produce a repair prompt")
+	if json.Unmarshal(parsed, &out) != nil {
+		return critiqueRead{}
 	}
-	if strings.TrimSpace(out.RepairPrompt) == "" {
-		return fmt.Errorf("critique stage repair_prompt is empty")
+	r := critiqueRead{verdict: strings.ToLower(strings.TrimSpace(out.Verdict)), prompt: strings.TrimSpace(out.RepairPrompt), ok: true}
+	for _, is := range out.Issues {
+		if sev := strings.ToLower(strings.TrimSpace(is.Severity)); sev != "minor" {
+			loc := is.File
+			if loc != "" && is.Line > 0 {
+				loc = fmt.Sprintf("%s:%d", is.File, is.Line)
+			}
+			r.serious = append(r.serious, strings.TrimSpace(fmt.Sprintf("[%s] %s %s", sev, loc, strings.TrimSpace(is.Description))))
+		}
 	}
-	return nil
+	return r
+}
+
+// critiqueNext applies the rule above to a critique stage.
+func critiqueNext(last model.Stage) critiqueStep {
+	r := readCritique(last.Parsed)
+	if !r.ok || (r.verdict != "pass" && r.verdict != "repair") {
+		return critiqueGoBad
+	}
+	if len(r.serious) > 0 || (r.verdict == "repair" && r.prompt != "") {
+		return critiqueGoRepair
+	}
+	if r.verdict == "pass" {
+		return critiqueGoReview
+	}
+	return critiqueGoBad
+}
+
+// critiqueRepairText is what the worker is told to fix: the critic's own repair prompt, or, when the
+// critic listed serious issues without one, those issues.
+func critiqueRepairText(parsed []byte) string {
+	r := readCritique(parsed)
+	if r.prompt != "" {
+		return r.prompt
+	}
+	if len(r.serious) == 0 {
+		return ""
+	}
+	return "Fix these findings from the critique:\n- " + strings.Join(r.serious, "\n- ")
 }
 
 // submitReview picks the reviewer now that the work stage has closed (MB6,

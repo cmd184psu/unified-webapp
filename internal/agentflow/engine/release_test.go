@@ -687,7 +687,7 @@ func TestPickReleaseReviewerIndependentReviewerFamily(t *testing.T) {
 
 // Scenario 2 (FR7): only family A is available and same-family review is off,
 // so the picker blocks (no pick) with no later availability.
-func TestPickReleaseReviewerSameFamilyBlocked(t *testing.T) {
+func TestPickReleaseReviewerSameFamilyStillReviews(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
 	h.start()
@@ -738,11 +738,16 @@ func TestPickReleaseReviewerSameFamilyBlocked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pick.Model != "" {
-		t.Fatalf("pick = %+v, want empty (blocked)", pick)
+	// UNIFIED-201: a pool made only of the authoring family still reviews the release (never block
+	// for lack of an independent family), and the pick says so.
+	if pick.Model == "" {
+		t.Fatalf("pick = %+v, want a reviewer from the authoring family", pick)
+	}
+	if !strings.Contains(pick.Note, "authored 1 of 1 tasks") {
+		t.Fatalf("pick note = %q, want it to say the family also authored 1 of 1 tasks", pick.Note)
 	}
 	if availableLater {
-		t.Fatalf("availableLater = true, want false (block, not wait)")
+		t.Fatalf("availableLater = true, want false")
 	}
 }
 
@@ -1081,4 +1086,120 @@ func TestReleaseReviewVerdictFailureStillBlocks(t *testing.T) {
 		r, _ := c.eng.ReleaseStatus(ctx, c.effort)
 		return r != nil && r.State == "blocked" && strings.Contains(r.Reason, "Release review did not pass")
 	})
+}
+
+// UNIFIED-201: when every reviewer's family also wrote some of the work, the family that wrote the
+// fewest tasks reviews, even when another family is first in the list.
+func TestReleaseReviewerFallsBackToTheFamilyThatAuthoredFewestTasks(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.start()
+	for _, fam := range []string{"A", "B"} {
+		if err := h.st.AddFamily(ctx, "t", fam); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setFamily := func(backend, fam string, models ...string) {
+		h.addBackend(backend, 5, false, false, models...)
+		b, err := h.st.GetBackend(ctx, backend)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range b.Models {
+			b.Models[i].Family = fam
+		}
+		if err := h.eng.UpdateBackend(ctx, "t", b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setFamily("ga", "A", "wa", "ra")
+	setFamily("gb", "B", "wb", "rb")
+	h.candidates("global", "", "reviewer", "ga/ra", "gb/rb") // family A is first in the list
+
+	f := h.dispProject("proj", "any", indep(3))
+	author := func(taskIdx int, backend, mdl string) {
+		att, err := h.st.StartAttempt(ctx, f.tasks[taskIdx].ID, model.AttemptNormal, "wt", mdl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ws, err := h.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "worker", Backend: backend, Model: mdl})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.st.FinishStage(ctx, ws.ID, OutcomePass, "", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.st.FinishAttempt(ctx, att.ID, model.OutcomePassed, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	author(0, "ga", "wa")
+	author(1, "ga", "wa")
+	author(2, "gb", "wb")
+
+	p, _ := h.st.GetProject(ctx, f.slug)
+	pick, _, err := h.eng.pickReleaseReviewer(ctx, p, f.effort, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pick.Backend != "gb" || pick.Model != "rb" {
+		t.Fatalf("pick = %+v, want gb/rb: family B authored 1 of 3 tasks, family A 2 of 3", pick)
+	}
+	if !strings.Contains(pick.Note, "authored 1 of 3 tasks") {
+		t.Fatalf("note = %q", pick.Note)
+	}
+}
+
+// UNIFIED-201: task review and critique judge independence against THIS attempt's worker only. A family
+// that was the worker on an earlier attempt is a fine reviewer, and a listed seat of it is chosen ahead of
+// a model lower in the list (kilo).
+func TestTaskReviewPicksAnEarlierWorkerFamilyAheadOfALaterListedModel(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.start()
+	for _, fam := range []string{"deepseek", "beam", "kilo"} {
+		if err := h.st.AddFamily(ctx, "t", fam); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setFamily := func(backend, fam string, models ...string) {
+		h.addBackend(backend, 5, false, false, models...)
+		b, err := h.st.GetBackend(ctx, backend)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range b.Models {
+			b.Models[i].Family = fam
+		}
+		if err := h.eng.UpdateBackend(ctx, "t", b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setFamily("ds", "deepseek", "ds-worker", "ds-review")
+	setFamily("bm", "beam", "bm-worker")
+	setFamily("kl", "kilo", "kilo-review")
+	h.candidates("global", "", "reviewer", "ds/ds-review", "kl/kilo-review")
+	h.candidates("global", "", "critique", "ds/ds-review", "kl/kilo-review")
+
+	f := h.dispProject("proj", "any", indep(1))
+	tk := f.tasks[0]
+	// Attempt 1: the worker was DeepSeek and the attempt failed.
+	a1, err := h.st.StartAttempt(ctx, tk.ID, model.AttemptNormal, "wt1", "ds-worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.FinishAttempt(ctx, a1.ID, model.OutcomeFailed, "review_repair", ""); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := h.st.GetProject(ctx, f.slug)
+	// Attempt 2: the worker is Beam. A DeepSeek seat reviews it, not kilo.
+	for _, role := range []string{"reviewer", "critique"} {
+		pk, why, err := h.eng.pickBackend(ctx, role, tk, p, "bm", "bm-worker")
+		if err != nil || why != "" {
+			t.Fatalf("%s: pick failed: %q, %v", role, why, err)
+		}
+		if pk.Backend != "ds" || pk.Model != "ds-review" {
+			t.Fatalf("%s: picked %+v, want ds/ds-review ahead of kilo", role, pk)
+		}
+	}
 }

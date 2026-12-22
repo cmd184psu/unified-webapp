@@ -624,6 +624,11 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 					if stg.State != model.StageQueued && stg.State != model.StageRunning {
 						continue
 					}
+					// A stage whose model is still writing output is alive, however long it has run
+					// (UNIFIED-203): only silence counts as a stall.
+					if stg.State == model.StageRunning && e.stageWroteWithin(stg.ID, time.Duration(ss.minutes)*stallUnit) {
+						continue
+					}
 					add("stalled", "", fmt.Sprintf("stage %d (%s) %s for %d minutes", stg.ID, stg.Role, stg.State, n), at)
 					if len(out) > 0 {
 						out[len(out)-1].Stage = stg.ID
@@ -874,4 +879,20 @@ func EffortAttention(items []AttentionItem, effort int64) []AttentionItem {
 		}
 	}
 	return out
+}
+
+// stageWroteWithin reports whether any file in the stage's directory (events.jsonl, the raw
+// output) changed within the window.
+func (e *Engine) stageWroteWithin(stage int64, window time.Duration) bool {
+	ents, err := os.ReadDir(e.StageDir(stage))
+	if err != nil {
+		return false
+	}
+	now := e.deps.Clock()
+	for _, ent := range ents {
+		if info, err := ent.Info(); err == nil && now.Sub(info.ModTime()) < window {
+			return true
+		}
+	}
+	return false
 }

@@ -895,6 +895,7 @@ func (e *Engine) EffortPrompt(ctx context.Context, st model.Stage) (string, erro
 		}
 	}
 	rep := map[string]string{
+		"{{CHECK_SCOPE}}":      e.verifyScopeText(ctx, ef.Project),
 		"{{FRD_JSON}}":         frd,
 		"{{REPO_CONTEXT}}":     "(not inlined: inspect the repository in your working directory)",
 		"{{REVISION_CONTEXT}}": "",
@@ -1204,13 +1205,13 @@ func (e *Engine) effortInfra(ctx context.Context, p store.Project, stages []mode
 	strikes := 0
 	for i := len(stages) - 1; i >= 0 && IsInfra(stages[i].Outcome); i-- {
 		switch stages[i].Outcome {
-		case OutcomeInfraCancel, OutcomeInfraLost, OutcomeInfraRerouted, OutcomeInfraCredential, OutcomeInfraSeatBusy, OutcomeInfraSeatInUse:
+		case OutcomeInfraCancel, OutcomeInfraLost, OutcomeInfraRerouted, OutcomeInfraCredential, OutcomeInfraSeatBusy, OutcomeInfraSeatInUse, OutcomeInfraUsageTapped:
 		default:
 			strikes++
 		}
 	}
 	switch last.Outcome {
-	case OutcomeInfraCancel, OutcomeInfraLost, OutcomeInfraRerouted, OutcomeInfraCredential, OutcomeInfraSeatBusy, OutcomeInfraSeatInUse:
+	case OutcomeInfraCancel, OutcomeInfraLost, OutcomeInfraRerouted, OutcomeInfraCredential, OutcomeInfraSeatBusy, OutcomeInfraSeatInUse, OutcomeInfraUsageTapped:
 		return retry("")
 	}
 	set, err := e.deps.Store.EffectiveSettings(ctx, p.Slug)
@@ -1270,4 +1271,18 @@ func (e *Engine) compilerFRDNote(ctx context.Context, st model.Stage, f model.FR
 		}
 	}
 	return b.String()
+}
+
+// verifyScopeText tells the critic and compiler which commands the project's verifier runs, so a
+// plan whose tests fall outside them is caught while it is still a plan (effort 147).
+func (e *Engine) verifyScopeText(ctx context.Context, project string) string {
+	p, err := e.deps.Store.GetProject(ctx, project)
+	if err != nil || len(p.FeedbackCmds) == 0 {
+		return "(the project sets no feedback commands; the engine detects its checks)"
+	}
+	var b strings.Builder
+	for _, c := range p.FeedbackCmds {
+		b.WriteString("- `" + c + "`\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
 }

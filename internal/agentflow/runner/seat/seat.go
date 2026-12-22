@@ -193,6 +193,10 @@ type Profile struct {
 	// SessionEndedTexts are screen texts that mean the seat's session ended under a running stage (for
 	// freebuff, "free session ended"). The seat then waits for a message that starts a new session.
 	SessionEndedTexts []string `json:"session_ended_texts,omitempty"`
+	// RetryTexts are screen texts that mean the program stopped and waits for one Enter to start
+	// again (freebuff: "This session was released ... Enter: retry"). Agentflow presses Enter once
+	// and submits the stage again, but never while a halt text shows. Empty uses defaultRetryTexts.
+	RetryTexts []string `json:"retry_texts,omitempty"`
 	// ResetCommand is typed to reset an idle seat to idle before its task (for freebuff, "/new").
 	ResetCommand string `json:"reset_command,omitempty"`
 	// ContextUseLimit is the context-use threshold above which a seat is reset to idle before its task.

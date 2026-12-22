@@ -27,8 +27,11 @@ const (
 	// may not touch (GIT5 layer 2); the change was reverted.
 	OutcomePolicyViolation = "policy_violation"
 
-	OutcomeInfraCredential  = "infra:credential_rejected"
-	OutcomeInfraRateLimit   = "infra:rate_limit"
+	OutcomeInfraCredential = "infra:credential_rejected"
+	OutcomeInfraRateLimit  = "infra:rate_limit"
+	// OutcomeInfraUsageTapped: the provider says the key or account is used up until a time.
+	// The backend rests until then; no strike, and it is not counted as a retry.
+	OutcomeInfraUsageTapped = "infra:usage_tapped"
 	OutcomeInfraUnreachable = "infra:unreachable"
 	OutcomeInfraCrash       = "infra:crash"
 	OutcomeInfraCancel      = "infra:cancel"
@@ -81,6 +84,8 @@ func classifyRun(parent context.Context, role string, err error) string {
 		return OutcomeInfraCredential
 	case runner.ErrRateLimit:
 		return OutcomeInfraRateLimit
+	case runner.ErrUsageTapped:
+		return OutcomeInfraUsageTapped
 	case runner.ErrUnreachable:
 		return OutcomeInfraUnreachable
 	case runner.ErrContext:

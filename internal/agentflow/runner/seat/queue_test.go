@@ -1404,3 +1404,71 @@ func TestQueueSeatRestartsAnEndedSessionAndSubmitsTheStageAgain(t *testing.T) {
 		t.Fatalf("no seat.session_restarted event: %v", events.snapshot())
 	}
 }
+
+// UNIFIED-205: a seat whose session was released shows "This session was released ... Enter: retry".
+// One Enter starts it again; the adapter presses it once and submits the stage again.
+func TestQueueSeatPressesEnterOnAReleasedSessionAndSubmitsTheStageAgain(t *testing.T) {
+	a, fm, queue := queueSeat(t, "released")
+	a.Profiles = func(context.Context) map[string]Profile {
+		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+			ScreenTexts: map[ScreenState][]string{ScreenStateIdle: {"owner seat idle"}},
+			HaltTexts:   []string{"in use elsewhere", "Take over to move it here"}}}
+	}
+	events := &eventList{}
+	req := queueReq(t, "worker")
+	req.OnEvent = func(e runner.Event) { events.add(e.Type) }
+	res, err := a.Run(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w, err := schema.Parse[schema.WorkerOut](json.RawMessage(res.Final)); err != nil || w.Summary != "queue task done" {
+		t.Fatalf("final %s: %v", res.Final, err)
+	}
+	retried := false
+	for _, e := range events.snapshot() {
+		if e == "seat.session_retried" {
+			retried = true
+		}
+	}
+	if !retried {
+		t.Fatalf("no seat.session_retried event: %v (typed %s)", events.snapshot(), strings.Join(fm.TypedInto(ownerSession), "|"))
+	}
+}
+
+// Enter is never pressed where it would take over the owner's own session.
+func TestRetryShownNeverAnswersAHaltPrompt(t *testing.T) {
+	prof := Freebuff()
+	if !retryShown(prof, "This session was released.\nEnter: retry") {
+		t.Fatal("a released session must be retried")
+	}
+	for _, screen := range []string{
+		"Your paid session is in use elsewhere. Take over to move it here\nThis session was released. Enter: retry",
+		"This session was released\nPress ENTER to login",
+	} {
+		if retryShown(prof, screen) {
+			t.Fatalf("Enter must not be pressed on %q", screen)
+		}
+	}
+	if retryShown(prof, "Enter a coding task") {
+		t.Fatal("an idle seat needs no retry")
+	}
+}
+
+// UNIFIED-205: when a seat is marked blocked the screen it showed is kept in the stage directory,
+// so the cause can be read later.
+func TestQueueSeatKeepsItsScreenWhenMarkedBlocked(t *testing.T) {
+	a, _, _ := queueSeat(t, "deaf")
+	req := queueReq(t, "worker")
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := runAsync(a, ctx, req)
+	waitFor(t, "the attention notice", func() bool {
+		n, ok := a.Board.Get(42)
+		return ok && n.Kind == runner.SeatBlocked
+	})
+	waitFor(t, "the kept screen", func() bool {
+		b, err := os.ReadFile(filepath.Join(req.StageDir, "blocked-screen.txt"))
+		return err == nil && strings.Contains(string(b), "owner seat idle")
+	})
+	cancel()
+	get(t, ch)
+}

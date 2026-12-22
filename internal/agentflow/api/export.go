@@ -305,13 +305,20 @@ func (a *API) exportDoc(kind string) http.HandlerFunc {
 // it, and the FRD becomes revision 1 of the new effort (DBS6).
 func (a *API) importFRD(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
-	if _, err := a.deps.Store.GetProject(r.Context(), slug); err != nil {
+	proj, err := a.deps.Store.GetProject(r.Context(), slug)
+	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	raw, ok := readFRD(w, r)
 	if !ok {
 		return
+	}
+	if f, perr := model.ParseFilledFRD(raw); perr == nil {
+		if probs := frdScopeProblems(f.AcceptanceCriteria, proj.FeedbackCmds, proj.RepoPath); len(probs) > 0 {
+			badRequest(w, "acceptance_criteria", strings.Join(probs, "; "))
+			return
+		}
 	}
 	ef, err := a.effortFromFRD(r.Context(), actorOf(r), slug, raw)
 	if err != nil {

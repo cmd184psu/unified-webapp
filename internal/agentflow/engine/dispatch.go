@@ -20,6 +20,9 @@ const defaultDispatchEvery = 30 * time.Second
 type Pick struct {
 	Backend string
 	Model   string
+	// Note is set when a release reviewer had to be chosen from a family that also authored some of the
+	// effort's tasks, so the release can say so (UNIFIED-201).
+	Note string
 }
 
 // dispatcher is the engine's single submitting goroutine (TM4). It only

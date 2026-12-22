@@ -17,9 +17,12 @@ const (
 	ErrCredentialRejected ErrClass = "credential_rejected"
 	ErrNone               ErrClass = ""
 	ErrRateLimit          ErrClass = "rate_limit"
-	ErrUnreachable        ErrClass = "unreachable"
-	ErrCrash              ErrClass = "crash"
-	ErrTimeout            ErrClass = "timeout"
+	// ErrUsageTapped: the provider says this key or account is used up until a time (a daily or
+	// per-key limit, a quota, out of credits). Not a rate limit (retry soon) and not a strike.
+	ErrUsageTapped ErrClass = "usage_tapped"
+	ErrUnreachable ErrClass = "unreachable"
+	ErrCrash       ErrClass = "crash"
+	ErrTimeout     ErrClass = "timeout"
 	// ErrContext: the model ran out of context window mid-task (finish reason
 	// "length"). The host's setting is at fault, not the model.
 	ErrContext ErrClass = "context_full"
@@ -38,7 +41,7 @@ const (
 // Valid reports whether c is one of the defined classes.
 func (c ErrClass) Valid() bool {
 	switch c {
-	case ErrCredentialRejected, ErrNone, ErrRateLimit, ErrUnreachable, ErrCrash, ErrTimeout, ErrContext, ErrSeatBusy, ErrSeatInUse, ErrDetached:
+	case ErrCredentialRejected, ErrNone, ErrRateLimit, ErrUsageTapped, ErrUnreachable, ErrCrash, ErrTimeout, ErrContext, ErrSeatBusy, ErrSeatInUse, ErrDetached:
 		return true
 	}
 	return false

@@ -474,6 +474,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 		return runner.Result{Incomplete: true, ErrClass: runner.ErrSeatInUse}, &runner.Error{Class: runner.ErrSeatInUse, Msg: fmt.Sprintf("seat %s is resting after being in use elsewhere until %s", prof.TmuxSession, until.Format(time.RFC3339))}
 	}
 	endedHandled, endedRestarts := 0, 0
+	retryHandled, retries := false, 0
 	stageResetDone := false
 	contextResetDone := false
 	st, have := readQueueState(req.StageDir)
@@ -562,6 +563,15 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 	notice := func(kind, msg string) {
 		if n, ok := board.Get(stage); ok && n.Kind == kind && n.Message == msg {
 			return
+		}
+		if kind == runner.SeatBlocked {
+			// Keep what the seat was showing when it was marked blocked, so the cause can be read later.
+			if scr, err := m.Capture(ctx, st.Session, 60); err == nil {
+				_ = os.WriteFile(filepath.Join(req.StageDir, "blocked-screen.txt"), []byte(scr), 0o600)
+				if req.OnEvent != nil {
+					req.OnEvent(runner.Event{Type: "seat.blocked_screen", Text: lastLines(scr, 12)})
+				}
+			}
 		}
 		board.Set(runner.SeatNotice{Stage: stage, Kind: kind, Message: msg, Since: a.now(), Session: st.Session, Attach: attach})
 	}
@@ -756,6 +766,31 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 					req.OnEvent(runner.Event{Type: "seat.refused", Text: fmt.Sprintf("%s refused the message (strike %d); resting until %s", st.Session, strike, until.Format(time.RFC3339))})
 				}
 				return runner.Result{Incomplete: true}, context.Canceled
+			}
+			// The program stopped and asks for one Enter to start again ("This session was released"): press it
+			// once and give the stage again, up to maxEndedRestarts times in a stage (UNIFIED-205).
+			if !retryShown(prof, screen) {
+				retryHandled = false
+			} else if !retryHandled && noResult {
+				retryHandled = true
+				if retries >= maxEndedRestarts {
+					notice(runner.SeatBlocked, fmt.Sprintf("%s asked to retry %d times in this stage; attach with `%s`", st.Session, retries, attach))
+				} else if err := a.retryReleasedSession(ctx, m, st.Session, prof, stage, st.Result); err != nil {
+					if ctx.Err() != nil {
+						return a.queueStopped(ctx, req.StageDir)
+					}
+				} else {
+					retries++
+					st.Engaged, st.LastNudge = true, a.now()
+					_ = saveQueueState(req.StageDir, &st)
+					if req.OnEvent != nil {
+						req.OnEvent(runner.Event{Type: "seat.session_retried", Text: fmt.Sprintf("%s was waiting to retry; pressed Enter and submitted the stage again (%d of %d)", st.Session, retries, maxEndedRestarts)})
+					}
+					if s, err := m.Capture(ctx, st.Session, 200); err == nil {
+						screen = s
+						lastScreen, lastChange = stillView(prof, s), a.now()
+					}
+				}
 			}
 			// The seat's session ended under a running stage: it sits at an idle prompt and will never write the
 			// result. Start a new session and give it the stage again. The new session knows nothing of the stage,
@@ -1198,4 +1233,18 @@ func (a *Adapter) answerQueue(ctx context.Context, stage int64, stageDir, text s
 		}
 	}
 	return nil
+}
+
+// lastLines is the last n non-empty lines of a screen.
+func lastLines(screen string, n int) string {
+	var lines []string
+	for _, l := range strings.Split(screen, "\n") {
+		if strings.TrimSpace(l) != "" {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
 }

@@ -26,6 +26,14 @@ You are reviewing an implementation plan against its FRD. You did not write the 
 - "revise" only for a requirement that no phase covers or a phase that cannot be verified. Severity "blocker" only when a core behavior is absent; wording preferences are "minor".
 - "reject" when the plan cannot satisfy the FRD.
 
+## What the verifier runs
+
+The engine verifies every task by running only these commands. A test outside their packages is never run by the verifier.
+
+{{CHECK_SCOPE}}
+
+- A phase is unverifiable, and a blocker with verdict "revise", when its acceptance depends on a test that cannot run inside the commands above, or that needs a fixture, helper or harness the plan neither names nor builds in an earlier phase. Quote the criterion and name what is missing.
+
 {{DELIBERATE_CHECKS}}
 {{STANDARDS}}
 ## Output
