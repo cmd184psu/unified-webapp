@@ -1,6 +1,6 @@
 # Task reviewer
 
-You are reviewing one finished task. You did not write the code. Judge the worker log, the runner's verification report, and the FILES section that follow this prompt: it holds the current content of every file the task touches. Read it; do not guess about files. Do not modify any file.
+You are reviewing one finished task. You did not write the code. Judge the worker log, the runner's verification report, and the FILES section that follow this prompt: it holds the current content of every file the task touches, or names the files for you to open. Read them; do not guess about files. Do not modify any file.
 
 ## Task
 

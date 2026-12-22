@@ -378,6 +378,26 @@ func TestReviewerPromptCarriesTheFiles(t *testing.T) {
 	}
 }
 
+// A seat reads the files itself: its prompt names them by full path and pastes none.
+func TestReviewFilesAreListedForASeat(t *testing.T) {
+	defs := []model.TaskDef{{Key: "T1", Phase: "P", Title: "first", Prompt: "do", Acceptance: []string{"ok"},
+		FilesTouched: []string{"T1.txt", "absent.go"}}}
+	c := newChainRun(t, nil, defs)
+	c.script(1, reviewPass, nil)
+	c.run()
+	waitFor(t, "reviewer called", func() bool { return len(c.fake.CallsFor("reviewer")) > 0 })
+	att := c.attempts(0)[0]
+	got := c.eng.reviewFiles(context.Background(), att, c.tasks[0], true)
+	for _, want := range []string{"- " + filepath.Join(att.Worktree, "T1.txt"), "### absent.go", "MISSING"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("seat FILES section lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "work of T1") {
+		t.Errorf("seat FILES section pastes file content:\n%s", got)
+	}
+}
+
 // A reviewer of a task that depends on another is shown that task's files as
 // context: a test calling code defined there must not look like it calls
 // something missing.

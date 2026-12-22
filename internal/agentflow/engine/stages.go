@@ -258,6 +258,12 @@ func roleTimeout(set store.Settings, role string) time.Duration {
 }
 
 func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string) (string, error) {
+	return e.buildStagePrompt(ctx, st, project, false)
+}
+
+// buildStagePrompt is buildPrompt with the choice of how a review carries its files: listFiles
+// names their paths, for a backend that reads them itself, instead of pasting their content.
+func (e *Engine) buildStagePrompt(ctx context.Context, st model.Stage, project string, listFiles bool) (string, error) {
 	if e.deps.Prompt != nil {
 		return e.deps.Prompt(ctx, st)
 	}
@@ -335,7 +341,7 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 		b.WriteString(dod)
 	}
 	if st.Role == "reviewer" || st.Role == "critique" {
-		b.WriteString(e.reviewFiles(ctx, att, task))
+		b.WriteString(e.reviewFiles(ctx, att, task, listFiles))
 		stages, err := e.earlierStages(ctx, att, st.ID)
 		if err != nil {
 			return "", err
@@ -579,7 +585,9 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 		}
 		deliberate = ef.Deliberate
 	}
-	prompt, err := e.buildPrompt(ctx, st, p.Project)
+	// A terminal seat has the worktree and file tools, so its review prompt names the files.
+	// The stale-result hash keeps building the pasted form, which does not depend on a backend.
+	prompt, err := e.buildStagePrompt(ctx, st, p.Project, b.APIType == "freebuff_seat")
 	if err != nil {
 		return fail(err)
 	}
@@ -815,8 +823,9 @@ const (
 // log and the current content of every file the task or the worker touched,
 // read from the attempt's worktree. A reviewer model with unreliable tool use
 // can then judge from the prompt alone instead of guessing about files it
-// never opened.
-func (e *Engine) reviewFiles(ctx context.Context, att model.Attempt, task model.Task) string {
+// never opened. With listFiles the section names the paths instead: pasted files
+// made a seat's prompt too long for its file reader to get through.
+func (e *Engine) reviewFiles(ctx context.Context, att model.Attempt, task model.Task, listFiles bool) string {
 	var b strings.Builder
 	names := append([]string{}, task.FilesTouched...)
 	// Files of the tasks this one depends on are context: code a test calls may
@@ -851,6 +860,9 @@ func (e *Engine) reviewFiles(ctx context.Context, att model.Attempt, task model.
 		}
 	}
 	b.WriteString("\n\n## FILES (read from the worktree after the worker finished)\n")
+	if listFiles {
+		b.WriteString("\nThe contents are not pasted here: this section names the files. Open each one before judging. Where the text above speaks of the FILES section, it means these files.\n")
+	}
 	seen, total := map[string]bool{}, 0
 	for i, n := range append(names, ctxNames...) {
 		if i == len(names) && len(ctxNames) > 0 {
@@ -865,6 +877,8 @@ func (e *Engine) reviewFiles(ctx context.Context, att model.Attempt, task model.
 		switch {
 		case err != nil:
 			fmt.Fprintf(&b, "\n### %s\n\nMISSING: the file does not exist in the worktree.\n", rel)
+		case listFiles:
+			fmt.Fprintf(&b, "\n- %s\n", filepath.Join(att.Worktree, rel))
 		case total >= reviewTotalCap:
 			fmt.Fprintf(&b, "\n### %s\n\n(omitted: prompt size limit; the file is %s in your working directory; read it before judging)\n", rel, rel)
 		default:

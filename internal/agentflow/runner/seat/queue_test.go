@@ -905,6 +905,22 @@ func TestQueueTaskUsesBuildStageMessage(t *testing.T) {
 	}
 }
 
+// How to report comes before the stage prompt, so a reader that cuts a long block off has seen it.
+func TestQueueTaskSaysWhereToWriteBeforeThePrompt(t *testing.T) {
+	req := seatReq(t, "reviewer")
+	req.PromptPath = ""
+	req.Message = "THE STAGE PROMPT"
+	body, err := queueTask(req, "/tmp/result.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish := strings.Index(body, "When you stop, write the file `/tmp/result.json`")
+	prompt := strings.Index(body, req.Message)
+	if finish < 0 || prompt < 0 || finish > prompt {
+		t.Fatalf("finish instructions at %d, prompt at %d: %q", finish, prompt, body)
+	}
+}
+
 // A repeated stage message is refused by the recent-message rule.
 func TestQueueRecentMessageRefused(t *testing.T) {
 	a := &Adapter{}

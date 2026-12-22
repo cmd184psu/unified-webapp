@@ -197,8 +197,9 @@ func writeKeepingMode(file, text string) error {
 	return os.Rename(tmp, file)
 }
 
-// queueTask is the block written into the queue file: where to work, the stage prompt, and how
-// to report.
+// queueTask is the block written into the queue file: how to report, where to work, and the stage
+// prompt. How to report comes first because a seat's file reader cuts a long block off, and a seat
+// that never reads that section writes no result.
 func queueTask(req runner.Request, result string, sent ...int) (string, error) {
 	prompt := req.Message
 	if req.PromptPath != "" {
@@ -211,13 +212,17 @@ func queueTask(req runner.Request, result string, sent ...int) (string, error) {
 	var b strings.Builder
 	b.WriteString(BuildStageMessage(req, result, sent...))
 	b.WriteString("\n\n")
+	fmt.Fprintf(&b, "Write your result to the file `%s`: the task is not done until that file exists. ", result)
+	b.WriteString("This holds even where the text further down says to answer with the JSON as your final message or to modify no file. ")
+	b.WriteString("This block is long: read all of it, in parts if your reader stops early.")
+	b.WriteString(seatkit.Instructions(req.Role, result))
+	b.WriteString("\n---\n\n")
 	fmt.Fprintf(&b, "Work only in the directory `%s` (a git worktree agentflow made for this task).", req.Workdir)
 	if req.Role != "worker" && req.Role != "cleanup" {
 		b.WriteString(" Do not change any file there: this is a review.")
 	}
 	b.WriteString(" When this task is done, agentflow removes this block from the queue file.\n\n")
 	b.WriteString(prompt)
-	b.WriteString(seatkit.Instructions(req.Role, result))
 	return b.String(), nil
 }
 
