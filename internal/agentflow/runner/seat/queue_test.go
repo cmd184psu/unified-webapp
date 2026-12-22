@@ -1472,3 +1472,66 @@ func TestQueueSeatKeepsItsScreenWhenMarkedBlocked(t *testing.T) {
 	cancel()
 	get(t, ch)
 }
+
+// Freebuff sometimes answers "Your session ended before this request started. Send your message again to
+// start a new one." The session survives and only needs a message to recover: the seat is told to
+// continue and carries on with the job it has. No /new, no new session, and a profile that stores
+// no recover texts (every stored seat profile) gets the same reaction from the built-in defaults.
+func TestQueueSeatRecoversARefusedMessageWithoutRestarting(t *testing.T) {
+	a, fm, queue := queueSeat(t, "refused")
+	a.Profiles = func(context.Context) map[string]Profile {
+		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+			ResetCommand: "/new",
+			ScreenTexts:  map[ScreenState][]string{ScreenStateIdle: {"owner seat idle"}},
+			HaltTexts:    []string{"in use elsewhere"}}}
+	}
+	events := &eventList{}
+	req := queueReq(t, "worker")
+	req.OnEvent = func(e runner.Event) { events.add(e.Type) }
+	res, err := a.Run(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w, err := schema.Parse[schema.WorkerOut](json.RawMessage(res.Final)); err != nil || w.Summary != "queue task done" {
+		t.Fatalf("final %s: %v", res.Final, err)
+	}
+	typed := strings.Join(fm.TypedInto(ownerSession), "|")
+	if !strings.Contains(typed, "continue") {
+		t.Fatalf("the seat was not told to continue: %s", typed)
+	}
+	// The one /new is the ordinary reset before a stage starts; none may follow the error.
+	if i := strings.Index(typed, "continue"); i < 0 || strings.Contains(typed[:i][strings.Index(typed, "check your queue"):], "/new") || strings.Contains(typed[i:], "/new") {
+		t.Fatalf("a restart (/new) was typed after the error; the job must carry on in the same session: %s", typed)
+	}
+	var recovered, restarted bool
+	for _, e := range events.snapshot() {
+		recovered = recovered || e == "seat.session_recovered"
+		restarted = restarted || e == "seat.session_restarted"
+	}
+	if !recovered || restarted {
+		t.Fatalf("events %v: want seat.session_recovered and no seat.session_restarted", events.snapshot())
+	}
+}
+
+// Nothing is typed to recover while a halt text or the in-use-elsewhere prompt shows.
+func TestRecoverCountNeverAnswersAHaltPrompt(t *testing.T) {
+	prof := Freebuff()
+	glitch := "Error\nYour session ended before this request started. Send your message again to start a new one."
+	if got := recoverCount(prof, glitch); got != 1 {
+		t.Fatalf("recoverCount = %d, want 1", got)
+	}
+	if got := recoverCount(prof, glitch+"\n"+glitch); got != 2 {
+		t.Fatalf("two glitches = %d, want 2", got)
+	}
+	if got := recoverCount(prof, "Enter a coding task"); got != 0 {
+		t.Fatalf("ordinary screen = %d, want 0", got)
+	}
+	for _, screen := range []string{
+		"Your paid session is in use elsewhere. Take over to move it here\n" + glitch,
+		glitch + "\nPress ENTER to login",
+	} {
+		if got := recoverCount(prof, screen); got != 0 {
+			t.Fatalf("recoverCount = %d on %q: nothing may be typed there", got, screen)
+		}
+	}
+}

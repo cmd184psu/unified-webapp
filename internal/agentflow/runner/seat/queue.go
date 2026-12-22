@@ -459,6 +459,16 @@ func (a *Adapter) nudgeResult(ctx context.Context, m mux.Multiplexer, session st
 		return result, ctx.Err()
 	case <-time.After(a.nudgeGap()):
 	}
+	// The screen may have changed since the first Enter: a take-over or login prompt must not get a key.
+	if screen, err := m.Capture(ctx, session, 200); err != nil {
+		return result, err
+	} else if halted(prof, screen) != "" || inUseHalt(prof, screen) {
+		return result, errHalted
+	} else if retryShown(prof, screen) {
+		// A second Enter would press "retry" and lose the message just typed; the queue loop answers
+		// the retry screen itself and gives the stage again.
+		return result, nil
+	}
 	return result, m.SendKeys(ctx, session, "Enter")
 }
 
@@ -475,6 +485,8 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 	}
 	endedHandled, endedRestarts := 0, 0
 	retryHandled, retries := false, 0
+	var retryAt time.Time
+	recoverHandled, recovers := 0, 0
 	stageResetDone := false
 	contextResetDone := false
 	st, have := readQueueState(req.StageDir)
@@ -771,8 +783,10 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			// once and give the stage again, up to maxEndedRestarts times in a stage (UNIFIED-205).
 			if !retryShown(prof, screen) {
 				retryHandled = false
-			} else if !retryHandled && noResult {
-				retryHandled = true
+			} else if (!retryHandled || a.now().Sub(retryAt) >= 2*a.poll()) && noResult {
+				// A retry screen that is up again two polls after it was answered is a new one (or the
+				// answer did not clear it): answer it again, up to maxEndedRestarts times in a stage.
+				retryHandled, retryAt = true, a.now()
 				if retries >= maxEndedRestarts {
 					notice(runner.SeatBlocked, fmt.Sprintf("%s asked to retry %d times in this stage; attach with `%s`", st.Session, retries, attach))
 				} else if err := a.retryReleasedSession(ctx, m, st.Session, prof, stage, st.Result); err != nil {
@@ -792,21 +806,49 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 					}
 				}
 			}
+			// The program refused the last message ("Your session ended before this request started") but the
+			// session lives on: ask it to recover so the job it has carries on. Nothing is restarted or
+			// resubmitted. A seat that keeps refusing is blocked after maxEndedRestarts.
+			if n := recoverCount(prof, screen); st.Nudges == 0 || n < recoverHandled {
+				recoverHandled = n
+			} else if n > recoverHandled && noResult {
+				if recovers >= maxEndedRestarts {
+					recoverHandled = n
+					notice(runner.SeatBlocked, fmt.Sprintf("%s refused the message %d times in this stage; attach with `%s`", st.Session, recovers, attach))
+				} else if err := a.recoverSession(ctx, m, st.Session, prof); err != nil {
+					if ctx.Err() != nil {
+						return a.queueStopped(ctx, req.StageDir)
+					}
+				} else {
+					recovers++
+					st.LastNudge = a.now()
+					_ = saveQueueState(req.StageDir, &st)
+					if req.OnEvent != nil {
+						req.OnEvent(runner.Event{Type: "seat.session_recovered", Text: fmt.Sprintf("%s refused the message; asked it to recover (%d of %d)", st.Session, recovers, maxEndedRestarts)})
+					}
+					if s, err := m.Capture(ctx, st.Session, 200); err == nil {
+						screen = s
+						lastScreen, lastChange = stillView(prof, s), a.now()
+					}
+					recoverHandled = n // the count that was answered: a refusal that comes straight back is a new one
+				}
+			}
 			// The seat's session ended under a running stage: it sits at an idle prompt and will never write the
 			// result. Start a new session and give it the stage again. The new session knows nothing of the stage,
 			// so this is not a nudge and does not count against the nudge limit; a seat whose sessions keep ending
 			// is blocked after maxEndedRestarts.
-			if n := endedCount(prof, screen); n < endedHandled {
+			if n := endedCount(prof, screen); st.Nudges == 0 || n < endedHandled {
 				endedHandled = n
 			} else if n > endedHandled && noResult {
 				if endedRestarts >= maxEndedRestarts {
 					endedHandled = n
 					notice(runner.SeatBlocked, fmt.Sprintf("%s's session ended %d times in this stage; attach with `%s`", st.Session, endedRestarts, attach))
-				} else if err := a.restartEndedSession(ctx, m, st.Session, prof, stage, st.Result); err != nil {
+				} else if base, err := a.restartEndedSession(ctx, m, st.Session, prof, stage, st.Result); err != nil {
 					if ctx.Err() != nil {
 						return a.queueStopped(ctx, req.StageDir)
 					}
 				} else {
+					endedHandled = base
 					endedRestarts++
 					st.Engaged, st.LastNudge = true, a.now()
 					_ = saveQueueState(req.StageDir, &st)
@@ -817,13 +859,12 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 						screen = s
 						lastScreen, lastChange = stillView(prof, s), a.now()
 					}
-					endedHandled = endedCount(prof, screen)
 				}
 			}
 			// Reset an idle seat to idle before a stage is given to it, and during
 			// polling when its context use is over the limit.
 			resetNow := false
-			if st.Nudges == 0 && !stageResetDone && IdleState(prof, screen) {
+			if st.Nudges == 0 && !stageResetDone && resetReady(prof, screen) {
 				resetNow = true
 				stageResetDone = true
 			}
@@ -833,7 +874,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 					highContext = true
 				}
 			}
-			if !resetNow && highContext && !contextResetDone && IdleState(prof, screen) {
+			if !resetNow && highContext && !contextResetDone && resetReady(prof, screen) {
 				resetNow = true
 				contextResetDone = true
 			}

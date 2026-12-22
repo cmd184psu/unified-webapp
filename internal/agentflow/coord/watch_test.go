@@ -2,6 +2,9 @@ package coord
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -10,8 +13,12 @@ import (
 )
 
 type fakeScreens struct {
-	screen map[string]string
-	nudged []string
+	screen      map[string]string
+	nudged      []string
+	modeled     []string
+	setErr      error
+	modelBanner string
+	modelFamily string
 }
 
 func (f *fakeScreens) Capture(_ context.Context, s string, _ int) (string, error) {
@@ -29,6 +36,36 @@ func (f *fakeScreens) Nudge(_ context.Context, s string, p seat.Profile) error {
 }
 func (f *fakeScreens) ProfileNamed(context.Context, string) (seat.Profile, error) {
 	return seat.Profile{}, context.Canceled
+}
+func (f *fakeScreens) SetModel(_ context.Context, s string, p seat.Profile, family string) (seat.EnsureResult, error) {
+	if seat.Halted(p, f.screen[s]) != "" {
+		return seat.EnsureResult{}, seat.ErrHalted
+	}
+	if f.setErr != nil {
+		return seat.EnsureResult{}, f.setErr
+	}
+	entry := ""
+	for _, m := range p.Models {
+		if m.Family == family {
+			entry = m.Entry
+		}
+	}
+	if entry == "" {
+		return seat.EnsureResult{}, seat.ErrModelNotApproved
+	}
+	f.modeled = append(f.modeled, s+":"+family)
+	f.modelBanner = entry + " · /opt/unified-webapp · /model to change · Chat: New chat"
+	f.modelFamily = family
+	f.screen[s] = f.modelBanner + "\nEnter a coding task"
+	return seat.EnsureResult{Banner: f.modelBanner, Steps: 2, Attempts: 1}, nil
+}
+func (f *fakeScreens) CurrentModel(ctx context.Context, s string, p seat.Profile) (string, string, error) {
+	scr, err := f.Capture(ctx, s, 0)
+	if err != nil {
+		return "", "", err
+	}
+	banner := seat.ModelBanner(scr)
+	return banner, seat.ApprovedFamily(p, banner), nil
 }
 
 // seatwatch.sh's rules on AF-11's seat runner: an idle seat at its input box is nudged with
@@ -68,5 +105,108 @@ func TestTheWatcherNudgesIdleSeatsAndNeverTypesIntoAHaltScreen(t *testing.T) {
 	}
 	if err := w.NudgeNow(context.Background(), "fb-beam"); err != seat.ErrHalted {
 		t.Fatalf("a nudge by hand into a halt screen: %v", err)
+	}
+}
+
+// AC11: the Watcher method flips an idle seat, returns ErrUnknownSeat for a callsign with no
+// session, passes ErrHalted through, and refuses with a conflict while the seat has a task in
+// its queue file (R6).
+func TestWatcherSetModel(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	cfg := &Config{QueueDir: dir, Seats: []Seat{
+		{Callsign: "deepseek4", Session: "deepseek4"},
+		{Callsign: "nosession"},
+	}}
+	sc := &fakeScreens{screen: map[string]string{"deepseek4": "Enter a coding task"}}
+	w := &Watcher{Cfg: cfg, Screens: sc}
+
+	// Flips an idle seat.
+	res, err := w.SetModel(ctx, "deepseek4", "beam")
+	if err != nil {
+		t.Fatalf("SetModel: %v", err)
+	}
+	if res.Callsign != "deepseek4" || res.Family != "beam" {
+		t.Fatalf("result callsign=%q family=%q", res.Callsign, res.Family)
+	}
+	if !strings.Contains(res.Banner, "Beam 1.0") || res.Steps != 2 || res.Attempts != 1 {
+		t.Fatalf("result banner=%q steps=%d attempts=%d", res.Banner, res.Steps, res.Attempts)
+	}
+	if len(sc.modeled) != 1 || sc.modeled[0] != "deepseek4:beam" {
+		t.Fatalf("modeled %v", sc.modeled)
+	}
+
+	// Read-only current model: banner and family from a capture, nothing typed.
+	banner, family, err := w.CurrentModel(ctx, "deepseek4")
+	if err != nil {
+		t.Fatalf("CurrentModel: %v", err)
+	}
+	if !strings.Contains(banner, "Beam 1.0") || family != "beam" {
+		t.Fatalf("CurrentModel banner=%q family=%q", banner, family)
+	}
+	if len(sc.modeled) != 1 {
+		t.Fatalf("CurrentModel typed: %v", sc.modeled)
+	}
+
+	// Unknown seat, and a seat with no session.
+	for _, cs := range []string{"nobody", "nosession"} {
+		if _, err := w.SetModel(ctx, cs, "beam"); !errors.Is(err, ErrUnknownSeat) {
+			t.Fatalf("SetModel(%q) err = %v, want ErrUnknownSeat", cs, err)
+		}
+		if _, _, err := w.CurrentModel(ctx, cs); !errors.Is(err, ErrUnknownSeat) {
+			t.Fatalf("CurrentModel(%q) err = %v, want ErrUnknownSeat", cs, err)
+		}
+	}
+
+	// A family that is not approved: refused, nothing typed.
+	if _, err := w.SetModel(ctx, "deepseek4", "flint"); !errors.Is(err, seat.ErrModelNotApproved) {
+		t.Fatalf("unapproved family err = %v, want ErrModelNotApproved", err)
+	}
+	if len(sc.modeled) != 1 {
+		t.Fatalf("unapproved family typed: %v", sc.modeled)
+	}
+
+	// ErrHalted passes through unchanged, nothing typed.
+	sc.screen["deepseek4"] = "This session is in use elsewhere. Take over to move it here"
+	if _, err := w.SetModel(ctx, "deepseek4", "beam"); !errors.Is(err, seat.ErrHalted) {
+		t.Fatalf("halt screen err = %v, want ErrHalted", err)
+	}
+	if len(sc.modeled) != 1 {
+		t.Fatalf("halt screen typed: %v", sc.modeled)
+	}
+	sc.screen["deepseek4"] = "Enter a coding task"
+
+	// R6: a task in the queue file is a conflict, nothing typed.
+	qf := filepath.Join(dir, "deepseek4.md")
+	if err := os.WriteFile(qf, []byte("# Queue for deepseek4\n\n## CURRENT TASK: TASK-1  Do the thing\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.SetModel(ctx, "deepseek4", "beam"); !errors.Is(err, ErrSeatBusy) {
+		t.Fatalf("busy queue err = %v, want ErrSeatBusy", err)
+	}
+	if len(sc.modeled) != 1 {
+		t.Fatalf("busy seat typed: %v", sc.modeled)
+	}
+
+	// An agentflow stage block in the queue file is also a task.
+	if err := os.WriteFile(qf, []byte("<!-- agentflow stage 42 begin -->\nwork\n<!-- agentflow stage 42 end -->\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.SetModel(ctx, "deepseek4", "beam"); !errors.Is(err, ErrSeatBusy) {
+		t.Fatalf("stage block queue err = %v, want ErrSeatBusy", err)
+	}
+	if len(sc.modeled) != 1 {
+		t.Fatalf("stage block seat typed: %v", sc.modeled)
+	}
+
+	// An empty queue file allows the flip.
+	if err := os.WriteFile(qf, []byte("# Queue for deepseek4\n\n## No task right now.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.SetModel(ctx, "deepseek4", "solar"); err != nil {
+		t.Fatalf("idle queue SetModel: %v", err)
+	}
+	if len(sc.modeled) != 2 || sc.modeled[1] != "deepseek4:solar" {
+		t.Fatalf("modeled %v", sc.modeled)
 	}
 }

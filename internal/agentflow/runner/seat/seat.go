@@ -197,6 +197,12 @@ type Profile struct {
 	// again (freebuff: "This session was released ... Enter: retry"). Agentflow presses Enter once
 	// and submits the stage again, but never while a halt text shows. Empty uses defaultRetryTexts.
 	RetryTexts []string `json:"retry_texts,omitempty"`
+	// RecoverTexts are screen texts that mean the program refused the last message but the session
+	// goes on ("Your session ended before this request started"). The seat is sent RecoverMessage and
+	// carries on with the job it has: nothing is restarted or resubmitted. Empty uses defaultRecoverTexts.
+	RecoverTexts []string `json:"recover_texts,omitempty"`
+	// RecoverMessage is typed to recover. Empty uses defaultRecoverMessage.
+	RecoverMessage string `json:"recover_message,omitempty"`
 	// ResetCommand is typed to reset an idle seat to idle before its task (for freebuff, "/new").
 	ResetCommand string `json:"reset_command,omitempty"`
 	// ContextUseLimit is the context-use threshold above which a seat is reset to idle before its task.
@@ -207,6 +213,60 @@ type Profile struct {
 	// service's homes root. Several seats may share one home (one login). Empty means the
 	// seat's callsign.
 	Home string `json:"home,omitempty"`
+
+	// ModelCommand is typed to open the model menu (default "/model").
+	ModelCommand string `json:"model_command,omitempty"`
+	// ModelMenuTexts are screen texts that mean the model menu is open (default "choose model").
+	ModelMenuTexts []string `json:"model_menu_texts,omitempty"`
+	// ModelCursor is the marker of the highlighted menu entry (default "›").
+	ModelCursor string `json:"model_cursor,omitempty"`
+	// ModelWait is how long to wait for the seat's screen to change (default 15s).
+	ModelWait Duration `json:"model_wait,omitempty"`
+	// Models is the list of approved models this profile may select.
+	Models []ApprovedModel `json:"models,omitempty"`
+}
+
+// ApprovedModel is one model a profile allows: the family it belongs to and the
+// menu entry text that selects it.
+type ApprovedModel struct {
+	Family string `json:"family"`
+	Entry  string `json:"entry"`
+}
+
+// Defaults for the model menu fields of a profile.
+const (
+	defaultModelCommand  = "/model"
+	defaultModelMenuText = "choose model"
+	defaultModelCursor   = "›"
+	defaultModelWait     = 15 * time.Second
+)
+
+func modelCommand(prof Profile) string {
+	if strings.TrimSpace(prof.ModelCommand) != "" {
+		return prof.ModelCommand
+	}
+	return defaultModelCommand
+}
+
+func modelMenuTexts(prof Profile) []string {
+	if len(prof.ModelMenuTexts) > 0 {
+		return prof.ModelMenuTexts
+	}
+	return []string{defaultModelMenuText}
+}
+
+func modelCursor(prof Profile) string {
+	if prof.ModelCursor != "" {
+		return prof.ModelCursor
+	}
+	return defaultModelCursor
+}
+
+func modelWait(prof Profile) time.Duration {
+	if prof.ModelWait > 0 {
+		return time.Duration(prof.ModelWait)
+	}
+	return defaultModelWait
 }
 
 // Freebuff is the built-in profile: freebuff in the worktree, given the network.
@@ -225,8 +285,17 @@ func Freebuff() Profile {
 		HideDirs:    []string{"~/.config"},
 		// One freebuff login has one live session: Enter on this prompt would stop the owner's
 		// own freebuff elsewhere.
-		HaltTexts:    []string{"in use elsewhere", "Take over to move it here", "Press ENTER to login"},
-		ResetCommand: "/new",
+		HaltTexts:      []string{"in use elsewhere", "Take over to move it here", "Press ENTER to login"},
+		ResetCommand:   "/new",
+		ModelCommand:   "/model",
+		ModelMenuTexts: []string{"choose model"},
+		ModelCursor:    "›",
+		ModelWait:      Duration(15 * time.Second),
+		Models: []ApprovedModel{
+			{Family: "deepseek", Entry: "DeepSeek V4.1 Flash Fast"},
+			{Family: "beam", Entry: "Beam 1.0"},
+			{Family: "solar", Entry: "Solar Pro 4"},
+		},
 		// "Your free session ended, so the agent stopped here. Send a message to start a new session and continue."
 		SessionEndedTexts: []string{"free session ended"},
 		Idle:              Duration(5 * time.Minute),

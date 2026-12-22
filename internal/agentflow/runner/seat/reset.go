@@ -16,6 +16,31 @@ func IdleState(prof Profile, screen string) bool {
 	return ReadScreenState(prof, screen) == ScreenStateIdle
 }
 
+// atPrompt reports whether the input prompt shows at the bottom of the screen and the seat is not
+// working there. The chat history above can hold any word ("error", "refused", "login", "ad"), so
+// it says nothing about the seat's state now; only the bottom of the screen does.
+func atPrompt(prof Profile, screen string) bool {
+	if halted(prof, screen) != "" || inUseHalt(prof, screen) {
+		return false
+	}
+	tail := lastLines(screen, 12)
+	if ReadScreenState(prof, tail) == ScreenStateWorking {
+		return false
+	}
+	for _, t := range prof.ScreenTexts[ScreenStateIdle] {
+		if t != "" && strings.Contains(tail, t) {
+			return true
+		}
+	}
+	return false
+}
+
+// resetReady reports whether a seat may be reset with the reset command: it is idle, or its prompt
+// shows at the bottom of the screen whatever the history above says.
+func resetReady(prof Profile, screen string) bool {
+	return IdleState(prof, screen) || atPrompt(prof, screen)
+}
+
 // ContextUse extracts the seat's current context use from screen using prof's
 // ContextUsePattern. It returns the parsed integer and true when the pattern
 // matches and yields an integer.
@@ -77,7 +102,7 @@ func resetToIdle(ctx context.Context, m mux.Multiplexer, session string, prof Pr
 	if err != nil {
 		return err
 	}
-	if !IdleState(prof, screen) {
+	if !resetReady(prof, screen) {
 		return nil
 	}
 	needReset := true
@@ -112,7 +137,7 @@ func resetToIdle(ctx context.Context, m mux.Multiplexer, session string, prof Pr
 		if err != nil {
 			return err
 		}
-		if time.Now().After(settled) && IdleState(prof, s) {
+		if time.Now().After(settled) && resetReady(prof, s) {
 			return nil
 		}
 		select {
@@ -130,14 +155,19 @@ var resetSettle = 1200 * time.Millisecond
 // maxEndedRestarts is how many times one stage restarts an ended session before the seat is blocked.
 const maxEndedRestarts = 5
 
+// defaultEndedTexts is what a profile without SessionEndedTexts treats as "the session ended": a stored
+// per-seat profile carries none, and without this the recovery never ran on a real seat.
+var defaultEndedTexts = []string{"free session ended"}
+
 // endedCount is how many lines of the screen carry one of the profile's session-ended texts.
 func endedCount(prof Profile, screen string) int {
-	if len(prof.SessionEndedTexts) == 0 {
-		return 0
+	texts := prof.SessionEndedTexts
+	if len(texts) == 0 {
+		texts = defaultEndedTexts
 	}
 	n := 0
 	for _, line := range normalizedLines(screen) {
-		for _, text := range prof.SessionEndedTexts {
+		for _, text := range texts {
 			if text != "" && lineContains([]string{line}, normalizeScreen(text)) {
 				n++
 				break
@@ -150,26 +180,34 @@ func endedCount(prof Profile, screen string) int {
 // restartEndedSession starts a new session in a seat whose session ended (the reset command and two
 // Enters, which is what the program wants) and, once it is settled, submits the stage again with the
 // ordinary queue nudge.
-func (a *Adapter) restartEndedSession(ctx context.Context, m mux.Multiplexer, session string, prof Profile, stage int64, result string) error {
+//
+// It returns the number of session-ended lines on the screen once the new session has settled and before
+// the stage is given again: the caller's baseline. Lines that survive in the scrollback are in it; an
+// ended line that shows up after the nudge, even at once, is a new one.
+func (a *Adapter) restartEndedSession(ctx context.Context, m mux.Multiplexer, session string, prof Profile, stage int64, result string) (int, error) {
 	if strings.TrimSpace(prof.ResetCommand) == "" {
-		return errors.New("seat: the profile has no reset command to start a new session")
+		return 0, errors.New("seat: the profile has no reset command to start a new session")
 	}
 	if err := m.SendText(ctx, session, prof.ResetCommand); err != nil {
-		return err
+		return 0, err
 	}
 	if err := m.SendKeys(ctx, session, "Enter", "Enter"); err != nil {
-		return err
+		return 0, err
 	}
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
+		return 0, ctx.Err()
 	case <-time.After(resetSettle):
 	}
+	base := 0
+	if s, err := m.Capture(ctx, session, 200); err == nil {
+		base = endedCount(prof, s)
+	}
 	if err := a.nudge(ctx, m, session, nudgeWithResult(a.queueNudge(prof, stage, 0, session), result)); err != nil {
-		return err
+		return base, err
 	}
 	a.noteNudge(session)
-	return nil
+	return base, nil
 }
 
 // defaultRetryTexts is what a profile without RetryTexts treats as "press Enter to retry".
@@ -192,6 +230,50 @@ func retryShown(prof Profile, screen string) bool {
 		}
 	}
 	return false
+}
+
+// defaultRecoverTexts is what a profile without RecoverTexts treats as "send a message to recover".
+var defaultRecoverTexts = []string{"session ended before this request"}
+
+// defaultRecoverMessage is what a profile without RecoverMessage sends to recover: the owner's own fix
+// for Freebuff's "Your session ended before this request started" error. The seat keeps its context.
+const defaultRecoverMessage = "continue"
+
+// recoverCount is how many lines of the screen carry one of the profile's recover texts. It is 0
+// while a halt text or the in-use-elsewhere prompt shows: nothing may be typed there.
+func recoverCount(prof Profile, screen string) int {
+	if halted(prof, screen) != "" || inUseHalt(prof, screen) {
+		return 0
+	}
+	texts := prof.RecoverTexts
+	if len(texts) == 0 {
+		texts = defaultRecoverTexts
+	}
+	n := 0
+	for _, line := range normalizedLines(screen) {
+		for _, text := range texts {
+			if text != "" && lineContains([]string{line}, normalizeScreen(text)) {
+				n++
+				break
+			}
+		}
+	}
+	return n
+}
+
+// recoverSession sends the recover message to a seat that refused the last message. The job it was
+// working on carries on; unlike restartEndedSession there is no /new and no resubmitted stage.
+func (a *Adapter) recoverSession(ctx context.Context, m mux.Multiplexer, session string, prof Profile) error {
+	p := prof
+	p.NudgeText = strings.TrimSpace(prof.RecoverMessage)
+	if p.NudgeText == "" {
+		p.NudgeText = defaultRecoverMessage
+	}
+	if err := a.nudge(ctx, m, session, p); err != nil {
+		return err
+	}
+	a.noteNudge(session)
+	return nil
 }
 
 // retryReleasedSession presses Enter once on a seat that waits to retry and, once it is settled,
