@@ -488,6 +488,9 @@ func (e *Engine) submitReviewAfterCritique(ctx context.Context, c *chain, last m
 // applicable, critique) has already passed. It does not re-check verify, since
 // the caller has already established that.
 func (e *Engine) submitReviewer(ctx context.Context, c *chain, last model.Stage) (bool, error) {
+	if handled, ok, err := e.waivedReview(ctx, c, last); handled {
+		return ok, err
+	}
 	pk, reason, err := e.pickBackend(ctx, "reviewer", c.task, c.proj, c.workerBackend(), c.workerModel())
 	if err != nil || reason != "" {
 		return false, err
@@ -629,6 +632,9 @@ func (e *Engine) submitReview(ctx context.Context, c *chain, last model.Stage) (
 				return true, e.completeNoChanges(ctx, c, reason)
 			}
 		}
+	}
+	if handled, ok, err := e.waivedReview(ctx, c, last); handled {
+		return ok, err
 	}
 	pk, reason, err := e.pickBackend(ctx, "reviewer", c.task, c.proj, c.workerBackend(), c.workerModel())
 	if err != nil || reason != "" {

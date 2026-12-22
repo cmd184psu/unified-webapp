@@ -19,6 +19,7 @@ func (a *API) registerTasks(mux muxer) {
 	mux.HandleFunc("POST "+e+"/tasks/{key}/allow-files", a.allowTaskFiles)
 	mux.HandleFunc("POST "+e+"/tasks/{key}/resolution/apply", a.applyResolution)
 	mux.HandleFunc("POST "+e+"/tasks/{key}/override", a.overrideTask)
+	mux.HandleFunc("POST "+e+"/tasks/{key}/accept-without-review", a.acceptWithoutReview)
 	mux.HandleFunc("POST "+e+"/release/accept-overrides", a.acceptReleaseOverrides)
 	mux.HandleFunc("POST "+e+"/abandon", a.abandonEffort)
 	mux.HandleFunc("POST "+e+"/adopt-branch", a.adoptBranch)
@@ -291,6 +292,29 @@ func (a *API) applyResolution(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := a.deps.Engine.ApplyResolution(r.Context(), actorOf(r), t.ID); err != nil {
+		writeErr(w, err)
+		return
+	}
+	a.taskChanged(w, r, ef, t.Key)
+}
+
+// acceptWithoutReview merges a task that waits for a reviewer, on the operator's say-so.
+func (a *API) acceptWithoutReview(w http.ResponseWriter, r *http.Request) {
+	ef, ok := a.loadEffort(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	if !decodeBody(w, r, &body, false) {
+		return
+	}
+	t, ok := a.taskByKey(w, r, ef)
+	if !ok {
+		return
+	}
+	if err := a.deps.Engine.AcceptWithoutReview(r.Context(), actorOf(r), t.ID, body.Reason); err != nil {
 		writeErr(w, err)
 		return
 	}

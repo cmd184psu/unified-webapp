@@ -27,6 +27,10 @@ func TestReviewRepairWaivedAfterTheLimit(t *testing.T) {
 	c.fake.Script("worker", steps...)
 	c.fake.Script("reviewer", runner.Step{Reply: repairWith(1)}, runner.Step{Reply: repairWith(2)}, runner.Step{Reply: repairWith(3)}, runner.Step{Reply: repairWith(4)})
 	c.run()
+	// Four worker and review rounds take about as long as waitFor allows.
+	for end := time.Now().Add(time.Minute); c.taskStatus() != model.StatusPassed && time.Now().Before(end); {
+		time.Sleep(25 * time.Millisecond)
+	}
 	waitFor(t, "the task to pass on the waived review", func() bool { return c.taskStatus() == model.StatusPassed })
 	if n := len(c.attempts(0)); n != 4 {
 		t.Fatalf("attempts = %d, want 4 (three failed reviews, then the waiver)", n)
