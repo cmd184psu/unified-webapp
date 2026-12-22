@@ -291,7 +291,8 @@ func Freebuff() Profile {
 			{Family: "solar", Entry: "Solar Pro 4"},
 		},
 		// "Your free session ended, so the agent stopped here. Send a message to start a new session and continue."
-		SessionEndedTexts: []string{"free session ended"},
+		// "Your session ended before this request started. Send your message again to start a new one."
+		SessionEndedTexts: []string{"free session ended", "session ended before this request"},
 		Idle:              Duration(5 * time.Minute),
 		ScreenTexts: map[ScreenState][]string{
 			ScreenStateIdle: {"Enter a coding task", "Type a message"},

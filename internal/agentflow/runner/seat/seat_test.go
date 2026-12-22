@@ -888,6 +888,9 @@ func TestFreebuffProfileRecognisesAnEndedSession(t *testing.T) {
 	if got := endedCount(Freebuff(), "Error\nYour free session ended, so the agent stopped here. Send a message to start a new session and continue.\n"); got != 1 {
 		t.Fatalf("endedCount = %d, want 1", got)
 	}
+	if got := endedCount(Freebuff(), "Error\nYour session ended before this request started. Send your message again to start a new one.\n"); got != 1 {
+		t.Fatalf("endedCount on the 'before this request' screen = %d, want 1", got)
+	}
 	if got := endedCount(Freebuff(), "Enter a coding task or / for commands\n"); got != 0 {
 		t.Fatalf("endedCount on an ordinary screen = %d, want 0", got)
 	}
