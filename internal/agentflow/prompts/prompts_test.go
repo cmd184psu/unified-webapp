@@ -181,3 +181,13 @@ func TestCompilerHasRenameRule(t *testing.T) {
 		t.Fatal("the compiler prompt lacks the rename and signature change rule")
 	}
 }
+
+func TestCompilerNamesTheTestsInAcceptance(t *testing.T) {
+	s, err := Load("compiler")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(s, "name the tests the runner will run for the task, by file and test function") {
+		t.Fatal("the compiler prompt does not ask for acceptance criteria that name the tests the runner runs")
+	}
+}
