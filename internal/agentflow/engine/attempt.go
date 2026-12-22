@@ -744,6 +744,16 @@ func (e *Engine) policedStage(ctx context.Context, rc golane.RunContext, st mode
 	if err != nil {
 		return fail(err)
 	}
+	// A review is also held to the files themselves, which git's state does not cover.
+	var guard *gitsvc.FileGuard
+	if readsOnly(st.Role) {
+		if err := os.MkdirAll(e.StageDir(st.ID), 0o700); err != nil {
+			return fail(err)
+		}
+		if guard, err = g.GuardFiles(ctx, proj.RepoPath, att.Worktree, e.fileGuard(st.ID)); err != nil {
+			return fail(fmt.Errorf("guard the worktree's files: %w", err))
+		}
+	}
 	res := e.modelStage(ctx, rc, st, p)
 	if res.Outcome == OutcomeDetached {
 		// The seat is still working in this worktree: judging its git state now would undo
@@ -763,6 +773,15 @@ func (e *Engine) policedStage(ctx context.Context, rc golane.RunContext, st mode
 			filtered = append(filtered, v)
 		}
 		viols = filtered
+	}
+	if guard != nil {
+		changed, err := g.RestoreFiles(context.WithoutCancel(ctx), proj.RepoPath, att.Worktree, guard, filepath.Join(e.StageDir(st.ID), "replaced"))
+		if err != nil {
+			return fail(fmt.Errorf("restore the worktree's files: %w", err))
+		}
+		if len(changed) > 0 {
+			viols = append(viols, gitsvc.Violation{Kind: gitsvc.ViolationFiles, Detail: "changed or deleted, and put back: " + strings.Join(changed, ", ")})
+		}
 	}
 	if len(viols) > 0 {
 		if err := e.auditViolations(context.WithoutCancel(ctx), st, viols); err != nil {
@@ -970,4 +989,12 @@ func (c *chain) touchedFiles() []string {
 		}
 	}
 	return out
+}
+
+// readsOnly reports whether the role judges an attempt's work and must leave it as it is.
+func readsOnly(role string) bool { return role == "reviewer" || role == "critique" }
+
+// fileGuard is where a stage's record of the files it must not change is kept.
+func (e *Engine) fileGuard(stage int64) string {
+	return filepath.Join(e.StageDir(stage), "files-guard.json")
 }

@@ -89,7 +89,7 @@ func TestTheWatcherNudgesIdleSeatsAndNeverTypesIntoAHaltScreen(t *testing.T) {
 	now = now.Add(11 * time.Minute)
 	sc.screen["deepseek4"] = "done with TASK-1\n╭ ad 2 (rotated) ╮\nEnter a coding task"
 	w.Pass(context.Background(), false)
-	if strings.Join(sc.nudged, ",") != "deepseek4:check your queue" {
+	if strings.Join(sc.nudged, ",") != "deepseek4:do this task: "+filepath.Join(w.Cfg.QueueDir, "deepseek4.md") {
 		t.Fatalf("nudged %v", sc.nudged)
 	}
 	if len(notes) != 1 || !strings.Contains(notes[0], "fb-beam") || !strings.Contains(notes[0], "in use elsewhere") {
@@ -100,7 +100,7 @@ func TestTheWatcherNudgesIdleSeatsAndNeverTypesIntoAHaltScreen(t *testing.T) {
 	if len(sc.nudged) != 1 || len(notes) != 1 {
 		t.Fatal("at most one nudge or notice per renotify period")
 	}
-	if err := w.NudgeNow(context.Background(), "deepseek4"); err != nil || sc.nudged[1] != "deepseek4:please take a look at your queue" {
+	if err := w.NudgeNow(context.Background(), "deepseek4"); err != nil || sc.nudged[1] != "deepseek4:can you do this task? "+filepath.Join(w.Cfg.QueueDir, "deepseek4.md") {
 		t.Fatalf("manual follow-up = %v, %v", sc.nudged, err)
 	}
 	if err := w.NudgeNow(context.Background(), "fb-beam"); err != seat.ErrHalted {
@@ -188,16 +188,18 @@ func TestWatcherSetModel(t *testing.T) {
 		t.Fatalf("busy seat typed: %v", sc.modeled)
 	}
 
-	// An agentflow stage block in the queue file is also a task.
-	if err := os.WriteFile(qf, []byte("<!-- agentflow stage 42 begin -->\nwork\n<!-- agentflow stage 42 end -->\n"), 0o644); err != nil {
+	// A stage agentflow is running on the session is also a task, whatever the file says.
+	if err := os.WriteFile(qf, []byte("# Queue for deepseek4\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	w.Busy = func(string) bool { return true }
 	if _, err := w.SetModel(ctx, "deepseek4", "beam"); !errors.Is(err, ErrSeatBusy) {
-		t.Fatalf("stage block queue err = %v, want ErrSeatBusy", err)
+		t.Fatalf("running stage err = %v, want ErrSeatBusy", err)
 	}
 	if len(sc.modeled) != 1 {
-		t.Fatalf("stage block seat typed: %v", sc.modeled)
+		t.Fatalf("busy seat typed: %v", sc.modeled)
 	}
+	w.Busy = nil
 
 	// An empty queue file allows the flip.
 	if err := os.WriteFile(qf, []byte("# Queue for deepseek4\n\n## No task right now.\n"), 0o644); err != nil {

@@ -3,7 +3,7 @@ package seat
 // Queue mode (AF-11b): a seat the owner runs by hand in their own terminal session (the
 // deepseek4 / freebuff-beam seats), working from a queue file. agentflow never starts, kills
 // or sandboxes that session. It writes the stage's task into the queue file as a marked block,
-// nudges the seat with one short line ("check your queue", Enter, a pause, Enter), and reads
+// nudges the seat with one short line (naming the task file, Enter, a pause, Enter), and reads
 // the seat's RESULT.json like any other seat. A profile with tmux_session set is a queue seat.
 //
 // This is the only path on which agentflow types into a session it did not start, and only
@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,7 +35,7 @@ import (
 
 // Queue-mode defaults.
 const (
-	DefaultNudgeText = "check your queue"
+	DefaultNudgeText = "do this task: {queue}"
 	defaultNudgeWait = 60 * time.Second
 	maxNudges        = 3
 	queueStateFile   = "queue-seat.json"
@@ -45,8 +46,11 @@ const (
 
 // queueState is what a queue seat keeps in the stage dir, so a restart adopts the stage.
 type queueState struct {
-	Session   string    `json:"session"`
-	QueueFile string    `json:"queue_file"`
+	Session   string `json:"session"`
+	QueueFile string `json:"queue_file"`
+	// TaskFile holds this round's task and nothing else; the nudge names it. The queue file only
+	// points at it.
+	TaskFile  string    `json:"task_file,omitempty"`
 	Result    string    `json:"result"`
 	Profile   string    `json:"profile"`
 	Nudges    int       `json:"nudges"`
@@ -59,6 +63,8 @@ type queueState struct {
 	// Round identifies the prompt this round of the stage was started for. A corrective follow-up reuses the stage
 	// directory with a new prompt and so starts a fresh round; a restart brings the same prompt and adopts the stage.
 	Round string `json:"round,omitempty"`
+	// Marker is the check word of the block written for this round.
+	Marker string `json:"marker,omitempty"`
 }
 
 // promptRound is a short digest of the prompt a queue stage is run for.
@@ -124,64 +130,6 @@ func expandPath(p string) (string, error) {
 	return filepath.Clean(p), nil
 }
 
-func blockMarks(stage int64) (string, string) {
-	return fmt.Sprintf("<!-- agentflow stage %d begin -->", stage), fmt.Sprintf("<!-- agentflow stage %d end -->", stage)
-}
-
-// putBlock adds the stage's block to the queue file, keeping whatever else the file holds. A
-// block that is already there (an adopted stage) is left as it is.
-func putBlock(file string, stage int64, body string) error {
-	begin, end := blockMarks(stage)
-	old, err := os.ReadFile(file)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if strings.Contains(string(old), begin) {
-		return nil
-	}
-	text := string(old)
-	if text != "" && !strings.HasSuffix(text, "\n") {
-		text += "\n"
-	}
-	if text != "" {
-		text += "\n"
-	}
-	text += begin + "\n" + strings.TrimRight(body, "\n") + "\n" + end + "\n"
-	return writeKeepingMode(file, text)
-}
-
-// dropBlock removes the stage's block from the queue file, and nothing else.
-func dropBlock(file string, stage int64) error {
-	begin, end := blockMarks(stage)
-	old, err := os.ReadFile(file)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	text := string(old)
-	i := strings.Index(text, begin)
-	if i < 0 {
-		return nil
-	}
-	j := strings.Index(text[i:], end)
-	if j < 0 {
-		return fmt.Errorf("queue file %s: stage %d's block has no end mark", file, stage)
-	}
-	rest := strings.TrimLeft(text[i+j+len(end):], "\n")
-	head := strings.TrimRight(text[:i], "\n")
-	switch {
-	case head == "":
-		text = rest
-	case rest == "":
-		text = head + "\n"
-	default:
-		text = head + "\n\n" + rest
-	}
-	return writeKeepingMode(file, text)
-}
-
 func writeKeepingMode(file, text string) error {
 	mode := os.FileMode(0o600)
 	if fi, err := os.Stat(file); err == nil {
@@ -195,6 +143,22 @@ func writeKeepingMode(file, text string) error {
 		return err
 	}
 	return os.Rename(tmp, file)
+}
+
+// maxSeatBlock is the most a queue seat is handed. A seat's file reader cuts a file off at
+// about 50,000 characters and a model may not ask for the rest.
+const maxSeatBlock = 40 << 10
+
+// checkWord is the word at the end of a block, which the result must repeat.
+func checkWord(round string) string { return "cw-" + round[:8] }
+
+// checkEndMarker refuses a finished result that does not repeat the block's check word. A block
+// written before check words has none, and a question or a blocked report need not carry it.
+func checkEndMarker(want string, rep seatkit.Report) error {
+	if want == "" || rep.Status != seatkit.StatusDone || strings.TrimSpace(rep.EndMarker) == want {
+		return nil
+	}
+	return fmt.Errorf("end_marker is missing or wrong: read the whole task to its last line, then copy the check word given there")
 }
 
 // queueTask is the block written into the queue file: how to report, where to work, and the stage
@@ -214,15 +178,18 @@ func queueTask(req runner.Request, result string, sent ...int) (string, error) {
 	b.WriteString("\n\n")
 	fmt.Fprintf(&b, "Write your result to the file `%s`: the task is not done until that file exists. ", result)
 	b.WriteString("This holds even where the text further down says to answer with the JSON as your final message or to modify no file. ")
-	b.WriteString("This block is long: read all of it, in parts if your reader stops early.")
+	b.WriteString("The last line of this task gives a check word. Put it in your result as \"end_marker\", so read to the end.")
+	b.WriteString("\nNever delete or undo work: no rm, git rm, reset, checkout, restore, clean or stash. ")
+	b.WriteString("If your task itself requires removing a file, use `safedelete <absolute path>`, then again with `--apply --yes`.")
 	b.WriteString(seatkit.Instructions(req.Role, result))
 	b.WriteString("\n---\n\n")
 	fmt.Fprintf(&b, "Work only in the directory `%s` (a git worktree agentflow made for this task).", req.Workdir)
 	if req.Role != "worker" && req.Role != "cleanup" {
 		b.WriteString(" Do not change any file there: this is a review.")
 	}
-	b.WriteString(" When this task is done, agentflow removes this block from the queue file.\n\n")
+	b.WriteString("\n\n")
 	b.WriteString(prompt)
+	fmt.Fprintf(&b, "\n\n---\nEnd of this task. Check word: `%s`\n", checkWord(promptRound(req)))
 	return b.String(), nil
 }
 
@@ -272,8 +239,9 @@ func (a *Adapter) nudgeGap() time.Duration {
 	return 2 * time.Second
 }
 
-// builtinNudges are the wordings a queue seat gets when its profile names none.
-var builtinNudges = [...]string{DefaultNudgeText, "please take a look at your queue", "please check your queue for work"}
+// builtinNudges are the wordings a queue seat gets when its profile names none. Each names the
+// file: a seat starts every task in a fresh chat and remembers no queue.
+var builtinNudges = [...]string{DefaultNudgeText, "can you do this task? {queue}", "please take a look at {queue}"}
 
 // QueueNudge rotates the built-in reminder while keeping explicit profile instructions verbatim.
 func QueueNudge(prof Profile, sent int) Profile {
@@ -375,6 +343,12 @@ func (a *Adapter) queueNudge(prof Profile, stage int64, sent int, session string
 		}
 	default:
 		wordings = []string{prof.NudgeText}
+	}
+	// Every nudge names the task file: nothing else tells the seat where its task is.
+	for i := range wordings {
+		if !strings.Contains(wordings[i], "{queue}") {
+			wordings[i] += ", it's in {queue}"
+		}
 	}
 	fill := strings.NewReplacer("{queue}", prof.QueueFile, "{stage}", fmt.Sprint(stage))
 	a.nudgeMu.Lock()
@@ -479,6 +453,7 @@ func (a *Adapter) nudgeResult(ctx context.Context, m mux.Multiplexer, session st
 	if text == "" {
 		text = DefaultNudgeText
 	}
+	text = strings.ReplaceAll(text, "{queue}", prof.QueueFile)
 	if err := m.SendText(ctx, session, text); err != nil {
 		return NudgeResult{}, err
 	}
@@ -509,6 +484,7 @@ func (a *Adapter) nudgeResult(ctx context.Context, m mux.Multiplexer, session st
 // runQueue works a stage through a queue seat.
 func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Request, profName string, prof Profile) (runner.Result, error) {
 	stage := req.Job.Stage
+	defer a.hold(prof.TmuxSession, stage)()
 	// A seat that is resting after a refusal takes no new stage until its rest ends.
 	if info := a.refusalRest(prof.TmuxSession); info != nil && a.now().Before(info.until) {
 		return runner.Result{Incomplete: true}, &runner.Error{Class: runner.ErrSeatBusy, Msg: fmt.Sprintf("seat %s is resting after a refusal until %s; the stage is re-picked", prof.TmuxSession, info.until.Format(time.RFC3339))}
@@ -539,12 +515,25 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 	a.clearInUseRest(prof.TmuxSession)
 	round := promptRound(req)
 	if have && st.Round != "" && st.Round != round {
-		// The engine is sending this stage a corrective follow-up: drop the old block and start a fresh round,
+		// The engine is sending this stage a corrective follow-up: start a fresh round,
 		// instead of adopting a stage that has already given its answer.
-		_ = dropBlock(st.QueueFile, stage)
 		have = false
 	}
 	if !have {
+		dir, err := filepath.Abs(filepath.Join(req.StageDir, queueDirName))
+		if err != nil {
+			return failed(runner.ErrCrash, "seat: stage dir", err)
+		}
+		result := filepath.Join(dir, ResultFile)
+		body, err := queueTask(req, result, a.messageSendCount(prof.TmuxSession))
+		if err != nil {
+			return failed(runner.ErrCrash, "seat: "+err.Error(), err)
+		}
+		// Refused before the seat is touched: it goes to a backend that can take it.
+		if len(body) > maxSeatBlock {
+			msg := fmt.Sprintf("seat: the task is %d KiB, over the %d KiB a seat reads in one go", len(body)>>10, maxSeatBlock>>10)
+			return failed(runner.ErrContext, msg, errors.New(msg))
+		}
 		if screen, err := m.Capture(ctx, prof.TmuxSession, 200); err == nil {
 			if ReadScreenState(prof, screen) == ScreenStateWorking {
 				// A working seat takes no task: write nothing (no block, no state) so the
@@ -568,39 +557,29 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				}
 			}
 		}
-		file, err := expandPath(prof.QueueFile)
-		if err != nil {
-			return failed(runner.ErrCrash, "seat: queue_file: "+err.Error(), err)
-		}
-		dir, err := filepath.Abs(filepath.Join(req.StageDir, queueDirName))
-		if err != nil {
-			return failed(runner.ErrCrash, "seat: stage dir", err)
-		}
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return failed(runner.ErrCrash, "seat: stage dir", err)
 		}
-		st = queueState{Session: prof.TmuxSession, QueueFile: file, Result: filepath.Join(dir, ResultFile), Profile: profName, Round: round}
+		st = queueState{Session: prof.TmuxSession, Result: result, Profile: profName, Round: round, Marker: checkWord(round)}
 		_ = os.Remove(st.Result)
-		sent := a.messageSendCount(st.Session)
-		body, err := queueTask(req, st.Result, sent)
-		if err != nil {
-			return failed(runner.ErrCrash, "seat: "+err.Error(), err)
-		}
 		if !a.AllowMessage(st.Session, body) {
 			return failed(runner.ErrCrash, "seat: recent message refused", nil)
 		}
-		if err := putBlock(file, stage, body); err != nil {
-			return failed(runner.ErrCrash, "seat: write the queue file: "+err.Error(), err)
+		st.TaskFile = filepath.Join(dir, "TASK-"+st.Marker+".md")
+		if err := os.WriteFile(st.TaskFile, []byte(body), 0o600); err != nil {
+			return failed(runner.ErrCrash, "seat: write the task file: "+err.Error(), err)
 		}
 		if err := saveQueueState(req.StageDir, &st); err != nil {
-			_ = dropBlock(file, stage)
 			return failed(runner.ErrCrash, "seat: "+err.Error(), err)
 		}
 		if req.OnEvent != nil {
-			req.OnEvent(runner.Event{Type: "seat.queued", Text: fmt.Sprintf("task written to %s for session %s", file, st.Session)})
+			req.OnEvent(runner.Event{Type: "seat.queued", Text: fmt.Sprintf("task written to %s for session %s", st.TaskFile, st.Session)})
 		}
 	} else if req.OnEvent != nil {
 		req.OnEvent(runner.Event{Type: "seat.adopted", Text: "queue seat " + st.Session + " adopted"})
+	}
+	if st.TaskFile != "" {
+		prof.QueueFile = st.TaskFile // what "{queue}" in a nudge names
 	}
 	board := a.Board
 	if board == nil {
@@ -609,7 +588,6 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 	attach := m.AttachCommand(st.Session)
 	resDir := filepath.Dir(st.Result)
 	finish := func() {
-		_ = dropBlock(st.QueueFile, stage)
 		board.Clear(stage)
 	}
 	notice := func(kind, msg string) {
@@ -639,7 +617,21 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 	// already been answered, so a file that survives a poll is not answered again;
 	// it is cleared when a later poll reads an accepted (or no) result file.
 	reportedWrongShape := false
+	var guarded time.Time
 	for {
+		// A review that changes what it is reviewing is stopped at once; the engine puts the
+		// files back when the stage ends.
+		if req.Damaged != nil && a.now().Sub(guarded) >= a.guardEvery() {
+			guarded = a.now()
+			if files := req.Damaged(ctx); len(files) > 0 {
+				msg := fmt.Sprintf("The seat changed files while reviewing (%s) and was stopped. Attach with `%s`", strings.Join(files, ", "), attach)
+				notice(runner.SeatBlocked, msg)
+				a.stopSeat(ctx, m, st.Session, prof)
+				st.Cancelled = true
+				_ = writeQueueState(req.StageDir, st)
+				return failed(runner.ErrCrash, "seat: "+msg, errors.New(msg))
+			}
+		}
 		if rep, ok, err := readReport(resDir); err != nil {
 			if rerr := os.Rename(st.Result, filepath.Join(resDir, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano()))); rerr == nil {
 				capRejectedResults(resDir)
@@ -647,9 +639,6 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 					notice(runner.SeatBlocked, fmt.Sprintf("The seat wrote %d rejected RESULT files; attach with `%s`", rejectedResultCount(resDir), attach))
 					st.Cancelled = true
 					_ = writeQueueState(req.StageDir, st)
-					if st.QueueFile != "" {
-						_ = dropBlock(st.QueueFile, stage)
-					}
 					if a.Board != nil {
 						a.Board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatBlocked, Message: fmt.Sprintf("The seat wrote %d rejected RESULT files; attach with `%s`", rejectedResultCount(resDir), attach), Since: a.now(), Session: st.Session, Attach: attach})
 					}
@@ -681,6 +670,9 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 					_ = saveQueueState(req.StageDir, &st)
 				default:
 					final, ferr := seatkit.Final(req.Role, rep)
+					if ferr == nil {
+						ferr = checkEndMarker(st.Marker, rep)
+					}
 					if ferr != nil {
 						if rerr := os.Rename(st.Result, filepath.Join(resDir, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano()))); rerr == nil {
 							capRejectedResults(resDir)
@@ -688,9 +680,6 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 								notice(runner.SeatBlocked, fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach))
 								st.Cancelled = true
 								_ = writeQueueState(req.StageDir, st)
-								if st.QueueFile != "" {
-									_ = dropBlock(st.QueueFile, stage)
-								}
 								if a.Board != nil {
 									a.Board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatBlocked, Message: fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach), Since: a.now(), Session: st.Session, Attach: attach})
 								}
@@ -736,9 +725,6 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				until := now.Add(a.seatInUseRestDuration(ctx))
 				st.Cancelled = true
 				_ = writeQueueState(req.StageDir, st)
-				if st.QueueFile != "" {
-					_ = dropBlock(st.QueueFile, stage)
-				}
 				a.recordInUseRest(st.Session, until)
 				if a.Store != nil {
 					_, _ = a.Store.RestSeat(ctx, req.Backend.Name, req.Model, "in use: "+login, 1, now, until)
@@ -787,9 +773,6 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				reset := parseRefusalReset(screen, a.now())
 				st.Cancelled = true
 				_ = writeQueueState(req.StageDir, st)
-				if st.QueueFile != "" {
-					_ = dropBlock(st.QueueFile, stage)
-				}
 				a.recordRefusalRest(st.Session, strike, reset, a.now())
 				until := reset
 				info := a.refusalRest(st.Session)
@@ -992,9 +975,6 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 					_ = resetToIdle(ctx, m, st.Session, prof, true)
 					st.Cancelled = true
 					_ = writeQueueState(req.StageDir, st)
-					if st.QueueFile != "" {
-						_ = dropBlock(st.QueueFile, stage)
-					}
 					if a.Board != nil {
 						a.Board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatBlocked, Message: fmt.Sprintf("%s cancelled after %s idle with no result; re-picking. Attach with `%s`", st.Session, limit.Round(time.Second), attach), Since: a.now(), Session: st.Session, Attach: attach})
 					}
@@ -1057,8 +1037,8 @@ func (a *Adapter) queueStopped(ctx context.Context, stageDir string) (runner.Res
 	return runner.Result{Incomplete: true}, &runner.Error{Class: runner.ErrDetached, Msg: "queue seat keeps the task", Cause: ctx.Err()}
 }
 
-// cancelQueue removes the stage's task from the queue file and does nothing else: the
-// owner's session is never touched.
+// cancelQueue marks the stage cancelled and does nothing else: the owner's session is never
+// touched.
 func (a *Adapter) cancelQueue(stage int64, stageDir string) error {
 	queueMu.Lock()
 	st, ok := readQueueState(stageDir)
@@ -1075,7 +1055,7 @@ func (a *Adapter) cancelQueue(stage int64, stageDir string) error {
 	if a.Board != nil {
 		a.Board.Clear(stage)
 	}
-	return dropBlock(st.QueueFile, stage)
+	return nil
 }
 
 // rejectedResultCount counts RESULT.rejected.*.json files in the stage's result directory.
@@ -1331,4 +1311,67 @@ func lastLines(screen string, n int) string {
 		lines = lines[len(lines)-n:]
 	}
 	return strings.Join(lines, "\n")
+}
+
+// hold records that a stage or job is on the session, until the returned release is called.
+func (a *Adapter) hold(session string, stage int64) func() {
+	a.heldMu.Lock()
+	defer a.heldMu.Unlock()
+	if a.held == nil {
+		a.held = map[string][]int64{}
+	}
+	a.held[session] = append(a.held[session], stage)
+	return func() {
+		a.heldMu.Lock()
+		defer a.heldMu.Unlock()
+		if i := slices.Index(a.held[session], stage); i >= 0 {
+			a.held[session] = slices.Delete(a.held[session], i, i+1)
+		}
+	}
+}
+
+// Holds reports whether a stage or job is running on the queue seat's session.
+func (a *Adapter) Holds(session string) bool {
+	a.heldMu.Lock()
+	defer a.heldMu.Unlock()
+	return len(a.held[session]) > 0
+}
+
+// heldByAnother reports whether something other than stage is running on the session.
+func (a *Adapter) heldByAnother(session string, stage int64) bool {
+	a.heldMu.Lock()
+	defer a.heldMu.Unlock()
+	return slices.ContainsFunc(a.held[session], func(s int64) bool { return s != stage })
+}
+
+// stopSeat presses Esc on a seat that is still working. Nothing is sent to a seat showing a halt.
+func (a *Adapter) stopSeat(ctx context.Context, m mux.Multiplexer, session string, prof Profile) {
+	screen, err := m.Capture(ctx, session, 200)
+	if err != nil || halted(prof, screen) != "" || inUseHalt(prof, screen) || ReadScreenState(prof, screen) != ScreenStateWorking {
+		return
+	}
+	_ = m.SendKeys(ctx, session, "Escape")
+}
+
+// stopCancelled stops the seat of a cancelled stage: cancelling only agentflow's side would leave
+// the agent working on, with nothing watching what it does.
+func (a *Adapter) stopCancelled(ctx context.Context, stage int64, stageDir string) {
+	st, ok := readQueueState(stageDir)
+	if !ok || st.Cancelled || a.heldByAnother(st.Session, stage) {
+		return
+	}
+	prof, err := a.profile(ctx, st.Profile)
+	if err != nil {
+		return
+	}
+	if m, err := a.Mux(ctx); err == nil {
+		a.stopSeat(ctx, m, st.Session, prof)
+	}
+}
+
+func (a *Adapter) guardEvery() time.Duration {
+	if a.GuardEvery > 0 {
+		return a.GuardEvery
+	}
+	return 10 * time.Second
 }

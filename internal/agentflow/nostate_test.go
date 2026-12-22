@@ -36,6 +36,8 @@ var stateWriters = map[string]string{
 	"engine/attempt.go:prepareAttempt":             "<data>/tasks/<id>/base_commit",
 	"engine/attempt.go:prepareConflictRepair":      "conflict_prepared_<attempt> marker",
 	"gitsvc/policy.go:DetectAndRevert":             "restores git's own MERGE_* files in the admin dir",
+	"gitsvc/guard.go:GuardFiles":                   "files-guard.json in the stage dir: the files a review must leave as they are",
+	"gitsvc/guard.go:writeKept":                    "puts back a file of the task worktree that a review changed or deleted",
 	"runner/opencode/run.go:installSandboxConfig":  "copy of the frozen runner config in the stage home",
 	"runner/openaiapi/adapter.go:Run":              "session.json in the stage dir: the conversation a corrective follow-up continues",
 	"runner/openaiapi/tools.go:toolWrite":          "the write tool: the model creates a file in its own task worktree (worker, cleanup, merger roles only)",

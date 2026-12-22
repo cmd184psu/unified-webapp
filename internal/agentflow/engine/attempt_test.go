@@ -237,7 +237,7 @@ func TestC6_HappyPathLeavesTheUserTreeUntouched(t *testing.T) {
 		t.Fatalf("runner calls = %d, want 6", n)
 	}
 	rev := c.fake.CallsFor("reviewer")[0].Prompt
-	if !strings.Contains(rev, "Verify report") || !strings.Contains(rev, `"pass":true`) {
+	if !strings.Contains(rev, "Verify report") || !strings.Contains(rev, "Verification passed") {
 		t.Fatalf("reviewer prompt lacks the VerifyReport:\n%s", rev)
 	}
 	commit, _, err := c.st.LatestBaseline(context.Background(), c.effort)

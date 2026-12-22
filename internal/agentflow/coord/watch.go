@@ -52,6 +52,8 @@ type Watcher struct {
 	Screens Screens
 	Notify  func(ctx context.Context, text string)
 	Now     func() time.Time
+	// Busy reports whether agentflow has a stage or job running on the session.
+	Busy func(session string) bool
 
 	mu    sync.Mutex
 	seats map[string]*SeatState
@@ -88,6 +90,13 @@ func (w *Watcher) profile(ctx context.Context, s Seat) seat.Profile {
 		}
 	}
 	return DefaultSeatProfile()
+}
+
+// nudgeProfile is the profile with the reminder to type, naming the seat's queue file.
+func (w *Watcher) nudgeProfile(prof seat.Profile, s Seat, sent int) seat.Profile {
+	prof = seat.QueueNudge(prof, sent)
+	prof.NudgeText = strings.ReplaceAll(prof.NudgeText, "{queue}", filepath.Join(w.Cfg.QueueDir, s.Callsign+".md"))
+	return prof
 }
 
 // DefaultSeatProfile is seatwatch.sh's rules as a seat profile: the freebuff halt texts plus
@@ -154,7 +163,7 @@ func (w *Watcher) Pass(ctx context.Context, dry bool) []Decision {
 		if s.Nudge && !st.Dead && st.Halt == "" && !busy && st.Ready {
 			out = append(out, Decision{Kind: "nudge", Seat: s.Callsign, Detail: reason})
 			if !dry {
-				if err := w.Screens.Nudge(ctx, s.Session, seat.QueueNudge(prof, st.nudgesSent)); err != nil {
+				if err := w.Screens.Nudge(ctx, s.Session, w.nudgeProfile(prof, s, st.nudgesSent)); err != nil {
 					if errors.Is(err, seat.ErrHalted) {
 						st.Halt = "halt text"
 					}
@@ -204,7 +213,7 @@ func (w *Watcher) NudgeNowResult(ctx context.Context, callsign string) (seat.Nud
 	}
 	sent := st.nudgesSent
 	w.mu.Unlock()
-	prof := seat.QueueNudge(w.profile(ctx, s), sent)
+	prof := w.nudgeProfile(w.profile(ctx, s), s, sent)
 	type detailedNudger interface {
 		NudgeResult(context.Context, string, seat.Profile) (seat.NudgeResult, error)
 	}
@@ -245,21 +254,20 @@ type ModelResult struct {
 	Attempts int    `json:"attempts"`
 }
 
-// stageBlockRE matches an agentflow stage block in a seat's queue file.
-var stageBlockRE = regexp.MustCompile(`(?m)^<!-- agentflow stage \d+ begin -->`)
-
-// seatBusy reports whether the seat's queue file holds a task: a CURRENT TASK section or an
-// agentflow stage block.
+// seatBusy reports whether the seat has a task: agentflow is running one on its session, or its
+// queue file holds the coordinator's CURRENT TASK section.
 func (w *Watcher) seatBusy(callsign string) bool {
-	if w.Cfg == nil || strings.TrimSpace(w.Cfg.QueueDir) == "" {
+	if w.Cfg == nil {
+		return false
+	}
+	if s, ok := w.Cfg.seat(callsign); ok && w.Busy != nil && w.Busy(s.Session) {
+		return true
+	}
+	if strings.TrimSpace(w.Cfg.QueueDir) == "" {
 		return false
 	}
 	b, err := os.ReadFile(filepath.Join(w.Cfg.QueueDir, callsign+".md"))
-	if err != nil {
-		return false
-	}
-	text := string(b)
-	return strings.Contains(text, "## CURRENT TASK:") || stageBlockRE.MatchString(text)
+	return err == nil && strings.Contains(string(b), "## CURRENT TASK:")
 }
 
 // SetModel flips an idle seat to the approved model of family. Its seat lookup and profile are
