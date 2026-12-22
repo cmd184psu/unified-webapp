@@ -185,6 +185,8 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("POST", "/api/seats/external/deepseek4/pause", `{}`, 404)
 	ok("GET", "/api/seats/deepseek4/queue", "", 404)
 	ok("POST", "/api/seats/deepseek4/nudge", "{}", 404)
+	ok("POST", "/api/seats/deepseek4/model", `{"family":"beam"}`, 404)
+	ok("GET", "/api/seats/deepseek4/model", "", 404)
 	// Seat terminal metadata and the WebSocket routes. With coord off the
 	// metadata is a 404; the WebSocket route is visited the same way (the
 	// upgrade cannot succeed in this walk).
