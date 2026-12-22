@@ -2,7 +2,7 @@
 # A fake owner-run queue seat: on "check your queue" it reads QUEUE_FILE, finds the RESULT.json
 # path agentflow wrote there and acts as QSEAT_MODE says. react: report done. question: ask,
 # read the answer, report. deaf: ignore every nudge (prints nothing). halt: show a takeover
-# prompt and never react. ended: the first nudge ends its session ("free session ended"); it then ignores everything until "/new", and reacts after that. Empty lines (the nudge's second Enter) are ignored.
+# prompt and never react. refused: the first nudge gets "session ended before this request" and the seat waits to be told "continue", then carries on. ended: the first nudge ends its session ("free session ended"); it then ignores everything until "/new", and reacts after that. Empty lines (the nudge's second Enter) are ignored.
 if [ "$QSEAT_MODE" = halt ]; then
   echo "Your paid session is in use elsewhere. Take over to move it here"
 fi
@@ -20,6 +20,16 @@ while read -r line; do
     esac
   fi
   [ -z "$line" ] && continue
+  if [ "$QSEAT_MODE" = refused ]; then
+    # refused: the first nudge gets an error but the session lives on; it ignores everything until it is
+    # told to continue, then carries on with the job it already has (no /new, no new nudge needed).
+    case "$line" in
+    "check your queue"*)
+      if [ "$died" = 0 ]; then died=1; dead=1; echo "Error"; echo "Your session ended before this request started. Send your message again to start a new one."; continue; fi ;;
+    continue) if [ "$dead" = 1 ]; then dead=0; line="check your queue"; else continue; fi ;;
+    *) continue ;;
+    esac
+  fi
   if [ "$QSEAT_MODE" = ended ]; then
     case "$line" in
     "/new") if [ "$dead" = 1 ]; then dead=0; echo "owner seat idle"; fi; continue ;;

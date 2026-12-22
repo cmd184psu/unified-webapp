@@ -475,6 +475,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 	}
 	endedHandled, endedRestarts := 0, 0
 	retryHandled, retries := false, 0
+	recoverHandled, recovers := 0, 0
 	stageResetDone := false
 	contextResetDone := false
 	st, have := readQueueState(req.StageDir)
@@ -790,6 +791,33 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 						screen = s
 						lastScreen, lastChange = stillView(prof, s), a.now()
 					}
+				}
+			}
+			// The program refused the last message ("Your session ended before this request started") but the
+			// session lives on: ask it to recover so the job it has carries on. Nothing is restarted or
+			// resubmitted. A seat that keeps refusing is blocked after maxEndedRestarts.
+			if n := recoverCount(prof, screen); n < recoverHandled {
+				recoverHandled = n
+			} else if n > recoverHandled && noResult {
+				if recovers >= maxEndedRestarts {
+					recoverHandled = n
+					notice(runner.SeatBlocked, fmt.Sprintf("%s refused the message %d times in this stage; attach with `%s`", st.Session, recovers, attach))
+				} else if err := a.recoverSession(ctx, m, st.Session, prof); err != nil {
+					if ctx.Err() != nil {
+						return a.queueStopped(ctx, req.StageDir)
+					}
+				} else {
+					recovers++
+					st.LastNudge = a.now()
+					_ = saveQueueState(req.StageDir, &st)
+					if req.OnEvent != nil {
+						req.OnEvent(runner.Event{Type: "seat.session_recovered", Text: fmt.Sprintf("%s refused the message; asked it to recover (%d of %d)", st.Session, recovers, maxEndedRestarts)})
+					}
+					if s, err := m.Capture(ctx, st.Session, 200); err == nil {
+						screen = s
+						lastScreen, lastChange = stillView(prof, s), a.now()
+					}
+					recoverHandled = recoverCount(prof, screen)
 				}
 			}
 			// The seat's session ended under a running stage: it sits at an idle prompt and will never write the

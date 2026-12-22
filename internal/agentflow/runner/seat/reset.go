@@ -130,14 +130,19 @@ var resetSettle = 1200 * time.Millisecond
 // maxEndedRestarts is how many times one stage restarts an ended session before the seat is blocked.
 const maxEndedRestarts = 5
 
+// defaultEndedTexts is what a profile without SessionEndedTexts treats as "the session ended": a stored
+// per-seat profile carries none, and without this the recovery never ran on a real seat.
+var defaultEndedTexts = []string{"free session ended"}
+
 // endedCount is how many lines of the screen carry one of the profile's session-ended texts.
 func endedCount(prof Profile, screen string) int {
-	if len(prof.SessionEndedTexts) == 0 {
-		return 0
+	texts := prof.SessionEndedTexts
+	if len(texts) == 0 {
+		texts = defaultEndedTexts
 	}
 	n := 0
 	for _, line := range normalizedLines(screen) {
-		for _, text := range prof.SessionEndedTexts {
+		for _, text := range texts {
 			if text != "" && lineContains([]string{line}, normalizeScreen(text)) {
 				n++
 				break
@@ -192,6 +197,50 @@ func retryShown(prof Profile, screen string) bool {
 		}
 	}
 	return false
+}
+
+// defaultRecoverTexts is what a profile without RecoverTexts treats as "send a message to recover".
+var defaultRecoverTexts = []string{"session ended before this request"}
+
+// defaultRecoverMessage is what a profile without RecoverMessage sends to recover: the owner's own fix
+// for Freebuff's "Your session ended before this request started" error. The seat keeps its context.
+const defaultRecoverMessage = "continue"
+
+// recoverCount is how many lines of the screen carry one of the profile's recover texts. It is 0
+// while a halt text or the in-use-elsewhere prompt shows: nothing may be typed there.
+func recoverCount(prof Profile, screen string) int {
+	if halted(prof, screen) != "" || inUseHalt(prof, screen) {
+		return 0
+	}
+	texts := prof.RecoverTexts
+	if len(texts) == 0 {
+		texts = defaultRecoverTexts
+	}
+	n := 0
+	for _, line := range normalizedLines(screen) {
+		for _, text := range texts {
+			if text != "" && lineContains([]string{line}, normalizeScreen(text)) {
+				n++
+				break
+			}
+		}
+	}
+	return n
+}
+
+// recoverSession sends the recover message to a seat that refused the last message. The job it was
+// working on carries on; unlike restartEndedSession there is no /new and no resubmitted stage.
+func (a *Adapter) recoverSession(ctx context.Context, m mux.Multiplexer, session string, prof Profile) error {
+	p := prof
+	p.NudgeText = strings.TrimSpace(prof.RecoverMessage)
+	if p.NudgeText == "" {
+		p.NudgeText = defaultRecoverMessage
+	}
+	if err := a.nudge(ctx, m, session, p); err != nil {
+		return err
+	}
+	a.noteNudge(session)
+	return nil
 }
 
 // retryReleasedSession presses Enter once on a seat that waits to retry and, once it is settled,

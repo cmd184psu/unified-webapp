@@ -197,6 +197,12 @@ type Profile struct {
 	// again (freebuff: "This session was released ... Enter: retry"). Agentflow presses Enter once
 	// and submits the stage again, but never while a halt text shows. Empty uses defaultRetryTexts.
 	RetryTexts []string `json:"retry_texts,omitempty"`
+	// RecoverTexts are screen texts that mean the program refused the last message but the session
+	// goes on ("Your session ended before this request started"). The seat is sent RecoverMessage and
+	// carries on with the job it has: nothing is restarted or resubmitted. Empty uses defaultRecoverTexts.
+	RecoverTexts []string `json:"recover_texts,omitempty"`
+	// RecoverMessage is typed to recover. Empty uses defaultRecoverMessage.
+	RecoverMessage string `json:"recover_message,omitempty"`
 	// ResetCommand is typed to reset an idle seat to idle before its task (for freebuff, "/new").
 	ResetCommand string `json:"reset_command,omitempty"`
 	// ContextUseLimit is the context-use threshold above which a seat is reset to idle before its task.
@@ -291,8 +297,7 @@ func Freebuff() Profile {
 			{Family: "solar", Entry: "Solar Pro 4"},
 		},
 		// "Your free session ended, so the agent stopped here. Send a message to start a new session and continue."
-		// "Your session ended before this request started. Send your message again to start a new one."
-		SessionEndedTexts: []string{"free session ended", "session ended before this request"},
+		SessionEndedTexts: []string{"free session ended"},
 		Idle:              Duration(5 * time.Minute),
 		ScreenTexts: map[ScreenState][]string{
 			ScreenStateIdle: {"Enter a coding task", "Type a message"},
