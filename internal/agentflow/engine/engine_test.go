@@ -172,7 +172,8 @@ func (h *harness) stageFor(backend string) StagePayload {
 
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	// Generous: the whole suite runs for half an hour, and a loaded machine runs a chain slowly.
+	deadline := time.Now().Add(time.Minute)
 	for time.Now().Before(deadline) {
 		if cond() {
 			return
