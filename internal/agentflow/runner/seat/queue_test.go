@@ -552,6 +552,33 @@ func TestCorrectiveFollowUpStartsAFreshQueueRound(t *testing.T) {
 	}
 }
 
+// The seat writes its result before its turn ends, so a correction arrives while it still shows the working sign.
+// Refusing it as busy threw the finished reply away.
+func TestCorrectionWaitsForTheSeatToFinishItsTurn(t *testing.T) {
+	a, fm, queue := queueSeat(t, "wrapping")
+	prof := Profile{TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+		ScreenTexts: map[ScreenState][]string{ScreenStateWorking: {"agent working..."}}}
+	a.Profiles = func(context.Context) map[string]Profile { return map[string]Profile{"q": prof} }
+	req := queueReq(t, "worker")
+	if _, err := a.Run(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the seat still wrapping up", func() bool {
+		s, _ := fm.Capture(context.Background(), ownerSession, 200)
+		return ReadScreenState(prof, s) == ScreenStateWorking
+	})
+	second := req
+	second.PromptPath = filepath.Join(req.StageDir, "corrective.md")
+	if err := os.WriteFile(second.PromptPath, []byte("Your previous reply could not be accepted. Reply again."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := a.Run(ctx, second); err != nil {
+		t.Fatalf("the corrective round never ran: %v", err)
+	}
+}
+
 func TestRestartWithTheSamePromptStillAdopts(t *testing.T) {
 	a, _, _ := queueSeat(t, "deaf")
 	req := queueReq(t, "worker")

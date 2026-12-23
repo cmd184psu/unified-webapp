@@ -481,6 +481,9 @@ func (a *Adapter) nudgeResult(ctx context.Context, m mux.Multiplexer, session st
 	return result, m.SendKeys(ctx, session, "Enter")
 }
 
+// followUpWait is how long a correction waits for the seat to finish the reply it corrects.
+const followUpWait = 5 * time.Minute
+
 // runQueue works a stage through a queue seat.
 func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Request, profName string, prof Profile) (runner.Result, error) {
 	stage := req.Job.Stage
@@ -506,6 +509,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 	stageResetDone := false
 	contextResetDone := false
 	st, have := readQueueState(req.StageDir)
+	followUp := false // a correction for a reply this seat has just given
 	if have && st.Cancelled {
 		return runner.Result{Incomplete: true}, fmt.Errorf("this stage was already cancelled on seat %s (rejected results or no result); it is re-picked: %w", prof.TmuxSession, context.Canceled)
 	}
@@ -518,6 +522,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 		// The engine is sending this stage a corrective follow-up: start a fresh round,
 		// instead of adopting a stage that has already given its answer.
 		have = false
+		followUp = st.Session == prof.TmuxSession
 	}
 	if !have {
 		dir, err := filepath.Abs(filepath.Join(req.StageDir, queueDirName))
@@ -534,7 +539,18 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			msg := fmt.Sprintf("seat: the task is %d KiB, over the %d KiB a seat reads in one go", len(body)>>10, maxSeatBlock>>10)
 			return failed(runner.ErrContext, msg, errors.New(msg))
 		}
-		if screen, err := m.Capture(ctx, prof.TmuxSession, 200); err == nil {
+		screen, err := m.Capture(ctx, prof.TmuxSession, 200)
+		// The seat writes its result before its turn is over. A correction waits for the turn to end; anything
+		// else busy on the seat is someone else's work.
+		for limit := a.now().Add(followUpWait); followUp && err == nil && ReadScreenState(prof, screen) == ScreenStateWorking && a.now().Before(limit); {
+			select {
+			case <-ctx.Done():
+				return a.queueStopped(ctx, req.StageDir)
+			case <-time.After(a.poll()):
+			}
+			screen, err = m.Capture(ctx, prof.TmuxSession, 200)
+		}
+		if err == nil {
 			if ReadScreenState(prof, screen) == ScreenStateWorking {
 				// A working seat takes no task: write nothing (no block, no state) so the
 				// engine re-picks the stage later.

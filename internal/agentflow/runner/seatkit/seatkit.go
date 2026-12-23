@@ -76,6 +76,26 @@ func reviewIssues(r Report) []Issue {
 	return issues
 }
 
+// liftEndMarker takes the check word out of "output": seats copy it into the role's own object, beside or instead of
+// the top level, and the role's schema refuses a field it does not know.
+func liftEndMarker(r *Report) {
+	var out map[string]json.RawMessage
+	if json.Unmarshal(r.Output, &out) != nil {
+		return
+	}
+	word, ok := out["end_marker"]
+	if !ok {
+		return
+	}
+	if r.EndMarker == "" {
+		_ = json.Unmarshal(word, &r.EndMarker) // not a string: stays empty and is refused as missing
+	}
+	delete(out, "end_marker")
+	if rest, err := json.Marshal(out); err == nil {
+		r.Output = rest
+	}
+}
+
 // ParseReport reads a seat report. Unknown fields are allowed so a seat can leave notes.
 func ParseReport(b []byte) (Report, error) {
 	if b == nil {
@@ -154,6 +174,7 @@ func ParseReport(b []byte) (Report, error) {
 		return r, fmt.Errorf("seat report is not JSON: %w", err)
 	}
 	r.Status = strings.ToLower(strings.TrimSpace(r.Status))
+	liftEndMarker(&r)
 
 	switch r.Status {
 	case StatusDone, StatusBlocked:

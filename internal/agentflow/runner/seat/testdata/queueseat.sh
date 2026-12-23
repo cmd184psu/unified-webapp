@@ -97,6 +97,10 @@ while read -r line; do
     else
       printf '{"status":"done","summary":"queue task done","files_changed":["a.go"],"end_marker":"%s"}' "$word" > "$result"
     fi
+    if [ "$QSEAT_MODE" = wrapping ]; then
+      # The result is written but the turn is not over: the working sign stays up for a moment.
+      echo "agent working..."; sleep 1; printf '\f'; echo "owner seat idle"
+    fi
     ;;
   *) echo "got: $line" ;;
   esac
