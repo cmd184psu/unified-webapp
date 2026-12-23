@@ -302,7 +302,11 @@ func Instructions(role, resultPath string) string {
 	default:
 		b.WriteString("Finished: `{\"status\":\"done\",\"output\":{ ...the JSON object the instructions above ask for... }}`\n")
 	}
-	b.WriteString("You need the owner to decide something before you can go on:\n```json\n{\"status\":\"question\",\"question\":\"the exact question\"}\n```\nThe answer is typed into this session; carry on when it arrives, and write the file again when you stop.\n\n")
+	// No way to ask is offered: a run is unattended, and a seat that could ask stopped it to ask what it could decide.
+	b.WriteString("Nobody is there to answer questions, so do not ask one. Where the task leaves a choice, make it, keep to the task's rules, and say what you chose in the summary.\n\n")
+	if role == "worker" || role == "cleanup" {
+		b.WriteString("If you need to change a file the task does not name, finish what you can, report done, and add `\"needs_files\":[{\"path\":\"the/file\",\"reason\":\"why\"}]`.\n\n")
+	}
 	b.WriteString("You cannot do the task at all:\n```json\n{\"status\":\"blocked\",\"blocked\":\"the exact reason\"}\n```\n")
 	return b.String()
 }
