@@ -327,3 +327,61 @@ func TestEnsureModelUsesBuiltInModelsForAStoredProfile(t *testing.T) {
 		t.Fatalf("gpt: %v", err)
 	}
 }
+
+// The menu ends in an unmarked row and does not wrap: a target above the starting entry is
+// still reached, by turning round.
+func TestEnsureModelTurnsRoundAtAnUnmarkedLastRow(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	old := modelStepWait
+	modelStepWait = 100 * time.Millisecond
+	t.Cleanup(func() { modelStepWait = old })
+	prof := Freebuff()
+	for start := range fakeMenuEntries() {
+		fm := newFakeMenu(withMenuLag(1), withMenuStartCursor(start), withMenuShowFewer())
+		_ = fm.Create(ctx, muxSpec("s"))
+		res, err := EnsureModel(ctx, fm, "s", prof, "deepseek")
+		if err != nil {
+			t.Fatalf("start %d: %v", start, err)
+		}
+		if !strings.HasPrefix(fm.Banner(), "DeepSeek") {
+			t.Fatalf("start %d: banner %q after %+v", start, fm.Banner(), res)
+		}
+	}
+}
+
+// A switch that is given up leaves no menu open.
+func TestEnsureModelClosesTheMenuWhenGivenUp(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	old := modelStepWait
+	modelStepWait = time.Minute
+	t.Cleanup(func() { modelStepWait = old })
+	fm := newFakeMenu(withMenuLag(1), withMenuStartCursor(len(fakeMenuEntries())-1), withMenuShowFewer())
+	_ = fm.Create(ctx, muxSpec("s"))
+	if _, err := EnsureModel(ctx, fm, "s", Freebuff(), "deepseek"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want the deadline", err)
+	}
+	if in := fm.Inputs(); in[len(in)-1] != "<Escape>" {
+		t.Fatalf("inputs %v: last input should be Escape", in)
+	}
+}
+
+// A seat found with its menu open has it closed before the reset command is typed.
+func TestClaimSeatClosesAnOpenMenuFirst(t *testing.T) {
+	ctx := context.Background()
+	fm := newFakeMenu(withMenuLag(1))
+	_ = fm.Create(ctx, muxSpec("s"))
+	_ = fm.SendText(ctx, "s", "/model")
+	_ = fm.SendKeys(ctx, "s", "Enter")
+	if _, err := fm.Capture(ctx, "s", 0); err != nil || !fm.MenuOpen() {
+		t.Fatalf("setup: menu not open (%v)", err)
+	}
+	before := len(fm.Inputs())
+	if _, err := ClaimSeat(ctx, fm, "s", Freebuff(), "beam"); err != nil {
+		t.Fatal(err)
+	}
+	if in := fm.Inputs()[before:]; len(in) == 0 || in[0] != "<Escape>" || !strings.HasPrefix(fm.Banner(), "Beam") {
+		t.Fatalf("inputs %v, banner %q", in, fm.Banner())
+	}
+}

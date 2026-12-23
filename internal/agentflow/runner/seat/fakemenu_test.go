@@ -233,6 +233,12 @@ func withMenuOmitEntry(s string) menuOpt {
 	return func(f *fakeMenu) { f.omit = append(f.omit, s) }
 }
 
+// withMenuShowFewer makes the menu end in an unmarked "Show fewer" row and stop at both ends
+// instead of wrapping, as Freebuff's expanded menu does.
+func withMenuShowFewer() menuOpt {
+	return func(f *fakeMenu) { f.showFewer = true }
+}
+
 // withMenuHaltText shows a halt text on the screen at all times.
 func withMenuHaltText(s string) menuOpt {
 	return func(f *fakeMenu) { f.haltText = s }
@@ -268,6 +274,7 @@ type fakeMenu struct {
 	ignoreModel bool
 	dropKey     int
 	haltText    string
+	showFewer   bool
 	chat        string
 
 	// logical state (what keys have done)
@@ -402,6 +409,16 @@ func (f *fakeMenu) handleKey(k string) {
 		return
 	}
 	n := len(f.entries)
+	if f.showFewer && (k == "Down" || k == "Up") {
+		// Row n is "Show fewer": it can be reached but carries no marker.
+		if k == "Down" && f.logicalCursor < n {
+			f.logicalCursor++
+		} else if k == "Up" && f.logicalCursor > 0 {
+			f.logicalCursor--
+		}
+		f.push(f.logicalSnapshot(f.logicalCursor < n))
+		return
+	}
 	switch k {
 	case "Down":
 		if n == 0 {
@@ -467,6 +484,9 @@ func (f *fakeMenu) render() string {
 				marker = "›"
 			}
 			lines = append(lines, fmt.Sprintf(" │ %s %s   │", marker, e))
+		}
+		if f.showFewer {
+			lines = append(lines, " ↑  Show fewer")
 		}
 		lines = append(lines, " ↑↓ choose model · Enter select · Esc cancel")
 		return strings.Join(lines, "\n") + "\n"
