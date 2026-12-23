@@ -142,3 +142,23 @@ func TestChecksNeedNoApprovalAndGoHasACache(t *testing.T) {
 		t.Fatalf("env = %s", env)
 	}
 }
+
+func TestASpentAccountIsNotACrash(t *testing.T) {
+	for msg, want := range map[string]runner.ErrClass{
+		"You've hit your session limit \u00b7 resets 3pm":               runner.ErrUsageTapped,
+		"You've hit your weekly limit \u00b7 resets Dec 25":             runner.ErrUsageTapped,
+		"You've hit your limit \u00b7 resets 3pm":                       runner.ErrUsageTapped,
+		"You've hit your usage limit":                                   runner.ErrUsageTapped,
+		"You've hit your monthly spend limit.":                          runner.ErrUsageTapped,
+		"You've reached your Fable limit for this week. Switch models?": runner.ErrUsageTapped,
+		"You're out of extra usage \u00b7 resets 3pm":                   runner.ErrUsageTapped,
+		"Claude AI usage limit reached|1766500000":                      runner.ErrUsageTapped,
+		"API Error: 429 rate_limit_error":                               runner.ErrRateLimit,
+		"Not logged in. Please run /login":                              runner.ErrCrash,
+		"the build hit your test's time limit":                          runner.ErrCrash,
+	} {
+		if got := classify(msg); got != want {
+			t.Errorf("classify(%q) = %q, want %q", msg, got, want)
+		}
+	}
+}

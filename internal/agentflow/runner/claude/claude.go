@@ -226,12 +226,12 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	case parseErr != nil:
 		return fail(runner.ErrCrash, "read events: "+parseErr.Error(), parseErr)
 	case out.errMsg != "":
-		return fail(runner.ClassifyMessage(out.errMsg), out.errMsg, waitErr)
+		return fail(classify(out.errMsg), out.errMsg, waitErr)
 	case waitErr != nil:
 		msg := waitErr.Error()
 		if s := strings.TrimSpace(tail.String()); s != "" {
 			msg += ": " + s
-			if c := runner.ClassifyMessage(s); c != runner.ErrCrash {
+			if c := classify(s); c != runner.ErrCrash {
 				return fail(c, msg, waitErr)
 			}
 		}
@@ -282,6 +282,19 @@ type streamOut struct {
 	errMsg    string
 	completed bool
 	usage     *runner.Usage
+}
+
+// usedUpRe is Claude saying the account's usage is spent until a reset: the five-hour
+// window ("session limit"), the weekly one, a model's own, or paid extra usage. That is not
+// a failed try: the engine rests Claude and asks again later.
+var usedUpRe = regexp.MustCompile(`(?i)(hit|reached) your ((session|weekly|monthly|spend|usage|opus|sonnet|haiku|fable|specified|api|channel's) )*(usage )?limits?\b|out of extra usage|usage limit reached`)
+
+// classify is ClassifyMessage with Claude's own wording for a spent account.
+func classify(msg string) runner.ErrClass {
+	if usedUpRe.MatchString(msg) {
+		return runner.ErrUsageTapped
+	}
+	return runner.ClassifyMessage(msg)
 }
 
 func (o *streamOut) final() string {
