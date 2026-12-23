@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -485,6 +486,23 @@ func searchesOutsideRepo(first string, args []string) bool {
 	return false
 }
 
+// entersOutsideRoot says a cd or pushd goes to the disk root or to where home directories are:
+// a command run there, such as a test runner looking for its tests, walks all of it.
+func entersOutsideRoot(args []string) bool {
+	roots := []string{"/", "/Users", "/home", "/Volumes"}
+	if home, err := os.UserHomeDir(); err == nil {
+		roots = append(roots, home)
+	}
+	for _, w := range args {
+		w = strings.Trim(w, "'\"")
+		if strings.HasPrefix(w, "-") {
+			continue
+		}
+		return slices.Contains(roots, filepath.Clean(w))
+	}
+	return false
+}
+
 // denyCommand returns why a shell command is refused, or "". It looks at the
 // first word of each command in a line; it is a courtesy layer, and the real
 // guarantee for a read-only role is the sandbox's read-only worktree.
@@ -500,6 +518,10 @@ func denyCommand(cmd string) string {
 		switch first := filepath.Base(words[0]); first {
 		case "gh", "glab", "ssh", "scp":
 			return first + " reaches a remote service"
+		case "cd", "pushd":
+			if entersOutsideRoot(words[1:]) {
+				return first + " leaves the repository for the whole disk or a home directory, where the commands after it would search everything; run them here with relative paths"
+			}
 		case "find", "du", "tree", "grep", "egrep", "fgrep", "rg", "ag", "ls":
 			if searchesOutsideRepo(first, words[1:]) {
 				return first + " searches the whole disk or the home directory; search inside the repository with relative paths, for example `find . -name NAME`. Runtime data files (config, databases) are not part of the repository and are not needed"
