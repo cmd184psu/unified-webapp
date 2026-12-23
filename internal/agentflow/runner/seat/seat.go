@@ -1574,7 +1574,7 @@ func oneLine(s string) string {
 // resultSchema is the RESULT.json shape a seat must write for the stage's role.
 func resultSchema(role string) string {
 	switch role {
-	case "reviewer", "critique":
+	case "reviewer":
 		return `{"status":"done","verdict":"pass|repair","summary":"...","issues":[],"repair_prompt":"..."}`
 	case "worker", "cleanup":
 		return `{"status":"done","summary":"...","files_changed":["..."],"learnings":[]}`

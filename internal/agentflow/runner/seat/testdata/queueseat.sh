@@ -63,6 +63,16 @@ while read -r line; do
   fi
   case "$QSEAT_MODE" in deaf|halt) continue ;; esac
   case "$QSEAT_MODE" in
+  badresult)
+    # badresult: go on working, and answer the task and its correction with an unreadable report.
+    case "$line" in
+    "do this task:"*|"can you do this task?"*|"please take a look at"*|"check your queue"*) result=$(sed -n 's/.*write the file `\(.*RESULT\.json\)`.*/\1/p' "$task" | head -1) ;;
+    "agentflow "*) ;;
+    *) continue ;;
+    esac
+    echo "agent working..."; echo "not json" > "$result"
+    continue
+    ;;
   takes|takes-busy)
     # takes: react to the nudge, then sit idle without ever writing a result. takes-busy: go on working.
     after="owner seat idle"; [ "$QSEAT_MODE" = takes-busy ] && after="agent working..."

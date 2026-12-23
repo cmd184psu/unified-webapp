@@ -819,8 +819,8 @@ func TestQueueSeatWrongShapeRepliedOnceAndCancelledOnSecondUnreadable(t *testing
 		return err != nil
 	})
 	time.Sleep(100 * time.Millisecond)
-	schema := resultSchema(req.Role)
 	typed := strings.Join(fm.TypedInto(ownerSession), "|")
+	schema := queueSchema(req.Role, regexp.MustCompile(`"end_marker":"([^"]+)"`).FindStringSubmatch(typed + `"end_marker":"none"`)[1])
 	if !strings.Contains(typed, "could not read RESULT.json") || !strings.Contains(typed, "required shape: "+schema) {
 		t.Fatalf("expected one 'could not read RESULT.json' reply with the schema; typed=%v", typed)
 	}
@@ -869,8 +869,8 @@ func TestQueueSeatWrongShapeRepliedOnceAndCancelledOnSecondSchemaInvalid(t *test
 		return err != nil
 	})
 	time.Sleep(100 * time.Millisecond)
-	schema := resultSchema(req.Role)
 	typed := strings.Join(fm.TypedInto(ownerSession), "|")
+	schema := queueSchema(req.Role, regexp.MustCompile(`"end_marker":"([^"]+)"`).FindStringSubmatch(typed + `"end_marker":"none"`)[1])
 	if !strings.Contains(typed, "rejected RESULT.json") || !strings.Contains(typed, "required shape: "+schema) {
 		t.Fatalf("expected one 'rejected RESULT.json' reply with the schema; typed=%v", typed)
 	}

@@ -637,6 +637,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				capRejectedResults(resDir)
 				if rejectedResultCount(resDir) >= 2 {
 					notice(runner.SeatBlocked, fmt.Sprintf("The seat wrote %d rejected RESULT files; attach with `%s`", rejectedResultCount(resDir), attach))
+					a.stopSeat(ctx, m, st.Session, prof)
 					st.Cancelled = true
 					_ = writeQueueState(req.StageDir, st)
 					if a.Board != nil {
@@ -650,7 +651,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 					notice(runner.SeatQuestion, fmt.Sprintf("The seat wrote an unreadable %s (%s); it was set aside. Attach with `%s`", st.Result, oneLine(err.Error()), attach))
 				}
 				if !reportedWrongShape {
-					_ = m.SendText(ctx, st.Session, "agentflow could not read RESULT.json ("+oneLine(err.Error())+"); required shape: "+resultSchema(req.Role)+". Write it again as TASK.md describes.")
+					_ = m.SendText(ctx, st.Session, "agentflow could not read RESULT.json ("+oneLine(err.Error())+"); required shape: "+queueSchema(req.Role, st.Marker)+". Write it again as TASK.md describes.")
 					_ = m.SendKeys(ctx, st.Session, "Enter")
 					reportedWrongShape = true
 				}
@@ -678,6 +679,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 							capRejectedResults(resDir)
 							if rejectedResultCount(resDir) >= 2 {
 								notice(runner.SeatBlocked, fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach))
+								a.stopSeat(ctx, m, st.Session, prof)
 								st.Cancelled = true
 								_ = writeQueueState(req.StageDir, st)
 								if a.Board != nil {
@@ -691,7 +693,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 								notice(runner.SeatQuestion, fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach))
 							}
 							if !reportedWrongShape {
-								_ = m.SendText(ctx, st.Session, "agentflow rejected RESULT.json: "+oneLine(ferr.Error())+"; required shape: "+resultSchema(req.Role)+". Write it again as TASK.md describes.")
+								_ = m.SendText(ctx, st.Session, "agentflow rejected RESULT.json: "+oneLine(ferr.Error())+"; required shape: "+queueSchema(req.Role, st.Marker)+". Write it again as TASK.md describes.")
 								_ = m.SendKeys(ctx, st.Session, "Enter")
 								reportedWrongShape = true
 							}
@@ -1043,6 +1045,16 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 		case <-time.After(a.poll()):
 		}
 	}
+}
+
+// queueSchema is the shape a queue seat is shown when its report is refused: the role's shape
+// with the check word of its task.
+func queueSchema(role, marker string) string {
+	shape := resultSchema(role)
+	if marker == "" {
+		return shape
+	}
+	return strings.Replace(shape, `"status":"done",`, `"status":"done","end_marker":"`+marker+`",`, 1)
 }
 
 // queueStopped ends a queue seat's call whose context is done: cancelled after a cancel,
