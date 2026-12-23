@@ -71,11 +71,12 @@ func (a *Adapter) parentEnv() []string {
 	return os.Environ()
 }
 
-// env passes only what the CLI needs to find its login and its binaries.
+// env passes only what the CLI needs to find its login and its binaries. USER and
+// LOGNAME are part of the login: on macOS it is in the Keychain under the user's name.
 func (a *Adapter) env(req runner.Request) []string {
 	var env []string
 	for _, kv := range a.parentEnv() {
-		for _, p := range []string{"PATH=", "HOME=", "LANG=", "LC_ALL=", "TERM=", "XDG_RUNTIME_DIR=", "CLAUDE_CONFIG_DIR="} {
+		for _, p := range []string{"PATH=", "HOME=", "USER=", "LOGNAME=", "LANG=", "LC_ALL=", "TERM=", "XDG_RUNTIME_DIR=", "CLAUDE_CONFIG_DIR="} {
 			if strings.HasPrefix(kv, p) {
 				env = append(env, kv)
 			}

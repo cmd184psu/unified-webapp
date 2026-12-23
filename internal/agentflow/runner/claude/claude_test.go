@@ -25,6 +25,14 @@ func TestArgvFollowsTheRole(t *testing.T) {
 	}
 }
 
+func TestEnvPassesTheLoginAndNothingElse(t *testing.T) {
+	a := &Adapter{ParentEnv: []string{"HOME=/h", "USER=u", "LOGNAME=u", "ANTHROPIC_API_KEY=k"}}
+	got := strings.Join(a.env(runner.Request{}), " ")
+	if want := "HOME=/h USER=u LOGNAME=u"; got != want {
+		t.Errorf("env = %q, want %q", got, want)
+	}
+}
+
 func TestSettingsSandboxDeniesSecretsAndReviewerWrites(t *testing.T) {
 	// macOS: TempDir is under /var -> /private/var; the code lists real paths.
 	home, err := filepath.EvalSymlinks(t.TempDir())
