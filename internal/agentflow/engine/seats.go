@@ -361,6 +361,13 @@ func (e *Engine) seatAttention(ctx context.Context) []AttentionItem {
 		if n.Attach != "" {
 			msg += " — " + n.Attach
 		}
+		if n.Question != "" { // the owner's to answer: say so, and leave the plumbing out
+			who := task
+			if who == "" {
+				who = "The " + st.Role
+			}
+			msg = fmt.Sprintf("%s is waiting for your answer, just below: %s", who, n.Question)
+		}
 		out = append(out, AttentionItem{Project: project, Effort: effort, Task: task, Kind: n.Kind,
 			Message: msg, Since: n.Since.UnixMilli(), Stage: st.ID})
 	}

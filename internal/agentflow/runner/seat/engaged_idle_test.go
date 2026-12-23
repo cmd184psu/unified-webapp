@@ -31,7 +31,7 @@ func TestQueueEngagedIdleSeatIsCancelled(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	o := get(t, runAsync(a, ctx, req))
-	if ctx.Err() != nil || !errors.Is(o.err, context.Canceled) || !o.res.Incomplete {
+	if ctx.Err() != nil || !errors.Is(o.err, ErrGaveUp) || !o.res.Incomplete {
 		t.Fatalf("want the seat cancelled for re-picking, got %+v, %v", o.res, o.err)
 	}
 	if !slices.Contains(events.snapshot(), "seat.cancelled") {

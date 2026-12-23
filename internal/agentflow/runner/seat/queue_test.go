@@ -552,9 +552,9 @@ func TestCorrectiveFollowUpStartsAFreshQueueRound(t *testing.T) {
 	}
 }
 
-// The seat writes its result before its turn ends, so a correction arrives while it still shows the working sign.
-// Refusing it as busy threw the finished reply away.
-func TestCorrectionWaitsForTheSeatToFinishItsTurn(t *testing.T) {
+// The seat writes its result before its turn ends. Handed back then, it turned the correction of that very reply away
+// as busy, and the finished reply was lost.
+func TestCorrectionReachesASeatThatWasStillPrinting(t *testing.T) {
 	a, fm, queue := queueSeat(t, "wrapping")
 	prof := Profile{TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
 		ScreenTexts: map[ScreenState][]string{ScreenStateWorking: {"agent working..."}}}
@@ -563,10 +563,9 @@ func TestCorrectionWaitsForTheSeatToFinishItsTurn(t *testing.T) {
 	if _, err := a.Run(context.Background(), req); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the seat still wrapping up", func() bool {
-		s, _ := fm.Capture(context.Background(), ownerSession, 200)
-		return ReadScreenState(prof, s) == ScreenStateWorking
-	})
+	if s, _ := fm.Capture(context.Background(), ownerSession, 200); ReadScreenState(prof, s) == ScreenStateWorking {
+		t.Fatalf("the seat was handed back while still working: %q", s)
+	}
 	second := req
 	second.PromptPath = filepath.Join(req.StageDir, "corrective.md")
 	if err := os.WriteFile(second.PromptPath, []byte("Your previous reply could not be accepted. Reply again."), 0o600); err != nil {
@@ -858,8 +857,8 @@ func TestQueueSeatWrongShapeRepliedOnceAndCancelledOnSecondUnreadable(t *testing
 		t.Fatal(err)
 	}
 	o := get(t, ch)
-	if !errors.Is(o.err, context.Canceled) {
-		t.Fatalf("err = %v, want context.Canceled", o.err)
+	if !errors.Is(o.err, ErrGaveUp) {
+		t.Fatalf("err = %v, want ErrGaveUp", o.err)
 	}
 	if !o.res.Incomplete {
 		t.Fatal("expected incomplete result")
@@ -908,8 +907,8 @@ func TestQueueSeatWrongShapeRepliedOnceAndCancelledOnSecondSchemaInvalid(t *test
 		t.Fatal(err)
 	}
 	o := get(t, ch)
-	if !errors.Is(o.err, context.Canceled) {
-		t.Fatalf("err = %v, want context.Canceled", o.err)
+	if !errors.Is(o.err, ErrGaveUp) {
+		t.Fatalf("err = %v, want ErrGaveUp", o.err)
 	}
 	if !o.res.Incomplete {
 		t.Fatal("expected incomplete result")
@@ -1022,8 +1021,8 @@ func TestQueueSeatRefusedRestsAndCancels(t *testing.T) {
 	events := []string{}
 	req.OnEvent = func(e runner.Event) { events = append(events, e.Type+":"+e.Text) }
 	o := get(t, runAsync(a, context.Background(), req))
-	if !errors.Is(o.err, context.Canceled) {
-		t.Fatalf("err = %v, want context.Canceled", o.err)
+	if !turnedAway(o.err) {
+		t.Fatalf("err = %v, want seat busy", o.err)
 	}
 	if !o.res.Incomplete {
 		t.Fatal("expected incomplete result")
@@ -1098,8 +1097,8 @@ func TestQueueSeatRefusedStrikeOneRestsUntilResetTime(t *testing.T) {
 	events := []string{}
 	req.OnEvent = func(e runner.Event) { events = append(events, e.Type+":"+e.Text) }
 	o := get(t, runAsync(a, context.Background(), req))
-	if !errors.Is(o.err, context.Canceled) {
-		t.Fatalf("err = %v, want context.Canceled", o.err)
+	if !turnedAway(o.err) {
+		t.Fatalf("err = %v, want seat busy", o.err)
 	}
 	reset := time.Date(2026, 12, 10, 14, 30, 0, 0, time.Local)
 	n, ok := a.Board.Get(42)
@@ -1355,7 +1354,7 @@ func TestQueueSeatReportsRefusedState(t *testing.T) {
 		}
 	}
 	o := get(t, runAsync(a, context.Background(), req))
-	if !errors.Is(o.err, context.Canceled) {
+	if !turnedAway(o.err) {
 		t.Fatalf("err = %v", o.err)
 	}
 	found := false
@@ -1380,8 +1379,8 @@ func TestQueueSeatSingleNudgeThenCancelRepick(t *testing.T) {
 	}
 	req := queueReq(t, "worker")
 	o := get(t, runAsync(a, context.Background(), req))
-	if !errors.Is(o.err, context.Canceled) {
-		t.Fatalf("err = %v, want context.Canceled", o.err)
+	if !errors.Is(o.err, ErrGaveUp) {
+		t.Fatalf("err = %v, want ErrGaveUp", o.err)
 	}
 	if got := readFile(t, queue); strings.Contains(got, "agentflow stage") {
 		t.Fatalf("queue block not removed: %q", got)
@@ -1671,4 +1670,10 @@ func TestQueueSeatTraceRecordsEverythingWhenDebugIsOn(t *testing.T) {
 			t.Fatalf("no decision note for the nudge: %q", notes)
 		}
 	}
+}
+
+// turnedAway says the stage was handed back with the attempt kept, as for a busy seat.
+func turnedAway(err error) bool {
+	var re *runner.Error
+	return errors.As(err, &re) && re.Class == runner.ErrSeatBusy
 }

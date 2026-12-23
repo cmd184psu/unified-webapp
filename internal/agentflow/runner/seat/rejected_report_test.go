@@ -29,7 +29,7 @@ func TestQueueSeatGivenUpForBadReportsIsStopped(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	o := get(t, runAsync(a, ctx, queueReq(t, "worker")))
-	if !errors.Is(o.err, context.Canceled) {
+	if !errors.Is(o.err, ErrGaveUp) {
 		t.Fatalf("want the seat given up, got %+v, %v", o.res, o.err)
 	}
 	if typed := fm.TypedInto(ownerSession); !slices.Contains(typed, "<Escape>") {

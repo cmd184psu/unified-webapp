@@ -1211,8 +1211,11 @@ func (e *Engine) effortInfra(ctx context.Context, p store.Project, stages []mode
 		}
 	}
 	switch last.Outcome {
-	case OutcomeInfraCancel, OutcomeInfraLost, OutcomeInfraRerouted, OutcomeInfraCredential, OutcomeInfraSeatBusy, OutcomeInfraSeatInUse, OutcomeInfraUsageTapped:
+	case OutcomeInfraCancel, OutcomeInfraLost, OutcomeInfraRerouted, OutcomeInfraCredential, OutcomeInfraUsageTapped:
 		return retry("")
+	case OutcomeInfraSeatBusy, OutcomeInfraSeatInUse:
+		// No strike, but not the same seat again while another can take it.
+		return retry(avoidKey(last.Backend, last.Model))
 	}
 	set, err := e.deps.Store.EffectiveSettings(ctx, p.Slug)
 	if err != nil {

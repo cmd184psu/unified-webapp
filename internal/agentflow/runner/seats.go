@@ -28,6 +28,15 @@ type SeatNotice struct {
 	Session string `json:"session,omitempty"`
 	// Attach is the command that opens the seat's terminal, empty for a BotChat seat.
 	Attach string `json:"attach,omitempty"`
+	// Question is what a seat_question asks, without any wording around it; Files are the files it asks to change.
+	Question string     `json:"question,omitempty"`
+	Files    []SeatFile `json:"files,omitempty"`
+}
+
+// SeatFile is a file a seat asks to change, and why.
+type SeatFile struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // SeatBoard holds what the seat stages of this process are waiting on. Runners set and

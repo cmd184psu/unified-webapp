@@ -43,6 +43,8 @@ type Report struct {
 	Commit       string   `json:"commit,omitempty"`
 	FilesChanged []string `json:"files_changed,omitempty"`
 	Learnings    []string `json:"learnings,omitempty"`
+	// NeedsFiles are files outside the task's list that the worker asks to change. The engine validates them.
+	NeedsFiles json.RawMessage `json:"needs_files,omitempty"`
 	// NoChangesReason says the files already satisfied the task.
 	NoChangesReason string `json:"no_changes_reason,omitempty"`
 	// Regression is the Go regression proof a worker supplies for runner-owned red/base and green/head checks.
@@ -204,6 +206,9 @@ func Final(role string, r Report) (string, error) {
 		w := map[string]any{"summary": summary, "files_changed": nonNil(r.FilesChanged), "learnings": nonNil(r.Learnings)}
 		if r.Status == StatusBlocked {
 			w["blocked"] = firstNonEmpty(r.Blocked, summary)
+		}
+		if len(r.NeedsFiles) > 0 {
+			w["needs_files"] = r.NeedsFiles
 		}
 		if r.NoChangesReason != "" {
 			w["no_changes_reason"] = r.NoChangesReason

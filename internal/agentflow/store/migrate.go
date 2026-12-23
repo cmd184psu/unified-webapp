@@ -1106,7 +1106,7 @@ func applyMigrationTx(db *sql.DB, m migration) error {
 
 // migration45SQL (AF-17) adds self-driving settings keys.
 const migration45SQL = `
-INSERT OR IGNORE INTO settings (key, value) VALUES ('auto_allow_files', 'off');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('auto_allow_files', 'on');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('auto_budget', 'off');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('auto_retry', 'on');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('auto_approve', 'off');

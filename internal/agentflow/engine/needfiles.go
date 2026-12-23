@@ -178,12 +178,20 @@ func contradictionQuote(reason string, f model.FRD) string {
 }
 
 // safeNeededFiles reports whether every requested file may be allowed without a
-// human, per AF-17: inside the FRD's MAY-touch list, a test file beside code
-// the task already edits, or a docs/ gaps table the acceptance names. A path in
-// a MUST-NOT list makes the whole request unsafe.
+// human (AF-17): a file in a folder the task already works in, one inside the
+// FRD's MAY-touch list, or a docs/ gaps table the acceptance names. A path in a
+// MUST-NOT list, or one that another unfinished task lists, makes the whole
+// request the owner's.
 func (e *Engine) safeNeededFiles(ctx context.Context, effort int64, t model.Task, nf []schema.NeededFile) bool {
 	f, _, err := e.effortFRD(ctx, effort)
 	if err != nil {
+		return false
+	}
+	ef, err := e.deps.Store.GetEffort(ctx, effort)
+	if err != nil {
+		return false
+	}
+	if owner, _, _, err := e.fileOwnerForAllow(ctx, ef, t, nf); err != nil || owner.ID != 0 {
 		return false
 	}
 	acceptsGaps := false
@@ -215,21 +223,9 @@ func safeNeededPath(f model.FRD, t model.Task, p string, acceptsGaps bool) bool 
 			return false
 		}
 	}
-	// test file beside code the task already edits
-	if strings.HasSuffix(p, "_test.go") {
-		dir := path.Dir(p)
-		base := strings.TrimSuffix(path.Base(p), "_test.go")
-		for _, f0 := range t.FilesTouched {
-			if path.Dir(f0) == dir && strings.TrimSuffix(path.Base(f0), ".go") == base {
-				return true
-			}
-		}
-		// any test file next to an edited file in same dir
-		for _, f0 := range t.FilesTouched {
-			if path.Dir(f0) == dir {
-				return true
-			}
-		}
+	// A file beside the code the task already edits: its tests, its stylesheet, a helper.
+	if besideTaskFile(t, p) {
+		return true
 	}
 	// docs/ gaps table
 	if strings.HasPrefix(p, "docs/") && acceptsGaps {
@@ -251,6 +247,35 @@ func safeNeededPath(f model.FRD, t model.Task, p string, acceptsGaps bool) bool 
 			return true
 		}
 	}
-	// If FRD has no constraints at all, be conservative: stop for human.
+	// Anywhere else is the owner's call.
+	return false
+}
+
+// ownersFiles are names whose change reaches past the task: dependencies, the build and the rules agents work by.
+var ownersFiles = map[string]bool{
+	"go.mod": true, "go.sum": true, "package.json": true, "package-lock.json": true, "yarn.lock": true,
+	"pnpm-lock.yaml": true, "makefile": true, "dockerfile": true, "agents.md": true, "claude.md": true,
+}
+
+// besideTaskFile says p is a plain repository path in a folder that holds one of the task's files, and is not one of
+// the files the owner decides about (nor hidden).
+func besideTaskFile(t model.Task, p string) bool {
+	if p == "" || path.IsAbs(p) || path.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") {
+		return false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if strings.HasPrefix(seg, ".") {
+			return false
+		}
+	}
+	base := strings.ToLower(path.Base(p))
+	if ownersFiles[base] || strings.HasSuffix(base, ".lock") {
+		return false
+	}
+	for _, own := range t.FilesTouched {
+		if path.Dir(path.Clean(own)) == path.Dir(p) {
+			return true
+		}
+	}
 	return false
 }

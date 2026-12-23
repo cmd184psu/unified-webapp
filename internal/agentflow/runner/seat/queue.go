@@ -481,8 +481,59 @@ func (a *Adapter) nudgeResult(ctx context.Context, m mux.Multiplexer, session st
 	return result, m.SendKeys(ctx, session, "Enter")
 }
 
-// followUpWait is how long a correction waits for the seat to finish the reply it corrects.
-const followUpWait = 5 * time.Minute
+// askedFiles are the files a seat's question names in needs_files; none when the report has no such list.
+func askedFiles(report string) []runner.SeatFile {
+	b, err := os.ReadFile(report)
+	if err != nil {
+		return nil
+	}
+	rep, err := seatkit.ParseReport(b)
+	if err != nil {
+		return nil
+	}
+	var files []runner.SeatFile
+	if json.Unmarshal(rep.NeedsFiles, &files) != nil {
+		return nil
+	}
+	return files
+}
+
+// ErrGaveUp marks a stage AF took away from a seat that could not do it, as opposed to one somebody stopped.
+var ErrGaveUp = errors.New("seat given up on")
+
+// gaveUp ends a stage as a failure of this seat: the attempt goes on, on another backend. Reporting it as a cancel
+// threw the whole attempt away.
+func gaveUp(format string, args ...any) (runner.Result, error) {
+	return runner.Result{Incomplete: true}, &runner.Error{Class: runner.ErrCrash, Msg: fmt.Sprintf(format, args...), Cause: ErrGaveUp}
+}
+
+// turnEndWait bounds how long an accepted result waits for the seat to finish its turn. A working seat's screen
+// keeps moving (it counts the seconds), so one that has stood still for turnStillWait is only showing old text.
+const turnEndWait = 5 * time.Minute
+
+var turnStillWait = 10 * time.Second
+
+// awaitTurnEnd waits for the working sign to go: the result file appears while the seat is still printing, and a
+// seat handed back then turns away as busy whatever it is given next, a correction of this very reply included.
+func (a *Adapter) awaitTurnEnd(ctx context.Context, m mux.Multiplexer, session string, prof Profile) {
+	seen, moved, start := "", time.Now(), time.Now()
+	for time.Since(start) < turnEndWait {
+		screen, err := m.Capture(ctx, session, 200)
+		if err != nil || ReadScreenState(prof, screen) != ScreenStateWorking {
+			return
+		}
+		if screen != seen {
+			seen, moved = screen, time.Now()
+		} else if time.Since(moved) >= turnStillWait {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(a.poll()):
+		}
+	}
+}
 
 // runQueue works a stage through a queue seat.
 func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Request, profName string, prof Profile) (runner.Result, error) {
@@ -509,9 +560,8 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 	stageResetDone := false
 	contextResetDone := false
 	st, have := readQueueState(req.StageDir)
-	followUp := false // a correction for a reply this seat has just given
 	if have && st.Cancelled {
-		return runner.Result{Incomplete: true}, fmt.Errorf("this stage was already cancelled on seat %s (rejected results or no result); it is re-picked: %w", prof.TmuxSession, context.Canceled)
+		return gaveUp("this stage was already given up on seat %s (rejected results or no result)", prof.TmuxSession)
 	}
 	if a.Store != nil {
 		_, _ = a.Store.ClearInUseSeatRest(ctx, req.Backend.Name, req.Model)
@@ -522,7 +572,6 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 		// The engine is sending this stage a corrective follow-up: start a fresh round,
 		// instead of adopting a stage that has already given its answer.
 		have = false
-		followUp = st.Session == prof.TmuxSession
 	}
 	if !have {
 		dir, err := filepath.Abs(filepath.Join(req.StageDir, queueDirName))
@@ -539,18 +588,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			msg := fmt.Sprintf("seat: the task is %d KiB, over the %d KiB a seat reads in one go", len(body)>>10, maxSeatBlock>>10)
 			return failed(runner.ErrContext, msg, errors.New(msg))
 		}
-		screen, err := m.Capture(ctx, prof.TmuxSession, 200)
-		// The seat writes its result before its turn is over. A correction waits for the turn to end; anything
-		// else busy on the seat is someone else's work.
-		for limit := a.now().Add(followUpWait); followUp && err == nil && ReadScreenState(prof, screen) == ScreenStateWorking && a.now().Before(limit); {
-			select {
-			case <-ctx.Done():
-				return a.queueStopped(ctx, req.StageDir)
-			case <-time.After(a.poll()):
-			}
-			screen, err = m.Capture(ctx, prof.TmuxSession, 200)
-		}
-		if err == nil {
+		if screen, err := m.Capture(ctx, prof.TmuxSession, 200); err == nil {
 			if ReadScreenState(prof, screen) == ScreenStateWorking {
 				// A working seat takes no task: write nothing (no block, no state) so the
 				// engine re-picks the stage later.
@@ -662,7 +700,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 					if req.OnEvent != nil {
 						req.OnEvent(runner.Event{Type: "seat.cancelled", Text: fmt.Sprintf("cancelled %s after %d rejected RESULT files; re-picking", st.Session, rejectedResultCount(resDir))})
 					}
-					return runner.Result{Incomplete: true}, context.Canceled
+					return gaveUp("seat %s wrote %d results that could not be read", st.Session, rejectedResultCount(resDir))
 				} else {
 					notice(runner.SeatQuestion, fmt.Sprintf("The seat wrote an unreadable %s (%s); it was set aside. Attach with `%s`", st.Result, oneLine(err.Error()), attach))
 				}
@@ -704,7 +742,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 								if req.OnEvent != nil {
 									req.OnEvent(runner.Event{Type: "seat.cancelled", Text: fmt.Sprintf("cancelled %s after rejected RESULT.json; re-picking", st.Session)})
 								}
-								return runner.Result{Incomplete: true}, context.Canceled
+								return gaveUp("seat %s wrote results AF rejected: %s", st.Session, oneLine(ferr.Error()))
 							} else {
 								notice(runner.SeatQuestion, fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach))
 							}
@@ -717,6 +755,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 						break
 					}
 					_ = os.Rename(st.Result, filepath.Join(resDir, "RESULT.final.json"))
+					a.awaitTurnEnd(ctx, m, st.Session, prof)
 					finish()
 					return runner.Result{Final: final}, nil
 				}
@@ -725,7 +764,11 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 		questionOpen := false
 		if q, err := os.ReadFile(filepath.Join(resDir, "QUESTION.open")); err == nil {
 			questionOpen = true
-			notice(runner.SeatQuestion, "The seat asks: "+oneLine(string(q)))
+			msg := "The seat asks: " + oneLine(string(q))
+			if n, ok := board.Get(stage); !ok || n.Kind != runner.SeatQuestion || n.Message != msg {
+				board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatQuestion, Message: msg, Since: a.now(), Session: st.Session, Attach: attach,
+					Question: string(q), Files: askedFiles(filepath.Join(resDir, fmt.Sprintf("QUESTION.%d.json", st.Questions)))})
+			}
 		}
 		alive, err := m.Has(ctx, st.Session)
 		switch {
@@ -819,7 +862,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				if req.OnEvent != nil {
 					req.OnEvent(runner.Event{Type: "seat.refused", Text: fmt.Sprintf("%s refused the message (strike %d); resting until %s", st.Session, strike, until.Format(time.RFC3339))})
 				}
-				return runner.Result{Incomplete: true}, context.Canceled
+				return runner.Result{Incomplete: true}, &runner.Error{Class: runner.ErrSeatBusy, Msg: fmt.Sprintf("seat %s refused the message and rests until %s; the stage is re-picked", st.Session, until.Format(time.RFC3339))}
 			}
 			// The program stopped and asks for one Enter to start again ("This session was released"): press it
 			// once and give the stage again, up to maxEndedRestarts times in a stage (UNIFIED-205).
@@ -982,7 +1025,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 					if req.OnEvent != nil {
 						req.OnEvent(runner.Event{Type: "seat.cancelled", Text: fmt.Sprintf("cancelled %s after %s idle with no result; re-picking", st.Session, limit.Round(time.Second))})
 					}
-					return runner.Result{Incomplete: true}, context.Canceled
+					return gaveUp("seat %s was idle for %s with no result", st.Session, limit.Round(time.Second))
 				}
 				if st.Engaged && !questionOpen && a.EngagedStall > 0 && st.Nudges >= maxNudges && !silent && a.now().Sub(lastChange) >= a.EngagedStall {
 					silent = true
@@ -1016,7 +1059,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 					if req.OnEvent != nil {
 						req.OnEvent(runner.Event{Type: "seat.cancelled", Text: fmt.Sprintf("cancelled %s after %s idle with no result; re-picking", st.Session, limit.Round(time.Second))})
 					}
-					return runner.Result{Incomplete: true}, context.Canceled
+					return gaveUp("seat %s was idle for %s with no result", st.Session, limit.Round(time.Second))
 				}
 				if screenHasResultJSON(screen) {
 					notice(runner.SeatBlocked, screenResultMessage(st.Result, attach))

@@ -282,6 +282,9 @@ export interface SeatNotice {
   since: string;
   session?: string;
   attach?: string;
+  /** What a seat_question asks, and the files it asks to change. */
+  question?: string;
+  files?: { path: string; reason?: string }[];
 }
 
 /** SeatTerminalInfo is the metadata behind one terminal sub-tab. */

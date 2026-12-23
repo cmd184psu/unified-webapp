@@ -17,12 +17,42 @@ export function seatLabel(s: SeatStage): string {
   return `${where} — ${s.role} on ${s.backend} (stage ${s.stage})`;
 }
 
+/** seatsHeading says first whether a seat is waiting on the owner: headed "working", nobody looked for the question. */
+export function seatsHeading(seats: SeatStage[]): string {
+  const waiting = seats.filter((s) => s.waiting).length;
+  const working = seats.length - waiting;
+  const busy = working === 1 ? 'One seat is working' : `${working} seats are working`;
+  if (!waiting) return `${busy}:`;
+  const need = waiting === 1 ? 'A seat is waiting for you' : `${waiting} seats are waiting for you`;
+  return working ? `${need}. ${busy}:` : `${need}:`;
+}
+
+/** yesText is what the Yes button sends; naming the files leaves the seat nothing to guess. */
+export function yesText(s: SeatStage): string {
+  const files = (s.waiting?.files ?? []).map((f) => f.path).join(', ');
+  return files ? `Yes, go ahead: you may change ${files}. Keep it small, then finish the task.` : 'Yes, go ahead, then finish the task.';
+}
+
+export const noText = 'No. Stay inside the files your task names, leave the rest out, then finish the task.';
+
+/** questionCard is a waiting question in plain words; the stage number and terminal command stay under Details. */
+function questionCard(s: SeatStage): HTMLElement {
+  const files = s.waiting?.files ?? [];
+  return h('div', { class: 'warn-box', attrs: { 'data-role': 'seat-question' } },
+    h('h3', { text: `AF needs your answer. ${s.task ?? `The ${s.role}`} is stopped until you reply.` }),
+    h('p', { text: s.waiting?.question ?? '' }),
+    files.length ? h('ul', {}, ...files.map((f) => h('li', {}, h('code', { text: f.path }), h('span', { text: f.reason ? ` ${f.reason}` : '' })))) : null,
+    h('p', { text: 'Your reply goes to the seat, and it carries on.' }),
+    h('details', {}, h('summary', { text: 'Details' }), h('span', { text: seatLabel(s) }),
+      s.attach ? h('code', { class: 'seat-attach', text: s.attach, attrs: { 'data-role': 'seat-attach' } }) : null));
+}
+
 export class SeatPanel {
   private seats: SeatStage[] = [];
   private readonly count = h('p');
   private readonly list = h('ul');
   private readonly panel = h('div', { class: 'seat-panel', attrs: { 'data-role': 'seat-panel' } }, this.count, this.list);
-  private readonly rows = new Map<number, { el: HTMLElement; info: HTMLElement; signature: string }>();
+  private readonly rows = new Map<number, { el: HTMLElement; info: HTMLElement; yes: HTMLElement; no: HTMLElement; input: HTMLElement; signature: string }>();
   private requested = 0;
   private applied = 0;
   private armed = new Set<number>(); // stages whose Cancel was pressed once
@@ -53,6 +83,11 @@ export class SeatPanel {
       return;
     }
     this.render();
+  }
+
+  private async reply(stage: number, text: string): Promise<void> {
+    await this.deps.answerSeat(stage, text);
+    await this.load();
   }
 
   private async answer(stage: number, input: HTMLInputElement): Promise<void> {
@@ -88,7 +123,7 @@ export class SeatPanel {
       return;
     }
     if (this.panel.parentNode !== this.host) replace(this.host, this.panel);
-    const label = live.size === 1 ? 'One seat is working:' : `${live.size} seats are working:`;
+    const label = seatsHeading(this.seats);
     if (this.count.textContent !== label) this.count.textContent = label;
     for (const s of this.seats) {
       let row = this.rows.get(s.stage);
@@ -97,18 +132,31 @@ export class SeatPanel {
         const cancel = h('button', { text: 'Cancel', attrs: { type: 'button', 'data-role': 'seat-cancel' } });
         cancel.addEventListener('click', () => void this.cancel(s.stage, cancel));
         const info = h('div');
+        const quick = (text: string, role: string, say: () => string) =>
+          h('button', { text, attrs: { type: 'button', 'data-role': role, hidden: '' }, on: { click: () => void this.reply(s.stage, say()) } });
+        const yes = quick('Yes, go ahead', 'seat-yes', () => yesText(this.seats.find((x) => x.stage === s.stage) ?? s));
+        const no = quick('No, stay inside the task', 'seat-no', () => noText);
         const el = h('li', { attrs: { 'data-stage': String(s.stage) } }, info,
-          h('div', { class: 'seat-actions' }, input,
+          h('div', { class: 'seat-actions' }, yes, no, input,
             h('button', { text: 'Send', attrs: { type: 'button', 'data-role': 'seat-send' }, on: { click: () => void this.answer(s.stage, input) } }), cancel));
-        row = { el, info, signature: '' };
+        row = { el, info, yes, no, input, signature: '' };
         this.rows.set(s.stage, row);
         this.list.appendChild(el);
       }
       const signature = JSON.stringify([seatLabel(s), s.attach, s.model, s.waiting?.message]);
       if (row.signature !== signature) {
-        replace(row.info, h('span', { text: seatLabel(s) }),
-          s.attach ? h('code', { class: 'seat-attach', text: s.attach, attrs: { 'data-role': 'seat-attach' } }) : h('span', { text: ` — ${s.model} on BotChat` }),
-          s.waiting ? h('div', { class: 'warn-box', text: s.waiting.message }) : null);
+        const asking = s.waiting?.kind === 'seat_question' && !!s.waiting.question;
+        for (const b of [row.yes, row.no]) {
+          if (asking) b.removeAttribute('hidden');
+          else b.setAttribute('hidden', '');
+        }
+        row.input.setAttribute('placeholder', asking ? 'or type a reply' : 'Answer the seat');
+        if (asking) replace(row.info, questionCard(s));
+        else {
+          replace(row.info, h('span', { text: seatLabel(s) }),
+            s.attach ? h('code', { class: 'seat-attach', text: s.attach, attrs: { 'data-role': 'seat-attach' } }) : h('span', { text: ` — ${s.model} on BotChat` }),
+            s.waiting ? h('div', { class: 'warn-box', text: s.waiting.message }) : null);
+        }
         row.signature = signature;
       }
     }
