@@ -278,6 +278,12 @@ func (w *Watcher) lookupSeat(ctx context.Context, callsign string) (s Seat, back
 	return Seat{}, "", false
 }
 
+// Managed reports whether callsign is one of agentflow's own seats, from the seats table.
+func (w *Watcher) Managed(ctx context.Context, callsign string) bool {
+	_, _, managed := w.lookupSeat(ctx, callsign)
+	return managed
+}
+
 // seatBusy reports whether the seat has a task: agentflow is running a stage or job on it, or
 // its queue file holds a CURRENT TASK section.
 func (w *Watcher) seatBusy(ctx context.Context, callsign string, s Seat, backend string, managed bool, prof seat.Profile) bool {

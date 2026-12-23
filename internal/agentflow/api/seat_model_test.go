@@ -278,7 +278,7 @@ func (m *modelMux) Tag(context.Context, string, string) (string, error)  { retur
 func (m *modelMux) Kill(context.Context, string) error                   { return nil }
 func (m *modelMux) AttachCommand(name string) string                     { return "fake attach " + name }
 
-func newManagedSeatModelAPI(t *testing.T) (*store.Store, *modelMux, *httptest.Server) {
+func newManagedSeatModelAPI(t *testing.T, svc ...*coord.Service) (*store.Store, *modelMux, *httptest.Server) {
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -305,7 +305,11 @@ func newManagedSeatModelAPI(t *testing.T) (*store.Store, *modelMux, *httptest.Se
 	}
 	fm := &modelMux{screen: "Enter a coding task"}
 	sm := &SeatManager{Store: st, Mux: func(context.Context) (mux.Multiplexer, error) { return fm, nil }, Actor: "t"}
-	a := New(Deps{Store: st, SeatManager: sm})
+	deps := Deps{Store: st, SeatManager: sm}
+	if len(svc) > 0 {
+		deps.Coord = svc[0]
+	}
+	a := New(deps)
 	m := http.NewServeMux()
 	a.Register(m)
 	srv := httptest.NewServer(m)
@@ -372,6 +376,20 @@ func TestManagedSeatModelWithoutCoordinator(t *testing.T) {
 	code, out = seatCall(t, srv, "POST", "/api/seats/managed-1/model", `{"family":"beam"}`)
 	if code != 409 {
 		t.Fatalf("POST halt = %d, want 409: %s", code, out)
+	}
+}
+
+// A coordinator in dry-run mode does not hold the model switch of agentflow's own seats.
+func TestManagedSeatModelWithCoordinatorInDryRun(t *testing.T) {
+	cfg := &coord.Config{DryRun: true, QueueDir: t.TempDir()}
+	sc := &modelScreens{screen: map[string]string{"s1": "Enter a coding task"}}
+	_, _, srv := newManagedSeatModelAPI(t, &coord.Service{Cfg: cfg, Watch: &coord.Watcher{Cfg: cfg, Screens: sc}})
+	code, out := seatCall(t, srv, "POST", "/api/seats/managed-1/model", `{"family":"beam"}`)
+	if code != 200 {
+		t.Fatalf("POST = %d: %s", code, out)
+	}
+	if len(sc.modeled) != 1 || sc.modeled[0] != "s1:beam" {
+		t.Fatalf("modeled %v", sc.modeled)
 	}
 }
 

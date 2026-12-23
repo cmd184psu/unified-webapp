@@ -360,7 +360,9 @@ func (a *API) modelWatcher() (*coord.Watcher, *coord.Config) {
 // text shows, or while the seat has a stage or job running; nothing is typed then.
 func (a *API) seatSetModel(w http.ResponseWriter, r *http.Request) {
 	watch, cfg := a.modelWatcher()
-	if cfg != nil && cfg.DryRun {
+	// Dry-run holds the coordinator's own typing. Agentflow's managed seats are typed into by
+	// dispatch whatever it says, so it does not hold their model switch.
+	if cfg != nil && cfg.DryRun && !watch.Managed(r.Context(), r.PathValue("callsign")) {
 		writeJSON(w, http.StatusConflict, errorBody{Error: "the coordinator is in dry-run mode: nothing is typed"})
 		return
 	}
