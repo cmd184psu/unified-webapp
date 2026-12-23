@@ -3,17 +3,37 @@
 # path agentflow wrote there and acts as QSEAT_MODE says. react: report done. question: ask,
 # read the answer, report. deaf: ignore every nudge (prints nothing). halt: show a takeover
 # prompt and never react. refused: the first nudge gets "session ended before this request" and the seat waits to be told "continue", then carries on. ended: the first nudge ends its session ("free session ended"); it then ignores everything until "/new", and reacts after that. Empty lines (the nudge's second Enter) are ignored.
+# released: the first nudge ends the session with a retry prompt; one Enter (an empty line) restarts it.
+#   By default that Enter brings the seat back to idle and the task must be given again.
+# released-resend: as released, but the Enter makes the seat resend the message it already has, so it
+#   starts working on its own.
+resend=0
+[ "$QSEAT_MODE" = released-resend ] && resend=1
 if [ "$QSEAT_MODE" = halt ]; then
   echo "Your paid session is in use elsewhere. Take over to move it here"
 fi
 echo "owner seat idle"
 dead=0; died=0
 task=""
+case "$QSEAT_MODE" in takes*) echo "owner seat idle" ;; esac
 while read -r line; do
   named=$(printf '%s\n' "$line" | sed -n 's/^[^/]*\(\/[^ ]*TASK-[^ ]*\.md\).*/\1/p'); [ -n "$named" ] && task=$named
-  if [ "$QSEAT_MODE" = released ]; then
+  if [ "$QSEAT_MODE" = released ] || [ "$resend" = 1 ]; then
     # released: the first nudge ends the session with a retry prompt; one Enter (an empty line) restarts it.
-    if [ -z "$line" ]; then [ "$dead" = 1 ] && { dead=0; echo "owner seat idle"; }; continue; fi
+    if [ -z "$line" ]; then
+      if [ "$dead" = 1 ]; then
+        dead=0
+        if [ "$resend" = 1 ]; then
+          echo "agent working... working... working"
+          result=$(sed -n 's/.*write the file `\(.*RESULT\.json\)`.*/\1/p' "$task" | head -1)
+          word=$(sed -n 's/.*Check word: `\([^`]*\)`.*/\1/p' "$task" | head -1)
+          printf '{"status":"done","summary":"queue task done","files_changed":["a.go"],"end_marker":"%s"}' "$word" > "$result"
+        else
+          echo "owner seat idle"
+        fi
+      fi
+      continue
+    fi
     case "$line" in
     "do this task:"*|"can you do this task?"*|"please take a look at"*|"check your queue"*)
       if [ "$died" = 0 ]; then died=1; dead=1; echo "This session was released. Enter: retry"; continue; fi
@@ -43,6 +63,12 @@ while read -r line; do
   fi
   case "$QSEAT_MODE" in deaf|halt) continue ;; esac
   case "$QSEAT_MODE" in
+  takes|takes-busy)
+    # takes: react to the nudge, then sit idle without ever writing a result. takes-busy: go on working.
+    after="owner seat idle"; [ "$QSEAT_MODE" = takes-busy ] && after="agent working..."
+    case "$line" in "do this task:"*|"can you do this task?"*|"please take a look at"*|"check your queue"*) echo "reading the queue"; echo "$after" ;; esac
+    continue
+    ;;
   working)
     case "$line" in "do this task:"*|"can you do this task?"*|"please take a look at"*|"check your queue"*) echo "agent working..." ;; esac
     continue

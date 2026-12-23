@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -320,15 +321,46 @@ func (a *API) seatNudge(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// seatSetModel is POST /api/seats/{callsign}/model {"family": "beam"}: claim the idle seat
-// for an approved model family. 409 in dry-run mode, while a halt text shows, or while the
-// seat has a task in its queue file; nothing is typed then.
-func (a *API) seatSetModel(w http.ResponseWriter, r *http.Request) {
-	s, ok := a.coordOn(w)
-	if !ok {
-		return
+// managedScreens gives a watcher terminal screen access for agentflow's seats table when no
+// coordinator is configured. ProfileNamed reads the seat manager's stored profiles and reports
+// an unknown name as an error, so the watcher falls back to its default seat profile.
+type managedScreens struct {
+	*seat.Adapter
+	sm *SeatManager
+}
+
+func (m managedScreens) ProfileNamed(ctx context.Context, name string) (seat.Profile, error) {
+	p := m.sm.profileFor(ctx, name)
+	if name == "" || name == "freebuff" || p.TmuxSession != "" || len(p.Command) > 0 {
+		return p, nil
 	}
-	if s.Cfg.DryRun {
+	return seat.Profile{}, fmt.Errorf("no seat profile %q", name)
+}
+
+// modelWatcher returns the watcher the model routes use: the coordinator's watcher when there
+// is one, else a watcher over the store and the managed seat terminal.
+func (a *API) modelWatcher() (*coord.Watcher, *coord.Config) {
+	var cfg *coord.Config
+	if a.deps.Coord != nil {
+		cfg = a.deps.Coord.Cfg
+		if a.deps.Coord.Watch != nil {
+			return a.deps.Coord.Watch, cfg
+		}
+	}
+	w := &coord.Watcher{Cfg: cfg, Store: a.deps.Store}
+	if sm := a.deps.SeatManager; sm != nil && sm.Mux != nil {
+		w.Screens = managedScreens{Adapter: &seat.Adapter{Mux: sm.Mux}, sm: sm}
+	}
+	return w, cfg
+}
+
+// seatSetModel is POST /api/seats/{callsign}/model {"family": "beam"}: claim the idle seat
+// for an approved model family. It works for every seat in the seats table, with or without a
+// coordinator, with the coordinator's list as a fallback. 409 in dry-run mode, while a halt
+// text shows, or while the seat has a stage or job running; nothing is typed then.
+func (a *API) seatSetModel(w http.ResponseWriter, r *http.Request) {
+	watch, cfg := a.modelWatcher()
+	if cfg != nil && cfg.DryRun {
 		writeJSON(w, http.StatusConflict, errorBody{Error: "the coordinator is in dry-run mode: nothing is typed"})
 		return
 	}
@@ -338,14 +370,16 @@ func (a *API) seatSetModel(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &body, false) {
 		return
 	}
-	res, err := s.Watch.SetModel(r.Context(), r.PathValue("callsign"), body.Family)
+	res, err := watch.SetModel(r.Context(), r.PathValue("callsign"), body.Family)
 	switch {
 	case errors.Is(err, coord.ErrUnknownSeat):
 		writeJSON(w, http.StatusNotFound, errorBody{Error: "no such seat, or it has no session"})
+	case errors.Is(err, coord.ErrNoScreens):
+		writeJSON(w, http.StatusServiceUnavailable, errorBody{Error: "no seat terminal runner"})
 	case errors.Is(err, seat.ErrModelNotApproved):
 		writeJSON(w, http.StatusBadRequest, errorBody{Error: "the model family is not approved: " + body.Family})
 	case errors.Is(err, coord.ErrSeatBusy):
-		writeJSON(w, http.StatusConflict, errorBody{Error: "the seat has a task in its queue file: only an idle seat is flipped"})
+		writeJSON(w, http.StatusConflict, errorBody{Error: "the seat has a stage or job running or a task in its queue file: only an idle seat is flipped"})
 	case errors.Is(err, seat.ErrHalted):
 		writeJSON(w, http.StatusConflict, errorBody{Error: "the seat's screen shows a halt text: the owner must act"})
 	case errors.Is(err, seat.ErrSeatUnresponsive):
@@ -360,17 +394,17 @@ func (a *API) seatSetModel(w http.ResponseWriter, r *http.Request) {
 }
 
 // seatCurrentModel is GET /api/seats/{callsign}/model: the seat's banner and the approved
-// family its entry names, from a capture only (it types nothing).
+// family its entry names, from a capture only (it types nothing). It works for every seat in
+// the seats table, with or without a coordinator, with the coordinator's list as a fallback.
 func (a *API) seatCurrentModel(w http.ResponseWriter, r *http.Request) {
-	s, ok := a.coordOn(w)
-	if !ok {
-		return
-	}
+	watch, _ := a.modelWatcher()
 	cs := r.PathValue("callsign")
-	banner, family, err := s.Watch.CurrentModel(r.Context(), cs)
+	banner, family, err := watch.CurrentModel(r.Context(), cs)
 	switch {
 	case errors.Is(err, coord.ErrUnknownSeat):
 		writeJSON(w, http.StatusNotFound, errorBody{Error: "no such seat, or it has no session"})
+	case errors.Is(err, coord.ErrNoScreens):
+		writeJSON(w, http.StatusServiceUnavailable, errorBody{Error: "no seat terminal runner"})
 	case err != nil:
 		writeErr(w, err)
 	default:

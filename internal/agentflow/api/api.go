@@ -107,6 +107,9 @@ const probeTimeout = 10 * time.Second
 // New builds the API and probes opencode once (OC1).
 func New(d Deps) *API {
 	a := &API{deps: d, bus: broker.NewBroker(0)}
+	if d.Store != nil && d.Coord != nil && d.Coord.Watch != nil && d.Coord.Watch.Store == nil {
+		d.Coord.Watch.Store = d.Store
+	}
 	a.bus.SetMaxSubscribers(d.SSEMaxSubscribers)
 	a.probe(context.Background())
 	if d.Store != nil {

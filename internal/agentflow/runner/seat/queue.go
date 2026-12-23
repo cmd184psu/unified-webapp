@@ -949,6 +949,23 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				}
 			}
 			if st.Engaged || questionOpen {
+				// An engaged seat that has had its nudges, reads idle, wrote no result and has stood
+				// still for the idle limit is cancelled and re-picked, like one that never reacted.
+				// Never while it reads working, has a question open or shows a halt.
+				if st.Engaged && !questionOpen && st.Nudges >= maxNudges &&
+					screenState == ScreenStateIdle && noResult && limit > 0 &&
+					a.now().Sub(lastChange) >= limit {
+					_ = resetToIdle(ctx, m, st.Session, prof, true)
+					st.Cancelled = true
+					_ = writeQueueState(req.StageDir, st)
+					if a.Board != nil {
+						a.Board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatBlocked, Message: fmt.Sprintf("%s cancelled after %s idle with no result; re-picking. Attach with `%s`", st.Session, limit.Round(time.Second), attach), Since: a.now(), Session: st.Session, Attach: attach})
+					}
+					if req.OnEvent != nil {
+						req.OnEvent(runner.Event{Type: "seat.cancelled", Text: fmt.Sprintf("cancelled %s after %s idle with no result; re-picking", st.Session, limit.Round(time.Second))})
+					}
+					return runner.Result{Incomplete: true}, context.Canceled
+				}
 				if st.Engaged && !questionOpen && a.EngagedStall > 0 && st.Nudges >= maxNudges && !silent && a.now().Sub(lastChange) >= a.EngagedStall {
 					silent = true
 					if screenHasResultJSON(screen) {

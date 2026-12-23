@@ -301,16 +301,23 @@ func (a *Adapter) recoverSession(ctx context.Context, m mux.Multiplexer, session
 	return nil
 }
 
-// retryReleasedSession presses Enter once on a seat that waits to retry and, once it is settled,
-// submits the stage again with the ordinary queue nudge.
+// retryReleasedSession presses Enter once on a seat that waits to retry. The Enter may be all the
+// seat needs: it can resend the message it already has and start working on its own. So after the
+// Enter the screen is watched before anything is typed. A seat that reads as working gets no
+// further input; one that comes back idle is given the stage once, as before.
 func (a *Adapter) retryReleasedSession(ctx context.Context, m mux.Multiplexer, session string, prof Profile, stage int64, result string) error {
 	if err := m.SendKeys(ctx, session, "Enter"); err != nil {
 		return err
 	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(resetSettle):
+	for deadline := time.Now().Add(5 * resetSettle); time.Now().Before(deadline); {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * modelPoll):
+		}
+		if s, err := m.Capture(ctx, session, 200); err == nil && ReadScreenState(prof, s) == ScreenStateWorking {
+			return nil
+		}
 	}
 	if err := a.nudge(ctx, m, session, nudgeWithResult(a.queueNudge(prof, stage, 0, session), result)); err != nil {
 		return err

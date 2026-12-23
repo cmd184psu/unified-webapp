@@ -22,23 +22,25 @@ func (a *API) registerSettings(mux muxer) {
 func limitMap(s store.Settings) map[string]string {
 	dur := func(d time.Duration) string { return d.String() }
 	return map[string]string{
-		"max_attempts":        strconv.Itoa(s.MaxAttempts),
-		"stuck_threshold":     strconv.Itoa(s.StuckThreshold),
-		"max_infra_retries":   strconv.Itoa(s.MaxInfraRetries),
-		"plan_max_rounds":     strconv.Itoa(s.PlanMaxRounds),
-		"plan_revise_limit":   strconv.Itoa(s.PlanReviseLimit),
-		"review_repair_limit": strconv.Itoa(s.ReviewRepairLimit),
-		"min_running_efforts": strconv.Itoa(s.MinRunningEfforts),
-		"stall_minutes":       strconv.Itoa(s.StallMinutes),
-		"acceptance_rounds":   strconv.Itoa(s.AcceptanceRounds),
-		"review_panel":        strconv.Itoa(s.ReviewPanel),
-		"risky_review_panel":  strconv.Itoa(s.RiskyReviewPanel),
-		"worker_timeout":      dur(s.WorkerTimeout),
-		"review_timeout":      dur(s.ReviewTimeout),
-		"plan_timeout":        dur(s.PlanTimeout),
-		"verify_timeout":      dur(s.VerifyTimeout),
-		"merger_timeout":      dur(s.MergerTimeout),
-		"resolver_mode":       s.ResolverMode,
+		"max_attempts":          strconv.Itoa(s.MaxAttempts),
+		"stuck_threshold":       strconv.Itoa(s.StuckThreshold),
+		"max_infra_retries":     strconv.Itoa(s.MaxInfraRetries),
+		"plan_max_rounds":       strconv.Itoa(s.PlanMaxRounds),
+		"plan_revise_limit":     strconv.Itoa(s.PlanReviseLimit),
+		"review_repair_limit":   strconv.Itoa(s.ReviewRepairLimit),
+		"min_running_efforts":   strconv.Itoa(s.MinRunningEfforts),
+		"stall_minutes":         strconv.Itoa(s.StallMinutes),
+		"acceptance_rounds":     strconv.Itoa(s.AcceptanceRounds),
+		"review_panel":          strconv.Itoa(s.ReviewPanel),
+		"risky_review_panel":    strconv.Itoa(s.RiskyReviewPanel),
+		"worker_timeout":        dur(s.WorkerTimeout),
+		"review_timeout":        dur(s.ReviewTimeout),
+		"plan_timeout":          dur(s.PlanTimeout),
+		"verify_timeout":        dur(s.VerifyTimeout),
+		"merger_timeout":        dur(s.MergerTimeout),
+		"resolver_mode":         s.ResolverMode,
+		"rulings_file":          s.RulingsFile,
+		"rulings_file_area_map": s.RulingsFileAreaMap,
 	}
 }
 
@@ -105,8 +107,10 @@ func settingsView(s store.Settings) map[string]any {
 
 		"stage_home_pressure_enabled": onOff(s.StageHomePressureEnabled),
 		// Temporary (owner, 2026-12-21): keep each critique's issues in critic-findings.jsonl.
-		"save_critic_findings": onOff(s.SaveCriticFindings),
-		"debug_mode":           onOff(s.DebugMode),
+		"save_critic_findings":  onOff(s.SaveCriticFindings),
+		"debug_mode":            onOff(s.DebugMode),
+		"rulings_file":          s.RulingsFile,
+		"rulings_file_area_map": s.RulingsFileAreaMap,
 	}
 }
 

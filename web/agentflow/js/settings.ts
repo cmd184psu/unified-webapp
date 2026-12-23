@@ -35,6 +35,8 @@ export const LIMIT_FIELDS: LimitField[] = [
   { key: 'verify_timeout', label: 'Verify timeout', hint: 'A duration such as 20m' },
   { key: 'merger_timeout', label: 'Merger timeout', hint: 'A duration such as 30m, for one merge-conflict resolution' },
   { key: 'resolver_mode', label: 'Resolver mode', hint: 'What the resolver may do with a stuck task: off, advise (its decision waits for you to apply it; the default) or auto (applied at once)' },
+  { key: 'rulings_file', label: 'Rulings file', hint: 'Project-relative path to RULINGS.md; blank inherits the global value, "off" disables' },
+  { key: 'rulings_file_area_map', label: 'Rulings file area map', hint: 'JSON object mapping path prefixes to area tags; blank inherits, "off" disables' },
 ];
 
 // BACKLOG_FIELDS controls AF-15's ready backlog: how many efforts auto-start

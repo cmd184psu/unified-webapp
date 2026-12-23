@@ -234,6 +234,7 @@ var limitKeys = []string{
 	"max_attempts", "stuck_threshold", "max_infra_retries", "plan_max_rounds", "stall_minutes", "acceptance_rounds", "review_panel", "risky_review_panel",
 	"worker_timeout", "review_timeout", "plan_timeout", "verify_timeout", "merger_timeout", "resolver_mode",
 	"cleanup_after_merge", "cleaner_mode", "review_repair_limit",
+	"rulings_file", "rulings_file_area_map",
 }
 
 func isLimitKey(k string) bool {
@@ -579,26 +580,39 @@ func parseSettings(m map[string]string) (Settings, error) {
 	if s.NotifyURL, err = validateNotifyURL(m["notify_url"]); err != nil {
 		return s, err
 	}
-	s.RulingsFile = strings.TrimSpace(m["rulings_file"])
-	if s.RulingsFile != "" {
-		if filepath.IsAbs(s.RulingsFile) {
-			return s, Invalid("rulings_file", "must be a path relative to the project repo")
-		}
-		clean := filepath.Clean(s.RulingsFile)
-		if strings.HasPrefix(clean, "..") || strings.Contains(clean, string(filepath.Separator)+".."+string(filepath.Separator)) ||
-			clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-			return s, Invalid("rulings_file", "must not traverse outside the project repo")
+	// "off" means no rulings (the oracle is disabled); a blank value is the
+	// same as off for the global setting, and inherits the global value for a
+	// project override.
+	rf := strings.TrimSpace(m["rulings_file"])
+	if strings.EqualFold(rf, "off") {
+		s.RulingsFile = ""
+	} else {
+		s.RulingsFile = rf
+		if s.RulingsFile != "" {
+			if filepath.IsAbs(s.RulingsFile) {
+				return s, Invalid("rulings_file", "must be a path relative to the project repo")
+			}
+			clean := filepath.Clean(s.RulingsFile)
+			if strings.HasPrefix(clean, "..") || strings.Contains(clean, string(filepath.Separator)+".."+string(filepath.Separator)) ||
+				clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+				return s, Invalid("rulings_file", "must not traverse outside the project repo")
+			}
 		}
 	}
-	s.RulingsFileAreaMap = strings.TrimSpace(m["rulings_file_area_map"])
-	if s.RulingsFileAreaMap != "" {
-		var probe map[string]string
-		if err := json.Unmarshal([]byte(s.RulingsFileAreaMap), &probe); err != nil {
-			return s, Invalid("rulings_file_area_map", "must be a JSON object of path-prefix -> area tag")
-		}
-		for k, v := range probe {
-			if strings.TrimSpace(k) == "" || strings.TrimSpace(v) == "" {
-				return s, Invalid("rulings_file_area_map", "every entry needs a non-empty prefix and area tag")
+	ram := strings.TrimSpace(m["rulings_file_area_map"])
+	if strings.EqualFold(ram, "off") {
+		s.RulingsFileAreaMap = ""
+	} else {
+		s.RulingsFileAreaMap = ram
+		if s.RulingsFileAreaMap != "" {
+			var probe map[string]string
+			if err := json.Unmarshal([]byte(s.RulingsFileAreaMap), &probe); err != nil {
+				return s, Invalid("rulings_file_area_map", "must be a JSON object of path-prefix -> area tag")
+			}
+			for k, v := range probe {
+				if strings.TrimSpace(k) == "" || strings.TrimSpace(v) == "" {
+					return s, Invalid("rulings_file_area_map", "every entry needs a non-empty prefix and area tag")
+				}
 			}
 		}
 	}

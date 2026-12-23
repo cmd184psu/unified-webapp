@@ -10,6 +10,7 @@ const SETTINGS: Settings = {
   opencode_path: 'opencode', botchat_url: '', botchat_key_file: '', botchat_mode: 'mirror', verify_slots: 2, context_floor_tokens: 16384, backend_cooldown: '2m0s',
   coordinator_check_minutes: 60, coordinator_runs_per_day: 24, coordinator_timeout: '30m0s', coordinator_actions_per_run: 20,
   coordinator_runbook: '~/work/coordinator/BEAM-COORD.md',
+  rulings_file: '', rulings_file_area_map: '',
 };
 
 function harness(over: Partial<SettingsDeps> = {}) {

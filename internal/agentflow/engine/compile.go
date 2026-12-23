@@ -161,6 +161,25 @@ func (e *Engine) checkCompileProofCoverage(ctx context.Context, effort int64, ra
 	return nil
 }
 
+// checkCompileTaskSize rejects a compiler reply in which any task lists more
+// than two files in files_touched: such a task is too large and must be split.
+func (e *Engine) checkCompileTaskSize(ctx context.Context, effort int64, raw json.RawMessage) error {
+	var out schema.CompileOut
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return err
+	}
+	var bad []string
+	for _, t := range out.Tasks {
+		if len(t.FilesTouched) > 2 {
+			bad = append(bad, fmt.Sprintf("task %s lists %d files in files_touched: split it into smaller tasks that each touch at most two files", t.ID, len(t.FilesTouched)))
+		}
+	}
+	if len(bad) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(bad, "; "))
+}
+
 // unorderedSharedFiles rejects two tasks that list the same file with no
 // dependency path between them. Tasks that may run side by side must not touch
 // the same file: whichever finished last would overwrite the other, and a

@@ -637,7 +637,9 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 		}
 		raw, verdict, err := parseFinal(st.Role, final, deliberate)
 		if err == nil && st.Role == "compiler" {
-			err = e.checkCompileProofCoverage(ctx, st.Effort, raw)
+			if err = e.checkCompileProofCoverage(ctx, st.Effort, raw); err == nil {
+				err = e.checkCompileTaskSize(ctx, st.Effort, raw)
+			}
 		}
 		return raw, verdict, err
 	}

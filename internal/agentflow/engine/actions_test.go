@@ -440,33 +440,6 @@ func TestC9_OverrideRefusesUndeliveredWorkWithoutAction(t *testing.T) {
 	if !found {
 		t.Fatalf("progress lacks marker: %v", entries)
 	}
-	// The marker reaches the release notes file.
-	p, err := c.st.GetProject(ctx, c.slug)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ef, err := c.st.GetEffort(ctx, c.effort)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := c.eng.ensureIntegration(ctx, p, c.effort); err != nil {
-		t.Fatal(err)
-	}
-	ef, err = c.st.GetEffort(ctx, c.effort)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, err = c.st.GetProject(ctx, c.slug)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := c.eng.writeReleaseNotes(ctx, p, ef); err != nil {
-		t.Fatal(err)
-	}
-	notes := gitT(t, c.repo, "show", ef.IntegrationBranch+":docs/releases/"+releaseNotesFileName(ef))
-	if !strings.Contains(notes, "work not delivered") {
-		t.Fatalf("release notes lack marker: %q", notes)
-	}
 }
 
 // Override with cancel leaves task and work unchanged.

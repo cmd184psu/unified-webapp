@@ -65,7 +65,7 @@ func TestH15_QueueWithATaskTooBigForEveryWindowIsRetried(t *testing.T) {
 	f.candidates("global", "", "worker", "gpu/m1")
 	f.frdNaming("/api/hello")
 	f.approvedPlan()
-	big := strings.Replace(compileWithPath, `"files_touched":["api.go"]`, `"files_touched":["api.go","api_test.go","page.html","style.css"]`, 1)
+	big := strings.Replace(compileWithPath, `"files_touched":["api.go"]`, `"files_touched":["page.html","style.css"]`, 1)
 	f.fake.Script("compiler", runner.Step{Reply: big}, runner.Step{Reply: compileWithPath})
 	f.startEngine()
 	if err := f.eng.Compile(context.Background(), "alice", f.effort); err != nil {
@@ -89,7 +89,7 @@ func TestH15_ALargerWindowTakesTheSameQueue(t *testing.T) {
 	f.frdNaming("/api/hello")
 	f.approvedPlan()
 	f.setWindows(65536)
-	big := strings.Replace(compileWithPath, `"files_touched":["api.go"]`, `"files_touched":["api.go","api_test.go","page.html","style.css"]`, 1)
+	big := strings.Replace(compileWithPath, `"files_touched":["api.go"]`, `"files_touched":["page.html","style.css"]`, 1)
 	f.fake.Script("compiler", runner.Step{Reply: big})
 	f.startEngine()
 	if err := f.eng.Compile(context.Background(), "alice", f.effort); err != nil {

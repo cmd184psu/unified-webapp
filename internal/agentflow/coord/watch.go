@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/runner/seat"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 // Screens is what the watcher needs from AF-11's seat runner: the screen, the profile rules
@@ -54,6 +56,9 @@ type Watcher struct {
 	Now     func() time.Time
 	// Busy reports whether agentflow has a stage or job running on the session.
 	Busy func(session string) bool
+	// Store, when set, resolves a seat from agentflow's seats table before the
+	// coordinator's configured seats.
+	Store *store.Store
 
 	mu    sync.Mutex
 	seats map[string]*SeatState
@@ -241,6 +246,9 @@ func (w *Watcher) NudgeNowResult(ctx context.Context, callsign string) (seat.Nud
 // ErrUnknownSeat: no configured seat has that callsign (or it has no session).
 var ErrUnknownSeat = errors.New("coord: no such seat")
 
+// ErrNoScreens: the watcher has no terminal screen access for the seat.
+var ErrNoScreens = errors.New("coord: no seat terminal runner")
+
 // ErrSeatBusy: the seat has a task in its queue file; it must not be flipped mid-stage (R6).
 var ErrSeatBusy = errors.New("coord: the seat has a task in its queue file")
 
@@ -254,30 +262,110 @@ type ModelResult struct {
 	Attempts int    `json:"attempts"`
 }
 
-// seatBusy reports whether the seat has a task: agentflow is running one on its session, or its
-// queue file holds the coordinator's CURRENT TASK section.
-func (w *Watcher) seatBusy(callsign string) bool {
-	if w.Cfg == nil {
-		return false
+// lookupSeat resolves callsign from agentflow's seats table first, then the coordinator's
+// configured seats. managed reports a row from the seats table; backend is that seat's backend.
+func (w *Watcher) lookupSeat(ctx context.Context, callsign string) (s Seat, backend string, managed bool) {
+	if w.Store != nil {
+		if st, err := w.Store.GetSeat(ctx, callsign); err == nil && strings.TrimSpace(st.Session) != "" {
+			return Seat{Callsign: st.Callsign, Session: st.Session, Profile: st.Profile}, strings.TrimSpace(st.Backend), true
+		}
 	}
-	if s, ok := w.Cfg.seat(callsign); ok && w.Busy != nil && w.Busy(s.Session) {
+	if w.Cfg != nil {
+		if s, ok := w.Cfg.seat(callsign); ok {
+			return s, "", false
+		}
+	}
+	return Seat{}, "", false
+}
+
+// seatBusy reports whether the seat has a task: agentflow is running a stage or job on it, or
+// its queue file holds a CURRENT TASK section.
+func (w *Watcher) seatBusy(ctx context.Context, callsign string, s Seat, backend string, managed bool, prof seat.Profile) bool {
+	if w.Busy != nil && w.Busy(s.Session) {
 		return true
 	}
-	if strings.TrimSpace(w.Cfg.QueueDir) == "" {
+	if managed && w.Store != nil {
+		if backend != "" {
+			if stages, err := w.Store.OpenStages(ctx); err == nil {
+				for _, st := range stages {
+					if strings.TrimSpace(st.Backend) == backend {
+						return true
+					}
+				}
+			}
+		}
+		if tasks, err := w.Store.ListSeatTasks(ctx, "fed", ""); err == nil {
+			for _, t := range tasks {
+				if strings.TrimSpace(t.FedTo) == callsign {
+					return true
+				}
+			}
+		}
+		if rows, err := w.Store.ListJobRows(ctx, 1000); err == nil && backend != "" {
+			for _, r := range rows {
+				var job struct {
+					Backend string `json:"backend"`
+				}
+				if r.State == "running" && json.Unmarshal(r.Body, &job) == nil && strings.TrimSpace(job.Backend) == backend {
+					return true
+				}
+			}
+		}
+	}
+	if strings.TrimSpace(prof.QueueFile) != "" {
+		if b, err := os.ReadFile(prof.QueueFile); err == nil && strings.Contains(string(b), "## CURRENT TASK:") {
+			return true
+		}
+	}
+	if w.Cfg == nil || strings.TrimSpace(w.Cfg.QueueDir) == "" {
 		return false
 	}
 	b, err := os.ReadFile(filepath.Join(w.Cfg.QueueDir, callsign+".md"))
 	return err == nil && strings.Contains(string(b), "## CURRENT TASK:")
 }
 
-// SetModel flips an idle seat to the approved model of family. Its seat lookup and profile are
-// the same as NudgeNowResult's (ErrUnknownSeat when there is none). It returns
-// seat.ErrModelNotApproved when family is not approved, ErrSeatBusy while the seat has a task
-// in its queue file (R6), and seat.ErrHalted when a halt text shows; nothing is typed then.
+// labelSeatBackend records family on the seat backend's model, so the backend carries the
+// model family the seat was switched to.
+func (w *Watcher) labelSeatBackend(ctx context.Context, backendName, model, family string) error {
+	b, err := w.Store.GetBackend(ctx, backendName)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	idx := -1
+	for i := range b.Models {
+		if b.Models[i].Model == model {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 && len(b.Models) == 1 {
+		idx = 0
+	}
+	if idx < 0 {
+		return nil
+	}
+	b.Models[idx].Family = family
+	if err := w.Store.AddFamily(ctx, "seat", family); err != nil && !errors.Is(err, store.ErrConflict) {
+		return err
+	}
+	return w.Store.UpdateBackend(ctx, "seat", b)
+}
+
+// SetModel flips an idle seat to the approved model of family. It resolves the seat from
+// agentflow's seats table first, then the coordinator's seat list (ErrUnknownSeat when there is
+// none). It returns seat.ErrModelNotApproved when family is not approved, ErrSeatBusy while the
+// seat has a stage, job or queue task (R6), and seat.ErrHalted when a halt text shows; nothing
+// is typed then. A managed seat's backend gets the new model family label after a switch.
 func (w *Watcher) SetModel(ctx context.Context, callsign, family string) (ModelResult, error) {
-	s, ok := w.Cfg.seat(callsign)
-	if !ok || s.Session == "" {
+	s, backend, managed := w.lookupSeat(ctx, callsign)
+	if s.Session == "" {
 		return ModelResult{}, ErrUnknownSeat
+	}
+	if w.Screens == nil {
+		return ModelResult{}, ErrNoScreens
 	}
 	prof := w.profile(ctx, s)
 	approved := false
@@ -290,22 +378,31 @@ func (w *Watcher) SetModel(ctx context.Context, callsign, family string) (ModelR
 	if !approved {
 		return ModelResult{}, seat.ErrModelNotApproved
 	}
-	if w.seatBusy(callsign) {
+	if w.seatBusy(ctx, callsign, s, backend, managed, prof) {
 		return ModelResult{}, ErrSeatBusy
 	}
 	res, err := w.Screens.SetModel(ctx, s.Session, prof, family)
 	if err != nil {
 		return ModelResult{}, err
 	}
+	if managed && w.Store != nil && backend != "" {
+		if err := w.labelSeatBackend(ctx, backend, s.Profile, family); err != nil {
+			return ModelResult{}, err
+		}
+	}
 	return ModelResult{Callsign: callsign, Family: family, Banner: res.Banner, Steps: res.Steps, Attempts: res.Attempts}, nil
 }
 
 // CurrentModel reports the seat's banner and the approved family its entry names, from a
-// capture only (it types nothing). ErrUnknownSeat when there is no such seat or session.
+// capture only (it types nothing). It resolves the seat from agentflow's seats table first,
+// then the coordinator's seat list. ErrUnknownSeat when there is no such seat or session.
 func (w *Watcher) CurrentModel(ctx context.Context, callsign string) (banner, family string, err error) {
-	s, ok := w.Cfg.seat(callsign)
-	if !ok || s.Session == "" {
+	s, _, _ := w.lookupSeat(ctx, callsign)
+	if s.Session == "" {
 		return "", "", ErrUnknownSeat
+	}
+	if w.Screens == nil {
+		return "", "", ErrNoScreens
 	}
 	return w.Screens.CurrentModel(ctx, s.Session, w.profile(ctx, s))
 }

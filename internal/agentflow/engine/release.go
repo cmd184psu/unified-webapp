@@ -306,12 +306,6 @@ func (e *Engine) completeRelease(ctx context.Context, p store.Project, ef model.
 			return false, nil
 		}
 	}
-	// Release notes (D11) travel with the code: write them to the integration
-	// branch before the candidate is prepared, so they are part of the merged
-	// tree and are present for release review.
-	if err := e.writeReleaseNotes(ctx, p, ef); err != nil {
-		return false, err
-	}
 	plan.Candidate, err = g.PrepareRelease(ctx, p.RepoPath, plan.Branch, plan.SourceBranch)
 	switch {
 	case errors.Is(err, gitsvc.ErrReleaseConflict):
@@ -388,11 +382,6 @@ func (e *Engine) advancePreparedRelease(ctx context.Context, p store.Project, ef
 		return block("Release verification did not pass. See stage " + strconv.FormatInt(verified.ID, 10) + " for details.")
 	}
 	if reviewRetry(reviews) {
-		// Release notes (D11) must be committed before the review stage is
-		// submitted, and never after cleanup removed the branch.
-		if err := e.writeReleaseNotes(ctx, p, ef); err != nil {
-			return false, err
-		}
 		pick, availableLater, err := e.pickReleaseReviewer(ctx, p, ef.ID, avoidTried(reviews))
 		if err != nil {
 			return false, err

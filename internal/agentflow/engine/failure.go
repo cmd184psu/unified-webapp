@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -402,15 +403,31 @@ func skipQueueSeats(v *view, failed string) {
 	}
 }
 
+// failedBackends are the backends a retry of last stays away from: the one that just failed,
+// then every other one that has failed this role in this attempt. A cancel is not a failure of
+// the backend, so an earlier one does not count; the last stage's backend is always listed.
+func failedBackends(stages []model.Stage, last model.Stage) []string {
+	failed := []string{last.Backend}
+	for _, st := range stages {
+		if st.Role == last.Role && strings.HasPrefix(st.Outcome, "infra:") && st.Outcome != OutcomeInfraCancel &&
+			!slices.Contains(failed, st.Backend) {
+			failed = append(failed, st.Backend)
+		}
+	}
+	return failed
+}
+
 // resubmitModel reports whether an eligible candidate was admitted.
 func (e *Engine) resubmitModel(ctx context.Context, c *chain, last model.Stage, charge bool) (bool, error) {
-	pick := func(avoid string, skipModel bool) (Pick, string, error) {
+	pick := func(avoid []string, skipModel bool) (Pick, string, error) {
 		v, err := e.newView(ctx)
 		if err != nil {
 			return Pick{}, "", err
 		}
-		if avoid != "" {
-			v.down[avoid] = true // like a backend in cooldown: try the others first
+		for _, name := range avoid {
+			if name != "" {
+				v.down[name] = true // like a backend in cooldown: try the others first
+			}
 		}
 		if last.Outcome == OutcomeInfraContext {
 			skipQueueSeats(v, last.Backend)
@@ -438,12 +455,16 @@ func (e *Engine) resubmitModel(ctx context.Context, c *chain, last model.Stage, 
 		pk, why := pickWorker(v, c.proj, nil, 0, e.workerRequirements(c.proj.Slug, c.eff.ID, c.task))
 		return pk, why, nil
 	}
-	pk, why, err := pick(last.Backend, true)
-	if err == nil && why != "" {
-		pk, why, err = pick("", true) // nowhere else to go: try the same backend again
+	failed := failedBackends(c.stages, last)
+	pk, why, err := pick(failed, true)
+	if err == nil && why != "" && len(failed) > 1 {
+		pk, why, err = pick([]string{last.Backend}, true) // only failed ones left: avoid just the last
 	}
 	if err == nil && why != "" {
-		pk, why, err = pick("", false) // no other model could serve: let the same one try again
+		pk, why, err = pick(nil, true) // nowhere else to go: try the same backend again
+	}
+	if err == nil && why != "" {
+		pk, why, err = pick(nil, false) // no other model could serve: let the same one try again
 	}
 	if err != nil {
 		return false, err
