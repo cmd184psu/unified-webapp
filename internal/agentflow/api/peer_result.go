@@ -498,7 +498,7 @@ func (a *API) pullPeerResult(ctx context.Context, d store.PeerResultDelegation) 
 		if err := s.RecordPeerResult(ctx, b, ev, store.PeerResultReviewed, time.Now()); err != nil {
 			return err
 		}
-		return s.RecordPeerResult(ctx, b, ev, store.PeerResultReceived, time.Now())
+		return a.peerResultReceived(ctx, b, ev)
 	}
 	p, key, c, err := a.peerResultClient(ctx, d)
 	if err != nil {
@@ -537,7 +537,18 @@ func (a *API) pullPeerResult(ctx context.Context, d store.PeerResultDelegation) 
 	if err != nil || !allowed {
 		return errors.Join(err, store.ErrConflict)
 	}
-	return s.RecordPeerResult(ctx, b, ev, store.PeerResultReceived, time.Now())
+	return a.peerResultReceived(ctx, b, ev)
+}
+
+// peerResultReceived records that a result is here and has the engine merge it now, not on its next round.
+func (a *API) peerResultReceived(ctx context.Context, b store.PeerResultBinding, ev store.PeerResultEvidenceID) error {
+	if err := a.deps.Store.RecordPeerResult(ctx, b, ev, store.PeerResultReceived, time.Now()); err != nil {
+		return err
+	}
+	if a.deps.Engine != nil {
+		a.deps.Engine.Wake()
+	}
+	return nil
 }
 
 func (a *API) importPeerResult(ctx context.Context, d store.PeerResultDelegation, b store.PeerResultBinding,

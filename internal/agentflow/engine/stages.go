@@ -217,6 +217,9 @@ func (e *Engine) engineStage(ctx context.Context, rc golane.RunContext, st model
 // after the status is written: the notice sent when a stage's outcome is
 // stored comes earlier, so a view that refetches on it still sees the old
 // status.
+// Wake has the engine look for work now instead of on its next round.
+func (e *Engine) Wake() { e.changed() }
+
 func (e *Engine) changed() {
 	if e.deps.Kick != nil {
 		e.deps.Kick()

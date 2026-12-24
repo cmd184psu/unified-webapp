@@ -24,34 +24,46 @@ func peerResultPrompt(r store.PeerResult) string {
 // ActiveEffort. The stage reference is durable, so a restart can finish a
 // successful merge or replay a lost stage without creating a second result.
 func (e *Engine) advancePeerResults(ctx context.Context) (bool, error) {
-	s := e.deps.Store
-	rows, err := s.PendingPeerResults(ctx, 24)
+	rows, err := e.deps.Store.PendingPeerResults(ctx, 24)
 	if err != nil {
 		return false, err
 	}
-	returning, err := s.ReturningEfforts(ctx)
-	if err != nil || len(rows)+len(returning) == 0 {
-		return false, err
-	}
-	hold, err := s.ServiceHold(ctx)
-	if err != nil {
-		return false, err
-	}
-	canStart := !hold.Active && !e.DiskLow(ctx)
 	var changed bool
 	var errs []error
-	for _, r := range rows {
-		did, err := e.advancePeerResult(ctx, r, canStart)
-		changed = changed || did
-		errs = append(errs, err)
-	}
-	if canStart {
-		for _, d := range returning {
-			changed = true
-			errs = append(errs, e.takeHome(ctx, d))
+	if len(rows) > 0 {
+		canStart, err := e.mayStartPeerWork(ctx)
+		if err != nil {
+			return false, err
+		}
+		for _, r := range rows {
+			did, err := e.advancePeerResult(ctx, r, canStart)
+			changed = changed || did
+			errs = append(errs, err)
 		}
 	}
-	return changed, errors.Join(errs...)
+	home, err := e.takeEffortsHome(ctx)
+	return changed || home, errors.Join(append(errs, err)...)
+}
+
+func (e *Engine) mayStartPeerWork(ctx context.Context) (bool, error) {
+	hold, err := e.deps.Store.ServiceHold(ctx)
+	return err == nil && !hold.Active && !e.DiskLow(ctx), err
+}
+
+// takeEffortsHome ends the moves whose result is merged here.
+func (e *Engine) takeEffortsHome(ctx context.Context) (bool, error) {
+	returning, err := e.deps.Store.ReturningEfforts(ctx)
+	if err != nil || len(returning) == 0 {
+		return false, err
+	}
+	if ok, err := e.mayStartPeerWork(ctx); err != nil || !ok {
+		return false, err
+	}
+	var errs []error
+	for _, d := range returning {
+		errs = append(errs, e.takeHome(ctx, d))
+	}
+	return true, errors.Join(errs...)
 }
 
 // takeHome makes an effort that another node has built this node's own again and starts it, so that it gets
