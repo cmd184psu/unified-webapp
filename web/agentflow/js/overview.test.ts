@@ -181,6 +181,17 @@ test('F1: the overview polls while a project effort is running and stops once no
   stop();
 });
 
+test('an active release blockage is visible from the overview', async () => {
+  const active = proj('alpha').effort!;
+  const t = harness([proj('alpha', { effort: { ...active, release: { state: 'blocked', branch: 'release/test', reason: 'Branch moved' } } })]);
+  const stop = t.ov.mount();
+  await flush();
+  const card = findAll(t.host, (e) => e.getAttribute('data-role') === 'git-commands')[0];
+  ok(card.textContent.includes('Branch moved') && card.textContent.includes('release/test'), card.textContent);
+  eq(findAll(card, (e) => e.getAttribute('data-action') === 'copy-command').length, 0);
+  stop();
+});
+
 test('F3: a project whose newest effort is complete shows the Ready to merge card with copyable commands', async () => {
   const t = harness([proj('alpha', { effort: null, current: [], progress: {} })]);
   t.efforts.push({ ...proj('x').effort!, id: 3, title: 'Done thing', status: 'complete', integration_branch: 'agentflow/effort-3' });
@@ -207,6 +218,13 @@ test('F4: the health banner is hidden when ok and shows the server message when 
   ok(host.hasAttribute('hidden'), 'hidden when ok');
   eq(healthMessage(hl), '');
   stop();
+});
+
+test('the health banner warns while a project allows same-family review', () => {
+  const hl: Health = { status: 'ok', opencode: { status: 'ok' }, same_family_review: ['smoke-hello'] };
+  ok(healthMessage(hl).includes('same-family review is allowed for smoke-hello'), healthMessage(hl));
+  eq(healthMessage({ status: 'ok', opencode: { status: 'ok' }, same_family_review: [] }), '');
+  ok(healthMessage({ ...hl, status: 'degraded' }).includes('degraded') && healthMessage({ ...hl, status: 'degraded' }).includes('same-family'), 'both messages');
 });
 
 
@@ -297,6 +315,56 @@ test('a declined or failed drop re-reads the list and keeps the projects', async
   await flush();
   ok(t.listCalls() > before, 'refetched');
   ok(t.host.textContent.includes('alpha'), 'still listed');
+  stop();
+});
+
+test('AC6: a running stage renders role, backend, model, elapsed time and indicator; a finished stage does not', async () => {
+  const running = proj('alpha', { current: [{ task: 't1', attempt: 1, stage: 1, role: 'worker', backend: 'bk', model: 'm1', state: 'running', started: Date.now() - 5000 } as any] });
+  const t = harness([running]);
+  const stop = t.ov.mount();
+  await flush();
+  const stage = findAll(t.host, (e) => e.getAttribute('data-role') === 'stage-status')[0];
+  ok(stage.textContent.includes('worker'), 'role');
+  ok(stage.textContent.includes('bk'), 'backend');
+  ok(stage.textContent.includes('m1'), 'model');
+  ok(findAll(stage, (e) => e.getAttribute('data-role') === 'working-indicator').length === 1, 'indicator');
+  ok(findAll(stage, (e) => e.getAttribute('data-role') === 'elapsed').length === 1, 'elapsed');
+  stop();
+});
+
+test('AC6: an unchanged stage past stall_minutes renders the stalled style', async () => {
+  const old = Date.now() - 20 * 60 * 1000;
+  const p = proj('alpha', { current: [{ task: 't1', attempt: 1, stage: 1, role: 'worker', backend: 'bk', model: 'm1', state: 'running', started: old } as any], stall_minutes: 10 } as any);
+  const t = harness([p]);
+  const stop = t.ov.mount();
+  await flush();
+  const stage = findAll(t.host, (e) => e.getAttribute('data-role') === 'stage-status')[0];
+  ok(stage.className.includes('stalled'), 'stalled style: ' + stage.className);
+  stop();
+});
+
+// UNIFIED-180: an effort whose task is halted still has status "running"; the row now says that
+// something needs the owner, and what.
+test('a project whose effort needs the owner says so next to its status, with the reason on hover', async () => {
+  const base = proj('alpha').effort!;
+  const stuck = proj('alpha', { effort: { ...base, needs_attention: true, attention: [{ project: 'alpha', effort: 1, task: 'T001', kind: 'task_halted', message: 'T001 "Add tooltip" is stuck', since: 0 }] } as never });
+  const t = harness([stuck, proj('beta')]);
+  const stop = t.ov.mount();
+  await flush();
+  const badges = findAll(t.host, (e) => e.getAttribute('data-role') === 'needs-attention');
+  eq(badges.length, 1, 'only the project with a halted task has the badge');
+  ok(badges[0].textContent.includes('needs attention'), badges[0].textContent);
+  ok((badges[0].getAttribute('title') ?? '').includes('T001 "Add tooltip" is stuck'), 'reason: ' + badges[0].getAttribute('title'));
+  ok(t.host.textContent.includes('Effort alpha · running'), 'the status text is still there');
+  stop();
+});
+
+test('an effort with nothing wrong has no needs-attention badge', async () => {
+  const base = proj('alpha').effort!;
+  const t = harness([proj('alpha', { effort: { ...base, needs_attention: false } as never })]);
+  const stop = t.ov.mount();
+  await flush();
+  eq(findAll(t.host, (e) => e.getAttribute('data-role') === 'needs-attention').length, 0);
   stop();
 });
 

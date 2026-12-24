@@ -166,14 +166,7 @@ func (p processor) run(ctx context.Context, rc golane.RunContext, job downloadPa
 		outputFile = out
 	}
 
-	_ = p.hist.Record(history.Entry{
-		URL:        job.URL,
-		OutputFile: outputFile,
-		ShowName:   show,
-		Mode:       job.Mode,
-	})
-
-	return downloadResult{OutputFile: outputFile, ShowName: show, EpisodeTitle: title}, nil
+	return finishDownload(p.hist, job, downloadResult{OutputFile: outputFile, ShowName: show, EpisodeTitle: title})
 }
 
 // simulateSteps/simulateStepDelay give a ~30s run: long enough to watch
@@ -220,14 +213,65 @@ func (p processor) runSimulated(ctx context.Context, rc golane.RunContext, job d
 		return nil, err
 	}
 
-	_ = p.hist.Record(history.Entry{
-		URL:        job.URL,
-		OutputFile: out,
-		ShowName:   show,
-		Mode:       job.Mode,
-	})
+	return finishDownload(p.hist, job, downloadResult{OutputFile: out, ShowName: show, EpisodeTitle: title})
+}
 
-	return downloadResult{OutputFile: out, ShowName: show, EpisodeTitle: title}, nil
+// historyFailurePrefix identifies a failed completion in the persisted job error.
+const historyFailurePrefix = "history persistence failed: "
+
+type historyFailure struct {
+	Job    downloadPayload `json:"job"`
+	Result downloadResult  `json:"result"`
+	Error  string          `json:"error"`
+}
+
+func finishDownload(hist *history.Log, job downloadPayload, result downloadResult) (downloadResult, error) {
+	result, err := completeDownload(hist, job, result)
+	if err == nil {
+		return result, nil
+	}
+	data, marshalErr := json.Marshal(historyFailure{Job: job, Result: result, Error: err.Error()})
+	if marshalErr != nil {
+		return result, err
+	}
+	return result, errors.New(historyFailurePrefix + string(data))
+}
+
+func parseHistoryFailure(message string) (historyFailure, bool) {
+	var failure historyFailure
+	if !strings.HasPrefix(message, historyFailurePrefix) || json.Unmarshal([]byte(strings.TrimPrefix(message, historyFailurePrefix)), &failure) != nil || failure.Job.URL == "" || failure.Result.OutputFile == "" {
+		return historyFailure{}, false
+	}
+	return failure, true
+}
+
+// handleHistoryRetry persists the completed result without rerunning the job.
+func handleHistoryRetry(lane golane.Lane, hist *history.Log) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		job, err := lane.Get(r.URL.Query().Get("id"))
+		if errors.Is(err, golane.ErrNotFound) {
+			http.Error(w, "job not found", http.StatusNotFound)
+			return
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		failure, ok := parseHistoryFailure(job.Error)
+		if job.Status != "failed" || !ok {
+			http.Error(w, "job has no history failure", http.StatusConflict)
+			return
+		}
+		if _, err := completeDownload(hist, failure.Job, failure.Result); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
 }
 
 // ytdlpError returns the execution error the worker records (D5 Fix 1): when
@@ -345,6 +389,7 @@ type jobJSON struct {
 	CreatedAt    time.Time     `json:"created_at"`
 	StartedAt    *time.Time    `json:"started_at"`
 	FinishedAt   *time.Time    `json:"finished_at"`
+	HistoryRetry bool          `json:"history_retry,omitempty"`
 }
 
 func toJobJSON(j golane.Job) jobJSON {
@@ -368,6 +413,13 @@ func toJobJSON(j golane.Job) jobJSON {
 	}
 	if j.Progress != nil {
 		jj.Progress = &progressJSON{Pct: j.Progress.Pct, Label: j.Progress.Label}
+	}
+	if failure, ok := parseHistoryFailure(j.Error); j.Status == "failed" && ok {
+		jj.OutputFile = failure.Result.OutputFile
+		jj.ShowName = failure.Result.ShowName
+		jj.EpisodeTitle = failure.Result.EpisodeTitle
+		jj.Error = failure.Error
+		jj.HistoryRetry = true
 	}
 	// Result fields win when a successful execution recorded them.
 	if len(j.Result) > 0 {

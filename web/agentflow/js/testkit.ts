@@ -83,6 +83,10 @@ export class FakeEl {
     c.parentNode = null;
     return c;
   }
+  /** remove detaches the element from its parent, as in a browser. */
+  remove(): void {
+    this.parentNode?.removeChild(this);
+  }
   setAttribute(k: string, v: string): void {
     this.attrs.set(k, v);
   }
@@ -98,6 +102,9 @@ export class FakeEl {
   }
   addEventListener(type: string, fn: (ev: unknown) => void): void {
     this.listeners.set(type, [...(this.listeners.get(type) ?? []), fn]);
+  }
+  removeEventListener(type: string, fn: (ev: unknown) => void): void {
+    this.listeners.set(type, (this.listeners.get(type) ?? []).filter((f) => f !== fn));
   }
   /** click dispatches a click and returns once the listeners ran. */
   click(): void {
@@ -121,6 +128,26 @@ export function installFakeDom(): void {
     writable: true,
     configurable: true,
   });
+}
+
+/** modalStub installs the fake document body the shared modal needs and returns a restore function. */
+export function modalStub(): { body: FakeEl; restore: () => void } {
+  const prevBody = (document as unknown as { body: FakeEl }).body;
+  const prevAdd = (document as unknown as { addEventListener: unknown }).addEventListener;
+  const prevRemove = (document as unknown as { removeEventListener: unknown }).removeEventListener;
+  const prevQsa = (FakeEl.prototype as unknown as { querySelectorAll: unknown }).querySelectorAll;
+  const body = new FakeEl('BODY');
+  (document as unknown as { body: FakeEl }).body = body;
+  (document as unknown as { addEventListener: () => void }).addEventListener = () => {};
+  (document as unknown as { removeEventListener: () => void }).removeEventListener = () => {};
+  (FakeEl.prototype as unknown as { querySelectorAll: () => FakeEl[] }).querySelectorAll = () => [];
+  const restore = (): void => {
+    (document as unknown as { body: FakeEl }).body = prevBody;
+    (document as unknown as { addEventListener: unknown }).addEventListener = prevAdd;
+    (document as unknown as { removeEventListener: unknown }).removeEventListener = prevRemove;
+    (FakeEl.prototype as unknown as { querySelectorAll: unknown }).querySelectorAll = prevQsa;
+  };
+  return { body, restore };
 }
 
 /** descendants lists every element under root, depth first. */

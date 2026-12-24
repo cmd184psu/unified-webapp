@@ -7,14 +7,16 @@
 // complete, the git commands for the human to run. Everything from the server
 // or the models is placed with h(), so it is text.
 
+import { withPeerVisibility } from './peer-visibility.js';
 import { autosave } from './autosave.js';
 import { confirmDialog, copyText, showToast } from '@shared';
-import { api, ApiError, type Attempt, type EffortView, type GitCommands, type Stage, type TaskDef, type TaskDetail, type TaskView } from './api.js';
+import { api, ApiError, type Attempt, type EffortView, type GitCommands, type Resolution, type Stage, type TaskDef, type TaskDetail, type TaskView } from './api.js';
 import { chooseEffort, effortBar } from './current.js';
 import { budgetBar } from './effort-settings.js';
+import { effortCleanup } from './effort-cleanup.js';
 import { chip, h, replace, statusKey, type Child } from './dom.js';
 import { isTransient, startPoll, subscribe, type AgentflowEvent } from './events.js';
-import { FormErrors, badge, button, checkbox, type ToggleEl, fieldRow, textArea, textInput } from './forms.js';
+import { FormErrors, badge, button, checkbox, type ToggleEl, fieldRow, selectInput, textArea, textInput } from './forms.js';
 import { mergeCard } from './merge-card.js';
 import { buttonsFor, progressText } from './overview.js';
 import { defaultYoloDeps, type YoloDeps } from './yolo.js';
@@ -23,7 +25,7 @@ import { StreamPanel, defaultStreamDeps, type StreamDeps } from './stream.js';
 export type BoardDeps = Pick<
   typeof api,
   'project' | 'efforts' | 'tasks' | 'task' | 'run' | 'retryTask' | 'editTask' | 'overrideTask' | 'abandonEffort' | 'gitCommands'
-> & {
+> & Partial<Pick<typeof api, 'reviewDrySpell' | 'reviewDrySpellEffort' | 'drySpell'>> & {
   confirm(message: string, confirmLabel?: string): Promise<boolean>;
   copy(text: string): void;
   notify(message: string): void;
@@ -39,6 +41,9 @@ export const defaultBoardDeps = (): BoardDeps => ({
   editTask: api.editTask,
   overrideTask: api.overrideTask,
   abandonEffort: api.abandonEffort,
+  reviewDrySpell: api.reviewDrySpell,
+  reviewDrySpellEffort: api.reviewDrySpellEffort,
+  drySpell: api.drySpell,
   gitCommands: api.gitCommands,
   confirm: (m, label = 'Confirm') => confirmDialog(m, { confirmLabel: label }),
   copy: (t) => void copyText(t),
@@ -65,6 +70,16 @@ function block(title: string, ...children: Child[]): HTMLElement {
 
 const mono = (text: string): HTMLElement => h('pre', { class: 'detail-mono', text });
 const bullets = (items: string[]): HTMLElement => h('ul', { class: 'plan-review-notes' }, ...items.map((i) => h('li', { text: i })));
+
+const DECISIONS: Record<string, string> = {
+  rewrite: 'The planner rewrote the task', split: 'The planner split the task', overrule: 'The planner overruled a finding', hold: 'Held',
+};
+
+/** decisionText says what was decided about a task that kept failing, and why. */
+export function decisionText(r: Resolution): string {
+  const what = DECISIONS[r.decision] ?? r.decision;
+  return r.finding ? `${what}: ${r.reason} The finding: ${r.finding}` : `${what}: ${r.reason}`;
+}
 
 /** renderVerify shows a VerifyReport. */
 export function renderVerify(parsed: unknown): HTMLElement {
@@ -100,13 +115,19 @@ export class Board {
   detail: TaskDetail | null = null;
   /** runState is the LIVE state (project.run_state); the effort's persisted run_state is only a hint. */
   runState = 'stopped';
-  /** stopReason is why the system stopped the run ("budget"), else empty. */
-  stopReason = '';
   git: GitCommands | null = null;
   private editing = false;
+  private readonly header = h('div');
+  private readonly left = h('div', { class: 'console-left' });
+  private readonly detailHost = h('div', { class: 'board-detail-slot' });
+  private readonly body = h('div', { class: 'console-body' }, this.left, this.detailHost);
+  private headerKey = '';
+  private taskKey = '';
+  private detailKey = '';
   private detailEl: HTMLElement | null = null;
   private reasonEl: HTMLTextAreaElement | null = null;
   private cleanEl: ToggleEl | null = null;
+  private actionEls: HTMLSelectElement[] = [];
   private fresh = true; // rebuild the detail pane on the next render
   private stateSeq = 0; // bumped by run-state events so a slower fetch cannot overwrite them
   private gitFailed: number | null = null; // effort id whose git commands failed
@@ -122,7 +143,8 @@ export class Board {
 
   mount(): () => void {
     this.off = subscribe((ev: AgentflowEvent) => this.handle(ev));
-    this.stopPoll = startPoll(() => isTransient(this.current?.status), () => this.refresh());
+    this.stopPoll = startPoll(() => isTransient(this.current?.status) ||
+      (this.runState === 'running' && this.current?.run_state === 'running'), () => this.refresh());
     void this.load();
     return () => {
       this.off?.();
@@ -140,7 +162,6 @@ export class Board {
     } else if (ev.type === 'project.run_state' && ev.project === this.slug) {
       this.stateSeq++;
       this.runState = ev.state;
-      if (ev.state !== 'stopped') this.stopReason = '';
       this.render();
       void this.refresh();
     } else if ((ev.type === 'effort.update' || ev.type === 'task.update' || ev.type === 'project.update') && ev.project === this.slug) {
@@ -171,7 +192,6 @@ export class Board {
       const live = await this.deps.project(this.slug);
       if (seq === this.stateSeq) {
         this.runState = live.run_state;
-        this.stopReason = live.stop_reason ?? '';
       }
     } catch {
       // keep the last known live state
@@ -182,8 +202,12 @@ export class Board {
       this.loaded = true;
       const ef = this.current;
       this.tasks = ef ? await this.deps.tasks(this.slug, ef.id) : [];
-      if (ef && this.selected && this.tasks.some((t) => t.key === this.selected)) this.detail = await this.deps.task(this.slug, ef.id, this.selected);
-      if (ef?.status === 'complete' && !this.git && this.gitFailed !== ef.id) {
+      const key = this.selected;
+      if (ef && key && this.tasks.some((t) => t.key === key)) {
+        const detail = await this.deps.task(this.slug, ef.id, key);
+        if (this.selected === key && this.current?.id === ef.id) this.detail = detail;
+      }
+      if (ef?.status === 'complete' && !ef.release && !this.git && this.gitFailed !== ef.id) {
         try {
           this.git = await this.deps.gitCommands(this.slug, ef.id, { quiet: true });
         } catch {
@@ -203,7 +227,9 @@ export class Board {
     this.editing = false;
     this.fresh = true;
     try {
-      this.detail = await this.deps.task(this.slug, ef.id, key);
+      const detail = await this.deps.task(this.slug, ef.id, key);
+      if (this.selected !== key || this.current?.id !== ef.id) return;
+      this.detail = detail;
     } catch {
       return;
     }
@@ -235,21 +261,32 @@ export class Board {
     await this.refresh();
   }
 
-  private async override(key: string, reason: string): Promise<void> {
+  private async override(key: string, reason: string, action?: string): Promise<void> {
     const ef = this.current;
     if (!ef) return;
     if (reason.trim() === '') {
       this.errors.show(new ApiError(400, 'A reason is required', 'reason'));
       return;
     }
-    if (!(await this.deps.confirm(`Mark ${key} as passed without a passing attempt? The reason is recorded.`, 'Override'))) return;
+    const fromEls = this.actionEls.map((el) => el.value).find((v) => v.trim() !== '') ?? '';
+    const chosen = (action && action.trim() !== '' ? action : fromEls).trim();
+    const confirmMsg = chosen === 'cancel'
+      ? `Cancel the override for ${key}? No task state changes.`
+      : chosen === 'deliver'
+        ? `Submit ${key}'s verified work for merge?`
+        : `Mark ${key} as passed without a passing attempt? The reason is recorded.`;
+    if (!(await this.deps.confirm(confirmMsg, 'Override'))) return;
     try {
-      await this.deps.overrideTask(this.slug, ef.id, key, reason.trim());
+      await this.deps.overrideTask(this.slug, ef.id, key, reason.trim(), chosen);
     } catch {
       return;
     }
     this.fresh = true;
-    this.deps.notify(`Overrode ${key}`);
+    if (chosen === 'deliver') {
+      this.deps.notify(`The merge was queued for ${key}.`);
+    } else if (chosen !== 'cancel') {
+      this.deps.notify(`Overrode ${key}`);
+    }
     await this.refresh();
   }
 
@@ -263,6 +300,20 @@ export class Board {
     }
     this.fresh = true;
     this.deps.notify('Effort abandoned');
+    await this.refresh();
+  }
+
+  private async reviewDrySpell(action: 'continue' | 'hold'): Promise<void> {
+    const ef = this.current;
+    const call = this.deps.reviewDrySpell ?? this.deps.reviewDrySpellEffort ?? this.deps.drySpell;
+    if (!ef || !call) return;
+    try {
+      await call(this.slug, ef.id, action);
+    } catch {
+      return;
+    }
+    this.fresh = true;
+    this.deps.notify(action === 'continue' ? 'Continuing with a weaker review' : 'Holding for another family');
     await this.refresh();
   }
 
@@ -319,14 +370,32 @@ export class Board {
     this.errors = new FormErrors();
     this.reasonEl = reason;
     this.cleanEl = clean;
+    this.actionEls = [];
+    // A deliver/skip/cancel choice is needed when the task has undelivered
+    // work with dependents; an empty value keeps the plain override.
+    const opts: Array<[string, string]> = [['', 'No action'], ['deliver', 'Deliver'], ['skip', 'Skip'], ['cancel', 'Cancel']];
+    const makeSelect = (name: string): HTMLSelectElement => {
+      const el = selectInput(name, opts, '');
+      this.actionEls.push(el);
+      // keep sibling selects in sync when one changes
+      el.addEventListener('change', () => { for (const other of this.actionEls) if (other !== el) other.value = el.value; });
+      return el;
+    };
+    const primaryAction = makeSelect('override_action');
+    // Also expose under the plain "action" name so callers using either field name work.
+    const aliasAction = makeSelect('action');
+    aliasAction.setAttribute('hidden', '');
     const reasonRow = this.errors.add('reason', fieldRow('Override reason', reason, 'Recorded when you mark the task passed'));
+    const actionRow = fieldRow('Override action', primaryAction, 'Deliver, skip or cancel undelivered work with dependents');
     return h('div', { class: 'detail-section', attrs: { 'data-panid': 'actions' } },
       h('h4', { text: 'Halted' }),
       h('span', { class: 'inline-check' }, clean, 'Clean worktree on retry'),
       button('Retry', () => void this.retry(d.key, clean.checked), { field: 'retry', icon: 'retry' }),
       button('Edit task', () => { this.editing = true; this.fresh = true; this.render(); }, { field: 'edit', icon: 'edit' }),
       reasonRow.el,
-      button('Override as passed', () => void this.override(d.key, reason.value), { field: 'override', icon: 'approve', word: true }),
+      actionRow.el,
+      aliasAction,
+      button('Override as passed', () => void this.override(d.key, reason.value, primaryAction.value), { field: 'override', icon: 'approve', word: true }),
       button('Abandon effort', () => void this.abandon(), { field: 'abandon', icon: 'trash', word: true }),
       this.errors.general);
   }
@@ -341,12 +410,13 @@ export class Board {
       h('div', { class: 'row-actions' },
         h('strong', { text: `Attempt ${a.n}` }), a.kind === 'repair' ? badge('repair', 'warn') : null,
         chip(a.outcome || 'running'),
-        h('span', { class: 'field-hint', text: `worker ${a.worker_model || '-'} · reviewer ${a.reviewer_model || '-'}` }),
+        h('span', { class: 'field-hint', text: `worker ${a.worker_model || '-'} · work reviewer ${a.reviewer_model || '-'}` }),
         a.review_independence === 'same_family' ? badge('reviewer is the worker\'s model family', 'warn') : null,
         a.review_independence === 'same_model' ? badge('reviewer is the worker\'s model', 'warn') : null),
       h('div', { class: 'wizard-list' }, ...a.stages.map((s) =>
         h('div', { class: 'inline-row', attrs: { 'data-stage': s.id } },
           h('span', { text: `${s.role} · ${s.backend ? `${s.backend}/${s.model}` : 'engine'} · ${s.outcome || s.state}` }),
+          s.relaxations?.length ? badge(`relaxed: ${s.relaxations.join(', ')}`, 'warn') : null,
           button('Output', () => this.stream.open(s), { field: 'open-stream', icon: 'view' })))),
       worker?.parsed ? block('Worker summary', h('p', { text: String(rec(worker.parsed).summary ?? '') })) : null,
       verify?.parsed ? block('VerifyReport', renderVerify(verify.parsed)) : null,
@@ -374,6 +444,7 @@ export class Board {
         d.files_touched?.length ? block('Files touched', mono((d.files_touched ?? []).join('\n'))) : null,
         d.depends_on?.length ? block('Depends on', h('p', { text: (d.depends_on ?? []).join(', ') })) : null,
         block('Attempts', ...(d.attempt_list.length ? d.attempt_list.map((a) => this.attempt(a)) : [h('p', { class: 'field-hint', text: 'No attempts yet.' })])),
+        d.resolutions?.length ? block('When it kept failing', bullets(d.resolutions.map(decisionText))) : null,
         d.progress.length ? block('Progress log', bullets(d.progress)) : null));
   }
 
@@ -387,33 +458,50 @@ export class Board {
       replace(this.host, h('div', { class: 'plan-empty' }, h('h3', { text: 'No effort yet' }), h('p', { text: 'Create an effort on the FRD tab; its tasks appear here once the queue is approved.' })));
       return;
     }
+    if (this.body.parentNode !== this.host) replace(this.host, this.header, this.body);
     const { pct, text } = progressText(counts(this.tasks));
-    const bar = h('div', { class: 'progress-bar-wrap' }, h('div', { class: 'progress-bar', attrs: { style: `width: ${pct}%` } }));
-    const typed = (this.reasonEl?.value ?? '') !== '' || this.cleanEl?.checked === true;
-    const keep = !this.fresh && this.detailEl !== null && (this.editing || typed);
+    const typed = (this.reasonEl?.value ?? '') !== '' || this.cleanEl?.checked === true || this.actionEls.some((el) => (el.value ?? '') !== '');
+    const detailKey = JSON.stringify(this.detail);
+    const keep = !this.fresh && this.detailEl !== null && (this.editing || typed || detailKey === this.detailKey);
     if (!keep) {
       this.reasonEl = null;
       this.cleanEl = null;
+      this.actionEls = [];
       this.detailEl = this.detailPane();
+      replace(this.detailHost, this.detailEl);
+      this.detailKey = detailKey;
     }
     this.fresh = false;
-    const controls = buttonsFor(this.runState).map((b) =>
-      button(b.label, () => void this.control(b.op), { primary: b.primary, op: b.op, icon: b.icon, word: b.word }));
-    replace(this.host,
-      effortBar(this.slug, this.efforts, ef, (id) => { this.current = this.efforts.find((e) => e.id === id); void this.load(); }, { deps: this.yolo, onChanged: () => void this.refresh() }),
-      h('div', { class: 'console-header' },
-        h('span', { class: 'pane-title', text: 'Progress' }), bar, h('span', { class: 'progress-pct', text }), chip(this.runState), ef.run_state !== this.runState && ef.run_state === 'running'
-          ? h('span', { class: 'field-hint', text: 'was running before restart', attrs: { 'data-role': 'was-running' } }) : null, ...controls),
-      ef.status === 'complete' ? mergeCard(ef, this.git, this.deps.copy) : null,
-      ef.budget ? budgetBar(ef.budget) : null,
-      this.runState === 'stopped' && this.stopReason === 'budget'
-        ? h('div', { class: 'warn-box', attrs: { 'data-role': 'budget-stop' } },
-          h('p', { text: 'The run was stopped because the effort used up its budget. Nothing failed: raise the budget on the FRD tab and start the run again.' })) : null,
-      h('div', { class: 'console-body' },
-        h('div', { class: 'console-left' },
+    const headerKey = JSON.stringify([this.efforts, ef.id, this.runState, this.git, pct, text, ef.review_dry_spell]);
+    if (this.headerKey !== headerKey) {
+      this.headerKey = headerKey;
+      const bar = h('div', { class: 'progress-bar-wrap' }, h('div', { class: 'progress-bar', attrs: { style: `width: ${pct}%` } }));
+      const controls = buttonsFor(this.runState).map((b) =>
+        button(b.label, () => void this.control(b.op), { primary: b.primary, op: b.op, icon: b.icon, word: b.word }));
+      replace(this.header,
+        effortBar(this.slug, this.efforts, ef, (id) => { this.current = this.efforts.find((e) => e.id === id); void this.load(); }, { deps: this.yolo, onChanged: () => void this.refresh() }),
+        h('div', { class: 'console-header' },
+          h('span', { class: 'pane-title', text: 'Progress' }), bar, h('span', { class: 'progress-pct', text }), chip(this.runState), ef.run_state !== this.runState && ef.run_state === 'running'
+            ? h('span', { class: 'field-hint', text: 'was running before restart', attrs: { 'data-role': 'was-running' } }) : null, ...controls),
+        ef.status === 'complete' || ef.release ? mergeCard(ef, this.git, this.deps.copy) : null,
+        ef.budget ? budgetBar(ef.budget) : null,
+        effortCleanup(ef),
+     ef.review_dry_spell
+       ? h('div', { class: 'warn-box', attrs: { 'data-role': 'dry-spell' } },
+           h('div', { attrs: { 'data-role': 'review-dry-spell' } },
+             h('p', { text: ef.review_dry_spell, attrs: { 'data-role': 'dry-spell-warning' } }),
+             h('div', { class: 'row-actions' },
+               button('Continue', () => void this.reviewDrySpell('continue'), { field: 'dry-spell-continue', word: true, icon: 'approve' }),
+               button('Hold', () => void this.reviewDrySpell('hold'), { field: 'dry-spell-hold', word: true, icon: 'pause' }))))
+       : null);
+    }
+    const taskKey = JSON.stringify([this.tasks, this.selected, !!ef.queue]);
+    if (this.taskKey !== taskKey) {
+      this.taskKey = taskKey;
+      replace(this.left,
           h('h3', { class: 'pane-title', text: 'Tasks' }),
           this.tasks.length === 0
-            ? h('p', { class: 'field-hint', text: ef.queue ? 'The queue has no tasks.' : 'No queue yet: plan, compile and approve the queue first.' })
+            ? h('p', { class: 'field-hint', text: ef.queue ? 'The queue has no tasks.' : 'No tasks yet: they are made from the plan as soon as it has passed its review.' })
             : h('ul', { class: 'task-list' }, ...this.tasks.map((t) =>
               h('li', { class: `task-item status-${statusKey(t.status)}` + (t.key === this.selected ? ' selected' : ''), attrs: { 'data-task': t.key }, on: {
                 click: () => void this.select(t.key),
@@ -421,8 +509,8 @@ export class Board {
                 h('div', { class: 'task-item-title', text: t.title }),
                 h('div', { class: 'task-item-meta' }, chip(t.status), h('span', { text: `${t.key} · attempts ${t.attempts}` })),
                 t.waiting_reason ? h('div', { class: 'task-item-meta', text: t.waiting_reason }) : null,
-                t.current ? h('div', { class: 'task-item-meta', text: `${t.current.role} · ${t.current.backend}/${t.current.model}` }) : null)))),
-        this.detailEl));
+                t.current ? h('div', { class: 'task-item-meta', text: `${t.current.role} · ${t.current.backend}/${t.current.model}` }) : null))));
+    }
   }
 }
 
@@ -430,5 +518,5 @@ export class Board {
 export function mountBoard(host: HTMLElement, slug: string): () => void {
   const panel = document.getElementById('stream-panel');
   if (!panel) throw new Error('board: #stream-panel is missing from the page');
-  return new Board(host, panel, slug, defaultBoardDeps(), defaultStreamDeps()).mount();
+  return withPeerVisibility(host, (local) => new Board(local, panel, slug, defaultBoardDeps(), defaultStreamDeps()).mount(), slug);
 }

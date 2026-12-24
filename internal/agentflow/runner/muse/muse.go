@@ -84,7 +84,7 @@ func (a *Adapter) env(req runner.Request) []string {
 	return append(env, req.Env...)
 }
 
-func writesWorktree(role string) bool { return role == "worker" || role == "cleanup" }
+func writesWorktree(role string) bool { return runner.WritesWorktree(role) }
 
 // Argv is the muse command line for req. The prompt is read from its file.
 func (a *Adapter) Argv(path string, req runner.Request) []string {

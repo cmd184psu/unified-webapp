@@ -11,6 +11,7 @@ import (
 
 const (
 	macosLabel   = "net.cmdhome.unified.haproxy"
+	macosBrewSvc = "sh.brew.haproxy"
 	macosBin     = "/opt/homebrew/bin/haproxy"
 	macosPidfile = "/opt/homebrew/var/run/haproxy.pid"
 	macosLog     = "/opt/homebrew/var/log/haproxy.log"
@@ -110,10 +111,36 @@ func (d *macosDriver) macosRenderPlist() string {
 	return b.String()
 }
 
-func (d *macosDriver) macosDomain() string { return "gui/" + strconv.Itoa(os.Getuid()) }
+// brewManaged reports whether the service is Homebrew's root LaunchDaemon
+// (needed to bind :443). It is controlled with `sudo brew services`, not a job
+// this driver writes, and lives in launchd's system domain.
+func (d *macosDriver) brewManaged() bool { return d.service == macosBrewSvc }
+
+func (d *macosDriver) macosDomain() string {
+	if d.brewManaged() {
+		return "system"
+	}
+	return "gui/" + strconv.Itoa(os.Getuid())
+}
 func (d *macosDriver) macosTarget() string { return d.macosDomain() + "/" + d.service }
 
+func (d *macosDriver) brewServices(ctx context.Context, verb string) error {
+	_, err := d.io.run(ctx, nil, "sudo", "-n", "brew", "services", verb, "haproxy")
+	return err
+}
+
+// brewKick restarts the loaded root daemon in place. `brew services restart`
+// re-chowns the Cellar and can outlast the exec timeout, leaving the daemon
+// half-restarted; kickstart -k is a single fast launchd call.
+func (d *macosDriver) brewKick(ctx context.Context) error {
+	_, err := d.io.run(ctx, nil, "sudo", "-n", "launchctl", "kickstart", "-k", d.macosTarget())
+	return err
+}
+
 func (d *macosDriver) Start(ctx context.Context) error {
+	if d.brewManaged() {
+		return d.brewServices(ctx, "start")
+	}
 	if _, err := d.io.run(ctx, nil, "mkdir", "-p", filepath.Dir(d.plist)); err != nil {
 		return err
 	}
@@ -133,6 +160,9 @@ func (d *macosDriver) Start(ctx context.Context) error {
 }
 
 func (d *macosDriver) Restart(ctx context.Context) error {
+	if d.brewManaged() {
+		return d.brewKick(ctx)
+	}
 	_, err := d.io.run(ctx, nil, "launchctl", "kickstart", "-k", d.macosTarget())
 	return err
 }
@@ -140,6 +170,11 @@ func (d *macosDriver) Restart(ctx context.Context) error {
 // Reload sends SIGUSR2 to the master process named in the pidfile (the job runs
 // as the user, so no sudo).
 func (d *macosDriver) Reload(ctx context.Context) error {
+	if d.brewManaged() {
+		// brew's plist runs haproxy without -W/-p, so there is no pidfile to
+		// signal; a restart is the reload.
+		return d.brewKick(ctx)
+	}
 	out, err := d.io.read(ctx, d.pidfile)
 	if err != nil {
 		return err

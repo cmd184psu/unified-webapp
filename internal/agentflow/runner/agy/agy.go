@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
+	"cmd184psu/unified-webapp/internal/agentflow/schema"
 )
 
 // APIType is the backend api type this adapter serves.
@@ -85,7 +86,7 @@ func (a *Adapter) env(req runner.Request) []string {
 	return append(env, req.Env...)
 }
 
-func writesWorktree(role string) bool { return role == "worker" || role == "cleanup" }
+func writesWorktree(role string) bool { return runner.WritesWorktree(role) }
 
 // maxInlinePrompt is the largest prompt passed on the command line; a longer one is read by the
 // model from its file instead (one argument may not exceed 128 KB).
@@ -185,6 +186,9 @@ func (a *Adapter) Argv(path string, req runner.Request, promptText, settings str
 		"--mode", "accept-edits", "--sandbox",
 		"--settings", settings,
 		"--add-dir", req.Workdir,
+	}
+	if schemaJSON, err := schema.JSONSchema(req.Role); err == nil {
+		argv = append(argv, "--json-schema", string(schemaJSON))
 	}
 	if req.SessionID != "" {
 		argv = append(argv, "--conversation", req.SessionID)

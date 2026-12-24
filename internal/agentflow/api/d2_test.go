@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"cmd184psu/unified-webapp/internal/platform/auth"
@@ -44,10 +45,30 @@ func TestSV1_InvalidWritesNameTheField(t *testing.T) {
 	e.field("POST", "/api/projects", map[string]any{"slug": "p", "repo_path": repo(t), "surprise": 1}, "surprise")
 }
 
+// repoRootFromCwd finds the checkout root above the current test directory. go test
+// runs a package from its source directory, so the root is not necessarily cwd.
+func repoRootFromCwd(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatalf("no git repository at or above %s", dir)
+		}
+		dir = parent
+	}
+}
+
 // AC-WC2 (HTTP): the server's own tree cannot be registered.
 func TestWC2_ServerTreeRefused(t *testing.T) {
 	e := newEnv(t, envOpt{})
-	e.field("POST", "/api/projects", map[string]any{"slug": "self", "repo_path": "/opt/unified-webapp"}, "repo_path")
+	e.field("POST", "/api/projects", map[string]any{"slug": "self", "repo_path": repoRootFromCwd(t)}, "repo_path")
 	wd, _ := os.Getwd()
 	e.field("POST", "/api/projects", map[string]any{"slug": "self", "repo_path": wd}, "repo_path")
 	e.field("POST", "/api/projects", map[string]any{"slug": "self", "repo_path": e.dataDir}, "repo_path")
@@ -159,7 +180,8 @@ func TestProjectsCRUDAndLimits(t *testing.T) {
 		t.Fatalf("created = %+v", v)
 	}
 	e.ok("POST", "/api/projects", map[string]any{"slug": "p1", "repo_path": repo(t)}, 409)
-	e.ok("POST", "/api/projects", map[string]any{"slug": "p2", "repo_path": r}, 409) // PJ4: one project per repo
+	e.ok("POST", "/api/projects", map[string]any{"slug": "p2", "repo_path": r}, 201) // multi-project: projects may share a repo
+	e.ok("DELETE", "/api/projects/p2", nil, 200)
 	e.ok("GET", "/api/projects/ghost", nil, 404)
 
 	v = decode[ProjectView](t, e.ok("PATCH", "/api/projects/p1", map[string]any{"feedback_cmds": []string{"make"}}, 200))
@@ -173,6 +195,11 @@ func TestProjectsCRUDAndLimits(t *testing.T) {
 	if !v.Cleanup || v.FeedbackCmds[0] != "make" {
 		t.Fatalf("cleanup patch = %+v", v)
 	}
+	v = decode[ProjectView](t, e.ok("PATCH", "/api/projects/p1", map[string]any{"worker_env": map[string]string{"FS3_SAVE": "/tmp/fs3.Civ3Save"}}, 200))
+	if v.WorkerEnv["FS3_SAVE"] != "/tmp/fs3.Civ3Save" {
+		t.Fatalf("worker_env patch = %+v", v)
+	}
+	e.field("PATCH", "/api/projects/p1", map[string]any{"worker_env": map[string]string{"BAD KEY": "x"}}, "worker_env.BAD KEY")
 	lv := decode[LimitsView](t, e.ok("GET", "/api/projects/p1/limits", nil, 200))
 	if len(lv.Limits) != 0 || lv.Effective["max_attempts"] != "5" {
 		t.Fatalf("limits = %+v", lv)
@@ -191,11 +218,40 @@ func TestProjectsCRUDAndLimits(t *testing.T) {
 	e.ok("DELETE", "/api/projects/p1", nil, 404)
 }
 
+func TestProjectRequiredFeedbackEnv(t *testing.T) {
+	e := newEnv(t, envOpt{})
+	config := map[string]any{
+		"slug": "inputs", "repo_path": repo(t),
+		"feedback_env":          map[string]string{"FIXTURE": "fixtures/data", "MODE": "synthetic"},
+		"required_feedback_env": []string{"FIXTURE"},
+	}
+	const path = "/api/projects/inputs"
+	v := decode[ProjectView](t, e.ok("POST", "/api/projects", config, 201))
+	if len(v.RequiredFeedbackEnv) != 1 || v.RequiredFeedbackEnv[0] != "FIXTURE" {
+		t.Fatalf("missing required declaration: %v", v.RequiredFeedbackEnv)
+	}
+	e.field("PATCH", path, map[string]any{"required_feedback_env": []string{"UNKNOWN"}}, "required_feedback_env[0]")
+	e.field("PATCH", path, map[string]any{"required_feedback_env": []string{"FIXTURE", "FIXTURE"}}, "required_feedback_env[1]")
+	e.field("PATCH", path, map[string]any{"feedback_env": map[string]string{"MODE": "synthetic"}}, "required_feedback_env[0]")
+	e.ok("PATCH", path, map[string]any{"feedback_cmds": []string{"true"}}, 200)
+	v = decode[ProjectView](t, e.ok("GET", path, nil, 200))
+	if len(v.RequiredFeedbackEnv) != 1 || v.RequiredFeedbackEnv[0] != "FIXTURE" {
+		t.Fatalf("unrelated patch changed the declaration: %v", v.RequiredFeedbackEnv)
+	}
+	v = decode[ProjectView](t, e.ok("PATCH", path, map[string]any{"required_feedback_env": []string{}}, 200))
+	if len(v.RequiredFeedbackEnv) != 0 {
+		t.Fatalf("declaration was not cleared: %v", v.RequiredFeedbackEnv)
+	}
+}
+
 // PJ1: git init is offered for a directory that is not a repository yet, and
 // only after explicit confirmation.
 func TestPJ1_GitInit(t *testing.T) {
 	e := newEnv(t, envOpt{})
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir()) // macOS: /var -> /private/var
+	if err != nil {
+		t.Fatal(err)
+	}
 	e.field("POST", "/api/projects", map[string]any{"slug": "g", "repo_path": dir}, "repo_path")
 	e.field("POST", "/api/projects/git-init", map[string]any{"repo_path": dir}, "confirm")
 	e.ok("POST", "/api/projects/git-init", map[string]any{"repo_path": dir, "confirm": true}, 201)

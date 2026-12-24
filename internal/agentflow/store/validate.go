@@ -15,7 +15,7 @@ import (
 )
 
 // Roles that carry an ordered candidate model list (MB4).
-var roles = []string{"worker", "reviewer", "planner", "architect", "critic", "compiler"}
+var roles = []string{"worker", "reviewer", "planner", "plan_reviewer", "merger", "coordinator"}
 
 var (
 	// backendNameRE keeps the lane name "agentflow-<name>" within taskmaster's
@@ -24,7 +24,7 @@ var (
 	slugRE        = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,39}$`)
 
 	reservedBackendNames = map[string]bool{"verify": true, "merge": true}
-	apiTypes             = map[string]bool{"ollama": true, "openai_compatible": true, "anthropic": true, "opencode": true, "grok": true, "codex": true, "claude": true, "muse": true, "agy": true}
+	apiTypes             = map[string]bool{"ollama": true, "openai_compatible": true, "anthropic": true, "opencode": true, "kilo": true, "grok": true, "codex": true, "claude": true, "muse": true, "agy": true, "botchat_seat": true, "freebuff_seat": true}
 )
 
 const (

@@ -106,16 +106,25 @@ func (e *Engine) WorkerContext(ctx context.Context, project string, attemptID in
 		return "", err
 	}
 	fmt.Fprintf(&b, "\n## Repair attempt\n\nThe previous attempt (%d) ended %s. Your worktree still holds its changes: fix what is wrong, do not start over.\n", prev.N, prev.Outcome)
+	panel := reviewPanelSeats(stages)
+	panelWritten := false
 	for i := len(stages) - 1; i >= 0; i-- {
 		st := stages[i]
 		switch {
 		case st.Role == "verify" && len(st.Parsed) > 0:
 			b.WriteString("\n### Verify report\n\n```json\n" + string(st.Parsed) + "\n```\n")
+			writeVerifyEvidence(&b, st.Parsed)
 		case st.Role == "merge" && len(st.Parsed) > 0 && st.Outcome != OutcomePass:
 			b.WriteString("\n### Merge result (the integration branch was left unchanged)\n\n```json\n" + string(st.Parsed) + "\n```\n")
 			var m mergeReport
 			if json.Unmarshal(st.Parsed, &m) == nil && m.Kind == "conflict" {
 				b.WriteString("\nThe integration branch has been merged into your worktree and the files listed above contain conflict markers. Resolve them, keeping the intent of both sides.\n")
+			}
+		case st.Role == "reviewer" && !isMergeReview(st) && !isAcceptance(st) && !isJudge(st) && len(panel) > 1:
+			// A panel's findings go out once, merged and family-labelled (AF-26).
+			if !panelWritten {
+				writePanelFindings(&b, panel)
+				panelWritten = true
 			}
 		case st.Role == "reviewer" && st.Outcome == OutcomeRepair:
 			if r, err := schema.Parse[schema.ReviewOut](st.Parsed); err == nil {
@@ -134,6 +143,33 @@ func (e *Engine) WorkerContext(ctx context.Context, project string, attemptID in
 	return b.String(), nil
 }
 
+// writeVerifyEvidence puts the failing test output where a repair worker
+// reads it without having to parse the report JSON (AF-14 item 3). It is
+// already bounded by verify's evidence cap; this trims it again for the
+// prompt.
+func writeVerifyEvidence(b *strings.Builder, raw json.RawMessage) {
+	var rep struct {
+		Evidence []struct {
+			Sig  string `json:"sig"`
+			Text string `json:"text"`
+		} `json:"evidence"`
+	}
+	if json.Unmarshal(raw, &rep) != nil || len(rep.Evidence) == 0 {
+		return
+	}
+	b.WriteString("\n### Failing test output\n\n")
+	for _, ev := range rep.Evidence {
+		text := strings.TrimSpace(ev.Text)
+		if text == "" {
+			continue
+		}
+		if ev.Sig != "" {
+			fmt.Fprintf(b, "%s:\n", ev.Sig)
+		}
+		b.WriteString("```\n" + clip(text, 4000) + "\n```\n")
+	}
+}
+
 func writeReview(b *strings.Builder, r schema.ReviewOut) {
 	b.WriteString("\n### Reviewer issues\n\n")
 	for _, is := range r.Issues {
@@ -143,7 +179,31 @@ func writeReview(b *strings.Builder, r schema.ReviewOut) {
 		}
 		fmt.Fprintf(b, "- [%s] %s %s\n", is.Severity, loc, is.Description)
 	}
-	b.WriteString("\n### Reviewer repair instructions\n\n" + r.RepairPrompt + "\n")
+	if strings.TrimSpace(r.RepairPrompt) == "" {
+		return
+	}
+	b.WriteString("\n### Repair proposal from the previous review\n\n")
+	b.WriteString("> " + strings.ReplaceAll(r.RepairPrompt, "\n", "\n> ") + "\n")
+}
+
+// recentProgressNotes returns the last progress-log entry per task for an
+// effort, keyed by task key. It is used by the attention engine to detect
+// conflicting notes (two progress entries that contradict each other).
+func (e *Engine) recentProgressNotes(ctx context.Context, effort int64) map[string]string {
+	s := e.deps.Store
+	tasks, err := s.ListTasks(ctx, effort)
+	if err != nil {
+		return nil
+	}
+	out := map[string]string{}
+	for _, t := range tasks {
+		entries, err := s.ListProgress(ctx, t.ID, 1)
+		if err != nil || len(entries) == 0 {
+			continue
+		}
+		out[t.Key] = entries[len(entries)-1]
+	}
+	return out
 }
 
 // writeDiff appends the previous attempt's changes against the commit the task

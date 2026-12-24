@@ -1,0 +1,78 @@
+package store
+
+import (
+	"strconv"
+	"strings"
+)
+
+// Tunable is a whole-number setting with a built-in default (S5). Adding a row here is all a new one
+// needs: it is read, checked, stored and shown from this table.
+type Tunable struct {
+	Key     string `json:"key"`
+	Group   string `json:"group"`
+	Label   string `json:"label"`
+	Help    string `json:"help"`
+	Default int    `json:"default"`
+	Min     int    `json:"min"`
+	Max     int    `json:"max"`
+}
+
+// Keys of the tunables, for Settings.Tuned.
+const (
+	TuneFollowUps  = "follow_up_limit"
+	TuneJudgments  = "judgment_limit"
+	TuneUsageCheck = "usage_check_minutes"
+	TuneGroupFiles = "group_files"
+)
+
+// Tunables lists them in the order the settings page shows them.
+var Tunables = []Tunable{
+	{Key: TuneFollowUps, Group: groupWork, Label: "Missing files per task", Default: 3, Min: 0, Max: 20,
+		Help: "How many times a task may ask for a file it does not own and wait for it. After that, asking counts as a failed try."},
+	{Key: TuneJudgments, Group: groupWork, Label: "Planner's turns per task", Default: 3, Min: 0, Max: 20,
+		Help: "How many times the planner may rewrite, split or overrule for one task that keeps failing. After that the task is held."},
+	{Key: TuneGroupFiles, Group: groupWork, Label: "Files written together", Default: 8, Min: 0, Max: 30,
+		Help: "The most files the planner may put in one group. The files of a group are written at the same time by different models and are tested and reviewed together. 0 makes no groups."},
+	{Key: TuneUsageCheck, Group: groupAccounts, Label: "Minutes between checks of a used-up account", Default: 15, Min: 1, Max: 1440,
+		Help: "While an account is used up, AF asks it something tiny this often and carries on as soon as it answers."},
+}
+
+func (t Tunable) info() SettingInfo {
+	return SettingInfo{Key: t.Key, Group: t.Group, Label: t.Label, Help: t.Help, Kind: KindNumber, Default: strconv.Itoa(t.Default)}
+}
+
+func tunable(key string) (Tunable, bool) {
+	for _, t := range Tunables {
+		if t.Key == key {
+			return t, true
+		}
+	}
+	return Tunable{}, false
+}
+
+// parseTunables reads every tunable from the stored values; one that is not stored has its default.
+func parseTunables(m map[string]string) (map[string]int, error) {
+	out := map[string]int{}
+	for _, t := range Tunables {
+		raw := strings.TrimSpace(m[t.Key])
+		if raw == "" {
+			out[t.Key] = t.Default
+			continue
+		}
+		v, err := validateInt(t.Key, raw, t.Min, t.Max)
+		if err != nil {
+			return nil, err
+		}
+		out[t.Key] = v
+	}
+	return out, nil
+}
+
+// Tuned is the value of a tunable.
+func (s Settings) Tuned(key string) int {
+	if v, ok := s.tuned[key]; ok {
+		return v
+	}
+	t, _ := tunable(key)
+	return t.Default
+}

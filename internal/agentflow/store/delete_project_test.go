@@ -9,7 +9,7 @@ import (
 )
 
 // seedJourney gives a project a completed effort with a row in every table
-// that hangs off an effort, plus limits, plugins and candidates.
+// that hangs off an effort, plus project settings and peer grants.
 func seedJourney(t *testing.T, s *Store, slug string) {
 	t.Helper()
 	newProject(t, s, slug)
@@ -46,13 +46,28 @@ func seedJourney(t *testing.T, s *Store, slug string) {
 	must(`INSERT INTO task_resets (task, after_attempt_id, after_infra_id, actor, at) VALUES (?, 0, 0, 'x', 1)`, a)
 	must(`INSERT INTO progress_log (task, attempt, entry, at) VALUES (?, ?, 'e', 1)`, a, att)
 	must(`INSERT INTO baselines (effort, commit_sha, report_json, at) VALUES (?, 'c', '{}', 1)`, e.ID)
+	must(`INSERT INTO decision_inbox (effort, task, ruling_id, proposed_by, proposed_text, status, created) VALUES (?, ?, 'R-001', 't', 'test ruling', 'pending', 1)`, e.ID, a)
 	must(`INSERT INTO frd_parts (effort, n, title, json) VALUES (?, 1, 't', '{}')`, e.ID)
 	must(`INSERT INTO project_limits (project, key, value) VALUES (?, 'max_attempts', '3')`, slug)
 	must(`INSERT INTO project_plugins (project, name, version) VALUES (?, 'p', '1.0.0')`, slug)
+	if err := s.UpsertPeer(ctx, Peer{Name: "peer", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetPeerProjectAccess(ctx, "tester", "peer", slug, true); err != nil {
+		t.Fatal(err)
+	}
 	_ = s.CreateBackend(ctx, "t", goodBackend("bk")) // second call is a harmless duplicate
 	if err := s.SetRoleCandidates(ctx, "t", "project", slug, "worker", []CandidateRef{{Backend: "bk", Model: "free-model"}}); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.BeginMove(ctx, "tester", slug+"-move", "fixture", slug, 0); err != nil {
+		t.Fatal(err)
+	}
+	must(`INSERT INTO peer_results (delegation,peer,project,effort,remote_effort,base_commit,queue_hash,updated)
+		VALUES (?, 'peer', ?, ?, 1, 'base', 'queue', 1)`, "result-"+slug, slug, e.ID)
+	must(`INSERT INTO peer_result_tasks (task,delegation,delegated) VALUES (?, ?, 1)`, a, "result-"+slug)
+	must(`INSERT INTO frd_questions (effort, source, kind, problem, created) VALUES (?, 'planner', 'missing', 'p', 1)`, e.ID)
+	must(`INSERT INTO peer_result_mirrors VALUES (?, ?, 'waiting', '', '', 1)`, "mirror-"+slug, e.ID)
 	must(`UPDATE efforts SET status = 'complete' WHERE id = ?`, e.ID)
 }
 

@@ -9,27 +9,54 @@ CONFIG    := ~/.unified-webapp.json
 BUILD_TIME := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS    := -X cmd184psu/unified-webapp/internal/taskmaster/coordinator.BuildTime=$(BUILD_TIME)
 
-.PHONY: run build build-rpi test clean clean-local-test-db init-config web typecheck web-verify gates test-web check install
+.PHONY: full-test web-gen deploy deploy-local deploy-builder rollback run build build-linux build-rpi test clean clean-local-test-db init-config web typecheck web-verify gates test-web check install verify
 
 run:
 	go run $(CMD) -config $(CONFIG)
 
-build:
+# web-gen generates every git-ignored web file (idempotent). build needs it: the server embeds them.
+node_modules/.web-stamp: package.json package-lock.json $(wildcard shared/ts/package.json web/termsvc/js/package.json)
+	npm ci
+	touch $@
+
+web/botchat/node_modules/.stamp: web/botchat/package.json web/botchat/package-lock.json
+	npm ci --prefix web/botchat
+	touch $@
+
+web-gen: node_modules/.web-stamp web/botchat/node_modules/.stamp
+	rm -f internal/botchat/server/dist/index.html internal/botchat/server/dist/shell.js internal/botchat/server/dist/assets/*
+	node scripts/build-web.mjs
+	npm run build --prefix web/botchat
+
+build: web-gen
 	go build -ldflags "$(LDFLAGS)" -o $(BINARY) $(CMD)
 	go build -o taskmasterctl ./cmd/taskmasterctl
 
-build-rpi:
+build-linux: web-gen
+	GOOS=linux GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o $(BINARY)-linux $(CMD)
+
+build-rpi: web-gen
 	GOOS=linux GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o $(BINARY)-arm64-linux $(CMD)
 	GOOS=linux GOARCH=arm64 go build -o taskmasterctl-arm64-linux ./cmd/taskmasterctl
 
-test:
-	go test -race ./...
+# test is the light run: every package except the two slow ones (engine, gitsvc), no -race, and
+# -short, so the scale and cross-build tests are skipped. Plain unit tests: it should finish in
+# a few minutes. full-test is the CI run: everything, with -race, 2 hour limit.
+test: web-gen
+	go test -short -timeout 10m $$(go list ./cmd/... ./internal/... | grep -v -e '/internal/agentflow/engine$$' -e '/internal/agentflow/gitsvc$$')
+
+full-test: web-gen
+	go test -race -timeout=2h ./cmd/... ./internal/...
 
 init-config:
 	go run $(CMD) -init-config -config $(CONFIG)
 
 clean:
-	rm -f $(BINARY) $(BINARY)-arm64-linux taskmasterctl taskmasterctl-arm64-linux
+	rm -f $(BINARY) $(BINARY)-linux $(BINARY)-arm64-linux taskmasterctl taskmasterctl-arm64-linux
+	# Generated web files only: the esbuild outputs and their maps, and the botchat dist. Never data or node_modules.
+	node scripts/list-artifacts.mjs | while read -r f; do rm -f "$$f" "$$f.map"; done
+	rm -f internal/botchat/server/dist/index.html internal/botchat/server/dist/shell.js internal/botchat/server/dist/assets/*
+	-rmdir internal/botchat/server/dist/assets
 
 # Wipes ONLY the local-test taskmaster SQLite DB (not build artifacts —
 # deliberately separate from `clean`, so rebuilding never silently discards
@@ -72,7 +99,22 @@ test-web:
 	npm run typecheck
 	npm run test:web
 
-check: web-verify test-web gates test
+check: web-verify test-web gates full-test
+
+# Last step before a delivery: ten ordered checks (base, gofmt, vet, tests,
+# size, scope, migrations, secrets, named test, web) in the current worktree,
+# without modifying it. See scripts/gates/delivery.mjs for the details.
+ifneq ($(filter verify,$(MAKECMDGOALS)),)
+MAKEFLAGS += --no-print-directory
+override BASE := $(value BASE)
+override TEST := $(value TEST)
+override MAX_LINES := $(value MAX_LINES)
+override JSON := $(value JSON)
+override TASK_FILES := $(value TASK_FILES)
+export BASE TEST MAX_LINES JSON TASK_FILES
+endif
+verify:
+	@node "$(dir $(lastword $(MAKEFILE_LIST)))scripts/gates/delivery.mjs"
 
 # Installs the systemd unit, reloads systemd, and (re)starts the service.
 # Needs root: run as `sudo make install` or as a user with sudo rights.
@@ -82,3 +124,16 @@ install:
 	sudo systemctl daemon-reload
 	sudo systemctl enable unified.service
 	sudo systemctl restart unified.service
+
+# deploy builds the server and installs it here and on the builder; see scripts/deploy.sh.
+deploy:
+	scripts/deploy.sh
+
+deploy-local:
+	scripts/deploy.sh --local
+
+deploy-builder:
+	scripts/deploy.sh --builder
+
+rollback:
+	scripts/deploy.sh rollback

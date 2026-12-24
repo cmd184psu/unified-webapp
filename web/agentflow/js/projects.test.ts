@@ -2,7 +2,7 @@ import { timing } from './autosave';
 import { test, run, eq, ok, installFakeDom, FakeEl, asEl, byField, byAttr, allByField, button, flush, findAll } from './testkit';
 import { DirPicker } from './dirpicker';
 import { ProjectForm, splitArgv, joinArgv, shellOperators, isNotARepo, type ProjectDeps } from './projects';
-import { ApiError, type FsDirs, type Backend, type Candidate, type ProjectInput, type ProjectView } from './api';
+import { ApiError, type FsDirs, type ProjectInput, type ProjectView } from './api';
 
 installFakeDom();
 timing.delay = 10;
@@ -12,25 +12,18 @@ const view = (slug: string, over: Partial<ProjectView> = {}): ProjectView => ({
   slug, repo_path: '/r/' + slug, model_scope: 'local', feedback_cmds: ['go vet ./...'], limits: {}, created: 0, updated: 0,
   run_state: 'stopped', remembered_run_state: 'stopped', effort: null, progress: {}, current: [], ...over,
 });
-const backend: Backend = { name: 'b1', host: 'http://h', api_type: 'ollama', hosted: false, paid: false, slots: 1, retired: false, models: [{ model: 'm1', paid: false, max_concurrent: 0 }] };
-const cand = (scope: string, role: string, position: number, project?: string): Candidate =>
-  ({ scope, project, role, position, backend: 'b1', model: 'm1', paid: false });
 
 function harness(over: Partial<ProjectDeps> = {}, mode: { project?: ProjectView } = {}) {
   const host = new FakeEl('DIV');
   const log: string[] = [];
   const chosen: { path: string | null } = { path: null };
   const bodies: Record<string, unknown> = {};
-  let cands: Candidate[] = [cand('global', 'worker', 0), cand('project', 'critic', 0, 'p1')];
   const deps: ProjectDeps = {
     createProject: async (p: ProjectInput) => { log.push('create:' + p.slug); bodies.create = p; return view(p.slug); },
     patchProject: async (slug, p) => { log.push('patch:' + slug); bodies.patch = p; return view(slug); },
     gitInit: async (path) => { log.push('git-init:' + path); return { repo_path: path }; },
     deleteProject: async (slug) => { log.push('delete:' + slug); return { deleted: slug, branches: [], commands: [] }; },
-    backends: async () => [backend],
-    candidates: async () => cands,
-    putProjectCandidates: async (slug, role, list) => { log.push(`put:${slug}:${role}`); bodies.put = list; cands = [...cands.filter((c) => c.role !== role), ...list.map((c, i) => cand('project', role, i, slug))]; return cands; },
-    clearProjectCandidates: async (slug, role) => { log.push(`clear:${slug}:${role}`); cands = cands.filter((c) => !(c.scope === 'project' && c.role === role)); },
+    roles: (slug) => { log.push('roles:' + slug); return asEl(new FakeEl('DIV')); },
     definitionOfDone: async () => ({ items: ['go test passes'], source: 'detected' }),
     confirm: async (m) => { log.push('confirm:' + m); return true; },
     pickDir: async (start) => { log.push('pick:' + start); return chosen.path; },
@@ -65,6 +58,7 @@ test('PJ1: create sends slug, repo_path, scope and the feedback commands as argv
   byField(t.host, 'slug').value = ' demo ';
   await pick(t, '/srv/demo');
   byField(t.host, 'model_scope').value = 'any';
+  byField(t.host, 'release_branch').value = 'release/test';
   byField(t.host, 'cleanup_enabled').checked = true;
   button(t.host, 'Add command').click();
   allByField(t.host, 'feedback_cmd')[0].value = '  go   test ./... ';
@@ -72,8 +66,26 @@ test('PJ1: create sends slug, repo_path, scope and the feedback commands as argv
   allByField(t.host, 'feedback_cmd')[1].value = '   ';
   button(t.host, 'Create project').click();
   await flush();
-  eq(t.bodies.create, { slug: 'demo', repo_path: '/srv/demo', model_scope: 'any', feedback_cmds: ['go test ./...'], cleanup_enabled: true, plugins: [] });
+  eq(t.bodies.create, { slug: 'demo', repo_path: '/srv/demo', model_scope: 'any', base_branch: '', release_branch: 'release/test', max_running_efforts: 1, feedback_cmds: ['go test ./...'], cleanup_enabled: true, plugins: [], toolchains: [], feedback_env: {}, verify_in_copy: false, allow_same_family_review: false });
   eq(t.done, ['demo']);
+});
+
+test('AF-6: toolchains, the feedback environment and verify-in-copy are saved with the project', async () => {
+  const t = harness();
+  await t.form.mount();
+  byField(t.host, 'slug').value = 'cs';
+  await pick(t, '/srv/cs');
+  byField(t.host, 'toolchain_dotnet').checked = true;
+  byField(t.host, 'verify_in_copy').checked = true;
+  button(t.host, 'Add variable').click();
+  allByField(t.host, 'feedback_env_key')[0].value = ' CIV3_PATH ';
+  allByField(t.host, 'feedback_env_value')[0].value = '/civ3';
+  button(t.host, 'Create project').click();
+  await flush();
+  const body = t.bodies.create as ProjectInput;
+  eq(body.toolchains, ['dotnet']);
+  eq(body.feedback_env, { CIV3_PATH: '/civ3' });
+  eq(body.verify_in_copy, true);
 });
 
 test('H2: the Repository field is a button showing the placeholder, then the chosen path; cancelling keeps it', async () => {
@@ -153,36 +165,22 @@ test('a bad feedback row error lands beside the feedback commands, a slug error 
   eq(errorsOf(labelRow('Slug')), ['must not be blank']);
 });
 
-test('edit: the slug is fixed, the save patches, and the role editor shows the global fallback', async () => {
-  const t = harness({}, { project: view('p1') });
+test('edit: the slug is fixed, the save patches, and the project says who does what', async () => {
+  const t = harness({}, { project: view('p1', { release_branch: 'release/old' }) });
   await t.form.mount();
+  eq(byField(t.host, 'release_branch').value, 'release/old');
+  byField(t.host, 'release_branch').value = '';
+  byField(t.host, 'release_branch').fire('input');
   eq(byField(t.host, 'slug').getAttribute('readonly'), '');
   eq(allByField(t.host, 'feedback_cmd')[0].value, 'go vet ./...');
-  const worker = byAttr(t.host, 'data-role-editor', 'worker')[0];
-  ok(worker.textContent.includes('Uses the global list: b1/m1'), 'fallback note: ' + worker.textContent);
+  ok(t.log.includes('roles:p1'), 'the project says who does which job');
   await pick(t, '/r/moved');
   await settle();
-  eq(t.bodies.patch, { repo_path: '/r/moved', model_scope: 'local', feedback_cmds: ['go vet ./...'], cleanup_enabled: false, plugins: [] });
+  eq(t.bodies.patch, { repo_path: '/r/moved', model_scope: 'local', base_branch: '', release_branch: '', max_running_efforts: 1, feedback_cmds: ['go vet ./...'], cleanup_enabled: false, plugins: [], toolchains: [], feedback_env: {}, verify_in_copy: false, allow_same_family_review: false });
   eq(t.done, []);
   button(t.host, 'Done').click();
   await flush();
   eq(t.done, ['p1']);
-});
-
-test('role preferences: a project override is saved per role and can be cleared back to the global list', async () => {
-  const t = harness({}, { project: view('p1') });
-  await t.form.mount();
-  const reviewer = (): FakeEl => byAttr(t.host, 'data-role-editor', 'reviewer')[0];
-  button(reviewer(), 'Add candidate').click();
-  await new Promise((r) => setTimeout(r, 60));
-  await flush();
-  eq(t.log.filter((l) => l.startsWith('put:')), ['put:p1:reviewer']);
-  eq(t.bodies.put, [{ backend: 'b1', model: 'm1' }]);
-  const critic = byAttr(t.host, 'data-role-editor', 'critic')[0];
-  ok(critic.textContent.includes('1. b1 / m1'), 'existing override shown');
-  button(critic, 'Use global list').click();
-  await flush();
-  eq(t.log.filter((l) => l.startsWith('clear:')), ['clear:p1:critic']);
 });
 
 test('unregister asks first, deletes, and shows the branch commands', async () => {
@@ -218,11 +216,11 @@ test('unregister is disabled with a reason while the run is not stopped or an ef
   }
 });
 
-test('a created form offers no role editor yet', async () => {
+test('a new project has no jobs to give out yet', async () => {
   const c = harness();
   await c.form.mount();
-  ok(c.host.textContent.includes('Role preferences can be set once the project exists'), 'create form note');
-  eq(byAttr(c.host, 'data-role-editor', 'worker').length, 0);
+  ok(c.host.textContent.includes('does as everywhere'), 'create form note');
+  ok(!c.log.join().includes('roles:'), 'nothing is asked');
 });
 
 test('OA3: plugins are sent as pinned name and version rows; a rejected version shows beside the field', async () => {
@@ -362,3 +360,15 @@ test('U2: the definition of done is overridden as a list, saved, and reset to de
 });
 
 void run('agentflow-projects');
+
+test('the same-family review box starts off and is sent when ticked', async () => {
+  const t = harness();
+  await t.form.mount();
+  byField(t.host, 'slug').value = 'demo';
+  await pick(t, '/srv/demo');
+  eq(byField(t.host, 'allow_same_family_review').checked, false);
+  byField(t.host, 'allow_same_family_review').checked = true;
+  button(t.host, 'Create project').click();
+  await flush();
+  eq((t.bodies.create as { allow_same_family_review?: boolean }).allow_same_family_review, true);
+});

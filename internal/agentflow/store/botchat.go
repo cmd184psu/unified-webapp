@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"strconv"
+	"strings"
 )
 
 // BotchatState reads one value of the relay's own bookkeeping, or "" when unset.
@@ -46,6 +47,15 @@ type FinishedStage struct {
 // FinishedStagesAfter lists stages that finished after (ts, id) in finish order: the pair is a
 // cursor, so two stages that end in the same millisecond are neither skipped nor repeated.
 func (s *Store) FinishedStagesAfter(ctx context.Context, ts, id int64, limit int) ([]FinishedStage, error) {
+	return s.finishedStages(ctx, `s.finished > ?1 OR (s.finished = ?1 AND s.id > ?2) ORDER BY s.finished, s.id LIMIT ?3`, ts, id, limit)
+}
+
+// EffortFinishedStages lists the newest finished stages of one effort, newest first.
+func (s *Store) EffortFinishedStages(ctx context.Context, effort int64, limit int) ([]FinishedStage, error) {
+	return s.finishedStages(ctx, `COALESCE(NULLIF(s.effort, 0), q.effort) = ?1 ORDER BY s.finished DESC, s.id DESC LIMIT ?2`, effort, limit)
+}
+
+func (s *Store) finishedStages(ctx context.Context, which string, args ...any) ([]FinishedStage, error) {
 	rows, err := s.db.QueryContext(ctx, `
 SELECT s.id, COALESCE(s.effort, q.effort, 0), COALESCE(t.task_key, ''), COALESCE(a.n, 0),
        s.role, s.backend, s.model, s.outcome, s.tokens, s.started, s.finished, s.parsed_json, substr(s.raw_output, 1, 500)
@@ -53,8 +63,7 @@ FROM stages s
 LEFT JOIN attempts a ON s.attempt = a.id
 LEFT JOIN tasks t ON a.task = t.id
 LEFT JOIN queues q ON t.queue = q.id
-WHERE s.state = 'done' AND (s.finished > ? OR (s.finished = ? AND s.id > ?))
-ORDER BY s.finished, s.id LIMIT ?`, ts, ts, id, limit)
+WHERE s.state = 'done' AND (`+strings.Replace(which, " ORDER BY", ") ORDER BY", 1), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -77,11 +86,22 @@ type RelayEvent struct {
 	SubjectType string
 	SubjectID   string
 	DetailJSON  string
+	At          int64 // Unix ms
 }
 
 // EventsAfter lists the events recorded after id, oldest first.
 func (s *Store) EventsAfter(ctx context.Context, id int64, limit int) ([]RelayEvent, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, action, subject_type, subject_id, detail_json FROM events WHERE id > ? ORDER BY id LIMIT ?`, id, limit)
+	return s.relayEvents(ctx, `id > ? ORDER BY id LIMIT ?`, id, limit)
+}
+
+// EffortEvents lists the newest events about one effort, newest first.
+func (s *Store) EffortEvents(ctx context.Context, effort int64, limit int) ([]RelayEvent, error) {
+	return s.relayEvents(ctx, `(subject_type = 'effort' AND subject_id = ?1) OR (subject_type = 'project' AND json_extract(detail_json, '$.effort') = CAST(?1 AS INTEGER)) ORDER BY id DESC LIMIT ?2`,
+		strconv.FormatInt(effort, 10), limit)
+}
+
+func (s *Store) relayEvents(ctx context.Context, which string, args ...any) ([]RelayEvent, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, action, subject_type, subject_id, detail_json, ts FROM events WHERE `+which, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +109,7 @@ func (s *Store) EventsAfter(ctx context.Context, id int64, limit int) ([]RelayEv
 	var out []RelayEvent
 	for rows.Next() {
 		var e RelayEvent
-		if err := rows.Scan(&e.ID, &e.Action, &e.SubjectType, &e.SubjectID, &e.DetailJSON); err != nil {
+		if err := rows.Scan(&e.ID, &e.Action, &e.SubjectType, &e.SubjectID, &e.DetailJSON, &e.At); err != nil {
 			return nil, err
 		}
 		out = append(out, e)

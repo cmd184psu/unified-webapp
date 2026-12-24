@@ -5,8 +5,11 @@
 //
 // Two runner modes:
 //   "esbuild-cjs"  bundle:true, platform:"node", format:"cjs",
-//                  target:"node18", logLevel:"warning" — the exact four
-//                  flags test:web uses today — piped to `node`.
+//                  target:"node18", logLevel:"warning" — the four flags
+//                  test:web used from the start — piped to `node`, plus
+//                  loader {".css":"empty"}: a module that imports a stylesheet
+//                  (the xterm terminal) still bundles, and the tests, which run
+//                  in node and render nothing, get no styles.
 //   "node-test"    spawnSync(process.execPath, ["--test", file],
 //                  { cwd: repoRoot }) — for web/grocery/app.test.js, which
 //                  uses node:test and import.meta.dirname and cannot run
@@ -54,6 +57,8 @@ const suites = [
   { name: "shared-toast", entry: "web/shared/ts/toast.test.ts", runner: "esbuild-cjs" },
   { name: "shared-theme", entry: "web/shared/ts/theme.test.ts", runner: "esbuild-cjs" },
   { name: "shared-menu", entry: "web/shared/ts/menu.test.ts", runner: "esbuild-cjs" },
+  { name: "issuetracker-filters", entry: "web/issuetracker/src/issueFilters.test.ts", runner: "esbuild-cjs" },
+  { name: "issuetracker-indexhtml", entry: "web/issuetracker/src/indexhtml.test.ts", runner: "esbuild-cjs" },
   { name: "shared-patchlist", entry: "web/shared/ts/patchlist.test.ts", runner: "esbuild-cjs" },
   { name: "shared-queuepanel", entry: "web/shared/ts/queuepanel.test.ts", runner: "esbuild-cjs" },
   { name: "shared-filepicker", entry: "web/shared/ts/filepicker.test.ts", runner: "esbuild-cjs" },
@@ -66,12 +71,22 @@ const suites = [
   { name: "haproxy-livefeed", entry: "web/haproxy/src/livefeed.test.ts", runner: "esbuild-cjs" },
   { name: "haproxy-statsview", entry: "web/haproxy/src/statsview.test.ts", runner: "esbuild-cjs" },
   { name: "haproxy-sourceguard", entry: "web/haproxy/src/sourceguard.test.ts", runner: "esbuild-cjs" },
+  { name: "agentflow-pages", entry: "web/agentflow/js/pages.test.ts", runner: "esbuild-cjs" },
+  { name: "agentflow-projectspage", entry: "web/agentflow/js/projectspage.test.ts", runner: "esbuild-cjs" },
+  { name: "agentflow-homespage", entry: "web/agentflow/js/homespage.test.ts", runner: "esbuild-cjs" },
+  { name: "agentflow-backendspage", entry: "web/agentflow/js/backendspage.test.ts", runner: "esbuild-cjs" },
+  { name: "agentflow-rolelist", entry: "web/agentflow/js/rolelist.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-dom", entry: "web/agentflow/js/dom.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-overview", entry: "web/agentflow/js/overview.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-attention", entry: "web/agentflow/js/attention.test.ts", runner: "esbuild-cjs" },
+  { name: "agentflow-seatspage", entry: "web/agentflow/js/seatspage.test.ts", runner: "esbuild-cjs" },
+  { name: "agentflow-seatbacklog", entry: "web/agentflow/js/seatbacklog.test.ts", runner: "esbuild-cjs" },
+  { name: "agentflow-seatsterminals", entry: "web/agentflow/js/seatsterminals.test.ts", runner: "esbuild-cjs" },
+  { name: "agentflow-seatinput", entry: "web/agentflow/js/seatinput.test.ts", runner: "esbuild-cjs" },
+  { name: "agentflow-seats", entry: "web/agentflow/js/seats.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-activity", entry: "web/agentflow/js/activity.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-autosave", entry: "web/agentflow/js/autosave.test.ts", runner: "esbuild-cjs" },
-  { name: "agentflow-settings", entry: "web/agentflow/js/settings.test.ts", runner: "esbuild-cjs" },
+  { name: "agentflow-settingspage", entry: "web/agentflow/js/settingspage.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-backends", entry: "web/agentflow/js/backends.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-configfile", entry: "web/agentflow/js/configfile.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-current", entry: "web/agentflow/js/current.test.ts", runner: "esbuild-cjs" },
@@ -85,6 +100,11 @@ const suites = [
   { name: "agentflow-queue", entry: "web/agentflow/js/queue.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-yolo", entry: "web/agentflow/js/yolo.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-history", entry: "web/agentflow/js/history.test.ts", runner: "esbuild-cjs" },
+  { name: "termsvc", entry: "web/termsvc/js/main.test.ts", runner: "esbuild-cjs" },
+  { name: "utuber", entry: "web/utuber/js/main.test.ts", runner: "node-test" },
+  { name: "product-packages", entry: "scripts/gates/product-packages.mjs", runner: "node-test" },
+  { name: "product-packages-test", entry: "scripts/gates/product-packages.test.mjs", runner: "node-test" },
+  { name: "grocery-drag", entry: "web/grocery/js/drag.test.ts", runner: "node-test" },
   { name: "grocery", entry: "web/grocery/js/main.test.ts", runner: "node-test" },
 ];
 
@@ -98,6 +118,7 @@ async function runEsbuildCjs(suite) {
     format: "cjs",
     target: "node18",
     logLevel: "warning",
+    loader: { ".css": "empty" },
     write: false,
   });
   if (result.warnings.length > 0) {

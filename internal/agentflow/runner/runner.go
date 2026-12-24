@@ -6,6 +6,7 @@ package runner
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
 // ErrClass classifies why a run failed. The engine maps these to infra versus
@@ -13,20 +14,34 @@ import (
 type ErrClass string
 
 const (
-	ErrNone        ErrClass = ""
-	ErrRateLimit   ErrClass = "rate_limit"
+	ErrCredentialRejected ErrClass = "credential_rejected"
+	ErrNone               ErrClass = ""
+	ErrRateLimit          ErrClass = "rate_limit"
+	// ErrUsageTapped: the provider says this key or account is used up until a time (a daily or
+	// per-key limit, a quota, out of credits). Not a rate limit (retry soon) and not a strike.
+	ErrUsageTapped ErrClass = "usage_tapped"
 	ErrUnreachable ErrClass = "unreachable"
 	ErrCrash       ErrClass = "crash"
 	ErrTimeout     ErrClass = "timeout"
 	// ErrContext: the model ran out of context window mid-task (finish reason
 	// "length"). The host's setting is at fault, not the model.
 	ErrContext ErrClass = "context_full"
+	// ErrSeatBusy: a seat turned the stage away because it is working or resting. Nobody is
+	// at fault; the stage is re-picked later in the same attempt.
+	ErrSeatBusy ErrClass = "seat_busy"
+	// ErrSeatInUse: the seat's screen shows it is in use elsewhere; the stage is
+	// re-picked like ErrSeatBusy.
+	ErrSeatInUse ErrClass = "seat_in_use"
+	// ErrDetached: the call stopped waiting but the work goes on outside this
+	// process (a seat in a terminal session that outlives a restart). The engine
+	// writes no outcome; the stage is adopted again when the process is back.
+	ErrDetached ErrClass = "detached"
 )
 
 // Valid reports whether c is one of the defined classes.
 func (c ErrClass) Valid() bool {
 	switch c {
-	case ErrNone, ErrRateLimit, ErrUnreachable, ErrCrash, ErrTimeout, ErrContext:
+	case ErrCredentialRejected, ErrNone, ErrRateLimit, ErrUsageTapped, ErrUnreachable, ErrCrash, ErrTimeout, ErrContext, ErrSeatBusy, ErrSeatInUse, ErrDetached:
 		return true
 	}
 	return false
@@ -38,6 +53,13 @@ type Backend struct {
 	Name    string
 	Host    string
 	APIType string
+	// CLIPath overrides the program an adapter with swappable binaries runs;
+	// empty keeps its global path. It is per backend so two such CLIs can share
+	// one adapter without one binary replacing the other.
+	CLIPath string
+	// Slots is how many stages the backend runs at once; for a seat it is how many
+	// open tasks the seat may hold.
+	Slots int
 }
 
 // Request is one model call.
@@ -45,8 +67,14 @@ type Request struct {
 	Role    string
 	Backend Backend
 	Model   string
+	// Family is the model family the job was given to. A terminal seat can run several models and is put
+	// on this one before it gets the job; empty leaves the seat as it is.
+	Family string
 	// Workdir is the directory the agent works in (the task worktree).
 	Workdir string
+	// Damaged, set for a stage that may only read, lists the files changed or deleted since it
+	// started. A runner that cannot confine its agent polls it and stops the agent.
+	Damaged func(context.Context) []string
 	// StageDir is the per-stage directory holding prompt.md, the frozen runner
 	// config and the agent's private home.
 	StageDir string
@@ -66,6 +94,10 @@ type Request struct {
 	// Job names the engine job this call serves, for runners that route work through a
 	// message service; zero for calls that belong to no stage (a model check).
 	Job Job
+	// Budget is the role's time budget for runners that keep their own clock (seats):
+	// the engine then sets no deadline on the call, and a seat silent past the budget
+	// is reported as needing attention instead of failing. Zero means no budget.
+	Budget time.Duration
 	// OnEvent, when set, receives events as they arrive so the engine can stream
 	// them to the job log. Result.Events still holds the full list.
 	OnEvent func(Event)
@@ -73,6 +105,8 @@ type Request struct {
 
 // Job identifies the stage a model call belongs to.
 type Job struct {
+	// Project is the project slug, empty for calls outside a project.
+	Project string
 	Effort  int64
 	Stage   int64
 	Task    string // the task's key, empty for the planning roles
@@ -133,6 +167,9 @@ type Error struct {
 func (e *Error) Unwrap() error { return e.Cause }
 
 func (e *Error) Error() string {
+	if e.Class == ErrCredentialRejected {
+		return "backend credential rejected"
+	}
 	if e.Msg == "" {
 		return fmt.Sprintf("runner: %s", e.Class)
 	}

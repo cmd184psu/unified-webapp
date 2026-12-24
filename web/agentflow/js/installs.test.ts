@@ -52,8 +52,11 @@ test('install.update events move the bar without a reload; a new install trigger
   const t = harness([], { installs: async () => rows.map((r) => ({ ...r })) });
   t.panel.mount();
   await flush();
+  const installName = byField(fe(t.panel), 'install-model');
+  installName.value = 'in-progress-input';
   dispatch(JSON.stringify({ type: 'install.update', id: 2, backend: 'gpu', model: 'devstral-small-2', state: 'running', status: 'pulling abc', completed: 9, total: 10 }));
   ok(t.panel.el.textContent.includes('90% of 10 B'), 'bar moved: ' + t.panel.el.textContent);
+  ok(byField(fe(t.panel), 'install-model') === installName && installName.value === 'in-progress-input', 'progress preserves the original install input');
   dispatch(JSON.stringify({ type: 'install.update', id: 2, backend: 'other', model: 'x', state: 'running', status: '', completed: 0, total: 0 }));
   eq(t.panel.items.length, 1, 'another backend\'s event ignored');
   ok(t.panel.el.textContent.includes('90% of 10 B'), 'bar untouched by it');

@@ -55,6 +55,35 @@ func TestMigrationVersionsStrictlyIncreasingFromOne(t *testing.T) {
 	}
 }
 
+// TestMigrationsLadderIsSortedGaplessUnique guards the whole ladder: versions
+// must be sorted ascending, strictly consecutive from 1 with no gaps, and
+// free of duplicates. Slice-local checks (version == index+1) pass on every
+// colliding branch in isolation, so this ladder-wide assertion is what fails
+// when two branches claim the same number.
+func TestMigrationsLadderIsSortedGaplessUnique(t *testing.T) {
+	if len(migrations) == 0 {
+		t.Fatal("migrations ladder is empty")
+	}
+	seen := map[int]int{}
+	prev := 0
+	for i, m := range migrations {
+		if m.version <= prev {
+			t.Fatalf("migrations[%d].version = %d is not above previous version %d: ladder is not sorted ascending", i, m.version, prev)
+		}
+		if i > 0 && m.version != prev+1 {
+			t.Fatalf("gap in migrations ladder: version %d follows %d", m.version, prev)
+		}
+		if first, dup := seen[m.version]; dup {
+			t.Fatalf("duplicate version %d at migrations[%d] and migrations[%d]", m.version, first, i)
+		}
+		seen[m.version] = i
+		prev = m.version
+	}
+	if migrations[0].version != 1 {
+		t.Fatalf("migrations ladder starts at version %d, want 1", migrations[0].version)
+	}
+}
+
 func TestFreshDBHasNoBackendsOrProjects(t *testing.T) {
 	s, _ := openTemp(t)
 	for _, tbl := range []string{"backends", "backend_models", "role_candidates", "projects", "project_limits"} {
@@ -74,7 +103,7 @@ func TestSettingsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.MaxAttempts != 5 || got.StuckThreshold != 3 || got.MaxInfraRetries != 5 || got.PlanMaxRounds != 5 ||
+	if got.MaxAttempts != 5 || got.StuckThreshold != 2 || got.MaxInfraRetries != 5 || got.PlanMaxRounds != 5 ||
 		got.OpencodePath != "opencode" || got.VerifySlots != 2 ||
 		got.WorkerTimeout <= 0 || got.ReviewTimeout <= 0 || got.PlanTimeout <= 0 || got.VerifyTimeout <= 0 {
 		t.Fatalf("defaults = %+v", got)
@@ -117,7 +146,7 @@ func TestSettingsValidationBounds(t *testing.T) {
 		{"max_attempts text", map[string]string{"max_attempts": "lots"}, "max_attempts"},
 		{"stuck low", map[string]string{"stuck_threshold": "1"}, "stuck_threshold"},
 		{"stuck above max_attempts", map[string]string{"stuck_threshold": "6"}, "stuck_threshold"},
-		{"max_attempts below stuck", map[string]string{"max_attempts": "2"}, "stuck_threshold"},
+		{"max_attempts below stuck", map[string]string{"max_attempts": "2", "stuck_threshold": "3"}, "stuck_threshold"},
 		{"infra negative", map[string]string{"max_infra_retries": "-1"}, "max_infra_retries"},
 		{"plan rounds zero", map[string]string{"plan_max_rounds": "0"}, "plan_max_rounds"},
 		{"worker timeout short", map[string]string{"worker_timeout": "29s"}, "worker_timeout"},
@@ -334,7 +363,7 @@ func TestProjectValidationAndUniqueness(t *testing.T) {
 		{"blank feedback", Project{Slug: "p", RepoPath: repo, ModelScope: "any", FeedbackCmds: []string{"go vet", " "}}, "feedback_cmds[1]"},
 		{"unknown limit", Project{Slug: "p", RepoPath: repo, ModelScope: "any", Limits: map[string]string{"verify_slots": "3"}}, "limits.verify_slots"},
 		{"limit out of range", Project{Slug: "p", RepoPath: repo, ModelScope: "any", Limits: map[string]string{"max_attempts": "99"}}, "limits.max_attempts"},
-		{"limit cross rule", Project{Slug: "p", RepoPath: repo, ModelScope: "any", Limits: map[string]string{"max_attempts": "2"}}, "limits.stuck_threshold"},
+		{"limit cross rule", Project{Slug: "p", RepoPath: repo, ModelScope: "any", Limits: map[string]string{"max_attempts": "2", "stuck_threshold": "3"}}, "limits.stuck_threshold"},
 		{"limit bad timeout", Project{Slug: "p", RepoPath: repo, ModelScope: "any", Limits: map[string]string{"worker_timeout": "5s"}}, "limits.worker_timeout"},
 	}
 	for _, c := range cases {
@@ -343,30 +372,30 @@ func TestProjectValidationAndUniqueness(t *testing.T) {
 	if n := countRows(t, s, "projects"); n != 0 {
 		t.Fatalf("rejected creates leaked %d rows", n)
 	}
-	// PJ4: one repo_path per project, also through a symlink alias.
+	// Multi-project (migration 33): several projects may share one repository,
+	// also through a symlink alias; a slug is still unique.
 	if err := s.CreateProject(ctx, "t", Project{Slug: "a", RepoPath: repo, ModelScope: "local", FeedbackCmds: []string{"go vet ./..."}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.CreateProject(ctx, "t", Project{Slug: "b", RepoPath: repo, ModelScope: "local"}); !errors.Is(err, ErrConflict) {
-		t.Fatalf("duplicate repo_path = %v, want ErrConflict", err)
+	if err := s.CreateProject(ctx, "t", Project{Slug: "b", RepoPath: repo, ModelScope: "local"}); err != nil {
+		t.Fatalf("second project on the same repo = %v, want nil", err)
 	}
 	alias := filepath.Join(t.TempDir(), "alias")
 	if err := os.Symlink(repo, alias); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.CreateProject(ctx, "t", Project{Slug: "b", RepoPath: alias, ModelScope: "local"}); !errors.Is(err, ErrConflict) {
-		t.Fatalf("aliased repo_path = %v, want ErrConflict", err)
+	if err := s.CreateProject(ctx, "t", Project{Slug: "c", RepoPath: alias, ModelScope: "local"}); err != nil {
+		t.Fatalf("project through an alias of a shared repo = %v, want nil", err)
 	}
 	if err := s.CreateProject(ctx, "t", Project{Slug: "a", RepoPath: mkRepo(t), ModelScope: "local"}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("duplicate slug = %v, want ErrConflict", err)
 	}
-	// A second repo is fine; moving it onto the first one is not.
 	repo2 := mkRepo(t)
-	if err := s.CreateProject(ctx, "t", Project{Slug: "b", RepoPath: repo2, ModelScope: "any"}); err != nil {
+	if err := s.UpdateProject(ctx, "t", Project{Slug: "b", RepoPath: repo2, ModelScope: "any"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.UpdateProject(ctx, "t", Project{Slug: "b", RepoPath: repo, ModelScope: "any"}); !errors.Is(err, ErrConflict) {
-		t.Fatalf("update onto taken repo_path = %v", err)
+	if err := s.UpdateProject(ctx, "t", Project{Slug: "b", RepoPath: repo, ModelScope: "any"}); err != nil {
+		t.Fatalf("update onto a shared repo_path = %v, want nil", err)
 	}
 	if err := s.UpdateProject(ctx, "t", Project{Slug: "ghost", RepoPath: repo2, ModelScope: "any"}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("update unknown = %v", err)
@@ -382,7 +411,7 @@ func TestProjectValidationAndUniqueness(t *testing.T) {
 	if _, err := s.GetProject(ctx, "ghost"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("get unknown = %v", err)
 	}
-	if ps, _ := s.ListProjects(ctx); len(ps) != 2 || ps[0].Slug != "a" {
+	if ps, _ := s.ListProjects(ctx); len(ps) != 3 || ps[0].Slug != "a" {
 		t.Fatalf("list = %+v", ps)
 	}
 }
@@ -486,7 +515,7 @@ func TestProjectOverridesFallBackToGlobal(t *testing.T) {
 	if eff.MaxAttempts != 9 || eff.WorkerTimeout != 45*time.Minute {
 		t.Fatalf("overrides not applied: %+v", eff)
 	}
-	if eff.PlanMaxRounds != 5 || eff.StuckThreshold != 3 {
+	if eff.PlanMaxRounds != 5 || eff.StuckThreshold != 2 { // AF-13: two repeats stop the loop
 		t.Fatalf("blank/absent did not fall back: %+v", eff)
 	}
 	if p, _ := s.GetProject(ctx, "p"); len(p.Limits) != 2 {
@@ -572,7 +601,7 @@ func TestConfigWritesAppendAuditEventsInSameTx(t *testing.T) {
 	}
 	// A failed write leaves no event behind.
 	before := countRows(t, s, "events")
-	s.CreateProject(ctx, "alice", Project{Slug: "q", RepoPath: repo, ModelScope: "any"})
+	s.CreateProject(ctx, "alice", Project{Slug: "p", RepoPath: repo, ModelScope: "any"}) // duplicate slug
 	if countRows(t, s, "events") != before {
 		t.Fatal("failed write appended an event")
 	}

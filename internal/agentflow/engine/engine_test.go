@@ -46,13 +46,18 @@ func newHarness(t *testing.T) *harness {
 			StaticDir: static, DBPath: filepath.Join(t.TempDir(), "taskmaster.db"), ProgressIntervalMs: 50,
 		},
 		afPath: filepath.Join(t.TempDir(), "agentflow.db"),
-		fake:   runner.NewFake().Fallback(runner.Step{Reply: `{"verdict":"approve","issues":[]}`}),
+		fake:   runner.NewFake().Fallback(runner.Step{Reply: `{"summary":"fine","issues":[],"questions":[]}`}),
 	}
 	st, err := store.Open(h.afPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	h.st = st
+	// Cleanup runs in process and deletes an effort's rows; tests that are not
+	// about cleanup keep them. Cleanup tests turn it on.
+	if err := st.UpdateSettings(context.Background(), "t", map[string]string{"cleanup_after_merge": "off"}); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { h.closeAll() })
 	h.openTM()
 	return h
@@ -92,7 +97,10 @@ func (h *harness) closeAll() {
 // start builds the engine over the current taskmaster and store.
 func (h *harness) start() {
 	h.t.Helper()
-	d := Deps{Store: h.st, Host: h.tm, Runner: h.fake, DataDir: h.t.TempDir(), TestWidthZero: h.widthZ}
+	// A loaded developer machine must not decide these tests: the gate's own
+	// behaviour is covered by TestGateOpen and TestSubmitRefusesClosedGate.
+	d := Deps{Store: h.st, Host: h.tm, Runner: h.fake, DataDir: h.t.TempDir(), TestWidthZero: h.widthZ,
+		LoadGate: func(context.Context) bool { return true }}
 	if h.tweak != nil {
 		h.tweak(&d)
 	}
@@ -155,7 +163,7 @@ func (h *harness) stageFor(backend string) StagePayload {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	sg, err := h.st.CreateStage(ctx, store.StageSpec{Effort: ef.ID, Role: "critic", Backend: backend, Model: "m1"})
+	sg, err := h.st.CreateStage(ctx, store.StageSpec{Effort: ef.ID, Role: "plan_reviewer", Backend: backend, Model: "m1"})
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -164,7 +172,8 @@ func (h *harness) stageFor(backend string) StagePayload {
 
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	// Generous: the whole suite runs for half an hour, and a loaded machine runs a chain slowly.
+	deadline := time.Now().Add(time.Minute)
 	for time.Now().Before(deadline) {
 		if cond() {
 			return

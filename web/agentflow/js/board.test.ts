@@ -62,7 +62,7 @@ function harness(w: World, over: Partial<BoardDeps> = {}) {
   const log: string[] = [];
   const sources: FakeSource[] = [];
   const answers = { confirm: true };
-  const deps: BoardDeps = {
+  const deps = {
     project: async () => ({ run_state: w.live ?? w.effort.run_state }) as never,
     efforts: async () => [w.effort],
     tasks: async () => w.tasks,
@@ -70,14 +70,14 @@ function harness(w: World, over: Partial<BoardDeps> = {}) {
     run: async (_s, op) => { log.push('run:' + op); return {} as never; },
     retryTask: async (_s, _id, key, clean) => { log.push(`retry:${key}:${clean}`); return w.detail[key]; },
     editTask: async (_s, _id, key, def) => { log.push(`edit:${key}:${def.prompt}`); return {} as never; },
-    overrideTask: async (_s, _id, key, reason) => { log.push(`override:${key}:${reason}`); return w.detail[key]; },
+    overrideTask: async (_s, _id, key, reason, action) => { log.push(`override:${key}:${reason}:${action ?? ''}`); return w.detail[key]; },
     abandonEffort: async () => { log.push('abandon'); return w.effort; },
     gitCommands: async () => ({ commands: ["cd '/r'", "git merge --no-ff 'af/1'", "git push origin 'main'"] }),
     confirm: async (m) => { log.push('confirm:' + m); return answers.confirm; },
     copy: (t) => { log.push('copy:' + t); },
     notify: (m) => { log.push('notify:' + m); },
     ...over,
-  };
+  } as BoardDeps;
   const streamDeps: StreamDeps = { open: (url) => { const s = new FakeSource(url); sources.push(s); return s; } };
   const yolo: YoloDeps = {
     setYOLO: async () => effort(), yoloInvariants: async () => [], confirm: async () => true, notify: () => {},
@@ -124,7 +124,7 @@ test('selecting a task shows its detail: prompt, acceptance, attempts with Verif
   const pane = byAttr(t.host, 'data-role', 'detail-pane')[0];
   const text = pane.textContent;
   ok(text.includes('prompt of T004') && text.includes('it works') && text.includes('a.go'), 'definition');
-  ok(text.includes('worker m1 · reviewer m2'), 'models');
+  ok(text.includes('worker m1 · work reviewer m2'), 'models');
   ok(!text.includes('model family'), 'an independent reviewer gets no warning');
   ok(byAttr(pane, 'data-role', 'verify-report')[0].textContent.includes('go vet failed — bad'), 'verify report');
   ok(text.includes('New failures') && text.includes('TestX'), 'new failures');
@@ -192,7 +192,7 @@ test('AT9: a halted task offers retry, edit, override and abandon, each behind a
   byField(pane(), 'override_reason').value = ' reviewed by hand ';
   button(pane(), 'Override as passed').click();
   await flush();
-  eq(t.log.filter((l) => l.startsWith('override:')), ['override:T004:reviewed by hand']);
+  eq(t.log.filter((l) => l.startsWith('override:')), ['override:T004:reviewed by hand:']);
   // Abandon.
   t.answers.confirm = false;
   button(pane(), 'Abandon effort').click();
@@ -369,6 +369,13 @@ test('a project tab disposed before the project list arrives mounts no sub-view'
 
 // ─── The stream panel ──────────────────────────────────────────────────────
 
+test('the page mounts the stream panel with its fixed-position drawer styles', () => {
+  const html = readFileSync('web/agentflow/index.html', 'utf8');
+  const panel = html.match(/<aside\b[^>]*\bid="stream-panel"[^>]*>/)?.[0] ?? '';
+  const classes = panel.match(/\bclass="([^"]*)"/)?.[1].split(/\s+/) ?? [];
+  ok(classes.includes('stream-panel'), 'the output drawer needs the stream-panel class');
+});
+
 test('UI3: Watch live opens /api/stages/{id}/stream and appends output lines as text; done closes it', async () => {
   const t = harness(mixed());
   const stop = t.board.mount();
@@ -441,17 +448,14 @@ test('counts and the dynamic status classes', () => {
   eq(statusKey('running'), 'in-progress');
 });
 
-test('AT12: the board shows the budget bar, and a budget stop is explained as not a failure', async () => {
+test('the board shows the budget bar', async () => {
   const w = mixed();
-  w.effort = effort({ budget: { tokens: 9500, seconds: 0, token_limit: 10000, seconds_limit: 0, fraction: 0.95, state: 'no_new_tasks' } });
-  w.live = 'stopped';
-  const t = harness(w, { project: async () => ({ run_state: 'stopped', stop_reason: 'budget' }) as never });
+  w.effort = effort({ budget: { tokens: 9500, seconds: 0, token_limit: 10000, seconds_limit: 0, fraction: 0.95, state: 'ok' } });
+  const t = harness(w);
   const stop = t.board.mount();
   await flush();
   eq(byAttr(t.host, 'data-role', 'budget').length, 1);
   ok(t.host.textContent.includes('tokens 9.5k/10k'), 'usage shown');
-  eq(byAttr(t.host, 'data-role', 'budget-stop').length, 1);
-  ok(t.host.textContent.includes('Nothing failed'), 'says nothing failed');
   stop();
   const plain = harness(mixed());
   const stop2 = plain.board.mount();
@@ -474,6 +478,26 @@ test('F3: the Ready to merge card shows the branch, commits, file count, diffsta
   ok(card.includes('agentflow/effort-1') && card.includes('Nothing was merged into main'), 'branch and plain statement');
   ok(card.includes('abcdef1 T001: add the thing') && card.includes('1 file changed') && card.includes('a.go | 3 ++-'), 'optional fields: ' + card);
   stop();
+});
+
+test('native release receipts show the branch, commit or blocker and omit manual commands', async () => {
+  for (const [state, heading] of [['merged', 'Merged locally'], ['prepared', 'Local merge prepared'], ['blocked', 'Local merge blocked']] as const) {
+    const w = mixed();
+    const release = { state, branch: 'release/test',
+      ...(state === 'blocked' ? { reason: 'Branch moved' } : { candidate: { base: 'old', source: 'effort', commit: 'abcdef123456' } }) };
+    w.effort = state === 'merged'
+      ? effort({ status: 'complete', run_state: 'stopped' })
+      : effort({ status: 'running', release });
+    const t = harness(w, { gitCommands: async () => ({ commands: ['manual command'], release }) });
+    const stop = t.board.mount();
+    await flush();
+    const card = byAttr(t.host, 'data-role', 'git-commands')[0];
+    ok(card.textContent.includes(heading) && card.textContent.includes('release/test'), 'release status');
+    ok(card.textContent.includes(state === 'blocked' ? 'Branch moved' : 'abcdef123456'), 'release detail');
+    eq(byAttr(card, 'data-action', 'copy-command').length, 0);
+    ok(!card.textContent.includes('manual command'), 'manual command hidden');
+    stop();
+  }
 });
 
 test('F3: a complete effort whose git commands cannot be fetched still shows the card with the branch', async () => {
@@ -508,6 +532,44 @@ test('F1: the board polls while the effort is running and refetches on project.u
   stop();
 });
 
+test('board leaves an open task and header controls mounted on an unchanged refresh', async () => {
+  const w = mixed();
+  const t = harness(w);
+  await t.board.load();
+  await t.board.select('T002');
+  const pane = byAttr(t.host, 'data-role', 'detail-pane')[0];
+  const selector = byField(t.host, 'effort');
+  await t.board.refresh();
+  ok(byField(t.host, 'effort') === selector, 'effort picker survives');
+  w.tasks[0] = {...w.tasks[0], title: 'Updated elsewhere'};
+  await t.board.refresh();
+  ok(byAttr(t.host, 'data-role', 'detail-pane')[0] === pane, 'unrelated task update preserves detail');
+  ok(t.host.textContent.includes('Updated elsewhere'), 'task list was updated');
+});
+
+test('the board refreshes a retried task while its running effort is queue-approved', async () => {
+  const w = mixed();
+  w.effort = effort({ status: 'queue_approved', run_state: 'running' });
+  const halted = task('T002', 'exhausted', { halted: true });
+  w.tasks = [halted];
+  w.detail = { T002: detailOf(halted) };
+  const t = harness(w);
+  const stop = t.board.mount();
+  try {
+    await flush();
+    byAttr(t.host, 'data-task', 'T002')[0].click();
+    await flush();
+    const running = task('T002', 'running', { attempts: 2 });
+    w.tasks = [running];
+    w.detail.T002 = detailOf(running);
+    await new Promise((r) => setTimeout(r, 120));
+    ok(byAttr(t.host, 'data-task', 'T002')[0].className.includes('status-in-progress'), 'task row refreshed without an event');
+    ok(byAttr(t.host, 'data-role', 'detail-pane')[0].textContent.includes('Attempts: 2'), 'open detail refreshed');
+  } finally {
+    stop();
+  }
+});
+
 void run('agentflow-board');
 
 test('H2: a reviewer from the worker\'s model family is flagged on the attempt', async () => {
@@ -521,4 +583,27 @@ test('H2: a reviewer from the worker\'s model family is flagged on the attempt',
   await flush();
   ok(byAttr(t.host, 'data-role', 'detail-pane')[0].textContent.includes("reviewer is the worker's model family"), 'badge');
   stop();
+});
+
+test('FR5: override action choice reaches the API', async () => {
+  for (const action of ['deliver', 'skip', 'cancel']) {
+    const t = harness(mixed());
+    const stop = t.board.mount();
+    await flush();
+    byAttr(t.host, 'data-task', 'T004')[0].click();
+    await flush();
+    const pane = (): FakeEl => byAttr(t.host, 'data-role', 'detail-pane')[0];
+    byField(pane(), 'override_reason').value = ' reviewed by hand ';
+    byField(pane(), 'override_action').value = action;
+    t.answers.confirm = true;
+    button(pane(), 'Override as passed').click();
+    await flush();
+    const expected = action === 'deliver'
+      ? `override:T004:reviewed by hand:deliver`
+      : action === 'skip'
+        ? `override:T004:reviewed by hand:skip`
+        : `override:T004:reviewed by hand:cancel`;
+    ok(t.log.some((l) => l === expected), `forwarded ${action}: ` + t.log.join('|'));
+    stop();
+  }
 });

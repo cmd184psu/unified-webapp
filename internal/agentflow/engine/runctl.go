@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -27,7 +28,7 @@ type RunEvent struct {
 	Action  string `json:"action"`
 	Actor   string `json:"actor"`
 	// Reason is why a stop happened when the system, not a person, stopped the
-	// run ("budget"); empty otherwise.
+	// run; empty otherwise.
 	Reason string `json:"reason,omitempty"`
 }
 
@@ -51,11 +52,12 @@ type ProjectRun struct {
 	State      string `json:"state"`
 	Effort     int64  `json:"effort"`
 	Remembered string `json:"remembered"`
-	// Reason is why the system stopped the run ("budget"), if it did.
+	// Reason is why the system stopped the run, if it did.
 	Reason string `json:"reason,omitempty"`
 }
 
 type runEntry struct {
+	effort  int64
 	state   string
 	oneShot bool
 	budget  int
@@ -63,6 +65,9 @@ type runEntry struct {
 	// reason is why the run was last stopped by the system; cleared when the
 	// run starts again.
 	reason string
+	// autoStartCleared lists efforts whose auto_start Stop cleared, so Start
+	// can re-enable every one of them.
+	autoStartCleared []int64
 }
 
 // RunControl holds each project's run controller. States live only in memory
@@ -93,7 +98,7 @@ func (r *RunControl) entry(project string) *runEntry {
 	return en
 }
 
-// StopReason is why the project's run was stopped by the system ("budget"), or
+// StopReason is why the project's run was stopped by the system, or
 // "" while it runs or after a person stopped it.
 func (r *RunControl) StopReason(project string) string {
 	r.mu.Lock()
@@ -169,37 +174,53 @@ func (r *RunControl) recordWhy(ctx context.Context, actor, action, project strin
 	return err
 }
 
-// budgetOpen refuses to start a run on an effort whose budget is used up.
-func (r *RunControl) budgetOpen(ctx context.Context, ef model.Effort) error {
-	b, err := r.e.budgetGate(ctx, ef)
+// held refuses new work while the whole service is held (AF-10), naming the
+// reason in the conflict.
+func (r *RunControl) held(ctx context.Context) error {
+	h, err := r.e.deps.Store.ServiceHold(ctx)
 	if err != nil {
 		return err
 	}
-	if b.Exhausted() {
-		return fmt.Errorf("effort %d has used up its budget: raise it first: %w", ef.ID, store.ErrConflict)
+	if h.Active {
+		return fmt.Errorf("the service is held: %s: %w", h.Reason, store.ErrConflict)
 	}
 	return nil
 }
 
 // Start lets the dispatcher run the project. ErrConflict unless the active
-// effort's queue is approved. Starting a pausing or paused project resumes it;
-// a running one is left as it is.
+// effort's queue is approved, or while the service is held. Starting a pausing
+// or paused project resumes it; a running one is left as it is.
 func (r *RunControl) Start(ctx context.Context, actor, project string) error {
+	if _, err := r.e.deps.Store.GetProject(ctx, project); err != nil {
+		return err
+	}
+	if err := r.held(ctx); err != nil {
+		return err
+	}
 	ef, err := r.approvedEffort(ctx, project)
 	if err != nil {
 		return err
 	}
-	if err := r.budgetOpen(ctx, ef); err != nil {
-		return err
-	}
 	r.mu.Lock()
 	en := r.entry(project)
-	if en.state == model.RunRunning && !en.oneShot {
+	if en.effort == ef.ID && en.state == model.RunRunning && !en.oneShot {
 		r.mu.Unlock()
 		return nil
 	}
+	cleared := slices.Contains(en.autoStartCleared, ef.ID)
+	en.effort = ef.ID
 	en.state, en.oneShot, en.budget, en.reason = model.RunRunning, false, 0, ""
 	r.mu.Unlock()
+	if cleared {
+		on := true
+		if _, err := r.e.deps.Store.UpdateEffort(ctx, actor, ef.ID, store.EffortPatch{AutoStart: &on}); err != nil {
+			return err
+		}
+		r.mu.Lock()
+		en = r.entry(project)
+		en.autoStartCleared = slices.DeleteFunc(en.autoStartCleared, func(id int64) bool { return id == ef.ID })
+		r.mu.Unlock()
+	}
 	err = r.record(ctx, actor, "run.start", project, ef.ID, model.RunRunning)
 	r.kick()
 	return err
@@ -208,11 +229,14 @@ func (r *RunControl) Start(ctx context.Context, actor, project string) error {
 // RunOne lets the dispatcher start exactly one task's next attempt, then the
 // project pauses. Only a stopped or paused project can run one (ErrConflict).
 func (r *RunControl) RunOne(ctx context.Context, actor, project string) error {
-	ef, err := r.approvedEffort(ctx, project)
-	if err != nil {
+	if _, err := r.e.deps.Store.GetProject(ctx, project); err != nil {
 		return err
 	}
-	if err := r.budgetOpen(ctx, ef); err != nil {
+	if err := r.held(ctx); err != nil {
+		return err
+	}
+	ef, err := r.approvedEffort(ctx, project)
+	if err != nil {
 		return err
 	}
 	r.mu.Lock()
@@ -222,6 +246,7 @@ func (r *RunControl) RunOne(ctx context.Context, actor, project string) error {
 		r.mu.Unlock()
 		return fmt.Errorf("project %q is %s: %w", project, st, store.ErrConflict)
 	}
+	en.effort = ef.ID
 	en.state, en.oneShot, en.budget, en.reason = model.RunRunning, true, 1, ""
 	r.mu.Unlock()
 	err = r.record(ctx, actor, "run.one", project, ef.ID, model.RunRunning)
@@ -261,12 +286,15 @@ func (r *RunControl) effortID(ctx context.Context, project string) int64 {
 
 // Admit implements DispatchGate.
 func (r *RunControl) Admit(ctx context.Context, project string) (func(), bool) {
+	return r.admit(ctx, project, r.effortID(ctx, project))
+}
+func (r *RunControl) admit(ctx context.Context, project string, effort int64) (func(), bool) {
 	if _, err := r.approvedEffort(ctx, project); err != nil {
 		return nil, false
 	}
 	r.mu.Lock()
 	en := r.entry(project)
-	if en.state != model.RunRunning || (en.oneShot && en.budget <= 0) {
+	if en.effort != effort || en.state != model.RunRunning || (en.oneShot && en.budget <= 0) {
 		r.mu.Unlock()
 		return nil, false
 	}
@@ -402,9 +430,58 @@ func (r *RunControl) stop(ctx context.Context, actor, project, reason string) er
 
 	eff := r.effortID(ctx, project)
 	if eff != 0 {
+		wasAuto := false
+		if ef, err := s.GetEffort(ctx, eff); err == nil {
+			wasAuto = ef.AutoStart
+		}
+		if wasAuto {
+			off := false
+			if _, err := s.UpdateEffort(ctx, actor, eff, store.EffortPatch{AutoStart: &off}); err != nil {
+				_ = r.recordWhy(ctx, actor, "run.stop", project, eff, model.RunStopped, reason)
+				return err
+			}
+			r.mu.Lock()
+			en := r.entry(project)
+			if !slices.Contains(en.autoStartCleared, eff) {
+				en.autoStartCleared = append(en.autoStartCleared, eff)
+			}
+			r.mu.Unlock()
+		}
 		if err := r.cancelInFlight(ctx, eff); err != nil {
 			_ = r.recordWhy(ctx, actor, "run.stop", project, eff, model.RunStopped, reason)
 			return err
+		}
+	} else {
+		// No active effort (e.g. ready efforts in the backlog): clear
+		// auto_start only on the ready efforts the AutoStartBacklog tick
+		// would actually start, and remember every cleared effort so an
+		// explicit Start can re-enable them all. Draft and queue_approved
+		// efforts keep their auto_start.
+		efforts, err := s.ListEfforts(ctx, project)
+		if err != nil {
+			_ = r.recordWhy(ctx, actor, "run.stop", project, 0, model.RunStopped, reason)
+			return err
+		}
+		var cleared []int64
+		for _, ef := range efforts {
+			if ef.Status != model.EffortReady || !ef.AutoStart {
+				continue
+			}
+			off := false
+			if _, err := s.UpdateEffort(ctx, actor, ef.ID, store.EffortPatch{AutoStart: &off}); err != nil {
+				_ = r.recordWhy(ctx, actor, "run.stop", project, 0, model.RunStopped, reason)
+				return err
+			}
+			cleared = append(cleared, ef.ID)
+		}
+		if len(cleared) > 0 {
+			r.mu.Lock()
+			en := r.entry(project)
+			en.autoStartCleared = append(en.autoStartCleared, cleared...)
+			if en.effort == 0 {
+				en.effort = cleared[0]
+			}
+			r.mu.Unlock()
 		}
 	}
 	r.kick()
@@ -440,10 +517,12 @@ func (r *RunControl) cancelInFlight(ctx context.Context, effort int64) error {
 	}
 	var errs []error
 	for _, st := range stages {
+		e := r.e
 		for _, ref := range idx[st.ID] {
 			if jobTerminal(ref.job.Status) {
 				continue
 			}
+			e.cancelSeat(ctx, st)
 			if _, err := ref.lane.Cancel(ref.job.ID); err != nil {
 				errs = append(errs, fmt.Errorf("cancel job %s: %w", ref.job.ID, err))
 			}
@@ -484,5 +563,19 @@ func (r *RunControl) cancelInFlight(ctx context.Context, effort int64) error {
 func (r *RunControl) kick() {
 	if k := r.e.deps.Kick; k != nil {
 		k()
+	}
+}
+
+// RetireTransferred releases only the project controller that admitted this
+// effort. A concurrent Start for a different effort keeps its controller.
+func (r *RunControl) RetireTransferred(ctx context.Context, project string, effort int64, delegation string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if en := r.runs[project]; en != nil && en.effort == effort {
+		row, err := r.e.deps.Store.GetDelegation(ctx, delegation)
+		if err != nil || row.Direction != "out" || row.Effort != effort || row.Project != project || (row.Status != "sending" && row.Status != "running") {
+			return
+		}
+		delete(r.runs, project)
 	}
 }

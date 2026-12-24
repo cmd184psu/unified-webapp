@@ -1,6 +1,7 @@
 package utuber
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -78,6 +79,41 @@ func jobsJSON(t *testing.T, h http.Handler) []map[string]any {
 }
 
 // ── static / build ──────────────────────────────────────────────────────────
+
+func TestCompleteDownloadRetainsMediaOnHistoryFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, url string
+	}{
+		{name: "real", url: "https://example.com/video"},
+		{name: "simulated", url: "test://simulate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "history.json")
+			hist, err := history.Open(path)
+			require.NoError(t, err)
+			// A directory at the target makes the history rename fail even when
+			// tests run with elevated filesystem permissions.
+			require.NoError(t, os.Mkdir(path, 0o755))
+			job := downloadPayload{URL: tc.url, ShowName: "Show", EpisodeTitle: "Episode", Mode: "video"}
+			want := downloadResult{OutputFile: "Show - Episode.mp4", ShowName: "Show", EpisodeTitle: "Episode"}
+			p := processor{exec: downloadOnlyExec{}, cfg: config.UtuberConfig{DownloadDir: dir}, hist: hist}
+			got, err := p.run(context.Background(), &fakeRunContext{jobID: "job", execID: 1}, job)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), want.OutputFile)
+			require.Equal(t, want, got)
+			require.Nil(t, hist.Lookup(tc.url))
+			_, err = os.Stat(filepath.Join(dir, want.OutputFile))
+			require.NoError(t, err)
+
+			require.NoError(t, os.Remove(path))
+			retried, err := completeDownload(hist, job, want)
+			require.NoError(t, err)
+			require.Equal(t, want, retried)
+			require.Equal(t, want.OutputFile, hist.Lookup(tc.url).OutputFile)
+		})
+	}
+}
 
 func TestBuildServesIndexAndFallsBackOnUnknownPath(t *testing.T) {
 	h, _ := buildTestModule(t)

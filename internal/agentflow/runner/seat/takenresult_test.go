@@ -1,0 +1,57 @@
+package seat
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
+)
+
+// takenBeforeRestart leaves a stage as a restart leaves it when it comes after AF took the seat's result
+// and before the result was recorded: still open, its result under the name of a taken one.
+func takenBeforeRestart(t *testing.T, a *Adapter, req runner.Request, word string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := runAsync(a, ctx, req)
+	waitFor(t, "the task", func() bool { st, ok := readQueueState(req.StageDir); return ok && st.TaskFile != "" })
+	cancel()
+	get(t, ch)
+	st, _ := readQueueState(req.StageDir)
+	if word == "" {
+		word = st.Marker
+	}
+	taken := filepath.Join(filepath.Dir(st.Result), takenResultFile)
+	report := `{"status":"done","summary":"written before the restart","end_marker":"` + word + `"}`
+	if err := os.WriteFile(taken, []byte(report), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// runBriefly is the next process with the stage; it stops waiting for the seat after a moment.
+func runBriefly(a *Adapter, req runner.Request) (runner.Result, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return a.Run(ctx, req)
+}
+
+func TestAResultTakenBeforeARestartIsNotLost(t *testing.T) {
+	a, _, _ := queueSeat(t, "deaf")
+	req := queueReq(t, "worker")
+	takenBeforeRestart(t, a, req, "")
+	if res, err := runBriefly(a, req); err != nil || !strings.Contains(res.Final, "written before the restart") {
+		t.Fatalf("%q %v", res.Final, err)
+	}
+}
+
+func TestAnEarlierRoundsResultIsNotTakenForThisOne(t *testing.T) {
+	a, _, _ := queueSeat(t, "deaf")
+	req := queueReq(t, "worker")
+	takenBeforeRestart(t, a, req, "cw-another0")
+	if res, _ := runBriefly(a, req); strings.Contains(res.Final, "written before the restart") {
+		t.Fatal("a result with another round's check word was taken")
+	}
+}

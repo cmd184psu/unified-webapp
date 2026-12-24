@@ -1,7 +1,7 @@
 package certmachine
 
 // Tests for the haproxy-editor extension of the CertMachine API
-// (docs/frd/FRD-haproxy-editor.md section 13, FR-C1 to FR-C5): list filters,
+// (FR-C1 to FR-C5): list filters,
 // a strong ETag plus identity headers on file downloads, conditional
 // requests and HEAD. All additive; the refusals stay exactly as they were.
 

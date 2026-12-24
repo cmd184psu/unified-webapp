@@ -1,0 +1,13 @@
+freebuff 0.2.1
+
+  ┌──────────────────────────────┐
+  │  Welcome to freebuff         │
+  └──────────────────────────────┘
+
+  analyzing repository structure...
+  editing internal/foo.go
+  running go test ./...
+
+  working...   12s   Esc
+
+  > Add to the current task

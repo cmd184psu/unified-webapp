@@ -10,11 +10,14 @@ import (
 	"sync"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/dockervm"
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/sandbox"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
+	"cmd184psu/unified-webapp/internal/agentflow/verify"
+	"cmd184psu/unified-webapp/internal/platform/config"
 	"cmd184psu/unified-webapp/internal/taskmaster/golane"
 )
 
@@ -31,10 +34,12 @@ const (
 // Deps are the engine's collaborators. Clock and DataDir are carried for the
 // stage runtime (C2 onwards).
 type Deps struct {
-	Store  *store.Store
-	Host   golane.Host
-	Runner runner.Runner
-	Clock  func() time.Time
+	// StageHomeFreeSpace optionally supplies the volume sample used for pruning.
+	StageHomeFreeSpace func() (int64, error)
+	Store              *store.Store
+	Host               golane.Host
+	Runner             runner.Runner
+	Clock              func() time.Time
 	// DataDir is the root of worktrees/ and stages/.
 	DataDir string
 	// Prompt builds the prompt a model stage sends. Nil uses the role prompt
@@ -61,6 +66,16 @@ type Deps struct {
 	// (a Go module cache), PATH dirs and environment. The engine fills in the
 	// worktree and git dirs; feedback commands never get a writable worktree.
 	Sandbox sandbox.Spec
+	// GoProxy lists the proxies AF fetches Go libraries from that a check needs and the machine does not
+	// have. Empty fetches nothing.
+	GoProxy                        string
+	UnconfinedVerificationProfiles []config.AgentflowVerificationProfile
+	// Containers is the container runtime a docker project needs (AF-12). Nil
+	// makes a docker project fail with a clear error instead of silently
+	// running on the host.
+	Containers *dockervm.Manager
+	// DockerProxy is the allowlisting proxy a provider network uses.
+	DockerProxy string
 	// Verify and Merge run the engine-owned stages. Nil uses the built-in
 	// executors when Git is set.
 	Verify, Merge Executor
@@ -83,9 +98,27 @@ type Deps struct {
 	// MaxPolicyViolations is how many git-policy violations halt a task as
 	// needs_attention; 0 means DefaultMaxPolicyViolations.
 	MaxPolicyViolations int
+	// Seats controls the seat runners (stages worked outside agentflow that survive a
+	// restart); nil means no backend is a seat.
+	Seats SeatControl
+	// Families is the cached family label snapshot the engine reads in one
+	// scheduling pass (FR-2). Nil means no labels are available.
+	Families *model.Families
+	// Tracker is the issue tracker client used to post an effort's summary
+	// comment and move its linked issue to done (FR-9/D10). Nil means the
+	// project has no tracker, so the summary is recorded as skipped. The
+	// alias fields accept the same value under alternate names.
+	Tracker            Tracker
+	IssueTracker       Tracker
+	TrackerClient      Tracker
+	IssueTrackerClient Tracker
 	// TestWidthZero registers every agentflow lane at width 0 and never raises
 	// it, so no job runs unless a test sets a width itself.
 	TestWidthZero bool
+	// LoadGate, when set, replaces the machine-reading start gate (AF-25).
+	// Tests pin it open so a busy laptop does not decide their outcome; the
+	// gate itself is tested through GateOpen.
+	LoadGate func(ctx context.Context) bool
 }
 
 // StagePayload is what a lane job carries: IDs only (TM2).
@@ -109,7 +142,12 @@ type FrozenBackend struct {
 
 // Engine owns agentflow's lanes on the shared taskmaster engine.
 type Engine struct {
-	deps Deps
+	deps               Deps
+	feedbackInputCheck func(context.Context, verify.FeedbackConfig, []string) error
+
+	// Tests can exercise the proof with self-contained fixtures on hosts
+	// which cannot launch a nested sandbox. Production uses RunFeedback.
+	regressionFeedback func(context.Context, verify.FeedbackConfig, []verify.Argv) ([]verify.CommandResult, error)
 
 	// backendKinds and engineKinds are built once; a shared kind's Run comes
 	// from its first registration, so they must be lane-agnostic (the backend
@@ -119,15 +157,30 @@ type Engine struct {
 
 	mu      sync.Mutex
 	handles map[string]golane.Lane
+	// jobs tracks the a-la-carte jobs running in this process (job.go).
+	jobs jobBook
 	// holding keeps every lane paused until Resume (RC4).
 	holding bool
 
 	// submitMu makes "create stage row, submit lane job" atomic against a
 	// reconcile scan (reconcile.go).
 	submitMu sync.RWMutex
+	// netEvery spaces the consolidation branch's network steps (default 45s; negative turns the spacing off).
+	netEvery time.Duration
+	netMu    sync.Mutex
+	netAt    map[string]time.Time
+	pubStall map[int64]int // consecutive rejected publishes whose sync moved nothing
 	// tickHooks run after every periodic reconcile.
 	tickHooks []func(context.Context)
 	ticker    *tickerState
+
+	// Batch cursors bound sweeps without letting an unremovable home block
+	// later candidates. The use lock coordinates deletion with stage execution.
+	stageHomeBatchMu sync.Mutex
+	stageHomeCursor  map[string]store.StageHomeCandidate
+	stageHomeUseMu   sync.Mutex
+	stageHomeUsers   map[int64]int
+	diskPressure     diskPressureStatus // under mu
 
 	runs *RunControl
 	disp *dispatcher
@@ -135,8 +188,11 @@ type Engine struct {
 	// advMu serialises chain advancement (attempt.go); prepMu serialises
 	// first-use setup of an effort's integration branch, worktree and
 	// baseline.
-	advMu  sync.Mutex
-	prepMu sync.Mutex
+	verifyInputMu sync.Mutex // serialises rechecks outside the attempt advancement lock
+	advMu         sync.Mutex
+	prepMu        sync.Mutex
+	clusterMu     sync.Mutex // one change at a time to the branches of groups (clusters.go)
+	joins         joins      // the merges whose checks still run (joins.go)
 
 	// retryTimers (guarded by mu) hold the pending Advance of each infra
 	// retry waiting out its backoff, by stage id.
@@ -147,8 +203,13 @@ type Engine struct {
 	health healthState
 
 	// checks tracks the running model checks (checks.go).
-	checks checkState
-	evals  evalState
+	checks    checkState
+	evals     evalState
+	checkJobs backendCheckJobs
+	leftovers leftoverScan
+	pulse     pulse
+	gate      gateMemory
+	sizes     taskSizes
 
 	// planMu serialises the planning and compile driver (plan.go,
 	// compile.go) with the calls that start or approve them. planWaiting
@@ -163,11 +224,16 @@ func New(d Deps) (*Engine, error) {
 	if d.Store == nil || d.Host == nil || d.Runner == nil {
 		return nil, errors.New("engine: Store, Host and Runner are required")
 	}
+	if err := validateUnconfinedProfiles(d.UnconfinedVerificationProfiles); err != nil {
+		return nil, err
+	}
 	if d.Clock == nil {
 		d.Clock = time.Now
 	}
-	e := &Engine{deps: d, handles: map[string]golane.Lane{}, holding: true, retryTimers: map[int64]*time.Timer{}, planWaiting: map[int64]string{}}
+	e := &Engine{deps: d, feedbackInputCheck: verify.CheckFeedbackInputs, handles: map[string]golane.Lane{}, holding: true, retryTimers: map[int64]*time.Timer{}, planWaiting: map[int64]string{}}
+	e.tickHooks = append(e.tickHooks, e.maintainStageHomePressure)
 	e.runs = newRunControl(e)
+	e.tickHooks = append(e.tickHooks, func(ctx context.Context) { _ = e.AutoStartBacklog(ctx) })
 	e.disp = newDispatcher(e)
 	// Every kick, including the caller's own hook, wakes the dispatcher.
 	userKick := d.Kick
@@ -180,7 +246,12 @@ func New(d Deps) (*Engine, error) {
 	e.backendKinds = []golane.Kind{e.kind(KindWork), e.kind(KindReview), e.kind(KindPlan)}
 	e.engineKinds = []golane.Kind{e.kind(KindVerify), e.kind(KindMerge)}
 	e.tickHooks = append(e.tickHooks, func(ctx context.Context) { _ = e.AdvancePlans(ctx) })
+	// The coordinator check rides the same tick: no cron of its own (AF-19).
+	e.tickHooks = append(e.tickHooks, func(ctx context.Context) { _ = e.CoordinatorTick(ctx) })
 	e.tickHooks = append(e.tickHooks, e.watchStalls)
+	e.tickHooks = append(e.tickHooks, e.retrySweep)
+	e.tickHooks = append(e.tickHooks, e.jobTick)
+	e.tickHooks = append(e.tickHooks, func(ctx context.Context) { e.retryTrackerOutbox(ctx) })
 	if d.Git != nil {
 		if e.deps.Verify == nil {
 			e.deps.Verify = verifyExecutor{e}
@@ -188,7 +259,11 @@ func New(d Deps) (*Engine, error) {
 		if e.deps.Merge == nil {
 			e.deps.Merge = mergeExecutor{e}
 		}
-		e.tickHooks = append(e.tickHooks, func(ctx context.Context) { _ = e.Advance(ctx) })
+		e.tickHooks = append(e.tickHooks, func(ctx context.Context) {
+			if err := e.Advance(ctx); err != nil {
+				e.logAdvanceError(err)
+			}
+		})
 	}
 	if err := e.SyncLanes(context.Background()); err != nil {
 		return nil, err
@@ -202,6 +277,7 @@ func (e *Engine) Resume(ctx context.Context) error {
 	e.mu.Lock()
 	e.holding = false
 	e.mu.Unlock()
+	go e.jobTick(context.WithoutCancel(ctx))
 	return e.SyncLanes(ctx)
 }
 

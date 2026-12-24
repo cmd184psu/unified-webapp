@@ -5,70 +5,30 @@ import (
 	"testing"
 )
 
-func coverageFRD() FRD {
-	return FRD{
-		Requirements: []FRDRequirement{{ID: "R1", Description: "api"}, {ID: "R2", Description: "page"}},
-		AcceptanceCriteria: []FRDAC{
-			{ID: "AC1", Requirements: []string{"R1"}, Criterion: "add works"},
-			{ID: "AC2", Requirements: []string{"R2"}, Criterion: "page served"},
-		},
-	}
-}
-
-func TestQueueCoverageProblems(t *testing.T) {
-	ok := []TaskDef{
-		{Key: "T001", Acceptance: []string{"R1: add works", "AC1: add"}, FilesTouched: []string{"main.go", "main_test.go"}},
-		{Key: "T002", Acceptance: []string{"R2: page", "AC2: served"}, FilesTouched: []string{"page.go"}},
-	}
-	if p := QueueCoverageProblems(coverageFRD(), ok); len(p) != 0 {
-		t.Fatalf("a complete queue has problems: %v", p)
-	}
-
-	cases := []struct {
-		name string
+func TestQueueOrderProblems(t *testing.T) {
+	task := func(key string, files ...string) TaskDef { return TaskDef{Key: key, FilesTouched: files} }
+	for name, tc := range map[string]struct {
 		defs []TaskDef
 		want string
 	}{
-		{"label not in the FRD", []TaskDef{
-			{Key: "T001", Acceptance: []string{"R1: a", "AC1: a", "R18: invented"}},
-			{Key: "T002", Acceptance: []string{"R2: p", "AC2: p"}},
-		}, "R18"},
-		{"requirement never cited", []TaskDef{
-			{Key: "T001", Acceptance: []string{"R1: a", "AC1: a"}},
-		}, "R2"},
-		{"acceptance criterion never cited", []TaskDef{
-			{Key: "T001", Acceptance: []string{"R1: a", "AC1: a"}},
-			{Key: "T002", Acceptance: []string{"R2: p"}},
-		}, "AC2"},
-		{"go test in a tests directory", []TaskDef{
-			{Key: "T001", Acceptance: []string{"R1: a", "AC1: a"}, FilesTouched: []string{"tests/math_test.go"}},
-			{Key: "T002", Acceptance: []string{"R2: p", "AC2: p"}},
-		}, "tests/math_test.go"},
-		{"main.go comes after the first root Go task", []TaskDef{
-			{Key: "T001", Acceptance: []string{"R1: a", "AC1: a"}, FilesTouched: []string{"go.mod", "calc.go", "calc_test.go"}},
-			{Key: "T002", Acceptance: []string{"R2: p", "AC2: p"}, FilesTouched: []string{"main.go"}},
-		}, "main.go comes later"},
-	}
-	for _, c := range cases {
-		p := QueueCoverageProblems(coverageFRD(), c.defs)
-		if len(p) == 0 || !strings.Contains(strings.Join(p, "\n"), c.want) {
-			t.Errorf("%s: want a problem naming %q, got %v", c.name, c.want, p)
+		"a test beside its code":            {[]TaskDef{task("T1", "main.go", "main_test.go")}, ""},
+		"a Go test in a tests folder":       {[]TaskDef{task("T1", "main.go", "tests/main_test.go")}, "puts a Go test at tests/main_test.go"},
+		"a store without a model beside it": {[]TaskDef{task("T1", "main.go", "store.go")}, ""},
+	} {
+		got := strings.Join(QueueOrderProblems(tc.defs), "|")
+		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
 		}
 	}
 }
 
-func TestQueueCoverageViaAcceptanceCriterion(t *testing.T) {
-	// a requirement counts as covered when a cited criterion belongs to it
-	defs := []TaskDef{
-		{Key: "T001", Acceptance: []string{"AC1: add", "AC2: page"}},
+func TestMainComesLate(t *testing.T) {
+	store := TaskDef{Key: "T1", FilesTouched: []string{"store.go"}}
+	start := TaskDef{Key: "T2", FilesTouched: []string{"main.go"}}
+	if got := strings.Join(MainComesLate([]TaskDef{store, start}), "|"); !strings.Contains(got, "main.go comes later in T2") {
+		t.Errorf("main.go after other code: %q", got)
 	}
-	if p := QueueCoverageProblems(coverageFRD(), defs); len(p) != 0 {
-		t.Fatalf("criteria that link the requirements cover them: %v", p)
-	}
-}
-
-func TestQueueCoverageSkipsFRDWithoutIDs(t *testing.T) {
-	if p := QueueCoverageProblems(FRD{}, []TaskDef{{Key: "T001", Acceptance: []string{"x"}}}); len(p) != 0 {
-		t.Fatalf("an FRD with no requirements has nothing to cover: %v", p)
+	if got := MainComesLate([]TaskDef{store}); len(got) != 0 {
+		t.Errorf("no main.go in the plan: %q", got)
 	}
 }

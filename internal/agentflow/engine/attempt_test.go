@@ -96,16 +96,20 @@ func newChainRun(t *testing.T, feedback []string, defs []model.TaskDef) *chainRu
 	return &chainRun{harness: h, repo: repo, slug: slug, effort: ef.ID, tasks: tasks}
 }
 
-// run starts the engine and the project's run.
-func (c *chainRun) run() {
-	c.t.Helper()
-	ctx := context.Background()
-	if err := c.eng.Start(ctx); err != nil {
-		c.t.Fatal(err)
+// run starts the engine and the project's run (no args), or runs one fixture stage.
+func (c *chainRun) run(args ...fixture) model.Stage {
+	if len(args) == 0 {
+		c.t.Helper()
+		ctx := context.Background()
+		if err := c.eng.Start(ctx); err != nil {
+			c.t.Fatal(err)
+		}
+		if err := c.eng.Runs().Start(ctx, "t", c.slug); err != nil {
+			c.t.Fatal(err)
+		}
+		return model.Stage{}
 	}
-	if err := c.eng.Runs().Start(ctx, "t", c.slug); err != nil {
-		c.t.Fatal(err)
-	}
+	return c.harness.run(args[0])
 }
 
 // script queues n workers that each write <task>.txt in their worktree and n
@@ -190,7 +194,7 @@ func TestC6_HappyPathLeavesTheUserTreeUntouched(t *testing.T) {
 		t.Fatalf("user repo changed (AC-PX1/AC-ST2):\n--- before\n%s\n--- after\n%s", before, after)
 	}
 	ef, _ := c.st.GetEffort(context.Background(), c.effort)
-	if ef.IntegrationBranch != "agentflow/"+effortName(c.effort) {
+	if ef.IntegrationBranch != "af/"+effortName(c.effort) {
 		t.Fatalf("integration branch = %q", ef.IntegrationBranch)
 	}
 	files := gitT(t, c.repo, "ls-tree", "-r", "--name-only", ef.IntegrationBranch)
@@ -210,7 +214,7 @@ func TestC6_HappyPathLeavesTheUserTreeUntouched(t *testing.T) {
 	}
 	// Every branch other than main is agentflow's integration branch: task
 	// branches were deleted with their worktrees.
-	if heads := gitT(t, c.repo, "for-each-ref", "--format=%(refname:short)", "refs/heads"); heads != "agentflow/"+effortName(c.effort)+"\nmain" {
+	if heads := gitT(t, c.repo, "for-each-ref", "--format=%(refname:short)", "refs/heads"); heads != "af/"+effortName(c.effort)+"\nmain" {
 		t.Fatalf("branches = %q", heads)
 	}
 	if wts := gitT(t, c.repo, "worktree", "list", "--porcelain"); strings.Count(wts, "worktree ") != 1 {
@@ -233,7 +237,7 @@ func TestC6_HappyPathLeavesTheUserTreeUntouched(t *testing.T) {
 		t.Fatalf("runner calls = %d, want 6", n)
 	}
 	rev := c.fake.CallsFor("reviewer")[0].Prompt
-	if !strings.Contains(rev, "Verify report") || !strings.Contains(rev, `"pass":true`) {
+	if !strings.Contains(rev, "Verify report") || !strings.Contains(rev, "Verification passed") {
 		t.Fatalf("reviewer prompt lacks the VerifyReport:\n%s", rev)
 	}
 	commit, _, err := c.st.LatestBaseline(context.Background(), c.effort)
@@ -241,7 +245,7 @@ func TestC6_HappyPathLeavesTheUserTreeUntouched(t *testing.T) {
 		t.Fatalf("baseline commit = %q (%v), want the integration tip", commit, err)
 	}
 	cmds, err := c.eng.PushInstructions(context.Background(), c.effort)
-	if err != nil || !strings.Contains(strings.Join(cmds, "\n"), "git merge --no-ff 'agentflow/") {
+	if err != nil || !strings.Contains(strings.Join(cmds, "\n"), "git merge --no-ff 'af/") {
 		t.Fatalf("push instructions = %v (%v)", cmds, err)
 	}
 	// A completed effort leaves nothing to run: the project reads stopped, in
@@ -374,6 +378,26 @@ func TestReviewerPromptCarriesTheFiles(t *testing.T) {
 	}
 }
 
+// A seat reads the files itself: its prompt names them by full path and pastes none.
+func TestReviewFilesAreListedForASeat(t *testing.T) {
+	defs := []model.TaskDef{{Key: "T1", Phase: "P", Title: "first", Prompt: "do", Acceptance: []string{"ok"},
+		FilesTouched: []string{"T1.txt", "absent.go"}}}
+	c := newChainRun(t, nil, defs)
+	c.script(1, reviewPass, nil)
+	c.run()
+	waitFor(t, "reviewer called", func() bool { return len(c.fake.CallsFor("reviewer")) > 0 })
+	att := c.attempts(0)[0]
+	got := c.eng.reviewFiles(context.Background(), att, c.tasks[0], true)
+	for _, want := range []string{"- " + filepath.Join(att.Worktree, "T1.txt"), "### absent.go", "MISSING"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("seat FILES section lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "work of T1") {
+		t.Errorf("seat FILES section pastes file content:\n%s", got)
+	}
+}
+
 // A reviewer of a task that depends on another is shown that task's files as
 // context: a test calling code defined there must not look like it calls
 // something missing.
@@ -398,5 +422,154 @@ func TestReviewerPromptCarriesTheDependencyFiles(t *testing.T) {
 	}
 	if !strings.Contains(forB, "### B.txt") || !strings.Contains(forB, "Files of the tasks this task depends on") || !strings.Contains(forB, "### A.txt") {
 		t.Fatalf("reviewer prompt for the dependent task lacks the dependency's file:\n%s", forB)
+	}
+}
+
+// Removing a task's work keeps a worktree that holds uncommitted files: the
+// call succeeds (a finishing or abandoning flow is not wedged), the files and the
+// worktree are left alone for the owner, and once the work is committed the same
+// call cleans everything up.
+func TestLifecycle_RemoveTaskWorkKeepsUncommittedFiles(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs())
+	ctx := context.Background()
+	proj, err := c.st.GetProject(ctx, c.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ef, err := c.st.GetEffort(ctx, c.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := c.tasks[0]
+	g := c.eng.deps.Git
+	head, err := g.Head(ctx, c.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt, err := g.AddTaskWorktree(ctx, c.repo, c.slug, effortName(c.effort), taskName(task), head.Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stray := filepath.Join(wt.Path, "unfinished.txt")
+	writeFile(t, stray, "half done\n")
+
+	if err := c.eng.removeTaskWork(ctx, proj, ef, task); err != nil {
+		t.Fatalf("removeTaskWork must not fail on uncommitted work: %v", err)
+	}
+	if b, err := os.ReadFile(stray); err != nil || string(b) != "half done\n" {
+		t.Fatalf("uncommitted file was destroyed: %v %q", err, b)
+	}
+	if !strings.Contains(gitT(t, c.repo, "worktree", "list", "--porcelain"), "af-task") {
+		t.Fatal("the worktree should still be registered")
+	}
+
+	if _, err := g.CommitAll(ctx, c.repo, wt.Path, "finish", gitsvc.Trailers{Task: taskName(task), Attempt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.eng.removeTaskWork(ctx, proj, ef, task); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(wt.Path); !os.IsNotExist(err) {
+		t.Fatalf("a committed task's worktree should be gone: %v", err)
+	}
+}
+
+// mergeAttempt creates a task worktree and an open attempt for the first task
+// and returns the context, admin git dir, base commit and attempt.
+func mergeAttempt(t *testing.T, c *chainRun) (context.Context, string, string, model.Attempt) {
+	t.Helper()
+	ctx := context.Background()
+	task := c.tasks[0]
+	head, err := c.deps().Git.Head(ctx, c.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt, err := c.deps().Git.AddTaskWorktree(ctx, c.repo, c.slug, effortName(c.effort), taskName(task), head.Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, err := c.st.StartAttempt(ctx, task.ID, model.AttemptNormal, wt.Path, "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := c.deps().Git.AdminGitDir(ctx, c.repo, wt.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ctx, admin, head.Commit, att
+}
+
+// mergeStateFixture builds a reviewer stage over a task worktree with an
+// attempt, for the R3 merge-state policy tests.
+func mergeStateFixture(t *testing.T, c *chainRun) (context.Context, string, string, model.Stage, StagePayload) {
+	t.Helper()
+	ctx, admin, commit, att := mergeAttempt(t, c)
+	hash, err := c.st.ApprovedQueueHash(ctx, c.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stg, err := c.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "reviewer", Backend: "gpu", Model: "m2", QueueHash: hash})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := StagePayload{Project: c.slug, Effort: c.effort, Attempt: att.ID, Stage: stg.ID, Task: att.Task, QueueHash: hash}
+	return ctx, admin, commit, stg, p
+}
+
+// countPolicyViolations returns the number of policy.violation events.
+func countPolicyViolations(t *testing.T, ctx context.Context, c *chainRun) int {
+	t.Helper()
+	evs, err := c.st.ListEvents(ctx, "stage", "", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range evs {
+		if e.Action == "policy.violation" {
+			n++
+		}
+	}
+	return n
+}
+
+// R3 (c): the engine's own in-progress merge state (MERGE_HEAD present before
+// the snapshot) is not counted as a policy violation.
+func TestEngineMergeStateNotPolicyViolation(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.mustResume()
+	ctx, admin, commit, stg, p := mergeStateFixture(t, c)
+	if err := os.WriteFile(filepath.Join(admin, "MERGE_HEAD"), []byte(commit+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass, Edit: func(r runner.Request) error {
+		return os.Remove(filepath.Join(admin, "MERGE_HEAD"))
+	}})
+	st := c.run(fixture{payload: p, stage: stg, lane: c.lane(BackendLane("gpu"))})
+	if st.Outcome == OutcomePolicyViolation {
+		t.Fatal("engine merge state counted as a policy violation")
+	}
+	if st.Outcome != OutcomePass {
+		t.Fatalf("outcome = %q, want %s", st.Outcome, OutcomePass)
+	}
+	if n := countPolicyViolations(t, ctx, c); n != 0 {
+		t.Fatalf("policy.violation events = %d, want 0", n)
+	}
+}
+
+// Companion: when MERGE_HEAD did not exist before the snapshot and the stage
+// writes it, the audit records a policy.violation event and the stage fails.
+func TestEngineMergeStateViolationWhenNew(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.mustResume()
+	ctx, admin, commit, stg, p := mergeStateFixture(t, c)
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass, Edit: func(r runner.Request) error {
+		return os.WriteFile(filepath.Join(admin, "MERGE_HEAD"), []byte(commit+"\n"), 0o644)
+	}})
+	st := c.run(fixture{payload: p, stage: stg, lane: c.lane(BackendLane("gpu"))})
+	if st.Outcome != OutcomePolicyViolation {
+		t.Fatalf("outcome = %q, want %s", st.Outcome, OutcomePolicyViolation)
+	}
+	if n := countPolicyViolations(t, ctx, c); n == 0 {
+		t.Fatal("no policy.violation event recorded")
 	}
 }

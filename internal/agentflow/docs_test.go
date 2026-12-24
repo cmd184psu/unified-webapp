@@ -15,7 +15,6 @@ import (
 // carry the owner's addresses, hostnames or host-specific model names.
 
 var docFiles = []string{
-	"../../docs/agentflow-design.md",
 	"../../docs/guides/agentflow.md",
 }
 

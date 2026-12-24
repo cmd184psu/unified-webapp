@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Verifier decides whether HAProxy is healthy after a reload. The default
@@ -34,18 +35,78 @@ type Verifier interface {
 	Verify(ctx context.Context) error
 }
 
-// statusVerifier is the default Verifier: the service must report active.
-type statusVerifier struct{ driver Driver }
+// statusVerifier is the default Verifier: the service must report active. It
+// polls waitActive so a reload that takes a moment to become active is not
+// mistaken for a failure.
+type statusVerifier struct {
+	driver   Driver
+	Timeout  time.Duration
+	Interval time.Duration
+}
 
 func (v statusVerifier) Verify(ctx context.Context) error {
-	st, err := v.driver.Status(ctx)
-	if err != nil {
-		return fmt.Errorf("status query failed: %w", err)
+	return waitActive(ctx, v.driver, v.Timeout, v.Interval)
+}
+
+// defaultActiveWaitTimeout is how long waitActive waits for HAProxy to report
+// active after a reload before giving up.
+const defaultActiveWaitTimeout = 15 * time.Second
+
+// defaultActiveWaitInterval is how often waitActive polls the driver status.
+const defaultActiveWaitInterval = 250 * time.Millisecond
+
+// resolveWait fills in the default wait timeout and interval for a zero or
+// negative value, so the defaulting lives in one place (FR1).
+func resolveWait(timeout, interval time.Duration) (time.Duration, time.Duration) {
+	if timeout <= 0 {
+		timeout = defaultActiveWaitTimeout
 	}
-	if !st.Active {
-		return fmt.Errorf("haproxy is not active after reload: %s", st.Detail)
+	if interval <= 0 {
+		interval = defaultActiveWaitInterval
 	}
-	return nil
+	return timeout, interval
+}
+
+// waitActive polls driver.Status until it reports Active or the timeout elapses.
+// A zero or negative timeout or interval is replaced with the defaults above.
+// The last reported ServiceStatus and the elapsed time are used in the timeout
+// error so the caller can see what HAProxy last said and how long it waited.
+func waitActive(ctx context.Context, driver Driver, timeout, interval time.Duration) error {
+	timeout, interval = resolveWait(timeout, interval)
+	start := time.Now()
+	var last ServiceStatus
+	haveLast := false
+	for {
+		if time.Since(start) >= timeout {
+			detail := ""
+			if haveLast {
+				detail = last.Detail
+			}
+			return fmt.Errorf("haproxy is not active after reload: %s (waited %s)", detail, time.Since(start))
+		}
+		st, err := driver.Status(ctx)
+		if err != nil {
+			return err
+		}
+		last = st
+		haveLast = true
+		if st.Active {
+			return nil
+		}
+		remaining := timeout - time.Since(start)
+		if remaining <= 0 {
+			continue
+		}
+		d := interval
+		if d > remaining {
+			d = remaining
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(d):
+		}
+	}
 }
 
 // ApplyOptions configures an Applier.
@@ -92,7 +153,7 @@ func NewApplier(driver Driver, models *ModelStore, certs *CertStore, log *OpLog,
 	}
 	v := opts.Verifier
 	if v == nil {
-		v = statusVerifier{driver: driver}
+		v = statusVerifier{driver: driver, Timeout: defaultActiveWaitTimeout, Interval: defaultActiveWaitInterval}
 	}
 	return &Applier{driver: driver, models: models, certs: certs, log: log, opts: opts, verifier: v}
 }
@@ -437,11 +498,24 @@ func (a *Applier) probeHosts() ([]string, error) {
 	return hosts, nil
 }
 
+// operationTimeout bounds an operation that must run to the end once it has started.
+const operationTimeout = 3 * time.Minute
+
+// detach returns a context that outlives the caller's. Reloading or restarting HAProxy drops the very
+// connection the editor is served through, which cancels the request's context; an apply, rollback or
+// service action that observed that cancellation would kill its own reload and its own rollback and
+// report a failure for a change that had gone in. Once such an operation holds the lock it finishes.
+func detach(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), operationTimeout)
+}
+
 // Apply runs the full pipeline (FR-H21, §7). It serializes with other Apply and
 // Restore calls. When nothing changed it does nothing and says so (D4).
 func (a *Applier) Apply(ctx context.Context) (ApplyResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	ctx, cancel := detach(ctx)
+	defer cancel()
 
 	if msg, err := a.certsGap(ctx); err != nil {
 		return ApplyResult{}, err
@@ -640,6 +714,8 @@ func (a *Applier) WithLock(fn func() error) error {
 func (a *Applier) Reload(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	ctx, cancel := detach(ctx)
+	defer cancel()
 	a.log.Add("reload requested")
 	if err := a.driver.Reload(ctx); err != nil {
 		a.log.Addf("reload failed: %v", err)
@@ -654,6 +730,8 @@ func (a *Applier) Reload(ctx context.Context) error {
 func (a *Applier) Restart(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	ctx, cancel := detach(ctx)
+	defer cancel()
 	a.log.Add("restart requested")
 	if err := a.driver.Restart(ctx); err != nil {
 		a.log.Addf("restart failed: %v", err)
@@ -668,6 +746,8 @@ func (a *Applier) Restart(ctx context.Context) error {
 func (a *Applier) Start(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	ctx, cancel := detach(ctx)
+	defer cancel()
 	a.log.Add("start requested")
 	if err := a.driver.Start(ctx); err != nil {
 		a.log.Addf("start failed: %v", err)

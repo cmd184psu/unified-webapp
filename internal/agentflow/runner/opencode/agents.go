@@ -21,13 +21,15 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
 )
 
 //go:embed embed/agents/*.md
 var agentFS embed.FS
 
 // Roles are the agent roles agentflow ships definitions for (OA1).
-var Roles = []string{"worker", "reviewer", "planner", "architect", "critic", "compiler", "cleanup"}
+var Roles = []string{"worker", "reviewer", "planner", "plan_reviewer", "cleanup", "merger", "coordinator"}
 
 // AgentName is the opencode agent name for a role. The adapter selects it with
 // --agent in B7.
@@ -143,8 +145,9 @@ var findWriters = []string{"find *-exec*", "find *-execdir*", "find *-delete*", 
 var readOnlyFlagDenies = []string{"rg *--pre*", "tree *-o*", "file *-C*", "file *--compile*"}
 
 // writesWorktree reports whether the role edits the worktree: the worker and
-// the optional cleanup pass (AT11). Every other role is read-only.
-func writesWorktree(role string) bool { return role == "worker" || role == "cleanup" }
+// the optional cleanup pass (AT11), and the merger, which resolves conflict
+// markers in the task worktree. Every other role is read-only.
+func writesWorktree(role string) bool { return runner.WritesWorktree(role) }
 
 // permissionFor builds the permission block for a role. Rules are ordered for
 // last-match-wins: catch-all first, then denies, then the specific allows.
@@ -198,10 +201,10 @@ type agentDef struct {
 
 // temperatureFor is the sampling temperature of a role: the stages that must
 // reproduce the request's exact strings or follow a schema run coolest, the
-// planners a little warmer so a revision can differ from the plan it revises.
+// planner a little warmer so a revision can differ from the plan it revises.
 func temperatureFor(role string) float64 {
 	switch role {
-	case "planner", "architect":
+	case "planner":
 		return 0.4
 	}
 	return 0.2

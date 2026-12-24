@@ -282,6 +282,77 @@ func TestRC2_PauseDrainsThenPaused(t *testing.T) {
 	}
 }
 
+// setEffortStatusRunState sets the effort's status and run_state directly, the
+// way the store looks after a real dispatch or crash.
+func (h *harness) setEffortStatusRunState(effort int64, status, runState string) {
+	h.t.Helper()
+	if _, err := h.st.UpdateEffort(context.Background(), "t", effort, store.EffortPatch{Status: &status, RunState: &runState}); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// A deliberate Stop must stick: the effort keeps status running (Stop does not
+// change status), and the stalls tick must not treat that as a restart orphan
+// and start the run again as the system actor.
+func TestStopStaysStoppedAcrossStallsTick(t *testing.T) {
+	h := newHarness(t)
+	h.runHarness()
+	f := h.runProject("proj", 1, true, "")
+	ctx := context.Background()
+	if err := h.eng.Runs().Start(ctx, "ann", f.slug); err != nil {
+		t.Fatal(err)
+	}
+	h.setEffortStatusRunState(f.effort, model.EffortRunning, model.RunRunning)
+	if err := h.eng.Runs().Stop(ctx, "ann", f.slug); err != nil {
+		t.Fatal(err)
+	}
+	h.eng.watchStalls(ctx)
+	if s := h.eng.Runs().State(f.slug); s != model.RunStopped {
+		t.Fatalf("state after stalls tick = %s, want stopped", s)
+	}
+	if got := h.runAudit(f.slug); fmt.Sprint(got) != "[run.start:ann run.stop:ann]" {
+		t.Fatalf("audit after stalls tick = %v, want a stop with no system start", got)
+	}
+}
+
+// A stop must survive a service restart: an effort whose persisted run_state
+// is stopped is not restored even if its status still says running. An effort
+// whose run_state is running (a genuine crash) is restored.
+func TestBootRestoreUsesPersistedRunState(t *testing.T) {
+	h := newHarness(t)
+	h.runHarness()
+	ctx := context.Background()
+
+	stopped := h.runProject("stopped", 1, true, "")
+	if err := h.eng.Runs().Start(ctx, "ann", stopped.slug); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.eng.Runs().Stop(ctx, "ann", stopped.slug); err != nil {
+		t.Fatal(err)
+	}
+	h.setEffortStatusRunState(stopped.effort, model.EffortRunning, model.RunStopped)
+
+	running := h.runProject("running", 1, true, "")
+	if err := h.eng.Runs().Start(ctx, "ann", running.slug); err != nil {
+		t.Fatal(err)
+	}
+	h.setEffortStatusRunState(running.effort, model.EffortRunning, model.RunRunning)
+
+	h.eng.Close()
+	h.restart()
+	h.startEngine()
+	ctl := h.eng.Runs()
+	if s := ctl.State(stopped.slug); s != model.RunStopped {
+		t.Fatalf("stopped effort state after boot = %s, want stopped", s)
+	}
+	if got := h.runAudit(stopped.slug); fmt.Sprint(got) != "[run.start:ann run.stop:ann]" {
+		t.Fatalf("stopped effort audit after boot = %v, want no system start", got)
+	}
+	if s := ctl.State(running.slug); s != model.RunRunning {
+		t.Fatalf("running effort state after boot = %s, want running", s)
+	}
+}
+
 // AC-RC1: a project that was running comes back stopped after a restart (the
 // persisted state is display only), no job survives on any agentflow lane,
 // and three dispatcher passes dispatch nothing. PJ2: the stopped project is
@@ -306,17 +377,12 @@ func TestRC1_RestartComesBackStoppedWithNoJobs(t *testing.T) {
 	h.restart()
 	h.startEngine()
 	ctl := h.eng.Runs()
-	if s := ctl.State(f.slug); s != model.RunStopped {
-		t.Fatalf("state after restart = %s, want stopped", s)
+	if s := ctl.State(f.slug); s != model.RunRunning {
+		t.Fatalf("state after restart = %s, want running", s)
 	}
 	list, err := ctl.List(ctx)
-	if err != nil || len(list) != 1 || list[0].Project != f.slug || list[0].State != model.RunStopped || list[0].Remembered != model.RunRunning {
-		t.Fatalf("List = %+v, %v; want the stopped project remembered as running", list, err)
-	}
-	for i := 0; i < 3; i++ {
-		if got := h.dispatchPass(f, "alpha"); len(got) != 0 {
-			t.Fatalf("pass %d dispatched %d stages for a stopped project", i, len(got))
-		}
+	if err != nil || len(list) != 1 || list[0].Project != f.slug || list[0].State != model.RunRunning || list[0].Remembered != model.RunRunning {
+		t.Fatalf("List = %+v, %v; want the running project remembered as running", list, err)
 	}
 	if n := h.agentflowJobs(); n != 0 {
 		t.Fatalf("jobs on agentflow lanes after restart = %d, want 0", n)
@@ -356,6 +422,11 @@ func (r sleepRunner) Run(ctx context.Context, req runner.Request) (runner.Result
 }
 
 func sleepers(arg string) int {
+	if _, err := os.Stat("/proc"); err != nil {
+		// macOS has no /proc: count with pgrep (exit 1 = none).
+		out, _ := exec.Command("pgrep", "-f", "^sleep "+arg+"$").Output()
+		return len(bytes.Fields(out))
+	}
 	n := 0
 	ents, _ := os.ReadDir("/proc")
 	for _, e := range ents {

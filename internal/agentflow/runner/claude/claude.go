@@ -71,20 +71,24 @@ func (a *Adapter) parentEnv() []string {
 	return os.Environ()
 }
 
-// env passes only what the CLI needs to find its login and its binaries.
+// env passes only what the CLI needs to find its login and its binaries. USER and
+// LOGNAME are part of the login: on macOS it is in the Keychain under the user's name.
 func (a *Adapter) env(req runner.Request) []string {
 	var env []string
 	for _, kv := range a.parentEnv() {
-		for _, p := range []string{"PATH=", "HOME=", "LANG=", "LC_ALL=", "TERM=", "XDG_RUNTIME_DIR=", "CLAUDE_CONFIG_DIR="} {
+		for _, p := range []string{"PATH=", "HOME=", "USER=", "LOGNAME=", "LANG=", "LC_ALL=", "TERM=", "XDG_RUNTIME_DIR=", "CLAUDE_CONFIG_DIR="} {
 			if strings.HasPrefix(kv, p) {
 				env = append(env, kv)
 			}
 		}
 	}
+	if req.StageDir != "" {
+		env = append(env, "GOCACHE="+goCache(req.StageDir), "GOTOOLCHAIN=local")
+	}
 	return append(env, req.Env...)
 }
 
-func writesWorktree(role string) bool { return role == "worker" || role == "cleanup" }
+func writesWorktree(role string) bool { return runner.WritesWorktree(role) }
 
 // secretPaths are the files and folders no model call may read: the user's SSH keys,
 // other tools' logins, the service PIN and the Grok, Codex and Claude logins themselves.
@@ -113,7 +117,7 @@ func secretPaths() []string {
 // settingsJSON is the --settings value for one call: the sandbox on and not escapable, the
 // secrets unreadable both to commands (sandbox) and to the Read tool (permission rules),
 // and for roles that do not write the worktree unwritable.
-func settingsJSON(role, workdir string) string {
+func settingsJSON(role, workdir, stageDir string) string {
 	deny := []string{}
 	rules := []string{"Read(**/.env)"}
 	for _, p := range secretPaths() {
@@ -124,15 +128,30 @@ func settingsJSON(role, workdir string) string {
 	if !writesWorktree(role) && workdir != "" {
 		fs["denyWrite"] = []string{workdir}
 	}
+	if stageDir != "" {
+		fs["allowWrite"] = []string{goCache(stageDir)}
+	}
 	b, _ := json.Marshal(map[string]any{
 		"sandbox": map[string]any{
 			"enabled": true, "autoAllowBashIfSandboxed": true, "allowUnsandboxedCommands": false, "failIfUnavailable": true,
 			"filesystem": fs,
 		},
-		"permissions": map[string]any{"deny": rules},
+		"permissions": map[string]any{"deny": rules, "allow": checkCommands},
 	})
 	return string(b)
 }
+
+// checkCommands are the project checks a model may run without an approval nobody can give
+// (AF-13 item 7: on production a haiku worker was told "This command requires approval" for
+// go vet and even gofmt -l, and reported blocked). They still run inside the sandbox.
+var checkCommands = []string{
+	"Bash(go build:*)", "Bash(go vet:*)", "Bash(go test:*)", "Bash(go list:*)", "Bash(go version)", "Bash(gofmt:*)",
+	"Bash(dotnet build:*)", "Bash(dotnet test:*)", "Bash(node --check:*)", "Bash(node scripts/test-:*)",
+}
+
+// goCache is the Go build cache of one model call: in its stage dir, writable in the sandbox,
+// so go never needs the user's cache.
+func goCache(stageDir string) string { return filepath.Join(stageDir, "gocache") }
 
 // Argv is the claude command line for req. The prompt goes on stdin.
 func (a *Adapter) Argv(path string, req runner.Request) []string {
@@ -143,7 +162,7 @@ func (a *Adapter) Argv(path string, req runner.Request) []string {
 	argv := []string{path, "-p", "--output-format", "stream-json", "--verbose",
 		"--model", req.Model,
 		"--setting-sources", "local", "--strict-mcp-config",
-		"--settings", settingsJSON(req.Role, req.Workdir),
+		"--settings", settingsJSON(req.Role, req.Workdir, req.StageDir),
 		"--tools", tools, "--permission-mode", mode,
 	}
 	if req.SessionID != "" {
@@ -207,12 +226,12 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	case parseErr != nil:
 		return fail(runner.ErrCrash, "read events: "+parseErr.Error(), parseErr)
 	case out.errMsg != "":
-		return fail(runner.ClassifyMessage(out.errMsg), out.errMsg, waitErr)
+		return fail(classify(out.errMsg), out.errMsg, waitErr)
 	case waitErr != nil:
 		msg := waitErr.Error()
 		if s := strings.TrimSpace(tail.String()); s != "" {
 			msg += ": " + s
-			if c := runner.ClassifyMessage(s); c != runner.ErrCrash {
+			if c := classify(s); c != runner.ErrCrash {
 				return fail(c, msg, waitErr)
 			}
 		}
@@ -263,6 +282,19 @@ type streamOut struct {
 	errMsg    string
 	completed bool
 	usage     *runner.Usage
+}
+
+// usedUpRe is Claude saying the account's usage is spent until a reset: the five-hour
+// window ("session limit" or "5-hour limit"), the weekly one, a model's own, or paid extra usage. That is not
+// a failed try: the engine rests Claude and asks again later.
+var usedUpRe = regexp.MustCompile(`(?i)(hit|reached) your ((\d+-hour|session|weekly|monthly|spend|usage|opus|sonnet|haiku|fable|specified|api|channel's) )*(usage )?limits?\b|out of extra usage|usage limit reached`)
+
+// classify is ClassifyMessage with Claude's own wording for a spent account.
+func classify(msg string) runner.ErrClass {
+	if usedUpRe.MatchString(msg) {
+		return runner.ErrUsageTapped
+	}
+	return runner.ClassifyMessage(msg)
 }
 
 func (o *streamOut) final() string {

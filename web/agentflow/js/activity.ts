@@ -3,7 +3,7 @@
 // and, while running, the task and model), waiting for the owner, or idle.
 // It reads the efforts list, the draft state and the tasks; it never writes.
 
-import { api, type DraftState, type EffortView, type TaskView } from './api.js';
+import { api, seatTerminalURL, type DraftState, type EffortView, type TaskView } from './api.js';
 import { chooseEffort } from './current.js';
 import { h, replace } from './dom.js';
 import { isTransient, startPoll, subscribe } from './events.js';
@@ -16,18 +16,24 @@ export interface ActivityDeps {
 }
 
 export interface Line {
-  /** busy: the engine or a model is working; wait: it is the owner's turn; rest: nothing to do. */
-  kind: 'busy' | 'wait' | 'rest';
+  /** busy: the engine or a model is working; wait: it is the owner's turn; rest: nothing to do; stalled: unchanged past stall_minutes. */
+  kind: 'busy' | 'wait' | 'rest' | 'stalled';
   text: string;
   /** The sub-tab that shows it. */
   tab: string;
   /** Epoch ms the work began, for the running clock; 0 for none. */
   since: number;
+  /** Seat callsign when the running stage is worked by a seat, for a terminal link. */
+  seat?: string;
 }
 
 /** describe turns an effort's state into the line shown; tasks is only read while running. */
 export function describe(ef: EffortView, draft: DraftState | null, tasks: TaskView[]): Line {
   const n = `#${ef.id}`;
+  // A merged release reads merged into its branch, regardless of effort status.
+  if (ef.release?.state === 'merged') {
+    return { kind: 'rest', text: `${n}: merged into ${ef.release.branch}`, tab: 'board', since: 0 };
+  }
   switch (ef.status) {
     case 'draft':
       if (draft?.state === 'running') {
@@ -38,11 +44,6 @@ export function describe(ef: EffortView, draft: DraftState | null, tasks: TaskVi
       return { kind: 'wait', text: `${n}: describe what to build`, tab: 'frd', since: 0 };
     case 'planning':
       return { kind: 'busy', text: `${n}: planning…`, tab: 'plan', since: ef.updated };
-    case 'plan_ready':
-      return { kind: 'wait', text: `${n}: review the plan and approve it`, tab: 'plan', since: 0 };
-    case 'plan_approved':
-    case 'compiling':
-      return { kind: 'busy', text: `${n}: turning the plan into tasks…`, tab: 'queue', since: ef.updated };
     case 'queue_draft':
       return { kind: 'wait', text: `${n}: review the queue and approve it`, tab: 'queue', since: 0 };
     case 'queue_approved':
@@ -50,19 +51,29 @@ export function describe(ef: EffortView, draft: DraftState | null, tasks: TaskVi
     case 'running': {
       const halted = tasks.find((t) => t.halted);
       if (halted) return { kind: 'wait', text: `${n}: ${halted.key} needs attention`, tab: 'board', since: 0 };
+      const waiting = tasks.find((t) => t.status === 'blocked' || (t.waiting_reason ?? '') !== '' || (t as any).waiting_on_gate);
+      if (waiting) return { kind: 'wait', text: `${n}: ${waiting.key} waiting`, tab: 'board', since: 0 };
       const cur = tasks.map((t) => t.current).find((c) => c);
       const done = tasks.filter((t) => t.status === 'passed').length;
       const progress = tasks.length ? ` (${done}/${tasks.length} done)` : '';
+      const anyCur = cur as any;
+      const started = Number(anyCur?.started ?? anyCur?.since ?? anyCur?.updated ?? 0);
+      const stallMinutes = Number((ef as any).stall_minutes ?? 10);
+      const stalled = started > 0 && Date.now() - started > stallMinutes * 60 * 1000;
+            const note = anyCur?.progress_note;
+      const text = cur ? `${n}: ${cur.task} ${cur.role} on ${cur.backend}/${cur.model}${progress}${note ? ` — ${note}` : ''}` : `${n}: running${progress}`;
       return {
-        kind: 'busy',
-        text: cur ? `${n}: ${cur.task} ${cur.role} on ${cur.model || cur.backend}${progress}` : `${n}: running${progress}`,
+        kind: stalled ? 'stalled' : 'busy',
+        text,
         tab: 'board',
-        since: 0,
+        since: started > 0 ? started : 0,
+        seat: anyCur?.seat,
       };
     }
     case 'paused':
       return { kind: 'rest', text: `${n}: paused`, tab: 'board', since: 0 };
     case 'complete':
+      // AF merges into the release branch itself; only a project without one leaves the merge to a person.
       return { kind: 'rest', text: `${n}: complete; ready to merge`, tab: 'board', since: 0 };
     case 'abandoned':
       return { kind: 'rest', text: `${n}: abandoned`, tab: 'history', since: 0 };
@@ -132,6 +143,7 @@ export class Activity {
       return; // apiFetch already told the user; keep what is shown
     }
     if (this.disposed || seq !== this.seq || slug !== this.slug) return;
+    if (JSON.stringify(this.line) === JSON.stringify(line)) return;
     this.line = line;
     this.render();
   }
@@ -158,10 +170,14 @@ export class Activity {
       const since = l.since;
       this.ticker = setInterval(() => { if (this.clockEl) this.clockEl.textContent = clock(Date.now() - since); }, 1000);
     }
+    const terminalLink = l.seat
+      ? h('a', { class: 'activity-terminal-link', text: 'Open terminal', attrs: { 'data-role': 'open-terminal', href: seatTerminalURL(String(l.seat)) } })
+      : null;
     replace(this.el,
       h('span', { class: 'activity-dot', attrs: { 'aria-hidden': 'true' } }),
       h('span', { class: 'activity-text', text: l.text, attrs: { 'data-role': 'activity-text' } }),
       clockEl,
+      terminalLink,
       h('button', {
         class: 'ui-modal-btn af-has-icon af-icon-only',
         attrs: { type: 'button', title: 'Open it', 'aria-label': 'Open it', 'data-action': 'open-activity' },

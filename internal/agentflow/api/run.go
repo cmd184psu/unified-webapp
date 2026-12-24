@@ -1,6 +1,7 @@
 package api
 
 import (
+	"log"
 	"net/http"
 )
 
@@ -31,6 +32,13 @@ func (a *API) runControl(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, err)
 		return
+	}
+	if op := r.PathValue("op"); op == "pause" || op == "stop" {
+		// An operator pause or stop during a hold wins over the hold: lifting
+		// it must not start this project again (AF-10).
+		if err := a.deps.Store.RemoveServiceHoldPaused(r.Context(), actor, slug); err != nil {
+			log.Printf("agentflow: run %s %s: remove from the hold: %v", op, slug, err)
+		}
 	}
 	a.respondProject(w, r, slug, http.StatusOK)
 }

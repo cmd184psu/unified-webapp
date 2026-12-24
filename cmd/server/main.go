@@ -18,6 +18,7 @@ import (
 	"os/signal"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 
 	"cmd184psu/unified-webapp/internal/admin"
 	"cmd184psu/unified-webapp/internal/agentflow"
+	"cmd184psu/unified-webapp/internal/botchat"
 	"cmd184psu/unified-webapp/internal/certmachine"
 	"cmd184psu/unified-webapp/internal/grocery"
 	"cmd184psu/unified-webapp/internal/haproxy"
@@ -42,6 +44,7 @@ import (
 	"cmd184psu/unified-webapp/internal/slideshow"
 	"cmd184psu/unified-webapp/internal/smbedit"
 	"cmd184psu/unified-webapp/internal/taskmaster"
+	"cmd184psu/unified-webapp/internal/termsvc"
 	"cmd184psu/unified-webapp/internal/timetracker"
 	"cmd184psu/unified-webapp/internal/todo"
 	"cmd184psu/unified-webapp/internal/utuber"
@@ -369,7 +372,19 @@ func buildDispatcher(cfg *config.Config, svc *auth.Service) *Dispatcher {
 				if c, ok := hh.(io.Closer); ok {
 					dispatch.closers = append(dispatch.closers, c)
 				}
-				h = middleware.BodyLimit(limitFor(module, cfg), svc.Gate(module, static.WithShared(hh, cfg.Server.SharedStaticDir)))
+				gated := svc.Gate(module, static.WithShared(hh, cfg.Server.SharedStaticDir))
+				h = middleware.BodyLimit(limitFor(module, cfg), gated)
+				if module == "agentflow" {
+					normal := h
+					transfer := middleware.BodyLimit(24<<20, gated)
+					h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.Method == "POST" && r.URL.Path == "/api/peer/delegate" {
+							transfer.ServeHTTP(w, r)
+							return
+						}
+						normal.ServeHTTP(w, r)
+					})
+				}
 			}
 			built[module] = h
 		}
@@ -377,6 +392,47 @@ func buildDispatcher(cfg *config.Config, svc *auth.Service) *Dispatcher {
 		log.Printf("registered ( http://%s:%d ) → %s", host, cfg.Port, module)
 	}
 	return dispatch
+}
+
+// peerKeyHooks mirrors an inbound peer key into auth.api_keys through the same
+// admin writer -gen-api-key uses, then swaps the auth policy so the gate
+// accepts it on the next request without a restart (AF-24).
+func peerKeyHooks(cfg *config.Config, svc *auth.Service) *agentflow.Hooks {
+	path := cfg.ConfigPath()
+	if path == "" || svc == nil {
+		return nil
+	}
+	reload := func() error {
+		c, err := config.Load(path)
+		if err != nil {
+			return err
+		}
+		p, err := auth.BuildPolicy(c.Auth)
+		if err != nil {
+			return err
+		}
+		svc.SwapPolicy(p)
+		return nil
+	}
+	var mu sync.Mutex
+	return &agentflow.Hooks{
+		SetPeerKey: func(peerName, hash string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			if err := admin.SetPeerTransportAPIKey(path, peerName, hash); err != nil {
+				return err
+			}
+			return reload()
+		},
+		DeletePeerKey: func(peerName string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			if err := admin.DeletePeerTransportAPIKey(path, peerName); err != nil {
+				return err
+			}
+			return reload()
+		},
+	}
 }
 
 // defaultBodyLimit caps the request body of every module that has no larger
@@ -403,7 +459,7 @@ func limitFor(module string, cfg *config.Config) int64 {
 // knownModules is the buildModule universe -- exactly the module names the
 // switch below handles. auth.FromConfig uses it to validate that every
 // module named in auth.modules is one buildDispatcher can actually build.
-var knownModules = []string{"agentflow", "grocery", "todo", "slideshow", "menuserver", "obsidianoid", "multissh", "certmachine", "taskmaster", "admin", "utuber", "smbedit", "issuetracker", "timetracker", "sampler", "haproxy"}
+var knownModules = []string{"agentflow", "botchat", "grocery", "todo", "slideshow", "menuserver", "obsidianoid", "multissh", "certmachine", "taskmaster", "admin", "utuber", "smbedit", "issuetracker", "timetracker", "sampler", "haproxy", "termsvc"}
 
 // adminIsRouted reports whether "admin" appears among routing's module
 // values (config.Config.Routing / host_routing). Both main's boot-time
@@ -468,7 +524,9 @@ func buildModule(module string, cfg *config.Config, svc *auth.Service, deps *mod
 		if err != nil {
 			return nil, fmt.Errorf("agentflow needs the taskmaster engine: %w", err)
 		}
-		return agentflow.Build(cfg.Agentflow, e)
+		return agentflow.BuildWithHooks(cfg.Agentflow, e, peerKeyHooks(cfg, svc))
+	case "botchat":
+		return botchat.Build(cfg.Botchat)
 	case "grocery":
 		return grocery.Build(cfg.Grocery)
 	case "todo":
@@ -519,6 +577,8 @@ func buildModule(module string, cfg *config.Config, svc *auth.Service, deps *mod
 		return haproxy.Build(cfg.Haproxy)
 	case "issuetracker":
 		return issuetracker.Build(cfg.IssueTracker)
+	case "termsvc":
+		return termsvc.Build(cfg.Termsvc)
 	default:
 		return nil, fmt.Errorf("unknown module %q", module)
 	}

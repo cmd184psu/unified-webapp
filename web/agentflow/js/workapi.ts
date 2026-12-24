@@ -1,0 +1,327 @@
+// workapi.ts — the requests behind the Projects page, the requirements wizard and the build screen.
+
+import { apiFetch } from './api.js';
+
+export type Phase = 'documents' | 'reading' | 'questions' | 'planning' | 'review' | 'queued' | 'building' | 'paused' | 'stopped' | 'done';
+export type NeedKind = 'questions' | 'build' | 'seat' | 'backend' | 'service';
+
+/** Need is one thing that only the owner can settle. */
+export interface Need {
+  project?: string;
+  effort?: number;
+  task?: string;
+  backend?: string;
+  kind: NeedKind;
+  message: string;
+  since?: number;
+}
+
+export interface WorkCard {
+  project: string;
+  effort?: number;
+  title: string;
+  phase: Phase;
+  percent: number;
+  minutes_left: number;
+  last_progress?: number;
+  waiting?: string;
+  /** What is still done when every file is finished. */
+  step?: string;
+  busy: number;
+  needs: Need[];
+  finished?: number;
+}
+
+export interface WorkBoard {
+  needs: Need[];
+  cards: WorkCard[];
+}
+
+export type FileState = 'waiting' | 'writing' | 'checking' | 'account' | 'held' | 'done';
+
+export interface BuildFile {
+  task: string;
+  name: string;
+  title: string;
+  part?: string;
+  state: FileState;
+  reason?: string;
+  stage?: number;
+  role?: string;
+  backend?: string;
+  model?: string;
+  seat?: boolean;
+  tries?: number;
+  last_output?: number;
+}
+
+export interface BuildView {
+  project: string;
+  effort: number;
+  title: string;
+  phase: Phase;
+  percent: number;
+  files: BuildFile[];
+  needs: Need[];
+  minutes_left: number;
+  last_progress?: number;
+  waiting?: string;
+  /** What is still done when every file is finished. */
+  step?: string;
+  started?: number;
+  finished?: number;
+}
+
+export interface LogLine {
+  at: number;
+  who: string;
+  text: string;
+}
+
+export interface QuotedLine {
+  requirement: string;
+  text: string;
+}
+
+export type QuestionState = 'open' | 'rewording' | 'agreed' | 'left';
+
+/** Question is one point about the requirements, with the wording a model proposes for it. */
+export interface Question {
+  id: number;
+  source: string;
+  kind: string;
+  problem: string;
+  lines: QuotedLine[];
+  changes: QuotedLine[];
+  state: QuestionState;
+  answer?: string;
+}
+
+export interface Answer {
+  accept?: boolean;
+  keep?: boolean;
+  text?: string;
+}
+
+export interface PlannedTask {
+  id: string;
+  title: string;
+  prompt: string;
+  files_touched?: string[];
+  depends_on?: string[];
+  acceptance?: string[];
+}
+
+/** PlannedTest is the test that shows a requirement is met, or why no test can. */
+export interface PlannedTest {
+  requirement: string;
+  task: string;
+  file?: string;
+  name?: string;
+  shows?: string;
+  cannot_test?: string;
+}
+
+export interface Plan {
+  approach?: string;
+  tasks?: PlannedTask[];
+  tests?: PlannedTest[];
+  premortem?: string[];
+  problems?: string[];
+}
+
+export interface PlanFault {
+  requirement?: string;
+  quote?: string;
+  problem?: string;
+  fix?: string;
+}
+
+export interface PlanReview {
+  plan_revision?: number;
+  verdict: string;
+  summary?: string;
+  issues?: PlanFault[];
+}
+
+export interface PlanView {
+  status: string;
+  revision?: number;
+  waiting?: string;
+  plan?: Plan;
+  reviews?: PlanReview[];
+  warnings?: string[];
+}
+
+export interface FrdLine {
+  id: string;
+  group?: string;
+  description: string;
+}
+
+export interface FrdDocument {
+  title?: string;
+  groups?: Array<{ id: string; title: string }>;
+  requirements?: FrdLine[];
+}
+
+/** SeatJob is the work a seat is doing now. */
+export interface SeatJob {
+  stage: number;
+  project: string;
+  effort: number;
+  task?: string;
+  name?: string;
+  role: string;
+  last_output: number;
+}
+
+export interface HomeSeat {
+  callsign: string;
+  open: boolean;
+  job?: SeatJob;
+}
+
+export type HomeState = 'ready' | 'off' | 'signed_out' | 'resting';
+
+/** Home is one account with the seats that share it. */
+export interface Home {
+  name: string;
+  title: string;
+  account: string;
+  signed_in: string;
+  state: HomeState;
+  until?: number;
+  strikes?: number;
+  seats: HomeSeat[];
+}
+
+export interface HomesView {
+  homes: Home[];
+  terminals: HomeSeat[];
+}
+
+export interface SignIn {
+  state: 'waiting' | 'signed_in' | 'failed' | 'none';
+  url?: string;
+  email?: string;
+}
+
+/** RoleSource is a model, or the seat pool, that a role can be given to. */
+export interface RoleSource {
+  name: string;
+  pool?: boolean;
+  /** It costs money each time. */
+  paid?: boolean;
+  family: string;
+  backends: string[];
+  /** How many of the backends can take work now. */
+  serving: number;
+  waits?: string;
+  waits_until?: number;
+  /** Why it may not have a role, by role. */
+  barred?: Record<string, string>;
+}
+
+export interface RoleView {
+  role: string;
+  sources: RoleSource[];
+  /** The project this was asked for chose these itself. */
+  own?: boolean;
+}
+
+export interface RolesView {
+  roles: RoleView[];
+  models: RoleSource[];
+}
+
+function rolesPath(project: string): string {
+  return project ? `/api/projects/${encodeURIComponent(project)}/roles` : '/api/roles';
+}
+
+function effortPath(project: string, effort: number): string {
+  return `/api/projects/${encodeURIComponent(project)}/efforts/${effort}`;
+}
+
+export type SettingKind = 'number' | 'time' | 'switch' | 'choice' | 'text' | 'long' | 'folders';
+
+/** Setting is one row of the "All settings" page; values are text, the way they are stored. */
+export interface Setting {
+  key: string;
+  group: string;
+  label: string;
+  help: string;
+  kind: SettingKind;
+  default: string;
+  value: string;
+  choices?: string[];
+}
+
+export const workApi = {
+  /** firstView is the view of the build screen that the settings name. */
+  async firstView(): Promise<string> {
+    return (await apiFetch<{ build_view: string }>('/api/settings', { quiet: true })).build_view;
+  },
+
+  settings(): Promise<{ settings: Setting[] }> {
+    return apiFetch('/api/settings/all', { quiet: true });
+  },
+  /** saveSetting stores one setting. A list of folders goes as a list, everything else as text. */
+  saveSetting(key: string, value: string): Promise<unknown> {
+    return apiFetch('/api/settings', { method: 'PUT', body: { [key]: key === 'browse_roots' ? JSON.parse(value) as string[] : value }, quiet: true });
+  },
+  work(): Promise<WorkBoard> {
+    return apiFetch('/api/work', { quiet: true });
+  },
+  /** roles is who does what, in a project or, without one, everywhere. */
+  roles(project = ''): Promise<RolesView> {
+    return apiFetch(rolesPath(project), { quiet: true });
+  },
+  setRole(role: string, sources: string[], project = ''): Promise<RolesView> {
+    return apiFetch(`${rolesPath(project)}/${encodeURIComponent(role)}`, { method: 'PUT', body: { sources } });
+  },
+  /** clearRole makes a project do as everywhere again. */
+  clearRole(project: string, role: string): Promise<RolesView> {
+    return apiFetch(`${rolesPath(project)}/${encodeURIComponent(role)}`, { method: 'DELETE' });
+  },
+  homes(): Promise<HomesView> {
+    return apiFetch('/api/homes', { quiet: true });
+  },
+  switchHome(name: string, on: boolean): Promise<HomesView> {
+    return apiFetch(`/api/homes/${encodeURIComponent(name)}`, { method: 'PUT', body: { on } });
+  },
+  setAccount(name: string, account: string): Promise<HomesView> {
+    return apiFetch(`/api/homes/${encodeURIComponent(name)}`, { method: 'PUT', body: { account } });
+  },
+  /** signIn starts a sign-in on a seat of the home, or with poll asks how the one that is going stands. */
+  signIn(seat: string, poll: boolean): Promise<SignIn> {
+    return apiFetch(`/api/seats/managed/${encodeURIComponent(seat)}/login`, { method: 'POST', body: { poll }, quiet: poll });
+  },
+  setOrder(efforts: number[]): Promise<WorkBoard> {
+    return apiFetch('/api/work/order', { method: 'PUT', body: { efforts } });
+  },
+  build(project: string, effort: number): Promise<BuildView> {
+    return apiFetch(`${effortPath(project, effort)}/build`, { quiet: true });
+  },
+  log(project: string, effort: number): Promise<LogLine[]> {
+    return apiFetch(`${effortPath(project, effort)}/log`);
+  },
+  questions(project: string, effort: number): Promise<Question[]> {
+    return apiFetch(`${effortPath(project, effort)}/questions`, { quiet: true });
+  },
+  answer(project: string, effort: number, question: number, answer: Answer): Promise<Question[]> {
+    return apiFetch(`${effortPath(project, effort)}/questions/${question}/answer`, { method: 'POST', body: answer });
+  },
+  plan(project: string, effort: number): Promise<PlanView> {
+    return apiFetch(`${effortPath(project, effort)}/plan`, { quiet: true });
+  },
+  requirements(project: string, effort: number): Promise<{ json: FrdDocument }> {
+    return apiFetch(`${effortPath(project, effort)}/frd`, { quiet: true });
+  },
+  putRequirements(project: string, effort: number, text: string): Promise<unknown> {
+    return apiFetch(`${effortPath(project, effort)}/frd/text`, { method: 'PUT', body: { text } });
+  },
+  agree(project: string, effort: number): Promise<unknown> {
+    return apiFetch(`${effortPath(project, effort)}/frd/approve`, { method: 'POST' });
+  },
+};

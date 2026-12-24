@@ -31,6 +31,13 @@ func (s *Store) StartAttempt(ctx context.Context, taskID int64, kind, worktree, 
 		if err := requireTask(ctx, tx, taskID); err != nil {
 			return err
 		}
+		waiting, integrated, err := peerTaskResult(ctx, tx, taskID)
+		if err != nil {
+			return err
+		}
+		if waiting || integrated {
+			return fmt.Errorf("task %d is bound to a peer result: %w", taskID, ErrConflict)
+		}
 		var open, n int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FILTER (WHERE outcome = ''), COALESCE(MAX(n), 0) + 1 FROM attempts WHERE task = ?`, taskID).Scan(&open, &n); err != nil {
 			return err

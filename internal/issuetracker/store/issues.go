@@ -3,6 +3,8 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"cmd184psu/unified-webapp/internal/issuetracker/models"
@@ -89,15 +91,33 @@ func (s *Store) ListIssues(f IssueFilter) ([]models.Issue, error) {
 		where = append(where, "i.id IN (SELECT issue_id FROM issue_tags WHERE tag_id = ?)")
 		args = append(args, f.TagID)
 	}
-	if f.Search != "" {
-		where = append(where, "(i.title LIKE ? OR i.description LIKE ?)")
-		like := "%" + f.Search + "%"
-		args = append(args, like, like)
+	var rank string
+	var rankArgs []any
+	if text := strings.TrimSpace(f.Search); text != "" {
+		like := "%" + text + "%"
+		if num, key, ok := issueNumberQuery(text); ok {
+			cond := "i.number = ?"
+			numArgs := []any{num}
+			if key != "" {
+				cond += " AND t.key = ? COLLATE NOCASE"
+				numArgs = append(numArgs, key)
+			}
+			where = append(where, "(i.title LIKE ? OR i.description LIKE ? OR ("+cond+"))")
+			args = append(args, like, like)
+			args = append(args, numArgs...)
+			// The issue with that number comes first; if several teams have one, the newest first.
+			rank = "CASE WHEN (" + cond + ") THEN 0 ELSE 1 END, CASE WHEN (" + cond + ") THEN i.rowid END DESC, "
+			rankArgs = append(append([]any{}, numArgs...), numArgs...)
+		} else {
+			where = append(where, "(i.title LIKE ? OR i.description LIKE ?)")
+			args = append(args, like, like)
+		}
 	}
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
-	q += " ORDER BY i.sort_order ASC, i.number DESC"
+	q += " ORDER BY " + rank + "i.sort_order ASC, i.number DESC"
+	args = append(args, rankArgs...)
 
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
@@ -392,4 +412,30 @@ func nullStr(p *string) any {
 		return nil
 	}
 	return *p
+}
+
+// issueNumberQuery reads a search that names an issue by number: "179", "#179", "unified-179",
+// "unified 179", "unified179" or "#179 unified". It returns the number and, when a team was named,
+// the team key as typed. Anything else is a text search.
+func issueNumberQuery(q string) (num int, key string, ok bool) {
+	q = strings.ToLower(strings.TrimSpace(q))
+	for _, re := range issueNumberForms {
+		if m := re.FindStringSubmatch(q); m != nil {
+			n, err := strconv.Atoi(m[re.SubexpIndex("num")])
+			if err != nil {
+				return 0, "", false
+			}
+			if i := re.SubexpIndex("key"); i >= 0 {
+				key = m[i]
+			}
+			return n, key, true
+		}
+	}
+	return 0, "", false
+}
+
+var issueNumberForms = []*regexp.Regexp{
+	regexp.MustCompile(`^#?(?P<num>\d{1,9})$`),
+	regexp.MustCompile(`^(?P<key>[a-z][a-z0-9]*?)[\s-]*#?(?P<num>\d{1,9})$`),
+	regexp.MustCompile(`^#?(?P<num>\d{1,9})\s+(?P<key>[a-z][a-z0-9]*)$`),
 }

@@ -1,0 +1,110 @@
+{
+ "models": [
+  "fake-a",
+  "fake-b"
+ ],
+ "scenarios": [
+  {
+   "name": "worker-a-exhausted",
+   "when": {
+    "system": "agentflow worker",
+    "model": "fake-a"
+   },
+   "fail": {
+    "status": 402,
+    "body": "{\"error\": {\"message\": \"You exceeded your current quota, please check your plan and billing details.\", \"type\": \"insufficient_quota\", \"code\": \"insufficient_quota\"}}"
+   }
+  },
+  {
+   "name": "title-a",
+   "when": {
+    "system": "title generator"
+   },
+   "steps": [
+    {
+     "text": "task"
+    }
+   ]
+  },
+  {
+   "name": "title-b",
+   "when": {
+    "system": "name conversations"
+   },
+   "steps": [
+    {
+     "text": "task"
+    }
+   ]
+  },
+  {
+   "name": "worker-usage",
+   "when": {
+    "system": "agentflow worker",
+    "user": "USAGE.md"
+   },
+   "steps": [
+    {
+     "tool": "write",
+     "path": "USAGE.md",
+     "content": "# Usage\n\nRun `./hello.sh`. It asks for a name and prints `Hello world, <name>!`.\n"
+    },
+    {
+     "text": "{\"summary\": \"Created USAGE.md, a short note about ./hello.sh.\", \"files_changed\": [\"USAGE.md\"], \"learnings\": []}"
+    }
+   ]
+  },
+  {
+   "name": "worker-hello",
+   "when": {
+    "system": "agentflow worker",
+    "user": "hello.sh"
+   },
+   "steps": [
+    {
+     "tool": "write",
+     "path": "hello.sh",
+     "content": "#!/bin/sh\necho 'What is your name?'\nread name\necho \"Hello world, $name!\"\n"
+    },
+    {
+     "tool": "bash",
+     "command": "chmod +x hello.sh"
+    },
+    {
+     "tool": "bash",
+     "command": "echo Steve | sh hello.sh"
+    },
+    {
+     "text": "{\"summary\": \"Created hello.sh, a POSIX sh greeter; made it executable.\", \"files_changed\": [\"hello.sh\"], \"learnings\": []}"
+    }
+   ]
+  },
+  {
+   "name": "reviewer-pass",
+   "when": {
+    "system": "agentflow reviewer"
+   },
+   "steps": [
+    {
+     "text": "{\"verdict\": \"pass\", \"summary\": \"The change matches the acceptance criteria and stays in scope.\", \"issues\": []}"
+    }
+   ]
+  }
+ ],
+ "description": "worker model fake-a is out of usage (HTTP 402, insufficient_quota); the stage must move to fake-b and the effort still complete",
+ "worker_models": [
+  "fake-a",
+  "fake-b"
+ ],
+ "reviewer_models": [
+  "fake-b"
+ ],
+ "expect": {
+  "fail_models": [
+   "fake-a"
+  ],
+  "served_models": [
+   "fake-b"
+  ]
+ }
+}

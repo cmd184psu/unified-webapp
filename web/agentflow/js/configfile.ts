@@ -1,5 +1,5 @@
 // configfile.ts — export and import of the configuration (H13): backends with
-// their models, tiers and tool flags, the global candidate list of each role,
+// their models, tiers and tool flags, who does each job,
 // and the limit settings. Projects, efforts and keys are never in the file. An
 // import is previewed first (a dry run) and applied only on the second click.
 
@@ -18,7 +18,7 @@ export function describe(r: ImportReport): string[] {
   const out: string[] = [];
   if (r.created_backends.length) out.push(`create backend(s): ${r.created_backends.join(', ')}`);
   if (r.updated_backends.length) out.push(`update backend(s), replacing their model lists: ${r.updated_backends.join(', ')}`);
-  if (r.candidate_roles.length) out.push(`replace the candidate list of: ${r.candidate_roles.join(', ')}`);
+  if (r.candidate_roles.length) out.push(`change who does: ${r.candidate_roles.join(', ')}`);
   if (r.settings.length) out.push(`set: ${r.settings.join(', ')}`);
   if (out.length === 0) out.push('nothing to change');
   return out;
@@ -88,7 +88,7 @@ export class ConfigPanel {
       h('div', { class: 'inline-row' },
         h('a', { class: 'ui-modal-btn', text: 'Export configuration', attrs: { href: '/api/config/export', download: '', 'data-role': 'export-config' } }),
         h('span', { class: 'field-hint', text: 'Import a configuration file:' }), file),
-      h('p', { class: 'field-hint', text: 'The file holds backends, models, tiers, tool flags, candidate lists and limits. It holds no projects and no API keys.' }),
+      h('p', { class: 'field-hint', text: 'The file holds backends, models, tiers, tool flags, who does what, and limits. It holds no projects and no API keys.' }),
       this.error ? h('div', { class: 'field-error', text: this.error, attrs: { 'data-role': 'config-error' } }) : null,
       this.done ? h('div', { class: 'field-hint', text: this.done, attrs: { 'data-role': 'config-done' } }) : null,
       r ? h('div', { class: 'warn-box', attrs: { 'data-role': 'config-preview' } },

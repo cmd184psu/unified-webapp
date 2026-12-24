@@ -80,23 +80,29 @@ export function mountProjectTab(host: HTMLElement, wanted: string): () => void {
         class: 'tab-btn' + (t.id === sub ? ' active' : ''),
         text: t.label,
         attrs: { type: 'button', 'data-sub': t.id, disabled: why !== '', title: why || undefined, 'aria-disabled': why !== '' ? 'true' : undefined },
-        on: { click: () => { if (blocked.has(t.id)) return; sub = t.id; showSub(); } },
+        on: { click: () => { if (blocked.has(t.id) || sub === t.id) return; sub = t.id; showSub(); } },
       });
     }));
   };
 
   /** readBlocks reads which sub-tabs the project's current effort has something to show in. */
-  const readBlocks = async (): Promise<void> => {
+  let blockRequest = 0;
+  const readBlocks = async (): Promise<boolean> => {
+    const request = ++blockRequest;
     let efforts: EffortView[] = [];
     if (slug) {
       try {
         efforts = await api.efforts(slug);
       } catch {
-        efforts = [];
+        return false;
       }
     }
+    if (disposed || request !== blockRequest) return false;
     const ef = chooseEffort(slug, efforts);
-    blocked = new Map(SUB_TABS.map((t) => [t.id, subTabBlock(t.id, ef)] as [string, string]).filter(([, why]) => why !== ''));
+    const next = new Map(SUB_TABS.map((t) => [t.id, subTabBlock(t.id, ef)] as [string, string]).filter(([, why]) => why !== ''));
+    if (blocked.size === next.size && [...next].every(([id, why]) => blocked.get(id) === why)) return false;
+    blocked = next;
+    return true;
   };
 
   const showSub = (): void => {
@@ -111,17 +117,20 @@ export function mountProjectTab(host: HTMLElement, wanted: string): () => void {
       drawBar();
     }
     const tab = SUB_TABS.find((t) => t.id === sub) ?? SUB_TABS[0];
-    replace(body);
-    dispose = tab.mount(body, slug);
+    const mount = h('div', { class: 'view-mount' });
+    replace(body, mount);
+    dispose = tab.mount(mount, slug);
   };
 
+  let navigation = 0;
   const reload = async (): Promise<void> => {
+    const token = ++navigation;
     try {
       projects = await api.projects();
     } catch {
       projects = [];
     }
-    if (disposed) return;
+    if (disposed || token !== navigation) return;
     if (!projects.some((p) => p.slug === slug)) {
       slug = projects[0]?.slug ?? '';
       remember(slug); // a project that no longer exists is forgotten, not asked for again
@@ -132,14 +141,17 @@ export function mountProjectTab(host: HTMLElement, wanted: string): () => void {
     picker.value = slug;
     activity.setProject(slug);
     await readBlocks();
-    if (disposed) return;
+    if (disposed || token !== navigation) return;
     showSub();
   };
 
   const showForm = (project?: ProjectView): void => {
+    navigation++;
     closeSub();
     replace(bar);
-    showProjectForm(body, { project }, (saved) => {
+    const mount = h('div', { class: 'view-mount' });
+    replace(body, mount);
+    showProjectForm(mount, { project }, (saved) => {
       if (saved) {
         slug = saved;
         remember(saved);
@@ -149,10 +161,11 @@ export function mountProjectTab(host: HTMLElement, wanted: string): () => void {
   };
 
   picker.addEventListener('change', () => {
+    const token = ++navigation;
     slug = picker.value;
     remember(slug);
     activity.setProject(slug);
-    void readBlocks().then(() => { if (!disposed) showSub(); });
+    void readBlocks().then(() => { if (!disposed && token === navigation) showSub(); });
   });
   replace(host,
     h('div', { class: 'console-header' },
@@ -163,10 +176,10 @@ export function mountProjectTab(host: HTMLElement, wanted: string): () => void {
 
   // The efforts move on by themselves (planning, compiling, approving): reopen tabs as they get something to show.
   const off = subscribe((ev) => {
-    if (!slug || !['effort.update', 'project.update', 'state.changed', 'task.update'].includes(ev.type)) return;
+    if (!slug || !bar.firstChild || !['effort.update', 'project.update', 'state.changed', 'task.update'].includes(ev.type)) return;
     if ('project' in ev && ev.project !== slug) return;
-    void readBlocks().then(() => {
-      if (disposed || !bar.firstChild) return; // the project form is open
+    void readBlocks().then((changed) => {
+      if (!changed || disposed || !bar.firstChild) return; // the project form is open
       if (blocked.has(sub)) showSub();
       else drawBar();
     });

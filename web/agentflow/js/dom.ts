@@ -17,6 +17,10 @@ export function esc(s: unknown): string {
   return String(s).replace(/[&<>"']/g, (c) => ESCAPES[c]);
 }
 
+/** What a list that can be dragged listens for. The browser asks on entering a place and on moving over it;
+ *  a list that answers only one of the two loses a quick drop. */
+export const DRAG_EVENTS = ['dragstart', 'dragenter', 'dragover', 'drop'];
+
 export type Child = Node | string | number | null | undefined | false;
 
 export interface Props {
@@ -79,4 +83,12 @@ export function statusKey(status: string): string {
 /** chip builds a status chip. */
 export function chip(status: string): HTMLElement {
   return h('span', { class: `status-chip status-${statusKey(status)}`, text: status.replace(/_/g, ' ') });
+}
+
+/** needsAttentionBadge marks an effort that needs the owner (a halted task, a stalled stage); hovering shows why. */
+export function needsAttentionBadge(ef: { attention?: { message: string }[] }): HTMLElement {
+  const el = chip('needs attention');
+  el.setAttribute('data-role', 'needs-attention');
+  el.setAttribute('title', (ef.attention ?? []).map((a) => a.message).join('\n'));
+  return el;
 }

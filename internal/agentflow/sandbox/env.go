@@ -6,6 +6,10 @@ import "sort"
 // path never exists outside it; Spec.StageHome is bound here.
 const SandboxHome = "/home/agent"
 
+// GoModules is where the folder with Go's libraries is mounted read-only for a check. It sits outside the
+// sandbox HOME, which is reserved.
+const GoModules = "/sandbox/gomod"
+
 // baseEnv returns the allowlisted environment (WC1). Nothing is inherited from
 // the server: callers add runner-specific variables through Spec.Env, which may
 // override these.
@@ -28,6 +32,7 @@ func baseEnv(path string) map[string]string {
 		"GOMODCACHE":          h + "/go/pkg/mod",
 		"GOPATH":              h + "/go",
 		"GOTOOLCHAIN":         "local",
+		"GOFLAGS":             "-modcacherw",
 	}
 }
 

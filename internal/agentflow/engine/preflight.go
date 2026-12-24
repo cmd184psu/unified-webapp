@@ -2,7 +2,12 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -25,7 +30,7 @@ type PreflightView struct {
 }
 
 // preflightRoles are the roles a run needs, in pipeline order.
-var preflightRoles = []string{"planner", "architect", "critic", "compiler", "worker", "reviewer"}
+var preflightRoles = []string{"planner", "plan_reviewer", "worker", "reviewer"}
 
 // preflightFresh is how recent a passed check must be to count as checked.
 const preflightFresh = 24 * time.Hour
@@ -82,13 +87,58 @@ func (e *Engine) Preflight(ctx context.Context, slug string) (PreflightView, err
 			if skipReason(v, p, c, false) != "" {
 				continue
 			}
-			if _, why := reviewerFor(v, p, "", c.Model, false); why != "" {
+			if _, why := reviewerFor(v, p, Pick{Backend: c.Backend, Model: c.Model}, false); why != "" {
 				out.Problems = append(out.Problems, fmt.Sprintf("worker %s/%s would have no reviewer: %s", c.Backend, c.Model, why))
 			}
 		}
 	}
 	for ref := range unchecked {
 		out.Warnings = append(out.Warnings, "hosted model "+ref+" has not passed Check models in the last day")
+	}
+	// Web dependency/tool check: only when web verify applies (web/package.json
+	// exists). A missing declared package or an unavailable npm/tsc is a
+	// preflight problem, naming the package or tool.
+	webDir := filepath.Join(p.RepoPath, "web")
+	pkgPath := filepath.Join(webDir, "package.json")
+	if data, err := os.ReadFile(pkgPath); err == nil {
+		var pkg struct {
+			Dependencies    map[string]json.RawMessage `json:"dependencies"`
+			DevDependencies map[string]json.RawMessage `json:"devDependencies"`
+		}
+		if err := json.Unmarshal(data, &pkg); err == nil {
+			seen := map[string]bool{}
+			var names []string
+			for name := range pkg.Dependencies {
+				if !seen[name] {
+					seen[name] = true
+					names = append(names, name)
+				}
+			}
+			for name := range pkg.DevDependencies {
+				if !seen[name] {
+					seen[name] = true
+					names = append(names, name)
+				}
+			}
+			sort.Strings(names)
+			for _, name := range names {
+				if _, err := os.Stat(filepath.Join(webDir, "node_modules", name)); err != nil {
+					out.Problems = append(out.Problems, fmt.Sprintf("web dependency package %q is missing from web/node_modules", name))
+				}
+			}
+		}
+		npmLocal := filepath.Join(webDir, "node_modules", ".bin", "npm")
+		if _, err := exec.LookPath("npm"); err != nil {
+			if _, err := os.Stat(npmLocal); err != nil {
+				out.Problems = append(out.Problems, "npm is unavailable (not found via exec.LookPath or web/node_modules/.bin/npm)")
+			}
+		}
+		tscLocal := filepath.Join(webDir, "node_modules", ".bin", "tsc")
+		if _, err := exec.LookPath("tsc"); err != nil {
+			if _, err := os.Stat(tscLocal); err != nil {
+				out.Problems = append(out.Problems, "tsc is unavailable (not found globally or in web/node_modules/.bin/tsc)")
+			}
+		}
 	}
 	out.OK = len(out.Problems) == 0
 	return out, nil

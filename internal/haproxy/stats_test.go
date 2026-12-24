@@ -168,9 +168,15 @@ func TestStatsQueryRefusesOtherCommands(t *testing.T) {
 }
 
 func TestStatsUnavailableMissingRefusedTimeout(t *testing.T) {
-	dir := t.TempDir()
+	// A unix socket path is limited to 104 bytes on macOS; t.TempDir() embeds the
+	// test name and overshoots it, so use a short directory like startFakeStats does.
+	dir, err := os.MkdirTemp("", "hs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
 	// Missing socket file.
-	_, _, err := FetchStats(context.Background(), filepath.Join(dir, "none.sock"), 200*time.Millisecond)
+	_, _, err = FetchStats(context.Background(), filepath.Join(dir, "none.sock"), 200*time.Millisecond)
 	var ue *ErrStatsUnavailable
 	if !errors.As(err, &ue) || ue.Error() == "" {
 		t.Errorf("missing socket: err = %v, want ErrStatsUnavailable", err)
@@ -204,7 +210,8 @@ func TestStatsUnavailableMissingRefusedTimeout(t *testing.T) {
 func newVerifier(drv *fakeDriver, path string) (StatsVerifier, *OpLog) {
 	drv.StatsPath = path
 	log := NewOpLog(50)
-	return StatsVerifier{Driver: drv, Log: log, Timeout: 300 * time.Millisecond}, log
+	return StatsVerifier{Driver: drv, Log: log, Timeout: 300 * time.Millisecond,
+		waitTimeout: 100 * time.Millisecond, waitInterval: 25 * time.Millisecond}, log
 }
 
 func logText(l *OpLog) string {
@@ -220,16 +227,6 @@ func TestStatsVerifierSocketAnswersOK(t *testing.T) {
 	v, _ := newVerifier(newFakeDriver(), f.Path)
 	if err := v.Verify(context.Background()); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestStatsVerifierFallbackLogged(t *testing.T) {
-	v, log := newVerifier(newFakeDriver(), filepath.Join(t.TempDir(), "none.sock"))
-	if err := v.Verify(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(logText(log), "stats socket not available") {
-		t.Errorf("fallback not logged: %q", logText(log))
 	}
 }
 
@@ -257,5 +254,54 @@ func TestStatsVerifierSocketWithoutVersionErrors(t *testing.T) {
 	v, _ := newVerifier(newFakeDriver(), f.Path)
 	if err := v.Verify(context.Background()); err == nil {
 		t.Error("a socket that reports no version must fail")
+	}
+}
+
+// socketAppearsAfter makes the stats socket path report as missing for the first
+// n calls to StatsSocketPath, then point at the real server. It simulates a
+// socket that only becomes reachable after a couple of failed tries.
+type socketAppearsAfter struct {
+	*fakeDriver
+	srvPath     string
+	missingPath string
+	calls       int
+}
+
+func (d *socketAppearsAfter) StatsSocketPath() string {
+	d.calls++
+	if d.calls <= 2 {
+		return d.missingPath
+	}
+	return d.srvPath
+}
+
+func TestStatsVerifierRetriesSocketUntilAvailable(t *testing.T) {
+	f := startFakeStats(t, map[string]string{"show info": readTestdata(t, "show_info.txt")}, false)
+	dir, err := os.MkdirTemp("", "hs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	inner := newFakeDriver()
+	drv := &socketAppearsAfter{fakeDriver: inner, srvPath: f.Path, missingPath: filepath.Join(dir, "none.sock")}
+	log := NewOpLog(50)
+	v := StatsVerifier{Driver: drv, Log: log, Timeout: 100 * time.Millisecond,
+		waitTimeout: 100 * time.Millisecond, waitInterval: 25 * time.Millisecond}
+	if err := v.Verify(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(logText(log), "stats socket not available") {
+		t.Error("fallback logged despite socket becoming available")
+	}
+}
+
+func TestStatsVerifierSocketFallbackAfterTimeout(t *testing.T) {
+	inner := newFakeDriver()
+	v, log := newVerifier(inner, filepath.Join(t.TempDir(), "none.sock"))
+	if err := v.Verify(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logText(log), "stats socket not available") {
+		t.Errorf("fallback not logged: %q", logText(log))
 	}
 }

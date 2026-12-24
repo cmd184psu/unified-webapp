@@ -18,6 +18,8 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/api"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
+	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 	"cmd184psu/unified-webapp/internal/platform/config"
 	"cmd184psu/unified-webapp/internal/taskmaster/worker"
 )
@@ -38,6 +40,13 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	var terminated atomic.Int32
 	SetTerminateForTest(func() { terminated.Add(1) })
 	t.Cleanup(func() { SetTerminateForTest(nil) })
+	// Managed seats use the fake multiplexer so the walk starts no real terminal.
+	fakeMux := &mux.Fake{}
+	t.Cleanup(func() { fakeMux.KillAll() })
+	SetSeatMuxFactoryForTest(func(*store.Store) func(context.Context) (mux.Multiplexer, error) {
+		return func(context.Context) (mux.Multiplexer, error) { return fakeMux, nil }
+	})
+	t.Cleanup(func() { SetSeatMuxFactoryForTest(nil) })
 	worker.SetPollIntervalForTest(20 * time.Millisecond)
 	t.Cleanup(func() { worker.SetPollIntervalForTest(5 * time.Second) })
 
@@ -58,11 +67,10 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 
 	fake := runner.NewFake()
 	// The planner role also serves the FRD drafter: draft, polish and split come
-	// first, then the plan.
-	fake.Script("planner", runner.Step{Reply: walkDraft}, runner.Step{Reply: walkDraft}, runner.Step{Reply: walkSplit}, runner.Step{Reply: e2ePlan})
-	fake.Script("architect", runner.Step{Reply: e2eApprove})
-	fake.Script("critic", runner.Step{Reply: e2eApprove})
-	fake.Script("compiler", runner.Step{Reply: e2eCompile}, runner.Step{Reply: e2eCompile}) // approve compiles, then a recompile
+	// first, then a question about the requirements, then the plan.
+	fake.Script("planner", runner.Step{Reply: walkDraft}, runner.Step{Reply: walkDraft}, runner.Step{Reply: walkSplit})
+	scriptQuestions(fake, 1)
+	fake.Script("planner", runner.Step{Reply: e2ePlan})
 	for i := 0; i < 3; i++ {
 		fake.Script("worker", runner.Step{Reply: e2eWorker, Edit: func(r runner.Request) error {
 			name := filepath.Base(r.Workdir)
@@ -72,6 +80,7 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	}
 	cfg := config.AgentflowConfig{StaticDir: t.TempDir(), DataDir: filepath.Join(t.TempDir(), "af"), SSEMaxSubscribers: 8}
 	e := newE2E(t, cfg, fake)
+	fake.Script("plan_reviewer", runner.Step{Reply: e2eApprove}, runner.Step{Reply: e2eApprove}) // the second reading, then the plan
 	srv := httptest.NewServer(e.api)
 	t.Cleanup(srv.Close)
 
@@ -137,21 +146,86 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("PUT", "/api/holds?backend=gpu&model=m1&hold=maybe", "", 400)
 	ok("PUT", "/api/holds?backend=gpu&model=m1&hold=false", "", 204)
 
+	// Families: add, list, rename, rename an unknown one, delete.
+	ok("GET", "/api/families", "", 200)
+	ok("POST", "/api/families", `{"name":"walk-fam"}`, 201)
+	ok("PATCH", "/api/families", `{"old":"walk-fam","new":"walk-fam2"}`, 200)
+	ok("PATCH", "/api/families", `{"old":"nope","new":"x"}`, 404)
+	ok("DELETE", "/api/families", `{"name":"walk-fam2"}`, 204)
+
 	// Settings, candidates, statistics.
 	ok("GET", "/api/settings", "", 200)
+	ok("GET", "/api/settings/all", "", 200)
+	ok("GET", "/api/digest", "", 200)
 	ok("PUT", "/api/settings", `{"max_attempts":3,"plan_max_rounds":3,"acceptance_rounds":0}`, 200)
 	ok("PUT", "/api/settings", `{"browse_roots":[`+strconv.Quote(repo)+`]}`, 200)
 	ok("GET", "/api/fs/dirs", "", 200)
 	ok("GET", "/api/fs/dirs?path="+url.QueryEscape(repo), "", 200)
 	ok("GET", "/api/fs/dirs?path=/", "", 400) // outside the browse roots
-	for role, m := range map[string]string{"planner": "m1", "architect": "m2", "critic": "m3", "compiler": "m1", "worker": "m1", "reviewer": "m2"} {
+	const appendWorker = `{"backend":"gpu","model":"m1","roles":["worker"]}`
+	if out := ok("POST", "/api/candidates/append", appendWorker, 200); !strings.Contains(string(out), `"added":["worker"]`) {
+		t.Fatalf("append global worker: %s", out)
+	}
+	for role, m := range map[string]string{"planner": "m1", "plan_reviewer": "m3", "worker": "m1", "reviewer": "m2"} {
 		ok("PUT", "/api/candidates/"+role, `{"candidates":[{"backend":"gpu","model":"`+m+`"}]}`, 200)
 	}
 	ok("GET", "/api/candidates", "", 200)
+	ok("POST", "/api/candidates/append", `{"backend":"gpu","model":"m1","roles":["plan_reviewer","worker"]}`, 200)
 	ok("GET", "/api/stats/models", "", 200)
 	ok("POST", "/api/strikes/clear", `{"backend":"gpu","model":"m1","role":"worker"}`, 204)
 	ok("GET", "/api/strikes", "", 200)
 	ok("GET", "/api/attention", "", 200)
+	ok("GET", "/api/seats", "", 200)
+	// AF-13: the coordinator module is off without coord.json: every route says so.
+	ok("GET", "/api/coord", "", 404)
+	ok("POST", "/api/coord/run", `{"dry":true}`, 404)
+	ok("GET", "/api/seats/external", "", 404)
+	ok("POST", "/api/seats/external", `{}`, 404)
+	ok("PATCH", "/api/seats/external/deepseek4", `{}`, 404)
+	ok("DELETE", "/api/seats/external/deepseek4", "", 404)
+	ok("POST", "/api/seats/external/deepseek4/pause", `{}`, 404)
+	ok("GET", "/api/seats/deepseek4/queue", "", 404)
+	ok("POST", "/api/seats/deepseek4/nudge", "{}", 404)
+	ok("POST", "/api/seats/deepseek4/model", `{"family":"beam"}`, 404)
+	ok("GET", "/api/seats/deepseek4/model", "", 404)
+	// Seat terminal metadata and the WebSocket routes. With coord off the
+	// metadata is a 404; the WebSocket route is visited the same way (the
+	// upgrade cannot succeed in this walk).
+	ok("GET", "/api/seats/deepseek4/terminal/info", "", 404)
+	ok("GET", "/api/seats/deepseek4/terminal", "", 0)
+	ok("GET", "/api/peer/seats/deepseek4/terminal/info", "", 404)
+	ok("GET", "/api/peer/seats/deepseek4/terminal", "", 0)
+	ok("GET", "/api/peers/builder/seats/deepseek4/terminal/info", "", 404)
+	ok("GET", "/api/peers/builder/seats/deepseek4/terminal", "", 0)
+	ok("POST", "/api/handoffs/TASK-1/merge", `{"dry":true}`, 404)
+	ok("POST", "/api/seats/999999/answer", `{"text":"go on"}`, 404)
+	ok("POST", "/api/seats/999999/cancel", "", 404)
+	// Seat tasks (AF-21): create one, list it, patch its state, import a batch.
+	var walkSeat struct{ ID int64 }
+	if err := json.Unmarshal(ok("POST", "/api/seat-tasks", `{"title":"walk seat task","objective":"walk the seats API","priority":1}`, 201), &walkSeat); err != nil || walkSeat.ID == 0 {
+		t.Fatalf("create seat task: %v", err)
+	}
+	if out := ok("GET", "/api/seat-tasks", "", 200); !strings.Contains(string(out), `"walk seat task"`) {
+		t.Fatalf("seat tasks list: %s", out)
+	}
+	seatID := strconv.FormatInt(walkSeat.ID, 10)
+	ok("GET", "/api/seat-tasks/"+seatID, "", 200)
+	ok("PATCH", "/api/seat-tasks/"+seatID, `{"state":"fed"}`, 200)
+	ok("GET", "/api/seat-tasks/999999", "", 404)
+	ok("DELETE", "/api/seat-tasks/999999", "", 404)
+	ok("DELETE", "/api/seat-tasks/"+seatID, "", 200)
+	if out := ok("POST", "/api/seat-tasks/import", `[{"title":"imported one","objective":"o"},{"title":"imported two","objective":"o","priority":2}]`, 200); !strings.Contains(string(out), `"imported":2`) {
+		t.Fatalf("seat task import: %s", out)
+	}
+	// Remote seats without a bearer token: the routes exist and refuse (401)
+	// before the coordinator check. The ack carries a real branch@sha from the
+	// scratch repo, as it would against a shared remote with coord on.
+	ok("GET", "/api/seat/deepseek4/next", "", 401)
+	sha := e2eGit(t, repo, "rev-parse", "HEAD")
+	ok("POST", "/api/seat/deepseek4/ack", `{"task":"TASK-1","branch":"main","sha":`+strconv.Quote(sha)+`}`, 401)
+	ok("POST", "/api/seat/deepseek4/blocked", `{"task":"TASK-1","question":"walk: is this blocked?"}`, 401)
+	// Stage homes: nothing has completed yet, so the prune is a safe no-op.
+	ok("POST", "/api/stages/prune", `{}`, 200)
 	ok("GET", "/api/yolo/invariants", "", 200)
 
 	// Projects: git-init, create, list, get, patch, limits, project candidates.
@@ -172,7 +246,11 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("PATCH", "/api/projects/demo", `{"definition_of_done":null}`, 200)
 	ok("GET", "/api/projects/demo/limits", "", 200)
 	ok("PUT", "/api/projects/demo/limits", `{"limits":{"max_attempts":"4"}}`, 200)
+	if out := ok("POST", "/api/projects/demo/candidates/append", appendWorker, 200); !strings.Contains(string(out), `"present":["worker"]`) {
+		t.Fatalf("append inherited worker: %s", out)
+	}
 	ok("PUT", "/api/projects/demo/candidates/worker", `{"candidates":[{"backend":"gpu","model":"m1"}]}`, 200)
+	ok("POST", "/api/projects/demo/candidates/append", `{"backend":"gpu","model":"m1","roles":["worker"]}`, 200)
 	ok("DELETE", "/api/projects/demo/candidates/worker", "", 204)
 
 	// Effort: FRD, plan, queue, tasks.
@@ -183,8 +261,15 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	base := "/api/projects/demo/efforts/" + strconv.FormatInt(ef.ID, 10)
 	id := strconv.FormatInt(ef.ID, 10)
 	ok("GET", "/api/projects/demo/efforts", "", 200)
-	ok("GET", base, "", 200)
+	// UNIFIED-180: an effort says for itself whether something needs the owner.
+	if out := ok("GET", base, "", 200); !strings.Contains(string(out), `"needs_attention":false`) {
+		t.Fatalf("the effort carries no needs_attention flag: %s", out)
+	}
+	ok("GET", base+"/candidate", "", 404) // no release candidate yet
+	ok("POST", "/api/efforts/"+id+"/review-dry-spell", `{"action":"hold"}`, 200)
+	ok("POST", base+"/review-dry-spell", `{"action":"bogus"}`, 400)
 	ok("PATCH", base, `{"deliberate":false}`, 200)
+	ok("PUT", base+"/frd/text", `{"text":"# Walk\n\n## 1. Files\n\n1. Every file holds its task name.\n"}`, 200)
 	ok("PUT", base+"/frd", `{"id":"FRD-W","title":"walk","objective":"o","requirements":[{"id":"R1","description":"d"}],"acceptance_criteria":[{"id":"AC1","criterion":"c"}]}`, 200)
 	ok("GET", base+"/frd", "", 200)
 	// FRD automation: draft, polish, split into two parts, size.
@@ -215,35 +300,47 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 		t.Fatalf("parts: %s", out)
 	}
 	ok("POST", base+"/frd/parts/2/start", ``, 409) // this effort is still active
+	// The work goes to a backend that is switched off, so that the build starts and writes nothing yet.
+	ok("PUT", "/api/candidates/worker", `{"candidates":[{"backend":"spare","model":"m1"}]}`, 200)
+	ok("POST", "/api/backends/spare/retire", ``, 200)
 	ok("POST", base+"/frd/approve", ``, 200)
 	ok("GET", base+"/frd/revisions", "", 200)
 	ok("GET", base+"/frd/revisions/1", "", 200)
 	ok("GET", "/api/efforts/"+id+"/frd/export", "", 200)
-	ok("POST", base+"/plan/generate", ``, 202)
-	e.waitEffort("demo", ef.ID, model.EffortPlanReady)
+	question := strconv.FormatInt(e.openQuestion(base, 1), 10)
+	ok("GET", base+"/questions", "", 200)
+	ok("POST", base+"/questions/"+question+"/answer", `{}`, 400)
+	ok("POST", base+"/questions/"+question+"/answer", `{"accept":true}`, 200)
+	e.waitRunning("demo")
+	ok("POST", "/api/projects/demo/run/stop", ``, 200)
+	ok("PUT", "/api/candidates/worker", `{"candidates":[{"backend":"gpu","model":"m1"}]}`, 200)
+	ok("POST", "/api/backends/spare/enable", ``, 200)
+	ok("POST", base+"/plan/generate", ``, 409) // it is planned
 	ok("GET", base+"/plan", "", 200)
-	ok("GET", base+"/plan/rounds", "", 200)
+	// The Projects page and the build screen.
+	ok("GET", "/api/work", "", 200)
+	ok("GET", "/api/roles", "", 200)
+	ok("PUT", "/api/roles/reviewer", `{"sources":["m2"]}`, 200)
+	ok("PUT", "/api/projects/demo/roles/reviewer", `{"sources":["m1"]}`, 200)
+	ok("GET", "/api/projects/demo/roles", "", 200)
+	ok("DELETE", "/api/projects/demo/roles/reviewer", "", 200)
+	ok("GET", "/api/homes", "", 200)
+	ok("PUT", "/api/homes/none", `{"on":true}`, 404)
+	ok("PUT", "/api/work/order", `{"efforts":[`+id+`]}`, 200)
+	ok("GET", base+"/build", "", 200)
+	ok("GET", base+"/log", "", 200)
 	ok("GET", base+"/plan/revisions", "", 200)
 	ok("GET", base+"/plan/revisions/1", "", 200)
 	ok("GET", "/api/efforts/"+id+"/plan/export", "", 200)
-	var pl json.RawMessage
-	var planDoc struct {
-		Plan json.RawMessage `json:"plan"`
-	}
-	if err := json.Unmarshal(ok("GET", base+"/plan", "", 200), &planDoc); err == nil && len(planDoc.Plan) > 0 {
-		pl = planDoc.Plan
-	}
-	if pl != nil {
-		ok("PUT", base+"/plan", string(pl), 0)
-	} else {
-		ok("PUT", base+"/plan", e2ePlan, 0)
-	}
-	ok("POST", base+"/plan/approve", ``, 0)
-	e.waitEffort("demo", ef.ID, model.EffortQueueDraft) // approval started the compile
-	ok("POST", base+"/compile", ``, 202)                // recompile
-	e.waitEffort("demo", ef.ID, model.EffortQueueDraft)
+	// Service hold (AF-10): nothing new starts while it is on, and a run/start is refused.
+	ok("POST", "/api/service/hold", `{"reason":"walking the API"}`, 200)
+	ok("POST", "/api/service/hold", `{}`, 400) // a reason is required
+	ok("GET", "/api/service/hold", "", 200)
+	ok("POST", "/api/projects/demo/run/start", ``, 409) // the hold refuses it
+	ok("DELETE", "/api/service/hold", "", 200)
 	ok("GET", base+"/tasks", "", 200)
 	var tk struct {
+		ID           int64    `json:"id"`
 		Key          string   `json:"key"`
 		Phase        string   `json:"phase"`
 		Title        string   `json:"title"`
@@ -252,21 +349,35 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 		FilesTouched []string `json:"files_touched"`
 		DependsOn    []string `json:"depends_on"`
 	}
-	if err := json.Unmarshal(ok("GET", base+"/tasks/T001", "", 200), &tk); err != nil {
-		t.Fatal(err)
+	if err := json.Unmarshal(ok("GET", base+"/tasks/T001", "", 200), &tk); err != nil || tk.ID == 0 {
+		t.Fatalf("task T001: %v id=%d", err, tk.ID)
 	}
+	// AF-22: add_ruling is a real route. It records a pending inbox entry.
+	ok("POST", "/api/projects/demo/rulings", `{"effort":`+id+`,"task":`+strconv.FormatInt(tk.ID, 10)+`,"ruling_id":"R-WALK","proposed_text":"a walk ruling"}`, 201)
 	edit, _ := json.Marshal(map[string]any{"key": tk.Key, "phase": tk.Phase, "title": tk.Title, "prompt": tk.Prompt,
 		"acceptance": tk.Acceptance, "files_touched": tk.FilesTouched, "depends_on": tk.DependsOn})
 	ok("PUT", base+"/tasks/T001", string(edit), 200)
 	ok("PUT", base+"/tasks/T001?approve=true", string(edit), 200)     // a draft queue stays a draft
 	ok("POST", base+"/tasks/T001/retry", `{"clean":false}`, 409)      // not halted
+	ok("POST", base+"/tasks/T001/allow-files", `{}`, 409)             // not waiting for files
 	ok("POST", base+"/tasks/T001/override", `{"reason":"walk"}`, 409) // not halted
+	ok("POST", base+"/tasks/T001/accept-without-review", ``, 400)
+	ok("POST", base+"/tasks/T001/accept-without-review", `{"reason":"walk"}`, 409) // not waiting for a reviewer
+	ok("POST", base+"/release/accept-overrides", `{"reason":"walk"}`, 409)
+	ok("POST", base+"/release/accept-overrides", ``, 400)
 	var q struct{ Hash string }
 	if err := json.Unmarshal(ok("GET", base+"/queue", "", 200), &q); err != nil || q.Hash == "" {
 		t.Fatalf("queue: %v", err)
 	}
 	ok("POST", base+"/yolo", `{"on":false}`, 0)
+	ok("POST", base+"/adopt-branch", `{"branch":"feature/none"}`, 400) // the walk project has no release branch to merge into
+	ok("POST", base+"/queue/seed", `{"tasks":[]}`, 403)                // not a smoke-* project
 	ok("POST", base+"/queue/approve", `{"hash":`+strconv.Quote(q.Hash)+`}`, 200)
+
+	// AF-15: park the prepared effort, list the backlog, and return it.
+	ok("POST", base+"/park", `{"priority":4}`, 200)
+	ok("GET", "/api/backlog", "", 200)
+	ok("POST", base+"/unpark", ``, 200)
 
 	// Live streams: the event stream and one stage's output.
 	for _, path := range []string{"/api/events", "/api/stages/1/stream"} {
@@ -297,8 +408,47 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("POST", "/api/projects/demo/run/start", ``, 200)
 	e.waitEffort("demo", ef.ID, model.EffortComplete)
 	ok("POST", "/api/projects/demo/run/run-one", ``, 409) // nothing left to run
+
+	// Review API (AF-14): one branch reviewed through verify and one reviewer.
+	fake.Script("reviewer", runner.Step{Reply: e2eReview})
+	var rv struct {
+		ID      int64  `json:"id"`
+		Verdict string `json:"verdict"`
+	}
+	if err := json.Unmarshal(ok("POST", "/api/reviews", `{"project":"demo","branch":"main","task":{"id":"TASK-REVIEW","title":"walk","acceptance":["it works"]}}`, 201), &rv); err != nil {
+		t.Fatal(err)
+	}
+	if rv.ID == 0 || rv.Verdict != "PASS" {
+		t.Fatalf("review = %+v", rv)
+	}
+	ok("GET", "/api/reviews", "", 200)
+	ok("GET", "/api/reviews/"+strconv.FormatInt(rv.ID, 10), "", 200)
+
+	// Jobs: one model job the fake worker finishes, one queued job cancelled.
+	fake.Script("worker", runner.Step{Reply: e2eWorker}, runner.Step{Reply: e2eWorker})
+	var job struct{ ID string }
+	if err := json.Unmarshal(ok("POST", "/api/jobs", `{"project":"demo","prompt":"walk a job","backend":"gpu","model":"m1"}`, 202), &job); err != nil || job.ID == "" {
+		t.Fatalf("create job: %v", err)
+	}
+	if out := ok("GET", "/api/jobs/"+job.ID+"?wait=10", "", 200); !strings.Contains(string(out), `"state":"done"`) {
+		t.Fatalf("job %s did not finish: %s", job.ID, out)
+	}
+	if out := ok("GET", "/api/jobs", "", 200); !strings.Contains(string(out), job.ID) {
+		t.Fatalf("jobs list: %s", out)
+	}
+	var cancelJob struct{ ID string }
+	if err := json.Unmarshal(ok("POST", "/api/jobs", `{"project":"demo","prompt":"walk cancel","backend":"gpu","model":"m1","queue":true}`, 202), &cancelJob); err != nil || cancelJob.ID == "" {
+		t.Fatalf("create queued job: %v", err)
+	}
+	ok("POST", "/api/jobs/"+cancelJob.ID+"/cancel", "", 202)
 	ok("GET", base+"/git-commands", "", 200)
-	ok("GET", "/api/efforts/"+id+"/export", "", 200)
+	var bundle []byte
+	bundle = ok("GET", "/api/efforts/"+id+"/export", "", 200)
+	var importedBundle struct{ ID int64 }
+	if err := json.Unmarshal(ok("POST", "/api/import?project=other", string(bundle), 201), &importedBundle); err != nil || importedBundle.ID == 0 {
+		t.Fatalf("bundle import: %v", err)
+	}
+	ok("POST", "/api/projects/other/efforts/"+strconv.FormatInt(importedBundle.ID, 10)+"/abandon", `{"confirm":true}`, 0)
 
 	// The second half of the split FRD becomes an effort of its own.
 	var part struct{ ID int64 }
@@ -307,6 +457,8 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	}
 	ok("POST", base+"/frd/parts/2/start", ``, 409) // already started
 	ok("POST", "/api/projects/demo/efforts/"+strconv.FormatInt(part.ID, 10)+"/abandon", `{"confirm":true}`, 0)
+	ok("POST", "/api/efforts/"+strconv.FormatInt(part.ID, 10)+"/clean", ``, 200)
+	ok("GET", "/api/efforts/999999/clean", ``, 404) // the bare route form, unknown effort
 
 	// A second effort: import an FRD, then abandon it.
 	imp := ok("POST", "/api/projects/demo/efforts/import", `{"id":"FRD-I","title":"imported","objective":"o","requirements":[{"id":"R1","description":"d"}],"acceptance_criteria":[{"id":"AC1","criterion":"c"}]}`, 0)
@@ -325,8 +477,10 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 		t.Errorf("DELETE project body = %+v (%v), want deleted=other and empty (non-null) branches and commands", gone, err)
 	}
 	ok("GET", "/api/projects/other", "", 404)
-	// The check uses the critic's fake script, so it runs after planning is done.
+	// The check uses the plan reviewer's fake script, so it runs after planning is done.
 	ok("GET", "/api/backends/gpu/check", "", 200)
+	ok("GET", "/api/backends/gpu/usage", "", 200)
+	ok("PUT", "/api/backends/gpu/unconfined-verification", `{"enabled":true}`, 403)
 	ok("GET", "/api/projects/demo/preflight", "", 200)
 	ok("POST", "/api/backends/gpu/check", "", 202)
 	ok("POST", "/api/backends/nope/check", "", 404)
@@ -338,6 +492,74 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("POST", "/api/projects/_all_", `{"confirm":true}`, 200)
 	ok("GET", "/api/projects/demo", "", 404)
 
+	for _, path := range []string{"/api/peers/foo/delegate", "/api/peer/delegate", "/api/peer/delegate/preflight", "/api/peer/delegate/placement", "/api/peer/delegate/request", "/api/peer/cancel"} {
+		ok("POST", path, "{}", 403)
+	}
+	ok("PUT", "/api/peers/foo/projects/demo/transfer", "{}", 403)
+	ok("POST", "/api/projects/demo/efforts/1/cancel-move", "{}", 403) // peers are off: no operator may move or cancel
+	// AF-24 peer routes (peers disabled by default -> 404, except unpair/status).
+	ok("GET", "/api/peers", "", 404)
+	ok("GET", "/api/peer-board", "", 404)
+	ok("GET", "/api/peers/foo/projects", "", 404)
+	ok("PUT", "/api/peers/foo/projects/demo", `{"allowed":true}`, 404)
+	ok("POST", "/api/peers/invite", `{"name":"x"}`, 404)
+	ok("POST", "/api/peers/accept", `{"a_url":"http://x","code":"y","name":"z"}`, 404)
+	ok("GET", "/api/peers/foo/status", "", 404)
+	ok("POST", "/api/peers/foo/rotate", "", 404)
+	ok("DELETE", "/api/peers/foo", "", 404)
+	ok("POST", "/api/peer/pair", `{"code":"x","base_url":"http://y","key":"z"}`, 404)
+	ok("POST", "/api/peer/unpair", `{}`, 404)
+	ok("POST", "/api/peer/rotate", `{}`, 404)
+	ok("GET", "/api/peer/status", "", 401)
+	ok("GET", "/api/peer/results/result/manifest", "", 404)
+	ok("GET", "/api/projects/gone/efforts/1/peer-result", "", 404)
+	ok("POST", "/api/projects/gone/efforts/1/peer-result/result/retry", "", 404)
+	ok("POST", "/api/projects/gone/efforts/1/peer-result/dependencies", "", 404)
+
+	// Peer seats (R6): with peers disabled every route is a JSON 404, never a 500.
+	ok("GET", "/api/peer/seats", "", 404)
+	ok("PUT", "/api/peer/seats/x", `{"kind":"other","where":"s"}`, 404)
+	ok("PATCH", "/api/peer/seats/x", `{}`, 404)
+	ok("DELETE", "/api/peer/seats/x", "", 404)
+	ok("POST", "/api/peer/seats/x/pause", `{"paused":true}`, 404)
+	ok("GET", "/api/peer/seats/x/queue", "", 404)
+	ok("POST", "/api/peer/seats/x/nudge", `{"request_id":"0123456789abcdef0123456789abcdef"}`, 404)
+	ok("GET", "/api/peer/seat-stages", "", 404)
+	ok("POST", "/api/peer/seat-stages/1/answer", `{"text":"x"}`, 404)
+	ok("POST", "/api/peer/seat-stages/1/cancel", `{}`, 404)
+	ok("GET", "/api/peers/foo/seats", "", 404)
+	ok("PUT", "/api/peers/foo/seats/x", `{"kind":"other","where":"s"}`, 404)
+	ok("PATCH", "/api/peers/foo/seats/x", `{}`, 404)
+	ok("DELETE", "/api/peers/foo/seats/x", "", 404)
+	ok("POST", "/api/peers/foo/seats/x/pause", `{"paused":true}`, 404)
+	ok("GET", "/api/peers/foo/seats/x/queue", "", 404)
+	ok("POST", "/api/peers/foo/seats/x/nudge", `{"request_id":"0123456789abcdef0123456789abcdef"}`, 404)
+	ok("GET", "/api/peers/foo/seat-stages", "", 404)
+	ok("POST", "/api/peers/foo/seat-stages/1/answer", `{"text":"x"}`, 404)
+	ok("POST", "/api/peers/foo/seat-stages/1/cancel", `{}`, 404)
+
+	// Peer backend sync: peers are disabled, so both directions refuse with 404.
+	ok("POST", "/api/peer/backends/sync", `{"backends":[],"dry_run":true}`, 404)
+	ok("POST", "/api/peers/foo/backends/sync", `{}`, 404)
+
+	// Managed seats through the fake multiplexer: create, list, get, patch,
+	// start, login, stop, restart, delete.
+	seatBody := `{"callsign":"walk-seat","provider":"freebuff","command":["/bin/sh","-c","echo https://freebuff.com/login?auth_code=walk; sleep 5"],"workdir":` + strconv.Quote(t.TempDir()) + `,"backend":"walk-seat","profile":"freebuff","session":"walk-seat-sess","desired_state":"stopped","node":"local"}`
+	if out := ok("POST", "/api/seats/managed", seatBody, 201); !strings.Contains(string(out), `"callsign":"walk-seat"`) {
+		t.Fatalf("create managed seat: %s", out)
+	}
+	ok("GET", "/api/seats/managed", "", 200)
+	ok("GET", "/api/seats/managed/walk-seat", "", 200) // the /api/seats/ subtree dispatcher
+	ok("PATCH", "/api/seats/managed/walk-seat", `{"desired_state":"stopped"}`, 200)
+	ok("POST", "/api/seats/managed/walk-seat/start", ``, 200)
+	ok("POST", "/api/seats/managed/walk-seat/login", `{}`, 200)
+	ok("POST", "/api/seats/managed/walk-seat/stop", ``, 200)
+	ok("POST", "/api/seats/managed/walk-seat/restart", ``, 200)
+	ok("POST", "/api/seats/managed/walk-seat/stop", ``, 200)
+	ok("POST", "/api/seats/managed/walk-seat/rename", `{"to":"walk-seat-b"}`, 200) // a stopped seat takes a new callsign
+	ok("POST", "/api/seats/managed/walk-seat-b/rename", `{"to":"walk-seat"}`, 200)
+	ok("DELETE", "/api/seats/managed/walk-seat", "", 204)
+
 	var missing []string
 	for _, p := range api.Patterns() {
 		if !visited[p] {
@@ -348,4 +570,15 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	if len(missing) > 0 {
 		t.Errorf("%d route(s) were never exercised by the API walk:\n  %s", len(missing), strings.Join(missing, "\n  "))
 	}
+}
+
+// waitRunning waits until AgentFlow has started a project's build.
+func (e *e2e) waitRunning(project string) {
+	e.t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+		if strings.Contains(string(e.must("GET", "/api/projects/"+project, "", 200)), `"run_state":"running"`) {
+			return
+		}
+	}
+	e.t.Fatalf("the build of %s never started", project)
 }

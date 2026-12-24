@@ -20,6 +20,7 @@ const (
 // Item is a single entry in the grocery list.
 type Item struct {
 	ID        string    `json:"id"`
+	CreateKey string    `json:"create_key,omitempty"`
 	Name      string    `json:"name"`
 	Group     string    `json:"group"`
 	State     ItemState `json:"state"`
@@ -32,6 +33,7 @@ type Item struct {
 // Recipe is a named, toggleable collection of items.
 type Recipe struct {
 	ID        string    `json:"id"`
+	CreateKey string    `json:"create_key,omitempty"`
 	Name      string    `json:"name"`
 	Enabled   bool      `json:"enabled"`
 	Order     int       `json:"order"`

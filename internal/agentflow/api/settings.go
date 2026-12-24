@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/prompts"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 func (a *API) registerSettings(mux muxer) {
 	mux.HandleFunc("GET /api/settings", a.getSettings)
+	mux.HandleFunc("GET /api/settings/all", a.getSettingsList)
 	mux.HandleFunc("PUT /api/settings", a.putSettings)
 	mux.HandleFunc("GET /api/opencode/version", a.getOpencodeVersion)
 }
@@ -21,17 +24,23 @@ func (a *API) registerSettings(mux muxer) {
 func limitMap(s store.Settings) map[string]string {
 	dur := func(d time.Duration) string { return d.String() }
 	return map[string]string{
-		"max_attempts":      strconv.Itoa(s.MaxAttempts),
-		"stuck_threshold":   strconv.Itoa(s.StuckThreshold),
-		"max_infra_retries": strconv.Itoa(s.MaxInfraRetries),
-		"plan_max_rounds":   strconv.Itoa(s.PlanMaxRounds),
-		"stall_minutes":     strconv.Itoa(s.StallMinutes),
-		"acceptance_rounds": strconv.Itoa(s.AcceptanceRounds),
-		"review_panel":      strconv.Itoa(s.ReviewPanel),
-		"worker_timeout":    dur(s.WorkerTimeout),
-		"review_timeout":    dur(s.ReviewTimeout),
-		"plan_timeout":      dur(s.PlanTimeout),
-		"verify_timeout":    dur(s.VerifyTimeout),
+		"max_attempts":          strconv.Itoa(s.MaxAttempts),
+		"stuck_threshold":       strconv.Itoa(s.StuckThreshold),
+		"max_infra_retries":     strconv.Itoa(s.MaxInfraRetries),
+		"plan_max_rounds":       strconv.Itoa(s.PlanMaxRounds),
+		"review_repair_limit":   strconv.Itoa(s.ReviewRepairLimit),
+		"min_running_efforts":   strconv.Itoa(s.MinRunningEfforts),
+		"stall_minutes":         strconv.Itoa(s.StallMinutes),
+		"acceptance_rounds":     strconv.Itoa(s.AcceptanceRounds),
+		"review_panel":          strconv.Itoa(s.ReviewPanel),
+		"risky_review_panel":    strconv.Itoa(s.RiskyReviewPanel),
+		"worker_timeout":        dur(s.WorkerTimeout),
+		"review_timeout":        dur(s.ReviewTimeout),
+		"plan_timeout":          dur(s.PlanTimeout),
+		"verify_timeout":        dur(s.VerifyTimeout),
+		"merger_timeout":        dur(s.MergerTimeout),
+		"rulings_file":          s.RulingsFile,
+		"rulings_file_area_map": s.RulingsFileAreaMap,
 	}
 }
 
@@ -40,25 +49,69 @@ func limitMap(s store.Settings) map[string]string {
 // roots.
 func settingsView(s store.Settings) map[string]any {
 	return map[string]any{
-		"max_attempts":         s.MaxAttempts,
-		"stuck_threshold":      s.StuckThreshold,
-		"max_infra_retries":    s.MaxInfraRetries,
-		"plan_max_rounds":      s.PlanMaxRounds,
-		"stall_minutes":        s.StallMinutes,
-		"acceptance_rounds":    s.AcceptanceRounds,
-		"review_panel":         s.ReviewPanel,
-		"worker_timeout":       s.WorkerTimeout.String(),
-		"review_timeout":       s.ReviewTimeout.String(),
-		"plan_timeout":         s.PlanTimeout.String(),
-		"verify_timeout":       s.VerifyTimeout.String(),
-		"opencode_path":        s.OpencodePath,
-		"botchat_url":          s.BotchatURL,
-		"botchat_key_file":     s.BotchatKeyFile,
-		"botchat_mode":         s.BotchatMode,
-		"verify_slots":         s.VerifySlots,
-		"context_floor_tokens": s.ContextFloor,
-		"backend_cooldown":     s.BackendCooldown.String(),
-		"browse_roots":         s.BrowseRoots,
+		"max_attempts":          s.MaxAttempts,
+		"stuck_threshold":       s.StuckThreshold,
+		"max_infra_retries":     s.MaxInfraRetries,
+		"plan_max_rounds":       s.PlanMaxRounds,
+		"review_repair_limit":   s.ReviewRepairLimit,
+		"stage_home_keep_days":  s.StageHomeKeepDays,
+		"log_keep_days":         s.LogKeepDays,
+		"min_free_space_gb":     s.MinFreeSpaceGB,
+		"min_running_efforts":   s.MinRunningEfforts,
+		"job_per_account_limit": s.JobPerAccountLimit,
+		"job_node_limit":        s.JobNodeLimit,
+		"job_build_limit":       s.JobBuildLimit,
+		"stall_minutes":         s.StallMinutes,
+		"acceptance_rounds":     s.AcceptanceRounds,
+		"review_panel":          s.ReviewPanel,
+		"risky_review_panel":    s.RiskyReviewPanel,
+		"load_cap_tenths":       s.LoadCapTenths,
+		"min_free_mem_gb":       s.MinFreeMemGB,
+		"seat_in_use_rest":      s.SeatInUseRest.String(),
+		"api_read_timeout_ms":   s.APIReadTimeoutMS,
+		"api_slow_log_ms":       s.APISlowLogMS,
+		"worker_timeout":        s.WorkerTimeout.String(),
+		"review_timeout":        s.ReviewTimeout.String(),
+		"plan_timeout":          s.PlanTimeout.String(),
+		"verify_timeout":        s.VerifyTimeout.String(),
+		"merger_timeout":        s.MergerTimeout.String(),
+		"opencode_path":         s.OpencodePath,
+		"botchat_url":           s.BotchatURL,
+		"botchat_key_file":      s.BotchatKeyFile,
+		"botchat_mode":          s.BotchatMode,
+		"verify_slots":          s.VerifySlots,
+		"context_floor_tokens":  s.ContextFloor,
+		"backend_cooldown":      s.BackendCooldown.String(),
+		"browse_roots":          s.BrowseRoots,
+		"new_project_branch":    s.NewProjectBranch,
+		"build_view":            s.BuildView,
+		"opening_lines":         s.OpeningLines,
+		"house_rules":           houseRulesText(s),
+		"seat_mux":              s.SeatMux,
+		"seat_profiles":         s.SeatProfiles,
+		"notify_macos":          onOff(s.NotifyMacOS),
+		"notify_command":        s.NotifyCommand,
+		"notify_url":            s.NotifyURL,
+		"lint_mode":             s.LintMode,
+		"auto_retry":            onOff(s.AutoRetry),
+		"auto_replan":           onOff(s.AutoReplan),
+		"auto_risk":             onOff(s.AutoRisk),
+		"risky_paths":           strings.Join(s.RiskyPaths, ", "),
+		"risky_words":           strings.Join(s.RiskyWords, ", "),
+		// The coordinator role (AF-19): its schedule, caps and runbook.
+		"coordinator_check_minutes":   s.CoordinatorCheckMinutes,
+		"coordinator_runs_per_day":    s.CoordinatorRunsPerDay,
+		"coordinator_timeout":         s.CoordinatorTimeout.String(),
+		"coordinator_runbook":         s.CoordinatorRunbook,
+		"coordinator_actions_per_run": s.CoordinatorActionsPerRun,
+
+		"stage_home_pressure_enabled": onOff(s.StageHomePressureEnabled),
+		// Temporary (owner, 2026-12-21): keep each work review's issues in critic-findings.jsonl.
+		"save_critic_findings":  onOff(s.SaveCriticFindings),
+		"cleanup_after_merge":   onOff(s.CleanupAfterMerge),
+		"debug_mode":            onOff(s.DebugMode),
+		"rulings_file":          s.RulingsFile,
+		"rulings_file_area_map": s.RulingsFileAreaMap,
 	}
 }
 
@@ -78,15 +131,8 @@ func (a *API) putSettings(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &body, false) {
 		return
 	}
-	// browse_roots is a list; the store keeps it as JSON text.
-	if raw, ok := body["browse_roots"]; ok {
-		var roots []string
-		if err := json.Unmarshal(raw, &roots); err != nil {
-			badRequest(w, "browse_roots", "browse_roots must be a list of absolute paths")
-			return
-		}
-		text, _ := json.Marshal(roots)
-		body["browse_roots"], _ = json.Marshal(string(text))
+	if !listAsText(w, body, "browse_roots", "must be a list of absolute paths") || !listAsText(w, body, "opening_lines", "must be a list of lines") {
+		return
 	}
 	patch, ok := flexStrings(w, body, "")
 	if !ok {
@@ -111,6 +157,22 @@ func (a *API) putSettings(w http.ResponseWriter, r *http.Request) {
 	a.getSettings(w, r)
 }
 
+// listAsText turns a setting that is a list into the JSON text the store keeps.
+func listAsText(w http.ResponseWriter, body map[string]json.RawMessage, key, shape string) bool {
+	raw, ok := body[key]
+	if !ok {
+		return true
+	}
+	var items []string
+	if err := json.Unmarshal(raw, &items); err != nil {
+		badRequest(w, key, key+" "+shape)
+		return false
+	}
+	text, _ := json.Marshal(items)
+	body[key], _ = json.Marshal(string(text))
+	return true
+}
+
 // applySettings makes a saved patch take effect now. Limits, cooldown and
 // browse roots are read from the store at use time; the verify lane width and
 // the opencode probe are state held elsewhere, so they are refreshed here.
@@ -131,4 +193,20 @@ func (a *API) getOpencodeVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, a.openCode())
+}
+
+func onOff(b bool) string {
+	if b {
+		return "on"
+	}
+	return "off"
+}
+
+// houseRulesText is the owner's text, or the built-in one while there is none.
+func houseRulesText(s store.Settings) string {
+	if s.HouseRules != "" {
+		return s.HouseRules
+	}
+	text, _ := prompts.Load("standards") // built into the program: it cannot be missing
+	return strings.TrimSpace(text)
 }

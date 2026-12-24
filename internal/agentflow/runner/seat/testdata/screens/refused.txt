@@ -1,0 +1,4 @@
+Freebuff refused to send this message.
+Freebuff did not send this message.
+
+Strike count: 3

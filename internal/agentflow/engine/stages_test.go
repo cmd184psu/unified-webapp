@@ -427,7 +427,7 @@ func TestAT7_ClassificationThroughTheRuntime(t *testing.T) {
 		{"unreachable", "worker", runner.Step{ErrClass: runner.ErrUnreachable, Err: errors.New("refused")}, OutcomeInfraUnreachable, true},
 		{"crash", "worker", runner.Step{ErrClass: runner.ErrCrash, Err: errors.New("exit 2")}, OutcomeInfraCrash, true},
 		{"plain error", "reviewer", runner.Step{Err: errors.New("weird")}, OutcomeInfraCrash, true},
-		{"worker timeout", "worker", runner.Step{ErrClass: runner.ErrTimeout, Reply: "partial"}, OutcomeTimeout, false},
+		{"worker timeout", "worker", runner.Step{ErrClass: runner.ErrTimeout, Reply: "partial"}, OutcomeInfraTimeout, true},
 		{"reviewer timeout", "reviewer", runner.Step{ErrClass: runner.ErrTimeout}, OutcomeInfraTimeout, true},
 	}
 	for _, tc := range cases {
@@ -482,8 +482,8 @@ func TestClassifyRun_RoleDeadlineVersusParentCancel(t *testing.T) {
 		want   string
 	}{
 		{"success", live, "worker", nil, ""},
-		{"role deadline from the engine's own ctx", live, "worker", context.DeadlineExceeded, OutcomeTimeout},
-		{"wrapped deadline", live, "worker", fmt.Errorf("x: %w", context.DeadlineExceeded), OutcomeTimeout},
+		{"role deadline from the engine's own ctx", live, "worker", context.DeadlineExceeded, OutcomeInfraTimeout},
+		{"wrapped deadline", live, "worker", fmt.Errorf("x: %w", context.DeadlineExceeded), OutcomeInfraTimeout},
 		{"reviewer deadline", live, "reviewer", context.DeadlineExceeded, OutcomeInfraTimeout},
 		{"parent cancelled wins over a timeout class", dead, "worker", rerr(runner.ErrTimeout), OutcomeInfraCancel},
 		{"parent cancelled wins over a crash", dead, "worker", rerr(runner.ErrCrash), OutcomeInfraCancel},
@@ -506,7 +506,7 @@ func TestRoleTimeouts(t *testing.T) {
 	set := store.Settings{WorkerTimeout: 1 * time.Minute, ReviewTimeout: 2 * time.Minute, PlanTimeout: 3 * time.Minute, VerifyTimeout: 4 * time.Minute}
 	for role, want := range map[string]time.Duration{
 		"worker": time.Minute, "reviewer": 2 * time.Minute, "verify": 4 * time.Minute,
-		"planner": 3 * time.Minute, "architect": 3 * time.Minute, "critic": 3 * time.Minute, "compiler": 3 * time.Minute,
+		"planner": 3 * time.Minute, "plan_reviewer": 3 * time.Minute,
 	} {
 		if got := roleTimeout(set, role); got != want {
 			t.Errorf("%s timeout = %v, want %v", role, got, want)
@@ -633,6 +633,159 @@ func TestH11_GibberishGetsNoSecondTry(t *testing.T) {
 	}
 }
 
+// R7: an empty final message is not gibberish to be dropped on the first try: it
+// gets the single corrective follow-up, then fails as infra:unparseable.
+func TestR7_EmptyFinalMessageFailsAfterOneFollowUp(t *testing.T) {
+	h := newStageHarness(t)
+	h.fake.Script("reviewer", runner.Step{Reply: ""}, runner.Step{Reply: ""})
+	f := h.attemptStage("alpha", "reviewer")
+	st := h.run(f)
+	if st.Outcome != OutcomeInfraUnparseable {
+		t.Fatalf("outcome = %q, want %s", st.Outcome, OutcomeInfraUnparseable)
+	}
+	calls := h.fake.CallsFor("reviewer")
+	if len(calls) != 2 {
+		t.Fatalf("runner calls = %d, want exactly 2", len(calls))
+	}
+}
+
+// Owned by other tasks: a dependent task's files appear under the heading in the
+// first task's reviewer prompt.
+func TestReviewPromptOwnedByOtherTasksListsDependentFiles(t *testing.T) {
+	h := newHarness(t)
+	h.start()
+	ctx := context.Background()
+	if _, err := h.st.GetBackend(ctx, "alpha"); err != nil {
+		h.mustAdd("alpha", 1)
+		h.mustResume()
+	}
+	repo := t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	slug := "ownedtest"
+	if err := h.st.CreateProject(ctx, "t", store.Project{Slug: slug, RepoPath: repo, ModelScope: "any"}); err != nil {
+		t.Fatal(err)
+	}
+	ef, err := h.st.CreateEffort(ctx, "t", slug, "e", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := h.st.SaveQueue(ctx, "t", ef.ID, []model.TaskDef{
+		{Key: "T1", Phase: "P1", Title: "first", Prompt: "do first", Acceptance: []string{"ok"}, FilesTouched: []string{"t1.go"}},
+		{Key: "T2", Phase: "P1", Title: "second", Prompt: "do second", Acceptance: []string{"ok"}, DependsOn: []string{"T1"}, FilesTouched: []string{"t2.go"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.st.ApproveQueue(ctx, "t", ef.ID, q.Hash); err != nil {
+		t.Fatal(err)
+	}
+	tasks, err := h.st.ListTasks(ctx, ef.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var t1 model.Task
+	for _, tk := range tasks {
+		if tk.Key == "T1" {
+			t1 = tk
+		}
+	}
+	wt := t.TempDir()
+	att, err := h.st.StartAttempt(ctx, t1.ID, model.AttemptNormal, wt, "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sg, err := h.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "reviewer", Backend: "alpha", Model: "m1", QueueHash: q.Hash})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := h.st.GetStage(ctx, sg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := h.eng.buildPrompt(ctx, st, slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "## Owned by other tasks") {
+		t.Fatalf("missing heading:\n%s", got)
+	}
+	idx := strings.Index(got, "## Owned by other tasks")
+	section := got[idx+len("## Owned by other tasks"):]
+	if !strings.Contains(section, "t2.go") {
+		t.Fatalf("missing t2.go in owned section:\n%s", got)
+	}
+}
+
+// A file in this task's own files_touched is not listed under Owned by other tasks.
+func TestReviewPromptOwnedExcludesOwnFiles(t *testing.T) {
+	h := newHarness(t)
+	h.start()
+	ctx := context.Background()
+	if _, err := h.st.GetBackend(ctx, "alpha"); err != nil {
+		h.mustAdd("alpha", 1)
+		h.mustResume()
+	}
+	repo := t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	slug := "ownedtest2"
+	if err := h.st.CreateProject(ctx, "t", store.Project{Slug: slug, RepoPath: repo, ModelScope: "any"}); err != nil {
+		t.Fatal(err)
+	}
+	ef, err := h.st.CreateEffort(ctx, "t", slug, "e", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := h.st.SaveQueue(ctx, "t", ef.ID, []model.TaskDef{
+		{Key: "T1", Phase: "P1", Title: "first", Prompt: "do first", Acceptance: []string{"ok"}, FilesTouched: []string{"shared.go"}},
+		{Key: "T2", Phase: "P1", Title: "second", Prompt: "do second", Acceptance: []string{"ok"}, DependsOn: []string{"T1"}, FilesTouched: []string{"shared.go"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.st.ApproveQueue(ctx, "t", ef.ID, q.Hash); err != nil {
+		t.Fatal(err)
+	}
+	tasks, err := h.st.ListTasks(ctx, ef.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var t1 model.Task
+	for _, tk := range tasks {
+		if tk.Key == "T1" {
+			t1 = tk
+		}
+	}
+	wt := t.TempDir()
+	att, err := h.st.StartAttempt(ctx, t1.ID, model.AttemptNormal, wt, "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sg, err := h.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "reviewer", Backend: "alpha", Model: "m1", QueueHash: q.Hash})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := h.st.GetStage(ctx, sg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := h.eng.buildPrompt(ctx, st, slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// shared.go must not be listed under the heading (filtered as own file).
+	idx := strings.Index(got, "## Owned by other tasks")
+	if idx >= 0 {
+		section := got[idx+len("## Owned by other tasks"):]
+		if strings.Contains(section, "shared.go") {
+			t.Fatalf("own file listed under heading:\n%s", got)
+		}
+	}
+}
+
 // H14: a coherent prose summary that lacks the JSON object is a slip, not
 // gibberish: it gets the corrective follow-up in the same stage.
 func TestH14_CoherentProseGetsTheFollowUp(t *testing.T) {
@@ -647,5 +800,70 @@ func TestH14_CoherentProseGetsTheFollowUp(t *testing.T) {
 	}
 	if calls := h.fake.CallsFor("reviewer"); len(calls) != 2 {
 		t.Fatalf("runner calls = %d, want 2 (the reply and the corrective follow-up)", len(calls))
+	}
+}
+
+// R5: worker stages get default Go caps.
+func TestR5_WorkerDefaultGoCaps(t *testing.T) {
+	h := newStageHarness(t)
+	h.fake.Script("worker", runner.Step{Reply: workerOK})
+	f := h.attemptStage("alpha", "worker")
+	st := h.run(f)
+	if st.Outcome != OutcomePass {
+		t.Fatalf("outcome = %q, want pass", st.Outcome)
+	}
+	calls := h.fake.CallsFor("worker")
+	if len(calls) != 1 {
+		t.Fatalf("worker calls = %d, want 1", len(calls))
+	}
+	env := map[string]string{}
+	for _, e := range calls[0].Request.Env {
+		parts := strings.SplitN(e, "=", 2)
+		if len(parts) == 2 {
+			env[parts[0]] = parts[1]
+		}
+	}
+	if env["GOFLAGS"] != "-p=2 -modcacherw" {
+		t.Fatalf("GOFLAGS = %q, want -p=2 -modcacherw (env=%v)", env["GOFLAGS"], calls[0].Request.Env)
+	}
+	if env["GOMAXPROCS"] != "4" {
+		t.Fatalf("GOMAXPROCS = %q, want 4 (env=%v)", env["GOMAXPROCS"], calls[0].Request.Env)
+	}
+}
+
+// R5: a project value wins over the default Go caps.
+func TestR5_WorkerProjectValueWins(t *testing.T) {
+	h := newStageHarness(t)
+	h.fake.Script("worker", runner.Step{Reply: workerOK})
+	f := h.attemptStage("alpha", "worker")
+	ctx := context.Background()
+	proj, err := h.st.GetProject(ctx, f.payload.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj.WorkerEnv = map[string]string{"GOFLAGS": "-p=4"}
+	if err := h.st.UpdateProject(ctx, "t", proj); err != nil {
+		t.Fatal(err)
+	}
+	st := h.run(f)
+	if st.Outcome != OutcomePass {
+		t.Fatalf("outcome = %q, want pass", st.Outcome)
+	}
+	calls := h.fake.CallsFor("worker")
+	if len(calls) != 1 {
+		t.Fatalf("worker calls = %d, want 1", len(calls))
+	}
+	env := map[string]string{}
+	for _, e := range calls[0].Request.Env {
+		parts := strings.SplitN(e, "=", 2)
+		if len(parts) == 2 {
+			env[parts[0]] = parts[1]
+		}
+	}
+	if env["GOFLAGS"] != "-p=4" {
+		t.Fatalf("GOFLAGS = %q, want -p=4 (env=%v)", env["GOFLAGS"], calls[0].Request.Env)
+	}
+	if env["GOMAXPROCS"] != "4" {
+		t.Fatalf("GOMAXPROCS = %q, want 4 (env=%v)", env["GOMAXPROCS"], calls[0].Request.Env)
 	}
 }

@@ -27,6 +27,24 @@ type migration struct {
 //	11     backends.api_type may be 'opencode' (opencode's own built-in provider)
 //	26     backends.api_type may be 'grok' (the Grok CLI)
 //	27     backends.api_type may be 'codex' (the Codex CLI)
+//	34 AF-6 projects.toolchains_json, projects.feedback_env_json, projects.verify_in_copy
+//	35 AF-11 backends.api_type may be 'botchat_seat' or 'freebuff_seat'; seat and notify settings
+//	36 AF-12 projects.sandbox, docker_image, docker_network, docker_mounts_json, docker_selinux
+//	37 AF-6b tasks.toolchains_json, stages.relaxations_json
+//	38 AF-10 service_hold
+//	39 AF-13 role_candidates.role may be 'resolver'; stuck_threshold default 3 -> 2
+//	40 AF-13 resolver_mode setting (off | advise | auto), default advise
+//	41 AF-14 reviews (a branch checked by verify and one independent reviewer)
+//	42 AF-14 projects.worker_env_json (environment for worker stages)
+//	43 AF-14b backends.cli_path, backends.api_type may be 'kilo' (opencode fork)
+//	46 AF-18 merger role (role_candidates and stages), merger_timeout setting
+//	47 AF-15b stage-home pruning and disk-watchdog settings
+//	48 AF-19 coordinator role (role_candidates and stages), coordinator settings
+//	49 AF-20 backends.metered, daily_token_cap, monthly_token_cap
+//	50 AF-19b coordinator_runbook and coordinator_actions_per_run settings
+//	57 AF-26 tasks.risk, tasks.risk_reason
+//	58 AF-26 auto_risk, risky_paths, risky_words settings
+//	59 AF-26 risky_review_panel setting
 //
 // Later stories append the next integer; they never edit an earlier entry.
 var migrations = []migration{
@@ -62,10 +80,365 @@ var migrations = []migration{
 	{30, migration30SQL},
 	{31, migration31SQL},
 	{32, migration32SQL},
+	{33, migration33SQL},
+	{34, migration34SQL},
+	{35, migration35SQL},
+	{36, migration36SQL},
+	{37, migration37SQL},
+	{38, migration38SQL},
+	{39, migration39SQL},
+	{40, migration40SQL},
+	{41, migration41SQL},
+	{42, migration42SQL},
+	{43, migration43SQL},
+	{44, migration44SQL},
+	{45, migration45SQL},
+	{46, migration46SQL},
+	{47, migration47SQL},
+	{48, migration48SQL},
+	{49, migration49SQL},
+	{50, migration50SQL},
+	{51, migration51SQL},
+	{52, migration52SQL},
+	{53, migration53SQL},
+	{54, migration54SQL},
+	{55, migration55SQL},
+	{56, migration56SQL},
+	{57, migration57SQL},
+	{58, migration58SQL},
+	{59, migration59SQL},
+	{60, migration60SQL},
+	{61, migration61SQL},
+	{62, migration62SQL},
+	{63, migration57PeerVisibilitySQL},
+	{64, `DROP TABLE IF EXISTS delegations;` + transferSchema()}, // retires the AF-25 table of migration 60: the native transfer design replaces it
+	{65, peerResultsSQL},
+	{66, `ALTER TABLE projects ADD COLUMN release_branch TEXT NOT NULL DEFAULT '';`},
+	{67, migration67SQL},
+	{68, `ALTER TABLE projects ADD COLUMN allow_same_family_review INTEGER NOT NULL DEFAULT 0 CHECK (allow_same_family_review IN (0, 1));`},
+	{69, `ALTER TABLE projects ADD COLUMN publish_remote TEXT NOT NULL DEFAULT ''; ALTER TABLE projects ADD COLUMN keep_merged_branches INTEGER NOT NULL DEFAULT 0 CHECK (keep_merged_branches IN (0, 1));`},
+	{70, `ALTER TABLE projects ADD COLUMN unsandboxed INTEGER NOT NULL DEFAULT 0 CHECK (unsandboxed IN (0, 1));`},
+	{71, `INSERT OR IGNORE INTO settings (key, value) VALUES ('cleanup_after_merge', 'on'); INSERT OR IGNORE INTO settings (key, value) VALUES ('cleaner_mode', 'script'); ALTER TABLE efforts ADD COLUMN cleanup_after_merge TEXT NOT NULL DEFAULT '';`},
+	{72, migration72SQL},
+	{73, migration73SQL},
+	{74, migration74SQL},
+	{75, migration75SQL},
+	// The script cleaner is gone: cleanup runs in process, so a stored 'script' becomes 'live'.
+	{76, `UPDATE settings SET value = 'live' WHERE key = 'cleaner_mode' AND value <> 'live';`},
+	{77, migration77SQL},
+	{78, migration78SQL},
+	{79, migration79SQL},
+	{80, migration80SQL},
+	{81, migration81SQL},
+	{82, migration82SQL},
+	{83, migration83SQL},
+	{84, "INSERT OR IGNORE INTO settings (key, value) VALUES ('lint_mode', 'warn');"},
+	{85, migration85SQL},
+	{86, migration86SQL},
+	{87, migration87SQL},
+	{88, migration88SQL},
+	{89, migration89SQL},
+	{90, migration90SQL},
+	{91, migration91SQL},
 }
+
+// migration78SQL (AF-??) adds the effort review-dry-spell column: the family
+// that blocks review on the effort, empty when there is none.
+const migration78SQL = `
+ALTER TABLE efforts ADD COLUMN review_dry_spell TEXT NOT NULL DEFAULT '';
+`
+
+// migration79SQL (AF-7) rebuilds reviews to add the dry-spell columns and allow
+// the 'dry' review state.
+const migration79SQL = `
+CREATE TABLE reviews_new (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project TEXT NOT NULL,
+  repo_path TEXT NOT NULL DEFAULT '',
+  branch TEXT NOT NULL,
+  base TEXT NOT NULL DEFAULT '',
+  commit_sha TEXT NOT NULL DEFAULT '',
+  task_id TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL DEFAULT '',
+  objective TEXT NOT NULL DEFAULT '',
+  acceptance TEXT NOT NULL DEFAULT '',
+  exclusions TEXT NOT NULL DEFAULT '',
+  author_model TEXT NOT NULL DEFAULT '',
+  author_family TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'running', 'done', 'failed', 'dry')),
+  verify_json TEXT NOT NULL DEFAULT '',
+  verdict TEXT NOT NULL DEFAULT '' CHECK (verdict IN ('', 'PASS', 'CHANGES-REQUESTED')),
+  findings TEXT NOT NULL DEFAULT '',
+  reviewer_backend TEXT NOT NULL DEFAULT '',
+  reviewer_model TEXT NOT NULL DEFAULT '',
+  notify_room TEXT NOT NULL DEFAULT '',
+  notify_prefix TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '',
+  created INTEGER NOT NULL,
+  finished INTEGER NOT NULL DEFAULT 0,
+  dry_state TEXT,
+  dry_family TEXT,
+  dry_wait INTEGER,
+  dry_reason TEXT,
+  continue_review INTEGER,
+  weaker_review INTEGER
+);
+INSERT INTO reviews_new (id, project, repo_path, branch, base, commit_sha, task_id, title, objective, acceptance, exclusions, author_model, author_family, state, verify_json, verdict, findings, reviewer_backend, reviewer_model, notify_room, notify_prefix, error, created, finished)
+  SELECT id, project, repo_path, branch, base, commit_sha, task_id, title, objective, acceptance, exclusions, author_model, author_family, state, verify_json, verdict, findings, reviewer_backend, reviewer_model, notify_room, notify_prefix, error, created, finished FROM reviews;
+DROP TABLE reviews;
+ALTER TABLE reviews_new RENAME TO reviews;
+CREATE INDEX idx_reviews_project ON reviews(project, id DESC);
+`
+
+// migration51SQL (AF-22) adds the decision_inbox table: pending ruling additions
+// from coordinator/resolver stages that need owner or coord-fs3 confirmation
+// before being written to the rulings file. The coordinator/resolver never
+// writes the rulings file directly; they append via the guarded add_ruling action
+// which writes a pending entry here.
+const migration51SQL = `
+CREATE TABLE decision_inbox (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  effort INTEGER NOT NULL REFERENCES efforts(id) ON DELETE CASCADE,
+  task INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  ruling_id TEXT NOT NULL,
+  proposed_by TEXT NOT NULL,
+  proposed_text TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'confirmed', 'rejected')),
+  created INTEGER NOT NULL
+);
+CREATE INDEX idx_decision_inbox_pending ON decision_inbox(status) WHERE status = 'pending';
+
+-- seed the new settings for the rulings oracle (idempotent; migration 49 may
+-- already have run on this DB).
+INSERT OR IGNORE INTO settings (key, value) VALUES ('rulings_file', 'docs/rulings/RULINGS.md');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('rulings_file_area_map', '{}');
+`
+
+// migration41SQL (AF-14) stores review requests: the branch and base, the task
+// text the reviewer reads, the verify report, the chosen reviewer and the
+// verdict. A review is independent of an effort and its tasks.
+const migration41SQL = `
+CREATE TABLE reviews (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project TEXT NOT NULL,
+  repo_path TEXT NOT NULL DEFAULT '',
+  branch TEXT NOT NULL,
+  base TEXT NOT NULL DEFAULT '',
+  commit_sha TEXT NOT NULL DEFAULT '',
+  task_id TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL DEFAULT '',
+  objective TEXT NOT NULL DEFAULT '',
+  acceptance TEXT NOT NULL DEFAULT '',
+  exclusions TEXT NOT NULL DEFAULT '',
+  author_model TEXT NOT NULL DEFAULT '',
+  author_family TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'running', 'done', 'failed')),
+  verify_json TEXT NOT NULL DEFAULT '',
+  verdict TEXT NOT NULL DEFAULT '' CHECK (verdict IN ('', 'PASS', 'CHANGES-REQUESTED')),
+  findings TEXT NOT NULL DEFAULT '',
+  reviewer_backend TEXT NOT NULL DEFAULT '',
+  reviewer_model TEXT NOT NULL DEFAULT '',
+  notify_room TEXT NOT NULL DEFAULT '',
+  notify_prefix TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '',
+  created INTEGER NOT NULL,
+  finished INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX idx_reviews_project ON reviews(project, id DESC);
+INSERT OR IGNORE INTO settings (key, value) VALUES ('review_callsign', 'agentflow-review');
+`
+
+// migration42SQL (AF-14) gives a project an environment for worker stages, for
+// values the oracle tests read such as FS3_SAVE. It is separate from
+// feedback_env because a worker needs a path that verify must not inherit.
+const migration42SQL = `
+ALTER TABLE projects ADD COLUMN worker_env_json TEXT NOT NULL DEFAULT '{}';
+`
+
+// migration43SQL (AF-14b) lets an opencode-type backend name its own CLI, and
+// lets the Kilo CLI (an opencode fork) be a backend type. Existing backends
+// keep an empty path and therefore today's global opencode_path behaviour.
+const migration43SQL = `
+CREATE TABLE backends_new (
+  name TEXT PRIMARY KEY,
+  host TEXT NOT NULL,
+  api_type TEXT NOT NULL CHECK (api_type IN ('ollama', 'openai_compatible', 'anthropic', 'opencode', 'kilo', 'grok', 'codex', 'claude', 'muse', 'agy', 'botchat_seat', 'freebuff_seat')),
+  cli_path TEXT NOT NULL DEFAULT '',
+  hosted INTEGER NOT NULL DEFAULT 0 CHECK (hosted IN (0, 1)),
+  paid INTEGER NOT NULL DEFAULT 0 CHECK (paid IN (0, 1)),
+  slots INTEGER NOT NULL CHECK (slots >= 1),
+  retired INTEGER NOT NULL DEFAULT 0 CHECK (retired IN (0, 1)),
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL,
+  api_key TEXT NOT NULL DEFAULT '',
+  memory_budget_mb INTEGER NOT NULL DEFAULT 0 CHECK (memory_budget_mb >= 0),
+  window_cap_tokens INTEGER NOT NULL DEFAULT 0 CHECK (window_cap_tokens >= 0),
+  duty_percent INTEGER NOT NULL DEFAULT 0 CHECK (duty_percent = 0 OR duty_percent BETWEEN 10 AND 99)
+);
+INSERT INTO backends_new (name, host, api_type, cli_path, hosted, paid, slots, retired, created, updated, api_key, memory_budget_mb, window_cap_tokens, duty_percent)
+  SELECT name, host, api_type, '', hosted, paid, slots, retired, created, updated, api_key, memory_budget_mb, window_cap_tokens, duty_percent FROM backends;
+DROP TABLE backends;
+ALTER TABLE backends_new RENAME TO backends;
+`
+
+// migration44SQL (AF-15) adds the ready backlog: a parked effort status, its
+// priority and optional git start condition, and a project's base branch and
+// cap on concurrently running efforts. SQLite cannot widen the status CHECK in
+// place, so efforts is rebuilt (foreign keys off, checked before commit).
+const migration44SQL = `
+CREATE TABLE efforts_new (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project TEXT NOT NULL REFERENCES projects(slug),
+  title TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('draft', 'planning', 'plan_ready', 'plan_approved', 'compiling', 'queue_draft', 'queue_approved', 'ready', 'running', 'paused', 'complete', 'abandoned')),
+  run_state TEXT NOT NULL DEFAULT 'stopped' CHECK (run_state IN ('stopped', 'running', 'pausing', 'paused')),
+  integration_branch TEXT NOT NULL DEFAULT '',
+  base_commit TEXT NOT NULL DEFAULT '',
+  yolo INTEGER NOT NULL DEFAULT 0 CHECK (yolo IN (0, 1)),
+  deliberate INTEGER NOT NULL DEFAULT 0 CHECK (deliberate IN (0, 1)),
+  budget_tokens INTEGER NOT NULL DEFAULT 0 CHECK (budget_tokens >= 0),
+  budget_seconds INTEGER NOT NULL DEFAULT 0 CHECK (budget_seconds >= 0),
+  priority INTEGER NOT NULL DEFAULT 0,
+  start_condition TEXT NOT NULL DEFAULT '',
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
+INSERT INTO efforts_new (id, project, title, status, run_state, integration_branch, base_commit, yolo, deliberate, budget_tokens, budget_seconds, priority, start_condition, created, updated)
+  SELECT id, project, title, status, run_state, integration_branch, base_commit, yolo, deliberate, budget_tokens, budget_seconds, 0, '', created, updated FROM efforts;
+DROP TABLE efforts;
+ALTER TABLE efforts_new RENAME TO efforts;
+CREATE UNIQUE INDEX idx_efforts_one_active ON efforts(project) WHERE status NOT IN ('complete', 'abandoned');
+ALTER TABLE projects ADD COLUMN base_branch TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects ADD COLUMN max_running_efforts INTEGER NOT NULL DEFAULT 1 CHECK (max_running_efforts >= 1);
+INSERT OR IGNORE INTO settings (key, value) VALUES ('min_running_efforts', '0');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('plan_revise_limit', '3');
+`
+
+// migration40SQL (AF-13 item 6) makes the resolver advise-only unless the owner chooses
+// otherwise: its decision is recorded and the owner applies it.
+const migration40SQL = `
+INSERT OR IGNORE INTO settings (key, value) VALUES ('resolver_mode', 'advise');
+`
+
+// migration39SQL (AF-13 3b) lets a project list resolver candidates, the role that reads a
+// stuck task's evidence and decides one way through, and stops the retry loop after two
+// attempts that fail the same way (an owner who set another threshold keeps it).
+const migration39SQL = `
+CREATE TABLE role_candidates_new (
+  scope TEXT NOT NULL CHECK (scope IN ('global', 'project')),
+  project_id TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer', 'planner', 'architect', 'critic', 'compiler', 'resolver')),
+  position INTEGER NOT NULL CHECK (position >= 0),
+  backend TEXT NOT NULL REFERENCES backends(name),
+  model TEXT NOT NULL,
+  PRIMARY KEY (scope, project_id, role, position),
+  CHECK ((scope = 'global') = (project_id = '')),
+  FOREIGN KEY (backend, model) REFERENCES backend_models(backend, model) DEFERRABLE INITIALLY DEFERRED
+);
+INSERT INTO role_candidates_new (scope, project_id, role, position, backend, model)
+  SELECT scope, project_id, role, position, backend, model FROM role_candidates;
+DROP TABLE role_candidates;
+ALTER TABLE role_candidates_new RENAME TO role_candidates;
+UPDATE settings SET value = '2' WHERE key = 'stuck_threshold' AND value = '3';
+`
+
+// migration35SQL (AF-9, AF-11) lets a backend be a seat: 'botchat_seat' (a BotChat callsign)
+// or 'freebuff_seat' (an interactive program agentflow runs in a terminal session). AF-9 added
+// botchat_seat to the code but never to this CHECK, so such a backend could not be saved.
+// It also adds the seat and notification settings.
+const migration35SQL = `
+CREATE TABLE backends_new (
+  name TEXT PRIMARY KEY,
+  host TEXT NOT NULL,
+  api_type TEXT NOT NULL CHECK (api_type IN ('ollama', 'openai_compatible', 'anthropic', 'opencode', 'grok', 'codex', 'claude', 'muse', 'agy', 'botchat_seat', 'freebuff_seat')),
+  hosted INTEGER NOT NULL DEFAULT 0 CHECK (hosted IN (0, 1)),
+  paid INTEGER NOT NULL DEFAULT 0 CHECK (paid IN (0, 1)),
+  slots INTEGER NOT NULL CHECK (slots >= 1),
+  retired INTEGER NOT NULL DEFAULT 0 CHECK (retired IN (0, 1)),
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL,
+  api_key TEXT NOT NULL DEFAULT '',
+  memory_budget_mb INTEGER NOT NULL DEFAULT 0 CHECK (memory_budget_mb >= 0),
+  window_cap_tokens INTEGER NOT NULL DEFAULT 0 CHECK (window_cap_tokens >= 0),
+  duty_percent INTEGER NOT NULL DEFAULT 0 CHECK (duty_percent = 0 OR duty_percent BETWEEN 10 AND 99)
+);
+INSERT INTO backends_new (name, host, api_type, hosted, paid, slots, retired, created, updated, api_key, memory_budget_mb, window_cap_tokens, duty_percent)
+  SELECT name, host, api_type, hosted, paid, slots, retired, created, updated, api_key, memory_budget_mb, window_cap_tokens, duty_percent FROM backends;
+DROP TABLE backends;
+ALTER TABLE backends_new RENAME TO backends;
+INSERT OR IGNORE INTO settings (key, value) VALUES
+  ('seat_mux', 'tmux'), ('seat_profiles', ''),
+  ('notify_macos', 'on'), ('notify_command', ''), ('notify_url', '');
+`
+
+// migration36SQL (AF-12) lets a project run its stages in a container instead
+// of the host sandbox, with the image, network mode, extra mounts and SELinux
+// relabelling it needs. Existing projects stay on the host sandbox.
+const migration36SQL = `
+ALTER TABLE projects ADD COLUMN sandbox TEXT NOT NULL DEFAULT 'host' CHECK (sandbox IN ('host', 'docker'));
+ALTER TABLE projects ADD COLUMN docker_image TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects ADD COLUMN docker_network TEXT NOT NULL DEFAULT 'none' CHECK (docker_network IN ('none', 'provider', 'full'));
+ALTER TABLE projects ADD COLUMN docker_mounts_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE projects ADD COLUMN docker_selinux INTEGER NOT NULL DEFAULT 0 CHECK (docker_selinux IN (0, 1));
+`
+
+// migration38SQL (AF-10, numbered 35 on its branch) keeps a hold on the whole service: while it is set,
+// nothing new is dispatched in any project and a run/start is refused. It keeps
+// the projects it paused, so lifting it starts them again, and it survives a
+// restart. restart is set when a drain restart ran out of time and became a
+// hold: the last open stage closing finishes that restart.
+const migration38SQL = `
+CREATE TABLE service_hold (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  reason TEXT NOT NULL DEFAULT '',
+  since INTEGER NOT NULL,
+  paused TEXT NOT NULL DEFAULT '[]',
+  restart INTEGER NOT NULL DEFAULT 0 CHECK (restart IN (0, 1))
+);
+`
 
 // migration32SQL adds the BotChat mode: 'mirror' posts what happens, 'dispatch' also hands each
 // stage to an agent through BotChat.
+// migration33SQL lets several projects share one repository (multi-project): the
+// projects table is rebuilt without the UNIQUE on repo_path. Each project still
+// has its own worktrees, integration branches and active effort; gitsvc already
+// serialises git operations per repository.
+// migration37SQL (AF-6b, numbered 35 on its branch) lets a task name the host toolchains its verify
+// stage needs, so the engine can relax the sandbox for exactly those files,
+// and records on a stage which protections were relaxed for it.
+const migration37SQL = `
+ALTER TABLE tasks ADD COLUMN toolchains_json TEXT NOT NULL DEFAULT '';
+ALTER TABLE stages ADD COLUMN relaxations_json TEXT NOT NULL DEFAULT '';
+`
+
+// migration34SQL (AF-6) gives a project host toolchains to mount in its
+// sandbox ('dotnet' first), extra environment for its feedback commands, and
+// the switch that runs those commands on a copy of the worktree because the
+// toolchain writes build output there.
+const migration34SQL = `
+ALTER TABLE projects ADD COLUMN toolchains_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE projects ADD COLUMN feedback_env_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE projects ADD COLUMN verify_in_copy INTEGER NOT NULL DEFAULT 0 CHECK (verify_in_copy IN (0, 1));
+`
+
+const migration33SQL = `
+CREATE TABLE projects_new (
+  slug TEXT PRIMARY KEY,
+  repo_path TEXT NOT NULL,
+  model_scope TEXT NOT NULL CHECK (model_scope IN ('local', 'any')),
+  feedback_cmds_json TEXT NOT NULL DEFAULT '[]',
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL,
+  definition_of_done_json TEXT NOT NULL DEFAULT '',
+  cleanup_enabled INTEGER NOT NULL DEFAULT 0 CHECK (cleanup_enabled IN (0, 1))
+);
+INSERT INTO projects_new (slug, repo_path, model_scope, feedback_cmds_json, created, updated, definition_of_done_json, cleanup_enabled)
+  SELECT slug, repo_path, model_scope, feedback_cmds_json, created, updated, definition_of_done_json, cleanup_enabled FROM projects;
+DROP TABLE projects;
+ALTER TABLE projects_new RENAME TO projects;
+CREATE INDEX idx_projects_repo_path ON projects(repo_path);
+`
+
 const migration32SQL = `
 INSERT OR IGNORE INTO settings (key, value) VALUES ('botchat_mode', 'mirror');
 `
@@ -405,7 +778,7 @@ ALTER TABLE efforts ADD COLUMN budget_seconds INTEGER NOT NULL DEFAULT 0 CHECK (
 // table with foreign keys on would fire the referencing rows' ON DELETE
 // actions, so these run with foreign keys off (the documented procedure) and
 // are checked with foreign_key_check before they commit.
-var rebuildsTables = map[int]bool{6: true, 11: true, 26: true, 27: true, 29: true, 31: true}
+var rebuildsTables = map[int]bool{6: true, 11: true, 26: true, 27: true, 29: true, 31: true, 33: true, 35: true, 43: true, 44: true, 46: true, 48: true, 79: true, 85: true, 90: true}
 
 // migration6SQL (F2) lets a stage have the cleanup role (AT11) and adds the
 // per-project cleanup switch. stages is rebuilt with the same columns, so rows
@@ -732,3 +1105,443 @@ func applyMigrationTx(db *sql.DB, m migration) error {
 	}
 	return nil
 }
+
+// migration45SQL (AF-17) adds self-driving settings keys.
+const migration45SQL = `
+INSERT OR IGNORE INTO settings (key, value) VALUES ('auto_allow_files', 'on');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('auto_budget', 'off');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('auto_retry', 'on');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('auto_approve', 'off');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('auto_replan', 'off');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('budget_raise_percent', '50');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('budget_raise_cap', '3');
+`
+
+// migration52SQL (AF-22) seeds the rulings oracle defaults: the default rulings
+// file path (relative to the repo) and an empty area map (path prefix -> area
+// tag). Empty rulings_file means the oracle is off for that project.
+const migration52SQL = `
+INSERT OR IGNORE INTO settings (key, value) VALUES ('rulings_file', 'docs/rulings/RULINGS.md');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('rulings_file_area_map', '{}');
+`
+
+// migration46SQL (AF-18) adds the merger role: the agent that resolves a merge
+// too hairy for the deterministic merge. It has its own candidate list and
+// timeout, and stages may carry the role.
+const migration46SQL = `
+CREATE TABLE role_candidates_new (
+  scope TEXT NOT NULL CHECK (scope IN ('global', 'project')),
+  project_id TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer', 'planner', 'architect', 'critic', 'compiler', 'resolver', 'merger')),
+  position INTEGER NOT NULL CHECK (position >= 0),
+  backend TEXT NOT NULL REFERENCES backends(name),
+  model TEXT NOT NULL,
+  PRIMARY KEY (scope, project_id, role, position),
+  CHECK ((scope = 'global') = (project_id = '')),
+  FOREIGN KEY (backend, model) REFERENCES backend_models(backend, model) DEFERRABLE INITIALLY DEFERRED
+);
+INSERT INTO role_candidates_new (scope, project_id, role, position, backend, model)
+  SELECT scope, project_id, role, position, backend, model FROM role_candidates;
+DROP TABLE role_candidates;
+ALTER TABLE role_candidates_new RENAME TO role_candidates;
+CREATE TABLE stages_new (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  attempt INTEGER REFERENCES attempts(id) ON DELETE CASCADE,
+  effort INTEGER REFERENCES efforts(id) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer', 'planner', 'architect', 'critic', 'compiler', 'verify', 'merge', 'cleanup', 'merger')),
+  backend TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  lane_job_id TEXT NOT NULL DEFAULT '',
+  queue_hash TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'done')),
+  outcome TEXT NOT NULL DEFAULT '',
+  raw_output TEXT NOT NULL DEFAULT '',
+  parsed_json TEXT NOT NULL DEFAULT '',
+  prompt_path TEXT NOT NULL DEFAULT '',
+  started INTEGER NOT NULL DEFAULT 0,
+  finished INTEGER NOT NULL DEFAULT 0,
+  tokens INTEGER NOT NULL DEFAULT 0 CHECK (tokens >= 0),
+  relaxations_json TEXT NOT NULL DEFAULT '',
+  CHECK ((attempt IS NULL) <> (effort IS NULL))
+);
+INSERT INTO stages_new (id, attempt, effort, role, backend, model, lane_job_id, queue_hash, state, outcome, raw_output, parsed_json, prompt_path, started, finished, tokens, relaxations_json)
+  SELECT id, attempt, effort, role, backend, model, lane_job_id, queue_hash, state, outcome, raw_output, parsed_json, prompt_path, started, finished, tokens, relaxations_json FROM stages;
+DROP TABLE stages;
+ALTER TABLE stages_new RENAME TO stages;
+CREATE INDEX idx_stages_attempt ON stages(attempt);
+CREATE INDEX idx_stages_effort ON stages(effort);
+CREATE INDEX idx_stages_open ON stages(state) WHERE state <> 'done';
+INSERT OR IGNORE INTO settings (key, value) VALUES ('merger_timeout', '30m0s');
+`
+
+// migration47SQL (AF-15b) adds stage-home pruning and disk-watchdog settings.
+const migration47SQL = `
+INSERT OR IGNORE INTO settings (key, value) VALUES ('stage_home_keep_days', '1');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('min_free_space_gb', '20');
+`
+
+// migration49SQL (AF-20) marks a backend whose tokens cost money and caps what
+// it may spend per UTC day and per UTC month. 0 means no cap; metered is off by
+// default so an existing backend keeps behaving exactly as it did.
+const migration49SQL = `
+ALTER TABLE backends ADD COLUMN metered INTEGER NOT NULL DEFAULT 0 CHECK (metered IN (0, 1));
+ALTER TABLE backends ADD COLUMN daily_token_cap INTEGER NOT NULL DEFAULT 0 CHECK (daily_token_cap >= 0);
+ALTER TABLE backends ADD COLUMN monthly_token_cap INTEGER NOT NULL DEFAULT 0 CHECK (monthly_token_cap >= 0);
+`
+
+// migration48SQL (AF-19) adds the coordinator role: an agent that runs the
+// coordination self-check on a schedule. It has its own candidate list and
+// timeout, and stages may carry the role.
+const migration48SQL = `
+CREATE TABLE role_candidates_new (
+  scope TEXT NOT NULL CHECK (scope IN ('global', 'project')),
+  project_id TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer', 'planner', 'architect', 'critic', 'compiler', 'resolver', 'merger', 'coordinator')),
+  position INTEGER NOT NULL CHECK (position >= 0),
+  backend TEXT NOT NULL REFERENCES backends(name),
+  model TEXT NOT NULL,
+  PRIMARY KEY (scope, project_id, role, position),
+  CHECK ((scope = 'global') = (project_id = '')),
+  FOREIGN KEY (backend, model) REFERENCES backend_models(backend, model) DEFERRABLE INITIALLY DEFERRED
+);
+INSERT INTO role_candidates_new (scope, project_id, role, position, backend, model)
+  SELECT scope, project_id, role, position, backend, model FROM role_candidates;
+DROP TABLE role_candidates;
+ALTER TABLE role_candidates_new RENAME TO role_candidates;
+CREATE TABLE stages_new (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  attempt INTEGER REFERENCES attempts(id) ON DELETE CASCADE,
+  effort INTEGER REFERENCES efforts(id) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK (role IN ('worker', 'reviewer', 'planner', 'architect', 'critic', 'compiler', 'verify', 'merge', 'cleanup', 'merger', 'coordinator')),
+  backend TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  lane_job_id TEXT NOT NULL DEFAULT '',
+  queue_hash TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'done')),
+  outcome TEXT NOT NULL DEFAULT '',
+  raw_output TEXT NOT NULL DEFAULT '',
+  parsed_json TEXT NOT NULL DEFAULT '',
+  prompt_path TEXT NOT NULL DEFAULT '',
+  started INTEGER NOT NULL DEFAULT 0,
+  finished INTEGER NOT NULL DEFAULT 0,
+  tokens INTEGER NOT NULL DEFAULT 0 CHECK (tokens >= 0),
+  relaxations_json TEXT NOT NULL DEFAULT '',
+  CHECK ((attempt IS NULL) <> (effort IS NULL))
+);
+INSERT INTO stages_new (id, attempt, effort, role, backend, model, lane_job_id, queue_hash, state, outcome, raw_output, parsed_json, prompt_path, started, finished, tokens, relaxations_json)
+  SELECT id, attempt, effort, role, backend, model, lane_job_id, queue_hash, state, outcome, raw_output, parsed_json, prompt_path, started, finished, tokens, relaxations_json FROM stages;
+DROP TABLE stages;
+ALTER TABLE stages_new RENAME TO stages;
+CREATE INDEX idx_stages_attempt ON stages(attempt);
+CREATE INDEX idx_stages_effort ON stages(effort);
+CREATE INDEX idx_stages_open ON stages(state) WHERE state <> 'done';
+INSERT OR IGNORE INTO settings (key, value) VALUES ('coordinator_check_minutes', '60');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('coordinator_runs_per_day', '24');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('coordinator_timeout', '30m0s');
+`
+
+// migration50SQL (AF-19b) adds the coordinator run's two knobs: the runbook file
+// its prompt points at, and how many of a run's declared actions the engine may
+// apply.
+const migration50SQL = `
+INSERT OR IGNORE INTO settings (key, value) VALUES ('coordinator_runbook', '~/work/coordinator/BEAM-COORD.md');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('coordinator_actions_per_run', '20');
+`
+
+// migration53SQL (AF-21) adds the seat task backlog.
+const migration53SQL = `
+CREATE TABLE seat_tasks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  objective TEXT NOT NULL DEFAULT '',
+  acceptance TEXT NOT NULL DEFAULT '',
+  exclusions TEXT NOT NULL DEFAULT '',
+  eligible_seats TEXT NOT NULL DEFAULT '[]',
+  eligible_kinds TEXT NOT NULL DEFAULT '[]',
+  priority INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'fed', 'done')),
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
+`
+
+// migration54SQL (AF-21) adds cutover/comparison settings for the coordinator module.
+const migration54SQL = `
+INSERT OR IGNORE INTO settings (key, value) VALUES ('coord_live', 'off');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('coord_compare', 'on');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('coord_rollback', 'on');
+`
+
+// migration57SQL (AF-26) adds tasks.risk and tasks.risk_reason. A task is
+// normal unless a caller marks it risky; nothing derives the value.
+const migration57SQL = `
+ALTER TABLE tasks ADD COLUMN risk TEXT NOT NULL DEFAULT 'normal' CHECK (risk IN ('normal', 'risky'));
+ALTER TABLE tasks ADD COLUMN risk_reason TEXT NOT NULL DEFAULT '';
+`
+
+// migration58SQL (AF-26) seeds the auto-risk settings: the switch and the paths
+// and words that make a task risky on its own. The same defaults are in
+// DefaultRiskyPaths and DefaultRiskyWords, for a database without the keys.
+const migration58SQL = `
+INSERT OR IGNORE INTO settings (key, value) VALUES ('auto_risk', 'on');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('risky_paths', 'internal/agentflow/store/migrate.go, migrations/, internal/platform/auth/, internal/platform/config/, deploy/');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('risky_words', 'migration, promote, auth, key, credential');
+`
+
+// migration59SQL (AF-26) seeds the risky review panel: how many distinct
+// reviewer families must each pass a risky task before it merges.
+const migration59SQL = `
+INSERT OR IGNORE INTO settings (key, value) VALUES ('risky_review_panel', '2');
+`
+
+// migration55SQL (AF-24) adds peer pairing: a paired peer node and one-time
+// pairing codes. Outbound keys live only in 0600 files. Inbound hashes live in
+// peer_inbound (agentflow validates them itself) and are mirrored into
+// auth.api_keys as "peer:<name>" so the platform gate accepts a peer key.
+const migration55SQL = `
+CREATE TABLE peers (
+  name TEXT PRIMARY KEY,
+  base_url TEXT NOT NULL,
+  host_header TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  protocol INTEGER NOT NULL DEFAULT 1,
+  remote_build TEXT NOT NULL DEFAULT '',
+  paired_at INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL DEFAULT 0,
+  last_ok INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT '',
+  insecure_skip_verify INTEGER NOT NULL DEFAULT 0 CHECK (insecure_skip_verify IN (0, 1)),
+  delegable_json TEXT NOT NULL DEFAULT '[]'
+);
+CREATE TABLE peer_pairing_codes (
+  code_hash TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  expires INTEGER NOT NULL,
+  used INTEGER NOT NULL DEFAULT 0 CHECK (used IN (0, 1)),
+  created INTEGER NOT NULL
+);
+CREATE TABLE peer_inbound (
+  peer_name TEXT PRIMARY KEY,
+  key_hash TEXT NOT NULL
+);
+INSERT OR IGNORE INTO settings (key, value) VALUES ('peers_enabled', 'off');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('node_name', '');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('peer_poll_seconds', '60');
+`
+
+// migration56SQL (AF-21) records who a seat task was fed to, and the switch
+// that turns native queue rendering and feeding on. Default false: coord/feed.go
+// keeps writing queue files until the owner sets seat_feed_native to true.
+const migration56SQL = `
+ALTER TABLE seat_tasks ADD COLUMN fed_to TEXT NOT NULL DEFAULT '';
+ALTER TABLE seat_tasks ADD COLUMN fed_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE seat_tasks ADD COLUMN done_at INTEGER NOT NULL DEFAULT 0;
+INSERT OR IGNORE INTO settings (key, value) VALUES ('seat_feed_native', 'false');
+`
+
+// migration62SQL (AF-27b) adds the API read deadline and slow-request log
+// thresholds: a GET handler that runs past the first answers 503, and every
+// request past the second is logged once.
+const migration62SQL = `
+INSERT OR IGNORE INTO settings (key, value) VALUES ('api_read_timeout_ms', '5000');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('api_slow_log_ms', '2000');
+`
+
+// migration60SQL (AF-25 rework) adds delegation tracking and load-gate
+// settings.
+const migration60SQL = `
+CREATE TABLE delegations (
+  id TEXT PRIMARY KEY,
+  peer TEXT NOT NULL,
+  project TEXT NOT NULL,
+  effort INTEGER NOT NULL,
+  task_keys TEXT NOT NULL DEFAULT '[]',
+  reason TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',
+  remote_effort INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
+CREATE INDEX idx_delegations_peer ON delegations(peer);
+INSERT OR IGNORE INTO settings (key, value) VALUES ('load_cap_tenths', '15');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('min_free_mem_gb', '2');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('delegation_timeout_minutes', '30');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('account_group', '');
+`
+
+// migration61SQL (AF-25 rework) records the direction and remote identity of a
+// delegation on both nodes, and marks a shadow effort with the node it was
+// delegated from.
+const migration61SQL = `
+ALTER TABLE delegations ADD COLUMN direction TEXT NOT NULL DEFAULT 'out';
+ALTER TABLE delegations ADD COLUMN source_effort INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE delegations ADD COLUMN last_contact INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE delegations ADD COLUMN detail TEXT NOT NULL DEFAULT '';
+ALTER TABLE delegations ADD COLUMN base_commit TEXT NOT NULL DEFAULT '';
+ALTER TABLE efforts ADD COLUMN delegated_from TEXT NOT NULL DEFAULT '';
+`
+
+// migration67SQL (QA2) scopes stage invalidation to the stage's effective
+// inputs. Legacy rows keep an empty input_hash and the queue-hash rule; new
+// attempt stages record the task, dependency, policy, worktree and reviewer
+// inputs they actually depend on.
+const migration67SQL = `
+ALTER TABLE stages ADD COLUMN input_hash TEXT NOT NULL DEFAULT '';
+`
+
+// migration72SQL (FR-9) links an effort to its tracker issue and queues a
+// single comment for an unreachable tracker, so the summary survives.
+const migration72SQL = `
+ALTER TABLE efforts ADD COLUMN issue TEXT NOT NULL DEFAULT '';
+CREATE TABLE tracker_outbox (
+  effort INTEGER NOT NULL,
+  issue TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT '',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX idx_tracker_outbox_state ON tracker_outbox(state);
+`
+
+// migration73SQL adds the monthly effort rollup. DeleteEffortRows adds an
+// effort's counts to its row in the same transaction that deletes the effort,
+// so a cleaned effort is counted once. The table starts empty on purpose:
+// efforts that still have rows are read live, and backfilling them here would
+// count them twice when they are cleaned later.
+const migration73SQL = `
+CREATE TABLE effort_rollups (
+  month TEXT NOT NULL,
+  month_int INTEGER NOT NULL DEFAULT 0,
+  project TEXT NOT NULL,
+  efforts INTEGER NOT NULL DEFAULT 0,
+  tasks INTEGER NOT NULL DEFAULT 0,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  tokens INTEGER NOT NULL DEFAULT 0,
+  cost REAL NOT NULL DEFAULT 0,
+  seconds INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX idx_effort_rollups_month_project ON effort_rollups(month, project);
+`
+
+// migration74SQL (FR-6) stores the reason a task is in the needs-repair state
+// (D9). It stays on the task until the owner resets the task or a later retry
+// clean succeeds.
+const migration74SQL = `
+ALTER TABLE tasks ADD COLUMN needs_repair_reason TEXT NOT NULL DEFAULT '';
+`
+
+// migration75SQL adds the per-effort auto_start flag (FR5): whether a ready
+// effort is auto-started from the backlog. Off by default.
+const migration75SQL = `
+ALTER TABLE efforts ADD COLUMN auto_start INTEGER NOT NULL DEFAULT 0;
+`
+
+// migration77SQL (families) creates the families table, adds the family label
+// to backend_models, and seeds the families the name table already knows.
+const migration77SQL = `
+CREATE TABLE IF NOT EXISTS families (
+  name TEXT PRIMARY KEY,
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
+ALTER TABLE backend_models ADD COLUMN family TEXT NOT NULL DEFAULT '';
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('qwen', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('mistral', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('gpt-oss', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('openai', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('llama', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('deepseek', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('gemma', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('phi', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('kimi', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('claude', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('glm', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('minimax', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('granite', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('cohere', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+INSERT OR IGNORE INTO families (name, created, updated) VALUES ('nemotron', (strftime('%s', 'now') * 1000), (strftime('%s', 'now') * 1000));
+`
+
+// migration80SQL creates the seats table (seat records).
+const migration80SQL = `
+CREATE TABLE seats (
+  callsign TEXT PRIMARY KEY,
+  node TEXT NOT NULL DEFAULT 'local',
+  provider TEXT NOT NULL,
+  command_json TEXT NOT NULL DEFAULT '[]',
+  workdir TEXT NOT NULL,
+  backend TEXT NOT NULL,
+  profile TEXT NOT NULL,
+  session TEXT NOT NULL,
+  desired_state TEXT NOT NULL CHECK (desired_state IN ('running','stopped')),
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
+`
+
+// migration81SQL adds the tasks.reference column: the path and name of the
+// nearest existing code that does a similar job, filled by the compiler for
+// tasks that add UI or API code (D7).
+const migration81SQL = `
+ALTER TABLE tasks ADD COLUMN reference TEXT NOT NULL DEFAULT '';
+`
+
+// migration82SQL (AF-??) creates the seat_rest table: a seat (backend/model)
+// that is resting is given no new stage until Until. Strike counts the failures
+// in a row, and each one lengthens the rest.
+const migration82SQL = `
+CREATE TABLE seat_rest (
+  backend TEXT NOT NULL,
+  model TEXT NOT NULL,
+  until INTEGER NOT NULL,
+  strike INTEGER NOT NULL DEFAULT 1,
+  since INTEGER NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (backend, model)
+);
+`
+
+// migration83SQL removes the names migration 77 seeded: the prefix table is
+// gone, so a family exists only when the owner added it. A seeded name that a
+// model still references as an explicit label is kept.
+const migration83SQL = `
+DELETE FROM families WHERE name IN ('qwen','mistral','gpt-oss','openai','llama','deepseek','gemma','phi','kimi','claude','glm','minimax','granite','cohere','nemotron') AND NOT EXISTS (SELECT 1 FROM backend_models WHERE family = families.name);
+`
+
+// migration86SQL creates the jobs table: a-la-carte jobs an agent hands to a seat or runs as a
+// deterministic check outside every effort. body holds the job's status as JSON.
+const migration86SQL = `
+CREATE TABLE jobs (
+  id TEXT PRIMARY KEY,
+  state TEXT NOT NULL,
+  started INTEGER NOT NULL,
+  finished INTEGER NOT NULL DEFAULT 0,
+  body TEXT NOT NULL
+);
+`
+
+// migration87SQL adds the optional account label on backends and the two job
+// concurrency limits: jobs per account and jobs per node.
+const migration87SQL = `
+ALTER TABLE backends ADD COLUMN account TEXT NOT NULL DEFAULT '';
+INSERT OR IGNORE INTO settings (key, value) VALUES ('job_per_account_limit', '4');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('job_node_limit', '4');
+`
+
+// migration88SQL seeds the per-node build (verify job) limit.
+const migration88SQL = `
+INSERT OR IGNORE INTO settings (key, value) VALUES ('job_build_limit', '2');
+`
+
+// migration89SQL stores effort clean summaries in SQLite (DBS1) instead of
+// loose files under <data>/clean-summaries, and seeds the seat_in_use_rest
+// setting (R3) with its 10-minute default.
+const migration89SQL = `
+CREATE TABLE effort_clean_summaries (
+  effort INTEGER PRIMARY KEY,
+  body TEXT NOT NULL,
+  updated INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO settings (key, value) VALUES ('seat_in_use_rest', '10m');
+`

@@ -4,10 +4,12 @@
 
 import { confirmDialog, copyText } from '@shared';
 import { api, type Effort, type GitCommands, type ProjectView, type RunOp, type WorkItem } from './api.js';
+import { elapsedText } from './bits.js';
 import { forgetEfforts } from './current.js';
-import { chip, h, replace } from './dom.js';
+import { chip, h, needsAttentionBadge, replace } from './dom.js';
 import { button } from './forms.js';
 import type { IconName } from './icons.js';
+import { seatTerminalURL } from './api.js';
 import { isTransient, startPoll, subscribe, type AgentflowEvent } from './events.js';
 import { mergeCard } from './merge-card.js';
 import { yoloBadge } from './yolo.js';
@@ -150,7 +152,7 @@ export class Overview {
         const newest = (await efforts(p.slug)).reduce<Effort | undefined>((m, e) => (!m || e.id > m.id ? e : m), undefined);
         if (!newest || newest.status !== 'complete') continue;
         this.done.set(p.slug, newest);
-        if (gitCommands && !this.git.has(newest.id)) this.git.set(newest.id, await gitCommands(p.slug, newest.id, { quiet: true }).catch(() => null));
+        if (gitCommands && !newest.release && !this.git.has(newest.id)) this.git.set(newest.id, await gitCommands(p.slug, newest.id, { quiet: true }).catch(() => null));
       } catch {
         // keep the row without a card
       }
@@ -205,7 +207,12 @@ export class Overview {
     }
   }
 
+  private lastView = '';
+
   render(): void {
+    const next = JSON.stringify([this.loaded, this.dropping, this.rows, [...this.done], [...this.git]]);
+    if (next === this.lastView) return;
+    this.lastView = next;
     if (!this.loaded) {
       replace(this.host, h('p', { class: 'field-hint', text: 'Loading projects…' }));
       return;
@@ -262,9 +269,49 @@ export class Overview {
   private row(p: ProjectView): HTMLElement {
     const { pct, text } = progressText(p.progress ?? {});
     const ef = p.effort;
+    const releaseEffort = ef?.release ? ef : this.done.get(p.slug);
     const bar = h('div', { class: 'progress-bar-wrap' }, h('div', { class: 'progress-bar', attrs: { style: `width: ${pct}%` } }));
+    const stallMinutes = (p as any).stall_minutes ?? 10;
     const work = (p.current ?? []).length > 0
-      ? (p.current ?? []).map((w) => h('div', { class: 'task-item-meta', text: workLine(w) }))
+      ? (p.current ?? []).map((w) => {
+          const anyW = w as any;
+          const started = Number(anyW.started ?? anyW.since ?? anyW.updated ?? 0);
+          const stalled = anyW.stalled === true || String(w.state).toLowerCase() === 'stalled'
+            || (started > 0 && Date.now() - started > stallMinutes * 60 * 1000);
+          const note = anyW.progress_note ?? anyW.last_progress ?? anyW.note ?? anyW.last_note ?? anyW.progress;
+          const running = String(w.state).toLowerCase() === 'running' || String(w.state).toLowerCase() === 'stalled';
+          const seat = anyW.seat ?? anyW.callsign ?? anyW.terminal_seat;
+          const cls = `task-item-meta stage-status ${stalled ? 'stalled status-stalled' : 'working status-running'}`;
+          const children: any[] = [
+            h('span', { class: 'stage-role', text: w.role }),
+            ' · ',
+            h('span', { class: 'stage-task', text: `${w.task || 'effort'}${w.attempt ? ` (attempt ${w.attempt})` : ''}` }),
+            ' · ',
+            h('span', { class: 'stage-backend', text: w.backend }),
+            '/',
+            h('span', { class: 'stage-model', text: w.model }),
+            ' · ',
+            h('span', { class: 'stage-state', text: w.state }),
+          ];
+          if (running) {
+            children.push(' · ');
+            children.push(h('span', { class: 'working-indicator', attrs: { 'data-role': 'working-indicator', 'aria-hidden': 'true' }, text: '●' }));
+            if (started > 0) {
+              children.push(' ');
+              children.push(h('span', { class: 'stage-elapsed', attrs: { 'data-role': 'elapsed' }, text: elapsedText(Date.now() - started) }));
+            }
+            if (note) {
+              children.push(' · ');
+              children.push(h('span', { class: 'stage-progress-note', attrs: { 'data-role': 'progress-note' }, text: String(note) }));
+            }
+            if (seat) {
+              children.push(' · ');
+              const cs = String(seat);
+              children.push(h('a', { class: 'stage-terminal-link', text: 'Open terminal', attrs: { href: anyW.attach ? String(anyW.attach) : seatTerminalURL(cs), 'data-role': 'open-terminal' } }));
+            }
+          }
+          return h('div', { class: cls, attrs: { 'data-role': 'stage-status', 'data-state': w.state } }, ...children);
+        })
       : [h('div', { class: 'task-item-meta', text: ef ? 'no stage running' : 'no active effort' })];
     // "stopped" and Start mean nothing while the effort is still being drafted, planned or compiled.
     const runnable = p.run_state !== 'stopped' || (!!ef && ['queue_approved', 'running', 'paused'].includes(ef.status));
@@ -282,11 +329,13 @@ export class Overview {
         } }),
         runnable ? chip(p.run_state) : null,
         ef?.yolo ? yoloBadge() : null),
-      h('div', { class: 'task-item-meta', text: ef ? `${ef.title} · ${ef.status.replace(/_/g, ' ')}` : 'no active effort' }),
+      h('div', { class: 'task-item-meta' },
+        ef ? `${ef.title} · ${ef.status.replace(/_/g, ' ')}` : 'no active effort',
+        ef?.needs_attention ? needsAttentionBadge(ef) : null),
       bar,
       h('div', { class: 'progress-pct', text: text }),
       ...work,
       h('div', { class: 'task-item-meta' }, ...buttons, trash),
-      this.done.has(p.slug) ? mergeCard(this.done.get(p.slug) as Effort, this.git.get((this.done.get(p.slug) as Effort).id) ?? null, (t) => this.deps.copy?.(t)) : null);
+      releaseEffort ? mergeCard(releaseEffort, this.git.get(releaseEffort.id) ?? null, (t) => this.deps.copy?.(t)) : null);
   }
 }

@@ -344,6 +344,7 @@ func stageDetail(s store.FinishedStage) string {
 		Blocked string `json:"blocked"`
 		Issues  []struct {
 			Description string `json:"description"`
+			Problem     string `json:"problem"` // a plan review
 			Severity    string `json:"severity"`
 			File        string `json:"file"`
 		} `json:"issues"`
@@ -352,7 +353,7 @@ func stageDetail(s store.FinishedStage) string {
 	if s.Parsed != "" && json.Unmarshal([]byte(s.Parsed), &p) == nil {
 		var lines []string
 		switch s.Role {
-		case "reviewer", "architect", "critic":
+		case "reviewer", "plan_reviewer":
 			if p.Verdict != "" || p.Summary != "" {
 				lines = append(lines, strings.TrimSpace("verdict "+p.Verdict+": "+p.Summary))
 			}
@@ -365,7 +366,7 @@ func stageDetail(s store.FinishedStage) string {
 				if is.File != "" {
 					where = " (" + is.File + ")"
 				}
-				lines = append(lines, fmt.Sprintf("- [%s] %s%s", is.Severity, clip(is.Description, 300), where))
+				lines = append(lines, fmt.Sprintf("- [%s] %s%s", is.Severity, clip(is.Description+is.Problem, 300), where))
 			}
 		default:
 			switch {
@@ -431,8 +432,12 @@ func EventText(e store.RelayEvent) (effort int64, text string, ok bool) {
 		return effort, "queue approved", true
 	case "queue.edit_task":
 		return effort, "task " + str("task") + " edited", true
-	case "compile.halted":
-		return effort, "compile halted: " + str("reason"), true
+	case "plan.start":
+		return effort, "planning started", true
+	case "frd.questions":
+		return effort, fmt.Sprintf("%d questions about the requirements", num("questions")), num("questions") > 0
+	case "plan.warning":
+		return effort, "plan: " + str("message"), true
 	case "plan.halted":
 		return effort, "planning halted: " + str("reason"), true
 	case "stall.detected":

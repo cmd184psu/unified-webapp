@@ -1,0 +1,45 @@
+import { test, run, eq } from './testkit';
+import { homeNote, seatsHeadline, seatShares } from './homespage';
+import { movedLine } from './openinglines';
+import type { Home, HomeSeat } from './workapi';
+
+function seat(callsign: string, busy = false): HomeSeat {
+  return { callsign, open: true, job: busy ? { stage: 1, project: 'p', effort: 1, name: 'a.go', role: 'worker', last_output: 0 } : undefined };
+}
+
+function home(over: Partial<Home>): Home {
+  return { name: 'home-1', title: 'Home 1', account: 'a@example.com', signed_in: 'a@example.com', state: 'ready', seats: [seat('fb-1a', true), seat('fb-1b')], ...over };
+}
+
+test('the page counts what is busy, free and not available', () => {
+  const homes = [home({}), home({ state: 'off' })];
+  eq(seatShares(homes).map((s) => s.count), [1, 1, 2]);
+  eq(seatsHeadline(homes).head, '1 of 2 seats is busy.');
+  eq(seatsHeadline(homes).text, 'Nothing needs you. Home 1 is switched off.');
+});
+
+test('a seat that is not running is not free', () => {
+  const homes = [home({ seats: [seat('fb-1a'), { callsign: 'fb-1b', open: false }] })];
+  eq(seatShares(homes).map((s) => s.count), [0, 1, 1]);
+});
+
+test('a signed-out home needs the owner, a resting one does not', () => {
+  eq(seatsHeadline([home({}), home({ title: 'Home 2', state: 'signed_out' })]).head, 'Home 2 needs you to sign in.');
+  eq(seatsHeadline([home({}), home({ title: 'Home 2', state: 'signed_out' })]).kind, 'needs');
+  eq(seatsHeadline([home({ state: 'signed_out' })]).head, 'Sign in to your accounts.');
+  eq(seatsHeadline([home({}), home({ title: 'Home 2', state: 'resting', until: 1 })]).kind, 'waits');
+  eq(seatsHeadline([]).head, 'There are no seats yet.');
+});
+
+test('a home signed in with another account says so', () => {
+  eq(homeNote(home({ signed_in: 'b@example.com' })), 'Signed in as b@example.com, not a@example.com. Two homes on one account share one limit.');
+  eq(homeNote(home({})), '');
+  eq(homeNote(home({ state: 'off' })), 'Switched off. Its 2 seats are not used.');
+});
+
+test('a dragged line lands where it is dropped', () => {
+  eq(movedLine(['a', 'b', 'c'], 2, 0), ['c', 'a', 'b']);
+  eq(movedLine(['a', 'b', 'c'], 0, 2), ['b', 'c', 'a']);
+});
+
+void run('homespage');

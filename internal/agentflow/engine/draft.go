@@ -265,6 +265,36 @@ func (e *Engine) submitDraftStage(ctx context.Context, p store.Project, effort i
 	return err
 }
 
+// startDraftStage picks a planner for the drafter's work and starts it, or closes the run when there is none.
+func (e *Engine) startDraftStage(ctx context.Context, p store.Project, effort int64, start draftDetail, avoid string) error {
+	pk, _, reason, err := e.pickEffortStage(ctx, p, rolePlanner, nil, avoid)
+	if err == nil && reason != "" && avoid != "" {
+		pk, _, reason, err = e.pickEffortStage(ctx, p, rolePlanner, nil, "")
+	}
+	if err != nil {
+		return err
+	}
+	if reason != "" {
+		return e.failDraft(ctx, effort, start.After, 0, "no model can draft: "+reason)
+	}
+	return e.submitDraftStage(ctx, p, effort, start.Purpose, pk)
+}
+
+// retryDraft repeats a drafter's stage that failed for a reason outside the work.
+func (e *Engine) retryDraft(ctx context.Context, p store.Project, effort int64, start draftDetail, stages []model.Stage) error {
+	last := stages[len(stages)-1]
+	step, err := e.effortInfra(ctx, p, stages, last)
+	switch {
+	case err != nil:
+		return err
+	case step.Halt != "":
+		return e.failDraft(ctx, effort, start.After, last.ID, step.Halt)
+	case step.Retry:
+		return e.startDraftStage(ctx, p, effort, start, step.Avoid)
+	}
+	return nil
+}
+
 // advanceDraft takes the next step of an effort's drafter run: it applies a
 // passed stage's result, retries an infrastructure failure like the plan loop
 // does, and closes the run as failed when the stage cannot produce an FRD.
@@ -279,32 +309,12 @@ func (e *Engine) advanceDraft(ctx context.Context, p store.Project, ef model.Eff
 			return nil // in flight
 		}
 	}
-	retry := func(avoid string) error {
-		pk, _, reason, err := e.pickEffortStage(ctx, p, "planner", nil, avoid)
-		if err == nil && reason != "" && avoid != "" {
-			pk, _, reason, err = e.pickEffortStage(ctx, p, "planner", nil, "")
-		}
-		if err != nil {
-			return err
-		}
-		if reason != "" {
-			return e.failDraft(ctx, ef.ID, run.start.After, 0, "no model can draft: "+reason)
-		}
-		return e.submitDraftStage(ctx, p, ef.ID, run.start.Purpose, pk)
-	}
 	if len(run.stages) == 0 {
-		return retry("")
+		return e.startDraftStage(ctx, p, ef.ID, run.start, "")
 	}
 	last := run.stages[len(run.stages)-1]
 	if IsInfra(last.Outcome) {
-		return e.effortInfra(ctx, p, run.stages, last,
-			func(avoid string) error {
-				if avoid != "" {
-					avoid = avoidTried(run.stages)
-				}
-				return retry(avoid)
-			},
-			func(reason string) error { return e.failDraft(ctx, ef.ID, run.start.After, last.ID, reason) })
+		return e.retryDraft(ctx, p, ef.ID, run.start, run.stages)
 	}
 	if last.Outcome != OutcomePass {
 		return e.failDraft(ctx, ef.ID, run.start.After, last.ID, "stage ended "+last.Outcome)
@@ -317,7 +327,7 @@ func (e *Engine) advanceDraft(ctx context.Context, p store.Project, ef model.Eff
 	defer e.changed()
 	var lit *literalsError
 	if errors.As(err, &lit) && repliesRead(run.stages) < 4 {
-		return retry(avoidTried(run.stages)) // up to three more tries, each on a model not yet tried; the prompt names the strings that must appear
+		return e.startDraftStage(ctx, p, ef.ID, run.start, avoidTried(run.stages)) // up to three more tries, each on a model not yet tried; the prompt names the strings that must appear
 	}
 	if err != nil {
 		return e.failDraft(ctx, ef.ID, run.start.After, last.ID, err.Error())
@@ -474,7 +484,7 @@ type SizeView struct {
 }
 
 // sizeRoles are the roles whose prompts carry the FRD or the plan.
-var sizeRoles = []string{"planner", "architect", "critic", "compiler"}
+var sizeRoles = []string{"planner", "plan_reviewer"}
 
 // FRDSize estimates the FRD and plan of an effort in tokens (a quarter of
 // their JSON length) and sets them against half the smallest known context

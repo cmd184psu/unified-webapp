@@ -1,3 +1,5 @@
+//go:build !darwin
+
 package sandbox
 
 import (
@@ -150,6 +152,7 @@ func TestEnvExactlyAllowlist(t *testing.T) {
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_OPTIONAL_LOCKS=0",
 		"GIT_TERMINAL_PROMPT=0", "GOCACHE=/home/agent/.cache/go-build",
 		"GOMODCACHE=/home/agent/go/pkg/mod", "GOPATH=/home/agent/go", "GOTOOLCHAIN=local",
+		"GOFLAGS=-modcacherw",
 		"HOME=/home/agent", "LANG=C.UTF-8",
 		"PATH=/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin", "RUNNER_EXTRA=1",
 		// PWD is set by bwrap itself for --chdir; it is the worktree path.
@@ -497,5 +500,17 @@ func TestReadOnlyRepoStage(t *testing.T) {
 	s.ReadOnlyWorktree = false
 	if _, err := Command(context.Background(), s); err == nil {
 		t.Error("writable repo-as-worktree accepted")
+	}
+}
+
+// On Red Hat family hosts /etc/pki/tls/openssl.cnf includes /etc/crypto-policies/...; without that
+// directory OpenSSL, and so node and npm, fail at start with "OpenSSL configuration error".
+func TestCryptoPoliciesVisibleWhenTheHostHasThem(t *testing.T) {
+	if _, err := os.Stat("/etc/crypto-policies"); err != nil {
+		t.Skip("host has no /etc/crypto-policies")
+	}
+	f := newFixture(t)
+	if out, err := f.run(t, sh(f, "test -d /etc/crypto-policies/back-ends")); err != nil {
+		t.Fatalf("/etc/crypto-policies is not visible in the sandbox: %v\n%s", err, out)
 	}
 }

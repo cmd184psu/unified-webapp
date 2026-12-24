@@ -8,10 +8,8 @@ restore, and a read-only live Stats tab.
 The module is a port of what you would otherwise do by hand-editing
 `haproxy.cfg`. It is not a separate service: it runs inside the same
 `unified-webapp` binary, on the same port, and is reached by its own hostname
-through the `host_routing` table. The specification is
-[docs/frd/FRD-haproxy-editor.md](../frd/FRD-haproxy-editor.md); this document
-covers running and operating what shipped. Where the two differ, this guide
-describes the code.
+through the `host_routing` table. This guide
+covers running and operating what shipped.
 
 ---
 

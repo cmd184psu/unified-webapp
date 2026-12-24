@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/sandbox"
 )
 
 func jsonList(l []string) string {
@@ -18,11 +20,39 @@ func jsonList(l []string) string {
 	return string(b)
 }
 
+// validateTaskToolchains rejects a task that names a toolchain the sandbox
+// cannot mount, so a bad definition fails when it is saved rather than at the
+// task's first feedback command.
+func validateTaskToolchains(defs []model.TaskDef) error {
+	for _, d := range defs {
+		for i, n := range d.Toolchains {
+			if !sandbox.ValidToolchain(n) {
+				return Invalid(fmt.Sprintf("tasks.%s.toolchains[%d]", d.Key, i),
+					fmt.Sprintf("unknown toolchain %q (known: %s)", n, strings.Join(sandbox.Toolchains, ", ")))
+			}
+		}
+	}
+	return nil
+}
+
+// validateTaskRisk rejects a risk outside normal|risky and fills in normal for
+// an unset one, so every stored task carries an explicit value (AF-26).
+func validateTaskRisk(defs []model.TaskDef) error {
+	for i := range defs {
+		risk, ok := model.NormalizeRisk(defs[i].Risk)
+		if !ok {
+			return Invalid("risk", fmt.Sprintf("task %s: unknown risk %q (known: %s, %s)", defs[i].Key, defs[i].Risk, model.RiskNormal, model.RiskRisky))
+		}
+		defs[i].Risk = risk
+	}
+	return nil
+}
+
 func insertTasks(ctx context.Context, tx *sql.Tx, queue int64, defs []model.TaskDef) error {
 	ids := map[string]int64{}
 	for _, d := range defs {
-		res, err := tx.ExecContext(ctx, `INSERT INTO tasks (queue, task_key, phase, title, prompt, acceptance_json, files_touched_json)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`, queue, d.Key, d.Phase, d.Title, d.Prompt, jsonList(d.Acceptance), jsonList(d.FilesTouched))
+		res, err := tx.ExecContext(ctx, `INSERT INTO tasks (queue, task_key, phase, title, prompt, acceptance_json, files_touched_json, toolchains_json, risk, risk_reason, reference, cluster, part)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, queue, d.Key, d.Phase, d.Title, d.Prompt, jsonList(d.Acceptance), jsonList(d.FilesTouched), jsonList(d.Toolchains), d.Risk, d.RiskReason, d.Reference, d.Cluster, d.Part)
 		if err != nil {
 			return err
 		}
@@ -62,7 +92,7 @@ func loadQueue(ctx context.Context, q querier, effort int64) (model.Queue, int64
 
 // loadTasks returns a queue's tasks in insertion order with dependency keys.
 func loadTasks(ctx context.Context, q querier, queue int64) ([]model.Task, error) {
-	rows, err := q.QueryContext(ctx, `SELECT id, task_key, phase, title, prompt, acceptance_json, files_touched_json, waiting_reason
+	rows, err := q.QueryContext(ctx, `SELECT id, task_key, phase, title, prompt, acceptance_json, files_touched_json, toolchains_json, waiting_reason, needs_repair_reason, risk, risk_reason, reference, cluster, part
 		FROM tasks WHERE queue = ? ORDER BY id`, queue)
 	if err != nil {
 		return nil, err
@@ -70,8 +100,8 @@ func loadTasks(ctx context.Context, q querier, queue int64) ([]model.Task, error
 	var out []model.Task
 	for rows.Next() {
 		t := model.Task{Queue: queue}
-		var acc, files string
-		if err := rows.Scan(&t.ID, &t.Key, &t.Phase, &t.Title, &t.Prompt, &acc, &files, &t.WaitingReason); err != nil {
+		var acc, files, toolchains string
+		if err := rows.Scan(&t.ID, &t.Key, &t.Phase, &t.Title, &t.Prompt, &acc, &files, &toolchains, &t.WaitingReason, &t.NeedsRepairReason, &t.Risk, &t.RiskReason, &t.Reference, &t.Cluster, &t.Part); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -83,6 +113,12 @@ func loadTasks(ctx context.Context, q querier, queue int64) ([]model.Task, error
 			rows.Close()
 			return nil, fmt.Errorf("task %s files_touched: %w", t.Key, err)
 		}
+		if toolchains != "" {
+			if err := json.Unmarshal([]byte(toolchains), &t.Toolchains); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("task %s toolchains: %w", t.Key, err)
+			}
+		}
 		out = append(out, t)
 	}
 	if err := rows.Err(); err != nil {
@@ -90,33 +126,46 @@ func loadTasks(ctx context.Context, q querier, queue int64) ([]model.Task, error
 		return nil, err
 	}
 	rows.Close()
+	deps := map[int64][]string{}
+	drows, err := q.QueryContext(ctx, `SELECT d.task, t.task_key FROM task_deps d
+		JOIN tasks owner ON owner.id = d.task
+		JOIN tasks t ON t.id = d.depends_on
+		WHERE owner.queue = ? ORDER BY t.task_key`, queue)
+	if err != nil {
+		return nil, err
+	}
+	for drows.Next() {
+		var id int64
+		var k string
+		if err := drows.Scan(&id, &k); err != nil {
+			drows.Close()
+			return nil, err
+		}
+		deps[id] = append(deps[id], k)
+	}
+	if err := drows.Err(); err != nil {
+		drows.Close()
+		return nil, err
+	}
+	drows.Close()
 	for i := range out {
 		// JSON lists are always arrays, never null, so clients can read .length.
 		out[i].DependsOn = []string{}
+		if ds := deps[out[i].ID]; len(ds) > 0 {
+			out[i].DependsOn = ds
+		}
 		if out[i].Acceptance == nil {
 			out[i].Acceptance = []string{}
 		}
 		if out[i].FilesTouched == nil {
 			out[i].FilesTouched = []string{}
 		}
-		drows, err := q.QueryContext(ctx, `SELECT t.task_key FROM task_deps d JOIN tasks t ON t.id = d.depends_on
-			WHERE d.task = ? ORDER BY t.task_key`, out[i].ID)
-		if err != nil {
-			return nil, err
+		if out[i].Toolchains == nil {
+			out[i].Toolchains = []string{}
 		}
-		for drows.Next() {
-			var k string
-			if err := drows.Scan(&k); err != nil {
-				drows.Close()
-				return nil, err
-			}
-			out[i].DependsOn = append(out[i].DependsOn, k)
+		if out[i].Risk == "" { // a row written before AF-26 is normal
+			out[i].Risk = model.RiskNormal
 		}
-		if err := drows.Err(); err != nil {
-			drows.Close()
-			return nil, err
-		}
-		drows.Close()
 	}
 	return out, nil
 }
@@ -132,6 +181,12 @@ func queueHasAttempts(ctx context.Context, tx *sql.Tx, queue int64) (bool, error
 func (s *Store) SaveQueue(ctx context.Context, actor string, effort int64, defs []model.TaskDef) (model.Queue, error) {
 	if err := model.ValidateTasks(defs); err != nil {
 		return model.Queue{}, Invalid("queue", err.Error())
+	}
+	if err := validateTaskToolchains(defs); err != nil {
+		return model.Queue{}, err
+	}
+	if err := validateTaskRisk(defs); err != nil {
+		return model.Queue{}, err
 	}
 	hash := model.QueueHash(defs)
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
@@ -190,21 +245,29 @@ func (s *Store) EditTask(ctx context.Context, actor string, effort int64, def mo
 			return err
 		}
 		defs := make([]model.TaskDef, len(cur.Tasks))
-		found := false
+		found := -1
 		for i, t := range cur.Tasks {
 			defs[i] = t
 			if t.Key == def.Key {
-				defs[i], found = def, true
+				def.Cluster, def.Part = t.Cluster, t.Part // an edit does not move a task to another group
+				defs[i], found = def, i
 			}
 		}
-		if !found {
+		if found < 0 {
 			return fmt.Errorf("task %q in effort %d: %w", def.Key, effort, ErrNotFound)
 		}
 		if err := model.ValidateTasks(defs); err != nil {
 			return Invalid("queue", err.Error())
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET phase = ?, title = ?, prompt = ?, acceptance_json = ?, files_touched_json = ?
-			WHERE queue = ? AND task_key = ?`, def.Phase, def.Title, def.Prompt, jsonList(def.Acceptance), jsonList(def.FilesTouched), qid, def.Key); err != nil {
+		if err := validateTaskToolchains(defs); err != nil {
+			return err
+		}
+		if err := validateTaskRisk(defs); err != nil {
+			return err
+		}
+		def = defs[found]
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET phase = ?, title = ?, prompt = ?, acceptance_json = ?, files_touched_json = ?, toolchains_json = ?, risk = ?, risk_reason = ?, reference = ?, cluster = ?, part = ?
+			WHERE queue = ? AND task_key = ?`, def.Phase, def.Title, def.Prompt, jsonList(def.Acceptance), jsonList(def.FilesTouched), jsonList(def.Toolchains), def.Risk, def.RiskReason, def.Reference, def.Cluster, def.Part, qid, def.Key); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM task_deps WHERE task IN (SELECT id FROM tasks WHERE queue = ? AND task_key = ?)`, qid, def.Key); err != nil {
@@ -290,6 +353,12 @@ func (s *Store) AddTasks(ctx context.Context, actor string, effort int64, defs [
 	if err := model.ValidateTasks(defs); err != nil {
 		return Invalid("tasks", err.Error())
 	}
+	if err := validateTaskToolchains(defs); err != nil {
+		return err
+	}
+	if err := validateTaskRisk(defs); err != nil {
+		return err
+	}
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
 		q, qid, err := loadQueue(ctx, tx, effort)
 		if err != nil {
@@ -308,6 +377,9 @@ func (s *Store) AddTasks(ctx context.Context, actor string, effort int64, defs [
 			}
 		}
 		if err := insertTasks(ctx, tx, qid, defs); err != nil {
+			return err
+		}
+		if err := joinClosing(ctx, tx, qid, defs); err != nil {
 			return err
 		}
 		_, err = AppendEvent(tx, actor, action, "effort", fmt.Sprint(effort), detail)

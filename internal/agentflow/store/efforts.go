@@ -14,13 +14,15 @@ import (
 
 func nowMS() int64 { return time.Now().UnixMilli() }
 
-const effortCols = `id, project, title, status, run_state, integration_branch, base_commit, yolo, deliberate, budget_tokens, budget_seconds, created, updated`
+const effortCols = `id, project, title, status, run_state, integration_branch, base_commit, yolo, deliberate, budget_tokens, budget_seconds, priority, start_condition, created, updated, cleanup_after_merge, auto_start, review_dry_spell`
 
 func scanEffort(r interface{ Scan(...any) error }) (model.Effort, error) {
 	var e model.Effort
-	var yolo, delib int
-	err := r.Scan(&e.ID, &e.Project, &e.Title, &e.Status, &e.RunState, &e.IntegrationBranch, &e.BaseCommit, &yolo, &delib, &e.BudgetTokens, &e.BudgetSeconds, &e.Created, &e.Updated)
-	e.YOLO, e.Deliberate = yolo == 1, delib == 1
+	var yolo, delib, autoStart int
+	var drySpell string
+	err := r.Scan(&e.ID, &e.Project, &e.Title, &e.Status, &e.RunState, &e.IntegrationBranch, &e.BaseCommit, &yolo, &delib, &e.BudgetTokens, &e.BudgetSeconds, &e.Priority, &e.StartCondition, &e.Created, &e.Updated, &e.CleanupAfterMerge, &autoStart, &drySpell)
+	e.YOLO, e.Deliberate, e.AutoStart = yolo == 1, delib == 1, autoStart == 1
+	e.ReviewDrySpell = drySpell
 	return e, err
 }
 
@@ -36,7 +38,7 @@ func requireEffort(ctx context.Context, q querier, id int64) (model.Effort, erro
 func activeEffort(ctx context.Context, q querier, project string, except int64) (int64, error) {
 	var id int64
 	err := q.QueryRowContext(ctx, `SELECT id FROM efforts WHERE project = ? AND id <> ?
-		AND status NOT IN ('complete', 'abandoned')`, project, except).Scan(&id)
+		AND execution_peer='' AND status NOT IN ('complete', 'abandoned','ready')`, project, except).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -46,6 +48,16 @@ func activeEffort(ctx context.Context, q querier, project string, except int64) 
 // CreateEffort starts a draft effort on a project. A project may have at most
 // one active effort (PJ4); a second is ErrConflict.
 func (s *Store) CreateEffort(ctx context.Context, actor, project, title string, deliberate bool) (model.Effort, error) {
+	return s.createEffort(ctx, actor, project, title, deliberate, false)
+}
+
+// CreateEffortInTurn starts a draft effort when the project has none open. Otherwise the new effort is
+// "ready": it waits until those before it are finished.
+func (s *Store) CreateEffortInTurn(ctx context.Context, actor, project, title string, deliberate bool) (model.Effort, error) {
+	return s.createEffort(ctx, actor, project, title, deliberate, true)
+}
+
+func (s *Store) createEffort(ctx context.Context, actor, project, title string, deliberate, mayWait bool) (model.Effort, error) {
 	if strings.TrimSpace(title) == "" {
 		return model.Effort{}, Invalid("title", "required")
 	}
@@ -54,19 +66,25 @@ func (s *Store) CreateEffort(ctx context.Context, actor, project, title string, 
 		if err := requireProject(ctx, tx, project); err != nil {
 			return err
 		}
-		if id, err := activeEffort(ctx, tx, project, 0); err != nil {
+		before, err := effortBefore(ctx, tx, project, mayWait)
+		if err != nil {
 			return err
-		} else if id != 0 {
-			return fmt.Errorf("project %q already has active effort %d: %w", project, id, ErrConflict)
+		}
+		if before != 0 && !mayWait {
+			return fmt.Errorf("project %q already has active effort %d: %w", project, before, ErrConflict)
+		}
+		status := model.EffortDraft
+		if before != 0 {
+			status = model.EffortReady
 		}
 		now := nowMS()
 		res, err := tx.ExecContext(ctx, `INSERT INTO efforts (project, title, status, deliberate, created, updated)
-			VALUES (?, ?, 'draft', ?, ?, ?)`, project, title, b2i(deliberate), now, now)
+			VALUES (?, ?, ?, ?, ?, ?)`, project, title, status, b2i(deliberate), now, now)
 		if err != nil {
 			return err
 		}
 		id, _ := res.LastInsertId()
-		if _, err := AppendEvent(tx, actor, "effort.create", "effort", fmt.Sprint(id), map[string]any{"project": project}); err != nil {
+		if _, err := AppendEvent(tx, actor, "effort.create", "effort", fmt.Sprint(id), map[string]any{"project": project, "status": status}); err != nil {
 			return err
 		}
 		out, err = requireEffort(ctx, tx, id)
@@ -75,9 +93,34 @@ func (s *Store) CreateEffort(ctx context.Context, actor, project, title string, 
 	return out, err
 }
 
+// effortBefore is an effort that a new one has to wait for, or 0: the active one, or with waiting ones
+// counted, one that waits for its turn and so has no tasks yet.
+func effortBefore(ctx context.Context, q querier, project string, waiting bool) (int64, error) {
+	id, err := activeEffort(ctx, q, project, 0)
+	if err != nil || id != 0 || !waiting {
+		return id, err
+	}
+	err = q.QueryRowContext(ctx, `SELECT id FROM efforts WHERE project = ? AND status = 'ready'
+		AND NOT EXISTS (SELECT 1 FROM queues WHERE queues.effort = efforts.id) ORDER BY id LIMIT 1`, project).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return id, err
+}
+
 // GetEffort returns one effort or ErrNotFound.
 func (s *Store) GetEffort(ctx context.Context, id int64) (model.Effort, error) {
 	return requireEffort(ctx, s.db, id)
+}
+
+// GetEffortProject returns the project slug for an effort.
+func (s *Store) GetEffortProject(ctx context.Context, id int64) (string, error) {
+	var p string
+	err := s.db.QueryRowContext(ctx, `SELECT project FROM efforts WHERE id = ?`, id).Scan(&p)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("effort %d: %w", id, ErrNotFound)
+	}
+	return p, err
 }
 
 // ActiveEffort returns the project's active effort or ErrNotFound.
@@ -92,9 +135,52 @@ func (s *Store) ActiveEffort(ctx context.Context, project string) (model.Effort,
 	return requireEffort(ctx, s.db, id)
 }
 
+// ListReadyEfforts returns every parked effort across projects, highest
+// priority first and then oldest first, so the backlog and auto-start see the
+// same order (AF-15).
+func (s *Store) ListReadyEfforts(ctx context.Context) ([]model.Effort, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+effortCols+` FROM efforts WHERE execution_peer='' AND status='ready' AND NOT EXISTS(SELECT 1 FROM delegations d WHERE d.effort=efforts.id AND d.direction='out' AND d.status='draining')
+		ORDER BY priority DESC, created ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Effort
+	for rows.Next() {
+		e, err := scanEffort(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// ListRunningEfforts returns efforts marked running across projects.
+func (s *Store) ListRunningEfforts(ctx context.Context) ([]model.Effort, error) {
+	return s.listEfforts(ctx, `WHERE status = ?`, model.EffortRunning)
+}
+
+// CountEffortsByStatus counts efforts in one status; project is empty for all.
+func (s *Store) CountEffortsByStatus(ctx context.Context, project, status string) (int, error) {
+	q := `SELECT COUNT(*) FROM efforts WHERE execution_peer='' AND status = ?`
+	args := []any{status}
+	if project != "" {
+		q += ` AND project = ?`
+		args = append(args, project)
+	}
+	var n int
+	err := s.db.QueryRowContext(ctx, q, args...).Scan(&n)
+	return n, err
+}
+
 // ListEfforts returns a project's efforts, newest first.
 func (s *Store) ListEfforts(ctx context.Context, project string) ([]model.Effort, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+effortCols+` FROM efforts WHERE project = ? ORDER BY id DESC`, project)
+	return s.listEfforts(ctx, `WHERE project = ? ORDER BY id DESC`, project)
+}
+
+func (s *Store) listEfforts(ctx context.Context, where string, args ...any) ([]model.Effort, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+effortCols+` FROM efforts `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -120,6 +206,16 @@ type EffortPatch struct {
 	Deliberate        *bool
 	BudgetTokens      *int64
 	BudgetSeconds     *int64
+	Priority          *int64
+	StartCondition    *string
+	// CleanupAfterMerge sets the effort's cleanup_after_merge column (on/off/empty).
+	// An empty string clears it so the effort inherits the project or global value.
+	CleanupAfterMerge *string
+	// AutoStart sets the effort's auto_start flag.
+	AutoStart *bool
+	// ReviewDrySpell sets the effort's review_dry_spell column (the family that
+	// blocks review, empty when there is none).
+	ReviewDrySpell *string
 }
 
 // UpdateEffort applies patch. Status and run state must be known values, and a
@@ -137,11 +233,28 @@ func (s *Store) UpdateEffort(ctx context.Context, actor string, id int64, p Effo
 	if p.BudgetSeconds != nil && *p.BudgetSeconds < 0 {
 		return model.Effort{}, Invalid("budget_seconds", "must be 0 (no limit) or more")
 	}
+	if p.CleanupAfterMerge != nil {
+		switch strings.ToLower(strings.TrimSpace(*p.CleanupAfterMerge)) {
+		case "", "on", "true", "1", "yes", "off", "false", "0", "no":
+		default:
+			return model.Effort{}, Invalid("cleanup_after_merge", "must be on or off")
+		}
+	}
 	var out model.Effort
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
 		e, err := requireEffort(ctx, tx, id)
 		if err != nil {
 			return err
+		}
+		var cleanupAfterMerge string
+		if err := tx.QueryRowContext(ctx, `SELECT cleanup_after_merge, review_dry_spell FROM efforts WHERE id = ?`, id).Scan(&cleanupAfterMerge, &e.ReviewDrySpell); err != nil {
+			return err
+		}
+		if p.CleanupAfterMerge != nil {
+			cleanupAfterMerge = strings.ToLower(strings.TrimSpace(*p.CleanupAfterMerge))
+		}
+		if p.ReviewDrySpell != nil {
+			e.ReviewDrySpell = strings.TrimSpace(*p.ReviewDrySpell)
 		}
 		if p.Status != nil && *p.Status != e.Status {
 			if !model.IsActiveEffortStatus(e.Status) {
@@ -170,13 +283,21 @@ func (s *Store) UpdateEffort(ctx context.Context, actor string, id int64, p Effo
 		if p.BudgetSeconds != nil {
 			e.BudgetSeconds = *p.BudgetSeconds
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE efforts SET status = ?, run_state = ?, integration_branch = ?,
-			base_commit = ?, yolo = ?, deliberate = ?, budget_tokens = ?, budget_seconds = ?, updated = ? WHERE id = ?`,
-			e.Status, e.RunState, e.IntegrationBranch, e.BaseCommit, b2i(e.YOLO), b2i(e.Deliberate), e.BudgetTokens, e.BudgetSeconds, nowMS(), id); err != nil {
+		if p.Priority != nil {
+			e.Priority = *p.Priority
+		}
+		if p.StartCondition != nil {
+			e.StartCondition = strings.TrimSpace(*p.StartCondition)
+		}
+		if p.AutoStart != nil {
+			e.AutoStart = *p.AutoStart
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE efforts SET status = ?, run_state = ?, integration_branch = ?, base_commit = ?, yolo = ?, deliberate = ?, budget_tokens = ?, budget_seconds = ?, priority = ?, start_condition = ?, cleanup_after_merge = ?, auto_start = ?, review_dry_spell = ?, updated = ? WHERE id = ?`,
+			e.Status, e.RunState, e.IntegrationBranch, e.BaseCommit, b2i(e.YOLO), b2i(e.Deliberate), e.BudgetTokens, e.BudgetSeconds, e.Priority, e.StartCondition, cleanupAfterMerge, b2i(e.AutoStart), e.ReviewDrySpell, nowMS(), id); err != nil {
 			return err
 		}
 		if _, err := AppendEvent(tx, actor, "effort.update", "effort", fmt.Sprint(id), map[string]any{"status": e.Status, "run_state": e.RunState, "yolo": e.YOLO,
-			"deliberate": e.Deliberate, "budget_tokens": e.BudgetTokens, "budget_seconds": e.BudgetSeconds}); err != nil {
+			"deliberate": e.Deliberate, "budget_tokens": e.BudgetTokens, "budget_seconds": e.BudgetSeconds, "priority": e.Priority, "start_condition": e.StartCondition}); err != nil {
 			return err
 		}
 		out, err = requireEffort(ctx, tx, id)

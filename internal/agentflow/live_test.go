@@ -3,6 +3,7 @@ package agentflow
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -50,7 +51,7 @@ func (d *deadlineRunner) lastLeft() time.Duration {
 }
 
 // liveProject builds an e2e harness with a gpu backend, candidates for every
-// role, one project and an approved FRD; the planning loop can then be run.
+// role, one project and a saved FRD; planning can then be started.
 func liveProject(t *testing.T, rn runner.Runner, backend string) (*e2e, string, int64, string) {
 	t.Helper()
 	worker.SetPollIntervalForTest(20 * time.Millisecond)
@@ -63,7 +64,7 @@ func liveProject(t *testing.T, rn runner.Runner, backend string) (*e2e, string, 
 	cfg := config.AgentflowConfig{StaticDir: t.TempDir(), DataDir: filepath.Join(t.TempDir(), "af")}
 	e := newE2E(t, cfg, rn)
 	e.must("POST", "/api/backends", backend, 201)
-	for role, m := range map[string]string{"planner": "m1", "architect": "m2", "critic": "m3", "compiler": "m1", "worker": "m1", "reviewer": "m2"} {
+	for role, m := range map[string]string{"planner": "m1", "plan_reviewer": "m3", "worker": "m1", "reviewer": "m2"} {
 		e.must("PUT", "/api/candidates/"+role, `{"candidates":[{"backend":"gpu","model":"`+m+`"}]}`, 200)
 	}
 	e.must("POST", "/api/projects", `{"slug":"demo","repo_path":`+strconv.Quote(repo)+`,"model_scope":"any"}`, 201)
@@ -73,40 +74,60 @@ func liveProject(t *testing.T, rn runner.Runner, backend string) (*e2e, string, 
 	}
 	base := "/api/projects/demo/efforts/" + strconv.FormatInt(ef.ID, 10)
 	e.must("PUT", base+"/frd", `{"id":"FRD-L","title":"t","objective":"o","requirements":[{"id":"R1","description":"d"}]}`, 200)
-	e.must("POST", base+"/frd/approve", ``, 200)
 	return e, base, ef.ID, cfg.DataDir
 }
 
-func scriptPlanRounds(fake *runner.Fake, rounds int) {
-	for i := 0; i < rounds; i++ {
-		fake.Script("planner", runner.Step{Reply: e2ePlan})
-		fake.Script("architect", runner.Step{Reply: e2eApprove})
-		fake.Script("critic", runner.Step{Reply: e2eApprove})
+// scriptQuestions makes the planner ask n questions, one per turn, so that n planner stages run and
+// nothing is built.
+func scriptQuestions(fake *runner.Fake, n int) {
+	for i := 1; i <= n; i++ {
+		fake.Script("planner", runner.Step{Reply: fmt.Sprintf(`{"questions":[{"kind":"unclear","problem":"p%d",`+
+			`"lines":[{"requirement":"R1","text":"d"}],"changes":[{"requirement":"R1","text":"d%d"}]}]}`, i, i)})
 	}
+}
+
+// nextPlannerStage starts planning, or answers the open question, and waits for planner stage n to ask.
+func nextPlannerStage(e *e2e, base string, n int) {
+	e.t.Helper()
+	if n == 1 {
+		e.must("POST", base+"/plan/generate", ``, 202)
+	} else {
+		id := strconv.FormatInt(e.openQuestion(base, n-1), 10)
+		e.must("POST", base+"/questions/"+id+"/answer", `{"accept":true}`, 200)
+	}
+	e.openQuestion(base, n)
+}
+
+// openQuestion waits until question n is asked and open, and returns its id.
+func (e *e2e) openQuestion(base string, n int) int64 {
+	e.t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+		var qs []model.FRDQuestion
+		if err := json.Unmarshal(e.must("GET", base+"/questions", "", 200), &qs); err != nil {
+			e.t.Fatal(err)
+		}
+		if len(qs) == n && qs[n-1].State == store.QuestionOpen {
+			return qs[n-1].ID
+		}
+	}
+	e.t.Fatalf("question %d never came", n)
+	return 0
 }
 
 const gpuBackend = `{"name":"gpu","host":"http://127.0.0.1:11434","api_type":"ollama","slots":1,"models":[{"model":"m1"},{"model":"m2"},{"model":"m3"}]}`
 
 func TestSettingsLive_LimitAppliesToNextStage(t *testing.T) {
 	fake := runner.NewFake()
-	scriptPlanRounds(fake, 2)
+	scriptQuestions(fake, 2)
 	rn := &deadlineRunner{Runner: fake}
-	e, base, id, _ := liveProject(t, rn, gpuBackend)
+	e, base, _, _ := liveProject(t, rn, gpuBackend)
 
-	e.must("POST", base+"/plan/generate", ``, 202)
-	e.waitEffort("demo", id, model.EffortPlanReady)
+	nextPlannerStage(e, base, 1)
 	if got := rn.lastLeft(); got < 25*time.Minute || got > 30*time.Minute {
 		t.Fatalf("default plan_timeout: deadline in %v, want about 30m", got)
 	}
 	e.must("PUT", "/api/settings", `{"plan_timeout":"7m"}`, 200)
-	e.must("POST", base+"/plan/generate", ``, 202)
-	deadline := time.Now().Add(30 * time.Second)
-	for len(fake.CallsFor("planner")) < 2 || e.effortStatus("demo", id) != model.EffortPlanReady {
-		if time.Now().After(deadline) {
-			t.Fatal("second plan never finished")
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
+	nextPlannerStage(e, base, 2)
 	if got := rn.lastLeft(); got < 6*time.Minute || got > 7*time.Minute {
 		t.Fatalf("after saving plan_timeout=7m: deadline in %v, want about 7m", got)
 	}
@@ -158,7 +179,7 @@ func TestBackendKey_DatabaseThenEnvAtStageTime_NeverLeaks(t *testing.T) {
 		keyName = "AGENTFLOW_KEY_GPU"
 	)
 	fake := runner.NewFake()
-	scriptPlanRounds(fake, 3)
+	scriptQuestions(fake, 3)
 	backend := `{"name":"gpu","host":"http://127.0.0.1:11434","api_type":"openai_compatible","hosted":true,"slots":1,"models":[{"model":"m1"},{"model":"m2"},{"model":"m3"}],"api_key":"` + dbKey + `"}`
 	e, base, id, dataDir := liveProject(t, fake, backend)
 
@@ -179,20 +200,12 @@ func TestBackendKey_DatabaseThenEnvAtStageTime_NeverLeaks(t *testing.T) {
 		}
 		return got[0]
 	}
-	plan := func(want string, calls int) {
+	plan := func(want string, n int) {
 		t.Helper()
-		e.must("POST", base+"/plan/generate", ``, 202)
-		deadline := time.Now().Add(30 * time.Second)
-		for len(fake.CallsFor("critic")) < calls || e.effortStatus("demo", id) != model.EffortPlanReady {
-			if time.Now().After(deadline) {
-				t.Fatal("plan never finished")
-			}
-			time.Sleep(25 * time.Millisecond)
-		}
-		for _, c := range fake.Calls()[len(fake.Calls())-3:] {
-			if got := keyOf(c); got != want {
-				t.Fatalf("%s stage got key %q, want %q", c.Request.Role, got, want)
-			}
+		nextPlannerStage(e, base, n)
+		calls := fake.CallsFor("planner")
+		if got := keyOf(calls[len(calls)-1]); len(calls) != n || got != want {
+			t.Fatalf("planner stage %d of %d got key %q, want %q", len(calls), n, got, want)
 		}
 	}
 

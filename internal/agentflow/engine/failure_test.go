@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/schema"
@@ -83,6 +84,7 @@ func writeWork(r runner.Request) error {
 // a failed state, and each repair attempt reuses the first attempt's worktree.
 func TestC7_ACAT1_SameVerifyFailureThriceIsStuck(t *testing.T) {
 	c := newChainRun(t, nil, chainDefs()[:1])
+	c.setLimits(map[string]string{"stuck_threshold": "3"}) // the AT4 rule at its old default; AF-13 defaults to 2
 	for i := 0; i < 3; i++ {
 		c.fake.Script("worker", runner.Step{Reply: workerOK}) // changes nothing: verify no_changes
 	}
@@ -106,7 +108,7 @@ func TestC7_ACAT1_SameVerifyFailureThriceIsStuck(t *testing.T) {
 	if n := len(c.fake.CallsFor("reviewer")); n != 0 {
 		t.Fatalf("reviewer calls = %d, want 0 (V6)", n)
 	}
-	if r := c.task0().WaitingReason; !strings.HasPrefix(r, "stuck") {
+	if r := c.waitHeld(t); !strings.HasPrefix(r, "Held after 3 tries") || !strings.Contains(r, "changed no files") {
 		t.Fatalf("waiting reason = %q", r)
 	}
 	if err := c.eng.DispatchOnce(context.Background()); err != nil || len(c.attempts(0)) != 3 {
@@ -130,21 +132,22 @@ func TestC7_AT5_MaxAttemptsExhausts(t *testing.T) {
 	}
 }
 
-// AT6 (H12): a worker that is blocked twice in a row halts the task as
-// needs_input with the worker's reason; the first claim goes to another model.
-func TestC7_AT6_BlockedWorkerNeedsInput(t *testing.T) {
+// AT6 (H12, T1): the first claim of being blocked goes to another model. The second goes to the planner,
+// never to the owner; with no planner to ask, the task is held and its reason says what the worker said.
+func TestC7_AT6_BlockedTwiceIsHeldWithoutAPlanner(t *testing.T) {
 	c := newChainRun(t, nil, chainDefs()[:1])
 	blocked := runner.Step{Reply: `{"summary":"stopped","files_changed":[],"learnings":[],"blocked":"need the staging API key"}`}
 	c.fake.Script("worker", blocked, blocked)
 	got := c.runAttempts(2)
-	if got[0] != model.StatusRepair || got[1] != model.StatusNeedsInput {
-		t.Fatalf("statuses = %v, want repair then needs_input", got)
+	if got[0] != model.StatusRepair || got[1] != model.StatusStuck {
+		t.Fatalf("statuses = %v, want repair then stuck", got)
 	}
-	if r := c.task0().WaitingReason; r != "need the staging API key" {
-		t.Fatalf("waiting reason = %q", r)
-	}
+	waitFor(t, "the task to be held with the worker's words", func() bool {
+		r := c.task0().WaitingReason
+		return strings.HasPrefix(r, "Held after 2 tries") && strings.Contains(r, "need the staging API key")
+	})
 	as := c.attempts(0)
-	if as[0].Outcome != model.OutcomeFailed || as[0].Fingerprint != "blocked" || as[1].Outcome != model.OutcomeBlocked {
+	if as[0].Outcome != model.OutcomeFailed || as[0].Fingerprint != "blocked" || as[1].Fingerprint != "blocked" {
 		t.Fatalf("attempts = %+v", as)
 	}
 }
@@ -369,7 +372,7 @@ func TestC7_ACGIT1_WorkerCommitIsAViolation(t *testing.T) {
 	if n != 2 {
 		t.Fatalf("policy.violation events = %d, want 2", n)
 	}
-	branch := "agentflow-task/" + effortName(c.effort) + "/T1"
+	branch := gitsvc.TaskBranch(effortName(c.effort), "T1")
 	if log := gitT(t, c.repo, "log", "--format=%s", branch); log != "initial" {
 		t.Fatalf("task branch history = %q, want only the base commit", log)
 	}
@@ -440,7 +443,7 @@ func TestH11_RetryAfterGibberishUsesAnotherModel(t *testing.T) {
 }
 
 // A reviewer that stalls is not asked again: the retry goes to another reviewer
-// model, even on the same backend and even though the first one is sticky.
+// model, even on the same backend.
 func TestStalledReviewerGoesToAnotherModel(t *testing.T) {
 	c := newChainRun(t, nil, chainDefs()[:1])
 	c.addBackend("gpu2", 1, false, false, "m3", "m4")
@@ -499,28 +502,41 @@ func TestContextFullGoesToAnotherModelWithoutAStrike(t *testing.T) {
 	}
 }
 
-// H21: a worker that ran out of time is not given the task again while another
-// model can take it. Before this the next attempt went back to the slow model
-// unless it had timed out twice in a row, and an attempt on another model in
-// between reset that count: a slow host timed out four times in six attempts.
+// H21, AF-13 3b: a worker that ran out of time is not given the task again while
+// another model can take it, and the timeout no longer costs an attempt: it is an
+// infrastructure failure, so the same attempt goes on with another model.
 func TestH21_AfterAWorkerTimeoutTheNextAttemptUsesAnotherModel(t *testing.T) {
 	c := newChainRun(t, nil, chainDefs()[:1])
 	c.addBackend("gpu2", 1, false, false, "m3", "m4")
 	c.candidates("global", "", "worker", "gpu/m1", "gpu/m2")
 	c.candidates("global", "", "reviewer", "gpu2/m4")
 	c.fake.Script("worker",
-		runner.Step{ErrClass: runner.ErrTimeout, Err: context.DeadlineExceeded},
-		runner.Step{Reply: workerOK, Edit: writeWork})
+		runner.Step{Edit: writeWork, ErrClass: runner.ErrTimeout, Err: context.DeadlineExceeded},
+		runner.Step{Reply: workerOK})
 	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
 	c.run()
 	waitFor(t, "task passed", func() bool { return c.taskStatus() == model.StatusPassed })
 	as := c.attempts(0)
-	if len(as) < 2 || as[0].Fingerprint != string(FailTimeout) || as[0].WorkerModel != "m1" {
-		t.Fatalf("attempts = %+v: the first should have timed out on m1", as)
+	if len(as) != 1 || as[0].Outcome != model.OutcomePassed {
+		t.Fatalf("attempts = %+v: a timeout must not cost an attempt", as)
 	}
-	if as[1].WorkerModel != "m2" {
-		t.Fatalf("the attempt after a timeout used worker %q, want m2", as[1].WorkerModel)
+	ss, err := c.st.ListAttemptStages(context.Background(), as[0].ID)
+	if err != nil {
+		t.Fatal(err)
 	}
+	if ss[0].Model != "m1" || ss[0].Outcome != OutcomeInfraTimeout || ss[1].Role != "worker" || ss[1].Model != "m2" {
+		t.Fatalf("stages = %+v: want an infra timeout on m1 and then m2", ss)
+	}
+	calls := c.fake.CallsFor("worker")
+	if len(calls) != 2 || calls[0].Request.Workdir == "" || calls[0].Request.Workdir != calls[1].Request.Workdir {
+		t.Fatal("expected fallback in the original task worktree")
+	}
+	hint := "## Interrupted worker in this attempt"
+	if strings.Contains(calls[0].Prompt, hint) || !strings.Contains(calls[1].Prompt, hint) ||
+		!strings.Contains(calls[1].Prompt, "git status --short") {
+		t.Fatal("only the replacement worker should be told to inspect its preserved work")
+	}
+
 }
 
 // H30: a stage whose model says nothing for the stall time ends as an infrastructure
@@ -569,16 +585,21 @@ func TestH30_AnIdleEffortIsListedAsStalled(t *testing.T) {
 	c.run()
 	ctx := context.Background()
 	var item AttentionItem
+	stalledCount := 0
 	waitFor(t, "stalled listed", func() bool {
 		items, _ := c.eng.Attention(ctx)
+		stalledCount = 0
 		for _, it := range items {
 			if it.Kind == "stalled" {
 				item = it
-				return true
+				stalledCount++
 			}
 		}
-		return false
+		return stalledCount == 1
 	})
+	if stalledCount != 1 {
+		t.Fatalf("stalled items = %d, want 1", stalledCount)
+	}
 	if !strings.Contains(item.Message, "Nothing has moved for") {
 		t.Fatalf("message = %q", item.Message)
 	}
@@ -590,13 +611,117 @@ func TestH30_AnIdleEffortIsListedAsStalled(t *testing.T) {
 	}
 }
 
+// H30: a finished (complete/abandoned) effort never reports an idle stall,
+// even with stale activity and a running run state.
+func TestH30_FinishedEffortDoesNotIdleStall(t *testing.T) {
+	old := stallUnit
+	stallUnit = 20 * time.Millisecond
+	t.Cleanup(func() { stallUnit = old })
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.setLimits(map[string]string{"stall_minutes": "3"})
+	ctx := context.Background()
+	if err := c.eng.noteEffort(ctx, "tester", "test.activity", c.effort, nil); err != nil {
+		t.Fatal(err)
+	}
+	rs := model.RunRunning
+	if _, err := c.st.UpdateEffort(ctx, "tester", c.effort, store.EffortPatch{Status: obsoletePtrStatus(model.EffortComplete), RunState: &rs}); err != nil {
+		t.Fatal(err)
+	}
+	ef, err := c.st.GetEffort(ctx, c.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.eng.deps.Clock = func() time.Time { return time.Now().Add(time.Hour) }
+	set, err := c.st.EffectiveSettings(ctx, c.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss := stallSettings{minutes: set.StallMinutes, limits: c.eng.limitsFor(set)}
+	at, _, err := c.eng.IdleStall(ctx, c.slug, ef, ss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !at.IsZero() {
+		t.Fatalf("IdleStall returned non-zero for a finished effort")
+	}
+}
+
+// H30: stall_minutes 0 never raises a stalled attention item.
+func TestH30_NoStallWhenStallMinutesZero(t *testing.T) {
+	old := stallUnit
+	stallUnit = 20 * time.Millisecond
+	t.Cleanup(func() { stallUnit = old })
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.setLimits(map[string]string{"stall_minutes": "0"})
+	c.candidates("global", "", "worker", "gpu/m1")
+	c.candidates("global", "", "reviewer", "gpu/m1") // the worker's own model: nobody can review
+	c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork})
+	c.run()
+	ctx := context.Background()
+	items, err := c.eng.Attention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items {
+		if it.Kind == "stalled" {
+			t.Fatalf("stalled item raised with stall_minutes 0: %+v", it)
+		}
+	}
+}
+
+// H30: a stalled attention item clears when a stage starts.
+func TestH30_StalledClearsWhenStageStarts(t *testing.T) {
+	old := stallUnit
+	stallUnit = 20 * time.Millisecond
+	t.Cleanup(func() { stallUnit = old })
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.setLimits(map[string]string{"stall_minutes": "3"})
+	c.candidates("global", "", "worker", "gpu/m1")
+	c.candidates("global", "", "reviewer", "gpu/m1") // initially unassignable
+	c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	c.run()
+	ctx := context.Background()
+	// Make the effort look idle long enough to stall.
+	c.eng.deps.Clock = func() time.Time { return time.Now().Add(time.Hour) }
+	var item AttentionItem
+	waitFor(t, "stalled listed", func() bool {
+		items, _ := c.eng.Attention(ctx)
+		for _, it := range items {
+			if it.Kind == "stalled" {
+				item = it
+				return true
+			}
+		}
+		return false
+	})
+	if item.Kind != "stalled" {
+		t.Fatal("expected stalled item")
+	}
+	// Make a reviewer available so a stage can start.
+	c.candidates("global", "", "reviewer", "gpu/m2")
+	if err := c.eng.DispatchOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Starting a stage clears the stalled item.
+	waitFor(t, "stalled cleared", func() bool {
+		items, _ := c.eng.Attention(ctx)
+		for _, it := range items {
+			if it.Kind == "stalled" {
+				return false
+			}
+		}
+		return true
+	})
+}
+
 // Two tasks with no dependency path between them are worked at the same time and
 // both reach the integration branch; the chain in a queue, not the engine, decides
 // how much runs side by side.
 func TestIndependentTasksRunTogether(t *testing.T) {
 	defs := []model.TaskDef{
-		{Key: "T1", Phase: "P", Title: "a", Prompt: "do", Acceptance: []string{"ok"}, FilesTouched: []string{"a.txt"}},
-		{Key: "T2", Phase: "P", Title: "b", Prompt: "do", Acceptance: []string{"ok"}, FilesTouched: []string{"b.txt"}},
+		{Key: "T1", Phase: "P", Title: "a", Prompt: "do", Acceptance: []string{"ok"}, FilesTouched: []string{"T1.txt"}},
+		{Key: "T2", Phase: "P", Title: "b", Prompt: "do", Acceptance: []string{"ok"}, FilesTouched: []string{"T2.txt"}},
 	}
 	c := newChainRun(t, nil, defs)
 	var active, peak atomic.Int32
@@ -725,6 +850,12 @@ func TestRateLimitedModelRestsAndWorkMovesOn(t *testing.T) {
 	if ins, err := c.st.TaskInputs(ctx, c.effort); err != nil || len(ins[0].InfraIDs) != 0 {
 		t.Fatalf("a rate limit spent infra retries %v (%v)", ins[0].InfraIDs, err)
 	}
+	for _, call := range c.fake.CallsFor("worker") {
+		if strings.Contains(call.Prompt, "## Interrupted worker in this attempt") {
+			t.Fatal("rate limiting alone must not imply partially completed work")
+		}
+	}
+
 }
 
 // When every worker candidate is resting the task waits and says until when; waking
@@ -809,5 +940,534 @@ func TestEditTaskAndResumeKeepsApprovalAndRun(t *testing.T) {
 	ef, err := c.st.GetEffort(ctx, c.effort)
 	if err != nil || ef.Status == model.EffortQueueDraft {
 		t.Fatalf("effort = %+v, %v: an approved queue's edit must not leave it in draft", ef.Status, err)
+	}
+}
+
+// Risky tasks need a reviewer from a different family, and both are asked.
+func TestRiskyReviewPanelAsksTwoFamilies(t *testing.T) {
+	defs := []model.TaskDef{{Key: "T1", Phase: "P", Title: "first", Prompt: "do", Acceptance: []string{"ok"}, Risk: model.RiskRisky}}
+	c := newChainRun(t, nil, defs)
+	c.addBackend("gpu2", 1, false, false, "m3", "m4")
+	c.candidates("global", "", "worker", "gpu/m1")
+	c.candidates("global", "", "reviewer", "gpu/m2", "gpu2/m4")
+	if err := c.st.UpdateSettings(context.Background(), "t", map[string]string{"risky_review_panel": "2"}); err != nil {
+		t.Fatal(err)
+	}
+	c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass}, runner.Step{Reply: reviewPass})
+	c.run()
+	waitFor(t, "task passed", func() bool { return c.taskStatus() == model.StatusPassed })
+	if got := strings.Join(c.reviewerStages(), ","); got != "m2:pass,m4:pass" {
+		t.Fatalf("reviewer stages = %s, want m2 then m4, both passing", got)
+	}
+}
+
+// A risky task with only one reviewer family waits instead of passing.
+func TestRiskyReviewPanelWaitsWithOneFamily(t *testing.T) {
+	defs := []model.TaskDef{{Key: "T1", Phase: "P", Title: "first", Prompt: "do", Acceptance: []string{"ok"}, Risk: model.RiskRisky}}
+	c := newChainRun(t, nil, defs)
+	if err := c.st.UpdateSettings(context.Background(), "t", map[string]string{"risky_review_panel": "2"}); err != nil {
+		t.Fatal(err)
+	}
+	c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	c.run()
+	waitFor(t, "task waiting", func() bool { return c.task0().WaitingReason != "" })
+	if c.taskStatus() == model.StatusPassed {
+		t.Fatalf("risky task passed on a single family")
+	}
+	if !strings.Contains(c.task0().WaitingReason, "risky task: a reviewer from a second model family is required") {
+		t.Fatalf("waiting reason = %q, want the risky-panel explanation", c.task0().WaitingReason)
+	}
+}
+
+// A risky task may take its second reviewer from the worker's own family: only
+// the worker's own model is excluded, not the whole family. Real family names
+// (claude/openai) are used so family counting is distinguishable from model
+// counting; the second seat comes from the worker's family (claude-opus).
+func TestRiskyReviewPanelAsksWorkerFamilySecondSeat(t *testing.T) {
+	defs := []model.TaskDef{{Key: "T1", Phase: "P", Title: "first", Prompt: "do", Acceptance: []string{"ok"}, Risk: model.RiskRisky}}
+	c := newChainRun(t, nil, defs)
+	c.addBackend("gpu2", 3, false, false, "claude-sonnet", "gpt-6", "claude-opus")
+	c.candidates("global", "", "worker", "gpu2/claude-sonnet")
+	c.candidates("global", "", "reviewer", "gpu2/gpt-6", "gpu2/claude-opus")
+	if err := c.st.UpdateSettings(context.Background(), "t", map[string]string{"risky_review_panel": "2"}); err != nil {
+		t.Fatal(err)
+	}
+	c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass}, runner.Step{Reply: reviewPass})
+	c.run()
+	waitFor(t, "task passed", func() bool { return c.taskStatus() == model.StatusPassed })
+	if got := strings.Join(c.reviewerStages(), ","); got != "gpt-6:pass,claude-opus:pass" {
+		t.Fatalf("reviewer stages = %s, want gpt-6 then claude-opus (worker's family), both passing", got)
+	}
+}
+
+// Two reviewers in one family count as one family, so a risky task with only
+// that family available waits instead of passing. Real family names (openai)
+// are used so this fails if family counting regresses to model counting.
+func TestRiskyReviewPanelWaitsOnSameFamilyPair(t *testing.T) {
+	defs := []model.TaskDef{{Key: "T1", Phase: "P", Title: "first", Prompt: "do", Acceptance: []string{"ok"}, Risk: model.RiskRisky}}
+	c := newChainRun(t, nil, defs)
+	c.addBackend("gpu2", 3, false, false, "gpt-4", "gpt-4o", "o3")
+	c.candidates("global", "", "worker", "gpu2/gpt-4")
+	c.candidates("global", "", "reviewer", "gpu2/gpt-4o", "gpu2/o3")
+	if err := c.st.AddFamily(context.Background(), "t", "openai"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.st.UpdateBackend(context.Background(), "t", store.Backend{
+		Name:    "gpu2",
+		Host:    "http://127.0.0.1:11434",
+		APIType: "ollama",
+		Slots:   3,
+		Models: []store.BackendModel{
+			{Model: "gpt-4", Family: "openai"},
+			{Model: "gpt-4o", Family: "openai"},
+			{Model: "o3", Family: "openai"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.st.UpdateSettings(context.Background(), "t", map[string]string{"risky_review_panel": "2"}); err != nil {
+		t.Fatal(err)
+	}
+	c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass}, runner.Step{Reply: reviewPass})
+	c.run()
+	waitFor(t, "task waiting", func() bool { return c.task0().WaitingReason != "" })
+	if c.taskStatus() == model.StatusPassed {
+		t.Fatalf("risky task passed on a single family (gpt-4o and o3 are both openai)")
+	}
+}
+
+const (
+	unavailableReviewerBackend = "opencode-go"
+	unavailableReviewerModel   = "muse-spark-1.3-contributor"
+	alternateReviewerModel     = "kimi-test"
+)
+
+// unavailableReviewerCrash uses the CLI error text inside runner.Error.Msg.
+// The fake wraps it in the same "runner: crash: ..." error as the real adapter.
+func unavailableReviewerCrash(model string) runner.Step {
+	return runner.Step{
+		Match:    func(req runner.Request) bool { return req.Model == model },
+		ErrClass: runner.ErrCrash,
+		Err:      errors.New("Model unavailable: " + unavailableReviewerBackend + "/" + model),
+	}
+}
+
+func newUnavailableReviewerRun(t *testing.T, clock func() time.Time) *chainRun {
+	t.Helper()
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.eng.deps.Clock = clock
+	c.addBackend(unavailableReviewerBackend, 2, false, false, unavailableReviewerModel, alternateReviewerModel)
+	c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork})
+	return c
+}
+
+func TestUnavailableReviewerRetriesOnIndependentModel(t *testing.T) {
+	ctx := context.Background()
+	_ = ctx
+	now := time.Now().Add(time.Minute)
+	c := newUnavailableReviewerRun(t, func() time.Time { return now })
+	// The unavailable model is first in the list, so the first review goes to it and crashes.
+	c.candidates("global", "", "reviewer", unavailableReviewerBackend+"/"+unavailableReviewerModel,
+		unavailableReviewerBackend+"/"+alternateReviewerModel)
+	crash := unavailableReviewerCrash(unavailableReviewerModel)
+	// The second crash is available only to demonstrate the bad base pick.
+	c.fake.Script("reviewer", crash, crash, runner.Step{
+		Match: func(req runner.Request) bool { return req.Model == alternateReviewerModel },
+		Reply: reviewPass,
+	})
+	c.run()
+	waitFor(t, "second reviewer dispatched", func() bool { return len(c.fake.CallsFor("reviewer")) >= 2 })
+	calls := c.fake.CallsFor("reviewer")
+	if calls[0].Request.Model != unavailableReviewerModel || calls[1].Request.Model != alternateReviewerModel {
+		t.Fatalf("reviewer calls = %q, %q, want the first-listed model then the independent same-backend alternate",
+			calls[0].Request.Model, calls[1].Request.Model)
+	}
+	waitFor(t, "task passed", func() bool { return c.taskStatus() == model.StatusPassed })
+	atts := c.attempts(0)
+	if len(atts) != 1 || atts[0].N != 1 || atts[0].Outcome != model.OutcomePassed ||
+		atts[0].ReviewerModel != alternateReviewerModel || atts[0].ReviewIndependence != model.IndependenceFamily {
+		t.Fatalf("attempts = %+v, want one passing attempt with an independent reviewer", atts)
+	}
+	stages, err := c.st.ListAttemptStages(ctx, atts[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stages) != 5 || stages[0].Role != "worker" || stages[0].Outcome != OutcomePass ||
+		stages[1].Role != "verify" || !verifyPassed(stages[1]) ||
+		stages[2].Outcome != OutcomeInfraCrash ||
+		stages[2].RawOutput != "runner: crash: Model unavailable: opencode-go/muse-spark-1.3-contributor" ||
+		stages[3].Role != "reviewer" || stages[3].Outcome != OutcomePass {
+		t.Fatalf("stages = %+v, want one worker and verifier pass before the two reviews", stages)
+	}
+	if len(c.fake.CallsFor("reviewer")) != 2 {
+		t.Fatal("unexpected additional reviewer call")
+	}
+}
+
+func TestUnavailableReviewerPoolWaitsAndRespectsRetryLimit(t *testing.T) {
+	ctx := context.Background()
+	start := time.Now().Add(time.Minute)
+	var elapsed atomic.Int64
+	c := newUnavailableReviewerRun(t, func() time.Time { return start.Add(time.Duration(elapsed.Load())) })
+	c.setLimits(map[string]string{"max_infra_retries": "3"})
+	c.candidates("global", "", "reviewer", unavailableReviewerBackend+"/"+unavailableReviewerModel,
+		unavailableReviewerBackend+"/"+alternateReviewerModel)
+	crash := unavailableReviewerCrash(unavailableReviewerModel)
+	c.fake.Script("reviewer", crash, crash, unavailableReviewerCrash(alternateReviewerModel))
+	c.run()
+	waitFor(t, "pool waiting or retry limit reached", func() bool {
+		return strings.Contains(c.task0().WaitingReason, "is resting until") || c.taskStatus() == model.StatusNeedsAttention
+	})
+	for range 5 {
+		if err := c.eng.Advance(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := c.fake.CallsFor("reviewer")
+	if len(calls) != 2 || calls[0].Request.Model != unavailableReviewerModel || calls[1].Request.Model != alternateReviewerModel {
+		t.Fatalf("reviewer calls while pool is unavailable = %d, want each model tried once", len(calls))
+	}
+	atts := c.attempts(0)
+	if len(atts) != 1 || atts[0].Outcome != "" {
+		t.Fatalf("attempts while both reviewers are resting = %+v, want one open attempt", atts)
+	}
+	inputs, err := c.st.TaskInputs(ctx, c.effort)
+	if err != nil || len(inputs) != 1 || len(inputs[0].InfraIDs) != 1 {
+		t.Fatalf("infra counts while waiting = %+v, err = %v, want one retry charged", inputs, err)
+	}
+
+	// Advance the test clock rather than waiting for the model rest to expire.
+	rests, err := c.st.ModelRests(ctx)
+	if err != nil || len(rests) != 2 {
+		t.Fatalf("model rests = %+v, err = %v, want both reviewers resting", rests, err)
+	}
+	elapsed.Store(int64(time.UnixMilli(rests[0].Until).Sub(start)))
+	if err := c.eng.Advance(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "attempt abandoned at retry limit", func() bool {
+		return c.attempts(0)[0].Outcome == model.OutcomeAbandoned
+	})
+	calls = c.fake.CallsFor("reviewer")
+	if len(calls) != 3 || calls[2].Request.Model != unavailableReviewerModel || c.taskStatus() != model.StatusNeedsAttention {
+		t.Fatalf("after expiry: reviewer calls = %+v, status = %s", calls, c.taskStatus())
+	}
+	ins, err := c.st.TaskInputs(ctx, c.effort)
+	if err != nil || len(ins) != 1 || len(ins[0].InfraIDs) != 3 {
+		t.Fatalf("infra retries = %+v, err = %v, want one count per crash", ins, err)
+	}
+	if len(c.attempts(0)) != 1 || len(c.fake.CallsFor("worker")) != 1 {
+		t.Fatal("reviewer failures reran the worker or opened a new attempt")
+	}
+}
+
+func TestOrdinaryReviewerCrashStillRetriesSameModel(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().Add(time.Minute)
+	c := newUnavailableReviewerRun(t, func() time.Time { return now })
+	c.candidates("global", "", "reviewer", unavailableReviewerBackend+"/"+unavailableReviewerModel)
+	c.fake.Script("reviewer", runner.Step{ErrClass: runner.ErrCrash, Err: errors.New("exit 2")},
+		runner.Step{Reply: reviewPass})
+	c.run()
+	waitFor(t, "task passed after normal retry", func() bool { return c.taskStatus() == model.StatusPassed })
+	calls := c.fake.CallsFor("reviewer")
+	if len(calls) != 2 || calls[0].Request.Model != unavailableReviewerModel || calls[1].Request.Model != unavailableReviewerModel {
+		t.Fatalf("reviewer calls = %+v, want retry on the sole reviewer", calls)
+	}
+	rests, err := c.st.ModelRests(ctx)
+	if err != nil || len(rests) != 0 {
+		t.Fatalf("model rests after generic crash = %+v, err = %v", rests, err)
+	}
+}
+
+func TestCredentialRejectionAcrossRoles(t *testing.T) {
+	for _, role := range []string{"worker", "reviewer"} {
+		t.Run(role, func(t *testing.T) {
+			ctx := context.Background()
+			c := newChainRun(t, nil, chainDefs()[:1])
+			start := time.Now()
+			var elapsed atomic.Int64
+			c.eng.deps.Clock = func() time.Time { return start.Add(time.Duration(elapsed.Load())) }
+			c.addBackend("rejected", 2, false, false, "first", "sibling")
+			c.addBackend("alternate", 2, false, false, "reserve")
+			for _, r := range []string{role, "planner", "coordinator"} {
+				c.candidates("global", "", r, "rejected/first", "rejected/sibling", "alternate/reserve")
+			}
+			c.fake.Script(role, runner.Step{ErrClass: runner.ErrCredentialRejected, Err: errors.New("synthetic-secret"), Reply: "partial synthetic-secret"})
+			c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork})
+			c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+			c.run()
+			waitFor(t, "credential retry passed", func() bool { return c.taskStatus() == model.StatusPassed })
+			calls := c.fake.CallsFor(role)
+			if len(calls) != 2 || calls[0].Request.Backend.Name != "rejected" || calls[1].Request.Backend.Name != "alternate" {
+				t.Fatal("did not switch backends")
+			}
+			atts := c.attempts(0)
+			if len(atts) != 1 {
+				t.Fatal("opened another attempt")
+			}
+			stages, err := c.st.ListAttemptStages(ctx, atts[0].ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var found bool
+			for _, s := range stages {
+				if s.Backend == "rejected" {
+					found = true
+					if s.Outcome != "infra:credential_rejected" || strings.Contains(s.RawOutput, "synthetic-secret") {
+						t.Error("unsafe or incorrect durable stage")
+					}
+				}
+			}
+			if !found {
+				t.Fatal("missing rejected stage")
+			}
+			if role == "reviewer" && len(c.fake.CallsFor("worker")) != 1 {
+				t.Fatal("reran completed worker")
+			}
+			p, err := c.st.GetProject(ctx, c.slug)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{"alternate", "rejected"} {
+				pk, why, err := c.eng.pickCoordinator(ctx, p)
+				if err != nil || why != "" || pk.Backend != want {
+					t.Fatalf("coordinator pick=%v reason=%s err=%v want=%s", pk, why, err, want)
+				}
+				pk, _, why, err = c.eng.pickEffortStage(ctx, p, "planner", nil, "")
+				if err != nil || why != "" || pk.Backend != want {
+					t.Fatalf("planner pick=%v reason=%s err=%v want=%s", pk, why, err, want)
+				}
+				elapsed.Store(int64(time.Hour))
+			}
+		})
+	}
+}
+
+func TestUnavailableWorkerFailsOverWithinBackend(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	now := time.Now().Add(time.Minute)
+	c.eng.deps.Clock = func() time.Time { return now }
+	c.addBackend(unavailableReviewerBackend, 2, false, false, unavailableReviewerModel, alternateReviewerModel)
+	c.candidates("global", "", "worker", unavailableReviewerBackend+"/"+unavailableReviewerModel,
+		unavailableReviewerBackend+"/"+alternateReviewerModel)
+	crash := unavailableReviewerCrash(unavailableReviewerModel)
+	c.fake.Script("worker", crash, crash, runner.Step{Reply: workerOK, Edit: writeWork})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	c.run()
+	waitFor(t, "worker rerouted", func() bool { return len(c.fake.CallsFor("worker")) >= 2 })
+	calls := c.fake.CallsFor("worker")
+	if got := calls[1].Request.Model; got != alternateReviewerModel {
+		t.Fatalf("second worker = %s, want eligible sibling %s", got, alternateReviewerModel)
+	}
+	waitFor(t, "verified work accepted", func() bool { return c.taskStatus() == model.StatusPassed })
+	if attempts := c.attempts(0); len(attempts) != 1 || attempts[0].WorkerModel != alternateReviewerModel {
+		t.Fatalf("expected failover within one attempt, got %+v", attempts)
+	}
+}
+
+func TestUnavailableCoordinatorModelIsAlsoSkippedByPlanner(t *testing.T) {
+	ctx := context.Background()
+	c := newCoordinatorBlocked(t)
+	c.addBackend(unavailableReviewerBackend, 2, false, false, unavailableReviewerModel, alternateReviewerModel)
+	for _, role := range []string{"coordinator", "planner"} {
+		c.candidates("global", "", role, unavailableReviewerBackend+"/"+unavailableReviewerModel,
+			unavailableReviewerBackend+"/"+alternateReviewerModel)
+	}
+	c.fake.Script("coordinator", unavailableReviewerCrash(unavailableReviewerModel))
+	if err := c.eng.CoordinatorTick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "unavailable coordinator", func() bool { return len(doneCoordinator(c)) == 1 })
+	project, err := c.st.GetProject(ctx, c.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	picked, _, reason, err := c.eng.pickEffortStage(ctx, project, "planner", nil, "")
+	if err != nil || reason != "" || picked.Model != alternateReviewerModel {
+		t.Fatalf("planner picked %+v after coordinator crash, reason %q, error %v", picked, reason, err)
+	}
+}
+
+// A replacement repair worker and its reviewer must both receive the current
+// task after historical findings, including when the task was edited between attempts.
+func TestRepairHonorsCurrentCoordinatorGuidance(t *testing.T) {
+	const old = "Restore revision old-111 for the panel."
+	const other = "Keep the independent decode regression covered."
+	const current = "COORDINATOR NOTE (for worker AND reviewer): Preserve revision new-222 and its scroll behavior."
+	defs := chainDefs()[:1]
+	defs[0].Prompt = "Implement the panel. " + old
+	c := newChainRun(t, nil, defs)
+	result, _ := json.Marshal(schema.ReviewOut{
+		Verdict: "repair", Summary: "panel needs repair", RepairPrompt: old,
+		Issues: []schema.Issue{{Severity: "major", Description: other, File: "T1.txt"}},
+	})
+	c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork}, runner.Step{Reply: workerOK, Edit: writeWork})
+	c.fake.Script("reviewer", runner.Step{Reply: string(result)}, runner.Step{Reply: reviewPass})
+	c.runAttempts(1)
+	defs[0].Prompt += "\n\n" + current
+	q, err := c.st.EditTask(context.Background(), "coordinator", c.effort, defs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.st.ApproveQueue(context.Background(), "coordinator", c.effort, q.Hash); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.eng.Runs().RunOne(context.Background(), "coordinator", c.slug); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "replacement repair complete", func() bool { return c.taskStatus() == model.StatusPassed })
+	for _, role := range []string{"worker", "reviewer"} {
+		calls := c.fake.CallsFor(role)
+		if len(calls) != 2 {
+			t.Fatalf("%s calls = %d", role, len(calls))
+		}
+		p := calls[1].Prompt
+		last := strings.LastIndex(p, current)
+		if last < 0 || !strings.Contains(p, "Apply the current task below") || last < strings.LastIndex(p, old) {
+			t.Errorf("%s did not receive the current ruling after superseded guidance", role)
+		}
+		t.Logf("%s prompt bytes=%d; previous scope at %d, latest coordinator edit at %d", role, len(p), strings.LastIndex(p, old), last)
+		if role == "worker" && (!strings.Contains(p, "> "+old) || !strings.Contains(p, other) || last < strings.Index(p, "### Changes so far")) {
+			t.Error("worker repair history, unrelated finding, or final precedence missing")
+		}
+		if strings.Contains(calls[0].Prompt, current) {
+			t.Errorf("first %s unexpectedly had later guidance", role)
+		}
+	}
+}
+
+// Stage stall: a queued stage past stall_minutes raises one attention item that
+// clears when the stage changes.
+func TestH30_QueuedStagePastStallMinutesClearsOnChange(t *testing.T) {
+	old := stallUnit
+	stallUnit = 20 * time.Millisecond
+	t.Cleanup(func() { stallUnit = old })
+
+	h := newHarness(t)
+	h.start()
+	ctx := context.Background()
+
+	repo := t.TempDir()
+	if err := os.MkdirAll(repo+"/.git", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.CreateProject(ctx, "t", store.Project{Slug: "proj", RepoPath: repo, ModelScope: "any"}); err != nil {
+		t.Fatal(err)
+	}
+	ef, err := h.st.CreateEffort(ctx, "t", "proj", "e", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sg, err := h.st.CreateStage(ctx, store.StageSpec{Effort: ef.ID, Role: "plan_reviewer", Backend: "b", Model: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h.eng.deps.Clock = func() time.Time { return time.Now().Add(time.Hour) }
+
+	items, err := h.eng.Attention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, it := range items {
+		if it.Kind == "stalled" && it.Stage == sg.ID {
+			found++
+		}
+	}
+	if found != 1 {
+		t.Fatalf("stage stalled items = %d, want 1: %+v", found, items)
+	}
+
+	// Clearing on change: start the stage, which updates last activity.
+	if err := h.st.StartStage(ctx, sg.ID, "job"); err != nil {
+		t.Fatal(err)
+	}
+	h.eng.deps.Clock = time.Now
+	items, err = h.eng.Attention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items {
+		if it.Kind == "stalled" && it.Stage == sg.ID {
+			t.Fatalf("stage stalled item did not clear on change: %+v", items)
+		}
+	}
+}
+
+// A seat that is busy or resting turns a stage away; the seat is not at fault and neither is the task.
+// The stage is re-picked in the SAME attempt after a short wait: no attempt is abandoned and started
+// over (each restart made a fresh worktree and a fresh stage; 47 of them in one afternoon), and no infra
+// retry is spent, however often the seat says busy.
+func TestBusySeatIsRepickedInTheSameAttemptWithoutAStrike(t *testing.T) {
+	old := seatBusyRepickAfter
+	seatBusyRepickAfter = 10 * time.Millisecond
+	t.Cleanup(func() { seatBusyRepickAfter = old })
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.candidates("global", "", "worker", "gpu/m1")
+	c.candidates("global", "", "reviewer", "gpu/m2")
+	busy := runner.Step{ErrClass: runner.ErrSeatBusy, Err: errors.New("seat fb-1 looks busy; the stage is re-picked later")}
+	c.fake.Script("worker", busy, busy, busy, busy, busy, runner.Step{Reply: workerOK, Edit: writeWork})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	c.run()
+	ctx := context.Background()
+	waitFor(t, "task passed", func() bool { return c.taskStatus() == model.StatusPassed })
+
+	if n := len(c.attempts(0)); n != 1 {
+		t.Fatalf("%d attempts: a busy seat must not abandon the attempt and start another", n)
+	}
+	ss, err := c.st.ListAttemptStages(ctx, c.attempts(0)[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	busyStages := 0
+	for _, s := range ss {
+		if s.Outcome == OutcomeInfraSeatBusy {
+			busyStages++
+		}
+	}
+	if busyStages != 5 {
+		t.Fatalf("%d stages ended infra:seat_busy, want 5 (stages %+v)", busyStages, ss)
+	}
+	if ins, err := c.st.TaskInputs(ctx, c.effort); err != nil || len(ins[0].InfraIDs) != 0 {
+		t.Fatalf("a busy seat spent infra retries %v (%v)", ins[0].InfraIDs, err)
+	}
+}
+
+// A seat in use elsewhere resubmits the stage at once in the same attempt, with no strike.
+func TestSeatInUseResubmitsAtOnceWithoutAStrike(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.candidates("global", "", "worker", "gpu/m1")
+	c.candidates("global", "", "reviewer", "gpu/m2")
+	inUse := runner.Step{ErrClass: runner.ErrSeatInUse, Err: errors.New("seat fb-1 is in use elsewhere")}
+	c.fake.Script("worker", inUse, runner.Step{Reply: workerOK, Edit: writeWork})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	c.run()
+	ctx := context.Background()
+	waitFor(t, "task passed", func() bool { return c.taskStatus() == model.StatusPassed })
+
+	if n := len(c.attempts(0)); n != 1 {
+		t.Fatalf("%d attempts: a seat in use must not abandon the attempt and start another", n)
+	}
+	ss, err := c.st.ListAttemptStages(ctx, c.attempts(0)[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inUseStages := 0
+	for _, s := range ss {
+		if s.Outcome == OutcomeInfraSeatInUse {
+			inUseStages++
+		}
+	}
+	if inUseStages != 1 {
+		t.Fatalf("%d stages ended infra:seat_in_use, want 1 (stages %+v)", inUseStages, ss)
+	}
+	if ins, err := c.st.TaskInputs(ctx, c.effort); err != nil || len(ins[0].InfraIDs) != 0 {
+		t.Fatalf("a seat in use spent infra retries %v (%v)", ins[0].InfraIDs, err)
 	}
 }

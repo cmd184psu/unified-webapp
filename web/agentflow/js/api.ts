@@ -3,6 +3,7 @@
 // ApiError. The typed wrappers below cover the whole /api contract (progress.md,
 // "API contract for the UI"); views only consume them.
 
+import type { Plan } from './workapi.js';
 import { alertDialog } from '@shared';
 
 // ─── Shapes (mirror internal/agentflow/api and model) ───────────────────────
@@ -10,7 +11,54 @@ import { alertDialog } from '@shared';
 export type RunState = 'stopped' | 'running' | 'pausing' | 'paused';
 export type RunOp = 'start' | 'pause' | 'stop' | 'run-one';
 
+export interface PeerBoardNode {
+  peer?: string;
+  name: string;
+  last_ok?: number;
+  stale: boolean;
+  issue?: string;
+  visibility?: {
+    platform: string;
+    architecture: string;
+    capabilities: string[];
+    host?: {
+      sampled_at: number;
+      cores: number;
+      load_1m: number | null;
+      memory_free_bytes: number | null;
+      memory_total_bytes: number | null;
+      memory_method?: string;
+      disk_free_bytes: number | null;
+      disk_total_bytes: number | null;
+      executing_stages: number | null;
+    };
+    capacity: Array<{ name: string; slots: number; running: number | null }>;
+    blocker?: string;
+    projects: Array<{
+      slug: string;
+      efforts: Array<{
+        id: number;
+        title: string;
+        status: string;
+        run_state: string;
+        progress: Record<string, number>;
+        result_state?: string;
+        blockers: Array<{ task?: string; kind: string }>;
+      }>;
+    }>;
+  };
+}
+
+export interface PeerBoardView {
+  local: PeerBoardNode;
+  peers: PeerBoardNode[];
+}
+
 export interface Effort {
+  release?: GitCommands['release'];
+  /** True while something about this effort needs the owner (a halted task, a stalled stage); attention says what. */
+  needs_attention?: boolean;
+  attention?: { project: string; effort: number; task?: string; kind: string; message: string; since: number }[];
   id: number;
   project: string;
   title: string;
@@ -19,22 +67,27 @@ export interface Effort {
   integration_branch: string;
   base_commit: string;
   yolo: boolean;
-  deliberate: boolean;
-  /** Token and stage-time budgets (AT12); 0 or absent means no limit. */
-  budget_tokens?: number;
-  budget_seconds?: number;
-  created: number;
+  deliberate: boolean;	/** Token and stage-time budgets (AT12); 0 or absent means no limit. */
+	budget_tokens?: number;
+	budget_seconds?: number;
+	/** Backlog order; higher starts first (AF-15). */
+	priority?: number;
+	/** Optional git condition such as "branch feature/x contains feature/y" (AF-15). */
+	start_condition?: string;
+	/** Dry-spell warning text, empty when there is none (FR7/D10). */
+	review_dry_spell?: string;
+	created: number;
   updated: number;
 }
 
-/** An effort's usage against its budgets; state is ok, no_new_tasks (from 90%) or exhausted (100%). */
+/** An effort's usage against its budgets, for information; exhausted is over the budget. */
 export interface BudgetView {
   tokens: number;
   seconds: number;
   token_limit: number;
   seconds_limit: number;
   fraction: number;
-  state: 'ok' | 'no_new_tasks' | 'exhausted';
+  state: 'ok' | 'exhausted';
 }
 
 export interface EffortBudgetInput {
@@ -44,6 +97,8 @@ export interface EffortBudgetInput {
 
 export interface EffortPatch extends EffortBudgetInput {
   deliberate?: boolean;
+  priority?: number;
+  start_condition?: string;
 }
 
 export interface DocInfo {
@@ -57,11 +112,34 @@ export interface QueueInfo {
   status: string;
 }
 
+/** One path the cleanup pass could not remove, with the reason (FR7). */
+export interface CleanPlanLeftover {
+  path: string;
+  reason: string;
+}
+
+/** Alias matching the Go type name. */
+export type Leftover = CleanPlanLeftover;
+
+/** What a cleanup pass removed for one effort (FR7/AC7). */
+export interface CleanSummary {
+  effort_id?: number;
+  bytes_freed: number;
+  leftovers?: CleanPlanLeftover[];
+  removed?: string[];
+  mode?: string;
+}
+
 export interface EffortView extends Effort {
   frd: DocInfo;
   plan: DocInfo;
   queue: QueueInfo | null;
   budget?: BudgetView | null;
+  /** What the effort's cleanup pass removed (FR7/AC7); absent until cleaned. */
+  clean_summary?: CleanSummary | null;
+  /** Disk use of this effort's artifacts, and of all efforts, in bytes (FR7). */
+  disk_use?: number;
+  total_disk_use?: number;
 }
 
 /** The stage a running task is in right now (PJ5). */
@@ -71,8 +149,13 @@ export interface WorkItem {
   stage: number;
   role: string;
   backend: string;
+  /** Seat callsign when the running stage is worked by a seat, for a terminal link. */
+  seat?: string;
   model: string;
+  /** The task's latest progress note, when the stage is running. */
+  progress_note?: string;
   state: string;
+  started?: number;
 }
 
 /** A GET /api/projects row: the overview. progress holds "total" plus a count per task status. */
@@ -86,13 +169,28 @@ export interface ProjectView {
   cleanup_enabled?: boolean;
   /** Runner plugins the project opted into, each pinned to an exact version (OA3). */
   plugins?: PluginPin[];
+  /** Host toolchains mounted read-only in the project's sandbox (AF-6); dotnet first. */
+  toolchains?: string[];
+  /** Extra environment for the project's feedback commands (AF-6). */
+  feedback_env?: Record<string, string>;
+  /** Extra environment for worker stages, such as FS3_SAVE (AF-14). */
+  worker_env?: Record<string, string>;
+  /** Run feedback commands on a copy of the worktree (AF-6). */
+  verify_in_copy?: boolean;
+  /** Test projects only: the worker's own family or model may review (the UI warns). */
+  allow_same_family_review?: boolean;
+  /** Branch a new effort starts from (AF-15); empty uses the clone HEAD. */
+  base_branch?: string;
+  release_branch?: string;
+  /** How many efforts of this project may run at once (AF-15). */
+  max_running_efforts?: number;
   created: number;
   updated: number;
   run_state: string;
   remembered_run_state: string;
-  /** Why the system stopped the run ("budget"), else empty. */
-  stop_reason?: string;
   effort: Effort | null;
+  /** Dry-spell warning of the active effort, if any (FR7/D10). */
+  review_dry_spell?: string;
   progress: Record<string, number>;
   current: WorkItem[];
 }
@@ -121,10 +219,20 @@ export interface ProjectInput {
   slug: string;
   repo_path: string;
   model_scope?: string;
+  /** Has AF choose and make the branch for finished work. */
+  set_up?: boolean;
   feedback_cmds?: string[];
   limits?: Record<string, string | number>;
   cleanup_enabled?: boolean;
   plugins?: PluginPin[];
+  toolchains?: string[];
+  feedback_env?: Record<string, string>;
+  worker_env?: Record<string, string>;
+  verify_in_copy?: boolean;
+  allow_same_family_review?: boolean;
+  base_branch?: string;
+  release_branch?: string;
+  max_running_efforts?: number;
 }
 
 /** ProjectPatch: definition_of_done replaces the detected list; null clears the override. */
@@ -142,21 +250,121 @@ export interface LimitsView {
   effective: Record<string, string>;
 }
 
-/** AttentionItem is one thing that stopped on its own and needs the owner (GET /api/attention). */
+/** AttentionItem is an owner action or advisory returned by GET /api/attention. */
 export interface AttentionItem {
   project: string;
   effort: number;
   /** the task key; absent for an item about the whole effort */
   task?: string;
-  kind: 'stalled' | 'draft_failed' | 'plan_halted' | 'compile_halted' | 'task_halted' | 'task_unassignable';
+  /** the backend a metered_cap item is about */
+  backend?: string;
+  kind: 'stalled' | 'draft_failed' | 'plan_halted' | 'compile_halted' | 'task_halted' | 'task_needs_files' | 'task_resolved' | 'task_unassignable' | 'seat_question' | 'seat_silent' | 'seat_blocked' | 'seat_in_use' | 'service_hold' | 'metered_cap'
+    | 'conflicting_guidance' | 'conflicting_guidance_summary' | 'started_from_backlog';
   message: string;
   /** Unix ms, 0 when not known */
   since: number;
+  /** the stage, for a seat stage waiting on the owner */
+  stage?: number;
+  /** task_needs_files: the files the worker asks to be allowed, with its reasons (AF-13) */
+  needs_files?: NeededFile[];
+}
+
+/** NeededFile is a file outside a task's list that its worker could not finish without. */
+export interface NeededFile {
+  path: string;
+  reason: string;
+}
+
+/** SeatNotice is what a seat stage waits on the owner with. */
+export interface SeatNotice {
+  stage: number;
+  kind: 'seat_question' | 'seat_silent' | 'seat_blocked';
+  message: string;
+  since: string;
+  session?: string;
+  attach?: string;
+  /** What a seat_question asks, and the files it asks to change. */
+  question?: string;
+  files?: { path: string; reason?: string }[];
+}
+
+/** SeatTerminalInfo is the metadata behind one terminal sub-tab. */
+export interface SeatTerminalInfo {
+  declared_provider?: string;
+  node: string;
+  callsign: string;
+  kind: string;
+  provider: string;
+  /** The registered tmux target on the owning node. */
+  session?: string;
+  /** The configured queue file, or the <queue_dir>/<seat ID>.md default. */
+  queue_file?: string;
+  /** False for a GUI-only seat: it keeps its existing controls and has no terminal. */
+  terminal: boolean;
+}
+
+/** SeatStage is one open stage worked by a seat (GET /api/seats). */
+export interface SeatStage {
+  stage: number;
+  project: string;
+  effort: number;
+  task?: string;
+  role: string;
+  backend: string;
+  api_type: string;
+  model: string;
+  /** Model family of the stage's model, when the server knows it. */
+  family?: string;
+  /** `tmux attach -t <name>` for a terminal seat; absent for a BotChat seat */
+  attach?: string;
+  waiting?: SeatNotice;
+}
+
+/** ManagedSeat is a seat the owner creates and runs (D1-D7); state is derived. */
+/** SeatLogin is where a seat’s Freebuff sign-in stands: waiting (open url), signed_in (email), failed or none. */
+export interface SeatLogin {
+  state: 'waiting' | 'signed_in' | 'failed' | 'none';
+  url?: string;
+  email?: string;
+}
+
+export interface ManagedSeat {
+  callsign: string;
+  /** Who the seat is signed in as, from the login file of its own home; empty when it has none. */
+  account_email?: string;
+  account_name?: string;
+  node: string;
+  provider: string;
+  command?: string[];
+  workdir?: string;
+  backend: string;
+  profile: string;
+  session: string;
+  desired_state: string;
+  created?: number;
+  updated?: number;
+  state: string;
+  status: string;
+  needs_attention: boolean;
+  terminal: string | boolean;
+  terminal_link: string;
+  terminal_url: string;
+  attach: string;
+  /** Current stage the seat is working, when known. */
+  current_stage?: number | string;
+  current?: string;
+  task?: string;
+  stage?: number;
+  effort?: number;
+  role?: string;
+  started?: number;
 }
 
 export interface Health {
   status: 'ok' | 'degraded';
   opencode: OpenCodeStatus;
+  /** Slugs of projects that let the worker's own family or model review. */
+  same_family_review?: string[];
 }
 
 export interface OpenCodeStatus {
@@ -167,6 +375,8 @@ export interface OpenCodeStatus {
 
 export interface BackendModel {
   model: string;
+  /** Model family label; empty when unset. */
+  family?: string;
   paid: boolean;
   /** Most stages that may run this model at once on its backend; 0 = no limit (PX5). */
   max_concurrent: number;
@@ -181,6 +391,13 @@ export interface BackendModel {
   /** Whether the host says the model supports tool calls, which every role needs (H10); empty or absent = not known. Set by the server. */
   tools?: 'yes' | 'no' | '';
   too_big?: boolean;
+}
+
+/** Family is one entry in the owner's list of model family names (GET /api/families). */
+export interface Family {
+  name: string;
+  created: string;
+  updated: string;
 }
 
 /** The last check of one model (H27): ok when a one-word prompt was answered; class says why not. */
@@ -198,6 +415,23 @@ export interface ModelRest {
   reason: string;
   streak: number;
   since: number;
+}
+
+/** BackendUsage is GET /api/backends/{name}/usage: token spend for the current UTC day/month and the caps (AF-20). */
+export interface BackendUsage {
+  backend: string;
+  metered: boolean;
+  day: string;
+  month: string;
+  day_tokens: number;
+  month_tokens: number;
+  daily_token_cap: number;
+  monthly_token_cap: number;
+  day_resets: number;
+  month_resets: number;
+  at_cap: boolean;
+  cap_resets?: number;
+  cap_window?: string;
 }
 
 export interface ModelCheck {
@@ -253,8 +487,14 @@ export interface Backend {
   name: string;
   host: string;
   api_type: string;
+  /** Program an opencode-type backend runs; empty keeps the global opencode path. */
+  cli_path?: string;
   hosted: boolean;
   paid: boolean;
+  /** Tokens on this backend cost money; its daily/monthly caps apply (AF-20). */
+  metered?: boolean;
+  daily_token_cap?: number;
+  monthly_token_cap?: number;
   slots: number;
   /** Memory one loaded model may use on the host, weights and context cache, in MB; 0 = not set (H15d). */
   memory_budget_mb?: number;
@@ -263,21 +503,37 @@ export interface Backend {
   /** Share of the time the backend may be kept busy, 10 to 100; 100 = no cap (H20). */
   duty_percent?: number;
   retired: boolean;
+  unconfined_verification?: boolean;
   /** True when an API key is stored; the key itself is never sent to the UI. */
   has_key?: boolean;
   models: BackendModel[];
   down_until?: number;
+  down_reason?: string;
   /** Set (unix ms) while the backend is suspended because it stopped answering; it returns when it answers (H8). */
   suspended_since?: number;
 }
 
 /** GET /api/service/restart: a restart waits for running work to end, then the service starts again (H25). */
 export interface RestartView {
-  state: 'idle' | 'draining';
-  plan?: { requested: string; cancel_running: boolean; paused: string[] };
+  /** 'held': the deadline passed and the restart waits in a service hold (AF-10). */
+  state: 'idle' | 'draining' | 'held';
+  plan?: { requested: string; cancel_running: boolean; paused: string[]; wait?: 'hold'; held?: boolean };
   open_stages: number;
   pid: number;
   started: number;
+}
+
+/** GET /api/service/hold: the whole service starts nothing new until the hold is lifted (AF-10). */
+export interface ServiceHoldView {
+  active: boolean;
+  reason?: string;
+  /** Unix ms when the hold was placed. */
+  since?: number;
+  /** The projects the hold paused, started again when it is lifted. */
+  paused?: string[];
+  /** Set when a drain restart ran out of time and became this hold. */
+  restart?: boolean;
+  open_stages: number;
 }
 
 export interface BackendInput {
@@ -286,8 +542,13 @@ export interface BackendInput {
   name: string;
   host: string;
   api_type: string;
+  /** Program an opencode-type backend runs; empty keeps the global opencode path. */
+  cli_path?: string;
   hosted: boolean;
   paid: boolean;
+  metered?: boolean;
+  daily_token_cap?: number;
+  monthly_token_cap?: number;
   slots: number;
   memory_budget_mb: number;
   window_cap_tokens: number;
@@ -312,6 +573,14 @@ export interface BackendResult {
   warnings: string[];
 }
 
+/** BackendSyncPlan is what POST /api/peers/{name}/backends/sync returns: how each backend compares. */
+export interface BackendSyncPlan {
+  create: string[];
+  update: Array<{ name: string; fields_changed: string[] }>;
+  same: string[];
+  skipped: Array<{ name: string; reason: string }>;
+}
+
 export interface Candidate {
   scope: string;
   project?: string;
@@ -325,6 +594,17 @@ export interface Candidate {
 export interface CandidateInput {
   backend: string;
   model: string;
+}
+
+export interface AppendCandidatesInput extends CandidateInput {
+  roles: string[];
+  paid_opt_in: boolean;
+}
+
+export interface AppendCandidatesResult {
+  added: string[];
+  present: string[];
+  skipped: string[];
 }
 
 /** GlobalSettings is GET /api/settings: the limits (numbers or Go durations), opencode_path, verify_slots, backend_cooldown. */
@@ -467,6 +747,7 @@ export interface FRD {
   objective: string;
   context?: string;
   constraints?: string[];
+  toolchains?: string[];
   groups?: FRDGroup[];
   state_model?: unknown;
   requirements: FRDRequirement[];
@@ -477,63 +758,27 @@ export interface FRD {
   planning_spikes?: unknown;
 }
 
-// ─── Plan (mirrors schema.PlanOut and engine.PlanView) ───
+// ─── Plan ───
 
-export interface PlanIssue { description: string; severity: string; file?: string; line?: number }
-
-/** PlanReview is one architect or critic review. */
-export interface PlanReview {
-  revision: number;
-  role: string;
-  round: number;
-  plan_revision: number;
-  stage: number;
-  verdict: string;
-  summary?: string;
-  issues: PlanIssue[];
-}
-
-export interface PlanRound {
-  round: number;
-  reviews: PlanReview[];
-}
-
-export interface PlanDoc {
-  principles: string[];
-  drivers: string[];
-  options: Array<{ name: string; description: string; pros?: string[]; cons?: string[] }>;
-  phases: Array<{ id: string; name: string; tasks_description: string; depends_on?: string[] }>;
-  adr: { decision: string; drivers: string[]; alternatives: string[]; why: string; consequences: string[]; followups: string[] };
+/** OldPlan is a plan as it was written before plans listed their tasks. Such plans can still be read. */
+export interface OldPlan {
+  principles?: string[];
+  drivers?: string[];
+  options?: Array<{ name: string; description: string; pros?: string[]; cons?: string[] }>;
+  phases?: Array<{ id: string; name: string; tasks_description: string; depends_on?: string[] }>;
+  adr?: { decision: string; why: string; alternatives?: string[]; consequences?: string[]; followups?: string[] };
   premortem?: string[];
   test_plan?: string[];
-  round?: number;
-  stage?: number;
-}
-
-/** PlanRounds is GET .../plan/rounds: the reviews grouped by round. */
-export interface PlanRounds {
-  rounds: PlanRound[];
-  revision: number;
-  not_critic_approved: boolean;
-  warnings: string[] | null;
-  waiting?: string;
-}
-
-/** PlanView is GET .../plan: the presented plan revision and the planning state. */
-export interface PlanView {
-  effort: number;
-  status: string;
-  rounds: number;
-  revision: number;
-  plan?: PlanDoc;
-  not_critic_approved: boolean;
-  reviews: PlanReview[];
-  warnings: string[] | null;
-  waiting?: string;
 }
 
 /** GET .../git-commands: what to run to merge a complete effort; commits, diffstat and files are optional extras. */
 export interface GitCommands {
+  release?: {
+    state: 'merged' | 'prepared' | 'blocked' | 'verifying' | 'reviewing';
+    branch: string;
+    candidate?: { base: string; source: string; commit: string };
+    reason?: string;
+  };
   commands: string[];
   branch?: string;
   commits?: Array<{ sha: string; subject: string }>;
@@ -587,6 +832,7 @@ export interface Stage {
   prompt_path: string;
   started: number;
   finished: number;
+  relaxations?: string[];
 }
 
 export interface Attempt {
@@ -608,6 +854,183 @@ export interface Attempt {
 export interface TaskDetail extends TaskView {
   attempt_list: Attempt[];
   progress: string[];
+  /** the resolver's decisions on the task, oldest first (AF-13); absent from older servers */
+  resolutions?: Resolution[];
+}
+
+/** ExternalSeat is a seat the owner runs by hand, as the coordinator module sees it (AF-13). */
+export interface ExternalSeat {
+  declared_provider?: string;
+  callsign: string;
+  session: string;
+  running: boolean;
+  since: string;
+  halt?: string;
+  dead?: boolean;
+  ready: boolean;
+  last_note?: string;
+  last_action?: string;
+  feed: boolean;
+  nudge: boolean;
+  current?: string;
+  queue_file: string;
+  /** Resolved model family label; empty when the seat is unlabeled. */
+  family?: string;
+}
+
+/** SeatTask is one item in the seat task backlog (GET /api/seat-tasks). */
+export interface SeatTask {
+  id: number;
+  title: string;
+  objective: string;
+  eligible_seats: string[];
+  priority: number;
+  /** ready -> fed -> done */
+  state: string;
+}
+
+/** SeatTaskInput is what the backlog form sends to create a seat task. */
+export interface SeatTaskInput {
+  title: string;
+  objective?: string;
+  eligible_seats?: string[];
+  priority?: number;
+}
+
+/** SeatPolicy is the owner's nudge rule for one hand-run seat (AF-16). */
+export interface SeatPolicy {
+  enabled: boolean;
+  trigger: 'idle' | 'queued' | 'both' | string;
+  idle_minutes: number;
+  min_gap_minutes: number;
+  max_per_hour: number;
+  quiet_hours?: string;
+  templates?: string[];
+  paused?: boolean;
+}
+
+/** RemoteSeat is an owning node's sanitized seat view (GET /api/peers/{name}/seats). */
+export interface RemoteSeat {
+  declared_provider?: string;
+  node: string;
+  callsign: string;
+  kind: string;
+  running: boolean;
+  since?: string;
+  halt?: string;
+  dead?: boolean;
+  ready: boolean;
+  last_note?: string;
+  last_action?: string;
+  feed: boolean;
+  nudge: boolean;
+  current?: string;
+  policy: SeatPolicy;
+  /** Just the queue file's basename; the path stays on the owning node. */
+  queue_name?: string;
+  status: string;
+}
+
+/** RemoteSeatNudge is the owning node's delivery receipt. Retry a failed call with the same request_id. */
+export interface RemoteSeatNudge {
+  node: string;
+  callsign: string;
+  request_id: string;
+  status: 'delivered' | 'paused' | 'halted' | 'unavailable' | 'uncertain' | 'failed' | string;
+  delivered: boolean;
+  typed: boolean;
+  replayed?: boolean;
+  detail?: string;
+  at: string;
+}
+
+/** RemoteSeatStage is a seat stage on a peer; it carries no terminal attach command. */
+export interface RemoteSeatStage {
+  stage: number;
+  project: string;
+  effort: number;
+  task?: string;
+  role: string;
+  backend: string;
+  api_type: string;
+  model: string;
+  waiting?: { kind: string; message: string; since: string };
+}
+
+/** SeatInput is what the Seats page sends to register or edit a seat. */
+export interface SeatInput {
+  provider?: string;
+  callsign: string;
+  kind?: string;
+  where?: string;
+  queue_file?: string;
+  policy?: Partial<SeatPolicy>;
+}
+
+/** CoordDecision is one thing a coordinator pass decided. */
+export interface CoordDecision {
+  kind: string;
+  task?: string;
+  seat?: string;
+  detail: string;
+}
+
+/** CoordReport is one coordinator pass. */
+export interface CoordReport {
+  started: string;
+  finished: string;
+  dry: boolean;
+  decisions: CoordDecision[] | null;
+  writes?: string[];
+  error?: string;
+}
+
+/** Review is one branch review requested through POST /api/reviews (AF-14). */
+export interface Review {
+  id: number;
+  project: string;
+  repo_path?: string;
+  branch: string;
+  base?: string;
+  commit?: string;
+  task_id: string;
+  title?: string;
+  objective?: string;
+  acceptance?: string;
+  exclusions?: string;
+  author_model?: string;
+  author_family?: string;
+  state: 'queued' | 'running' | 'done' | 'failed';
+  verify?: unknown;
+  verdict?: 'PASS' | 'CHANGES-REQUESTED' | '';
+  findings?: string;
+  reviewer_backend?: string;
+  reviewer_model?: string;
+  notify_room?: string;
+  notify_prefix?: string;
+  error?: string;
+  created: number;
+  finished?: number;
+}
+
+/** CoordStatus is GET /api/coord. */
+export interface CoordStatus {
+  enabled: boolean;
+  dry_run: boolean;
+  me: string;
+  base: string;
+  last_run: CoordReport | null;
+  watch: CoordDecision[] | null;
+}
+
+/** Resolution is one decision on a task that kept failing: the planner's answer, or that it is held. */
+export interface Resolution {
+  decision: string;
+  reason: string;
+  finding?: string;
+  model?: string;
+  backend?: string;
+  stage?: number;
 }
 
 export interface Invariant {
@@ -661,8 +1084,7 @@ export async function apiFetch<T>(path: string, opts: FetchOptions = {}): Promis
     return fail(new ApiError(0, 'Network error contacting the server: ' + msg), opts.quiet);
   }
   if (resp.status === 401) {
-    window.location.reload();
-    throw new ApiError(401, 'unauthorized');
+    return fail(new ApiError(401, 'Authorization required. Check your sign-in and retry.'), opts.quiet);
   }
   if (!resp.ok) {
     let message = resp.statusText || `HTTP ${resp.status}`;
@@ -695,17 +1117,131 @@ export interface FsDirs {
   dirs: Array<{ name: string; path: string; git: boolean }>;
 }
 
+/** Peer is one paired agentflow node (GET /api/peers); it never carries a key. */
+export interface Peer {
+  name: string;
+  base_url: string;
+  host_header: string;
+  enabled: boolean;
+  protocol: number;
+  remote_build?: string;
+  paired_at?: number;
+  last_seen?: number;
+  last_ok?: number;
+  last_error?: string;
+  delegable?: string[];
+}
+
+export interface PeersView {
+  peers: Peer[];
+}
+
 // ─── Typed endpoints ────────────────────────────────────────────────────────
 
 export const api = {
+  peerBoard: (opts?: FetchOptions) => apiFetch<PeerBoardView>('/api/peer-board', opts),
   // Health and opencode
   health: (o?: FetchOptions): Promise<Health> => get('/api/health', o),
   attention: (o?: FetchOptions): Promise<AttentionItem[]> => get('/api/attention', o),
+  coordStatus: (o?: FetchOptions): Promise<CoordStatus> => get('/api/coord', o),
+  reviews: (project = '', o?: FetchOptions): Promise<Review[]> => get(`/api/reviews${project ? `?project=${enc(project)}` : ''}`, o),
+  review: (id: number, o?: FetchOptions): Promise<Review> => get(`/api/reviews/${id}`, o),
+  coordRun: (dry: boolean): Promise<CoordReport> => send('POST', '/api/coord/run', { dry }),
+  externalSeats: (o?: FetchOptions): Promise<ExternalSeat[]> => get('/api/seats/external', o),
+  seatQueue: (callsign: string): Promise<{ callsign: string; text: string }> => get(`/api/seats/${encodeURIComponent(callsign)}/queue`),
+  nudgeSeat: (callsign: string): Promise<{ nudged: string }> => send('POST', `/api/seats/${encodeURIComponent(callsign)}/nudge`, {}),
+  /** seatTasks lists the backlog; empty filters mean every task. */
+  seatTasks: (state = '', seat = '', o?: FetchOptions): Promise<SeatTask[]> => {
+    const q = new URLSearchParams();
+    if (state) q.set('state', state);
+    if (seat) q.set('seat', seat);
+    const qs = q.toString();
+    return get(`/api/seat-tasks${qs ? `?${qs}` : ''}`, o);
+  },
+  createSeatTask: (task: SeatTaskInput): Promise<SeatTask> => send('POST', '/api/seat-tasks', task),
+  /** setSeatTaskState moves one backlog task: ready -> fed -> done. */
+  setSeatTaskState: (id: number, state: string): Promise<SeatTask> =>
+    send('PATCH', `/api/seat-tasks/${id}`, { state }),
+  /** deleteSeatTask removes one backlog task. */
+  pruneStageHomes: (): Promise<{ pruned: number }> => send('POST', '/api/stages/prune', {}),
+  deleteSeatTask: (id: number): Promise<{ deleted: number }> =>
+    send('DELETE', `/api/seat-tasks/${id}`),
+  // Peer seats (R6): every call runs on the owning node through its paired key.
+  peerSeats: (name: string, o?: FetchOptions): Promise<{ node: string; seats: RemoteSeat[]; provider_editable?: boolean }> =>
+    get(`/api/peers/${encodeURIComponent(name)}/seats`, o),
+  peerSeatSave: (name: string, seat: SeatInput): Promise<RemoteSeat> =>
+    send('PUT', `/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(seat.callsign)}`, seat),
+  peerSeatPatch: (name: string, callsign: string, patch: Partial<SeatInput>): Promise<RemoteSeat> =>
+    send('PATCH', `/api/peers/${enc(name)}/seats/${enc(callsign)}`, patch),
+  peerSeatPause: (name: string, callsign: string, paused: boolean): Promise<RemoteSeat> =>
+    send('POST', `/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/pause`, { paused }),
+  peerSeatQueue: (name: string, callsign: string): Promise<{ callsign: string; text: string }> =>
+    get(`/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/queue`),
+  peerSeatNudge: (name: string, callsign: string, requestID: string): Promise<RemoteSeatNudge> =>
+    send('POST', `/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/nudge`, { request_id: requestID }),
+  peerSeatDelete: (name: string, callsign: string): Promise<{ deleted: string }> =>
+    send('DELETE', `/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}`),
+  peerSeatStages: (name: string, o?: FetchOptions): Promise<{ node: string; stages: RemoteSeatStage[] }> =>
+    get(`/api/peers/${encodeURIComponent(name)}/seat-stages`, o),
+  peerSeatAnswer: (name: string, stage: number, text: string): Promise<{ stage: number; answered: boolean }> =>
+    send('POST', `/api/peers/${encodeURIComponent(name)}/seat-stages/${stage}/answer`, { text }),
+  peerSeatCancel: (name: string, stage: number): Promise<{ stage: number; cancelled: boolean }> =>
+    send('POST', `/api/peers/${encodeURIComponent(name)}/seat-stages/${stage}/cancel`),
+  seats: (o?: FetchOptions): Promise<SeatStage[]> => get('/api/seats', o),
+  // Managed seats (D1-D7)
+  managedSeats: (node = 'local', o?: FetchOptions): Promise<ManagedSeat[]> =>
+    get(`/api/seats/managed${node ? `?node=${enc(node)}` : ''}`, o),
+  listManagedSeats: (node = 'local', o?: FetchOptions): Promise<ManagedSeat[]> =>
+    get(`/api/seats/managed${node ? `?node=${enc(node)}` : ''}`, o),
+  managedSeat: (callsign: string, node = 'local', o?: FetchOptions): Promise<ManagedSeat> =>
+    get(`/api/seats/managed/${enc(callsign)}${node ? `?node=${enc(node)}` : ''}`, o),
+  getManagedSeat: (callsign: string, node = 'local', o?: FetchOptions): Promise<ManagedSeat> =>
+    get(`/api/seats/managed/${enc(callsign)}${node ? `?node=${enc(node)}` : ''}`, o),
+  createManagedSeat: (seat: Partial<ManagedSeat> & { callsign: string }, node = 'local', o?: FetchOptions): Promise<ManagedSeat> =>
+    send('POST', `/api/seats/managed${node ? `?node=${enc(node)}` : ''}`, { ...seat, node }, o),
+  addManagedSeat: (seat: Partial<ManagedSeat> & { callsign: string }, node = 'local', o?: FetchOptions): Promise<ManagedSeat> =>
+    send('POST', `/api/seats/managed${node ? `?node=${enc(node)}` : ''}`, { ...seat, node }, o),
+  updateManagedSeat: (callsign: string, seat: Partial<ManagedSeat>, node = 'local', o?: FetchOptions): Promise<ManagedSeat> =>
+    send('PATCH', `/api/seats/managed/${enc(callsign)}${node ? `?node=${enc(node)}` : ''}`, { ...seat, callsign, node }, o),
+  editManagedSeat: (callsign: string, seat: Partial<ManagedSeat>, node = 'local', o?: FetchOptions): Promise<ManagedSeat> =>
+    send('PATCH', `/api/seats/managed/${enc(callsign)}${node ? `?node=${enc(node)}` : ''}`, { ...seat, callsign, node }, o),
+  patchManagedSeat: (callsign: string, seat: Partial<ManagedSeat>, node = 'local', o?: FetchOptions): Promise<ManagedSeat> =>
+    send('PATCH', `/api/seats/managed/${enc(callsign)}${node ? `?node=${enc(node)}` : ''}`, { ...seat, callsign, node }, o),
+  deleteManagedSeat: (callsign: string, node = 'local', o?: FetchOptions): Promise<void> =>
+    send('DELETE', `/api/seats/managed/${enc(callsign)}${node ? `?node=${enc(node)}` : ''}`, undefined, o),
+  removeManagedSeat: (callsign: string, node = 'local', o?: FetchOptions): Promise<void> =>
+    send('DELETE', `/api/seats/managed/${enc(callsign)}${node ? `?node=${enc(node)}` : ''}`, undefined, o),
+  startManagedSeat: (callsign: string, node = 'local', o?: FetchOptions): Promise<ManagedSeat> =>
+    send('POST', `/api/seats/managed/${enc(callsign)}/start${node ? `?node=${enc(node)}` : ''}`, undefined, o),
+  stopManagedSeat: (callsign: string, node = 'local', o?: FetchOptions): Promise<ManagedSeat> =>
+    send('POST', `/api/seats/managed/${enc(callsign)}/stop${node ? `?node=${enc(node)}` : ''}`, undefined, o),
+  restartManagedSeat: (callsign: string, node = 'local', o?: FetchOptions): Promise<ManagedSeat> =>
+    send('POST', `/api/seats/managed/${enc(callsign)}/restart${node ? `?node=${enc(node)}` : ''}`, undefined, o),
+  /** Gives a stopped seat a new callsign; its backend, session, role-list entries and Freebuff login follow it. */
+  renameManagedSeat: (callsign: string, to: string, node = 'local', o?: FetchOptions): Promise<ManagedSeat> =>
+    send('POST', `/api/seats/managed/${enc(callsign)}/rename${node ? `?node=${enc(node)}` : ''}`, { to, node }, o),
+  /** Starts the seat’s Freebuff login in its own home and returns the URL the person opens. */
+  startSeatLogin: (callsign: string, o?: FetchOptions): Promise<SeatLogin> =>
+    send('POST', `/api/seats/managed/${enc(callsign)}/login`, {}, o),
+  /** Reports on the login in progress; never starts one. */
+  pollSeatLogin: (callsign: string, o?: FetchOptions): Promise<SeatLogin> =>
+    send('POST', `/api/seats/managed/${enc(callsign)}/login`, { poll: true }, o),
+  /** Metadata for the local terminal sub-tab; no terminal bytes are allocated. */
+  seatTerminalInfo: (callsign: string, o?: FetchOptions): Promise<SeatTerminalInfo> =>
+    get(`/api/seats/${encodeURIComponent(callsign)}/terminal/info`, o),
+  /** Metadata for a terminal on a paired owning node. */
+  peerSeatTerminalInfo: (name: string, callsign: string, o?: FetchOptions): Promise<SeatTerminalInfo> =>
+    get(`/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/terminal/info`, o),
+  answerSeat: (stage: number, text: string): Promise<{ stage: number; answered: boolean }> => send('POST', `/api/seats/${stage}/answer`, { text }),
+  cancelSeat: (stage: number): Promise<{ stage: number; cancelled: boolean }> => send('POST', `/api/seats/${stage}/cancel`),
   opencodeVersion: (refresh = false): Promise<OpenCodeStatus> =>
     get(`/api/opencode/version${refresh ? '?refresh=1' : ''}`),
   restartStatus: (o?: FetchOptions): Promise<RestartView> => get('/api/service/restart', o),
   restartService: (cancelRunning: boolean): Promise<RestartView> => send('POST', '/api/service/restart', { cancel_running: cancelRunning }),
   cancelRestart: (): Promise<RestartView> => send('DELETE', '/api/service/restart'),
+  serviceHold: (o?: FetchOptions): Promise<ServiceHoldView> => get('/api/service/hold', o),
+  holdService: (reason: string): Promise<ServiceHoldView> => send('POST', '/api/service/hold', { reason }),
+  liftHold: (): Promise<ServiceHoldView> => send('DELETE', '/api/service/hold'),
 
   fsDirs: (path = ''): Promise<FsDirs> => get(`/api/fs/dirs${path ? `?path=${encodeURIComponent(path)}` : ''}`, { quiet: true }),
 
@@ -726,9 +1262,10 @@ export const api = {
 
   // Backends, candidates, settings
   backends: (): Promise<Backend[]> => get('/api/backends'),
+  backendUsage: (name: string): Promise<BackendUsage> => get(`/api/backends/${enc(name)}/usage`, { quiet: true }),
   createBackend: (b: BackendInput, o?: FetchOptions): Promise<BackendResult> => send('POST', '/api/backends', b, o),
-  probeBackend: (host: string, apiType: string, key = '', backend = ''): Promise<{ models: string[]; contexts?: Record<string, number>; tools?: Record<string, string> }> =>
-    send('POST', '/api/backends/probe', { host, api_type: apiType, api_key: key, backend }, { quiet: true }),
+  probeBackend: (host: string, apiType: string, key = '', backend = '', cliPath = ''): Promise<{ models: string[]; contexts?: Record<string, number>; tools?: Record<string, string> }> =>
+    send('POST', '/api/backends/probe', { host, api_type: apiType, api_key: key, backend, cli_path: cliPath }, { quiet: true }),
   patchBackend: (name: string, b: Partial<BackendInput>, o?: FetchOptions): Promise<BackendResult> =>
     send('PATCH', `/api/backends/${enc(name)}`, b, o),
   retireBackend: (name: string, cancelRunning: boolean): Promise<BackendResult> =>
@@ -745,6 +1282,10 @@ export const api = {
   checkReviewers: (name: string, body: { layers?: string[]; repeats?: number } = {}): Promise<EvalView> => send('POST', `/api/backends/${enc(name)}/evals`, body),
   evalStatus: (name: string): Promise<EvalView> => get(`/api/backends/${enc(name)}/evals`, { quiet: true }),
   candidates: (): Promise<Candidate[]> => get('/api/candidates'),
+  appendCandidates: (body: AppendCandidatesInput, o?: FetchOptions): Promise<AppendCandidatesResult> =>
+    send('POST', '/api/candidates/append', body, o),
+  appendProjectCandidates: (slug: string, body: AppendCandidatesInput, o?: FetchOptions): Promise<AppendCandidatesResult> =>
+    send('POST', `${proj(slug)}/candidates/append`, body, o),
   putCandidates: (role: string, candidates: CandidateInput[], o?: FetchOptions): Promise<Candidate[]> =>
     send('PUT', `/api/candidates/${enc(role)}`, { candidates }, o),
   putProjectCandidates: (slug: string, role: string, candidates: CandidateInput[], o?: FetchOptions): Promise<Candidate[]> =>
@@ -753,6 +1294,21 @@ export const api = {
     send('DELETE', `${proj(slug)}/candidates/${enc(role)}`),
   settings: (): Promise<Settings> => get('/api/settings'),
   putSettings: (s: Settings, o?: FetchOptions): Promise<Settings> => send('PUT', '/api/settings', s, o),
+  peers: (o?: FetchOptions): Promise<PeersView> => get('/api/peers', o),
+  /** newPeerRequestID makes the id a remote nudge retry must reuse. */
+  newPeerRequestID: (): string => {
+    const bytes = new Uint8Array(16);
+    if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
+    else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  },
+  invitePeer: (name: string): Promise<{ code: string; a_url: string }> => send('POST', '/api/peers/invite', { name }),
+  acceptPeer: (p: { a_url: string; code: string; name: string; b_url?: string; host_header?: string }): Promise<unknown> =>
+    send('POST', '/api/peers/accept', p),
+  moveWork: (name: string, body: { request_id: string; project: string; effort?: number; preview: boolean; keep_local?: boolean; pull?: boolean }): Promise<{compatible: boolean} | Array<{effort?: number; status: string; blocker?: string}>> => send('POST', `/api/peers/${enc(name)}/delegate`, body),
+  revokePeer: (name: string): Promise<unknown> => send('DELETE', `/api/peers/${enc(name)}`),
+  syncBackends: (name: string, body: { names?: string[]; include_keys: boolean; dry_run: boolean }, o?: FetchOptions): Promise<BackendSyncPlan> =>
+    send('POST', `/api/peers/${enc(name)}/backends/sync`, body, o),
 
   modelStats: (project = ''): Promise<ModelStat[]> => get(`/api/stats/models${project ? `?project=${enc(project)}` : ''}`),
   strikeHistory: (project = '', limit = 50): Promise<StrikeHistory> =>
@@ -764,8 +1320,21 @@ export const api = {
   importConfig: (config: unknown, apply: boolean): Promise<ImportReport> => send('POST', '/api/config/import', { config, apply }),
   clearStrikes: (backend: string, model: string, role: string): Promise<void> => send('POST', '/api/strikes/clear', { backend, model, role }),
 
+  // Families
+  listFamilies: (o?: FetchOptions): Promise<Family[]> => get('/api/families', o),
+  addFamily: (name: string, o?: FetchOptions): Promise<Family> =>
+    send('POST', '/api/families', { name }, o),
+  renameFamily: (oldName: string, newName: string, o?: FetchOptions): Promise<Family> =>
+    send('PATCH', '/api/families', { old: oldName, new: newName }, o),
+  deleteFamily: (name: string, confirm = false, o?: FetchOptions): Promise<void> =>
+    send('DELETE', '/api/families', { name, confirm }, o),
+
   // Efforts
   efforts: (slug: string): Promise<EffortView[]> => get(`${proj(slug)}/efforts`),
+  backlog: (o?: FetchOptions): Promise<EffortView[]> => get('/api/backlog', o),
+  parkEffort: (slug: string, id: number, priority?: number, startCondition?: string): Promise<EffortView> =>
+    send('POST', `${eff(slug, id)}/park`, { priority, start_condition: startCondition }),
+  unparkEffort: (slug: string, id: number): Promise<EffortView> => send('POST', `${eff(slug, id)}/unpark`),
   effort: (slug: string, id: number): Promise<EffortView> => get(eff(slug, id)),
   createEffort: (slug: string, title: string, deliberate: boolean, o?: FetchOptions, budget?: EffortBudgetInput): Promise<EffortView> =>
     send('POST', `${proj(slug)}/efforts`, { title, deliberate, ...budget }, o),
@@ -774,6 +1343,12 @@ export const api = {
   importFRD: (slug: string, frdJSON: string, o?: FetchOptions): Promise<EffortView> =>
     send('POST', `${proj(slug)}/efforts/import`, frdJSON, o),
   abandonEffort: (slug: string, id: number): Promise<EffortView> => send('POST', `${eff(slug, id)}/abandon`),
+  reviewDrySpell: (slug: string, id: number, action: string): Promise<EffortView> =>
+    send('POST', `${eff(slug, id)}/review-dry-spell`, { action }),
+  reviewDrySpellEffort: (slug: string, id: number, action: string): Promise<EffortView> =>
+    send('POST', `${eff(slug, id)}/review-dry-spell`, { action }),
+  drySpell: (slug: string, id: number, action: string): Promise<EffortView> =>
+    send('POST', `${eff(slug, id)}/review-dry-spell`, { action }),
   setYOLO: (slug: string, id: number, on: boolean, confirm: boolean): Promise<EffortView> =>
     send('POST', `${eff(slug, id)}/yolo`, { on, confirm }),
   yoloInvariants: (): Promise<Invariant[]> => get('/api/yolo/invariants'),
@@ -796,17 +1371,11 @@ export const api = {
   startPart: (slug: string, id: number, n: number, o?: FetchOptions): Promise<EffortView> =>
     send('POST', `${eff(slug, id)}/frd/parts/${n}/start`, undefined, o),
   generatePlan: (slug: string, id: number): Promise<EffortView> => send('POST', `${eff(slug, id)}/plan/generate`),
-  plan: (slug: string, id: number, o?: FetchOptions): Promise<PlanView> => get(`${eff(slug, id)}/plan`, o),
-  putPlan: (slug: string, id: number, plan: PlanDoc, o?: FetchOptions): Promise<DocView<PlanDoc>> =>
-    send('PUT', `${eff(slug, id)}/plan`, plan, o),
-  planRounds: (slug: string, id: number): Promise<PlanRounds> => get(`${eff(slug, id)}/plan/rounds`),
   planRevisions: (slug: string, id: number): Promise<DocView[]> => get(`${eff(slug, id)}/plan/revisions`),
-  planRevision: (slug: string, id: number, n: number): Promise<DocView<PlanDoc>> =>
+  planRevision: (slug: string, id: number, n: number): Promise<DocView<Plan | OldPlan>> =>
     get(`${eff(slug, id)}/plan/revisions/${n}`),
-  approvePlan: (slug: string, id: number): Promise<EffortView> => send('POST', `${eff(slug, id)}/plan/approve`),
 
   // Queue and tasks
-  compile: (slug: string, id: number): Promise<EffortView> => send('POST', `${eff(slug, id)}/compile`),
   queue: (slug: string, id: number, o?: FetchOptions): Promise<QueueView> => get(`${eff(slug, id)}/queue`, o),
   /** gitCommands lists the commands to merge and push a complete effort's branch; agentflow runs none of them (GIT4). */
   gitCommands: (slug: string, id: number, o?: FetchOptions): Promise<GitCommands> => get(`${eff(slug, id)}/git-commands`, o),
@@ -819,8 +1388,11 @@ export const api = {
     send('PUT', `${eff(slug, id)}/tasks/${enc(key)}?approve=true`, def, o),
   retryTask: (slug: string, id: number, key: string, clean: boolean): Promise<TaskDetail> =>
     send('POST', `${eff(slug, id)}/tasks/${enc(key)}/retry`, { clean }),
-  overrideTask: (slug: string, id: number, key: string, reason: string): Promise<TaskDetail> =>
-    send('POST', `${eff(slug, id)}/tasks/${enc(key)}/override`, { reason }),
+  /** allowTaskFiles adds the files a stopped task asked for to its list and retries it in the same worktree (AF-13); no files allows them all. */
+  allowTaskFiles: (slug: string, id: number, key: string, files: string[] = []): Promise<TaskDetail> =>
+    send('POST', `${eff(slug, id)}/tasks/${enc(key)}/allow-files`, { files }),
+  overrideTask: (slug: string, id: number, key: string, reason: string, action?: string): Promise<TaskDetail> =>
+    send('POST', `${eff(slug, id)}/tasks/${enc(key)}/override`, { reason, action }),
 
   // Run control: answers with the project's overview
   run: (slug: string, op: RunOp): Promise<ProjectView> => send('POST', `${proj(slug)}/run/${op}`),
@@ -832,6 +1404,18 @@ export const api = {
 export function exportURL(effort: number, format: 'json' | 'md', doc?: 'frd' | 'plan', revision?: number): string {
   const base = doc ? `/api/efforts/${effort}/${doc}/export` : `/api/efforts/${effort}/export`;
   return `${base}?format=${format}${revision ? `&revision=${revision}` : ''}`;
+}
+
+/** seatTerminalURL is the same-origin WebSocket for a local seat terminal. */
+export function seatTerminalURL(callsign: string): string {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${location.host}/api/seats/${encodeURIComponent(callsign)}/terminal`;
+}
+
+/** peerSeatTerminalURL is the Mac proxy WebSocket for a terminal on a paired node. */
+export function peerSeatTerminalURL(name: string, callsign: string): string {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${location.host}/api/peers/${encodeURIComponent(name)}/seats/${encodeURIComponent(callsign)}/terminal`;
 }
 
 /** stageStreamURL is the SSE proxy for one stage's live output. */

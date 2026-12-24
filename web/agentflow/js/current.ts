@@ -3,7 +3,7 @@
 // tabs agree; by default it is the active effort, else the newest one.
 
 import type { EffortView } from './api.js';
-import { chip, h } from './dom.js';
+import { chip, h, needsAttentionBadge } from './dom.js';
 import { selectInput } from './forms.js';
 import { yoloBadge, yoloControl, type YoloDeps } from './yolo.js';
 
@@ -37,9 +37,9 @@ export function subTabBlock(id: string, ef: EffortView | undefined): string {
     case 'plan':
       return ef.frd.latest > 0 ? '' : 'Available once the FRD is saved';
     case 'queue':
-      return ef.queue || ef.status === 'plan_approved' || ef.status === 'compiling' ? '' : 'Available once the plan is approved';
+      return ef.queue ? '' : 'Available once the plan has passed its review';
     case 'board':
-      return ef.queue?.status === 'approved' ? '' : 'Available once the queue is approved';
+      return ef.queue?.status === 'approved' ? '' : 'Available once the plan has passed its review';
     default:
       return '';
   }
@@ -66,6 +66,7 @@ export function effortBar(
   return h('div', { class: 'console-header' },
     h('span', { class: 'pane-title', text: 'Effort' }), sel,
     current ? chip(current.status) : null,
+    current?.needs_attention ? needsAttentionBadge(current) : null,
     current?.yolo && !yolo ? yoloBadge() : null,
     current && yolo ? yoloControl(slug, current, yolo.deps, yolo.onChanged) : null);
 }

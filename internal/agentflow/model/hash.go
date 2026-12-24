@@ -111,6 +111,47 @@ func QueueHash(tasks []TaskDef) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// TaskHash is the sha256 over the canonical JSON of one task and every task
+// it depends on, directly or transitively. An edit to an unrelated task leaves
+// it unchanged; a change to the task or anything it builds on changes it.
+// An unknown key returns the empty string.
+func TaskHash(tasks []TaskDef, key string) string {
+	byKey := make(map[string]TaskDef, len(tasks))
+	for _, t := range tasks {
+		byKey[t.Key] = t
+	}
+	if _, ok := byKey[key]; !ok {
+		return ""
+	}
+	seen := map[string]bool{}
+	var visit func(string)
+	visit = func(k string) {
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		for _, d := range byKey[k].DependsOn {
+			if _, ok := byKey[d]; ok {
+				visit(d)
+			}
+		}
+	}
+	visit(key)
+	cp := make([]TaskDef, 0, len(seen))
+	for k := range seen {
+		t := byKey[k]
+		t.Acceptance = nonNil(t.Acceptance)
+		t.FilesTouched = nonNil(t.FilesTouched)
+		t.DependsOn = append(nonNil(nil), t.DependsOn...)
+		sort.Strings(t.DependsOn)
+		cp = append(cp, t)
+	}
+	sort.Slice(cp, func(i, j int) bool { return cp[i].Key < cp[j].Key })
+	b, _ := json.Marshal(cp)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
 func nonNil(s []string) []string {
 	if s == nil {
 		return []string{}

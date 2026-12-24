@@ -367,6 +367,14 @@ func TestPushInstructions(t *testing.T) {
 // TestPushOnlyInInstructions enforces the plan's grep: no non-test Go source
 // under internal/agentflow has a "push" string literal (a git argv word). The
 // push command text lives only in gitsvc/instructions.go, as one longer string.
+// The one exception is the coordinator module for the hand-run seats (AF-13):
+// like coordinator.py it pushes a merge that passed its gates to the repository's
+// base branch, and only when coord.json sets push for that repository.
+// The second exception is gitsvc/publish.go (owner decision, GIT4 as revised 2026-11-29: the engine publishes the project's
+// release branch). It pushes only the validated release branch without force, and deletes remote copies of merged branches
+// agentflow itself created or adopted; main, master and agentflow's own namespaces are refused (publish_test.go).
+// The third exception is runner/openaiapi/tools.go: its gitWriteVerbs table lists "push" as a verb the shell
+// tool REFUSES, which is a safety blocklist, not a push.
 func TestPushOnlyInInstructions(t *testing.T) {
 	root := filepath.Join("..")
 	fset := token.NewFileSet()
@@ -383,7 +391,7 @@ func TestPushOnlyInInstructions(t *testing.T) {
 			if !ok || lit.Kind != token.STRING {
 				return true
 			}
-			if lit.Value == `"push"` {
+			if lit.Value == `"push"` && filepath.ToSlash(p) != "../coord/git.go" && filepath.ToSlash(p) != "../gitsvc/publish.go" && filepath.ToSlash(p) != "../runner/openaiapi/tools.go" {
 				t.Errorf("%s: push literal: %s", fset.Position(lit.Pos()), lit.Value)
 			}
 			return true
@@ -472,6 +480,42 @@ func TestMergeWrongIntegrationBranch(t *testing.T) {
 	integ := integration(t, s, repo, head)
 	if _, err := s.Merge(bg, repo, integ.Path, "agentflow/other", t1.Branch); err == nil {
 		t.Fatal("wrong integration branch must be refused")
+	}
+}
+
+// TestMergeArtifactPathsExcluded: an artifact path (resolved via
+// scripts/list-artifacts.mjs) is taken from the integration side, dropped from
+// ConflictError.Files and never blocks a merge.
+func TestMergeArtifactPathsExcluded(t *testing.T) {
+	repo := newRepo(t)
+	write(t, repo, "scripts/list-artifacts.mjs", "process.stdout.write('web/x/js/bundle.js\\n');\n")
+	s, _ := newSvc(t)
+	head, _ := s.Head(bg, repo)
+	integ := integration(t, s, repo, head)
+	mk := func(task, src string) Worktree {
+		wt, err := s.AddTaskWorktree(bg, repo, "p", "e", task, head.Commit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, wt.Path, "web/"+src, "source from "+task+"\n")
+		write(t, wt.Path, "web/x/js/bundle.js", "bundle from "+task+"\n")
+		if _, err := s.CommitAll(bg, repo, wt.Path, "w", Trailers{Task: task, Attempt: 1}); err != nil {
+			t.Fatal(err)
+		}
+		return wt
+	}
+	t1 := mk("t1", "a.ts")
+	t2 := mk("t2", "b.ts")
+	if _, err := s.Merge(bg, repo, integ.Path, integ.Branch, t1.Branch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Merge(bg, repo, integ.Path, integ.Branch, t2.Branch); err != nil {
+		t.Fatalf("second merge: %v", err)
+	}
+	for _, f := range []string{"web/a.ts", "web/b.ts"} {
+		if _, err := os.Stat(filepath.Join(integ.Path, f)); err != nil {
+			t.Fatalf("missing %s: %v", f, err)
+		}
 	}
 }
 

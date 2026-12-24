@@ -187,7 +187,7 @@ func TestB1_LostMergeResetsIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.eng.recordPreMerge(st.ID, StagePayload{Project: c.slug, Effort: c.effort}, before); err != nil {
+	if err := c.eng.recordPreMerge(st.ID, preMerge{Project: c.slug, Effort: c.effort, Commit: before, Branch: branch}); err != nil {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(intWT, "merged.txt"), "x\n")
@@ -236,5 +236,81 @@ func TestB1_ConflictRepairSeesMarkers(t *testing.T) {
 	ef, _ := c.st.GetEffort(context.Background(), c.effort)
 	if got := gitT(t, c.repo, "show", ef.IntegrationBranch+":shared.txt"); got != "resolved" {
 		t.Fatalf("shared.txt on the integration branch = %q", got)
+	}
+}
+
+// goesOn marks the effort as running, as it is when AF is restarted in the middle of a build.
+func (c *chainRun) goesOn() {
+	c.t.Helper()
+	on := model.RunRunning
+	if _, err := c.st.UpdateEffort(context.Background(), "t", c.effort, store.EffortPatch{RunState: &on}); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// loseStage leaves a running stage of the attempt behind, whose job is gone with the previous process.
+func (c *chainRun) loseStage(att int64, role string) {
+	c.t.Helper()
+	ctx := context.Background()
+	st, err := c.st.CreateStage(ctx, store.StageSpec{Attempt: att, Role: role, Backend: "gpu", Model: "m2"})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if err := c.st.StartStage(ctx, st.ID, "job-of-the-previous-process"); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// A restart in the middle of a build costs the review that was cut off, not the work it was about.
+func TestARestartRepeatsOnlyTheReviewItCutOff(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	att := c.openAttempt("worker", "verify")
+	c.loseStage(att.ID, "reviewer")
+	c.goesOn()
+	if err := c.eng.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.eng.Advance(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.attemptOutcome(att.ID); got == model.OutcomeAbandoned {
+		t.Fatal("the finished work was given up")
+	}
+	stages, err := c.st.ListAttemptStages(context.Background(), att.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(stages); n < 4 || stages[3].Role != "reviewer" {
+		t.Fatalf("stages = %+v, want a second review", stages)
+	}
+	if n := len(c.attempts(0)); n != 1 {
+		t.Errorf("attempts = %d, want 1", n)
+	}
+}
+
+// Work that was done when AF was restarted goes on with its next step.
+func TestARestartKeepsWorkThatWasBetweenSteps(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	att := c.openAttempt("worker")
+	c.goesOn()
+	if err := c.eng.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.attemptOutcome(att.ID); got == model.OutcomeAbandoned {
+		t.Fatal("the finished work was given up")
+	}
+}
+
+// A writer that was cut off may have left half a file behind: its attempt is closed as before.
+func TestARestartClosesAnAttemptWhoseWriterWasCutOff(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	att := c.openAttempt()
+	c.loseStage(att.ID, "worker")
+	c.goesOn()
+	if err := c.eng.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.attemptOutcome(att.ID); got != model.OutcomeAbandoned {
+		t.Fatalf("outcome = %q, want abandoned", got)
 	}
 }

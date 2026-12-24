@@ -100,6 +100,8 @@ body {
   margin-bottom: var(--space-4);
 }
 
+.view-mount, .board-detail-slot { display: contents; }
+
 .console-body {
   display: flex;
   align-items: flex-start;
@@ -422,6 +424,102 @@ body {
 @keyframes fadeIn {
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }
+}
+
+/* ── Seat terminal lightbox ─────────────────────────────────────────────────── */
+
+/* The shared modal panel is sized for a form; a terminal takes most of the screen. The workspace is
+   one column -- header, meta line, terminal, send bar -- so the terminal cannot run over anything
+   below it. Padding is zero because the shared terminal panel (.ui-term-*) brings its own. */
+.seat-terminal-lightbox {
+  display: flex;
+  width: min(80rem, calc(100vw - var(--space-8)));
+  max-width: none;
+  height: min(54rem, calc(100vh - var(--space-8)));
+  max-height: none;
+  padding: 0;
+  overflow: hidden;
+}
+
+.seat-terminal-workspace {
+  flex: 1;
+  min-width: 0;
+}
+
+.seat-terminal-tabs {
+  display: flex;
+  gap: var(--space-1);
+  margin-left: var(--space-3);
+}
+
+.seat-terminal-tabs[hidden] {
+  display: none;
+}
+
+.seat-terminal-actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.seat-terminal-meta {
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
+.seat-terminal-notice {
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--text-xs);
+  color: var(--color-warning);
+  background: var(--color-warning-tint);
+}
+
+.seat-terminal-pane {
+  display: flex;
+}
+
+.seat-terminal-host {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.seat-terminal-host[hidden] {
+  display: none;
+}
+
+.seat-terminal-hint {
+  margin: auto;
+  color: var(--color-text-muted);
+}
+
+.seat-terminal-footer {
+  display: flex;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-surface-2);
+  border-top: 1px solid var(--color-border);
+}
+
+.seat-terminal-input {
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-2);
+  background: var(--color-bg);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  font: inherit;
+}
+
+.seat-terminal-input:focus-visible {
+  outline: none;
+  border-color: var(--color-primary);
 }
 
 /* ── Wizard ─────────────────────────────────────────────────────────────────── */
@@ -1297,7 +1395,8 @@ body {
 }
 
 /* Directory picker rows and the repository button. */
-.dir-picker { display: flex; flex-direction: column; gap: var(--space-3); min-width: min(32rem, 80vw); }
+/* As wide as a dialog holds inside its padding. */
+.dir-picker { display: flex; flex-direction: column; gap: var(--space-3); width: min(29rem, calc(100vw - 5rem)); }
 .dir-picker .wizard-list { max-height: 50vh; overflow-y: auto; }
 .dir-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); width: 100%; text-align: left; }
 .repo-pick { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
@@ -1327,6 +1426,24 @@ body {
 .autosave-state[data-state="failed"] { color: var(--color-danger); }
 
 .autosave-holder { display: inline-flex; align-items: center; margin-right: 0.5rem; }
+
+/* The service hold (AF-10): nothing starts while it is set. */
+.nav-hold {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 2px var(--space-2);
+  border: 1px solid var(--color-warning);
+  border-radius: var(--radius-md);
+  background: var(--color-warning-tint);
+  color: var(--color-warning);
+  font-size: var(--text-sm);
+  max-width: 22rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nav-hold[hidden] { display: none; }
 .autosave-mark { color: var(--color-text-muted); font-size: 1.1rem; min-width: 2rem; }
 .autosave-mark[data-state="pending"] { color: var(--color-text); }
 .autosave-mark[data-state="failed"] { color: var(--color-danger); }
@@ -1338,5 +1455,11 @@ body {
 .activity-dot { flex: 0 0 auto; width: 0.6rem; height: 0.6rem; border-radius: 50%; background: var(--color-text-muted); }
 .activity-strip[data-kind="busy"] .activity-dot { background: var(--color-primary); animation: activity-pulse 1.2s ease-in-out infinite; }
 .activity-strip[data-kind="wait"] .activity-dot { background: var(--color-warning); }
+.activity-strip[data-kind="stalled"] .activity-dot { background: var(--color-danger); }
+.activity-strip[data-kind="stalled"] { border-color: var(--color-danger); }
 @keyframes activity-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.7); } }
 @media (prefers-reduced-motion: reduce) { .activity-strip[data-kind="busy"] .activity-dot { animation: none; } }
+
+.peer-visibility { margin-block: var(--space-4); }
+.peer-node-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(22rem, 100%), 1fr)); gap: var(--space-4); }
+.peer-node { border: 1px solid var(--color-border); border-radius: var(--radius-md); padding: var(--space-3); overflow-wrap: anywhere; }

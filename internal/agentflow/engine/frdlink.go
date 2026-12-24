@@ -29,12 +29,7 @@ func (e *Engine) frdSection(ctx context.Context, task model.Task) string {
 	if json.Unmarshal(d.JSON, &f) != nil {
 		return ""
 	}
-	want := map[string]bool{}
-	for _, a := range task.Acceptance {
-		for _, id := range reFRDRef.FindAllString(a, -1) {
-			want[id] = true
-		}
-	}
+	want := citedIDs(task.Acceptance)
 	if len(want) == 0 {
 		return ""
 	}

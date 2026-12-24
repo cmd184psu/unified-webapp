@@ -5,6 +5,7 @@ package agentflow
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,25 +21,29 @@ import (
 
 	"cmd184psu/unified-webapp/internal/agentflow/api"
 	"cmd184psu/unified-webapp/internal/agentflow/botchat"
+	"cmd184psu/unified-webapp/internal/agentflow/dockervm"
 	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/agy"
+	"cmd184psu/unified-webapp/internal/agentflow/runner/botchatseat"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/claude"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/codex"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/grok"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/muse"
+	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
+	"cmd184psu/unified-webapp/internal/agentflow/runner/openaiapi"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/opencode"
+	"cmd184psu/unified-webapp/internal/agentflow/runner/seat"
 	"cmd184psu/unified-webapp/internal/agentflow/sandbox"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
+	issuetrackerdb "cmd184psu/unified-webapp/internal/issuetracker/db"
+	issuetrackermodels "cmd184psu/unified-webapp/internal/issuetracker/models"
+	issuetrackerstore "cmd184psu/unified-webapp/internal/issuetracker/store"
 	"cmd184psu/unified-webapp/internal/platform/config"
 	"cmd184psu/unified-webapp/internal/platform/static"
 	"cmd184psu/unified-webapp/internal/taskmaster/golane"
 )
-
-// goModBind is where the host's Go module cache is mounted read-only inside
-// the feedback sandbox. It sits outside the sandbox HOME, which is reserved.
-const goModBind = "/sandbox/gomod"
 
 // handler is the module's http.Handler. Close stops the engine and closes the
 // database; the dispatcher calls it at shutdown, after the taskmaster engine
@@ -55,27 +61,53 @@ func (h *handler) Close() error {
 	return err
 }
 
+// Hooks lets the composition root mirror inbound peer keys into the platform
+// auth config. SetPeerKey is called with a "sha256:<hex>" hash; DeletePeerKey
+// removes the mirror after revoke or rotation.
+type Hooks struct {
+	SetPeerKey    func(peerName, hash string) error
+	DeletePeerKey func(peerName string) error
+}
+
 // Build returns a ready-to-use http.Handler for the agentflow module. host is
 // the shared taskmaster engine: agentflow registers its lanes on it and owns no
 // worker loop of its own. The returned handler implements io.Closer.
 func Build(cfg config.AgentflowConfig, host golane.Host) (http.Handler, error) {
-	return buildWith(cfg, host, nil)
+	return buildWithHooks(cfg, host, nil, nil)
+}
+
+// BuildWithHooks is Build plus the platform-auth peer-key hooks.
+func BuildWithHooks(cfg config.AgentflowConfig, host golane.Host, hooks *Hooks) (http.Handler, error) {
+	return buildWithHooks(cfg, host, nil, hooks)
 }
 
 // buildWith is the test seam: a non-nil rn replaces the opencode adapter, so
 // tests never start a real agent (TM6).
 func buildWith(cfg config.AgentflowConfig, host golane.Host, rn runner.Runner) (http.Handler, error) {
+	return buildWithHooks(cfg, host, rn, nil)
+}
+
+func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runner, hooks *Hooks) (http.Handler, error) {
 	if host == nil {
 		return nil, errors.New("agentflow: no taskmaster engine")
 	}
 	if cfg.DataDir == "" {
 		return nil, errors.New("agentflow: data_dir is not set")
 	}
+	if len(cfg.UnconfinedVerificationProfiles) != 0 && strings.TrimSpace(cfg.UnconfinedVerificationOwner) == "" {
+		return nil, errors.New("agentflow: unconfined verification profiles require an owner identity")
+	}
 	dataDir, err := filepath.Abs(cfg.DataDir)
 	if err != nil {
 		return nil, fmt.Errorf("agentflow: data_dir %s: %w", cfg.DataDir, err)
 	}
 	if err := os.MkdirAll(dataDir, 0o750); err != nil {
+		return nil, fmt.Errorf("agentflow: data_dir %s: %w", dataDir, err)
+	}
+	// Bound the data directory off from the host Go module: its own go.mod makes
+	// the Go toolchain treat it as a separate module, and a .gitignore keeps
+	// its contents out of project history. Created only when missing.
+	if err := ensureDataDirModuleBoundary(dataDir); err != nil {
 		return nil, fmt.Errorf("agentflow: data_dir %s: %w", dataDir, err)
 	}
 	st, err := store.Open(filepath.Join(dataDir, "agentflow.db"))
@@ -90,23 +122,58 @@ func buildWith(cfg config.AgentflowConfig, host golane.Host, rn runner.Runner) (
 	// One relay speaks for agentflow on BotChat; the dispatcher, which hands stages to agents
 	// through BotChat in dispatch mode, shares its rooms. In any other mode it passes calls through.
 	relay := &botchat.Relay{Store: st}
+	// A docker project needs a container runtime that is up only while work
+	// runs: Colima on macOS, the native daemon on Linux (AF-12).
+	containers := dockervm.New(dockervm.Config{
+		Instance: seat.InstanceID(dataDir),
+		Idle:     envDuration("AGENTFLOW_DOCKER_IDLE", dockervm.DefaultIdle),
+		Logf:     func(format string, args ...any) { log.Printf(format, args...) },
+		Attention: func(msg string) {
+			log.Printf("ATTENTION: %s", msg)
+		},
+	})
 	var dispatcher *botchat.Dispatcher
+	var seatCtl engine.SeatControl
+	var ss *seats
 	if rn == nil {
-		dispatcher = &botchat.Dispatcher{Inner: newRunner(git, st), Store: st, Relay: relay}
+		// Containers a previous process left (a crash, or a kill mid-stage) cannot be adopted:
+		// remove this instance's before anything runs. Never starts the VM.
+		if removed, _ := sandbox.DockerSweep(context.Background(), containers.Instance()); len(removed) > 0 {
+			log.Printf("agentflow: removed %d leftover container(s): %s", len(removed), strings.Join(removed, ", "))
+		}
+		ss = newSeats(dataDir, git, st)
+		seatCtl = ss
+		dispatcher = &botchat.Dispatcher{Inner: newRunner(git, st, ss, containers), Store: st, Relay: relay}
 		rn = dispatcher
 	}
+	// Wire an issue-tracker client so the cleanup path can post a summary and
+	// move the linked issue to done (FR-9).
+	var tracker engine.Tracker
+	var trackerDB *sql.DB
+	itDBPath := filepath.Join(filepath.Dir(dataDir), "issuetracker", "issues.db")
+	if db, err := issuetrackerdb.Open(itDBPath); err == nil {
+		trackerDB = db
+		tracker = &issueTrackerClient{st: issuetrackerstore.New(db), db: db}
+	}
+
 	// The engine exists before the API, so the event hooks reach it through a
 	// pointer set once the API is built (D3). A notice before then is dropped.
 	var events atomic.Pointer[api.API]
 	eng, err := engine.New(engine.Deps{
-		Store:        st,
-		Host:         host,
-		Runner:       rn,
-		DataDir:      dataDir,
-		FreezeConfig: freezeConfig,
-		KeyEnv:       opencode.KeyEnv,
-		Git:          git,
-		Sandbox:      feedbackSandbox(),
+		Store:                          st,
+		Host:                           host,
+		Runner:                         rn,
+		DataDir:                        dataDir,
+		FreezeConfig:                   freezeConfig,
+		KeyEnv:                         opencode.KeyEnv,
+		Git:                            git,
+		Sandbox:                        feedbackSandbox(),
+		GoProxy:                        goProxy(),
+		UnconfinedVerificationProfiles: cfg.UnconfinedVerificationProfiles,
+		Seats:                          seatCtl,
+		Tracker:                        tracker,
+		Containers:                     containers,
+		DockerProxy:                    os.Getenv("AGENTFLOW_DOCKER_PROXY"),
 		PublishRun: func(ev engine.RunEvent) {
 			if a := events.Load(); a != nil {
 				a.PublishRun(ev)
@@ -136,16 +203,47 @@ func buildWith(cfg config.AgentflowConfig, host golane.Host, rn runner.Runner) (
 		return nil, fmt.Errorf("agentflow: start engine: %w", err)
 	}
 
+	coordSvc := newCoord(dataDir, ss, st)
+
+	// Managed seats (D1-D7): adopt any that already exist on disk, then keep
+	// their desired-running sessions alive in the background.
+	seatBackoff := envDuration("AGENTFLOW_SEAT_BACKOFF", 100*time.Millisecond)
+	seatMgr := &api.SeatManager{
+		Store:     st,
+		Mux:       seatMuxFactory(st),
+		Backoff:   seatBackoff,
+		Actor:     "system",
+		SyncLanes: eng.SyncLanes,
+		QueueDir:  filepath.Join(dataDir, "seat-queues"),
+		// Wire the outbound peer key reader so the duplicate-account guard can
+		// query paired peers in production (R8). Mirrors api.readPeerKey.
+		PeerKeyFunc: func(name string) (string, error) {
+			b, err := os.ReadFile(filepath.Join(dataDir, "peers", filepath.Base(name)+".key"))
+			if err != nil {
+				return "", err
+			}
+			return strings.TrimSpace(string(b)), nil
+		},
+	}
+	_ = seatMgr.AdoptExisting(context.Background(), "local")
+
 	mux := http.NewServeMux()
 	a := api.New(api.Deps{
-		Store:             st,
-		Engine:            eng,
-		Git:               git,
-		Version:           rn.Version,
-		BuiltinModels:     builtinModels(rn),
-		BuiltinModelsFor:  builtinModelsFor(rn),
-		Terminate:         terminateHook,
-		SSEMaxSubscribers: cfg.SSEMaxSubscribers,
+		Coord:                       coordSvc,
+		Store:                       st,
+		Engine:                      eng,
+		Git:                         git,
+		Version:                     rn.Version,
+		BuiltinModels:               builtinModels(rn),
+		BuiltinModelsFor:            builtinModelsFor(rn),
+		BuiltinModelsForPath:        builtinModelsForPath(rn),
+		Terminate:                   terminateHook,
+		SSEMaxSubscribers:           cfg.SSEMaxSubscribers,
+		UnconfinedVerificationOwner: cfg.UnconfinedVerificationOwner,
+		DataDir:                     dataDir,
+		PeerKeySink:                 peerKeySink(hooks),
+		PeerKeyDelete:               peerKeyDelete(hooks),
+		SeatManager:                 seatMgr,
 	})
 	a.Register(mux)
 	events.Store(a)
@@ -156,6 +254,9 @@ func buildWith(cfg config.AgentflowConfig, host golane.Host, rn runner.Runner) (
 	// says they support tool calls (H10); best effort, in the background.
 	capCtx, stopCaps := context.WithCancel(context.Background())
 	go a.RefreshCapabilities(capCtx)
+	go containers.Run(capCtx)
+	go a.RunPeerPoller(capCtx)
+	coordSvc.Start(capCtx)
 
 	// What happens in agentflow is posted to BotChat when the botchat settings name a service
 	// and a key file; with them empty the relay idles.
@@ -164,17 +265,64 @@ func buildWith(cfg config.AgentflowConfig, host golane.Host, rn runner.Runner) (
 		defer close(relayDone)
 		relay.Run(capCtx)
 	}()
+	// The owner hears "Agentflow needs attention" when the attention list gains an item.
+	notifyDone := make(chan struct{})
+	go func() {
+		defer close(notifyDone)
+		attentionWatcher(eng, st).Run(capCtx)
+	}()
+	// Paired nodes keep each other current: live status is polled here.
+	peerDone := make(chan struct{})
+	go func() {
+		defer close(peerDone)
+		a.RunPeerPoller(capCtx)
+	}()
+	// Managed seats: keep desired-running sessions alive (restart killed ones).
+	reconcileDone := make(chan struct{})
+	go func() {
+		defer close(reconcileDone)
+		ticker := time.NewTicker(seatBackoff)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-capCtx.Done():
+				return
+			case <-ticker.C:
+				_ = seatMgr.Reconcile(capCtx, "local")
+			}
+		}
+	}()
 
 	log.Printf("agentflow: data %s, static %s", dataDir, cfg.StaticDir)
 	return &handler{Handler: mux, stop: func() error {
 		stopCaps()
+		eng.Close()
 		<-relayDone
+		<-notifyDone
+		<-peerDone
+		<-reconcileDone
 		if dispatcher != nil {
 			dispatcher.Close()
 		}
-		eng.Close()
+		if trackerDB != nil {
+			trackerDB.Close()
+		}
 		return st.Close()
 	}}, nil
+}
+
+func peerKeySink(h *Hooks) func(string, string) error {
+	if h == nil {
+		return nil
+	}
+	return h.SetPeerKey
+}
+
+func peerKeyDelete(h *Hooks) func(string) error {
+	if h == nil {
+		return nil
+	}
+	return h.DeletePeerKey
 }
 
 // freezeConfig renders the stage's opencode configuration (BK5, OC2). The
@@ -190,23 +338,110 @@ func freezeConfig(b engine.FrozenBackend, stageDir string) (string, error) {
 // bwrap sandbox. The binary comes from the opencode_path setting at every run
 // and probe, and API keys are resolved per stage by the engine, so neither
 // needs a restart.
-func newOpencode(git *gitsvc.Service, st *store.Store) *opencode.Adapter {
+func newOpencode(git *gitsvc.Service, st *store.Store, containers *dockervm.Manager) *opencode.Adapter {
 	return &opencode.Adapter{
 		PathFunc: func() string { return resolveOpencode(st) },
-		Command:  opencode.SandboxCommand(gitDirs(git, st)),
+		KiloPath: kiloPath,
+		Command:  opencode.SandboxCommand(gitDirs(git, st), dockerFor(git, st, containers)),
 	}
 }
 
-// newRunner routes backends of api type "grok", "codex", "claude", "muse" and "agy" to their CLI runners and
-// every other backend to opencode.
-func newRunner(git *gitsvc.Service, st *store.Store) runner.Runner {
+// newOpenAIAPI builds the direct chat-completions runner for openai_compatible backends: no agent
+// program, the role prompts opencode uses, and shell commands in the same sandbox.
+func newOpenAIAPI(git *gitsvc.Service, st *store.Store, containers *dockervm.Manager) *openaiapi.Adapter {
+	return &openaiapi.Adapter{
+		KeyEnv: opencode.KeyEnv,
+		Prompt: opencode.AgentPrompt,
+		Exec:   shellExec(gitDirs(git, st), dockerFor(git, st, containers)),
+	}
+}
+
+// newRunner routes backends of api type "grok", "codex", "claude", "muse" and "agy" to their CLI runners,
+// "openai_compatible" and "ollama" to the direct chat-completions runner, and every other backend to opencode; api type
+// "kilo" is an opencode fork that the same adapter runs with its own binary.
+func newRunner(git *gitsvc.Service, st *store.Store, ss *seats, containers *dockervm.Manager) runner.Runner {
+	direct := newOpenAIAPI(git, st, containers)
 	return &runner.Mux{
-		Default: newOpencode(git, st),
+		Default: newOpencode(git, st, containers),
 		ByType: map[string]runner.Runner{
+			openaiapi.APIType: direct, openaiapi.OllamaAPIType: direct,
 			grok.APIType: &grok.Adapter{}, codex.APIType: &codex.Adapter{},
 			claude.APIType: &claude.Adapter{}, muse.APIType: &muse.Adapter{}, agy.APIType: &agy.Adapter{},
+			// A seat costs no tokens: the stage waits for its callsign to report on BotChat,
+			// or for the interactive program agentflow runs in a terminal session.
+			botchatseat.APIType: ss.chat,
+			seat.APIType:        ss.term,
 		},
 	}
+}
+
+// dockerFor maps a model stage's worktree to its project's container (AF-12).
+// A host project, or a stage outside every project, keeps the host sandbox.
+func dockerFor(git *gitsvc.Service, st *store.Store, containers *dockervm.Manager) opencode.DockerFor {
+	return func(req runner.Request) (*sandbox.Docker, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		wd, err := filepath.EvalSymlinks(req.Workdir)
+		if err != nil {
+			return nil, fmt.Errorf("agentflow: workdir: %w", err)
+		}
+		var p store.Project
+		found := false
+		if rel, relErr := filepath.Rel(git.WorktreeRoot(), wd); relErr == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+			slug, _, _ := strings.Cut(rel, string(filepath.Separator))
+			if p, err = st.GetProject(ctx, slug); err != nil {
+				return nil, err
+			}
+			found = true
+		} else if ps, err := st.ListProjects(ctx); err != nil {
+			return nil, err
+		} else {
+			for _, cand := range ps {
+				if resolved, err := filepath.EvalSymlinks(cand.RepoPath); err == nil && resolved == wd {
+					p, found = cand, true
+					break
+				}
+			}
+		}
+		if !found || p.Sandbox != "docker" {
+			return nil, nil
+		}
+		name := sandbox.ContainerName(p.Slug, 0, 0, "stage-"+filepath.Base(req.StageDir))
+		d, err := sandbox.NewDocker(p.DockerImage, p.DockerNetwork, p.DockerSELinux,
+			os.Getenv("AGENTFLOW_DOCKER_PROXY"), name, sandbox.HostUser(), p.DockerMounts)
+		if err != nil {
+			return nil, fmt.Errorf("project %s: %w", p.Slug, err)
+		}
+		// A macOS host's runner binary cannot run in a Linux container; the
+		// image must carry one and name it here.
+		d.Runner = os.Getenv("AGENTFLOW_DOCKER_RUNNER")
+		if containers != nil {
+			d.Shared = containers.SharedPaths()
+			d.Instance = containers.Instance()
+			// Refuse before booting the VM: the rest of the mounts are checked when the
+			// command is built.
+			for _, path := range []string{wd, filepath.Join(req.StageDir, "home")} {
+				if r, err := filepath.EvalSymlinks(path); err == nil && !sandbox.SharedWith(r, d.Shared) {
+					return nil, fmt.Errorf("project %s: %s is not shared with the docker VM; add it to the VM's mounts", p.Slug, r)
+				}
+			}
+			if err := containers.Ensure(ctx); err != nil {
+				return nil, err
+			}
+		}
+		return d, nil
+	}
+}
+
+// envDuration reads a duration override from the environment, falling back to
+// def when it is unset or malformed.
+func envDuration(key string, def time.Duration) time.Duration {
+	if v := os.Getenv(key); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			return d
+		}
+	}
+	return def
 }
 
 // resolveOpencode reads the opencode_path setting now. The default value
@@ -223,6 +458,20 @@ func resolveOpencode(st *store.Store) string {
 // defaultOpencodePath is the seeded opencode_path: not a path to use but the
 // request to find the binary.
 const defaultOpencodePath = "opencode"
+
+// kiloPath finds the Kilo CLI: the Homebrew install first, then PATH. The
+// adapter only uses it for a backend whose api type is kilo and whose own
+// cli_path is empty.
+func kiloPath() string {
+	def := "/opt/homebrew/bin/kilo"
+	if isExecutable(def) {
+		return def
+	}
+	if p, err := exec.LookPath("kilo"); err == nil {
+		return p
+	}
+	return def
+}
 
 // opencodePath finds the real opencode binary (spike S0): ~/.opencode/bin, then
 // PATH. The HOME-relative shim under ~/.agents fails once HOME is replaced, so
@@ -289,8 +538,8 @@ func gitDirs(git *gitsvc.Service, st *store.Store) opencode.GitDirs {
 func feedbackSandbox() sandbox.Spec {
 	var spec sandbox.Spec
 	if mc := goModCache(); mc != "" {
-		spec.ExtraROBinds = []sandbox.Bind{{Src: mc, Dst: goModBind}}
-		spec.Env = map[string]string{"GOMODCACHE": goModBind, "GOPROXY": "off"}
+		spec.ExtraROBinds = []sandbox.Bind{{Src: mc, Dst: sandbox.GoModules}}
+		spec.Env = map[string]string{"GOMODCACHE": sandbox.GoModules, "GOPROXY": "off"}
 	}
 	if p, err := exec.LookPath("go"); err == nil {
 		if dir := filepath.Dir(p); strings.HasPrefix(dir, "/usr/") {
@@ -299,6 +548,24 @@ func feedbackSandbox() sandbox.Spec {
 	}
 	return spec
 }
+
+// goProxy is the machine's own choice of Go proxies, without "direct": a library a model names is never
+// cloned from an address of its choosing. It is empty when Go is not installed or has no proxy.
+func goProxy() string {
+	out, err := exec.Command("go", "env", "GOPROXY").Output()
+	if err != nil {
+		return ""
+	}
+	var proxies []string
+	for _, p := range strings.FieldsFunc(strings.TrimSpace(string(out)), isProxySeparator) {
+		if p != "direct" && p != "off" {
+			proxies = append(proxies, p)
+		}
+	}
+	return strings.Join(proxies, ",")
+}
+
+func isProxySeparator(r rune) bool { return r == ',' || r == '|' }
 
 // goModCache returns the host's module cache directory, or "" if it has none.
 func goModCache() string {
@@ -327,6 +594,17 @@ func builtinModelsFor(rn runner.Runner) func(context.Context, string) ([]string,
 	return nil
 }
 
+// builtinModelsForPath lists a runner's own models with a backend's CLI path,
+// when the runner can use one.
+func builtinModelsForPath(rn runner.Runner) func(context.Context, string, string) ([]string, error) {
+	if m, ok := rn.(interface {
+		BuiltinModelsForPath(context.Context, string, string) ([]string, error)
+	}); ok {
+		return m.BuiltinModelsForPath
+	}
+	return nil
+}
+
 // builtinModels is the runner's list of opencode's own models, when it has one.
 func builtinModels(rn runner.Runner) func(context.Context) ([]string, error) {
 	if b, ok := rn.(interface {
@@ -337,6 +615,63 @@ func builtinModels(rn runner.Runner) func(context.Context) ([]string, error) {
 	return nil
 }
 
+// ensureDataDirModuleBoundary creates, if missing, the files that separate the
+// data directory from the host Go module: a go.mod declaring its own module
+// (so `go list ./...` at the repo root does not descend into it) and a
+// .gitignore that keeps its contents out of project history.
+func ensureDataDirModuleBoundary(dataDir string) error {
+	goMod := filepath.Join(dataDir, "go.mod")
+	if _, err := os.Stat(goMod); err != nil {
+		if !os.IsNotExist(err) {
+			return err
+		}
+		goLine := "go 1.26.2"
+		if bi, ok := debug.ReadBuildInfo(); ok && bi.GoVersion != "" {
+			goLine = "go " + strings.TrimPrefix(bi.GoVersion, "go")
+		}
+		content := "module agentflow-data\n\n" + goLine + "\n"
+		if err := os.WriteFile(goMod, []byte(content), 0o644); err != nil {
+			return err
+		}
+	}
+	gitignore := filepath.Join(dataDir, ".gitignore")
+	if _, err := os.Stat(gitignore); err != nil {
+		if !os.IsNotExist(err) {
+			return err
+		}
+		if err := os.WriteFile(gitignore, []byte("*\n"), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// seatMuxFactory builds the multiplexer factory handed to the SeatManager. It reads
+// the seat_mux setting per call, so a change needs no restart. Tests may override it.
+var seatMuxFactory = func(st *store.Store) func(context.Context) (mux.Multiplexer, error) {
+	return func(ctx context.Context) (mux.Multiplexer, error) {
+		if st == nil {
+			return mux.New("")
+		}
+		set, err := st.GetSettings(ctx)
+		if err != nil {
+			return mux.New("")
+		}
+		return mux.New(set.SeatMux)
+	}
+}
+
+// SetSeatMuxFactoryForTest overrides the seat multiplexer factory for tests.
+func SetSeatMuxFactoryForTest(f func(*store.Store) func(context.Context) (mux.Multiplexer, error)) {
+	if f == nil {
+		seatMuxFactory = func(st *store.Store) func(context.Context) (mux.Multiplexer, error) {
+			return func(ctx context.Context) (mux.Multiplexer, error) { return mux.New("") }
+		}
+		return
+	}
+	seatMuxFactory = f
+}
+
 // terminateHook replaces how a service restart ends the process; nil keeps the
 // default (SIGTERM to this process, which the supervisor answers by starting it
 // again). Tests that call the restart route set it so they do not end the test.
@@ -344,3 +679,41 @@ var terminateHook func()
 
 // SetTerminateForTest sets the restart hook for tests.
 func SetTerminateForTest(f func()) { terminateHook = f }
+
+// issueTrackerClient is a minimal in-process client over the issue tracker's
+// store, used to post an effort summary (as an appended note on the issue) and
+// to move the linked issue to done.
+type issueTrackerClient struct {
+	st *issuetrackerstore.Store
+	db *sql.DB
+}
+
+func (c *issueTrackerClient) Comment(ctx context.Context, issue, body string) error {
+	if c == nil || c.st == nil || strings.TrimSpace(issue) == "" {
+		return nil
+	}
+	it, err := c.st.GetIssueByIdentifier(issue)
+	if err != nil {
+		return err
+	}
+	desc := it.Description
+	if strings.TrimSpace(desc) != "" {
+		desc += "\n\n"
+	}
+	desc += body
+	_, err = c.st.UpdateIssue(it.ID, issuetrackerstore.IssueInput{Description: &desc})
+	return err
+}
+
+func (c *issueTrackerClient) Done(ctx context.Context, issue string) error {
+	if c == nil || c.st == nil || strings.TrimSpace(issue) == "" {
+		return nil
+	}
+	it, err := c.st.GetIssueByIdentifier(issue)
+	if err != nil {
+		return err
+	}
+	state := issuetrackermodels.StateCompleted
+	_, err = c.st.UpdateIssue(it.ID, issuetrackerstore.IssueInput{State: &state})
+	return err
+}

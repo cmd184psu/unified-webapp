@@ -31,3 +31,11 @@ func setupProcessGroup(cmd *exec.Cmd) {
 		return err
 	}
 }
+
+// EndLeftovers ends the programs a finished command left running in the background. They are in the
+// command's process group. When there are none, there is no such group and nothing happens.
+func EndLeftovers(cmd *exec.Cmd) {
+	if cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+}

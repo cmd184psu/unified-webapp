@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
@@ -23,6 +25,10 @@ const (
 	infraBackoffBase = 10 * time.Second
 	infraBackoffCap  = 5 * time.Minute
 )
+
+// seatBusyRepickAfter is how long a stage turned away by a busy or resting seat waits before it
+// is submitted again (a variable so a test can shorten it).
+var seatBusyRepickAfter = 20 * time.Second
 
 // limitsFor is the effective limits the task status is derived with. The
 // dispatcher, the effort completion check and the failure policy must all use
@@ -53,29 +59,26 @@ func infraBackoff(strikes int) time.Duration {
 // repair (or a halted status) and the dispatcher takes it from there, honoring
 // the project's run state.
 func (e *Engine) failAttempt(ctx context.Context, c *chain, f Failure) error {
+	if handled, err := e.followUp(ctx, c, f); handled || err != nil {
+		return err
+	}
 	outcome, fp, result := model.OutcomeFailed, "", "failed ("+string(f.Kind)+")"
 	switch f.Kind {
 	case FailBlocked:
-		if f.Stage.Role == "worker" && !e.blockedBefore(ctx, c) {
-			// A first claim of being blocked is often a weak model's mistake (an invented
-			// path, a missing file that exists): another model gets the task before the
-			// owner is asked (H12). It is a failed attempt with its own fingerprint.
-			fp, result = "blocked", "claimed to be blocked; another model will check"
-		} else {
-			outcome, result = model.OutcomeBlocked, "blocked"
-		}
+		// Another model tries first; the same claim twice goes to the planner (T5). Nobody is asked (T1).
+		fp, result = string(FailBlocked), "said it could not go on: "+clip(blockedReason(f.Stage), maxEntryDetail)
 	case FailViolation:
 		outcome, result = model.OutcomePolicyViolation, "broke the git policy (reverted)"
 	default:
 		fp = fingerprintOf(f)
+		if f.Kind == FailReview {
+			if prev := e.repeatedReview(ctx, c, f.Stage); prev != "" {
+				fp = prev // the same finding again, in other words
+			}
+		}
 	}
 	if err := e.appendProgress(ctx, c, result); err != nil {
 		return err
-	}
-	if outcome == model.OutcomeBlocked {
-		if err := e.deps.Store.SetWaitingReason(ctx, c.task.ID, blockedReason(f.Stage)); err != nil {
-			return err
-		}
 	}
 	if err := e.deps.Store.FinishAttempt(ctx, c.att.ID, outcome, fp, c.reviewerModel()); err != nil {
 		if errors.Is(err, store.ErrConflict) {
@@ -83,15 +86,25 @@ func (e *Engine) failAttempt(ctx context.Context, c *chain, f Failure) error {
 		}
 		return err
 	}
+	// AF-17 auto-replan: a blocked task whose reason quotes an FRD constraint it
+	// cannot satisfy becomes one attention item instead of retrying.
+	if f.Kind == FailBlocked && e.blockedBefore(ctx, c) && e.autoReplan(ctx, c.proj.Slug) {
+		reason := blockedReason(f.Stage)
+		if frd, _, err := e.effortFRD(ctx, c.eff.ID); err == nil {
+			if q := contradictionQuote(reason, frd); q != "" {
+				_ = e.noteEffort(ctx, SystemActor, "auto_replan", c.eff.ID, map[string]any{"task": c.task.Key, "quote": q})
+			}
+		}
+	}
 	return e.explainHalt(ctx, c)
 }
 
 // blockedBefore says the attempt before this one already ended with a worker's
-// claim of being blocked, so a second claim goes to the owner.
+// claim of being blocked.
 func (e *Engine) blockedBefore(ctx context.Context, c *chain) bool {
 	atts, err := e.deps.Store.ListAttempts(ctx, c.task.ID)
 	if err != nil {
-		return true // cannot tell: do not hide a block from the owner
+		return false
 	}
 	for _, a := range atts {
 		if a.N == c.att.N-1 {
@@ -113,6 +126,19 @@ func (e *Engine) explainHalt(ctx context.Context, c *chain) error {
 	status, err := e.deps.Store.TaskStatuses(ctx, c.eff.ID, lim)
 	if err != nil {
 		return err
+	}
+	// A task parked in needs repair (for example a refused merge that dropped
+	// lines) already carries its own reason; do not overwrite it with a generic
+	// halt message.
+	task, terr := e.deps.Store.GetTask(ctx, c.task.ID)
+	if terr == nil && task.NeedsRepairReason != "" && status[c.task.Key] == model.StatusNeedsAttention {
+		if err := e.deps.Store.SetWaitingReason(ctx, c.task.ID, task.NeedsRepairReason); err != nil {
+			return err
+		}
+		if st := status[c.task.Key]; st == model.StatusStuck || st == model.StatusExhausted {
+			return e.yoloRetry(ctx, c)
+		}
+		return nil
 	}
 	var reason string
 	switch status[c.task.Key] {
@@ -144,6 +170,12 @@ func (e *Engine) explainHalt(ctx context.Context, c *chain) error {
 // attempt. A stage rerouted off a retired backend (infra:rerouted) counts
 // nothing either and is submitted again at once. It reports whether it changed anything.
 func (e *Engine) handleInfra(ctx context.Context, c *chain, last model.Stage) (bool, error) {
+	if !e.autoRetry(ctx, c.proj.Slug) {
+		return true, e.haltInfra(ctx, c, last, 0, 0)
+	}
+	if last.Outcome == OutcomeInfraLost && repeatable(last.Role) {
+		return true, e.resubmit(ctx, c, last) // a restart cut it off: no strike and no backoff
+	}
 	if last.Outcome == OutcomeInfraCancel || last.Outcome == OutcomeInfraLost {
 		return false, nil
 	}
@@ -151,12 +183,27 @@ func (e *Engine) handleInfra(ctx context.Context, c *chain, last model.Stage) (b
 		// Its backend was retired: not a failure, so no strike and no backoff.
 		return true, e.resubmit(ctx, c, last)
 	}
-	if last.Outcome == OutcomeInfraRateLimit {
+	if last.Outcome == OutcomeInfraSeatBusy {
+		// A busy or resting seat is nobody's fault and not the task's: no strike, and the attempt
+		// is kept (a cancel would abandon it and start a fresh one). The stage is submitted again
+		// after a short wait.
+		due := time.UnixMilli(last.Finished).Add(seatBusyRepickAfter)
+		if wait := due.Sub(e.deps.Clock()); wait > 0 {
+			e.advanceAfter(last.ID, wait)
+			return false, nil
+		}
+		return true, e.resubmit(ctx, c, last)
+	}
+	if last.Outcome == OutcomeInfraSeatInUse {
+		// In use elsewhere is nobody's fault: no strike, and the stage is resubmitted at once.
+		return true, e.resubmit(ctx, c, last)
+	}
+	if last.Outcome == OutcomeInfraRateLimit || last.Outcome == OutcomeInfraUsageTapped {
 		// A rate limit is nobody's fault and not the task's: the model is resting (noteRest),
 		// so the stage goes to another model, or waits for one, and no strike is spent.
 		return true, e.resubmit(ctx, c, last)
 	}
-	if last.Outcome == OutcomeInfraUnreachable {
+	if last.Outcome == OutcomeInfraUnreachable || last.Outcome == OutcomeInfraCredential {
 		// A host that does not answer is nobody's fault and not the task's:
 		// no strike, no backoff and no halt (H8). The backend is suspended
 		// until it answers, and the stage goes to another backend, or waits.
@@ -226,6 +273,11 @@ func (e *Engine) handleInfra(ctx context.Context, c *chain, last model.Stage) (b
 		e.advanceAfter(last.ID, wait)
 		return false, nil
 	}
+	if last.Role == "reviewer" || last.Role == "worker" {
+		// A waiting candidate spends nothing. Queuing its successor also records
+		// the strike, so a restart cannot separate these two writes.
+		return e.resubmitModel(ctx, c, last, true)
+	}
 	if err := e.resubmit(ctx, c, last); err != nil {
 		return false, err
 	}
@@ -273,26 +325,69 @@ func (e *Engine) haltInfra(ctx context.Context, c *chain, last model.Stage, stri
 func (e *Engine) resubmit(ctx context.Context, c *chain, last model.Stage) error {
 	switch last.Role {
 	case "verify":
-		return e.submit(ctx, c, VerifyLane, "verify", verifyBackend, "", last.QueueHash)
+		return e.submitVerify(ctx, c, last)
 	case "merge":
-		return e.submit(ctx, c, MergeLane, "merge", mergeBackend, "", last.QueueHash)
+		return e.submitMerge(ctx, c, last)
+	case "merger":
+		// A crashed merger is retried from the merger candidate list, never
+		// from the worker list the generic path below would pick.
+		return e.resubmitMerger(ctx, c, last)
 	}
-	pick := func(avoid string, skipModel bool) (Pick, string, error) {
+	_, err := e.resubmitModel(ctx, c, last, false)
+	return err
+}
+
+// skipQueueSeats takes every terminal seat out of the pick when one of them was the backend that
+// found the task too big: they all read a task the same way, so another one is no help.
+func skipQueueSeats(v *view, failed string) {
+	const seatType = "freebuff_seat"
+	wasSeat := false
+	for _, b := range v.snap.Backends {
+		wasSeat = wasSeat || b.Name == failed && b.APIType == seatType
+	}
+	if !wasSeat {
+		return
+	}
+	for _, b := range v.snap.Backends {
+		if b.APIType == seatType {
+			v.down[b.Name] = true
+		}
+	}
+}
+
+// failedBackends are the backends a retry of last stays away from: the one that just failed,
+// then every other one that has failed this role in this attempt. A cancel is not a failure of
+// the backend, so an earlier one does not count; the last stage's backend is always listed.
+func failedBackends(stages []model.Stage, last model.Stage) []string {
+	failed := []string{last.Backend}
+	for _, st := range stages {
+		if st.Role == last.Role && strings.HasPrefix(st.Outcome, "infra:") && st.Outcome != OutcomeInfraCancel &&
+			!slices.Contains(failed, st.Backend) {
+			failed = append(failed, st.Backend)
+		}
+	}
+	return failed
+}
+
+// resubmitModel reports whether an eligible candidate was admitted.
+func (e *Engine) resubmitModel(ctx context.Context, c *chain, last model.Stage, charge bool) (bool, error) {
+	pick := func(avoid []string, skipModel bool) (Pick, string, error) {
 		v, err := e.newView(ctx)
 		if err != nil {
 			return Pick{}, "", err
 		}
-		if avoid != "" {
-			v.down[avoid] = true // like a backend in cooldown: try the others first
+		for _, name := range avoid {
+			if name != "" {
+				v.down[name] = true // like a backend in cooldown: try the others first
+			}
+		}
+		if last.Outcome == OutcomeInfraContext {
+			skipQueueSeats(v, last.Backend)
 		}
 		unusable := last.Outcome == OutcomeInfraUnparseable || last.Outcome == OutcomeInfraContext ||
 			last.Outcome == OutcomeInfraTimeout // a model that stalled
 		if skipModel && unusable && last.Model != "" {
 			v.avoid = map[string]bool{last.Model: true} // an unreadable or stalled reply: another model, not another try of the same one
-		}
-		sticky, err := e.stickyReviewer(ctx, c.task)
-		if err != nil {
-			return Pick{}, "", err
 		}
 		if last.Role == "reviewer" && skipModel {
 			for _, st := range c.stages { // a panel member that failed is replaced by a model that has not yet passed
@@ -305,38 +400,59 @@ func (e *Engine) resubmit(ctx context.Context, c *chain, last model.Stage) error
 			}
 		}
 		if last.Role == "reviewer" {
-			pk, why := reviewerFor(v, c.proj, sticky, c.workerModel(), true)
+			pk, why := reviewerFor(v, c.proj, c.writer(), true)
 			return pk, why, nil
 		}
 		e.needFor(v, c.proj, c.task)
-		pk, why := pickWorker(v, c.proj, sticky, nil, 0)
+		pk, why := pickWorker(v, c.proj, nil, 0, e.workerRequirements(c.proj.Slug, c.eff.ID, c.task))
 		return pk, why, nil
 	}
-	pk, why, err := pick(last.Backend, true)
-	if err == nil && why != "" {
-		pk, why, err = pick("", true) // nowhere else to go: try the same backend again
+	failed := failedBackends(c.stages, last)
+	pk, why, err := pick(failed, true)
+	if err == nil && why != "" && len(failed) > 1 {
+		pk, why, err = pick([]string{last.Backend}, true) // only failed ones left: avoid just the last
 	}
 	if err == nil && why != "" {
-		pk, why, err = pick("", false) // no other model could serve: let the same one try again
+		pk, why, err = pick(nil, true) // nowhere else to go: try the same backend again
 	}
+	if err == nil && why != "" {
+		pk, why, err = pick(nil, false) // no other model could serve: let the same one try again
+	}
+	if err != nil {
+		return false, err
+	}
+	if why != "" {
+		return false, e.deps.Store.SetWaitingReason(ctx, c.task.ID, why)
+	}
+	sp := store.StageSpec{Attempt: c.att.ID, Role: last.Role, Backend: pk.Backend, Model: pk.Model, QueueHash: last.QueueHash, ModelRetryOf: last.ID, ChargeInfraRetry: charge}
+	if _, _, err := e.Submit(ctx, BackendLane(pk.Backend), sp, c.payload(last.QueueHash)); err != nil {
+		return false, err
+	}
+
+	return true, nil
+}
+
+// resubmitMerger retries an infrastructure-failed merger with the next merger
+// candidate, bounded by mergerTryLimit like a semantically failed merger:
+// the generic resubmit below would pick from the worker list and retry
+// without bound, crashing every time on the same conflict. When no merger
+// candidate is left the task needs a human instead of another crash. The
+// caller (handleInfra) already waited out the backoff before calling.
+func (e *Engine) resubmitMerger(ctx context.Context, c *chain, last model.Stage) error {
+	if c.eff.ID == 0 {
+		return e.noteMergerSkipOnce(ctx, c, "no effort for merger")
+	}
+	started, waiting, err := e.startOneMerger(ctx, c, last)
 	if err != nil {
 		return err
 	}
-	if why != "" {
-		return e.deps.Store.SetWaitingReason(ctx, c.task.ID, why)
+	if started || waiting {
+		return nil
 	}
-	if err := e.submit(ctx, c, BackendLane(pk.Backend), last.Role, pk.Backend, pk.Model, last.QueueHash); err != nil {
+	if err := e.deps.Store.SetWaitingReason(ctx, c.task.ID, "merge conflict needs a human: no merger candidate left"); err != nil {
 		return err
 	}
-	if last.Role == "worker" && pk.Model != c.att.WorkerModel {
-		if err := e.deps.Store.SetAttemptWorker(ctx, c.att.ID, pk.Model); err != nil {
-			return err
-		}
-	}
-	if c.task.WaitingReason != "" {
-		return e.deps.Store.SetWaitingReason(ctx, c.task.ID, "")
-	}
-	return nil
+	return e.fail(ctx, c, Failure{Kind: FailMerge, Stage: last})
 }
 
 // advanceAfter schedules one Advance for when a backoff ends. The reconcile

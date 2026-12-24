@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 
+	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
@@ -25,6 +27,7 @@ func (a *API) registerProjects(mux muxer) {
 	mux.HandleFunc("GET /api/projects/{slug}/limits", a.getLimits)
 	mux.HandleFunc("PUT /api/projects/{slug}/limits", a.putLimits)
 	mux.HandleFunc("GET /api/projects/{slug}/definition-of-done", a.getDefinitionOfDone)
+	mux.HandleFunc("POST /api/projects/{slug}/rulings", a.addRuling)
 }
 
 // flexStrings converts a JSON object of numbers and strings to the text the
@@ -50,13 +53,16 @@ func flexStrings(w http.ResponseWriter, in map[string]json.RawMessage, prefix st
 
 // WorkItem is the stage a running task is in right now (PJ5).
 type WorkItem struct {
-	Task    string `json:"task"`
-	Attempt int    `json:"attempt"`
-	Stage   int64  `json:"stage"`
-	Role    string `json:"role"`
-	Backend string `json:"backend"`
-	Model   string `json:"model"`
-	State   string `json:"state"`
+	Task         string `json:"task"`
+	Attempt      int    `json:"attempt"`
+	Stage        int64  `json:"stage"`
+	Role         string `json:"role"`
+	Backend      string `json:"backend"`
+	Seat         string `json:"seat"`
+	Model        string `json:"model"`
+	ProgressNote string `json:"progress_note"`
+	State        string `json:"state"`
+	Started      int64  `json:"started"`
 }
 
 // PluginView is a pinned runner plugin (OA3).
@@ -77,20 +83,64 @@ type ProjectView struct {
 	Limits           map[string]string `json:"limits"`
 	Cleanup          bool              `json:"cleanup_enabled"`
 	Plugins          []PluginView      `json:"plugins"`
-	Created          int64             `json:"created"`
-	Updated          int64             `json:"updated"`
-	RunState         string            `json:"run_state"`
-	Remembered       string            `json:"remembered_run_state"`
-	StopReason       string            `json:"stop_reason"`
-	Effort           *model.Effort     `json:"effort"`
-	Progress         map[string]int    `json:"progress"`
-	Current          []WorkItem        `json:"current"`
+	// Toolchains are the host toolchains the sandbox mounts (AF-6).
+	Toolchains []string `json:"toolchains"`
+	// FeedbackEnv is set for every feedback command.
+	FeedbackEnv         map[string]string `json:"feedback_env"`
+	RequiredFeedbackEnv []string          `json:"required_feedback_env,omitempty"`
+	// WorkerEnv is set for every worker model stage (AF-14).
+	WorkerEnv map[string]string `json:"worker_env"`
+	// VerifyInCopy runs feedback commands on a copy of the worktree.
+	VerifyInCopy bool `json:"verify_in_copy"`
+	// Sandbox is host or docker (AF-12).
+	Sandbox string `json:"sandbox"`
+	// DockerImage, DockerNetwork, DockerMounts and DockerSELinux describe the
+	// container a docker project's stages run in.
+	DockerImage   string   `json:"docker_image"`
+	DockerNetwork string   `json:"docker_network"`
+	DockerMounts  []string `json:"docker_mounts"`
+	DockerSELinux bool     `json:"docker_selinux"`
+	// BaseBranch is the branch a new effort starts from (AF-15); empty uses HEAD.
+	BaseBranch    string `json:"base_branch"`
+	ReleaseBranch string `json:"release_branch"`
+	// PublishRemote is the git remote the release branch is synced from and published to; empty keeps delivery local.
+	PublishRemote string `json:"publish_remote"`
+	// KeepMergedBranches stops the retirement of an effort's branches once the release branch contains them.
+	KeepMergedBranches bool `json:"keep_merged_branches"`
+	// Unsandboxed runs the project's feedback commands directly on the host, without the host sandbox.
+	Unsandboxed bool `json:"unsandboxed"`
+	// AllowSameFamilyReview lets the worker's own model family, or the worker's own model, review (test projects only; the UI warns).
+	AllowSameFamilyReview bool `json:"allow_same_family_review"`
+	// MaxRunningEfforts caps concurrently running efforts (AF-15).
+	MaxRunningEfforts int `json:"max_running_efforts"`
+	// ReviewDrySpell is the active effort's dry-spell warning, empty when there is none (FR7/D10).
+	ReviewDrySpell string               `json:"review_dry_spell,omitempty"`
+	Created        int64                `json:"created"`
+	Updated        int64                `json:"updated"`
+	RunState       string               `json:"run_state"`
+	Remembered     string               `json:"remembered_run_state"`
+	StopReason     string               `json:"stop_reason"`
+	Effort         *ProjectActiveEffort `json:"effort"`
+	Progress       map[string]int       `json:"progress"`
+	Current        []WorkItem           `json:"current"`
+}
+
+// ProjectActiveEffort includes the current release receipt on the overview.
+type ProjectActiveEffort struct {
+	model.Effort
+	Release *engine.ReleaseView `json:"release,omitempty"`
+	// NeedsAttention is true while something about the effort needs the owner; Attention says what.
+	NeedsAttention bool                   `json:"needs_attention"`
+	Attention      []engine.AttentionItem `json:"attention,omitempty"`
 }
 
 // projectView assembles the overview of one project.
-func (a *API) projectView(ctx context.Context, p store.Project) (ProjectView, error) {
+func (a *API) projectView(ctx context.Context, p store.Project, attention []engine.AttentionItem) (ProjectView, error) {
 	v := ProjectView{
 		Slug: p.Slug, RepoPath: p.RepoPath, ModelScope: p.ModelScope, FeedbackCmds: p.FeedbackCmds, DefinitionOfDone: p.DefinitionOfDone, Limits: p.Limits, Cleanup: p.CleanupEnabled,
+		Toolchains: p.Toolchains, FeedbackEnv: p.FeedbackEnv, RequiredFeedbackEnv: p.RequiredFeedbackEnv, WorkerEnv: p.WorkerEnv, VerifyInCopy: p.VerifyInCopy,
+		Sandbox: p.Sandbox, DockerImage: p.DockerImage, DockerNetwork: p.DockerNetwork, DockerMounts: p.DockerMounts, DockerSELinux: p.DockerSELinux,
+		BaseBranch: p.BaseBranch, ReleaseBranch: p.ReleaseBranch, PublishRemote: p.PublishRemote, KeepMergedBranches: p.KeepMergedBranches, Unsandboxed: p.Unsandboxed, AllowSameFamilyReview: p.AllowSameFamilyReview, MaxRunningEfforts: p.MaxRunningEfforts,
 		Created: p.Created.UnixMilli(), Updated: p.Updated.UnixMilli(),
 		RunState: a.deps.Engine.Runs().State(p.Slug), Remembered: model.RunStopped,
 		StopReason: a.deps.Engine.Runs().StopReason(p.Slug),
@@ -101,6 +151,27 @@ func (a *API) projectView(ctx context.Context, p store.Project) (ProjectView, er
 	}
 	if v.Limits == nil {
 		v.Limits = map[string]string{}
+	}
+	if v.Toolchains == nil {
+		v.Toolchains = []string{}
+	}
+	if v.FeedbackEnv == nil {
+		v.FeedbackEnv = map[string]string{}
+	}
+	if v.WorkerEnv == nil {
+		v.WorkerEnv = map[string]string{}
+	}
+	if v.Sandbox == "" {
+		v.Sandbox = "host"
+	}
+	if v.DockerMounts == nil {
+		v.DockerMounts = []string{}
+	}
+	if v.DockerNetwork == "" {
+		v.DockerNetwork = "none"
+	}
+	if v.MaxRunningEfforts < 1 {
+		v.MaxRunningEfforts = 1
 	}
 	v.Plugins = []PluginView{}
 	for _, pl := range p.Plugins {
@@ -113,7 +184,14 @@ func (a *API) projectView(ctx context.Context, p store.Project) (ProjectView, er
 	if err != nil {
 		return v, err
 	}
-	v.Effort, v.Remembered = &ef, ef.RunState
+	release, err := a.deps.Engine.ReleaseStatus(ctx, ef.ID)
+	if err != nil {
+		return v, err
+	}
+	v.Effort, v.Remembered = &ProjectActiveEffort{Effort: ef, Release: release}, ef.RunState
+	v.Effort.Attention = engine.EffortAttention(attention, ef.ID)
+	v.Effort.NeedsAttention = len(v.Effort.Attention) > 0
+	v.ReviewDrySpell = ef.ReviewDrySpell
 	statuses, err := a.deps.Engine.TaskStatuses(ctx, p.Slug, ef.ID)
 	if errors.Is(err, store.ErrNotFound) {
 		return v, nil // no queue yet
@@ -136,6 +214,30 @@ func (a *API) currentWork(ctx context.Context, effort int64, statuses map[string
 	if err != nil {
 		return nil, err
 	}
+	// Resolve a stage's backend to the seat callsign that owns its terminal tab,
+	// so a running stage worked by a seat can link to that seat's terminal.
+	seatsByBackend := map[string]string{}
+	if a.deps.Store != nil {
+		if seats, err := a.deps.Store.ListSeats(ctx); err == nil {
+			for _, s := range seats {
+				if _, ok := seatsByBackend[s.Backend]; !ok {
+					seatsByBackend[s.Backend] = s.Callsign
+				}
+			}
+		}
+	}
+	// The latest progress note per task, so a running stage's status line can
+	// show what its worker last reported.
+	progressByTask := map[string]string{}
+	if a.deps.Store != nil {
+		if notes, err := a.deps.Store.RecentProgressByTask(ctx, effort, 1); err == nil {
+			for key, entries := range notes {
+				if len(entries) > 0 {
+					progressByTask[key] = entries[0]
+				}
+			}
+		}
+	}
 	for _, t := range tasks {
 		if statuses[t.Key] != model.StatusRunning {
 			continue
@@ -154,12 +256,31 @@ func (a *API) currentWork(ctx context.Context, effort int64, statuses map[string
 			}
 			for _, st := range stages {
 				if st.State != model.StageDone {
-					out = append(out, WorkItem{Task: t.Key, Attempt: at.N, Stage: st.ID, Role: st.Role, Backend: st.Backend, Model: st.Model, State: st.State})
+					seat := seatsByBackend[st.Backend]
+					if seat == "" && a.deps.Store != nil {
+						if b, err := a.deps.Store.GetBackend(ctx, st.Backend); err == nil {
+							switch b.APIType {
+							case "freebuff_seat":
+								seat = st.Backend
+							}
+						}
+					}
+					out = append(out, WorkItem{Task: t.Key, Attempt: at.N, Stage: st.ID, Role: st.Role, Backend: st.Backend, Seat: seat, Model: st.Model, State: st.State, Started: st.Started, ProgressNote: progressByTask[t.Key]})
 				}
 			}
 		}
 	}
 	return out, nil
+}
+
+// attentionNow is what needs attention anywhere. A page that shows every project reads it once, because even
+// finding out that nothing has changed takes a while. A project is shown without it when it cannot be read.
+func (a *API) attentionNow(ctx context.Context) []engine.AttentionItem {
+	items, err := a.deps.Engine.Attention(ctx)
+	if err != nil {
+		log.Printf("agentflow: read what needs attention: %v", err)
+	}
+	return items
 }
 
 func (a *API) listProjects(w http.ResponseWriter, r *http.Request) {
@@ -168,9 +289,10 @@ func (a *API) listProjects(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	attention := a.attentionNow(r.Context())
 	out := make([]ProjectView, 0, len(ps))
 	for _, p := range ps {
-		v, err := a.projectView(r.Context(), p)
+		v, err := a.projectView(r.Context(), p, attention)
 		if err != nil {
 			writeErr(w, err)
 			return
@@ -190,7 +312,7 @@ func (a *API) respondProject(w http.ResponseWriter, r *http.Request, slug string
 		writeErr(w, err)
 		return
 	}
-	v, err := a.projectView(r.Context(), p)
+	v, err := a.projectView(r.Context(), p, a.attentionNow(r.Context()))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -201,15 +323,35 @@ func (a *API) respondProject(w http.ResponseWriter, r *http.Request, slug string
 // projectBody is the writable part of a project. Absent fields keep their
 // value on PATCH and take the default on POST.
 type projectBody struct {
-	Slug         *string            `json:"slug"`
-	RepoPath     *string            `json:"repo_path"`
-	ModelScope   *string            `json:"model_scope"`
-	FeedbackCmds *[]string          `json:"feedback_cmds"`
-	Limits       *map[string]string `json:"limits"`
-	Cleanup      *bool              `json:"cleanup_enabled"`
-	Plugins      *[]PluginView      `json:"plugins"`
+	Slug                  *string            `json:"slug"`
+	RepoPath              *string            `json:"repo_path"`
+	ModelScope            *string            `json:"model_scope"`
+	FeedbackCmds          *[]string          `json:"feedback_cmds"`
+	Limits                *map[string]string `json:"limits"`
+	Cleanup               *bool              `json:"cleanup_enabled"`
+	Plugins               *[]PluginView      `json:"plugins"`
+	Toolchains            *[]string          `json:"toolchains"`
+	FeedbackEnv           *map[string]string `json:"feedback_env"`
+	WorkerEnv             *map[string]string `json:"worker_env"`
+	VerifyInCopy          *bool              `json:"verify_in_copy"`
+	Sandbox               *string            `json:"sandbox"`
+	DockerImage           *string            `json:"docker_image"`
+	DockerNet             *string            `json:"docker_network"`
+	DockerMounts          *[]string          `json:"docker_mounts"`
+	DockerSELinux         *bool              `json:"docker_selinux"`
+	BaseBranch            *string            `json:"base_branch"`
+	ReleaseBranch         *string            `json:"release_branch"`
+	PublishRemote         *string            `json:"publish_remote"`
+	KeepMergedBranches    *bool              `json:"keep_merged_branches"`
+	Unsandboxed           *bool              `json:"unsandboxed"`
+	AllowSameFamilyReview *bool              `json:"allow_same_family_review"`
+	MaxRunning            *int               `json:"max_running_efforts"`
 	// DefinitionOfDone is a list, or null to go back to the derived one.
 	DefinitionOfDone json.RawMessage `json:"definition_of_done"`
+	// RequiredFeedbackEnv lists feedback variables that must point to readable paths.
+	RequiredFeedbackEnv *[]string `json:"required_feedback_env"`
+	// SetUp, on POST, has AF choose and make the branch for finished work (setUpBranch).
+	SetUp bool `json:"set_up"`
 }
 
 func (b projectBody) apply(p *store.Project) error {
@@ -230,6 +372,57 @@ func (b projectBody) apply(p *store.Project) error {
 	}
 	if b.Cleanup != nil {
 		p.CleanupEnabled = *b.Cleanup
+	}
+	if b.Toolchains != nil {
+		p.Toolchains = *b.Toolchains
+	}
+	if b.FeedbackEnv != nil {
+		p.FeedbackEnv = *b.FeedbackEnv
+	}
+	if b.RequiredFeedbackEnv != nil {
+		p.RequiredFeedbackEnv = *b.RequiredFeedbackEnv
+	}
+	if b.WorkerEnv != nil {
+		p.WorkerEnv = *b.WorkerEnv
+	}
+	if b.VerifyInCopy != nil {
+		p.VerifyInCopy = *b.VerifyInCopy
+	}
+	if b.Sandbox != nil {
+		p.Sandbox = *b.Sandbox
+	}
+	if b.DockerImage != nil {
+		p.DockerImage = *b.DockerImage
+	}
+	if b.DockerNet != nil {
+		p.DockerNetwork = *b.DockerNet
+	}
+	if b.DockerMounts != nil {
+		p.DockerMounts = *b.DockerMounts
+	}
+	if b.DockerSELinux != nil {
+		p.DockerSELinux = *b.DockerSELinux
+	}
+	if b.BaseBranch != nil {
+		p.BaseBranch = strings.TrimSpace(*b.BaseBranch)
+	}
+	if b.ReleaseBranch != nil {
+		p.ReleaseBranch = *b.ReleaseBranch
+	}
+	if b.PublishRemote != nil {
+		p.PublishRemote = strings.TrimSpace(*b.PublishRemote)
+	}
+	if b.KeepMergedBranches != nil {
+		p.KeepMergedBranches = *b.KeepMergedBranches
+	}
+	if b.Unsandboxed != nil {
+		p.Unsandboxed = *b.Unsandboxed
+	}
+	if b.AllowSameFamilyReview != nil {
+		p.AllowSameFamilyReview = *b.AllowSameFamilyReview
+	}
+	if b.MaxRunning != nil {
+		p.MaxRunningEfforts = *b.MaxRunning
 	}
 	if b.Plugins != nil {
 		p.Plugins = make([]runner.Plugin, 0, len(*b.Plugins))
@@ -256,6 +449,12 @@ func (a *API) createProject(w http.ResponseWriter, r *http.Request) {
 	if err := body.apply(&p); err != nil {
 		writeErr(w, err)
 		return
+	}
+	if body.SetUp {
+		if err := a.setUpBranch(r.Context(), &p); err != nil {
+			writeErr(w, err)
+			return
+		}
 	}
 	if err := a.deps.Store.CreateProject(r.Context(), actorOf(r), p); err != nil {
 		writeErr(w, err)
@@ -434,6 +633,30 @@ func (a *API) putLimits(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, v)
+}
+
+// rulingBody is POST /api/projects/{slug}/rulings. The fields are the ones
+// Engine.AddRuling already takes; this handler does not add checks of its own.
+type rulingBody struct {
+	Effort       int64  `json:"effort"`
+	Task         int64  `json:"task"`
+	RulingID     string `json:"ruling_id"`
+	ProposedText string `json:"proposed_text"`
+}
+
+// addRuling records a pending decision-inbox entry. It calls Engine.AddRuling
+// and does not write the rulings file. The slug is the project AddRuling uses
+// for the BotChat notice.
+func (a *API) addRuling(w http.ResponseWriter, r *http.Request) {
+	var body rulingBody
+	if !decodeBody(w, r, &body, false) {
+		return
+	}
+	if err := a.deps.Engine.AddRuling(r.Context(), actorOf(r), r.PathValue("slug"), body.Effort, body.Task, body.RulingID, body.ProposedText); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]string{"status": "pending"})
 }
 
 // getDefinitionOfDone shows the standard every task of the project is held to:

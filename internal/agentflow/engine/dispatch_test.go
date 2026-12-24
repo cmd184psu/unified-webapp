@@ -138,38 +138,41 @@ func (h *harness) standard(slots int) {
 	h.candidates("global", "", "reviewer", "gpu/m2")
 }
 
-// AC-PJ1: only the running project gets jobs; with two running projects on a
-// one-slot backend, six dispatches alternate A, B, A, B, ...
-func TestPJ1_OnlyRunningProjectsAndRoundRobin(t *testing.T) {
+// Only running projects get jobs. The project that started first gets every free slot it can use, and what
+// it leaves goes down the owner's Up next list (Q2, U13).
+func TestSeatsGoToTheFirstBuildThenDownTheList(t *testing.T) {
 	h := newDispHarness(t)
 	h.standard(1)
-	h.dispProject("alpha", "any", indep(3))
-	h.dispProject("beta", "any", indep(3))
+	h.dispProject("alpha", "any", indep(2))
+	h.dispProject("beta", "any", indep(1))
+	gamma := h.dispProject("gamma", "any", indep(1))
 
 	h.startRun("alpha")
-	h.pass()
-	open := h.openStages()
-	if len(open) != 1 || h.projectOf(open[0]) != "alpha" {
-		t.Fatalf("stopped beta must get nothing, alpha one stage: %+v", open)
-	}
-	h.finish(open[0])
-
+	got := []string{h.placeOne()}
 	h.startRun("beta")
-	got := []string{"alpha"}
-	for i := 0; i < 5; i++ {
-		h.pass()
-		open := h.openStages()
-		if len(open) != 1 {
-			t.Fatalf("pass %d: %d open stages, want 1 (slot width 1)", i, len(open))
-		}
-		got = append(got, h.projectOf(open[0]))
-		h.finish(open[0])
+	h.startRun("gamma")
+	if err := h.eng.SetUpNext(context.Background(), "t", []int64{gamma.effort}); err != nil {
+		t.Fatal(err)
 	}
-	want := "alpha,beta,alpha,beta,alpha,beta"
-	// The first dispatch above was alpha alone; the cursor then favours beta.
-	if strings.Join(got, ",") != want {
+	for range 3 {
+		got = append(got, h.placeOne())
+	}
+	if want := "alpha,alpha,gamma,beta"; strings.Join(got, ",") != want {
 		t.Fatalf("order = %v, want %s", got, want)
 	}
+}
+
+// placeOne runs a pass on a one-slot backend, ends the stage it placed and says whose it was.
+func (h *harness) placeOne() string {
+	h.t.Helper()
+	h.pass()
+	open := h.openStages()
+	if len(open) != 1 {
+		h.t.Fatalf("%d open stages, want 1 (slot width 1)", len(open))
+	}
+	project := h.projectOf(open[0])
+	h.finish(open[0])
+	return project
 }
 
 // Free slots are the lane width minus in-flight stages from the DB: a pass on
@@ -245,7 +248,7 @@ func TestMB3_ReviewerNeverEqualsWorker(t *testing.T) {
 			a, _ := h.st.GetAttempt(ctx, st.Attempt)
 			tk, _ := h.st.GetTask(ctx, a.Task)
 			h.finish(st) // the work stage is over by review time, freeing its slot
-			pk, why, err := h.eng.pickBackend(ctx, "reviewer", tk, store.Project{Slug: "alpha", ModelScope: "any"}, a.WorkerModel)
+			pk, why, err := h.eng.pickTaskReviewer(ctx, tk, store.Project{Slug: "alpha", ModelScope: "any"}, Pick{Model: a.WorkerModel})
 			if err != nil || why != "" {
 				t.Fatalf("reviewer pick: %v %q", err, why)
 			}
@@ -272,24 +275,37 @@ func TestMB3_ReviewerNeverEqualsWorker(t *testing.T) {
 	}
 }
 
-// Reviewer is sticky per task (AT3) while it stays eligible.
-func TestAT3_ReviewerSticky(t *testing.T) {
-	h := newDispHarness(t)
-	h.addBackend("gpu", 5, false, false, "m1", "m2", "m3")
-	h.candidates("global", "", "worker", "gpu/m1")
-	h.candidates("global", "", "reviewer", "gpu/m2", "gpu/m3")
-	f := h.dispProject("alpha", "any", indep(1))
+// A project that allows same-family review may use the worker's own model when
+// it is the only one, and still prefers any other model when there is one.
+func TestAllowSameFamilyReviewUsesTheOnlyModelButPrefersAnother(t *testing.T) {
 	ctx := context.Background()
-	att, err := h.st.StartAttempt(ctx, f.tasks[0].ID, model.AttemptNormal, "wt", "m1")
-	if err != nil {
-		t.Fatal(err)
+	solo := newDispHarness(t)
+	solo.addBackend("gpu", 5, false, false, "m1")
+	solo.candidates("global", "", "worker", "gpu/m1")
+	solo.candidates("global", "", "reviewer", "gpu/m1")
+	f := solo.dispProject("solo", "any", indep(1))
+	tk, _ := solo.st.GetTask(ctx, f.tasks[0].ID)
+	strict := store.Project{Slug: "solo", ModelScope: "any"}
+	if _, why, err := solo.eng.pickTaskReviewer(ctx, tk, strict, Pick{Model: "m1"}); err != nil || why == "" {
+		t.Fatalf("strict project must not pick the worker's model: why=%q err=%v", why, err)
 	}
-	if err := h.st.FinishAttempt(ctx, att.ID, model.OutcomeFailed, "fp", "m3"); err != nil {
-		t.Fatal(err)
+	loose := strict
+	loose.AllowSameFamilyReview = true
+	pk, why, err := solo.eng.pickTaskReviewer(ctx, tk, loose, Pick{Model: "m1"})
+	if err != nil || why != "" || pk.Model != "m1" {
+		t.Fatalf("override: pick %+v why=%q err=%v, want the worker's own model m1", pk, why, err)
 	}
-	pk, why, err := h.eng.pickBackend(ctx, "reviewer", f.tasks[0], store.Project{Slug: "alpha", ModelScope: "any"}, "m1")
-	if err != nil || why != "" || pk.Model != "m3" {
-		t.Fatalf("pick = %+v %q %v, want sticky m3", pk, why, err)
+
+	two := newDispHarness(t)
+	two.addBackend("gpu", 5, false, false, "m1", "m2")
+	two.candidates("global", "", "worker", "gpu/m1")
+	two.candidates("global", "", "reviewer", "gpu/m1", "gpu/m2")
+	g := two.dispProject("duo", "any", indep(1))
+	tk2, _ := two.st.GetTask(ctx, g.tasks[0].ID)
+	loose.Slug = "duo"
+	pk, why, err = two.eng.pickTaskReviewer(ctx, tk2, loose, Pick{Model: "m1"})
+	if err != nil || why != "" || pk.Model != "m2" {
+		t.Fatalf("with another model available the override still prefers it: pick %+v why=%q err=%v", pk, why, err)
 	}
 }
 
@@ -339,7 +355,7 @@ func TestSV3_EmptyCandidatesAndBackendsWait(t *testing.T) {
 	if n := len(h.openStages()); n != 0 {
 		t.Fatal("dispatched without candidates")
 	}
-	if _, why, err := h.eng.pickBackend(context.Background(), "reviewer", tk, store.Project{Slug: "alpha"}, ""); err != nil || why == "" {
+	if _, why, err := h.eng.pickTaskReviewer(context.Background(), tk, store.Project{Slug: "alpha"}, Pick{Model: ""}); err != nil || why == "" {
 		t.Fatalf("empty reviewer list: %q %v", why, err)
 	}
 
@@ -517,11 +533,33 @@ func TestH2_ReviewerPrefersAnotherFamily(t *testing.T) {
 	pick := func(reviewers ...string) (string, string) {
 		h := newDispHarness(t)
 		h.addBackend("gpu", 5, false, false, "qwen3", "qwen3-coder", "mistral-small")
+		// Label the models so their families come from the resolver snapshot
+		// rather than the name table.
+		b, err := h.st.GetBackend(ctx, "gpu")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range b.Models {
+			switch b.Models[i].Model {
+			case "qwen3", "qwen3-coder":
+				b.Models[i].Family = "qwen"
+			case "mistral-small":
+				b.Models[i].Family = "mistral"
+			}
+		}
+		for _, fam := range []string{"qwen", "mistral"} {
+			if err := h.st.AddFamily(ctx, "t", fam); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := h.eng.UpdateBackend(ctx, "t", b); err != nil {
+			t.Fatal(err)
+		}
 		h.candidates("global", "", "worker", "gpu/qwen3")
 		h.candidates("global", "", "reviewer", reviewers...)
 		f := h.dispProject("alpha", "any", indep(1))
 		tk, _ := h.st.GetTask(ctx, f.tasks[0].ID)
-		pk, why, err := h.eng.pickBackend(ctx, "reviewer", tk, store.Project{Slug: "alpha", ModelScope: "any"}, "qwen3")
+		pk, why, err := h.eng.pickTaskReviewer(ctx, tk, store.Project{Slug: "alpha", ModelScope: "any"}, Pick{Model: "qwen3"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -557,7 +595,7 @@ func TestH3_LightModelsAreSkippedForPlanningRoles(t *testing.T) {
 	ctx := context.Background()
 	h := newDispHarness(t)
 	h.tiered("gpu", 5, map[string]int{"big": 1, "small": 3, "plain": 0})
-	for _, role := range []string{"planner", "architect", "critic", "compiler"} {
+	for _, role := range []string{"planner", "plan_reviewer"} {
 		h.candidates("global", "", role, "gpu/small")
 		_, _, why, err := h.eng.pickEffortStage(ctx, store.Project{Slug: "x", ModelScope: "any"}, role, nil, "")
 		if err != nil || !strings.Contains(why, "tier 3") {
@@ -590,11 +628,11 @@ func TestH3_ReviewerIsNotWeakerThanTheWorker(t *testing.T) {
 	h.candidates("global", "", "reviewer", "gpu/weak", "gpu/unrated", "gpu/mid")
 	f := h.dispProject("alpha", "any", indep(1))
 	tk, _ := h.st.GetTask(ctx, f.tasks[0].ID)
-	pk, why, err := h.eng.pickBackend(ctx, "reviewer", tk, store.Project{Slug: "alpha", ModelScope: "any"}, "strong")
+	pk, why, err := h.eng.pickTaskReviewer(ctx, tk, store.Project{Slug: "alpha", ModelScope: "any"}, Pick{Model: "strong"})
 	if err != nil || why != "" || pk.Model == "" || pk.Model == "strong" {
 		t.Fatalf("a strong worker with only weaker reviewers got %+v (%q, %v), want a weaker one to review (H28)", pk, why, err)
 	}
-	pk, why, err = h.eng.pickBackend(ctx, "reviewer", tk, store.Project{Slug: "alpha", ModelScope: "any"}, "weak")
+	pk, why, err = h.eng.pickTaskReviewer(ctx, tk, store.Project{Slug: "alpha", ModelScope: "any"}, Pick{Model: "weak"})
 	if err != nil || why != "" || pk.Model != "unrated" {
 		t.Fatalf("a weak worker got reviewer %+v (%q, %v), want the first reviewer that is not weaker", pk, why, err)
 	}
@@ -638,6 +676,10 @@ func (h *harness) workerModelDispatched() string {
 func TestH7_RepeatFailureMovesToAnotherModel(t *testing.T) {
 	setup := func(workers ...string) (*harness, runFix) {
 		h := newDispHarness(t)
+		// These rules predate AF-13's default of 2; they are about the model choice in between.
+		if err := h.st.UpdateSettings(context.Background(), "t", map[string]string{"stuck_threshold": "3"}); err != nil {
+			t.Fatal(err)
+		}
 		h.addBackend("gpu", 5, false, false, "m1", "m2", "m3")
 		h.candidates("global", "", "worker", workers...)
 		h.candidates("global", "", "reviewer", "gpu/m3")
@@ -674,6 +716,10 @@ func TestH7_RepeatFailureMovesToAnotherModel(t *testing.T) {
 // owner clears them; the task waits with the reason when nobody else is listed.
 func TestH7_ThreeStrikesBenchAModel(t *testing.T) {
 	h := newDispHarness(t)
+	// These rules predate AF-13's default of 2; they are about the model choice in between.
+	if err := h.st.UpdateSettings(context.Background(), "t", map[string]string{"stuck_threshold": "3"}); err != nil {
+		t.Fatal(err)
+	}
 	h.addBackend("gpu", 5, false, false, "m1", "m2", "m3")
 	h.candidates("global", "", "worker", "gpu/m1", "gpu/m2")
 	h.candidates("global", "", "reviewer", "gpu/m3")
@@ -811,6 +857,10 @@ func TestH10_ModelWithoutToolsIsSkipped(t *testing.T) {
 func TestH11_RepeatedFailureEscalatesTheTier(t *testing.T) {
 	setup := func(workers ...string) (*harness, runFix) {
 		h := newDispHarness(t)
+		// These rules predate AF-13's default of 2; they are about the model choice in between.
+		if err := h.st.UpdateSettings(context.Background(), "t", map[string]string{"stuck_threshold": "3"}); err != nil {
+			t.Fatal(err)
+		}
 		h.tiered("gpu", 5, map[string]int{"lo": 2, "hi": 1, "rev": 1})
 		h.candidates("global", "", "worker", workers...)
 		h.candidates("global", "", "reviewer", "gpu/rev")
@@ -889,5 +939,90 @@ func TestOwnedByOthersLeavesOutFinishedTasks(t *testing.T) {
 	}
 	if strings.Join(got, ",") != "x.go,y.go" {
 		t.Fatalf("T1 has passed, so main.go is no longer another task's: %v", got)
+	}
+}
+
+// AF-13 (fs3-peace/9, A1-2): 23 tasks listed src/rules/peace_test.go, so any task that edited it
+// failed scope while another was unfinished. A test file is shared and never another task's.
+func TestOwnedByOthersLeavesOutSharedTestFiles(t *testing.T) {
+	h := newDispHarness(t)
+	def := func(key string, files ...string) model.TaskDef {
+		return model.TaskDef{Key: key, Phase: "P1", Title: "t", Prompt: "do " + strings.Join(files, " "), Acceptance: []string{"ok"}, FilesTouched: files}
+	}
+	f := h.dispProject("alpha", "any", []model.TaskDef{
+		def("T1", "src/rules/truce.go", "src/rules/peace_test.go"),
+		def("T2", "src/rules/border.go", "src/rules/peace_test.go"),
+		def("T3", "src/rules/war.go"),
+	})
+	byKey := map[string]model.Task{}
+	for _, tk := range f.tasks {
+		byKey[tk.Key] = tk
+	}
+	got, err := h.eng.ownedByOthers(context.Background(), &chain{eff: model.Effort{ID: f.effort}, task: byKey["T3"]}, model.Limits{MaxAttempts: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, ",") != "src/rules/truce.go,src/rules/border.go" {
+		t.Fatalf("the shared test file must not be another task's: %v", got)
+	}
+}
+
+// A disk-pressure admission pause must refuse the dispatch before an attempt exists:
+// repeated passes used to open and abandon one attempt per tick.
+func TestDispatchOpensNoAttemptUnderDiskPressure(t *testing.T) {
+	h := newHarness(t)
+	h.widthZ = true
+	h.tweak = func(d *Deps) { d.StageHomeFreeSpace = func() (int64, error) { return 1, nil } }
+	h.start()
+	h.standard(1)
+	f := h.dispProject("gated", "any", indep(1))
+	h.startRun("gated")
+	for i := 0; i < 5; i++ {
+		_ = h.eng.DispatchOnce(context.Background()) // refused: admission is paused
+	}
+	atts, err := h.st.ListAttempts(context.Background(), f.tasks[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(atts) != 0 {
+		t.Fatalf("attempts = %d under disk pressure, want 0", len(atts))
+	}
+}
+
+// FR-2: the view built by newView carries one cached *model.Families snapshot
+// loaded from the store, and it reflects a family rename on the next pass.
+func TestDispatchViewCarriesFamilyLabels(t *testing.T) {
+	ctx := context.Background()
+	h := newDispHarness(t)
+	if err := h.st.AddFamily(ctx, "t", "fam"); err != nil {
+		t.Fatal(err)
+	}
+	b := store.Backend{Name: "gpu", Host: "http://127.0.0.1:11434", APIType: "ollama", Slots: 1,
+		Models: []store.BackendModel{{Model: "m1", Family: "fam"}}}
+	if err := h.eng.AddBackend(ctx, "t", b); err != nil {
+		t.Fatal(err)
+	}
+	v, err := h.eng.newView(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.families == nil || v.Families == nil {
+		t.Fatal("view has no cached families snapshot")
+	}
+	if got := v.families.Of("gpu", "m1"); got != "fam" {
+		t.Fatalf("label = %q, want fam", got)
+	}
+	if got := v.Families.Of("gpu", "m1"); got != "fam" {
+		t.Fatalf("exported alias label = %q, want fam", got)
+	}
+	if err := h.st.RenameFamily(ctx, "t", "fam", "fam2"); err != nil {
+		t.Fatal(err)
+	}
+	v2, err := h.eng.newView(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v2.families.Of("gpu", "m1"); got != "fam2" {
+		t.Fatalf("after rename label = %q, want fam2", got)
 	}
 }

@@ -2,259 +2,365 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
+	"cmd184psu/unified-webapp/internal/agentflow/schema"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
-	"cmd184psu/unified-webapp/internal/taskmaster/worker"
 )
 
 const (
-	frdJSON      = `{"id":"FRD-T","title":"t","objective":"o","requirements":[{"id":"R1","description":"d"}]}`
-	planReply    = `{"principles":["p"],"drivers":["d"],"options":[{"name":"A","description":"a"},{"name":"B","description":"b"}],"phases":[{"id":"P1","name":"n","tasks_description":"t"}],"adr":{"decision":"d","drivers":["x"],"alternatives":["y"],"why":"w","consequences":["c"],"followups":["f"]}}`
-	approveReply = `{"verdict":"approve","issues":[]}`
-	archMarker   = "ARCH-MARKER-7f3a9c"
-	archRevise   = `{"verdict":"revise","summary":"` + archMarker + `","issues":[{"description":"` + archMarker + ` split phase P1","severity":"major"}]}`
-	criticRevise = `{"verdict":"revise","summary":"needs a verification phase","issues":[{"description":"no phase verifies R1","severity":"major"}]}`
+	loanFRD = `{"title":"Shelf","objective":"Lend tools.","requirements":[` +
+		`{"id":"3.1","description":"A loan lasts **7 days**."},{"id":"6.1","description":"A loan is overdue after 14 days."}]}`
+	loanPlan = `{"approach":"Two files.","tasks":[` +
+		`{"id":"T1","title":"Loans","prompt":"write loans.go","files_touched":["loans.go","loans_test.go"]},` +
+		`{"id":"T2","title":"Overdue","prompt":"write overdue.go","files_touched":["overdue.go","overdue_test.go"]}],` +
+		`"tests":[{"requirement":"3.1","task":"T1","file":"loans_test.go","name":"TestLoanLength","shows":"it is due after 7 days"},` +
+		`{"requirement":"6.1","task":"T2","file":"overdue_test.go","name":"TestOverdue","shows":"it is overdue after 14 days"}]}`
+	loanQuestion = `{"questions":[{"kind":"conflict","problem":"A loan ends after 7 days but is overdue after 14.",` +
+		`"lines":[{"requirement":"3.1","text":"7 days"},{"requirement":"6.1","text":"14 days"}],` +
+		`"changes":[{"requirement":"6.1","text":"A loan is overdue once it is past its due date."}]}]}`
 )
 
-// fastPoll makes taskmaster's worker poll every 20 ms; it must run before the
-// harness opens taskmaster.
-func fastPoll(t *testing.T) {
-	t.Helper()
-	worker.SetPollIntervalForTest(20 * time.Millisecond)
-	t.Cleanup(func() { worker.SetPollIntervalForTest(5 * time.Second) })
-}
-
-// planFix is a started harness with a project whose effort has a saved FRD.
-type planFix struct {
-	*harness
-	slug   string
-	effort int64
-}
-
-// newPlanFix builds the harness (lanes at width 0 when widthZero, so no stage
-// ever runs) and a project with an effort holding an FRD. The engine is not
-// started and no backend exists yet.
-func newPlanFix(t *testing.T, widthZero bool) *planFix {
-	t.Helper()
-	fastPoll(t)
-	h := newHarness(t)
-	h.widthZ = widthZero
-	h.start()
-	repo := t.TempDir()
-	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return seedPlanFix(t, h, repo)
-}
-
-// seedPlanFix creates the project over repo and an effort with a saved FRD on
-// a started harness.
-func seedPlanFix(t *testing.T, h *harness, repo string) *planFix {
-	t.Helper()
-	ctx := context.Background()
-	f := &planFix{harness: h, slug: "proj"}
-	if err := h.st.CreateProject(ctx, "t", store.Project{Slug: f.slug, RepoPath: repo, ModelScope: "any"}); err != nil {
-		t.Fatal(err)
-	}
-	ef, err := h.st.CreateEffort(ctx, "t", f.slug, "e", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.effort = ef.ID
-	if _, err := h.st.SaveDoc(ctx, "t", ef.ID, model.DocFRD, []byte(frdJSON)); err != nil {
-		t.Fatal(err)
-	}
-	return f
-}
-
-// standardPool is one backend with three models and one planning role each,
-// so planner, architect and critic can be pairwise different.
-func (f *planFix) standardPool() {
-	f.addBackend("gpu", 2, false, false, "m1", "m2", "m3")
-	f.candidates("global", "", "planner", "gpu/m1")
-	f.candidates("global", "", "architect", "gpu/m2")
-	f.candidates("global", "", "critic", "gpu/m3")
-	f.candidates("global", "", "compiler", "gpu/m1")
-}
-
-func (f *planFix) status() string {
-	f.t.Helper()
-	ef, err := f.st.GetEffort(context.Background(), f.effort)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	return ef.Status
-}
-
-func (f *planFix) waitStatus(want string) {
-	f.t.Helper()
-	waitFor(f.t, "effort status "+want, func() bool { return f.status() == want })
-}
-
-func (f *planFix) effortStages(role string) []model.Stage {
-	f.t.Helper()
-	all, err := f.st.ListEffortStages(context.Background(), f.effort)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	var out []model.Stage
-	for _, st := range all {
-		if role == "" || st.Role == role {
-			out = append(out, st)
-		}
-	}
-	return out
-}
-
-// AC-RP1, RP1, RP2, RP3, RP4, MB6: the critic's prompts never carry the
-// architect's review (a unique marker in every architect reply is absent from
-// all five), a critic that always says revise runs exactly plan_max_rounds
-// rounds with the planner receiving both reviews, the effort then waits at
-// plan_ready flagged not critic-approved, every plan and review is a revision,
-// nothing was approved, and the three roles ran on three different models.
-func TestC10_CriticNeverSeesTheArchitectAndTheLoopStopsAtMaxRounds(t *testing.T) {
+// P1, F9: a plan that passes its one review becomes the queue, is approved and starts, with no further
+// call. Code writes the requirement and its test into the task.
+func TestPlanThatPassesReviewStartsAtOnce(t *testing.T) {
 	f := newPlanFix(t, false)
 	f.standardPool()
-	for i := 0; i < 5; i++ {
-		f.fake.Script("planner", runner.Step{Reply: planReply})
-		f.fake.Script("architect", runner.Step{Reply: archRevise})
-		f.fake.Script("critic", runner.Step{Reply: criticRevise})
-	}
-	f.startEngine()
-	ctx := context.Background()
-	if err := f.eng.GeneratePlan(ctx, "alice", f.effort); err != nil {
-		t.Fatal(err)
-	}
-	f.waitStatus(model.EffortPlanReady)
+	f.fake.Script("planner", runner.Step{Reply: planReply})
+	f.fake.Script("plan_reviewer", runner.Step{Reply: approveReply})
+	f.plan()
+	waitFor(t, "the run to start", func() bool { return f.eng.Runs().State(f.slug) == model.RunRunning })
 
-	for role, want := range map[string]int{"planner": 5, "architect": 5, "critic": 5} {
-		if n := len(f.fake.CallsFor(role)); n != want {
-			t.Fatalf("%s calls = %d, want %d", role, n, want)
-		}
+	q, err := f.st.GetQueue(context.Background(), f.effort)
+	if err != nil || q.Status != model.QueueApproved || len(q.Tasks) != 1 {
+		t.Fatalf("queue = %+v (%v), want one approved task", q, err)
 	}
-	for i, c := range f.fake.CallsFor("critic") {
-		if strings.Contains(c.Prompt, archMarker) || !strings.Contains(c.Prompt, "FRD-T") || !strings.Contains(c.Prompt, `"principles"`) {
-			t.Fatalf("critic prompt %d must hold the FRD and the plan and none of the architect's review:\n%s", i, c.Prompt)
-		}
+	if got := strings.Join(q.Tasks[0].Acceptance, "|"); got != "R1: a.txt exists (no test can show this: it is plain text)" {
+		t.Errorf("acceptance = %q", got)
 	}
-	for i, c := range f.fake.CallsFor("planner") {
-		if has := strings.Contains(c.Prompt, archMarker); has != (i > 0) {
-			t.Fatalf("planner prompt %d contains the architect review = %v, want %v (revision rounds get both reviews)", i, has, i > 0)
-		}
-		if i > 0 && !strings.Contains(c.Prompt, "no phase verifies R1") {
-			t.Fatalf("planner prompt %d lacks the critic's review", i)
-		}
+	if a, err := f.st.ApprovedRevision(context.Background(), f.effort, model.DocPlan); err != nil || a.Revision != 1 {
+		t.Errorf("approved plan = %+v (%v), want revision 1", a, err)
 	}
-	models := map[string]string{}
-	for _, st := range f.effortStages("") {
-		models[st.Role] = st.Model
-	}
-	if models["planner"] != "m1" || models["architect"] != "m2" || models["critic"] != "m3" {
-		t.Fatalf("models = %v, want three different ones", models)
-	}
-
-	v, err := f.eng.PlanView(ctx, f.effort)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if v.Rounds != 5 || v.Revision != 5 || !v.NotCriticApproved || len(v.Warnings) != 0 || len(v.Reviews) != 10 {
-		t.Fatalf("view = rounds %d revision %d notApproved %v warnings %v reviews %d", v.Rounds, v.Revision, v.NotCriticApproved, v.Warnings, len(v.Reviews))
-	}
-	if d, err := f.st.GetDoc(ctx, f.effort, model.DocPlan, 0); err != nil || d.Revision != 5 {
-		t.Fatalf("plan revisions = %d (%v), want 5", d.Revision, err)
-	}
-	if d, err := f.st.GetDoc(ctx, f.effort, model.DocReview, 0); err != nil || d.Revision != 10 {
-		t.Fatalf("review revisions = %d (%v), want 10", d.Revision, err)
-	}
-	if _, err := f.st.ApprovedRevision(ctx, f.effort, model.DocPlan); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("exhaustion must not approve the plan: %v", err)
+	if p, r := f.effortStages("planner"), f.effortStages("plan_reviewer"); len(p) != 1 || len(r) != 1 || p[0].Model == r[0].Model {
+		t.Errorf("stages = %+v and %+v, want one of each on different models", p, r)
 	}
 }
 
-// RP3, RP4, MB6: critic approval alone leaves the effort at plan_ready; only
-// ApprovePlan moves it on, recording who approved which revision. With a
-// one-model pool the loop still runs and warns that the roles share a model.
-func TestC10_CriticApprovalStillWaitsForAHuman(t *testing.T) {
+// F12: a plan that leaves a requirement without a test goes back with that said, and no review is spent on it.
+func TestPlanWithoutATestForARequirementGoesBack(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	f.saveFRD(loanFRD)
+	noTest := strings.Replace(loanPlan, `"requirement":"6.1"`, `"requirement":"3.1"`, 1)
+	f.fake.Script("planner", runner.Step{Reply: noTest}, runner.Step{Reply: loanPlan})
+	f.fake.Script("plan_reviewer", runner.Step{Reply: approveReply})
+	f.plan()
+	waitFor(t, "the run to start", func() bool { return f.eng.Runs().State(f.slug) == model.RunRunning })
+	calls := f.fake.CallsFor("planner")
+	if len(calls) != 2 || !strings.Contains(calls[1].Prompt, "Requirement 6.1 has no entry in `tests`") || !strings.Contains(calls[1].Prompt, "write loans.go") {
+		t.Fatalf("planner calls = %d, want a second one with its plan and the fault", len(calls))
+	}
+	if n := len(f.fake.CallsFor("plan_reviewer")); n != 1 {
+		t.Errorf("plan reviews = %d, want 1", n)
+	}
+}
+
+// F10: what the plan reviewer proves with the words of a requirement goes back to the planner.
+func TestProvenIssueGoesBackToThePlanner(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	f.saveFRD(loanFRD)
+	issue := `{"summary":"","issues":[{"requirement":"3.1","quote":"a loan lasts 7 days","problem":"T1 lends for a month.","fix":"Lend for 7 days."}],"questions":[]}`
+	f.fake.Script("planner", runner.Step{Reply: loanPlan}, runner.Step{Reply: loanPlan})
+	f.fake.Script("plan_reviewer", runner.Step{Reply: issue}, runner.Step{Reply: approveReply})
+	f.plan()
+	waitFor(t, "the run to start", func() bool { return f.eng.Runs().State(f.slug) == model.RunRunning })
+	calls := f.fake.CallsFor("planner")
+	if len(calls) != 2 || !strings.Contains(calls[1].Prompt, "T1 lends for a month. Lend for 7 days.") {
+		t.Fatalf("planner calls = %d, want a second one with the issue", len(calls))
+	}
+	if v := f.view(); v.Rounds != 2 || v.Reviews[0].Verdict != planRevise || v.Reviews[1].Verdict != planApproved {
+		t.Errorf("view = %+v", v)
+	}
+}
+
+// F10: an issue whose words are not in the requirement proves nothing. The reviewer is asked once more,
+// and then the plan is built.
+func TestUnprovenIssueDoesNotHoldThePlan(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	f.saveFRD(loanFRD)
+	made := `{"summary":"","issues":[{"requirement":"3.1","quote":"a loan lasts 30 days","problem":"p","fix":"f"}],"questions":[]}`
+	f.fake.Script("planner", runner.Step{Reply: loanPlan})
+	f.fake.Script("plan_reviewer", runner.Step{Reply: made}, runner.Step{Reply: made})
+	f.plan()
+	waitFor(t, "the run to start", func() bool { return f.eng.Runs().State(f.slug) == model.RunRunning })
+	if p, r := len(f.fake.CallsFor("planner")), len(f.fake.CallsFor("plan_reviewer")); p != 1 || r != 2 {
+		t.Errorf("planner %d and plan reviewer %d calls, want 1 and 2", p, r)
+	}
+	if v := f.view(); len(v.Reviews) != 2 || len(v.Reviews[0].Unproven) != 1 {
+		t.Errorf("reviews = %+v, want the dropped issue kept to see", v.Reviews)
+	}
+}
+
+// After the last round the plan is built with the open issues shown, not held for the owner.
+func TestPlanIsBuiltAfterTheLastRound(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	f.saveFRD(loanFRD)
+	if err := f.st.UpdateSettings(context.Background(), "t", map[string]string{"plan_max_rounds": "2"}); err != nil {
+		t.Fatal(err)
+	}
+	issue := `{"summary":"","issues":[{"requirement":"3.1","quote":"7 days","problem":"T1 lends for a month.","fix":"f"}],"questions":[]}`
+	f.fake.Script("planner", runner.Step{Reply: loanPlan}, runner.Step{Reply: loanPlan})
+	f.fake.Script("plan_reviewer", runner.Step{Reply: issue}, runner.Step{Reply: issue})
+	f.plan()
+	waitFor(t, "the run to start", func() bool { return f.eng.Runs().State(f.slug) == model.RunRunning })
+	if v := f.view(); v.Rounds != 2 || len(v.Warnings) != 1 || !strings.Contains(v.Warnings[0], "requirement 3.1, T1 lends for a month.") {
+		t.Errorf("rounds %d, warnings %v", v.Rounds, v.Warnings)
+	}
+}
+
+// A plan that code keeps finding faults in stops planning, with the faults named, and planning can be
+// started again.
+func TestPlanWithFaultsAtTheEndStops(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	f.saveFRD(loanFRD)
+	ctx := context.Background()
+	if err := f.st.UpdateSettings(ctx, "t", map[string]string{"plan_max_rounds": "1"}); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.Script("planner", runner.Step{Reply: strings.Replace(loanPlan, `"loans_test.go"]`, `"loans_test.go","store.go"]`, 1)}, runner.Step{Reply: loanPlan})
+	f.plan()
+	f.waitStatus(model.EffortDraft)
+	if v := f.view(); !strings.Contains(v.Waiting, "Task T1 writes 2 files (loans.go, store.go)") {
+		t.Fatalf("waiting = %q", v.Waiting)
+	}
+	if err := f.eng.GeneratePlan(ctx, "alice", f.effort); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the run to start", func() bool { return f.eng.Runs().State(f.slug) == model.RunRunning })
+}
+
+// F3, F4, F7: the planner's question waits for the owner. Accepting the wording changes the requirement,
+// and planning starts again from the new text with the point listed as settled.
+func TestAcceptedWordingChangesTheRequirement(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	f.saveFRD(loanFRD)
+	f.fake.Script("planner", runner.Step{Reply: loanQuestion}, runner.Step{Reply: loanPlan})
+	f.plan()
+	q := f.openQuestions(1)[0]
+	if len(q.Lines) != 2 || q.Lines[0].Text != "A loan lasts **7 days**." {
+		t.Errorf("lines = %+v, want the full text from the requirements", q.Lines)
+	}
+	if v := f.view(); v.Waiting != "1 question about the requirements waits for you" {
+		t.Errorf("waiting = %q", v.Waiting)
+	}
+	items, err := f.eng.Attention(context.Background())
+	if err != nil || len(items) != 1 || items[0].Kind != "questions" {
+		t.Errorf("attention = %+v (%v), want the question", items, err)
+	}
+	f.answer(q, QuestionAnswer{Accept: true})
+	waitFor(t, "the run to start", func() bool { return f.eng.Runs().State(f.slug) == model.RunRunning })
+	if got := f.line("6.1"); got != "A loan is overdue once it is past its due date." {
+		t.Errorf("6.1 = %q", got)
+	}
+	second := f.fake.CallsFor("planner")[1].Prompt
+	if !strings.Contains(second, "6.1 A loan is overdue once it is past its due date.") || !strings.Contains(second, "Points the owner has settled") {
+		t.Error("the second planner did not get the settled requirements")
+	}
+	if err := f.eng.AnswerQuestion(context.Background(), "alice", f.effort, q.ID, QuestionAnswer{Accept: true}); !errors.Is(err, store.ErrConflict) {
+		t.Errorf("answering twice = %v, want a conflict", err)
+	}
+}
+
+// F4: the owner's own words become new wording that the owner sees before it counts.
+func TestOwnersWordsBecomeWordingToAccept(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	f.saveFRD(loanFRD)
+	f.fake.Script("planner", runner.Step{Reply: loanQuestion},
+		runner.Step{Reply: `{"changes":[{"requirement":"3.1","text":"A loan lasts 14 days."}]}`}, runner.Step{Reply: loanPlan})
+	f.plan()
+	f.answer(f.openQuestions(1)[0], QuestionAnswer{Text: "make both two weeks"})
+	var q model.FRDQuestion
+	waitFor(t, "new wording", func() bool {
+		q = f.view().Questions[0]
+		return q.State == store.QuestionOpen && len(q.Changes) == 1 && q.Changes[0].Requirement == "3.1"
+	})
+	if p := f.fake.CallsFor("planner")[1].Prompt; !strings.Contains(p, "make both two weeks") || !strings.Contains(p, "A loan ends after 7 days but") {
+		t.Errorf("the rewording prompt lacks the answer or the point:\n%s", p)
+	}
+	if f.line("3.1") != "A loan lasts **7 days**." {
+		t.Error("the requirement changed without the owner's yes")
+	}
+	f.answer(q, QuestionAnswer{Accept: true})
+	waitFor(t, "the run to start", func() bool { return f.eng.Runs().State(f.slug) == model.RunRunning })
+	if got := f.line("3.1"); got != "A loan lasts 14 days." {
+		t.Errorf("3.1 = %q", got)
+	}
+}
+
+// Lines the owner keeps are not asked about again: the same question from the plan reviewer is dropped,
+// while both read the requirements and when it reviews the plan.
+func TestKeptLinesAreNotAskedAboutAgain(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	f.saveFRD(loanFRD)
+	again := strings.Replace(loanQuestion, `{"questions"`, `{"summary":"","issues":[],"questions"`, 1)
+	f.fake.Script("planner", runner.Step{Reply: loanQuestion}, runner.Step{Reply: loanPlan})
+	f.fake.Script("plan_reviewer", runner.Step{Reply: again}, runner.Step{Reply: again})
+	f.plan()
+	f.answer(f.openQuestions(1)[0], QuestionAnswer{Keep: true, Text: "a week of grace"})
+	waitFor(t, "the run to start", func() bool { return f.eng.Runs().State(f.slug) == model.RunRunning })
+	if p := f.fake.CallsFor("planner")[1].Prompt; !strings.Contains(p, "wants the lines as they are. a week of grace") {
+		t.Error("the planner was not told what the owner decided")
+	}
+	if n := len(f.view().Questions); n != 1 {
+		t.Errorf("questions = %d, want only the first", n)
+	}
+}
+
+// F6: what the plan reviewer finds in the requirements goes to the owner too, before anything is built.
+func TestPlanReviewersQuestionGoesToTheOwner(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	f.saveFRD(loanFRD)
+	asks := strings.Replace(loanQuestion, `{"questions"`, `{"summary":"","issues":[],"questions"`, 1)
+	f.fake.Script("planner", runner.Step{Reply: loanPlan}, runner.Step{Reply: loanPlan})
+	f.fake.Script("plan_reviewer", runner.Step{Reply: asks}, runner.Step{Reply: approveReply})
+	f.plan()
+	q := f.openQuestions(1)[0]
+	if f.eng.Runs().State(f.slug) == model.RunRunning || !strings.HasPrefix(q.Source, "plan_reviewer:") {
+		t.Fatalf("question = %+v, want the plan reviewer's, with nothing started", q)
+	}
+	f.answer(q, QuestionAnswer{Accept: true})
+	waitFor(t, "the run to start", func() bool { return f.eng.Runs().State(f.slug) == model.RunRunning })
+	if p := f.fake.CallsFor("planner")[1].Prompt; !strings.Contains(p, "before the requirements changed") {
+		t.Error("the planner did not get its earlier plan to start from")
+	}
+}
+
+// While its questions wait for the owner, planning is not stuck: only the questions are named.
+func TestWaitingForAnswersIsNotAStall(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	f.saveFRD(loanFRD)
+	f.fake.Script(rolePlanner, runner.Step{Reply: loanQuestion})
+	f.fake.Script(rolePlanReviewer, runner.Step{Reply: approveReply})
+	f.plan()
+	f.openQuestions(1)
+	f.eng.deps.Clock = anHourAhead
+	needs, err := f.eng.OwnerNeeds(context.Background())
+	if err != nil || len(needs) != 1 || needs[0].Kind != NeedAnswers {
+		t.Errorf("needs = %+v, %v; want the questions and nothing else", needs, err)
+	}
+}
+
+// Two answers that change the same line are brought together instead of one overwriting the other.
+func TestTwoAnswersOnOneLineAreBroughtTogether(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	f.saveFRD(loanFRD)
+	two := `{"questions":[` +
+		`{"kind":"unclear","problem":"p1","lines":[{"requirement":"3.1","text":"x"}],"changes":[{"requirement":"3.1","text":"A loan lasts 7 days, Sundays included."}]},` +
+		`{"kind":"missing","problem":"p2","lines":[{"requirement":"3.1","text":"x"}],"changes":[{"requirement":"3.1","text":"A loan lasts 7 days and can be extended once."}]}]}`
+	f.fake.Script("planner", runner.Step{Reply: two},
+		runner.Step{Reply: `{"changes":[{"requirement":"3.1","text":"A loan lasts 7 days, Sundays included, and can be extended once."}]}`},
+		runner.Step{Reply: loanPlan})
+	f.plan()
+	qs := f.openQuestions(2)
+	f.answer(qs[0], QuestionAnswer{Accept: true})
+	f.answer(qs[1], QuestionAnswer{Accept: true})
+	var q model.FRDQuestion
+	waitFor(t, "joined wording", func() bool {
+		q = f.view().Questions[1]
+		return q.State == store.QuestionOpen && strings.Contains(q.Changes[0].Text, "Sundays")
+	})
+	f.answer(q, QuestionAnswer{Accept: true})
+	waitFor(t, "the run to start", func() bool { return f.eng.Runs().State(f.slug) == model.RunRunning })
+	if got := f.line("3.1"); !strings.Contains(got, "Sundays") || !strings.Contains(got, "extended once") {
+		t.Errorf("3.1 = %q, want both answers", got)
+	}
+}
+
+// The second reader builds on the wording that was proposed before it, so two answers about one line go in
+// without another turn of the planner, and the owner is shown the line as it reads by then.
+func TestAWordingBuiltOnTheEarlierOneGoesStraightIn(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	f.saveFRD(loanFRD)
+	first := `{"questions":[{"kind":"unclear","problem":"p1","lines":[{"requirement":"3.1","text":"x"}],"changes":[{"requirement":"3.1","text":"A loan lasts 7 days, Sundays included."}]}]}`
+	second := `{"summary":"","issues":[],"questions":[{"kind":"missing","problem":"p2","lines":[{"requirement":"3.1","text":"x"}],"changes":[{"requirement":"3.1","text":"A loan lasts 7 days, Sundays included, and can be extended once."}]}]}`
+	f.fake.Script(rolePlanner, runner.Step{Reply: first}, runner.Step{Reply: loanPlan})
+	f.fake.Script(rolePlanReviewer, runner.Step{Reply: second}, runner.Step{Reply: approveReply})
+	f.plan()
+	qs := f.openQuestions(2)
+	if p := f.fake.CallsFor(rolePlanReviewer)[0].Prompt; !strings.Contains(p, "A loan lasts 7 days, Sundays included.") {
+		t.Error("the second reader was not shown the wording proposed before")
+	}
+	f.answer(qs[0], QuestionAnswer{Accept: true})
+	left := f.openQuestions(1)[0]
+	if left.Lines[0].Text != "A loan lasts 7 days, Sundays included." {
+		t.Errorf("the owner is shown %q as the line, which is not what it says now", left.Lines[0].Text)
+	}
+	f.answer(left, QuestionAnswer{Accept: true})
+	waitFor(t, "the run to start", func() bool { return f.eng.Runs().State(f.slug) == model.RunRunning })
+	if n := len(f.fake.CallsFor(rolePlanner)); n != 2 {
+		t.Errorf("planner calls = %d, want the reading and the plan", n)
+	}
+	if got := f.line("3.1"); !strings.Contains(got, "extended once") {
+		t.Errorf("3.1 = %q", got)
+	}
+}
+
+// F5: the plan reviewer comes from another family than the planner when there is one, and AF says so
+// when there is not.
+func TestPlanReviewerIsAnotherFamily(t *testing.T) {
 	f := newPlanFix(t, false)
 	f.addBackend("solo", 2, false, false, "m1")
-	for _, role := range []string{"planner", "architect", "critic"} {
-		f.candidates("global", "", role, "solo/m1")
-	}
+	f.candidates("global", "", "planner", "solo/m1")
+	f.candidates("global", "", "plan_reviewer", "solo/m1")
 	f.fake.Script("planner", runner.Step{Reply: planReply})
-	f.startEngine()
+	f.plan()
+	waitFor(t, "the run to start", func() bool { return f.eng.Runs().State(f.slug) == model.RunRunning })
+	if w := f.view().Warnings; len(w) != 1 || !strings.Contains(w[0], "plan_reviewer and planner are the same kind of model") {
+		t.Errorf("warnings = %v", w)
+	}
+}
+
+// A start that is refused is tried again: nothing waits for a person to press start.
+func TestRefusedStartIsTriedAgain(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
 	ctx := context.Background()
-	if err := f.eng.GeneratePlan(ctx, "alice", f.effort); err != nil {
+	f.fake.Script("planner", runner.Step{Reply: planReply})
+	f.fake.Script("plan_reviewer", runner.Step{Reply: approveReply, Edit: func(runner.Request) error {
+		_, err := f.st.HoldService(ctx, "t", "testing", nil, false)
+		return err
+	}})
+	f.plan()
+	waitFor(t, "the review to end", func() bool { r := f.effortStages("plan_reviewer"); return len(r) == 1 && r[0].State == model.StageDone })
+	if f.eng.Runs().State(f.slug) == model.RunRunning {
+		t.Fatal("a run started while the service was held")
+	}
+	if _, err := f.st.LiftServiceHold(ctx, "t"); err != nil {
 		t.Fatal(err)
 	}
-	f.waitStatus(model.EffortPlanReady)
-
-	v, err := f.eng.PlanView(ctx, f.effort)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if v.Rounds != 1 || v.Revision != 1 || v.NotCriticApproved || len(v.Warnings) != 2 || !strings.Contains(v.Warnings[0]+v.Warnings[1], "MB6") {
-		t.Fatalf("view = %+v", v)
-	}
-	if _, err := f.st.ApprovedRevision(ctx, f.effort, model.DocPlan); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("critic approval alone must not approve the plan: %v", err)
-	}
-	if err := f.eng.ApprovePlan(ctx, "alice", f.effort); err != nil {
-		t.Fatal(err)
-	}
-	a, err := f.st.ApprovedRevision(ctx, f.effort, model.DocPlan)
-	if err != nil || a.Revision != 1 || a.ApprovedBy != "alice" || f.status() != model.EffortCompiling {
-		t.Fatalf("approval = %+v (%v), status %s", a, err, f.status())
-	}
-	// No compiler candidate exists: the approval stands and the effort says why it waits.
-	if pv, err := f.eng.PlanView(ctx, f.effort); err != nil || pv.Waiting == "" {
-		t.Fatalf("waiting reason = %q (%v), want one", pv.Waiting, err)
-	}
-	if err := f.eng.ApprovePlan(ctx, "alice", f.effort); !errors.Is(err, store.ErrConflict) {
-		t.Fatalf("second approval = %v, want conflict", err)
-	}
+	waitFor(t, "the run to start", func() bool { _ = f.eng.AdvancePlans(ctx); return f.eng.Runs().State(f.slug) == model.RunRunning })
 }
 
-// RP2: the presented revision is the latest critic revise over any reject, and
-// the latest wins among equals; full approval presents the newest plan.
-func TestC10_BestRevisionPrefersReviseOverReject(t *testing.T) {
-	plans := []planRec{{Revision: 1}, {Revision: 2}, {Revision: 3}, {Revision: 4}}
-	crit := func(round int, verdict string) PlanReview {
-		return PlanReview{Role: "critic", Round: round, PlanRevision: round, Verdict: verdict}
-	}
-	arch := func(round int, verdict string) PlanReview {
-		return PlanReview{Role: "architect", Round: round, PlanRevision: round, Verdict: verdict}
-	}
-	for _, tc := range []struct {
-		name    string
-		reviews []PlanReview
-		rev     int
-		notAppr bool
-	}{
-		{"revise beats later rejects", []PlanReview{crit(1, "reject"), crit(2, "revise"), crit(3, "reject"), crit(4, "reject")}, 2, true},
-		{"latest revise wins", []PlanReview{crit(1, "revise"), crit(2, "reject"), crit(3, "revise"), crit(4, "reject")}, 3, true},
-		{"all rejects: latest", []PlanReview{crit(1, "reject"), crit(2, "reject")}, 2, true},
-		{"both approve: newest plan", []PlanReview{crit(1, "revise"), arch(4, "approve"), crit(4, "approve")}, 4, false},
-	} {
-		s := &planSession{plans: plans, reviews: tc.reviews}
-		if rev, notAppr := s.presented(); rev != tc.rev || notAppr != tc.notAppr {
-			t.Errorf("%s: presented = %d, %v; want %d, %v", tc.name, rev, notAppr, tc.rev, tc.notAppr)
-		}
-	}
-}
-
-// RP1 restart and BK4: a planning stage queued on a backend that is then
-// retired is rerouted to another backend, and one lost with a server restart
-// is submitted again; neither counts against the stage's retries.
+// BK4: a planning stage queued on a backend that is then retired is moved to another backend, and one
+// lost with a server restart is submitted again; neither counts against the stage's retries.
 func TestC10_PlanStagesSurviveBackendRetireAndRestart(t *testing.T) {
 	f := newPlanFix(t, true)
 	f.addBackend("gpu1", 1, false, false, "m1")
@@ -274,262 +380,145 @@ func TestC10_PlanStagesSurviveBackendRetireAndRestart(t *testing.T) {
 	if len(st) != 2 || st[0].Outcome != OutcomeInfraRerouted || st[1].Backend != "gpu2" || st[1].State != model.StageQueued {
 		t.Fatalf("after retire: %+v", st)
 	}
-
 	f.restart()
 	f.startEngine()
 	st = f.effortStages("planner")
 	if len(st) != 3 || st[1].Outcome != OutcomeInfraLost || st[2].Backend != "gpu2" || st[2].State != model.StageQueued {
 		t.Fatalf("after restart: %+v", st)
 	}
-	if n := len(f.openStages()); n != 1 {
-		t.Fatalf("open stages = %d, want exactly the resubmitted planner", n)
-	}
-	if f.status() != model.EffortPlanning {
-		t.Fatalf("status = %s, want planning", f.status())
+	if n := len(f.openStages()); n != 1 || f.status() != model.EffortPlanning {
+		t.Fatalf("open stages = %d, status %s, want the resubmitted planner", n, f.status())
 	}
 }
 
-// AC-RP5: in deliberate mode the planner prompt carries the pre-mortem and
-// test-plan rules, a plan without three scenarios goes to the SO2 corrective
-// (one extra call on the same model), and the critic is told to check both.
-// A plain effort sees none of it.
-func TestRP5_DeliberateModeAddsPremortemRulesAndValidation(t *testing.T) {
-	deliberatePlan := strings.TrimSuffix(planReply, "}") + `,"premortem":["s1: cause, effect, mitigation","s2: cause, effect, mitigation","s3: cause, effect, mitigation"],"test_plan":["unit","integration","e2e","observability"]}`
-	run := func(t *testing.T, deliberate bool, planner ...runner.Step) *planFix {
-		f := newPlanFix(t, false)
-		f.standardPool()
-		on := deliberate
-		if _, err := f.st.UpdateEffort(context.Background(), "t", f.effort, store.EffortPatch{Deliberate: &on}); err != nil {
-			t.Fatal(err)
-		}
-		f.fake.Script("planner", planner...)
-		f.startEngine()
-		if err := f.eng.GeneratePlan(context.Background(), "alice", f.effort); err != nil {
-			t.Fatal(err)
-		}
-		f.waitStatus(model.EffortPlanReady)
-		return f
-	}
-
-	t.Run("deliberate", func(t *testing.T) {
-		f := run(t, true, runner.Step{Reply: planReply}, runner.Step{Reply: deliberatePlan})
-		calls := f.fake.CallsFor("planner")
-		if len(calls) != 2 {
-			t.Fatalf("planner calls = %d, want the plan and one corrective", len(calls))
-		}
-		if !strings.Contains(calls[0].Prompt, "exactly three scenarios") || !strings.Contains(calls[0].Prompt, "observability") {
-			t.Fatalf("planner prompt lacks the deliberate rules:\n%s", calls[0].Prompt)
-		}
-		if !strings.Contains(calls[1].Prompt, "premortem: deliberate mode needs exactly 3 failure scenarios") {
-			t.Fatalf("corrective does not name the missing pre-mortem:\n%s", calls[1].Prompt)
-		}
-		if calls[1].Request.Model != calls[0].Request.Model {
-			t.Fatal("the corrective must go to the same model")
-		}
-		crit := f.fake.CallsFor("critic")
-		if len(crit) == 0 || !strings.Contains(crit[0].Prompt, "premortem") || !strings.Contains(crit[0].Prompt, "unit, integration, end-to-end and observability") {
-			t.Fatalf("critic prompt lacks the deliberate checks")
-		}
-		v, err := f.eng.PlanView(context.Background(), f.effort)
-		var pd struct {
-			Premortem []string `json:"premortem"`
-		}
-		if err != nil || json.Unmarshal(v.Plan, &pd) != nil || len(pd.Premortem) != 3 {
-			t.Fatalf("plan view = %s (%v), want three scenarios", v.Plan, err)
-		}
-	})
-	t.Run("plain", func(t *testing.T) {
-		f := run(t, false, runner.Step{Reply: planReply})
-		calls := f.fake.CallsFor("planner")
-		if len(calls) != 1 || strings.Contains(calls[0].Prompt, "Deliberate mode") || strings.Contains(calls[0].Prompt, "{{") {
-			t.Fatalf("a plain effort must get no deliberate text and no raw placeholder: %d calls", len(calls))
-		}
-		if c := f.fake.CallsFor("critic"); len(c) == 0 || strings.Contains(c[0].Prompt, "Deliberate mode") || strings.Contains(c[0].Prompt, "{{") {
-			t.Fatal("critic prompt for a plain effort")
-		}
-	})
-}
-
-// A view that refetches on the engine's notice must see the new status: the
-// notice sent when a stage's outcome is stored comes before the effort moves
-// to plan_ready, so one more notice must follow the status change.
-func TestPlanReadyIsAnnouncedAfterTheStatusChanges(t *testing.T) {
-	fastPoll(t)
-	h := newHarness(t)
-	var f *planFix
-	var seenReady atomic.Int64
-	h.tweak = func(d *Deps) {
-		d.Kick = func() {
-			if f == nil {
-				return
-			}
-			if ef, err := h.st.GetEffort(context.Background(), f.effort); err == nil && ef.Status == model.EffortPlanReady {
-				seenReady.Add(1)
-			}
-		}
-	}
-	h.start()
-	repo := t.TempDir()
-	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	f = seedPlanFix(t, h, repo)
-	f.addBackend("solo", 2, false, false, "m1")
-	for _, role := range []string{"planner", "architect", "critic"} {
-		f.candidates("global", "", role, "solo/m1")
-	}
-	f.fake.Script("planner", runner.Step{Reply: planReply})
-	f.startEngine()
-	if err := f.eng.GeneratePlan(context.Background(), "alice", f.effort); err != nil {
-		t.Fatal(err)
-	}
-	f.waitStatus(model.EffortPlanReady)
-	waitFor(t, "a notice after plan_ready", func() bool { return seenReady.Load() >= 1 })
-}
-
-// Approving the plan starts the compile by itself, as the approver; the
-// queue still waits for a human to approve its hash.
-func TestP2_PlanApprovalStartsCompileAndQueueStaysHumanGated(t *testing.T) {
+// RP5: in deliberate mode a plan without three ways to fail goes back to the same model, and the plan
+// reviewer is told to check them. A plain effort sees none of it.
+func TestRP5_DeliberateModeWantsAPremortem(t *testing.T) {
 	f := newPlanFix(t, false)
 	f.standardPool()
-	f.fake.Script("planner", runner.Step{Reply: planReply})
-	f.fake.Script("architect", runner.Step{Reply: approveReply})
-	f.fake.Script("critic", runner.Step{Reply: approveReply})
-	f.fake.Script("compiler", runner.Step{Reply: compileClean})
-	f.startEngine()
+	on := true
+	if _, err := f.st.UpdateEffort(context.Background(), "t", f.effort, store.EffortPatch{Deliberate: &on}); err != nil {
+		t.Fatal(err)
+	}
+	full := strings.TrimSuffix(planReply, "}") + `,"premortem":["s1","s2","s3"]}`
+	f.fake.Script("planner", runner.Step{Reply: planReply}, runner.Step{Reply: full})
+	f.plan()
+	waitFor(t, "the run to start", func() bool { return f.eng.Runs().State(f.slug) == model.RunRunning })
+	calls := f.fake.CallsFor("planner")
+	if len(calls) != 2 || !strings.Contains(calls[0].Prompt, "how could this plan fail?") || !strings.Contains(calls[1].Prompt, "premortem: deliberate mode needs exactly 3") {
+		t.Fatalf("planner calls = %d, want the plan and one correction", len(calls))
+	}
+	if p := f.fake.CallsFor("plan_reviewer")[0].Prompt; !strings.Contains(p, "Also check `premortem`") {
+		t.Error("the plan reviewer is not told to check it")
+	}
+}
+
+func TestPlanPromptsAreComplete(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
 	ctx := context.Background()
-	if err := f.eng.GeneratePlan(ctx, "alice", f.effort); err != nil {
-		t.Fatal(err)
-	}
-	f.waitStatus(model.EffortPlanReady)
-	if err := f.eng.ApprovePlan(ctx, "alice", f.effort); err != nil {
-		t.Fatal(err)
-	}
-	f.waitStatus(model.EffortQueueDraft)
-	if n := len(f.fake.CallsFor("compiler")); n != 1 {
-		t.Fatalf("compiler calls = %d, want 1", n)
-	}
-	evs, err := f.st.ListEvents(ctx, "", "", 100000)
+	p, err := f.st.GetProject(ctx, f.slug)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, ev := range evs {
-		if ev.Action == "compile.start" && ev.Actor != "alice" {
-			t.Errorf("compile.start actor = %s, want the approver", ev.Actor)
+	p.FeedbackCmds = []string{"go test ./internal/..."}
+	if err := f.st.UpdateProject(ctx, "owner", p); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.Script("planner", runner.Step{Reply: planReply})
+	f.plan()
+	waitFor(t, "a plan review", func() bool { return len(f.fake.CallsFor("plan_reviewer")) == 1 })
+	for _, role := range []string{"planner", "plan_reviewer"} {
+		text := f.fake.CallsFor(role)[0].Prompt
+		if strings.Contains(text, "{{") || strings.Contains(text, "how could this plan fail?") {
+			t.Errorf("%s prompt has a placeholder left or deliberate text", role)
 		}
-		if ev.Action == "queue.approve" {
-			t.Errorf("the queue was approved without a human")
+		if !strings.Contains(text, "- `go test ./internal/...`") || !strings.Contains(text, "R1 a.txt holds a greeting") {
+			t.Errorf("%s prompt lacks the check commands or the requirement", role)
 		}
 	}
-	if q, err := f.st.GetQueue(ctx, f.effort); err != nil || q.Status != model.QueueDraft {
-		t.Fatalf("queue = %+v (%v), want a draft", q, err)
+}
+
+// A refused key moves the planner to another model; a seat in use elsewhere is no strike and is tried again.
+func TestPlannerMovesOnAfterFailuresOutsideTheWork(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	f.addBackend("primary", 1, false, false, "first", "second")
+	f.candidates("global", "", "planner", "primary/first", "primary/second", "gpu/m1")
+	if err := f.st.UpdateSettings(context.Background(), "t", map[string]string{"max_infra_retries": "2"}); err != nil {
+		t.Fatal(err)
+	}
+	f.eng.deps.Clock = func() time.Time { return time.Now().Add(time.Hour) }
+	f.fake.Script("planner", runner.Step{ErrClass: runner.ErrCredentialRejected},
+		runner.Step{ErrClass: runner.ErrSeatInUse, Err: errors.New("seat is in use elsewhere")},
+		runner.Step{ErrClass: runner.ErrCrash, Err: os.ErrInvalid}, runner.Step{Reply: planReply})
+	f.plan()
+	waitFor(t, "the run to start", func() bool { return f.eng.Runs().State(f.slug) == model.RunRunning })
+	st := f.effortStages("planner")
+	if len(st) != 4 || st[0].Outcome != OutcomeInfraCredential || st[1].Outcome != OutcomeInfraSeatInUse || st[2].Outcome != OutcomeInfraCrash || st[3].Backend != "gpu" {
+		t.Fatalf("planner stages = %+v", st)
 	}
 }
 
-// With no compiler candidate the approval still succeeds and the effort waits
-// in compiling; once a candidate exists the next tick compiles, with no
-// second click.
-func TestP2_CompileWaitingForACandidateStartsWhenOneAppears(t *testing.T) {
-	f := newPlanFix(t, false)
-	f.addBackend("gpu", 2, false, false, "m1", "m2", "m3")
-	f.candidates("global", "", "planner", "gpu/m1")
-	f.candidates("global", "", "architect", "gpu/m2")
-	f.candidates("global", "", "critic", "gpu/m3")
-	f.fake.Script("planner", runner.Step{Reply: planReply})
-	f.fake.Script("architect", runner.Step{Reply: approveReply})
-	f.fake.Script("critic", runner.Step{Reply: approveReply})
-	f.fake.Script("compiler", runner.Step{Reply: compileClean})
-	f.startEngine()
-	ctx := context.Background()
-	if err := f.eng.GeneratePlan(ctx, "alice", f.effort); err != nil {
+func TestFileProblems(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.WriteFile(repo+"/a.go", []byte("package a // OldName"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	f.waitStatus(model.EffortPlanReady)
-	if err := f.eng.ApprovePlan(ctx, "alice", f.effort); err != nil {
-		t.Fatalf("approval must not fail without a compiler candidate: %v", err)
+	one := func(files ...string) schema.PlanOut {
+		return schema.PlanOut{Tasks: []schema.PlanTask{{ID: "T1", FilesTouched: files}}}
 	}
-	if pv, err := f.eng.PlanView(ctx, f.effort); err != nil || f.status() != model.EffortCompiling || pv.Waiting == "" {
-		t.Fatalf("status %s, waiting %q (%v)", f.status(), pv.Waiting, err)
+	for name, tc := range map[string]struct {
+		plan schema.PlanOut
+		want string
+	}{
+		"one file and its test":      {one("loans.go", "loans_test.go"), ""},
+		"setup files come along":     {one("go.mod", "main.go", "store.go", "store_test.go"), ""},
+		"two files":                  {one("loans.go", "store.go"), "writes 2 files"},
+		"a path outside the project": {one("../x.go"), "not a path inside"},
+	} {
+		got := strings.Join(fileProblems(repo, tc.plan, 0), "|")
+		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
 	}
-	f.candidates("global", "", "compiler", "gpu/m1")
-	if err := f.eng.AdvancePlans(ctx); err != nil {
-		t.Fatal(err)
-	}
-	f.waitStatus(model.EffortQueueDraft)
-}
-
-// An approved plan whose compile never began (a restart between approval and
-// start) is started by the next tick; one whose compile already ran and halted
-// is left for the human, so a failing compiler is not retried every tick.
-func TestP2_ApprovedPlanResumesCompileOnlyIfItNeverRan(t *testing.T) {
-	f := newPlanFix(t, false)
-	f.addBackend("gpu", 2, false, false, "m1", "m2", "m3")
-	f.candidates("global", "", "planner", "gpu/m1")
-	f.candidates("global", "", "architect", "gpu/m2")
-	f.candidates("global", "", "critic", "gpu/m3")
-	f.candidates("global", "", "compiler", "gpu/m1")
-	f.fake.Script("planner", runner.Step{Reply: planReply})
-	f.fake.Script("architect", runner.Step{Reply: approveReply})
-	f.fake.Script("critic", runner.Step{Reply: approveReply})
-	f.fake.Script("compiler", runner.Step{Reply: compileClean})
-	f.startEngine()
-	ctx := context.Background()
-	if err := f.eng.GeneratePlan(ctx, "alice", f.effort); err != nil {
-		t.Fatal(err)
-	}
-	f.waitStatus(model.EffortPlanReady)
-	if err := f.eng.ApprovePlan(ctx, "alice", f.effort); err != nil {
-		t.Fatal(err)
-	}
-	f.waitStatus(model.EffortQueueDraft)
-
-	// Never ran: roll the effort back to plan_approved and delete nothing; the
-	// compiler stage exists, so a tick must leave it alone (it halted).
-	approved := model.EffortPlanApproved
-	if _, err := f.st.UpdateEffort(ctx, "t", f.effort, store.EffortPatch{Status: &approved}); err != nil {
-		t.Fatal(err)
-	}
-	before := len(f.fake.CallsFor("compiler"))
-	if err := f.eng.AdvancePlans(ctx); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(300 * time.Millisecond)
-	if got := len(f.fake.CallsFor("compiler")); got != before || f.status() != model.EffortPlanApproved {
-		t.Fatalf("a halted compile was retried: calls %d -> %d, status %s", before, got, f.status())
+	rename := one("a.go", "b.go")
+	rename.Tasks[0].Rename = &schema.PlanRename{From: "OldName", To: "NewName"}
+	if got := strings.Join(fileProblems(repo, rename, 0), "|"); !strings.Contains(got, "b.go does not use that name") || strings.Contains(got, "a.go does not") {
+		t.Errorf("rename: %q", got)
 	}
 }
 
-func TestP2_ApprovedPlanWithNoCompileYetIsResumedByTheNextTick(t *testing.T) {
-	f := newPlanFix(t, false)
-	f.addBackend("gpu", 2, false, false, "m1", "m2", "m3")
-	f.candidates("global", "", "planner", "gpu/m1")
-	f.candidates("global", "", "architect", "gpu/m2")
-	f.candidates("global", "", "critic", "gpu/m3")
-	f.candidates("global", "", "compiler", "gpu/m1")
-	f.fake.Script("planner", runner.Step{Reply: planReply})
-	f.fake.Script("architect", runner.Step{Reply: approveReply})
-	f.fake.Script("critic", runner.Step{Reply: approveReply})
-	f.fake.Script("compiler", runner.Step{Reply: compileClean})
-	f.startEngine()
-	ctx := context.Background()
-	if err := f.eng.GeneratePlan(ctx, "alice", f.effort); err != nil {
+// T4: tasks that write the same file are put in the planner's order; an order that is there is kept.
+func TestTasksThatShareAFileAreOrdered(t *testing.T) {
+	var plan schema.PlanOut
+	for _, x := range []struct{ id, file, dep string }{{"T1", "q.go", ""}, {"T2", "other.go", ""}, {"T3", "q.go", ""}, {"T4", "q.go", "T3"}} {
+		task := schema.PlanTask{ID: x.id, Title: x.id, Prompt: "p", FilesTouched: []string{x.file}}
+		if x.dep != "" {
+			task.DependsOn = []string{x.dep}
+		}
+		plan.Tasks = append(plan.Tasks, task)
+	}
+	got := ""
+	for _, d := range tasksOfPlan(model.FRD{}, plan) {
+		got += d.Key + ":" + strings.Join(d.DependsOn, ",") + " "
+	}
+	if got != "T1: T2: T3:T1 T4:T3 " {
+		t.Errorf("order = %q", got)
+	}
+}
+
+// A new program needs its main function first. One that has main.go already builds without that.
+func TestMainFirstIsOnlyForANewProgram(t *testing.T) {
+	repo := t.TempDir()
+	defs := []model.TaskDef{{Key: "T1", FilesTouched: []string{"laps.go"}}, {Key: "T2", FilesTouched: []string{"main.go"}}}
+	if got := firstBuildProblems(repo, defs); len(got) != 1 || !strings.Contains(got[0], "main.go comes later in T2") {
+		t.Fatalf("new program: %q", got)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	f.waitStatus(model.EffortPlanReady)
-	// The state a crash leaves between the approval and the compile start.
-	v, err := f.eng.PlanView(ctx, f.effort)
-	if err != nil {
-		t.Fatal(err)
+	if got := firstBuildProblems(repo, defs); len(got) != 0 {
+		t.Fatalf("a program that has main.go already: %q", got)
 	}
-	if _, err := f.st.ApproveDoc(ctx, "alice", f.effort, model.DocPlan, v.Revision); err != nil {
-		t.Fatal(err)
-	}
-	approved := model.EffortPlanApproved
-	if _, err := f.st.UpdateEffort(ctx, "alice", f.effort, store.EffortPatch{Status: &approved}); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.eng.AdvancePlans(ctx); err != nil {
-		t.Fatal(err)
-	}
-	f.waitStatus(model.EffortQueueDraft)
 }

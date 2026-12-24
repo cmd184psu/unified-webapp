@@ -42,11 +42,16 @@ func ParseArgv(s string) (Argv, error) {
 // FeedbackConfig describes where and how feedback commands run. Spec carries
 // the worktree, trusted git dirs, stage home and any Go module cache binds or
 // environment (for example GOPROXY=off); its Argv is replaced per command and
-// the worktree is always bound read-only, because a feedback command has no
-// business writing to it. Caches go to Spec.StageHome.
+// the worktree is bound read-only unless WritableWorktree is set, because a
+// feedback command has no business writing to the tree it verifies. Caches go
+// to Spec.StageHome.
 type FeedbackConfig struct {
-	Spec    sandbox.Spec
-	Timeout time.Duration
+	Spec sandbox.Spec
+	// WritableWorktree binds the worktree read-write. Only verify_in_copy sets
+	// it: the commands then run in a throwaway copy, because a toolchain such
+	// as .NET writes build output next to the sources (AF-6).
+	WritableWorktree bool
+	Timeout          time.Duration
 }
 
 // CommandResult is the outcome of one feedback command. Output is the first
@@ -78,9 +83,16 @@ func RunFeedback(ctx context.Context, cfg FeedbackConfig, cmds []Argv) ([]Comman
 	var wg sync.WaitGroup
 	for i, argv := range cmds {
 		wg.Add(1)
+		spec := cfg.Spec
+		if spec.Docker != nil {
+			// The commands run at once, each in its own container: one name each (AF-12).
+			d := *spec.Docker
+			d.Name = fmt.Sprintf("%s-c%d", d.Name, i)
+			spec.Docker = &d
+		}
 		go func() {
 			defer wg.Done()
-			results[i], errs[i] = runOne(ctx, cfg.Spec, argv, timeout)
+			results[i], errs[i] = runOne(ctx, spec, argv, timeout, cfg.WritableWorktree)
 			if errs[i] == nil {
 				results[i].Failures = fingerprint(results[i], module)
 			}
@@ -95,16 +107,37 @@ func RunFeedback(ctx context.Context, cfg FeedbackConfig, cmds []Argv) ([]Comman
 			return nil, fmt.Errorf("verify: feedback command %q: %w", cmds[i], err)
 		}
 	}
+	// A host sandbox can start its launcher yet fail before the payload runs.
+	// Establish that this same sandbox can execute a known-successful command
+	// before treating any failing feedback as evidence about the project.
+	if cfg.Spec.Docker == nil {
+		for _, result := range results {
+			if !result.Failed() {
+				continue
+			}
+			probe, err := runOne(ctx, cfg.Spec, Argv{"/usr/bin/true"}, min(timeout, 5*time.Second), cfg.WritableWorktree)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if err != nil {
+				return nil, fmt.Errorf("verify: host sandbox readiness: %w", err)
+			}
+			if probe.Failed() {
+				return nil, fmt.Errorf("verify: host sandbox could not execute readiness check (exit %d, timeout %t)", probe.ExitCode, probe.TimedOut)
+			}
+			break
+		}
+	}
 	return results, nil
 }
 
-func runOne(ctx context.Context, spec sandbox.Spec, argv Argv, timeout time.Duration) (CommandResult, error) {
+func runOne(ctx context.Context, spec sandbox.Spec, argv Argv, timeout time.Duration, writable bool) (CommandResult, error) {
 	res := CommandResult{Argv: argv}
 	if len(argv) == 0 {
 		return res, errors.New("empty command")
 	}
 	spec.Argv = argv
-	spec.ReadOnlyWorktree = true
+	spec.ReadOnlyWorktree = !writable
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd, err := sandbox.Command(cctx, spec)
@@ -114,6 +147,7 @@ func runOne(ctx context.Context, spec sandbox.Spec, argv Argv, timeout time.Dura
 	out := &limitedBuffer{max: maxOutputBytes}
 	cmd.Stdout, cmd.Stderr = out, out
 	err = cmd.Run()
+	sandbox.EndLeftovers(cmd)
 	res.Output, res.Truncated = out.String(), out.truncated
 	var exit *exec.ExitError
 	switch {
@@ -123,10 +157,27 @@ func runOne(ctx context.Context, spec sandbox.Spec, argv Argv, timeout time.Dura
 		res.ExitCode = -1
 	case errors.As(err, &exit):
 		res.ExitCode = exit.ExitCode()
+		// 126 and 127 mean the command never started (not found, not
+		// executable); docker's 125 means the CLI or runtime refused it. A
+		// verifier that recorded that as an ordinary failure would make the
+		// baseline hold the broken command and every later run pass silently
+		// (the 11-19 bridge bug). Compare must never see these as results.
+		if startFailure(res.ExitCode, spec.Docker != nil) {
+			return res, fmt.Errorf("command could not start (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Output))
+		}
 	default:
 		return res, err
 	}
 	return res, nil
+}
+
+// startFailure reports whether a command's exit status means it never ran: 126
+// (not executable), 127 (not found) or, in a container, 125 (the docker CLI or
+// runtime refused it). Such a result must never reach Compare, or the broken
+// command would be recorded in the baseline and every later run would pass
+// silently.
+func startFailure(code int, docker bool) bool {
+	return code == 126 || code == 127 || (docker && code == 125)
 }
 
 // limitedBuffer keeps the first and last max/2 bytes written and counts the

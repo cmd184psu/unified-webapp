@@ -212,8 +212,9 @@ func (h *Handler) handleItemsList(w http.ResponseWriter, r *http.Request) {
 // POST /api/items → {name, group} create item
 func (h *Handler) handleItemsCreate(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name  string `json:"name"`
-		Group string `json:"group"`
+		Name      string `json:"name"`
+		Group     string `json:"group"`
+		CreateKey string `json:"create_key"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		response.WriteDecodeError(w, err)
@@ -230,7 +231,7 @@ func (h *Handler) handleItemsCreate(w http.ResponseWriter, r *http.Request) {
 			body.Group = NoGroup
 		}
 	}
-	item, err := h.store.Add(strings.TrimSpace(body.Name), body.Group)
+	item, err := h.store.Add(strings.TrimSpace(body.Name), body.Group, body.CreateKey)
 	if err != nil {
 		response.WriteError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -374,11 +375,11 @@ func (h *Handler) handleRecipesList(w http.ResponseWriter, r *http.Request) {
 
 // POST /api/recipes → create
 func (h *Handler) handleRecipesCreate(w http.ResponseWriter, r *http.Request) {
-	name, ok := decodeName(w, r)
+	name, key, ok := decodeCreateName(w, r)
 	if !ok {
 		return
 	}
-	recipe, err := h.store.AddRecipe(name)
+	recipe, err := h.store.AddRecipe(name, key)
 	if err != nil {
 		writeRecipeError(w, err)
 		return
@@ -454,11 +455,11 @@ func (h *Handler) handleRecipeIngredientAdd(w http.ResponseWriter, r *http.Reque
 	id := r.PathValue("id")
 	// decodeName is what makes {"name":"  "} a 400 before the store is
 	// reached, unlike the PATCH handler above.
-	name, ok := decodeName(w, r)
+	name, key, ok := decodeCreateName(w, r)
 	if !ok {
 		return
 	}
-	item, err := h.store.AddIngredient(id, name)
+	item, err := h.store.AddIngredient(id, name, key)
 	if err != nil {
 		writeRecipeError(w, err)
 		return
@@ -481,17 +482,23 @@ func (h *Handler) handleRecipeIngredientDelete(w http.ResponseWriter, r *http.Re
 
 // decodeName reads {"name":"..."} from the request body.
 func decodeName(w http.ResponseWriter, r *http.Request) (string, bool) {
+	name, _, ok := decodeCreateName(w, r)
+	return name, ok
+}
+
+func decodeCreateName(w http.ResponseWriter, r *http.Request) (string, string, bool) {
 	var body struct {
-		Name string `json:"name"`
+		Name      string `json:"name"`
+		CreateKey string `json:"create_key"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		response.WriteDecodeError(w, err)
-		return "", false
+		return "", "", false
 	}
 	name := strings.TrimSpace(body.Name)
 	if name == "" {
 		response.WriteError(w, http.StatusBadRequest, "name is required")
-		return "", false
+		return "", "", false
 	}
-	return name, true
+	return name, body.CreateKey, true
 }

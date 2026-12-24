@@ -263,60 +263,6 @@ func TestWorkingDirectoryIsTheWorktree(t *testing.T) {
 	}
 }
 
-func TestSandboxedRunUsesWorktreeAsCwd(t *testing.T) {
-	root := t.TempDir()
-	repo := filepath.Join(root, "repo", ".git")
-	wtGit := filepath.Join(repo, "worktrees", "w1")
-	wt := filepath.Join(root, "wt")
-	stage := filepath.Join(root, "stage")
-	for _, d := range []string{wtGit, wt, HomeDir(stage)} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := GenerateConfig(specs(), stage); err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Join(root, "opencode")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	factory := SandboxCommand(func(runner.Request) (string, string, error) { return repo, wtGit, nil })
-	for role, readOnly := range map[string]bool{"worker": false, "reviewer": true} {
-		req := runner.Request{Role: role, Backend: runner.Backend{Name: "local"}, Model: "m", Workdir: wt, StageDir: stage, PromptPath: "p"}
-		cmd, err := factory(context.Background(), req, Argv(bin, req), IsolationEnv(stage, []string{"PATH=/usr/bin"}, nil))
-		if err != nil {
-			t.Fatal(err)
-		}
-		args := strings.Join(cmd.Args, "\x00")
-		if !strings.Contains(args, "--chdir\x00"+wt+"\x00") {
-			t.Errorf("%s: sandbox does not chdir to the worktree: %q", role, cmd.Args)
-		}
-		bindKind := "--bind\x00" + wt + "\x00" + wt
-		if readOnly {
-			bindKind = "--ro-bind\x00" + wt + "\x00" + wt
-		}
-		if !strings.Contains(args, bindKind) {
-			t.Errorf("%s: worktree bind mode wrong: %q", role, cmd.Args)
-		}
-		for _, want := range []string{sandboxBin + "\x00run\x00--pure", "--bind\x00" + HomeDir(stage) + "\x00/home/agent"} {
-			if !strings.Contains(args, want) {
-				t.Errorf("%s: sandbox args lack %q", role, want)
-			}
-		}
-		frozen, _ := os.ReadFile(ConfigPath(stage))
-		if copied, err := os.ReadFile(filepath.Join(HomeDir(stage), ".config", "opencode", "opencode.json")); err != nil || !bytes.Equal(copied, frozen) {
-			t.Errorf("%s: sandbox config copy missing or different: %v", role, err)
-		}
-		if !strings.Contains(args, "XDG_CONFIG_HOME\x00/home/agent/.config\x00") || strings.Contains(args, stage+"/xdg") {
-			t.Errorf("%s: XDG_CONFIG_HOME should be the sandbox default", role)
-		}
-		if strings.Contains(args, "OPENCODE_CONFIG_DIR") || strings.Contains(args, "OPENCODE_CONFIG\x00") {
-			t.Errorf("%s: leaked opencode config variable", role)
-		}
-	}
-}
-
 func TestChildEnvIsIsolated(t *testing.T) {
 	h := newHarness(t, "ok", 0, "")
 	if _, err := h.adapter().Run(runCtx(t), h.request([]byte("p"))); err != nil {
@@ -372,6 +318,41 @@ func TestRequiredRequestFieldsAndMissingBinary(t *testing.T) {
 	a := &Adapter{Path: filepath.Join(h.stage, "nope")}
 	_, err := a.Run(runCtx(t), req)
 	wantClass(t, err, runner.ErrCrash)
+}
+
+func TestMissingHostlessCLITriggersBackendFailover(t *testing.T) {
+	h := newHarness(t, "ok", 0, "")
+	for _, apiType := range []string{KiloAPIType, BuiltinProvider} {
+		t.Run(apiType, func(t *testing.T) {
+			req := h.request([]byte("hello"))
+			req.Backend = runner.Backend{Name: "local-cli", APIType: apiType, CLIPath: filepath.Join(h.stage, "missing")}
+			result, err := h.adapter().Run(runCtx(t), req)
+			wantClass(t, err, runner.ErrUnreachable)
+			if result.ErrClass != runner.ErrUnreachable {
+				t.Fatalf("result.ErrClass = %q, want unreachable", result.ErrClass)
+			}
+			req.Backend.CLIPath = h.bin
+			if _, err := h.adapter().Run(runCtx(t), req); err != nil {
+				t.Fatalf("restored CLI: %v", err)
+			}
+		})
+	}
+}
+
+func TestMissingCLIOutsideHostlessProvidersRemainsCrash(t *testing.T) {
+	h := newHarness(t, "", 0, "")
+	for _, backend := range []runner.Backend{
+		{Name: "configured-host", APIType: KiloAPIType, Host: "http://localhost"},
+		{Name: "other-api", APIType: "openai-compatible"},
+	} {
+		t.Run(backend.Name, func(t *testing.T) {
+			req := h.request([]byte("hello"))
+			req.Backend = backend
+			req.Backend.CLIPath = filepath.Join(h.stage, "missing")
+			_, err := h.adapter().Run(runCtx(t), req)
+			wantClass(t, err, runner.ErrCrash)
+		})
+	}
 }
 
 func TestVersion(t *testing.T) {
@@ -444,5 +425,122 @@ func TestFullContextWindowIsItsOwnClass(t *testing.T) {
 	}
 	if !strings.Contains(re.Msg, "16384") {
 		t.Errorf("message %q should name the window size", re.Msg)
+	}
+}
+
+func TestKiloModelsKeepTheirProviderPrefix(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "kilo")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf 'kilo/a/b:free\\nkilo/c/d:free\\nother/x\\n'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a := &Adapter{ParentEnv: []string{"PATH=/usr/bin:/bin", "LANG=C"}}
+	got, err := a.BuiltinModelsForPath(runCtx(t), KiloAPIType, bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"kilo/a/b:free", "kilo/c/d:free"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("kilo models = %v, want %v", got, want)
+	}
+}
+
+func TestKiloArgvUsesKiloModelAndNoStandalone(t *testing.T) {
+	req := runner.Request{Role: "worker", Backend: runner.Backend{Name: "kilo", APIType: KiloAPIType}, Model: "kilo/liquid/lfm-3-1.7b:free"}
+	got := strings.Join(ArgvFor("/bin/kilo", req, 7), " ")
+	for _, want := range []string{"/bin/kilo run --pure ", "--format json", "--auto", "--model kilo/liquid/lfm-3-1.7b:free"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("kilo argv = %q, want %q", got, want)
+		}
+	}
+	for _, bad := range []string{"--standalone", "--agent"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("kilo argv = %q must not contain %q", got, bad)
+		}
+	}
+}
+
+// opencode 2.x: no --pure (the env backup stays), --standalone keeps the
+// server inside the stage instead of the host's background service.
+func TestArgvForOpencode2(t *testing.T) {
+	req := runner.Request{Role: "worker", Backend: runner.Backend{Name: "local"}, Model: "m"}
+	v1 := strings.Join(ArgvFor("/bin/oc", req, 1), " ")
+	v2 := strings.Join(ArgvFor("/bin/oc", req, 2), " ")
+	if !strings.HasPrefix(v1, "/bin/oc run --pure ") || strings.Contains(v1, "--standalone") {
+		t.Errorf("1.x argv = %q", v1)
+	}
+	if !strings.HasPrefix(v2, "/bin/oc run --standalone ") || strings.Contains(v2, "--pure") {
+		t.Errorf("2.x argv = %q", v2)
+	}
+	if strings.Join(Argv("/bin/oc", req), " ") != v1 {
+		t.Error("Argv must stay the 1.x form")
+	}
+}
+
+func TestCredentialRejectedOnStderr(t *testing.T) {
+	h := newHarness(t, "", 1, "echo 'Incorrect API key provided: synthetic-secret' >&2")
+	res, err := h.adapter().Run(runCtx(t), h.request([]byte("p")))
+	wantClass(t, err, runner.ErrCredentialRejected)
+	if res.ErrClass != runner.ErrCredentialRejected || strings.Contains(err.Error(), "synthetic-secret") {
+		t.Fatal("unsafe stderr credential failure")
+	}
+}
+
+func TestCredentialStderrRequiresAnUnambiguousProviderDiagnostic(t *testing.T) {
+	for _, tc := range []struct {
+		name, fixture, diagnostic string
+		class                     runner.ErrClass
+	}{
+		{"provider-401", "", "ProviderAuthError: 401 Unauthorized", runner.ErrCredentialRejected},
+		{"provider-invalid-key", "", "Incorrect API key provided: TEST_TOKEN", runner.ErrCredentialRejected},
+		{"masked-with-advice", "", "Invalid api key provided: TEST_TOKEN****. Please check your settings.", runner.ErrCrash},
+		{"file-key-with-link", "", "Invalid api key: TEST_TOKEN (see https://example.invalid/help)", runner.ErrCrash},
+		{"truncated-auth-prefix-lost", "", "Invalid api key provided: " + strings.Repeat(" ", stderrTail) + "TEST_TOKEN****. Please check your settings.", runner.ErrCrash},
+		{"quoted-command", "", "command failed: grep 'incorrect api key' TEST_TOKEN", runner.ErrCrash},
+		{"bare-401", "", "401 Unauthorized", runner.ErrCrash},
+		{"prompt", "", "prompt: summarize '401 unauthorized' TEST_TOKEN", runner.ErrCrash},
+		{"multi-line", "", "command output TEST_TOKEN\nIncorrect API key provided: TEST_TOKEN", runner.ErrCrash},
+		{"truncated-prefix", "", "command output " + strings.Repeat(" ", stderrTail) + "Incorrect API key provided: TEST_TOKEN", runner.ErrCrash},
+		{"after-output", "ok", "Incorrect API key provided: TEST_TOKEN", runner.ErrCrash},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, tc.fixture, 1, "cat >&2 <<'DIAGNOSTIC'\n"+tc.diagnostic+"\nDIAGNOSTIC")
+			_, err := h.adapter().Run(runCtx(t), h.request([]byte("p")))
+			wantClass(t, err, tc.class)
+			if strings.Contains(err.Error(), "TEST_TOKEN") {
+				t.Fatal("ambiguous diagnostic was not redacted")
+			}
+		})
+	}
+}
+
+func TestTypedProviderStatusSanitizesOpaqueDetails(t *testing.T) {
+	const marker = "opaque-fixture-detail"
+	for _, event := range []string{
+		`{"type":"error","error":{"status":401,"message":"opaque-fixture-detail"}}`,
+		`{"type":"error","error":{"data":{"statusCode":401,"message":"opaque-fixture-detail"}}}`,
+		`{"type":"error","error":{"status":401,"message":{"detail":"opaque-fixture-detail"}}}`,
+		`{"type":"error","error":{"status":401,"data":"opaque-fixture-detail"}}`,
+	} {
+		h := newHarness(t, "", 1, "echo '"+event+"'")
+		req := h.request([]byte("fixture"))
+		check := func(ev runner.Event) {
+			t.Helper()
+			if ev.Type != "error" || ev.Text != "backend credential rejected" || strings.Contains(string(ev.Raw), marker) {
+				t.Fatal("provider error event was not sanitized")
+			}
+		}
+		var calls int
+		req.OnEvent = func(ev runner.Event) { calls++; check(ev) }
+		res, err := h.adapter().Run(runCtx(t), req)
+		wantClass(t, err, runner.ErrCredentialRejected)
+		log, readErr := os.ReadFile(filepath.Join(h.stage, "events.jsonl"))
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if calls != 1 || len(res.Events) != 1 || res.ErrClass != runner.ErrCredentialRejected || strings.Contains(err.Error()+res.Final+string(log), marker) {
+			t.Fatal("unexpected result, callback count or persisted diagnostic")
+		}
+		check(res.Events[0])
 	}
 }

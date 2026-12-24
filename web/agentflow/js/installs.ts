@@ -40,11 +40,18 @@ export class InstallPanel {
   readonly el: HTMLElement = h('div', { class: 'install-panel', attrs: { 'data-role': 'install-panel' } });
   items: Install[] = [];
   private error = '';
-  private model = '';
-  private tier = '0';
+  private readonly model = textInput('install-model', '', { placeholder: 'model to install, e.g. devstral-small-2' });
+  private readonly tier = selectInput('install-tier', TIERS, '0');
+  private readonly results = h('div');
+  private lastResult = '';
   private off: (() => void) | null = null;
 
-  constructor(readonly backend: string, private deps: InstallDeps) {}
+  constructor(readonly backend: string, private deps: InstallDeps) {
+    this.el.append(
+      h('div', { class: 'install-form inline-row' }, this.model, this.tier,
+        button('Install', () => void this.start(), { field: 'install', primary: true, word: true, icon: 'add' })),
+      this.results);
+  }
 
   mount(): void {
     this.off = subscribe((ev) => {
@@ -73,11 +80,12 @@ export class InstallPanel {
   }
 
   private async start(): Promise<void> {
-    const model = this.model.trim();
+    const submitted = this.model.value;
+    const model = submitted.trim();
     this.error = '';
     try {
-      await this.deps.start(this.backend, model, Number(this.tier));
-      this.model = '';
+      await this.deps.start(this.backend, model, Number(this.tier.value));
+      if (this.model.value === submitted) this.model.value = '';
     } catch (e) {
       this.error = e instanceof Error ? e.message : String(e);
     }
@@ -94,13 +102,10 @@ export class InstallPanel {
   }
 
   render(): void {
-    const model = textInput('install-model', this.model, { placeholder: 'model to install, e.g. devstral-small-2' });
-    model.addEventListener('input', () => { this.model = model.value; });
-    const tier = selectInput('install-tier', TIERS, this.tier);
-    tier.addEventListener('change', () => { this.tier = tier.value; });
-    replace(this.el,
-      h('div', { class: 'install-form inline-row' }, model, tier,
-        button('Install', () => { this.model = model.value; this.tier = tier.value; void this.start(); }, { field: 'install', primary: true, word: true, icon: 'add' })),
+    const signature = JSON.stringify([this.error, this.items.slice(0, 5)]);
+    if (signature === this.lastResult) return;
+    this.lastResult = signature;
+    replace(this.results,
       this.error ? h('div', { class: 'field-error', text: this.error, attrs: { 'data-role': 'install-error' } }) : null,
       ...this.items.slice(0, 5).map((i) => this.row(i)));
   }

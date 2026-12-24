@@ -3,8 +3,11 @@ package utuber
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +15,7 @@ import (
 	"testing"
 
 	"cmd184psu/unified-webapp/internal/platform/config"
+	"cmd184psu/unified-webapp/internal/taskmaster/golane"
 	"cmd184psu/unified-webapp/internal/utuber/history"
 )
 
@@ -603,5 +607,143 @@ func TestSafe(t *testing.T) {
 		if got := safe(tc.in); got != tc.want {
 			t.Errorf("safe(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+// retryTestLane provides only the operation used by the retry handler.
+type retryTestLane struct {
+	golane.Lane
+	job golane.Job
+}
+
+type retryTestHost struct{ lane golane.Lane }
+
+func (h retryTestHost) RegisterLane(_ golane.LaneSpec, _ ...golane.Kind) (golane.Lane, error) {
+	return h.lane, nil
+}
+
+func TestHistoryRetryRoute(t *testing.T) {
+	dir := t.TempDir()
+	handler, err := buildWith(config.UtuberConfig{DownloadDir: dir, StaticDir: dir}, retryTestHost{lane: retryTestLane{}}, &retryCountingExec{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/jobs/history-retry?id=missing", nil))
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("retry route status = %d: %s", response.Code, response.Body.String())
+	}
+}
+
+func (l retryTestLane) Get(id string) (golane.Job, error) {
+	if id != l.job.ID {
+		return golane.Job{}, golane.ErrNotFound
+	}
+	return l.job, nil
+}
+
+type retryCountingExec struct{ calls int }
+
+func (e *retryCountingExec) Run(_ context.Context, _ string, args []string, _, _ func(string)) error {
+	e.calls++
+	simulateDownload(args)
+	return nil
+}
+
+func TestHistoryFailureRetryHandler(t *testing.T) {
+	for _, tc := range []struct{ name, url string }{
+		{"real", "https://example.test/video"}, {"simulated", "test://simulate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			historyPath := filepath.Join(dir, "history.json")
+			original := []byte(`[{"url":"https://example.test/old","output_file":"old.mp4","show_name":"Old","mode":"video"}]`)
+			if err := os.WriteFile(historyPath, original, 0644); err != nil {
+				t.Fatal(err)
+			}
+			hist, err := history.Open(historyPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Replace the target with a directory to make rename fail on every platform.
+			saved := filepath.Join(dir, "saved.json")
+			if err := os.Rename(historyPath, saved); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(historyPath, 0755); err != nil {
+				t.Fatal(err)
+			}
+			exec := &retryCountingExec{}
+			p := processor{exec: exec, cfg: config.UtuberConfig{DownloadDir: dir}, hist: hist}
+			payload := downloadPayload{URL: tc.url, ShowName: "Show", EpisodeTitle: "Episode", Mode: "video"}
+			result, err := p.run(context.Background(), &fakeRunContext{jobID: "job", execID: 1}, payload)
+			if err == nil {
+				t.Fatal("expected history failure")
+			}
+			completed := result.(downloadResult)
+			if !strings.Contains(err.Error(), completed.OutputFile) {
+				t.Fatalf("error does not expose file: %v", err)
+			}
+			if hist.Lookup(tc.url) != nil || hist.Lookup("https://example.test/old").OutputFile != "old.mp4" {
+				t.Fatal("failed write changed history in memory")
+			}
+			mediaPath := filepath.Join(dir, completed.OutputFile)
+			before, errRead := os.ReadFile(mediaPath)
+			if errRead != nil {
+				t.Fatal(errRead)
+			}
+			info, errRead := os.Stat(mediaPath)
+			if errRead != nil {
+				t.Fatal(errRead)
+			}
+			calls := exec.calls
+			raw, errMarshal := json.Marshal(payload)
+			if errMarshal != nil {
+				t.Fatal(errMarshal)
+			}
+			job := golane.Job{ID: "job", Status: "failed", Payload: raw, Error: err.Error()}
+			visible := toJobJSON(job)
+			if visible.OutputFile != completed.OutputFile || !visible.HistoryRetry {
+				t.Fatalf("job response = %+v", visible)
+			}
+			if err := os.Remove(historyPath); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(saved, historyPath); err != nil {
+				t.Fatal(err)
+			}
+			reopened, err := history.Open(historyPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reopened.Lookup(tc.url) != nil || reopened.Lookup("https://example.test/old").OutputFile != "old.mp4" {
+				t.Fatal("disk snapshot changed on failure")
+			}
+			handler := handleHistoryRetry(retryTestLane{job: job}, hist)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/jobs/history-retry?id=job", nil))
+			if response.Code != http.StatusNoContent {
+				t.Fatalf("retry status = %d: %s", response.Code, response.Body.String())
+			}
+			after, err := os.ReadFile(mediaPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			afterInfo, err := os.Stat(mediaPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(before, after) || !info.ModTime().Equal(afterInfo.ModTime()) || exec.calls != calls {
+				t.Fatal("retry changed or reran media")
+			}
+			reopened, err = history.Open(historyPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entry := reopened.Lookup(tc.url)
+			if entry == nil || entry.OutputFile != completed.OutputFile {
+				t.Fatalf("persisted entry = %+v", entry)
+			}
+		})
 	}
 }

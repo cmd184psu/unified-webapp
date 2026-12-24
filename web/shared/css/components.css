@@ -20,7 +20,9 @@
   font-family: var(--font-body);
 }
 
+/* The padding counts in the greatest height, so a tall dialog stays on the screen. */
 .ui-modal-panel {
+  box-sizing: border-box;
   background: var(--color-surface-2);
   color: var(--color-text);
   border: 1px solid var(--color-border);
@@ -113,6 +115,81 @@
 .ui-modal-btn-primary:disabled:hover {
   background: var(--color-primary);
   border-color: var(--color-primary);
+}
+
+/* The .ui-term-* rules: a terminal panel -- a header (title, status dot and text, actions)
+   over a body that takes the rest of the height. Lifted from MultiSSH's .term-panel, so every
+   module that shows a terminal looks the same. The status arrives on the panel's data-status
+   attribute (connecting, connected, error, disconnected); no color reaches the TypeScript.
+   The body's padding sits on .xterm itself, not on .ui-term-body: the fit addon only
+   subtracts the padding of the terminal element, so padding on the parent makes it count one
+   row too many and clips the input line. Same authoring constraints as above. */
+
+.ui-term {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--color-surface-1);
+}
+
+.ui-term-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-surface-2);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.ui-term-title {
+  font-weight: 600;
+}
+
+.ui-term-spacer {
+  flex: 1;
+}
+
+.ui-term-dot {
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: var(--radius-full);
+  background: var(--color-text-muted);
+}
+
+.ui-term-status {
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
+.ui-term[data-status="connected"] .ui-term-dot {
+  background: var(--color-success);
+  box-shadow: 0 0 0.4rem var(--color-success);
+}
+
+.ui-term[data-status="connecting"] .ui-term-dot {
+  background: var(--color-warning);
+}
+
+.ui-term[data-status="error"] .ui-term-dot {
+  background: var(--color-danger);
+}
+
+.ui-term-body {
+  flex: 1;
+  min-height: 0;
+  background: var(--color-bg);
+}
+
+.ui-term-body .xterm {
+  height: 100%;
+  padding: var(--space-2) var(--space-3);
+}
+
+/* xterm's own stylesheet paints its viewport black, and the viewport spans the padding above, so
+   the padding would show as a black ring; the theme background goes on it instead. The selector is
+   one class longer than xterm's (`.xterm .xterm-viewport`) because that sheet loads after this one. */
+.ui-term-body .xterm .xterm-viewport {
+  background-color: var(--color-bg);
 }
 
 /* The .ui-toast-* rules (Step 2.2). Geometry is
@@ -917,6 +994,9 @@
   flex-direction: column;
   gap: var(--space-1);
   min-height: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
 .ui-queue-empty-note {
@@ -1089,4 +1169,227 @@
 .ui-reveal:focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: -2px;
+}
+
+/* A card, and the status card at the top of a page: its left edge says at a glance if all is well. */
+.ui-card {
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-4) var(--space-5);
+}
+
+.ui-card + .ui-card {
+  margin-top: var(--space-3);
+}
+
+.ui-status {
+  border-left: 4px solid var(--color-success);
+}
+
+.ui-status-needs {
+  border-left-color: var(--color-danger);
+}
+
+.ui-status-waits {
+  border-left-color: var(--color-warning);
+}
+
+.ui-status-head {
+  display: block;
+  font-size: var(--text-xl);
+  font-weight: 700;
+}
+
+.ui-status-text {
+  margin: var(--space-1) 0 0;
+  color: var(--color-text-muted);
+}
+
+/* A bar of coloured parts, each as wide as its share, with a legend. */
+.ui-bar {
+  display: flex;
+  height: 10px;
+  margin-top: var(--space-4);
+  overflow: hidden;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-3);
+}
+
+.ui-bar-thin {
+  height: 6px;
+  margin-top: var(--space-2);
+}
+
+.ui-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin-top: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
+.ui-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 6px;
+  border-radius: var(--radius-full);
+}
+
+.ui-tone-good { background: var(--color-success); }
+.ui-tone-busy { background: var(--color-primary); }
+.ui-tone-warn { background: var(--color-warning); }
+.ui-tone-bad { background: var(--color-danger); }
+.ui-tone-idle { background: var(--color-text-faint); }
+
+/* A tile: one piece of work, or one seat. */
+.ui-tile {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  overflow-wrap: anywhere;
+  text-align: left;
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--color-text);
+  background: var(--color-surface-1);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.ui-tile-open {
+  cursor: pointer;
+}
+
+.ui-tile-open:hover {
+  border-color: var(--color-primary);
+}
+
+.ui-tile-note {
+  display: block;
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
+.ui-tile-busy { border-left: 3px solid var(--color-primary); }
+.ui-tile-other { border-left: 3px solid var(--color-text-faint); }
+.ui-tile-bad { border-color: var(--color-danger); }
+.ui-tile-idle { color: var(--color-text-faint); background: none; }
+
+/* A board of columns, and cards side by side. */
+.ui-columns {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: var(--space-3);
+  align-items: start;
+}
+
+@media (max-width: 760px) {
+  .ui-columns { grid-template-columns: 1fr 1fr; }
+}
+
+.ui-column-title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+
+.ui-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: var(--space-4);
+}
+
+.ui-cards > .ui-card + .ui-card {
+  margin-top: 0;
+}
+
+/* Tabs that switch the view below them. */
+.ui-tabs {
+  display: flex;
+  gap: var(--space-1);
+  margin-top: var(--space-5);
+  overflow-x: auto;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.ui-tab {
+  flex: 0 0 auto;
+  padding: var(--space-2) var(--space-4);
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ui-tab:hover {
+  color: var(--color-text);
+}
+
+.ui-tab[aria-selected="true"] {
+  color: var(--color-primary);
+  border-bottom-color: var(--color-primary);
+}
+
+.ui-tab:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+
+/* Where a wizard stands. */
+.ui-steps {
+  display: flex;
+  gap: var(--space-2);
+  margin-bottom: var(--space-5);
+  overflow-x: auto;
+}
+
+.ui-step {
+  flex: 0 0 auto;
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-full);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--color-text-muted);
+  background: var(--color-surface-2);
+}
+
+.ui-step-done {
+  color: var(--color-success);
+  background: color-mix(in srgb, var(--color-success) 16%, transparent);
+}
+
+.ui-step-now {
+  color: var(--color-primary);
+  background: var(--color-primary-tint);
+}
+
+/* A button with a symbol, with or without a word. */
+.ui-symbol-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-width: var(--space-8);
+}
+
+.ui-symbol-btn > svg {
+  width: 1.15em;
+  height: 1.15em;
+}
+
+.ui-symbol-btn[aria-pressed="true"],
+.ui-symbol-btn[aria-current="page"] {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
 }

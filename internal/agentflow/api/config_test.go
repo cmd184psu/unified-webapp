@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 func exportDoc(t *testing.T, e *env) ConfigDoc {
@@ -120,6 +122,38 @@ func TestH13_ConfigImportRefusals(t *testing.T) {
 	if len(rep.Created) != 1 || rep.Created[0] != "gpu" || len(rep.Warnings) != 1 || !strings.Contains(rep.Warnings[0], "retired") {
 		t.Fatalf("a retired backend should be skipped with a note: %+v", rep)
 	}
+}
+
+// A job that was given to models travels as those models, never as the backends or seats that serve them now.
+// What nothing here can do is left out with a note, and does not stop the import.
+func TestConfigCarriesWhatAJobWasGivenTo(t *testing.T) {
+	srv := fakeOllamaCaps(t, map[string][]string{"m1": {"completion", "tools"}, "m2": {"completion", "tools"}})
+	a := newEnv(t, envOpt{})
+	b := backendReq("gpu")
+	b["host"] = srv.URL
+	b["models"] = []map[string]any{{"model": "m1"}, {"model": "m2"}}
+	a.ok("POST", "/api/backends", b, http.StatusCreated)
+	a.ok("PUT", "/api/roles/worker", map[string]any{"sources": []string{"m2", "m1"}}, http.StatusOK)
+	a.ok("PUT", "/api/candidates/reviewer", map[string]any{"candidates": []map[string]string{{"backend": "gpu", "model": "m1"}}}, http.StatusOK)
+	doc := exportDoc(t, a)
+	if got := strings.Join(doc.Roles["worker"], ","); got != "m2,m1" || len(doc.Candidates["worker"]) != 0 || len(doc.Candidates["reviewer"]) != 1 {
+		t.Fatalf("exported: worker = %q, lists = %+v", got, doc.Candidates)
+	}
+
+	doc.Roles["worker"] = []string{store.SeatPool, "m2", "m1"}
+	doc.Roles["merger"] = []string{store.SeatPool}
+	c := newEnv(t, envOpt{})
+	for _, apply := range []bool{false, true} {
+		rep := decode[ImportReport](t, importCfg(c, doc, apply, http.StatusOK))
+		if strings.Join(rep.Candidates, ",") != "reviewer,worker" || len(rep.Warnings) != 2 || !strings.Contains(strings.Join(rep.Warnings, " "), store.SeatPool) {
+			t.Fatalf("report (apply %v) = %+v", apply, rep)
+		}
+	}
+	if got := strings.Join(exportDoc(t, c).Roles["worker"], ","); got != "m2,m1" {
+		t.Errorf("imported: worker = %q", got)
+	}
+	doc.Roles = map[string][]string{"janitor": {"m1"}}
+	c.field("POST", "/api/config/import", map[string]any{"config": doc, "apply": true}, "config")
 }
 
 func slicesClone[T any](s []T) []T { return append([]T(nil), s...) }

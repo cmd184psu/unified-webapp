@@ -23,12 +23,16 @@ func TestPromptContractsMatchGoTypes(t *testing.T) {
 		{"worker", func() any { return new(WorkerOut) }},
 		{"reviewer", func() any { return new(ReviewOut) }},
 		{"planner", func() any { return new(PlanOut) }},
-		{"architect", func() any { return new(PlanReviewOut) }},
-		{"critic", func() any { return new(PlanReviewOut) }},
-		{"compiler", func() any { return new(CompileOut) }},
+		{"plan_reviewer", func() any { return new(PlanReviewOut) }},
+		{"second_reader", func() any { return new(PlanReviewOut) }},
+		{"reword", func() any { return new(RewordOut) }},
 		{"cleanup", func() any { return new(WorkerOut) }},
 		{"drafter", func() any { return new(FRDDraft) }},
 		{"acceptance", func() any { return new(AcceptanceOut) }},
+		{"judge", func() any { return new(JudgeOut) }},
+		{"merger", func() any { return new(MergerOut) }},
+		{"merger-review", func() any { return new(ReviewOut) }},
+		{"coordinator", func() any { return new(CoordinatorOut) }},
 	}
 	if len(cases) != len(prompts.Roles) {
 		t.Fatalf("%d cases, %d roles", len(cases), len(prompts.Roles))

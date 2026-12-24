@@ -1,0 +1,8 @@
+freebuff 0.2.1
+
+  ┌──────────────────────────────┐
+  │  Welcome to freebuff         │
+  │  Enter a coding task below   │
+  └──────────────────────────────┘
+
+Enter a coding task

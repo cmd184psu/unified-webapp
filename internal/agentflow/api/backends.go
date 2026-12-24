@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
@@ -15,6 +16,7 @@ func (a *API) registerBackends(mux muxer) {
 	mux.HandleFunc("POST /api/backends", a.createBackend)
 	mux.HandleFunc("POST /api/backends/probe", a.probeBackend)
 	mux.HandleFunc("PATCH /api/backends/{name}", a.patchBackend)
+	mux.HandleFunc("PUT /api/backends/{name}/unconfined-verification", a.setUnconfinedVerification)
 	mux.HandleFunc("POST /api/backends/{name}/extend-windows", a.extendWindows)
 	mux.HandleFunc("POST /api/backends/{name}/retire", a.retireBackend)
 	mux.HandleFunc("POST /api/backends/{name}/enable", a.enableBackend)
@@ -24,11 +26,14 @@ func (a *API) registerBackends(mux muxer) {
 	mux.HandleFunc("GET /api/holds", a.listHolds)
 	mux.HandleFunc("PUT /api/holds", a.setHold)
 	mux.HandleFunc("GET /api/backends/{name}/check", a.checkStatus)
+	mux.HandleFunc("GET /api/backends/{name}/usage", a.backendUsage)
 	mux.HandleFunc("GET /api/projects/{slug}/preflight", a.preflight)
 	mux.HandleFunc("POST /api/backends/{name}/check", a.checkModels)
 	mux.HandleFunc("GET /api/backends/{name}/evals", a.evalStatus)
 	mux.HandleFunc("POST /api/backends/{name}/evals", a.checkReviewers)
 	mux.HandleFunc("GET /api/candidates", a.listCandidates)
+	mux.HandleFunc("POST /api/candidates/append", a.appendRoleCandidate)
+	mux.HandleFunc("POST /api/projects/{slug}/candidates/append", a.appendRoleCandidate)
 	mux.HandleFunc("PUT /api/candidates/{role}", a.putGlobalCandidates)
 	mux.HandleFunc("PUT /api/projects/{slug}/candidates/{role}", a.putProjectCandidates)
 	mux.HandleFunc("DELETE /api/projects/{slug}/candidates/{role}", a.clearProjectCandidates)
@@ -37,6 +42,7 @@ func (a *API) registerBackends(mux muxer) {
 // BackendModelView is one model a backend serves.
 type BackendModelView struct {
 	Model         string `json:"model"`
+	Family        string `json:"family"`
 	Paid          bool   `json:"paid"`
 	MaxConcurrent int    `json:"max_concurrent"`
 	// ContextTokens is the model's context window, 0 when unknown.
@@ -62,20 +68,32 @@ type BackendView struct {
 	Name    string `json:"name"`
 	Host    string `json:"host"`
 	APIType string `json:"api_type"`
+	// CLIPath overrides the program an opencode-type backend runs; empty keeps
+	// the global opencode_path (or finds kilo on PATH for api_type kilo).
+	CLIPath string `json:"cli_path,omitempty"`
+	// Account is an optional label shared by backends that use one account.
+	Account string `json:"account,omitempty"`
 	Hosted  bool   `json:"hosted"`
 	Paid    bool   `json:"paid"`
-	Slots   int    `json:"slots"`
+	// Metered marks a backend whose tokens cost money; its daily and monthly caps
+	// are 0 when none (AF-20).
+	Metered         bool  `json:"metered"`
+	DailyTokenCap   int64 `json:"daily_token_cap"`
+	MonthlyTokenCap int64 `json:"monthly_token_cap"`
+	Slots           int   `json:"slots"`
 	// MemoryBudgetMB is what one loaded model may use on the host, weights and context cache (H15d); 0 = not set.
 	MemoryBudgetMB int `json:"memory_budget_mb"`
 	// WindowCapTokens caps an extended window; 0 = no cap.
 	WindowCapTokens int `json:"window_cap_tokens"`
 	// DutyPercent is the share of time the backend may be kept busy; 100 = no cap.
-	DutyPercent int  `json:"duty_percent"`
-	Retired     bool `json:"retired"`
+	DutyPercent            int  `json:"duty_percent"`
+	Retired                bool `json:"retired"`
+	UnconfinedVerification bool `json:"unconfined_verification"`
 	// HasKey says an API key is stored; the key is write-only.
-	HasKey    bool               `json:"has_key"`
-	Models    []BackendModelView `json:"models"`
-	DownUntil int64              `json:"down_until,omitempty"`
+	HasKey     bool               `json:"has_key"`
+	Models     []BackendModelView `json:"models"`
+	DownUntil  int64              `json:"down_until,omitempty"`
+	DownReason string             `json:"down_reason,omitempty"`
 	// SuspendedSince (unix ms) is set while the backend is out of use because it stopped
 	// answering (H8); it comes back by itself when it answers again.
 	SuspendedSince int64 `json:"suspended_since,omitempty"`
@@ -90,14 +108,18 @@ func dutyShown(d int) int {
 }
 
 func (a *API) backendView(b store.Backend) BackendView {
-	v := BackendView{Name: b.Name, Host: b.Host, APIType: b.APIType, Hosted: b.Hosted, Paid: b.Paid,
-		Slots: b.Slots, MemoryBudgetMB: b.MemoryBudgetMB, WindowCapTokens: b.WindowCapTokens, DutyPercent: dutyShown(b.DutyPercent), Retired: b.Retired, HasKey: b.HasKey, Models: []BackendModelView{}}
+	v := BackendView{Name: b.Name, Host: b.Host, APIType: b.APIType, CLIPath: b.CLIPath, Account: b.Account, Hosted: b.Hosted, Paid: b.Paid,
+		Metered: b.Metered, DailyTokenCap: b.DailyTokenCap, MonthlyTokenCap: b.MonthlyTokenCap,
+		Slots: b.Slots, MemoryBudgetMB: b.MemoryBudgetMB, WindowCapTokens: b.WindowCapTokens, DutyPercent: dutyShown(b.DutyPercent), Retired: b.Retired,
+		UnconfinedVerification: b.UnconfinedVerification, HasKey: b.HasKey, Models: []BackendModelView{}}
 	for _, m := range b.Models {
-		v.Models = append(v.Models, BackendModelView{Model: m.Model, Paid: m.Paid, MaxConcurrent: m.MaxConcurrent, ContextTokens: m.ContextTokens, WindowTokens: m.WindowTokens, WindowSource: m.WindowSource, Tier: m.Tier, Tools: m.Tools, TooBig: m.TooBig})
+		v.Models = append(v.Models, BackendModelView{Model: m.Model, Family: m.Family, Paid: m.Paid, MaxConcurrent: m.MaxConcurrent, ContextTokens: m.ContextTokens, WindowTokens: m.WindowTokens, WindowSource: m.WindowSource, Tier: m.Tier, Tools: m.Tools, TooBig: m.TooBig})
 	}
 	if since, ok := a.deps.Engine.SuspendedBackends()[b.Name]; ok {
 		v.SuspendedSince = since.UnixMilli()
-	} else if until, down := a.deps.Engine.DownBackends()[b.Name]; down {
+	}
+	if until, reason := a.deps.Engine.BackendCooldown(b); !until.IsZero() {
+		v.DownReason = reason
 		v.DownUntil = until.UnixMilli()
 	}
 	return v
@@ -144,8 +166,13 @@ type backendBody struct {
 	Name            *string             `json:"name"`
 	Host            *string             `json:"host"`
 	APIType         *string             `json:"api_type"`
+	CLIPath         *string             `json:"cli_path"`
+	Account         *string             `json:"account"`
 	Hosted          *bool               `json:"hosted"`
 	Paid            *bool               `json:"paid"`
+	Metered         *bool               `json:"metered"`
+	DailyTokenCap   *int64              `json:"daily_token_cap"`
+	MonthlyTokenCap *int64              `json:"monthly_token_cap"`
 	Slots           *int                `json:"slots"`
 	MemoryBudgetMB  *int                `json:"memory_budget_mb"`
 	WindowCapTokens *int                `json:"window_cap_tokens"`
@@ -165,11 +192,26 @@ func (bb backendBody) apply(b *store.Backend) {
 	if bb.APIType != nil {
 		b.APIType = *bb.APIType
 	}
+	if bb.CLIPath != nil {
+		b.CLIPath = strings.TrimSpace(*bb.CLIPath)
+	}
+	if bb.Account != nil {
+		b.Account = strings.TrimSpace(*bb.Account)
+	}
 	if bb.Hosted != nil {
 		b.Hosted = *bb.Hosted
 	}
 	if bb.Paid != nil {
 		b.Paid = *bb.Paid
+	}
+	if bb.Metered != nil {
+		b.Metered = *bb.Metered
+	}
+	if bb.DailyTokenCap != nil {
+		b.DailyTokenCap = *bb.DailyTokenCap
+	}
+	if bb.MonthlyTokenCap != nil {
+		b.MonthlyTokenCap = *bb.MonthlyTokenCap
 	}
 	if bb.Slots != nil {
 		b.Slots = *bb.Slots
@@ -186,7 +228,7 @@ func (bb backendBody) apply(b *store.Backend) {
 	if bb.Models != nil {
 		b.Models = make([]store.BackendModel, 0, len(*bb.Models))
 		for _, m := range *bb.Models {
-			b.Models = append(b.Models, store.BackendModel{Model: m.Model, Paid: m.Paid, MaxConcurrent: m.MaxConcurrent, ContextTokens: m.ContextTokens, WindowTokens: m.WindowTokens, Tier: m.Tier})
+			b.Models = append(b.Models, store.BackendModel{Model: m.Model, Family: m.Family, Paid: m.Paid, MaxConcurrent: m.MaxConcurrent, ContextTokens: m.ContextTokens, WindowTokens: m.WindowTokens, Tier: m.Tier})
 		}
 	}
 }
@@ -367,6 +409,43 @@ func (a *API) enableBackend(w http.ResponseWriter, r *http.Request) {
 	a.respondBackend(w, r.Context(), name, http.StatusOK, engine.RetireReport{})
 }
 
+// BackendUsageView is GET /api/backends/{name}/usage: the backend's runner
+// tokens for the current UTC day and month, its caps, and the reset times.
+type BackendUsageView struct {
+	Backend         string `json:"backend"`
+	Metered         bool   `json:"metered"`
+	Day             string `json:"day"`
+	Month           string `json:"month"`
+	DayTokens       int64  `json:"day_tokens"`
+	MonthTokens     int64  `json:"month_tokens"`
+	DailyTokenCap   int64  `json:"daily_token_cap"`
+	MonthlyTokenCap int64  `json:"monthly_token_cap"`
+	DayResets       int64  `json:"day_resets"`
+	MonthResets     int64  `json:"month_resets"`
+	AtCap           bool   `json:"at_cap"`
+	CapResets       int64  `json:"cap_resets,omitempty"`
+	CapWindow       string `json:"cap_window,omitempty"`
+}
+
+func (a *API) backendUsage(w http.ResponseWriter, r *http.Request) {
+	b, err := a.deps.Store.GetBackend(r.Context(), r.PathValue("name"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	now := time.Now().UTC()
+	u, err := a.deps.Store.BackendUsage(r.Context(), b.Name, now)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	v := BackendUsageView{Backend: b.Name, Metered: b.Metered, Day: now.Format("2006-01-02"), Month: now.Format("2006-01"),
+		DayTokens: u.DayTokens, MonthTokens: u.MonthTokens, DailyTokenCap: b.DailyTokenCap, MonthlyTokenCap: b.MonthlyTokenCap,
+		DayResets: u.DayReset, MonthResets: u.MonthReset}
+	v.AtCap, v.CapResets, v.CapWindow = u.AtCap(b.DailyTokenCap, b.MonthlyTokenCap)
+	writeJSON(w, http.StatusOK, v)
+}
+
 // CandidateView is one entry of a role's ordered candidate list (MB4). Paid
 // marks a candidate on a paid backend or a paid model (MB5).
 type CandidateView struct {
@@ -417,6 +496,28 @@ func (a *API) putCandidates(w http.ResponseWriter, r *http.Request, scope, proje
 	}
 	a.emit("candidates.update", map[string]any{"role": role, "project": project})
 	a.listCandidates(w, r)
+}
+
+func (a *API) appendRoleCandidate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Backend   string   `json:"backend"`
+		Model     string   `json:"model"`
+		Roles     []string `json:"roles"`
+		PaidOptIn bool     `json:"paid_opt_in"`
+	}
+	if !decodeBody(w, r, &req, false) {
+		return
+	}
+	project := r.PathValue("slug")
+	result, err := a.deps.Store.AppendRoleCandidate(r.Context(), actorOf(r), project, store.CandidateRef{Backend: strings.TrimSpace(req.Backend), Model: strings.TrimSpace(req.Model)}, req.Roles, req.PaidOptIn)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if len(result.Added) > 0 {
+		a.emit("candidates.update", map[string]any{"roles": result.Added, "project": project})
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (a *API) putGlobalCandidates(w http.ResponseWriter, r *http.Request) {

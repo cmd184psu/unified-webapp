@@ -6,17 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/prompts"
-	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/schema"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
@@ -106,6 +101,16 @@ type evalState struct {
 
 // CheckReviewers starts the seeded-defect run for a backend in the background.
 func (e *Engine) CheckReviewers(ctx context.Context, actor, backend string, opt EvalOptions) error {
+	bg, finish, err := e.checkJobs.begin(ctx)
+	if err != nil {
+		return err
+	}
+	started := false
+	defer func() {
+		if !started {
+			finish()
+		}
+	}()
 	b, err := e.deps.Store.GetBackend(ctx, backend)
 	if err != nil {
 		return err
@@ -146,8 +151,9 @@ func (e *Engine) CheckReviewers(ctx context.Context, actor, backend string, opt 
 	prog := &evalProgress{total: total}
 	e.evals.running[backend] = prog
 	e.evals.mu.Unlock()
+	started = true
 	go func() {
-		bg := context.WithoutCancel(ctx)
+		defer finish()
 		defer func() {
 			e.evals.mu.Lock()
 			delete(e.evals.running, backend)
@@ -159,10 +165,16 @@ func (e *Engine) CheckReviewers(ctx context.Context, actor, backend string, opt 
 				for _, c := range cases {
 					for _, variant := range []string{"defect", "fixed"} {
 						for run := 1; run <= repeats; run++ {
+							if bg.Err() != nil {
+								return
+							}
 							e.evals.mu.Lock()
 							prog.current = fmt.Sprintf("%s: %s, %s, %s", m, layer, c.ID, variant)
 							e.evals.mu.Unlock()
 							r := e.evalOne(bg, b, m, layer, c, variant)
+							if bg.Err() != nil {
+								return
+							}
 							r.Run = run
 							rows = append(rows, r)
 							e.evals.mu.Lock()
@@ -355,7 +367,7 @@ func scoreEval(layer, target string, raw json.RawMessage) (flagged, caught bool,
 	if len(out.Issues) > 0 {
 		detail += ": " + out.Issues[0].Description
 	}
-	repair := out.Verdict == "repair" && !onlyMinorIssues(out.Issues)
+	repair := reviewNeedsRepair(out)
 	return repair, repair, detail, nil
 }
 
@@ -417,70 +429,4 @@ func evalTouched(c evalCase, files []evalFile) []evalFile {
 		}
 	}
 	return out
-}
-
-// evalCall runs the reviewer role on a model over a scratch repository holding
-// files and returns its final message.
-func (e *Engine) evalCall(ctx context.Context, b store.Backend, mdl string, files []evalFile, prompt string) (string, error) {
-	d := e.deps
-	dir := filepath.Join(d.DataDir, "evals", b.Name, strings.NewReplacer("/", "_", ":", "_").Replace(mdl))
-	_ = os.RemoveAll(dir)
-	work := filepath.Join(dir, "work")
-	if err := os.MkdirAll(work, 0o700); err != nil {
-		return "", err
-	}
-	for _, f := range files {
-		if err := os.WriteFile(filepath.Join(work, f.Path), []byte(f.Content), 0o600); err != nil {
-			return "", err
-		}
-	}
-	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=agentflow", "-c", "user.email=agentflow@localhost", "commit", "-q", "-m", "case"}} {
-		if out, err := exec.CommandContext(ctx, "git", append([]string{"-C", work}, args...)...).CombinedOutput(); err != nil {
-			return "", fmt.Errorf("git %s: %s", args[0], strings.TrimSpace(string(out)))
-		}
-	}
-	promptPath := filepath.Join(dir, "prompt.md")
-	if err := os.WriteFile(promptPath, []byte(prompt), 0o600); err != nil {
-		return "", err
-	}
-	be := runner.Backend{Name: b.Name, Host: b.Host, APIType: b.APIType}
-	if d.FreezeConfig != nil {
-		fb := FrozenBackend{Backend: be}
-		for _, m := range b.Models {
-			fb.Models = append(fb.Models, m.Model)
-		}
-		if _, err := d.FreezeConfig(fb, dir); err != nil {
-			return "", fmt.Errorf("freeze runner config: %w", err)
-		}
-	}
-	req := runner.Request{Role: "reviewer", Backend: be, Model: mdl, Workdir: work, StageDir: dir, PromptPath: promptPath, Message: promptMessage}
-	if d.KeyEnv != nil {
-		name := d.KeyEnv(b.Name)
-		key, err := d.Store.BackendKey(ctx, b.Name)
-		if err != nil {
-			return "", err
-		}
-		if key == "" {
-			key = os.Getenv(name)
-		}
-		if key != "" {
-			req.Env = append(req.Env, name+"="+key)
-		}
-	}
-	set, err := d.Store.GetSettings(ctx)
-	if err != nil {
-		return "", err
-	}
-	// A model that goes silent is cut off as a stage's would be (H30), so one
-	// hung call does not hold up the rest of the run.
-	var lastSeen atomic.Int64
-	lastSeen.Store(d.Clock().UnixNano())
-	req.OnEvent = func(runner.Event) { lastSeen.Store(d.Clock().UnixNano()) }
-	cctx, cancel := context.WithTimeout(ctx, set.ReviewTimeout)
-	defer cancel()
-	res, err := e.runWatched(cctx, req, set.StallMinutes, &lastSeen)
-	if err != nil {
-		return "", err
-	}
-	return res.Final, nil
 }

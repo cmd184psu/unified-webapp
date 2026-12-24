@@ -1237,3 +1237,101 @@ func TestSave_FileAndDirModes(t *testing.T) {
 		t.Fatalf("tmp file should not exist after rename, stat err=%v", err)
 	}
 }
+
+func TestCreateKeysSurviveRetryAndReopen(t *testing.T) {
+	s, path := newTempStore(t)
+	item, err := s.Add("Milk", "Dairy", "item-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipe, err := s.AddRecipe("Chili", "recipe-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ingredient, err := s.AddIngredient(recipe.ID, "Beans", "ingredient-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, reopen := range []bool{false, true} {
+		if reopen {
+			s, err = grocery.New(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		revision := s.Revision()
+		gotItem, err := s.Add("Different", "Other", "item-key")
+		if err != nil || gotItem.ID != item.ID || gotItem.Name != item.Name || !gotItem.CreatedAt.Equal(item.CreatedAt) {
+			t.Fatalf("item retry: %#v, %v", gotItem, err)
+		}
+		gotRecipe, err := s.AddRecipe("Chili", "recipe-key")
+		if err != nil || gotRecipe.ID != recipe.ID || gotRecipe.Name != recipe.Name || !gotRecipe.CreatedAt.Equal(recipe.CreatedAt) {
+			t.Fatalf("recipe retry: %#v, %v", gotRecipe, err)
+		}
+		gotIngredient, err := s.AddIngredient(recipe.ID, "Different", "ingredient-key")
+		if err != nil || gotIngredient.ID != ingredient.ID || gotIngredient.Name != ingredient.Name || !gotIngredient.CreatedAt.Equal(ingredient.CreatedAt) {
+			t.Fatalf("ingredient retry: %#v, %v", gotIngredient, err)
+		}
+		if len(s.List()) != 2 || len(s.Recipes()) != 1 || s.Revision() != revision {
+			t.Fatal("retry changed storage")
+		}
+	}
+}
+
+func TestConcurrentKeyedCreates(t *testing.T) {
+	s, _ := newTempStore(t)
+	recipe, err := s.AddRecipe("Chili")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const count = 12
+	results := make(chan error, count)
+	for i := 0; i < count; i++ {
+		go func() {
+			if _, err := s.Add("Milk", "Dairy", "item-key"); err != nil {
+				results <- err
+				return
+			}
+			if _, err := s.AddRecipe("Soup", "recipe-key"); err != nil {
+				results <- err
+				return
+			}
+			_, err := s.AddIngredient(recipe.ID, "Beans", "ingredient-key")
+			results <- err
+		}()
+	}
+	for i := 0; i < count; i++ {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := len(s.List()); got != 2 {
+		t.Fatalf("got %d items, want 2", got)
+	}
+	if got := len(s.Recipes()); got != 2 {
+		t.Fatalf("got %d recipes, want 2", got)
+	}
+}
+
+func TestUnkeyedCreatesRemainIndependent(t *testing.T) {
+	s, _ := newTempStore(t)
+	r, err := s.AddRecipe("Chili")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := s.Add("Milk", "Dairy"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.AddIngredient(r.ID, "Beans"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := len(s.List()); got != 4 {
+		t.Fatalf("got %d items, want 4", got)
+	}
+	if _, err := s.AddRecipe("Chili"); !errors.Is(err, grocery.ErrDuplicateRecipe) {
+		t.Fatalf("duplicate recipe: %v", err)
+	}
+}

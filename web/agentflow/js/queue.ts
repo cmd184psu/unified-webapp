@@ -1,9 +1,7 @@
-// queue.ts — the Queue sub-tab (QA3): the approved plan is compiled automatically; review every
-// task of the draft queue (prompt, files_touched, acceptance criteria and
-// dependencies) and approve the whole queue at once. The approval sends the
-// hash of the queue that was reviewed; if the queue changed since, the server
-// answers 409 and the view reloads so the new tasks can be reviewed. All task
-// text is placed with h(), so it is text.
+// queue.ts — the Queue part of "Tasks and history": every task made from the plan, with its prompt, files,
+// acceptance and dependencies. AF approves the queue by itself when the plan has passed its review. A queue
+// that is still a draft can be approved here: that sends the hash of the queue on screen, and the server
+// answers 409 when it has changed since.
 
 import { confirmDialog, showToast } from '@shared';
 import { api, ApiError, type EffortView, type QueueView } from './api.js';
@@ -12,7 +10,7 @@ import { chip, h, replace } from './dom.js';
 import { isTransient, startPoll, subscribe, type AgentflowEvent } from './events.js';
 import { FormErrors, badge, button, section } from './forms.js';
 
-export type QueueDeps = Pick<typeof api, 'efforts' | 'queue' | 'compile' | 'approveQueue'> & {
+export type QueueDeps = Pick<typeof api, 'efforts' | 'queue' | 'approveQueue'> & {
   confirm(message: string, confirmLabel?: string): Promise<boolean>;
   notify(message: string): void;
 };
@@ -20,7 +18,6 @@ export type QueueDeps = Pick<typeof api, 'efforts' | 'queue' | 'compile' | 'appr
 export const defaultQueueDeps = (): QueueDeps => ({
   efforts: api.efforts,
   queue: api.queue,
-  compile: api.compile,
   approveQueue: api.approveQueue,
   confirm: (m, label = 'Confirm') => confirmDialog(m, { confirmLabel: label }),
   notify: (m) => void showToast(m, 'success'),
@@ -90,18 +87,6 @@ export class QueueApproval {
     this.render();
   }
 
-  async compile(): Promise<void> {
-    const ef = this.current;
-    if (!ef) return;
-    try {
-      await this.deps.compile(this.slug, ef.id);
-    } catch {
-      return;
-    }
-    this.deps.notify('Compiling the plan into tasks');
-    await this.refresh();
-  }
-
   /** approve sends the hash of the queue on screen; a 409 means it changed, so it reloads for another review. */
   async approve(): Promise<void> {
     const ef = this.current;
@@ -135,7 +120,11 @@ export class QueueApproval {
       list('Depends on', t.depends_on));
   }
 
+  private lastView = '';
   render(): void {
+    const next = JSON.stringify([this.loaded, this.efforts, this.current?.id, this.queue]);
+    if (next === this.lastView) return;
+    this.lastView = next;
     if (!this.loaded) {
       replace(this.host, h('p', { class: 'field-hint', text: 'Loading efforts…' }));
       return;
@@ -146,10 +135,6 @@ export class QueueApproval {
       return;
     }
     const q = this.queue;
-    // Compiling starts by itself when the plan is approved; Recompile redoes it from a draft queue.
-    const canCompile = ef.status === 'queue_draft' && !!q;
-    const compiling = ef.status === 'compiling';
-    const notStarted = ef.status === 'plan_approved';
     const draft = !!q && q.status === 'draft';
     replace(this.host,
       h('div', { class: 'settings-host' },
@@ -161,12 +146,10 @@ export class QueueApproval {
             h('code', { class: 'plan-frd-id', text: `hash ${q.hash.slice(0, 12)}`, attrs: { 'data-role': 'queue-hash' } }),
             q.approved_by ? badge(`approved by ${q.approved_by}`, 'ok') : null),
           h('div', { class: 'plan-actions' },
-            canCompile ? button('Recompile', () => void this.compile(), { field: 'compile', icon: 'refresh' }) : null,
             draft ? button('Approve whole queue', () => void this.approve(), { primary: true, field: 'approve-queue', icon: 'approve' }) : null))
           : h('div', { class: 'plan-empty' },
             h('h3', { text: 'No queue yet' }),
-            h('p', { attrs: { 'data-role': 'queue-note' }, text: compiling ? 'Compiling the plan into tasks...' : notStarted ? 'The plan is approved but its compile has not started or has stopped. Press Compile.' : 'Approve a plan first; it is compiled into tasks automatically.' }),
-            notStarted ? button('Compile', () => void this.compile(), { field: 'compile', icon: 'refresh' }) : null),
+            h('p', { attrs: { 'data-role': 'queue-note' }, text: 'The tasks are made from the plan as soon as it has passed its review.' })),
         this.errors.general,
         q ? section('Tasks', h('div', { class: 'profile-list' }, ...q.tasks.map((t) => this.taskCard(t)))) : null));
   }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 
@@ -142,6 +143,9 @@ func QueueContextProblems(defs []model.TaskDef, windows []int) []string {
 	}
 	var out []string
 	for _, d := range defs {
+		if d.ClosesCluster() { // nobody writes for it
+			continue
+		}
 		need := TaskNeed(defPromptTokens(d), d.FilesTouched)
 		if need > best {
 			out = append(out, fmt.Sprintf("task %s needs about %d tokens of context (it writes %d file(s)) but the largest worker context window is %d: split it into smaller tasks that each write fewer files", d.Key, need, len(d.FilesTouched), best))
@@ -151,6 +155,16 @@ func QueueContextProblems(defs []model.TaskDef, windows []int) []string {
 }
 
 // modelOf is the backend's entry for a model, empty when it has none.
+// familyIn is the family of one of a backend's models, or "" when the backend does not list it.
+func familyIn(models []store.BackendModel, name string) string {
+	for _, m := range models {
+		if m.Model == name {
+			return m.Family
+		}
+	}
+	return ""
+}
+
 func modelOf(snap store.Snapshot, backend, name string) store.BackendModel {
 	for _, b := range snap.Backends {
 		if b.Name != backend {
@@ -165,8 +179,12 @@ func modelOf(snap store.Snapshot, backend, name string) store.BackendModel {
 	return store.BackendModel{Model: name}
 }
 
-// windowOf is the context window of a candidate.
+// windowOf is the context window of a candidate. A seat's program looks after its own context: it is never
+// too small for a task.
 func windowOf(v *view, c store.Candidate) int {
+	if v.snap.IsSeat(c.Backend) {
+		return math.MaxInt
+	}
 	w, _ := Window(modelOf(v.snap, c.Backend, c.Model), v.snap.Settings.ContextFloor)
 	return w
 }

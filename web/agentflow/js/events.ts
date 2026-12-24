@@ -20,9 +20,12 @@ export type AgentflowEvent =
   | { type: 'effort.update'; project: string; effort: number }
   | { type: 'task.update'; project: string; effort: number; task: string }
   | { type: 'backend.update'; backend: string }
-  | { type: 'candidates.update'; role: string; project?: string }
+  | { type: 'candidates.update'; role?: string; roles?: string[]; project?: string }
   | { type: 'install.update'; id: number; backend: string; model: string; state: string; status: string; completed: number; total: number }
   | { type: 'strikes.update'; backend: string; model: string; role: string }
+  | { type: 'peer_visibility.update' }
+  | { type: 'seats.update'; seat: string }
+  | { type: 'peer_visibility.update' }
   | { type: 'settings.update' }
   | { type: 'state.changed' };
 
@@ -99,7 +102,7 @@ export function stopEvents(): void {
 }
 
 /** Effort statuses the engine changes by itself; a view polls while its effort is in one. */
-const TRANSIENT = new Set(['planning', 'compiling', 'running']);
+const TRANSIENT = new Set(['planning', 'running']);
 
 /** isTransient is true while the engine is still working on an effort (status is about to change). */
 export function isTransient(status: string | undefined): boolean {

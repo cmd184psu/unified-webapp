@@ -3,7 +3,7 @@
 // REST API + Linear-compatible
 // GraphQL + SPA, all behind the platform auth gate (which supplies auth,
 // CORS, body limits, and the caller principal this module attributes writes
-// to). See docs/frd-issue-tracker.md and docs/adding-a-module.md.
+// to). See docs/guides/adding-a-module.md.
 package issuetracker
 
 import (

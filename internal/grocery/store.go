@@ -93,10 +93,25 @@ func (s *Store) List() []*Item {
 	return s.sortedUnsafe()
 }
 
+func createKey(keys []string) string {
+	if len(keys) > 0 {
+		return keys[0]
+	}
+	return ""
+}
+
 // Add creates a new item and persists it.
-func (s *Store) Add(name, group string) (*Item, error) {
+func (s *Store) Add(name, group string, createKeys ...string) (*Item, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	key := createKey(createKeys)
+	if key != "" {
+		for _, item := range s.items {
+			if item.RecipeID == "" && item.CreateKey == key {
+				return item, nil
+			}
+		}
+	}
 	maxOrder := 0
 	for _, item := range s.items {
 		if item.Group == group && item.Order >= maxOrder {
@@ -105,6 +120,7 @@ func (s *Store) Add(name, group string) (*Item, error) {
 	}
 	item := &Item{
 		ID:        s.nextIDUnsafe(),
+		CreateKey: key,
 		Name:      name,
 		Group:     group,
 		State:     StateNeeded,
@@ -252,9 +268,17 @@ func (s *Store) Reset() ([]*Item, error) {
 // more than once per mutation, which AC-1.5 forbids.
 
 // AddRecipe creates a new, disabled recipe and persists it.
-func (s *Store) AddRecipe(name string) (*Recipe, error) {
+func (s *Store) AddRecipe(name string, createKeys ...string) (*Recipe, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	key := createKey(createKeys)
+	if key != "" {
+		for _, recipe := range s.recipes {
+			if recipe.CreateKey == key {
+				return recipe, nil
+			}
+		}
+	}
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, ErrInvalidName
@@ -275,6 +299,7 @@ func (s *Store) AddRecipe(name string) (*Recipe, error) {
 	}
 	recipe := &Recipe{
 		ID:        s.nextIDUnsafe(),
+		CreateKey: key,
 		Name:      name,
 		Enabled:   false,
 		Order:     maxOrder,
@@ -429,9 +454,17 @@ func (s *Store) DeleteRecipe(id string) ([]*Item, error) {
 
 // AddIngredient creates an item owned by recipeID, in the virtual NoGroup
 // bucket. Duplicate ingredient names are legal, within and across recipes.
-func (s *Store) AddIngredient(recipeID, name string) (*Item, error) {
+func (s *Store) AddIngredient(recipeID, name string, createKeys ...string) (*Item, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	key := createKey(createKeys)
+	if key != "" {
+		for _, item := range s.items {
+			if recipeID != "" && item.RecipeID == recipeID && item.CreateKey == key {
+				return item, nil
+			}
+		}
+	}
 	recipe, ok := s.recipes[recipeID]
 	if !ok {
 		return nil, ErrRecipeNotFound
@@ -455,6 +488,7 @@ func (s *Store) AddIngredient(recipeID, name string) (*Item, error) {
 	}
 	item := &Item{
 		ID:        s.nextIDUnsafe(),
+		CreateKey: key,
 		Name:      name,
 		Group:     NoGroup,
 		State:     state,

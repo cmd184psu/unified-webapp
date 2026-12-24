@@ -17,6 +17,7 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/schema"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
+	"cmd184psu/unified-webapp/internal/agentflow/verify"
 	"cmd184psu/unified-webapp/internal/taskmaster/golane"
 )
 
@@ -68,6 +69,8 @@ type chain struct {
 	task   model.Task
 	att    model.Attempt
 	stages []model.Stage
+	// merging is set while the attempt's work is being merged, not checked on its own.
+	merging bool
 }
 
 func (c *chain) payload(queueHash string) StagePayload {
@@ -94,6 +97,20 @@ func (c *chain) workerModel() string {
 	}
 	return c.att.WorkerModel
 }
+
+// workerBackend is the backend of the attempt's newest worker stage, or "" when
+// no worker stage (and thus no backend) is known yet.
+func (c *chain) workerBackend() string {
+	for i := len(c.stages) - 1; i >= 0; i-- {
+		if c.stages[i].Role == "worker" {
+			return c.stages[i].Backend
+		}
+	}
+	return ""
+}
+
+// writer is the model that did the work, with its backend when that is known.
+func (c *chain) writer() Pick { return Pick{Backend: c.workerBackend(), Model: c.workerModel()} }
 
 // workerOut is the parsed output of the attempt's newest worker stage.
 func (c *chain) workerOut() (schema.WorkerOut, bool) {
@@ -148,6 +165,7 @@ func (e *Engine) Advance(ctx context.Context) error {
 	if e.deps.Git == nil {
 		return nil
 	}
+	recheckErr := e.recheckVerifierInputs(ctx)
 	e.advMu.Lock()
 	defer e.advMu.Unlock()
 	s := e.deps.Store
@@ -155,8 +173,9 @@ func (e *Engine) Advance(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var errs []error
-	changed := false
+	changed, peerErr := e.advancePeerResults(ctx)
+	dryErr := e.advanceDryReviews(ctx)
+	errs := []error{recheckErr, peerErr, dryErr}
 	for _, p := range projects {
 		ef, err := s.ActiveEffort(ctx, p.Slug)
 		if errors.Is(err, store.ErrNotFound) {
@@ -194,6 +213,7 @@ func (e *Engine) Advance(ctx context.Context) error {
 		}
 		if err := e.completeEffort(ctx, p, ef); err != nil {
 			errs = append(errs, fmt.Errorf("effort %d: %w", ef.ID, err))
+			e.blockFailedRelease(ctx, p, ef, err)
 		}
 	}
 	if changed && e.deps.Kick != nil {
@@ -220,7 +240,21 @@ func (e *Engine) advanceAttempt(ctx context.Context, c *chain) (bool, error) {
 	// Stop waits for advMu after it flips the state, so no step that read
 	// "running" is still submitting once Stop takes its snapshot.
 	if e.runs.State(c.proj.Slug) == model.RunStopped {
-		return true, e.finishAttempt(ctx, c, model.OutcomeAbandoned)
+		if e.seatResultWaits(ctx, stages[len(stages)-1]) {
+			return false, nil
+		}
+		// An explicitly delivered attempt (override with deliver) must be
+		// allowed to finish through its merge stage even when the project is
+		// stopped: abandoning it here would discard a merge that already
+		// landed and leave the dependency unsatisfied. The merge stage is
+		// terminal for the attempt, so processing it dispatches no new tasks.
+		// Scope this exemption to merges explicitly queued by Override with
+		// deliver (see overrideDeliveryAttempts); an ordinary merge on a
+		// stopped project keeps the original abandon behaviour.
+		isDelivery := isOverrideDelivery(e, c.att.ID)
+		if !(isDelivery && stages[len(stages)-1].Role == "merge") {
+			return true, e.finishAttempt(ctx, c, model.OutcomeAbandoned)
+		}
 	}
 	last := stages[len(stages)-1]
 	if last.Outcome == OutcomeDiscarded {
@@ -232,27 +266,85 @@ func (e *Engine) advanceAttempt(ctx context.Context, c *chain) (bool, error) {
 		}
 		return e.afterCleanup(ctx, c, last)
 	}
+	if last.Outcome == model.StageVerifyEnvironment {
+		if err := e.deps.Store.SetWaitingReason(ctx, c.task.ID, last.RawOutput); err != nil {
+			return false, err
+		}
+		return true, e.finishAttempt(ctx, c, model.OutcomeAbandoned)
+	}
 	if last.Outcome == OutcomeInfraUnparseable && (last.Role == "worker" || last.Role == "cleanup") {
 		return true, e.fail(ctx, c, Failure{Kind: FailUnparseable, Stage: last})
+	}
+	// A risky task's reviewer that ended without a verdict does not get its
+	// stage retried as if nothing happened: the panel has not agreed, so the
+	// work goes back to the worker (AF-26). A rate limit, an unreachable host or
+	// a cancelled run is not the reviewer's word on the work and keeps the
+	// ordinary infrastructure retry.
+	if IsInfra(last.Outcome) && last.Role == "reviewer" && c.task.Risk == model.RiskRisky && reviewerUnanswered(last.Outcome) {
+		return true, e.fail(ctx, c, Failure{Kind: FailReview, Stage: last})
 	}
 	if IsInfra(last.Outcome) {
 		handled, err := e.handleInfra(ctx, c, last)
 		return handled, err
+	}
+	// A merge conflict goes to a merger model when the project has one
+	// (AF-18); without one it fails as before. A merge that went through is done,
+	// also when an earlier one of the same attempt had a conflict.
+	if last.Role == "merge" && last.Outcome != OutcomePass && len(mergeConflictFiles(c)) > 0 {
+		if handled, err := e.handleMergeConflict(ctx, c, last); handled || err != nil {
+			return handled, err
+		}
+	}
+	if isMergeReview(last) && last.Outcome == OutcomeRepair {
+		return true, e.retryMerger(ctx, c, last, "the merge reviewer asked for repair")
+	}
+	if last.Role == "reviewer" && !isMergeReview(last) {
+		e.saveReviewFindings(ctx, c.task.Key, last)
+	}
+	if last.Outcome == OutcomeRepair && last.Role == "reviewer" && !isMergeReview(last) {
+		if waived, err := e.waiveReviewRepair(ctx, c, last); err != nil || waived {
+			return true, err
+		}
 	}
 	if last.Outcome != OutcomePass {
 		return true, e.fail(ctx, c, failureOf(last))
 	}
 	switch last.Role {
 	case "worker":
+		if _, requested := e.unconfinedProfile(c.proj.Slug, c.eff.ID, c.task.Key); requested {
+			_, eligible, err := e.unconfinedWorker(ctx, c, last.QueueHash)
+			if err != nil {
+				return false, err
+			}
+			if !eligible {
+				if c.task.WaitingReason == unconfinedVerificationWait {
+					return false, nil
+				}
+				return false, e.deps.Store.SetWaitingReason(ctx, c.task.ID, unconfinedVerificationWait)
+			}
+			if c.task.WaitingReason == unconfinedVerificationWait {
+				if err := e.deps.Store.SetWaitingReason(ctx, c.task.ID, ""); err != nil {
+					return false, err
+				}
+			}
+		}
+		if e.regressionProofMissing(c, last) {
+			return true, e.reaskRegression(ctx, c, last)
+		}
 		return true, e.submitVerify(ctx, c, last)
 	case "cleanup":
 		return e.afterCleanup(ctx, c, last)
 	case "verify":
 		return e.submitReview(ctx, c, last)
 	case "reviewer":
+		if isMergeReview(last) {
+			return true, e.afterMergeReview(ctx, c, last)
+		}
 		return e.afterReview(ctx, c, last)
 	case "merge":
 		return true, e.completeAttempt(ctx, c)
+	case "merger":
+		return e.afterMerger(ctx, c, last)
 	}
 	return false, fmt.Errorf("stage %d: unexpected role %q in an attempt", last.ID, last.Role)
 }
@@ -301,7 +393,19 @@ func (e *Engine) submit(ctx context.Context, c *chain, lane, role, backend, mdl,
 }
 
 func (e *Engine) submitVerify(ctx context.Context, c *chain, last model.Stage) error {
-	return e.submit(ctx, c, VerifyLane, "verify", verifyBackend, "", last.QueueHash)
+	_, _, err := e.Submit(ctx, VerifyLane,
+		store.StageSpec{Attempt: c.att.ID, Role: "verify", Backend: verifyBackend, QueueHash: last.QueueHash, Relaxations: verifyRelaxations(c.task, c.proj)},
+		c.payload(last.QueueHash))
+	return err
+}
+
+// submitMerge queues the merge stage, which also verifies the integrated tree;
+// it records the same relaxations its post-merge feedback run uses.
+func (e *Engine) submitMerge(ctx context.Context, c *chain, last model.Stage) error {
+	_, _, err := e.Submit(ctx, MergeLane,
+		store.StageSpec{Attempt: c.att.ID, Role: "merge", Backend: mergeBackend, QueueHash: last.QueueHash, Relaxations: verifyRelaxations(c.task, c.proj)},
+		c.payload(last.QueueHash))
+	return err
 }
 
 // submitReview picks the reviewer now that the work stage has closed (MB6,
@@ -312,7 +416,26 @@ func (e *Engine) submitReview(ctx context.Context, c *chain, last model.Stage) (
 	if !verifyPassed(last) {
 		return true, e.fail(ctx, c, Failure{Kind: FailVerify, Stage: last})
 	}
-	pk, reason, err := e.pickBackend(ctx, "reviewer", c.task, c.proj, c.workerModel())
+	// AF-13: an acceptance gap task whose worker changed nothing, with a reason, and whose
+	// verify passed on the unchanged head (the feedback commands ran on it) is done: the
+	// acceptance check runs again over the same tree, so a reviewer adds nothing, and no
+	// coordinator answer is needed.
+	if c.task.Phase == acceptancePhase {
+		if reason := c.noChangesReason(); reason != "" {
+			if none, err := e.deps.Git.CleanAt(ctx, c.proj.RepoPath, c.att.Worktree, joinBranch(c.eff, c.task)); err != nil {
+				return false, err
+			} else if none {
+				return true, e.completeNoChanges(ctx, c, reason)
+			}
+		}
+	}
+	if c.task.JoinsCluster() { // a part is reviewed with its whole group (C8)
+		return e.commitAndMerge(ctx, c, last)
+	}
+	if handled, ok, err := e.waivedReview(ctx, c, last); handled {
+		return ok, err
+	}
+	pk, reason, err := e.pickTaskReviewer(ctx, c.task, c.proj, c.writer())
 	if err != nil || reason != "" {
 		return false, err
 	}
@@ -341,13 +464,12 @@ func (e *Engine) commitAndMerge(ctx context.Context, c *chain, last model.Stage)
 	if w, ok := c.workerOut(); ok && strings.TrimSpace(w.Summary) != "" {
 		msg += "\n\n" + strings.TrimSpace(w.Summary)
 	}
-	_, err := e.deps.Git.CommitAll(ctx, c.proj.RepoPath, c.att.Worktree, msg,
-		gitsvc.Trailers{Task: taskName(c.task), Attempt: c.att.N})
+	err := e.commitTask(ctx, c, msg)
 	switch {
 	case errors.Is(err, gitsvc.ErrNothingToCommit):
 		// Committed by an earlier pass that died before queueing the merge.
 		if reason := c.noChangesReason(); reason != "" {
-			if none, err := e.atBase(ctx, c); err != nil {
+			if none, err := e.deps.Git.CleanAt(ctx, c.proj.RepoPath, c.att.Worktree, joinBranch(c.eff, c.task)); err != nil {
 				return false, err
 			} else if none {
 				return true, e.completeNoChanges(ctx, c, reason)
@@ -358,21 +480,7 @@ func (e *Engine) commitAndMerge(ctx context.Context, c *chain, last model.Stage)
 	case err != nil:
 		return false, err
 	}
-	return true, e.submit(ctx, c, MergeLane, "merge", mergeBackend, "", last.QueueHash)
-}
-
-// atBase reports whether the task worktree's HEAD is still the commit it was
-// forked from, so nothing of this attempt was ever committed.
-func (e *Engine) atBase(ctx context.Context, c *chain) (bool, error) {
-	b, err := os.ReadFile(e.baseCommitFile(c.task.ID))
-	if err != nil {
-		return false, fmt.Errorf("task base commit: %w", err)
-	}
-	h, err := e.deps.Git.Head(ctx, c.att.Worktree)
-	if err != nil {
-		return false, err
-	}
-	return h.Commit == strings.TrimSpace(string(b)), nil
+	return true, e.submitMerge(ctx, c, last)
 }
 
 // completeNoChanges ends an attempt whose worker declared nothing to change,
@@ -395,7 +503,11 @@ func (e *Engine) completeNoChanges(ctx context.Context, c *chain, reason string)
 // change the model made through git is reverted and recorded (GIT5 layer 2).
 func (e *Engine) policedStage(ctx context.Context, rc golane.RunContext, st model.Stage, p StagePayload) StageResult {
 	fail := func(err error) StageResult {
-		return StageResult{Outcome: OutcomeInfraCrash, Raw: err.Error(), cause: err}
+		outcome := OutcomeInfraCrash
+		if errors.Is(err, verify.ErrFeedbackEnvironment) {
+			outcome = classifyRun(ctx, st.Role, err)
+		}
+		return StageResult{Outcome: outcome, Raw: err.Error(), cause: err}
 	}
 	g, s := e.deps.Git, e.deps.Store
 	proj, err := s.GetProject(ctx, p.Project)
@@ -408,17 +520,72 @@ func (e *Engine) policedStage(ctx context.Context, rc golane.RunContext, st mode
 	}
 	if st.Role == "worker" {
 		if err := e.prepareAttempt(ctx, proj, att, p); err != nil {
+			if errors.Is(err, verify.ErrFeedbackEnvironment) {
+				return fail(err)
+			}
 			return fail(fmt.Errorf("prepare worktree: %w", err))
 		}
+		if err := e.preflightWorker(ctx, proj, att, p); err != nil {
+			return fail(err)
+		}
 	}
+	if isMerger(st) {
+		if err := e.prepareMergerConflict(ctx, proj, att, p.Effort); err != nil {
+			return fail(fmt.Errorf("prepare merger conflict: %w", err))
+		}
+	}
+	// The engine may legitimately have a merge in progress in this worktree
+	// (base refresh / conflict repair). Capture whether MERGE_HEAD existed
+	// before the snapshot; that state pre-existed, so it is not a model
+	// policy violation even if the model touches it.
+	adminDir, aerr := g.AdminGitDir(ctx, proj.RepoPath, att.Worktree)
+	if aerr != nil {
+		return fail(aerr)
+	}
+	_, merr := os.Stat(filepath.Join(adminDir, "MERGE_HEAD"))
+	mergeHeadExisted := merr == nil
 	snap, err := g.Snapshot(ctx, proj.RepoPath, att.Worktree)
 	if err != nil {
 		return fail(err)
 	}
+	// A review is also held to the files themselves, which git's state does not cover.
+	var guard *gitsvc.FileGuard
+	if readsOnly(st.Role) {
+		if err := os.MkdirAll(e.StageDir(st.ID), 0o700); err != nil {
+			return fail(err)
+		}
+		if guard, err = g.GuardFiles(ctx, proj.RepoPath, att.Worktree, e.fileGuard(st.ID)); err != nil {
+			return fail(fmt.Errorf("guard the worktree's files: %w", err))
+		}
+	}
 	res := e.modelStage(ctx, rc, st, p)
+	if res.Outcome == OutcomeDetached {
+		// The seat is still working in this worktree: judging its git state now would undo
+		// work in progress. The adopted stage takes a fresh snapshot.
+		return res
+	}
 	viols, err := g.DetectAndRevert(context.WithoutCancel(ctx), snap)
 	if err != nil {
 		return fail(fmt.Errorf("revert policy violation: %w", err))
+	}
+	if mergeHeadExisted {
+		filtered := make([]gitsvc.Violation, 0, len(viols))
+		for _, v := range viols {
+			if v.Kind == gitsvc.ViolationMerge {
+				continue
+			}
+			filtered = append(filtered, v)
+		}
+		viols = filtered
+	}
+	if guard != nil {
+		changed, err := g.RestoreFiles(context.WithoutCancel(ctx), proj.RepoPath, att.Worktree, guard, filepath.Join(e.StageDir(st.ID), "replaced"))
+		if err != nil {
+			return fail(fmt.Errorf("restore the worktree's files: %w", err))
+		}
+		if len(changed) > 0 {
+			viols = append(viols, gitsvc.Violation{Kind: gitsvc.ViolationFiles, Detail: "changed or deleted, and put back: " + strings.Join(changed, ", ")})
+		}
 	}
 	if len(viols) > 0 {
 		if err := e.auditViolations(context.WithoutCancel(ctx), st, viols); err != nil {
@@ -456,74 +623,29 @@ func (e *Engine) prepareAttempt(ctx context.Context, proj store.Project, att mod
 	if err := e.ensureBaseline(ctx, proj, p.Effort, intWT); err != nil {
 		return err
 	}
-	name, tname := effortName(p.Effort), taskName(task)
-	if _, err := g.ReuseWorktree(ctx, proj.RepoPath, proj.Slug, name, tname); err == nil {
-		return e.prepareConflictRepair(ctx, proj, att, task, p.Effort)
-	}
-	head, err := g.Head(ctx, intWT)
+	from, err := e.joinPlace(ctx, proj, p.Effort, task)
 	if err != nil {
 		return err
 	}
-	wt, err := g.AddTaskWorktree(ctx, proj.RepoPath, proj.Slug, name, tname, head.Commit)
+	if err := e.bringInOutside(ctx, proj, p.Effort, task, from); err != nil {
+		return err
+	}
+	name, tname := effortName(p.Effort), taskName(task)
+	if _, err := g.ReuseWorktree(ctx, proj.RepoPath, proj.Slug, name, tname); err == nil {
+		return e.catchUp(ctx, p)
+	}
+	start, err := e.acceptedCommit(ctx, proj.RepoPath, from.branch)
+	if err != nil {
+		return err
+	}
+	wt, err := g.AddTaskWorktree(ctx, proj.RepoPath, proj.Slug, name, tname, start)
 	if err != nil {
 		return err
 	}
 	if wt.Path != att.Worktree {
 		return fmt.Errorf("worktree %s does not match the attempt's %s", wt.Path, att.Worktree)
 	}
-	f := e.baseCommitFile(task.ID)
-	if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
-		return err
-	}
-	return os.WriteFile(f, []byte(head.Commit), 0o600)
-}
-
-// prepareConflictRepair merges the integration branch into the worktree of a
-// repair attempt whose predecessor ended in a merge conflict, so the worker
-// finds the conflicting content with markers (PX3). It runs once per attempt
-// (a marker file records it): a retried worker stage keeps what the worker
-// already did.
-func (e *Engine) prepareConflictRepair(ctx context.Context, proj store.Project, att model.Attempt, task model.Task, effort int64) error {
-	if att.Kind != model.AttemptRepair {
-		return nil
-	}
-	s := e.deps.Store
-	marker := filepath.Join(filepath.Dir(e.baseCommitFile(task.ID)), "conflict_prepared_"+strconv.FormatInt(att.ID, 10))
-	if _, err := os.Stat(marker); err == nil {
-		return nil
-	}
-	atts, err := s.ListAttempts(ctx, task.ID)
-	if err != nil {
-		return err
-	}
-	var prev *model.Attempt
-	for i := range atts {
-		if a := atts[i]; a.N < att.N && a.Outcome != "" && a.Outcome != model.OutcomeAbandoned {
-			prev = &atts[i]
-		}
-	}
-	if prev == nil {
-		return nil
-	}
-	stages, err := s.ListAttemptStages(ctx, prev.ID)
-	if err != nil {
-		return err
-	}
-	if len(stages) == 0 || stages[len(stages)-1].Role != "merge" {
-		return nil
-	}
-	var m mergeReport
-	if json.Unmarshal(stages[len(stages)-1].Parsed, &m) != nil || m.Kind != "conflict" {
-		return nil
-	}
-	ef, err := s.GetEffort(ctx, effort)
-	if err != nil {
-		return err
-	}
-	if _, err := e.deps.Git.PrepareConflictRepair(ctx, proj.RepoPath, att.Worktree, ef.IntegrationBranch); err != nil {
-		return err
-	}
-	return os.WriteFile(marker, nil, 0o600)
+	return e.writeBaseCommit(task.ID, start)
 }
 
 // ensureIntegration creates the effort's integration branch at the project's
@@ -579,6 +701,13 @@ func (e *Engine) PushInstructions(ctx context.Context, effort int64) ([]string, 
 	if err != nil {
 		return nil, err
 	}
+	release, err := e.ReleaseStatus(ctx, effort)
+	if err != nil {
+		return nil, err
+	}
+	if release != nil || proj.ReleaseBranch != "" {
+		return []string{}, nil
+	}
 	baseBranch := "main"
 	if h, err := e.deps.Git.Head(ctx, proj.RepoPath); err == nil && h.Branch != "" {
 		baseBranch = h.Branch
@@ -619,4 +748,12 @@ func (c *chain) touchedFiles() []string {
 		}
 	}
 	return out
+}
+
+// readsOnly reports whether the role judges an attempt's work and must leave it as it is.
+func readsOnly(role string) bool { return role == "reviewer" }
+
+// fileGuard is where a stage's record of the files it must not change is kept.
+func (e *Engine) fileGuard(stage int64) string {
+	return filepath.Join(e.StageDir(stage), "files-guard.json")
 }

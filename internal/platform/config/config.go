@@ -6,34 +6,39 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
+
+	botchatconfig "cmd184psu/unified-webapp/internal/botchat/config"
 )
 
 const DefaultConfigPath = "~/.unified-webapp.json"
 
 // Config is the top-level unified server configuration.
 type Config struct {
-	Port         int                `json:"port"`
-	TLSCert      string             `json:"tls_cert"`
-	TLSKey       string             `json:"tls_key"`
-	Routing      map[string]string  `json:"host_routing"` // hostname → module name
-	Server       ServerConfig       `json:"server"`
-	Grocery      GroceryConfig      `json:"grocery"`
-	Todo         TodoConfig         `json:"todo"`
-	Slideshow    SlideshowConfig    `json:"slideshow"`
-	Menuserver   MenuserverConfig   `json:"menuserver"`
-	Obsidianoid  ObsidianoidConfig  `json:"obsidianoid"`
-	Multissh     MultisshConfig     `json:"multissh"`
-	Certmachine  CertmachineConfig  `json:"certmachine"`
-	Taskmaster   TaskmasterConfig   `json:"taskmaster"`
-	Utuber       UtuberConfig       `json:"utuber"`
-	Auth         AuthConfig         `json:"auth"`
-	Admin        AdminConfig        `json:"admin"`
-	Smbedit      SmbeditConfig      `json:"smbedit"`
-	IssueTracker IssueTrackerConfig `json:"issuetracker"`
-	Timetracker  TimetrackerConfig  `json:"timetracker"`
-	Sampler      SamplerConfig      `json:"sampler"`
-	Haproxy      HaproxyConfig      `json:"haproxy"`
-	Agentflow    AgentflowConfig    `json:"agentflow"`
+	Port         int                  `json:"port"`
+	TLSCert      string               `json:"tls_cert"`
+	TLSKey       string               `json:"tls_key"`
+	Routing      map[string]string    `json:"host_routing"` // hostname → module name
+	Server       ServerConfig         `json:"server"`
+	Grocery      GroceryConfig        `json:"grocery"`
+	Todo         TodoConfig           `json:"todo"`
+	Slideshow    SlideshowConfig      `json:"slideshow"`
+	Menuserver   MenuserverConfig     `json:"menuserver"`
+	Obsidianoid  ObsidianoidConfig    `json:"obsidianoid"`
+	Multissh     MultisshConfig       `json:"multissh"`
+	Certmachine  CertmachineConfig    `json:"certmachine"`
+	Taskmaster   TaskmasterConfig     `json:"taskmaster"`
+	Utuber       UtuberConfig         `json:"utuber"`
+	Auth         AuthConfig           `json:"auth"`
+	Admin        AdminConfig          `json:"admin"`
+	Smbedit      SmbeditConfig        `json:"smbedit"`
+	IssueTracker IssueTrackerConfig   `json:"issuetracker"`
+	Timetracker  TimetrackerConfig    `json:"timetracker"`
+	Sampler      SamplerConfig        `json:"sampler"`
+	Haproxy      HaproxyConfig        `json:"haproxy"`
+	Agentflow    AgentflowConfig      `json:"agentflow"`
+	Termsvc      TermsvcConfig        `json:"termsvc"`
+	Botchat      botchatconfig.Config `json:"botchat"`
 
 	// configPath is the absolute path Load read this Config from (empty when
 	// built via DefaultConfig()/WriteDefault without going through Load, or
@@ -92,7 +97,7 @@ const (
 
 // legacyModuleAuthError is returned when a module's auth.modules entry is a
 // legacy JSON array (the old accepted-methods list) rather than an object.
-const legacyModuleAuthErrFmt = "per-module method lists were removed; use {} (protected) or {\"pin_file\": \"./todo.pin\"} — see docs/FRD-admin-identity.md"
+const legacyModuleAuthErrFmt = "per-module method lists were removed; use {} (protected) or {\"pin_file\": \"./todo.pin\"} — see Authentication in README.md"
 
 // UnmarshalJSON detects the legacy per-module accepted-methods array
 // (`["ldap", "pin"]`) and fails with a targeted migration error instead of
@@ -193,15 +198,37 @@ type SessionConfig struct {
 // NamedHash pairs an operator-facing name with a stored credential hash.
 // Hash is bcrypt for pins, "sha256:<hex>" for api keys.
 type NamedHash struct {
-	Name string `json:"name"`
-	Hash string `json:"hash"`
+	Purpose string `json:"purpose,omitempty"`
+	Name    string `json:"name"`
+	Hash    string `json:"hash"`
 	// Modules is where an API key works: module names, or "*" for every
 	// protected module. An empty list (a legacy key) means "*". Unused by pins.
 	Modules []string `json:"modules,omitempty"`
 }
 
+const (
+	APIKeyOperator      = "operator"
+	APIKeyPeerTransport = "peer-transport"
+)
+
+// EffectiveKeyPurpose handles old mirrors, whose only distinguishing metadata
+// was the peer: name prefix. Explicit operator metadata keeps a verified manual
+// key with that name usable under its existing module scopes.
+func EffectiveKeyPurpose(name, purpose string) string {
+	if purpose != "" {
+		return purpose
+	}
+	if strings.HasPrefix(name, "peer:") || strings.HasPrefix(name, "peer-transport:") {
+		return APIKeyPeerTransport
+	}
+	return APIKeyOperator
+}
+
 // AllModules is the Modules value meaning "every protected module".
 const AllModules = "*"
+
+// AgentflowHostGrantScope limits an API key to Agentflow's owner-grant endpoint.
+const AgentflowHostGrantScope = "agentflow:host-grant"
 
 // LDAPConfig configures LDAP authentication. Full behavior is ported in
 // T3.7; fields are defined now for validation.
@@ -415,6 +442,22 @@ type IssueTrackerDefaultUser struct {
 	Email string `json:"email"`
 }
 
+// Termsvc defaults (FR-7).
+const (
+	DefaultTermsvcMaxSessions = 64
+	DefaultRingBytes          = 256 << 10 // 256 KiB
+)
+
+// TermsvcConfig holds configuration specific to the termsvc module.
+type TermsvcConfig struct {
+	StaticDir   string `json:"static_dir"`
+	SocketPath  string `json:"socket_path"`
+	DataDir     string `json:"data_dir"`
+	HomesRoot   string `json:"homes_root"`
+	MaxSessions int    `json:"max_sessions"`
+	RingBytes   int64  `json:"ring_bytes"`
+}
+
 // Certmachine defaults (FR-1).
 const (
 	DefaultCertValidityDays = 365
@@ -572,9 +615,28 @@ const (
 // Everything else (backends, models, limits, projects) lives in the module's
 // own database under DataDir.
 type AgentflowConfig struct {
-	StaticDir         string `json:"static_dir"`
-	DataDir           string `json:"data_dir"`
-	SSEMaxSubscribers int    `json:"-"`
+	StaticDir                      string                         `json:"static_dir"`
+	DataDir                        string                         `json:"data_dir"`
+	SSEMaxSubscribers              int                            `json:"-"`
+	UnconfinedVerificationOwner    string                         `json:"unconfined_verification_owner,omitempty"`
+	UnconfinedVerificationProfiles []AgentflowVerificationProfile `json:"unconfined_verification_profiles,omitempty"`
+}
+
+// AgentflowVerificationProfile grants an exact host command to one task.
+// Only the server configuration can define a profile.
+type AgentflowVerificationProfile struct {
+	Name           string   `json:"name"`
+	Project        string   `json:"project"`
+	Effort         int64    `json:"effort"`
+	Task           string   `json:"task"`
+	Executable     string   `json:"executable"`
+	SHA256         string   `json:"sha256"`
+	Args           []string `json:"args"`
+	Directory      string   `json:"directory"`
+	TimeoutSec     int      `json:"timeout_seconds"`
+	CodeProvenance string   `json:"code_provenance"`
+	JSONOutput     string   `json:"json_output,omitempty"`
+	TaskInputs     []string `json:"task_inputs,omitempty"`
 }
 
 // DefaultConfig returns a Config populated with safe defaults.
@@ -692,6 +754,16 @@ func DefaultConfig() *Config {
 			DataDir:           "./data/agentflow",
 			SSEMaxSubscribers: DefaultSSEMaxSubscribers,
 		},
+		Termsvc: TermsvcConfig{
+			StaticDir:   "./web/termsvc",
+			DataDir:     "./data/termsvc",
+			MaxSessions: DefaultTermsvcMaxSessions,
+			RingBytes:   DefaultRingBytes,
+		},
+		Botchat: botchatconfig.Config{
+			DataDir: "/opt/unified-webapp/data/botchat",
+			Chat:    botchatconfig.ChatConfig{MessageRetentionDays: 7},
+		},
 		IssueTracker: IssueTrackerConfig{
 			StaticDir: "./web/issuetracker",
 			DBPath:    "./data/issuetracker/issues.db",
@@ -804,10 +876,22 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	normalizeHaproxy(&cfg.Haproxy)
+	if err := normalizeTermsvc(&cfg.Termsvc); err != nil {
+		return nil, err
+	}
 	if err := expandSmbeditPaths(&cfg.Smbedit); err != nil {
 		return nil, err
 	}
 	if err := expandAgentflowPaths(&cfg.Agentflow); err != nil {
+		return nil, err
+	}
+	if err := expandTermsvcPaths(&cfg.Termsvc); err != nil {
+		return nil, err
+	}
+	if cfg.Botchat.DataDir == "" {
+		cfg.Botchat.DataDir = "/opt/unified-webapp/data/botchat"
+	}
+	if err := botchatconfig.Finalize(&cfg.Botchat); err != nil {
 		return nil, err
 	}
 	if cfg.TLSCert != "" {
@@ -1107,6 +1191,23 @@ func expandAgentflowPaths(a *AgentflowConfig) error {
 	return nil
 }
 
+func expandTermsvcPaths(t *TermsvcConfig) error {
+	var err error
+	if t.StaticDir, err = ExpandPath(t.StaticDir); err != nil {
+		return err
+	}
+	if t.SocketPath, err = ExpandPath(t.SocketPath); err != nil {
+		return err
+	}
+	if t.DataDir, err = ExpandPath(t.DataDir); err != nil {
+		return err
+	}
+	if t.HomesRoot, err = ExpandPath(t.HomesRoot); err != nil {
+		return err
+	}
+	return nil
+}
+
 // normalizeCertmachine is the single validation point for
 // default_validity_days and expiry_warn_days (FR-1). Zero means "unset" and
 // takes the default; negative is an operator error and is rejected, naming
@@ -1204,6 +1305,26 @@ func normalizeUtuber(u *UtuberConfig) error {
 	}
 	if u.PythonBin == "" {
 		u.PythonBin = DefaultUtuberPythonBin
+	}
+	return nil
+}
+
+// normalizeTermsvc is the single validation point for the termsvc module's
+// max_sessions and ring_bytes (FR-7). Zero max_sessions means "unset" and
+// takes the default of 64; negative is an operator error and is rejected.
+// Ring bytes default if zero; negative is an operator error.
+func normalizeTermsvc(t *TermsvcConfig) error {
+	switch {
+	case t.MaxSessions < 0:
+		return fmt.Errorf("termsvc: max_sessions must be at least 0, got %d", t.MaxSessions)
+	case t.MaxSessions == 0:
+		t.MaxSessions = DefaultTermsvcMaxSessions
+	}
+	if t.RingBytes < 0 {
+		return fmt.Errorf("termsvc: ring_bytes must be at least 0, got %d", t.RingBytes)
+	}
+	if t.RingBytes == 0 {
+		t.RingBytes = DefaultRingBytes
 	}
 	return nil
 }

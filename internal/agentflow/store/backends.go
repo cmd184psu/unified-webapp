@@ -12,8 +12,9 @@ import (
 // BackendModel is one model a backend serves. Paid marks a model that costs
 // money even on an otherwise free backend (MB5).
 type BackendModel struct {
-	Model string
-	Paid  bool
+	Model  string
+	Family string
+	Paid   bool
 	// MaxConcurrent caps how many stages may run this model at once on the
 	// backend (PX5); 0 means only the backend's slots limit it.
 	MaxConcurrent int
@@ -45,9 +46,22 @@ type Backend struct {
 	Name    string
 	Host    string
 	APIType string
+	// CLIPath overrides the program an opencode-type backend runs: the opencode
+	// adapter uses it for this backend only. Empty keeps the global opencode_path
+	// (or finds Kilo on PATH for the kilo api type).
+	CLIPath string
+	// Account is an optional label shared by backends that use one account;
+	// empty means the backend's own name is its account.
+	Account string
 	Hosted  bool
 	Paid    bool
-	Slots   int
+	// Metered marks a backend whose tokens cost money; Paid stays the display
+	// flag. A metered backend may spend DailyTokenCap and MonthlyTokenCap tokens
+	// per UTC day and month (0 means no cap) and then rests until the window resets.
+	Metered         bool
+	DailyTokenCap   int64
+	MonthlyTokenCap int64
+	Slots           int
 	// MemoryBudgetMB is the memory the host may give one loaded model, weights and
 	// context cache together (H15d); 0 means not set, so windows are not extended.
 	MemoryBudgetMB int
@@ -57,8 +71,12 @@ type Backend struct {
 	// DutyPercent caps how much of the time the host is kept busy: after a stage
 	// ends the backend is given no new one for as long as the stage ran times
 	// (100-d)/d, up to dutyRestMax. 0 means no cap (100 is stored as 0).
-	DutyPercent int
-	Retired     bool
+	DutyPercent            int
+	Retired                bool
+	UnconfinedVerification bool
+	// CredentialRejectedUntil is the durable provider deadline in Unix milliseconds.
+	CredentialRejectedUntil int64 `json:"-"`
+	CredentialRevision      int64 `json:"-"`
 	// HasKey says an API key is stored; the key itself is never loaded with
 	// the backend (see BackendKey).
 	HasKey  bool
@@ -78,7 +96,7 @@ func dutyStored(d int) int {
 // HostlessAPIType says the api type is a CLI or built-in provider that has no host of its own.
 func HostlessAPIType(t string) bool {
 	switch t {
-	case "opencode", "grok", "codex", "claude", "muse", "agy":
+	case "opencode", "kilo", "grok", "codex", "claude", "muse", "agy", "botchat_seat", "freebuff_seat":
 		return true
 	}
 	return false
@@ -89,7 +107,7 @@ func validateBackend(b Backend) error {
 		return err
 	}
 	if !apiTypes[b.APIType] {
-		return Invalid("api_type", "must be ollama, openai_compatible, anthropic, opencode, grok, codex, claude, muse or agy")
+		return Invalid("api_type", "must be ollama, openai_compatible, anthropic, opencode, kilo, grok, codex, claude, muse, agy, botchat_seat or freebuff_seat")
 	}
 	// opencode's own provider and the Grok and Codex CLIs have no host of their own.
 	if !HostlessAPIType(b.APIType) {
@@ -97,11 +115,20 @@ func validateBackend(b Backend) error {
 			return err
 		}
 	}
+	if b.CLIPath != strings.TrimSpace(b.CLIPath) || strings.ContainsAny(b.CLIPath, "\x00\r\n") {
+		return Invalid("cli_path", "must be a single line without leading or trailing whitespace")
+	}
+	if b.Account != strings.TrimSpace(b.Account) || strings.ContainsAny(b.Account, "\x00\r\n") {
+		return Invalid("account", "must be a single line without leading or trailing whitespace")
+	}
 	if b.MemoryBudgetMB < 0 || b.WindowCapTokens < 0 {
 		return Invalid("memory_budget_mb", "memory budget and window cap must be 0 (not set) or more")
 	}
 	if b.DutyPercent != 0 && (b.DutyPercent < 10 || b.DutyPercent > 100) {
 		return Invalid("duty_percent", "must be 100 (no cap) or between 10 and 99")
+	}
+	if b.DailyTokenCap < 0 || b.MonthlyTokenCap < 0 {
+		return Invalid("daily_token_cap", "daily and monthly token caps must be 0 (no cap) or more")
 	}
 	if b.Slots < 1 {
 		return Invalid("slots", "must be at least 1")
@@ -142,7 +169,8 @@ func validateBackend(b Backend) error {
 // backendDetail is the audit detail for a backend write: the validated fields.
 func backendDetail(b Backend) map[string]any {
 	return map[string]any{
-		"host": b.Host, "api_type": b.APIType, "hosted": b.Hosted, "paid": b.Paid,
+		"host": b.Host, "api_type": b.APIType, "cli_path": b.CLIPath, "account": b.Account, "hosted": b.Hosted, "paid": b.Paid,
+		"metered": b.Metered, "daily_token_cap": b.DailyTokenCap, "monthly_token_cap": b.MonthlyTokenCap,
 		"slots": b.Slots, "models": b.Models,
 	}
 }
@@ -156,9 +184,27 @@ func b2i(b bool) int {
 
 func insertModels(ctx context.Context, tx *sql.Tx, b Backend) error {
 	for _, m := range b.Models {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO backend_models (backend, model, paid, max_concurrent, context_tokens, tier, tools, window_tokens, window_source, too_big) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			b.Name, m.Model, b2i(m.Paid), m.MaxConcurrent, m.ContextTokens, m.Tier, m.Tools, m.WindowTokens, m.WindowSource, b2i(m.TooBig)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO backend_models (backend, model, family, paid, max_concurrent, context_tokens, tier, tools, window_tokens, window_source, too_big) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			b.Name, m.Model, m.Family, b2i(m.Paid), m.MaxConcurrent, m.ContextTokens, m.Tier, m.Tools, m.WindowTokens, m.WindowSource, b2i(m.TooBig)); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// validateBackendFamilies checks that every non-empty model family names a row
+// of the families table. It uses the store's database.
+func (s *Store) validateBackendFamilies(ctx context.Context, b Backend) error {
+	for _, m := range b.Models {
+		if m.Family == "" {
+			continue
+		}
+		var n int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM families WHERE name = ?`, m.Family).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return Invalid("family", fmt.Sprintf("model %q: family %q is not a known family", m.Model, m.Family))
 		}
 	}
 	return nil
@@ -168,6 +214,9 @@ func insertModels(ctx context.Context, tx *sql.Tx, b Backend) error {
 // (including a retired one) returns ErrConflict.
 func (s *Store) CreateBackend(ctx context.Context, actor string, b Backend) error {
 	if err := validateBackend(b); err != nil {
+		return err
+	}
+	if err := s.validateBackendFamilies(ctx, b); err != nil {
 		return err
 	}
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
@@ -180,9 +229,9 @@ func (s *Store) CreateBackend(ctx context.Context, actor string, b Backend) erro
 		}
 		now := time.Now().UnixMilli()
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO backends (name, host, api_type, hosted, paid, slots, memory_budget_mb, window_cap_tokens, duty_percent, retired, created, updated)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-			b.Name, b.Host, b.APIType, b2i(b.Hosted), b2i(b.Paid), b.Slots, b.MemoryBudgetMB, b.WindowCapTokens, dutyStored(b.DutyPercent), now, now); err != nil {
+			INSERT INTO backends (name, host, api_type, cli_path, account, hosted, paid, metered, daily_token_cap, monthly_token_cap, slots, memory_budget_mb, window_cap_tokens, duty_percent, retired, created, updated)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+			b.Name, b.Host, b.APIType, b.CLIPath, b.Account, b2i(b.Hosted), b2i(b.Paid), b2i(b.Metered), b.DailyTokenCap, b.MonthlyTokenCap, b.Slots, b.MemoryBudgetMB, b.WindowCapTokens, dutyStored(b.DutyPercent), now, now); err != nil {
 			return err
 		}
 		if err := insertModels(ctx, tx, b); err != nil {
@@ -201,11 +250,22 @@ func (s *Store) UpdateBackend(ctx context.Context, actor string, b Backend) erro
 	if err := validateBackend(b); err != nil {
 		return err
 	}
+	if err := s.validateBackendFamilies(ctx, b); err != nil {
+		return err
+	}
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		var host, apiType, cliPath string
+		err := tx.QueryRowContext(ctx, `SELECT host, api_type, cli_path FROM backends WHERE name = ?`, b.Name).Scan(&host, &apiType, &cliPath)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("backend %q: %w", b.Name, ErrNotFound)
+		}
+		if err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx, `
-			UPDATE backends SET host = ?, api_type = ?, hosted = ?, paid = ?, slots = ?, memory_budget_mb = ?, window_cap_tokens = ?, duty_percent = ?, updated = ?
+			UPDATE backends SET host = ?, api_type = ?, cli_path = ?, account = ?, hosted = ?, paid = ?, metered = ?, daily_token_cap = ?, monthly_token_cap = ?, slots = ?, memory_budget_mb = ?, window_cap_tokens = ?, duty_percent = ?, updated = ?
 			WHERE name = ?`,
-			b.Host, b.APIType, b2i(b.Hosted), b2i(b.Paid), b.Slots, b.MemoryBudgetMB, b.WindowCapTokens, dutyStored(b.DutyPercent), time.Now().UnixMilli(), b.Name)
+			b.Host, b.APIType, b.CLIPath, b.Account, b2i(b.Hosted), b2i(b.Paid), b2i(b.Metered), b.DailyTokenCap, b.MonthlyTokenCap, b.Slots, b.MemoryBudgetMB, b.WindowCapTokens, dutyStored(b.DutyPercent), time.Now().UnixMilli(), b.Name)
 		if err != nil {
 			return err
 		}
@@ -230,6 +290,21 @@ func (s *Store) UpdateBackend(ctx context.Context, actor string, b Backend) erro
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		eligible := false
+		for _, m := range b.Models {
+			eligible = eligible || UnconfinedVerificationModel(b.Name, m.Model)
+		}
+		identityChanged := b.Host != host || b.APIType != apiType || b.CLIPath != cliPath
+		if identityChanged {
+			if err := resetCredentialHealth(tx, actor, b.Name); err != nil {
+				return err
+			}
+		}
+		if identityChanged || !eligible {
+			if err := revokeUnconfinedVerification(ctx, tx, actor, b.Name, "backend identity changed"); err != nil {
+				return err
+			}
+		}
 		_, err = AppendEvent(tx, actor, "backend.update", "backend", b.Name, backendDetail(b))
 		return err
 	})
@@ -246,21 +321,37 @@ func (s *Store) RetireBackend(ctx context.Context, actor, name string) error {
 		if n, _ := res.RowsAffected(); n == 0 {
 			return fmt.Errorf("backend %q: %w", name, ErrNotFound)
 		}
+		if err := revokeUnconfinedVerification(ctx, tx, actor, name, "backend retired"); err != nil {
+			return err
+		}
 		_, err = AppendEvent(tx, actor, "backend.retire", "backend", name, map[string]any{"retired": true})
 		return err
 	})
 }
 
-// BackendUses names every candidate list that still lists the backend, as
-// "global worker" or "project p reviewer", so a refusal can say what to change.
+// BackendUses names every job that only this backend can do, as "global worker" or "project p reviewer", so a
+// refusal can say what to change.
 func (s *Store) BackendUses(ctx context.Context, name string) ([]string, error) {
 	return backendUses(ctx, s.db, name)
 }
 
+// backendUses leaves out the jobs that are given to models and to the pool: their old lists count no more.
 func backendUses(ctx context.Context, q querier, name string) ([]string, error) {
+	general, err := readKV(ctx, q, `SELECT key, value FROM settings WHERE key = ?`, roleSourcesKey)
+	if err != nil {
+		return nil, err
+	}
+	sources, err := parseRoleSources(general[roleSourcesKey])
+	if err != nil {
+		return nil, err
+	}
+	own, err := loadOwnSources(ctx, q)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := q.QueryContext(ctx, `
-		SELECT DISTINCT scope, project_id, role FROM role_candidates
-		WHERE backend = ? ORDER BY scope, project_id, role`, name)
+		SELECT scope, project_id, role FROM role_candidates
+		GROUP BY scope, project_id, role HAVING SUM(backend <> ?) = 0 ORDER BY scope, project_id, role`, name)
 	if err != nil {
 		return nil, err
 	}
@@ -271,9 +362,9 @@ func backendUses(ctx context.Context, q querier, name string) ([]string, error) 
 		if err := rows.Scan(&scope, &project, &role); err != nil {
 			return nil, err
 		}
-		if scope == "project" {
+		if scope == "project" && own[project][role] == nil {
 			out = append(out, fmt.Sprintf("project %s %s", project, role))
-		} else {
+		} else if scope == "global" && sources[role] == nil {
 			out = append(out, "global "+role)
 		}
 	}
@@ -282,8 +373,8 @@ func backendUses(ctx context.Context, q querier, name string) ([]string, error) 
 
 // DeleteBackend removes a backend, its models and its model checks and
 // installs. It is refused (ErrConflict) while the backend is enabled, so its
-// lane has already been paused and emptied, and while any global or project
-// candidate list still names it. Stage rows keep the name as plain text, so
+// lane has already been paused and emptied, and while a job has no other choice.
+// Lists that name others too lose it. Stage rows keep the name as plain text, so
 // history is untouched. It returns ErrNotFound for an unknown name.
 func (s *Store) DeleteBackend(ctx context.Context, actor, name string) error {
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
@@ -303,18 +394,26 @@ func (s *Store) DeleteBackend(ctx context.Context, actor, name string) error {
 			return err
 		}
 		if len(uses) > 0 {
-			return fmt.Errorf("backend %q is still on the candidate lists %s: remove it from them first: %w", name, strings.Join(uses, ", "), ErrConflict)
+			return fmt.Errorf("backend %q is the only choice for %s: choose something else there first: %w", name, strings.Join(uses, ", "), ErrConflict)
 		}
 		for _, q := range []string{
+			`DELETE FROM role_candidates WHERE backend = ?`,
 			`DELETE FROM backend_models WHERE backend = ?`,
 			`DELETE FROM model_checks WHERE backend = ?`,
 			`DELETE FROM model_rest WHERE backend = ?`,
+			`DELETE FROM usage_limits WHERE backend = ?`,
 			`DELETE FROM model_installs WHERE backend = ?`,
 			`DELETE FROM backends WHERE name = ?`,
 		} {
 			if _, err := tx.ExecContext(ctx, q, name); err != nil {
 				return err
 			}
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, unconfinedVerificationPrefix+name); err != nil {
+			return err
+		}
+		if err := resetCredentialHealth(tx, actor, name); err != nil {
+			return err
 		}
 		_, err = AppendEvent(tx, actor, "backend.delete", "backend", name, map[string]any{"deleted": true})
 		return err
@@ -339,8 +438,9 @@ func (s *Store) EnableBackend(ctx context.Context, actor, name string) error {
 }
 
 func loadBackends(ctx context.Context, q querier, name string) ([]Backend, error) {
-	query := `SELECT name, host, api_type, hosted, paid, slots, memory_budget_mb, window_cap_tokens, duty_percent, retired, api_key <> '', created, updated FROM backends`
-	var args []any
+	query := `SELECT name, host, api_type, cli_path, account, hosted, paid, metered, daily_token_cap, monthly_token_cap, slots, memory_budget_mb, window_cap_tokens, duty_percent, retired, api_key <> '', created, updated,
+		EXISTS(SELECT 1 FROM settings WHERE key = ? || backends.name AND value = 'on'), ` + credentialDeadlineSQL + `, COALESCE(credential.id,0) FROM backends` + credentialEvidenceJoin
+	args := []any{unconfinedVerificationPrefix}
 	if name != "" {
 		query += ` WHERE name = ?`
 		args = append(args, name)
@@ -352,13 +452,13 @@ func loadBackends(ctx context.Context, q querier, name string) ([]Backend, error
 	var out []Backend
 	for rows.Next() {
 		var b Backend
-		var hosted, paid, retired, hasKey int
+		var hosted, paid, metered, retired, hasKey int
 		var created, updated int64
-		if err := rows.Scan(&b.Name, &b.Host, &b.APIType, &hosted, &paid, &b.Slots, &b.MemoryBudgetMB, &b.WindowCapTokens, &b.DutyPercent, &retired, &hasKey, &created, &updated); err != nil {
+		if err := rows.Scan(&b.Name, &b.Host, &b.APIType, &b.CLIPath, &b.Account, &hosted, &paid, &metered, &b.DailyTokenCap, &b.MonthlyTokenCap, &b.Slots, &b.MemoryBudgetMB, &b.WindowCapTokens, &b.DutyPercent, &retired, &hasKey, &created, &updated, &b.UnconfinedVerification, &b.CredentialRejectedUntil, &b.CredentialRevision); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		b.Hosted, b.Paid, b.Retired, b.HasKey = hosted != 0, paid != 0, retired != 0, hasKey != 0
+		b.Hosted, b.Paid, b.Metered, b.Retired, b.HasKey = hosted != 0, paid != 0, metered != 0, retired != 0, hasKey != 0
 		b.Created, b.Updated = time.UnixMilli(created), time.UnixMilli(updated)
 		out = append(out, b)
 	}
@@ -370,14 +470,14 @@ func loadBackends(ctx context.Context, q querier, name string) ([]Backend, error
 	// The single connection serves one result set at a time, so models are
 	// read after the backend rows are closed.
 	for i := range out {
-		mrows, err := q.QueryContext(ctx, `SELECT model, paid, max_concurrent, context_tokens, tier, tools, window_tokens, window_source, too_big FROM backend_models WHERE backend = ? ORDER BY model`, out[i].Name)
+		mrows, err := q.QueryContext(ctx, `SELECT model, family, paid, max_concurrent, context_tokens, tier, tools, window_tokens, window_source, too_big FROM backend_models WHERE backend = ? ORDER BY model`, out[i].Name)
 		if err != nil {
 			return nil, err
 		}
 		for mrows.Next() {
 			var m BackendModel
 			var paid, tooBig int
-			if err := mrows.Scan(&m.Model, &paid, &m.MaxConcurrent, &m.ContextTokens, &m.Tier, &m.Tools, &m.WindowTokens, &m.WindowSource, &tooBig); err != nil {
+			if err := mrows.Scan(&m.Model, &m.Family, &paid, &m.MaxConcurrent, &m.ContextTokens, &m.Tier, &m.Tools, &m.WindowTokens, &m.WindowSource, &tooBig); err != nil {
 				mrows.Close()
 				return nil, err
 			}
@@ -427,6 +527,18 @@ func (s *Store) SetBackendKey(ctx context.Context, actor, name, key string) erro
 		return err
 	}
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		var changed bool
+		if err := tx.QueryRowContext(ctx, "SELECT api_key <> ? FROM backends WHERE name=?", key, name).Scan(&changed); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+		if changed {
+			if err := resetCredentialHealth(tx, actor, name); err != nil {
+				return err
+			}
+		}
 		res, err := tx.ExecContext(ctx, `UPDATE backends SET api_key = ?, updated = ? WHERE name = ?`,
 			key, time.Now().UnixMilli(), name)
 		if err != nil {

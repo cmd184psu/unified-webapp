@@ -25,7 +25,7 @@ var errStalled = errors.New("stalled")
 func (e *Engine) runWatched(ctx context.Context, req runner.Request, stallMinutes int, lastSeen *atomic.Int64) (runner.Result, error) {
 	after := time.Duration(stallMinutes) * stallUnit
 	if after <= 0 {
-		return e.deps.Runner.Run(ctx, req)
+		return e.runBackend(ctx, req)
 	}
 	cctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -48,7 +48,7 @@ func (e *Engine) runWatched(ctx context.Context, req runner.Request, stallMinute
 			}
 		}
 	}()
-	res, err := e.deps.Runner.Run(cctx, req)
+	res, err := e.runBackend(cctx, req)
 	if err != nil && errors.Is(context.Cause(cctx), errStalled) && ctx.Err() == nil {
 		return res, &runner.Error{Class: runner.ErrTimeout, Msg: fmt.Sprintf("stalled: no output for %d minutes", stallMinutes), Cause: err}
 	}
@@ -61,25 +61,42 @@ func (e *Engine) runWatched(ctx context.Context, req runner.Request, stallMinute
 // it is finished, waiting for a person, in a backoff or resting under a duty
 // cap, or has a stage in flight.
 func (e *Engine) IdleStall(ctx context.Context, project string, ef model.Effort, set stallSettings) (time.Time, []string, error) {
-	planning := ef.Status == model.EffortPlanning || ef.Status == model.EffortCompiling
+	if !model.IsActiveEffortStatus(ef.Status) {
+		return time.Time{}, nil, nil
+	}
+
+	planning := ef.Status == model.EffortPlanning
 	if !planning && ef.RunState != model.RunRunning {
 		return time.Time{}, nil, nil
+	}
+	if open, _, err := e.openQuestions(ctx, ef.ID); err != nil || open > 0 {
+		return time.Time{}, nil, err // it waits for the owner's answers
 	}
 	busy, err := e.deps.Store.EffortInFlight(ctx, ef.ID)
 	if err != nil || busy {
 		return time.Time{}, nil, err
 	}
-	e.mu.Lock()
-	waiting := len(e.retryTimers) > 0
-	e.mu.Unlock()
+	if set.minutes <= 0 {
+		return time.Time{}, nil, nil
+	}
+	// Never block on e.mu: if another goroutine holds it (possibly forever),
+	// treat the engine as not waiting on retry timers.
+	waiting := false
+	if e.mu.TryLock() {
+		waiting = len(e.retryTimers) > 0
+		e.mu.Unlock()
+	}
 	if waiting {
 		return time.Time{}, nil, nil
 	}
-	v, err := e.newView(ctx)
+	// Only the duty-cap rests matter here; building the dispatcher's full view
+	// also scans the whole strike history and every task's state, which made
+	// Attention slow at production size.
+	resting, err := e.anyBackendResting(ctx)
 	if err != nil {
 		return time.Time{}, nil, err
 	}
-	if len(v.resting) > 0 {
+	if resting {
 		return time.Time{}, nil, nil
 	}
 	var reasons []string
@@ -118,6 +135,30 @@ func (e *Engine) IdleStall(ctx context.Context, project string, ef model.Effort,
 	return at, reasons, nil
 }
 
+// anyBackendResting says whether an active backend is resting under its duty
+// cap (H20). It is the cheap subset of newView's resting map that IdleStall
+// needs, without the snapshot, open stages and strike scan newView performs.
+func (e *Engine) anyBackendResting(ctx context.Context) (bool, error) {
+	backends, err := e.deps.Store.ListBackends(ctx)
+	if err != nil {
+		return false, err
+	}
+	now := e.deps.Clock()
+	for _, b := range backends {
+		if b.Retired {
+			continue
+		}
+		until, err := e.deps.Store.BackendRestUntil(ctx, b.Name, b.DutyPercent, now)
+		if err != nil {
+			return false, err
+		}
+		if until > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // stallSettings is what IdleStall needs of the effective settings.
 type stallSettings struct {
 	minutes int
@@ -151,6 +192,18 @@ func (e *Engine) watchStalls(ctx context.Context) {
 			continue
 		}
 		for _, ef := range efforts {
+			// D1: an effort whose persisted run_state still says running but
+			// whose in-memory run controller is stopped (e.g. after an engine
+			// restart) is restarted once, so its stages can be dispatched again.
+			// A deliberate stop writes run_state stopped, so it stays stopped;
+			// a run that is already running is left alone.
+			if ef.RunState == model.RunRunning && e.runs.State(p.Slug) == model.RunStopped {
+				_ = e.runs.Start(ctx, SystemActor, p.Slug)
+				_ = e.AdvancePlans(ctx)
+				_ = e.Advance(ctx)
+				_ = e.DispatchOnce(ctx)
+				continue
+			}
 			at, reasons, err := e.IdleStall(ctx, p.Slug, ef, set)
 			if err != nil || at.IsZero() {
 				continue

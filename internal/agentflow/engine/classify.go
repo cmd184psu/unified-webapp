@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"strings"
 
+	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/schema"
+	"cmd184psu/unified-webapp/internal/agentflow/verify"
 )
 
 // Stage outcome classes. Anything starting with "infra:" is an infrastructure
-// failure: it never consumes an attempt and is retried (AT7). Discarded stages
+// failure: it never consumes an attempt (AT7). Discarded stages
 // are not counted either (QA2). Timeout is the one non-infra failure the
 // engine itself classifies: a worker that ran out of time failed its attempt.
 const (
@@ -25,7 +27,11 @@ const (
 	// may not touch (GIT5 layer 2); the change was reverted.
 	OutcomePolicyViolation = "policy_violation"
 
-	OutcomeInfraRateLimit   = "infra:rate_limit"
+	OutcomeInfraCredential = "infra:credential_rejected"
+	OutcomeInfraRateLimit  = "infra:rate_limit"
+	// OutcomeInfraUsageTapped: the provider says the key or account is used up until a time.
+	// The backend rests until then; no strike, and it is not counted as a retry.
+	OutcomeInfraUsageTapped = "infra:usage_tapped"
 	OutcomeInfraUnreachable = "infra:unreachable"
 	OutcomeInfraCrash       = "infra:crash"
 	OutcomeInfraCancel      = "infra:cancel"
@@ -36,6 +42,13 @@ const (
 	OutcomeInfraContext = "infra:context_full"
 	OutcomeInfraPanic   = "infra:panic"
 	OutcomeInfraLost    = "infra:lost"
+
+	// OutcomeInfraSeatBusy: the seat was working or resting and took no stage. No strike, and
+	// the attempt is kept (handleInfra).
+	OutcomeInfraSeatBusy = "infra:seat_busy"
+	// OutcomeInfraSeatInUse: the seat's screen shows it is in use elsewhere and it
+	// took no stage. Accounted exactly like OutcomeInfraSeatBusy.
+	OutcomeInfraSeatInUse = "infra:seat_in_use"
 )
 
 // IsInfra reports whether a stage outcome is an infrastructure failure.
@@ -55,6 +68,9 @@ func classifyRun(parent context.Context, role string, err error) string {
 	if parent.Err() != nil {
 		return OutcomeInfraCancel
 	}
+	if errors.Is(err, verify.ErrFeedbackEnvironment) {
+		return model.StageVerifyEnvironment
+	}
 	var re *runner.Error
 	class := runner.ErrNone
 	switch {
@@ -64,20 +80,25 @@ func classifyRun(parent context.Context, role string, err error) string {
 		class = runner.ErrTimeout
 	}
 	switch class {
+	case runner.ErrCredentialRejected:
+		return OutcomeInfraCredential
 	case runner.ErrRateLimit:
 		return OutcomeInfraRateLimit
+	case runner.ErrUsageTapped:
+		return OutcomeInfraUsageTapped
 	case runner.ErrUnreachable:
 		return OutcomeInfraUnreachable
 	case runner.ErrContext:
 		return OutcomeInfraContext
+	case runner.ErrSeatBusy:
+		return OutcomeInfraSeatBusy
+	case runner.ErrSeatInUse:
+		return OutcomeInfraSeatInUse
 	case runner.ErrTimeout:
-		// A worker that was still producing output when its deadline hit ran out of
-		// time on the task. One that went silent (a stall) says nothing about the task:
-		// a hosted model that is throttled looks exactly like this, so it is an
-		// infrastructure failure, the model rests and the stage goes to another.
-		if (role == "worker" || role == "cleanup") && !isStall(re) {
-			return OutcomeTimeout
-		}
+		// A stage deadline is an infrastructure failure for every role (AF-13 3b): it is
+		// retried without spending an attempt, up to max_infra_retries, after which the
+		// task needs attention. Counting it as an attempt let one slow model burn every
+		// attempt of a task on the same timeout.
 		return OutcomeInfraTimeout
 	case runner.ErrNone:
 		if errors.Is(err, context.Canceled) {
@@ -92,18 +113,16 @@ func isStall(re *runner.Error) bool {
 	return re != nil && strings.HasPrefix(re.Msg, "stalled:")
 }
 
-// onlyMinorIssues reports whether the review lists issues and every one is
-// minor. A repair with no issues listed is not minor: it keeps its repair.
-func onlyMinorIssues(issues []schema.Issue) bool {
-	if len(issues) == 0 {
-		return false
-	}
-	for _, i := range issues {
+// reviewNeedsRepair says whether a work review sends the work back (K4). What it found decides: any
+// issue that is not minor, whatever the verdict word says. A review that lists no issue at all is taken
+// at its word, and one with only minor issues goes on.
+func reviewNeedsRepair(r schema.ReviewOut) bool {
+	for _, i := range r.Issues {
 		if i.Severity != "minor" {
-			return false
+			return true
 		}
 	}
-	return true
+	return len(r.Issues) == 0 && r.Verdict == "repair"
 }
 
 // parseFinal extracts and validates the role's final message; deliberate
@@ -120,7 +139,7 @@ func parseFinal(role, final string, deliberate bool) (json.RawMessage, string, e
 		if err != nil {
 			return nil, "", err
 		}
-		if w.Blocked != "" {
+		if w.Blocked != "" || len(w.NeedsFiles) > 0 {
 			return raw, OutcomeBlocked, nil
 		}
 	case "reviewer":
@@ -131,25 +150,19 @@ func parseFinal(role, final string, deliberate bool) (json.RawMessage, string, e
 		switch {
 		case r.Blocked != "":
 			return raw, OutcomeBlocked, nil
-		case r.Verdict == "repair" && !onlyMinorIssues(r.Issues):
+		case reviewNeedsRepair(r):
 			return raw, OutcomeRepair, nil
 		}
-		// A repair whose issues are all minor passes: the reviewer prompt
-		// already says style and wording are never a reason to repair alone,
-		// and a model that inflates a nit into a repair costs a full worker
-		// cycle. The notes stay in the stored review.
 	case "planner":
 		_, err = schema.ParsePlan(raw, deliberate)
-	case "architect", "critic":
+	case rolePlanReviewer:
 		_, err = schema.Parse[schema.PlanReviewOut](raw)
-	case "compiler":
-		// A reply the queue would reject (a verify field, a cycle, a
-		// dangling dependency, an absolute path) gets the corrective
-		// follow-up like any malformed reply (SO2, V1).
-		var out schema.CompileOut
-		if out, err = schema.Parse[schema.CompileOut](raw); err == nil {
-			_, err = compiledTasks(out)
-		}
+	case "merger":
+		_, err = schema.Parse[schema.MergerOut](raw)
+	case "coordinator":
+		// The coordinator's run declared its changes; a reply naming no action
+		// at all is still a valid run (it found nothing to do).
+		_, err = schema.Parse[schema.CoordinatorOut](raw)
 	default:
 		err = fmt.Errorf("role %q produces no structured output", role)
 	}

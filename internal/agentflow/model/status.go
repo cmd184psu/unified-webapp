@@ -46,19 +46,31 @@ type Reset struct {
 
 // TaskInput is everything DeriveTaskStatus needs about one task.
 type TaskInput struct {
-	Key        string
-	Deps       []string
-	Attempts   []Attempt // any order
-	Stages     []Stage   // stages of this task's attempts
-	Overridden bool
-	Resets     []Reset
-	InfraIDs   []int64 // IDs of this task's infra_retries rows
+	Key            string
+	Deps           []string
+	Attempts       []Attempt // any order
+	Stages         []Stage   // stages of this task's attempts
+	Overridden     bool
+	PeerWaiting    bool
+	PeerIntegrated bool
+	Resets         []Reset
+	InfraIDs       []int64 // IDs of this task's infra_retries rows
+
+	RestoredVerifierStage int64 // exact environment failure cleared by a successful sandbox probe
+
+	NeedsRepair string // reason from a refused retry clean; no seat runs until it is cleared
 }
 
 // DeriveTaskStatus is pure. depStatuses are the statuses of in.Deps. A halted
 // task blocks only its dependents (AT8): a halted dependency is not Done, so
 // the dependent is blocked, while unrelated tasks are unaffected.
 func DeriveTaskStatus(in TaskInput, depStatuses []Status, lim Limits) Status {
+	if in.PeerWaiting {
+		return StatusBlocked
+	}
+	if in.PeerIntegrated {
+		return StatusPassed
+	}
 	if in.Overridden {
 		return StatusOverridden
 	}
@@ -72,8 +84,15 @@ func DeriveTaskStatus(in TaskInput, depStatuses []Status, lim Limits) Status {
 		}
 	}
 	var att []Attempt // ascending by N
+	var newest Attempt
 	for _, a := range in.Attempts {
-		if a.ID > cutA && a.Outcome != OutcomeAbandoned {
+		if a.ID <= cutA {
+			continue
+		}
+		if a.ID > newest.ID {
+			newest = a
+		}
+		if a.Outcome != OutcomeAbandoned {
 			att = append(att, a)
 		}
 	}
@@ -90,6 +109,16 @@ func DeriveTaskStatus(in TaskInput, depStatuses []Status, lim Limits) Status {
 	}
 	if last != nil && last.Outcome == OutcomePassed {
 		return StatusPassed
+	}
+	if in.NeedsRepair != "" {
+		return StatusNeedsAttention
+	}
+	if newest.Outcome == OutcomeAbandoned {
+		for _, stage := range in.Stages {
+			if stage.Attempt == newest.ID && stage.Outcome == StageVerifyEnvironment && (stage.ID == 0 || stage.ID != in.RestoredVerifierStage) {
+				return StatusNeedsAttention
+			}
+		}
 	}
 	if last != nil && last.Outcome == OutcomeBlocked {
 		return StatusNeedsInput

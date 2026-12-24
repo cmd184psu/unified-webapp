@@ -26,6 +26,13 @@ export interface ModalOptions {
   closeOnOverlayClick?: boolean;
   /** Called after the modal is closed (any reason). */
   onClose?: () => void;
+  /** Extra class on the panel, for a module that needs another size. */
+  panelClass?: string;
+  /**
+   * Holds Tab inside the panel. Default true. A terminal turns it off so Tab reaches the
+   * program running in it; Escape is then also usually turned off with closeOnEscape.
+   */
+  trapFocus?: boolean;
 }
 
 export interface ModalHandle {
@@ -42,6 +49,14 @@ export interface ModalHandle {
   setClosable: (closable: boolean) => void;
 }
 
+/** How to close each open modal, oldest first. */
+const openModals: Array<() => void> = [];
+
+/** Closes every open modal, the newest first. An app calls it when it leaves the page they belong to. */
+export function closeAllModals(): void {
+  while (openModals.length > 0) openModals[openModals.length - 1]();
+}
+
 /**
  * Opens a generic modal around an arbitrary content element. Traps focus
  * within the panel while open and restores focus to the previously focused
@@ -54,6 +69,7 @@ export function openModal(contentEl: HTMLElement, opts: ModalOptions = {}): Moda
   // closing (certmachine's in-flight Replace-CA request) re-enables it.
   const defaultCloseOnEscape = opts.closeOnEscape !== false;
   const defaultCloseOnOverlayClick = opts.closeOnOverlayClick !== false;
+  const trapFocus = opts.trapFocus !== false;
   let closeOnEscape = defaultCloseOnEscape;
   let closeOnOverlayClick = defaultCloseOnOverlayClick;
   const previouslyFocused = document.activeElement as HTMLElement | null;
@@ -62,7 +78,7 @@ export function openModal(contentEl: HTMLElement, opts: ModalOptions = {}): Moda
   overlay.className = "ui-modal-overlay";
 
   const panel = document.createElement("div");
-  panel.className = "ui-modal-panel";
+  panel.className = opts.panelClass ? `ui-modal-panel ${opts.panelClass}` : "ui-modal-panel";
   panel.setAttribute("role", "dialog");
   panel.setAttribute("aria-modal", "true");
   panel.tabIndex = -1;
@@ -86,7 +102,7 @@ export function openModal(contentEl: HTMLElement, opts: ModalOptions = {}): Moda
       close();
       return;
     }
-    if (e.key === "Tab") {
+    if (e.key === "Tab" && trapFocus) {
       const focusable = getFocusable(panel);
       if (focusable.length === 0) {
         e.preventDefault();
@@ -114,6 +130,7 @@ export function openModal(contentEl: HTMLElement, opts: ModalOptions = {}): Moda
   function close(): void {
     if (closed) return;
     closed = true;
+    openModals.splice(openModals.indexOf(close), 1);
     document.removeEventListener("keydown", onKeydown, true);
     overlay.removeEventListener("mousedown", onOverlayClick);
     overlay.remove();
@@ -123,12 +140,14 @@ export function openModal(contentEl: HTMLElement, opts: ModalOptions = {}): Moda
     opts.onClose?.();
   }
 
+  openModals.push(close);
   document.addEventListener("keydown", onKeydown, true);
   overlay.addEventListener("mousedown", onOverlayClick);
 
   // Initial focus: first focusable element in the content, else the panel.
   const focusable = getFocusable(panel);
-  (focusable[0] ?? panel).focus();
+  // Without scrolling: a long dialog whose only button is at its end opens at its top all the same.
+  (focusable[0] ?? panel).focus({ preventScroll: true });
 
   function setClosable(closable: boolean): void {
     if (closable) {

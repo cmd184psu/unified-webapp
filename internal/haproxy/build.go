@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/platform/config"
 	"cmd184psu/unified-webapp/internal/platform/response"
@@ -131,7 +132,7 @@ func (s *server) assemble(driver Driver, client *CertMachineClient, set Settings
 	rt := &live{driver: driver, client: client, settings: set, apiKey: key, warnDays: set.ExpiryWarnDays}
 	rt.certs = CertNewStore(s.dataDir, driver)
 	rt.applier = NewApplier(driver, s.models, rt.certs, s.log, ApplyOptions{
-		Verifier:     StatsVerifier{Driver: driver, Log: s.log, Timeout: statsTimeout},
+		Verifier:     StatsVerifier{Driver: driver, Log: s.log, Timeout: statsTimeout, waitTimeout: s.waitTimeout, waitInterval: s.waitInterval},
 		BackupKeep:   set.BackupKeep,
 		StagingDir:   s.dataDir,
 		AfterSuccess: rt.removeSuperseded,
@@ -147,6 +148,10 @@ func buildServer(cfg config.HaproxyConfig, driver Driver, client *CertMachineCli
 	if err != nil {
 		return nil, err
 	}
+	// Test seam: keep the stats wait budget short so no test waits on the 15s
+	// production default. Stored on the server so settings rebuilds inherit it.
+	s.waitTimeout = 100 * time.Millisecond
+	s.waitInterval = 25 * time.Millisecond
 	st, err := loadStored(s.dataDir)
 	if err != nil {
 		return nil, err

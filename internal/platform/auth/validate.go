@@ -109,19 +109,25 @@ func ValidatePolicy(a config.AuthConfig, knownModules []string, adminRouted bool
 }
 
 // validateKeyScopes checks each API key's module scope names real modules (or
-// "*"). admin never accepts a key, so it cannot be named. Skipped when the set
-// of known modules is not given.
+// "*"). The host-grant scope must stand alone. Module name validation is
+// skipped when the set of known modules is not given.
 func validateKeyScopes(keys []config.NamedHash, knownModules []string) error {
-	if len(knownModules) == 0 {
-		return nil
-	}
 	known := make(map[string]bool, len(knownModules))
 	for _, m := range knownModules {
 		known[m] = true
 	}
 	for _, k := range keys {
+		if k.Purpose != "" && k.Purpose != config.APIKeyPeerTransport && k.Purpose != config.APIKeyOperator {
+			return fmt.Errorf("auth.api_keys: unknown purpose for %q", k.Name)
+		}
 		for _, m := range k.Modules {
-			if m == config.AllModules {
+			if m == config.AgentflowHostGrantScope {
+				if len(k.Modules) != 1 {
+					return fmt.Errorf("auth.api_keys: key %q must use the host grant scope alone", k.Name)
+				}
+				continue
+			}
+			if m == config.AllModules || len(knownModules) == 0 {
 				continue
 			}
 			if m == "admin" {

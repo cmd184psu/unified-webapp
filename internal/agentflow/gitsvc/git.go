@@ -25,12 +25,14 @@ var (
 	ErrNotRepo          = errors.New("gitsvc: not a git repository")
 	ErrOutsideDataDir   = errors.New("gitsvc: path is outside the agentflow worktree root")
 	ErrNotRegistered    = errors.New("gitsvc: path is not a registered worktree of the repository")
+	ErrDirtyWorktree    = errors.New("gitsvc: worktree has uncommitted work")
 	ErrBranchExists     = errors.New("gitsvc: branch already exists")
 	ErrForbiddenRef     = errors.New("gitsvc: refusing to touch a branch agentflow does not own")
 	ErrNothingToCommit  = errors.New("gitsvc: nothing to commit")
 	ErrTamperedWorktree = errors.New("gitsvc: worktree .git entry was tampered with")
 	ErrGitlink          = errors.New("gitsvc: worktree contains a nested repository (gitlink)")
 	ErrForeignBranch    = errors.New("gitsvc: branch exists and was not created by agentflow")
+	ErrNotFound         = errors.New("gitsvc: revision or branch not found")
 )
 
 // GitError is a failed git invocation.
@@ -91,6 +93,12 @@ func (s *Service) WorktreeRoot() string { return filepath.Join(s.dataDir, "workt
 // repo and any alias or linked worktree of it share one mutex. It returns the
 // unlock function.
 func (s *Service) lockRepo(ctx context.Context, repo string) func() {
+	m := s.repoMutex(ctx, repo)
+	m.Lock()
+	return m.Unlock
+}
+
+func (s *Service) repoMutex(ctx context.Context, repo string) *sync.Mutex {
 	key, err := s.raw(ctx, repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		key = repo
@@ -103,8 +111,7 @@ func (s *Service) lockRepo(ctx context.Context, repo string) func() {
 		s.repos[key] = m
 	}
 	s.mu.Unlock()
-	m.Lock()
-	return m.Unlock
+	return m
 }
 
 // gitEnv is the complete environment git sees: nothing is inherited except PATH.
@@ -233,26 +240,32 @@ func validName(kind, v string) error {
 	return nil
 }
 
-// IntegrationBranch is the effort's integration branch: agentflow/<effort>, or
-// the user-named override (GIT2).
+// IntegrationBranch is the effort's integration branch: af/effort-<effort>, or
+// the user-named override (GIT2). The legacy agentflow/<effort> name is still
+// recognised by ownedBranch for efforts created before this rename.
 func IntegrationBranch(effort, override string) string {
 	if override != "" {
 		return override
 	}
-	return "agentflow/" + effort
+	return "af/effort-" + strings.TrimPrefix(effort, "effort-")
 }
 
-// TaskBranch is the branch of one task. It is agentflow-task/<effort>/<task>
-// rather than agentflow/<effort>/<task> because git cannot hold both
-// refs/heads/agentflow/<effort> and refs/heads/agentflow/<effort>/<task>
+// TaskBranch is the branch of one task. It is af-task/effort-<effort>/<task>
+// rather than af/effort-<effort>/<task> because git cannot hold both
+// refs/heads/af/effort-<effort> and refs/heads/af/effort-<effort>/<task>
 // (a ref cannot be both a file and a directory).
 func TaskBranch(effort, task string) string {
-	return "agentflow-task/" + effort + "/" + task
+	return "af-task/effort-" + strings.TrimPrefix(effort, "effort-") + "/" + task
 }
 
 // ownedBranch reports whether name is a branch agentflow created by convention.
+// Both the current (af/, af-task/) and legacy (agentflow/, agentflow-task/)
+// prefixes are recognised so old branches remain deletable.
 func ownedBranch(name string) bool {
-	return strings.HasPrefix(name, "agentflow/") || strings.HasPrefix(name, "agentflow-task/")
+	return strings.HasPrefix(name, "af/") ||
+		strings.HasPrefix(name, "af-task/") ||
+		strings.HasPrefix(name, "agentflow/") ||
+		strings.HasPrefix(name, "agentflow-task/")
 }
 
 // IsRepo reports whether path is the top of, or inside, a git work tree or repo.
@@ -301,6 +314,85 @@ func (s *Service) Head(ctx context.Context, repo string) (HeadInfo, error) {
 	return HeadInfo{Commit: commit, Branch: branch}, nil
 }
 
+// Fetch updates the repository's remote-tracking branches. A repository
+// without a remote is left alone, so a local-only project still gets a base.
+func (s *Service) Fetch(ctx context.Context, repo string) error {
+	if _, err := s.run(ctx, repo, "remote", "get-url", "origin"); err != nil {
+		return nil
+	}
+	_, err := s.run(ctx, repo, "fetch", "--prune", "origin")
+	return err
+}
+
+// BranchTip returns the commit a branch names, preferring the freshly fetched
+// origin copy and falling back to the local branch. When the local branch is
+// ahead of origin (origin's tip is one of its ancestors, as after a hand merge
+// that was not pushed), the local tip is returned so new efforts build on it.
+// base is a plain branch name such as feature/diplomacy-screen; empty means HEAD.
+func (s *Service) BranchTip(ctx context.Context, repo, base string) (string, error) {
+	if base == "" {
+		h, err := s.Head(ctx, repo)
+		return h.Commit, err
+	}
+	if strings.HasPrefix(base, "-") {
+		return "", fmt.Errorf("branch %q: %w", base, ErrNotFound)
+	}
+	remote, rerr := s.resolveCommit(ctx, repo, "refs/remotes/origin/"+base)
+	local, lerr := s.resolveCommit(ctx, repo, "refs/heads/"+base)
+	switch {
+	case rerr == nil && lerr == nil && remote != local:
+		if _, err := s.run(ctx, repo, "merge-base", "--is-ancestor", remote, local); err == nil {
+			return local, nil
+		}
+		return remote, nil
+	case rerr == nil:
+		return remote, nil
+	case lerr == nil:
+		return local, nil
+	}
+	return "", fmt.Errorf("branch %q: %w", base, ErrNotFound)
+}
+
+// BranchContains reports whether branch's history contains ref (a commit or
+// another branch), trying the remote copy first. It never modifies the repo.
+func (s *Service) BranchContains(ctx context.Context, repo, branch, ref string) (bool, error) {
+	if strings.HasPrefix(branch, "-") || strings.HasPrefix(ref, "-") {
+		return false, ErrInvalidName
+	}
+	branchRef := refsTry(ctx, s, repo, branch)
+	if branchRef == "" {
+		return false, fmt.Errorf("branch %q: %w", branch, ErrNotFound)
+	}
+	refCommit := ""
+	for _, cand := range []string{ref, "refs/remotes/origin/" + ref, "refs/heads/" + ref} {
+		if c, err := s.resolveCommit(ctx, repo, cand); err == nil {
+			refCommit = c
+			break
+		}
+	}
+	if refCommit == "" {
+		return false, fmt.Errorf("revision %q: %w", ref, ErrNotFound)
+	}
+	if _, err := s.run(ctx, repo, "merge-base", "--is-ancestor", refCommit, branchRef); err != nil {
+		var ge *GitError
+		var ee *exec.ExitError
+		if (errors.As(err, &ge) && errors.As(ge.Err, &ee) && ee.ExitCode() == 1) || errors.As(err, &ee) && ee.ExitCode() == 1 {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+func refsTry(ctx context.Context, s *Service, repo, branch string) string {
+	for _, ref := range []string{"refs/remotes/origin/" + branch, "refs/heads/" + branch} {
+		if _, err := s.resolveCommit(ctx, repo, ref); err == nil {
+			return ref
+		}
+	}
+	return ""
+}
+
 // resolveCommit verifies rev names a commit and returns its full hash.
 func (s *Service) resolveCommit(ctx context.Context, repo, rev string) (string, error) {
 	if rev == "" || strings.HasPrefix(rev, "-") {
@@ -317,8 +409,8 @@ func (s *Service) branchExists(ctx context.Context, repo, branch string) bool {
 var overrideRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`)
 
 // ownerRef is the marker ref recording that agentflow created a user-named
-// integration branch. Convention-named branches (agentflow/, agentflow-task/)
-// need no marker.
+// integration branch. Convention-named branches (af/, af-task/ and the legacy
+// agentflow/, agentflow-task/) need no marker.
 func ownerRef(branch string) string { return "refs/agentflow/owned/" + branch }
 
 func (s *Service) refExists(ctx context.Context, repo, ref string) bool {
@@ -387,6 +479,11 @@ func (s *Service) DeleteBranch(ctx context.Context, repo, branch string) error {
 	}
 	if _, err := s.run(ctx, repo, "branch", "-D", "--end-of-options", branch); err != nil {
 		return err
+	}
+	if s.refExists(ctx, repo, adoptedRef(branch)) {
+		if _, err := s.run(ctx, repo, "update-ref", "-d", adoptedRef(branch)); err != nil {
+			return err
+		}
 	}
 	if s.refExists(ctx, repo, ownerRef(branch)) {
 		_, err := s.run(ctx, repo, "update-ref", "-d", ownerRef(branch))

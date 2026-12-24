@@ -2,9 +2,15 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"regexp"
+	"strings"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/modelref"
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
@@ -17,7 +23,84 @@ const (
 	rateLimitRestMax  = 60 * time.Minute
 	stallRestBase     = 3 * time.Minute
 	stallRestMax      = 20 * time.Minute
+	modelMissingText  = "does not exist or you lack access"
 )
+
+// maxRateLimitRest caps a rest taken from a renewal time a provider states, so a
+// wrong or hostile timestamp cannot park a model for long.
+const maxRateLimitRest = 48 * time.Hour
+
+// renewalRE finds the RFC 3339 time a provider gives for when a limit renews,
+// as in "It renews at 00:00 UTC (2026-12-17T00:00:00Z)".
+var renewalRE = regexp.MustCompile(`(?i)\brenews?\b[^()]*\((\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\)`)
+
+// parseRateLimitRenewal reads the renewal time out of a rate-limit message. It
+// reports false when there is none or it is already past, and clamps a far one
+// to maxRateLimitRest.
+func parseRateLimitRenewal(msg string, now time.Time) (time.Time, bool) {
+	m := renewalRE.FindStringSubmatch(msg)
+	if m == nil {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, m[1])
+	if err != nil || !t.After(now) {
+		return time.Time{}, false
+	}
+	if limit := now.Add(maxRateLimitRest); t.After(limit) {
+		t = limit
+	}
+	return t, true
+}
+
+// resetRE finds the RFC 3339 time a provider gives for when a used-up key resets, as in
+// "resets 2026-12-22T00:00:00.000Z".
+var resetRE = regexp.MustCompile(`(?i)\bresets?\b[^0-9]{0,40}(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))`)
+
+// parseUsageReset reads the reset time out of a usage-tapped message. It reports false when there is
+// none or it is already past, and clamps a far one to maxRateLimitRest.
+func parseUsageReset(msg string, now time.Time) (time.Time, bool) {
+	m := resetRE.FindStringSubmatch(msg)
+	if m == nil {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, m[1])
+	if err != nil || !t.After(now) {
+		return time.Time{}, false
+	}
+	if limit := now.Add(maxRateLimitRest); t.After(limit) {
+		t = limit
+	}
+	return t, true
+}
+
+// providerModelUnavailable checks the exact model reference sent by the adapter.
+// For example opencode-free dispatches an unqualified model as opencode/<id>.
+func providerModelUnavailable(req runner.Request, cause error) bool {
+	var re *runner.Error
+	if req.Model == "" || !errors.As(cause, &re) || re.Class != runner.ErrCrash {
+		return false
+	}
+	name, ok := strings.CutPrefix(strings.TrimSpace(re.Msg), "Model unavailable:")
+	if !ok {
+		return false
+	}
+	name = strings.TrimSpace(name)
+	expected := req.Model
+	if !store.HostlessAPIType(req.Backend.APIType) || req.Backend.APIType == "opencode" {
+		expected = modelref.OpenCode(req.Backend.APIType, req.Backend.Name, req.Model)
+	}
+	return name == expected
+}
+
+// providerModelMissing reports whether a crash is the runner saying the model does
+// not exist (or the account lacks access to it).
+func providerModelMissing(req runner.Request, cause error) bool {
+	var re *runner.Error
+	if req.Model == "" || !errors.As(cause, &re) || re.Class != runner.ErrCrash {
+		return false
+	}
+	return strings.Contains(re.Msg, modelMissingText)
+}
 
 // noteRest rests or clears the model of a stage that just ended, by its outcome.
 func (e *Engine) noteRest(ctx context.Context, stage int64, outcome string) error {
@@ -30,34 +113,55 @@ func (e *Engine) noteRest(ctx context.Context, stage int64, outcome string) erro
 	}
 	now := e.deps.Clock()
 	switch outcome {
+	case OutcomeInfraUsageTapped:
+		e.noteBackend(ctx, eventUsedUp, st.Backend)
+		err = e.noteUsedUp(ctx, st.Backend, st.Model, st.RawOutput)
 	case OutcomeInfraRateLimit:
-		_, err = e.deps.Store.RestModel(ctx, st.Backend, st.Model, "rate limited", rateLimitRestBase, rateLimitRestMax, now)
+		if until, ok := parseRateLimitRenewal(st.RawOutput, now); ok && until.Sub(now) > rateLimitRestMax {
+			// The provider said when the limit renews and it is further off than the
+			// backoff cap: rest until then instead of probing it every hour.
+			err = e.deps.Store.RestModelUntil(ctx, st.Backend, st.Model, "rate limit renews "+until.Local().Format("15:04"), until, now)
+		} else {
+			_, err = e.deps.Store.RestModel(ctx, st.Backend, st.Model, "rate limited", rateLimitRestBase, rateLimitRestMax, now)
+		}
 	case OutcomeInfraTimeout, OutcomeTimeout:
 		b, gerr := e.deps.Store.GetBackend(ctx, st.Backend)
 		if gerr != nil || b.Host != "" {
 			return gerr // a machine of your own that is slow is not being throttled
 		}
 		_, err = e.deps.Store.RestModel(ctx, st.Backend, st.Model, "stalled", stallRestBase, stallRestMax, now)
+	case OutcomeInfraCrash:
+		if strings.Contains(st.RawOutput, modelMissingText) {
+			_, err = e.deps.Store.RestModel(ctx, st.Backend, st.Model, "model does not exist", stallRestBase, stallRestMax, now)
+		}
 	default:
 		if !IsInfra(outcome) && outcome != OutcomeDiscarded {
-			_, err = e.deps.Store.ClearModelRest(ctx, st.Backend, st.Model)
+			err = e.answered(ctx, st)
 		}
 	}
-	if err == nil && e.deps.Kick != nil && (outcome == OutcomeInfraRateLimit || outcome == OutcomeInfraTimeout || outcome == OutcomeTimeout) {
+	if err == nil && e.deps.Kick != nil && (outcome == OutcomeInfraUsageTapped || outcome == OutcomeInfraRateLimit || outcome == OutcomeInfraTimeout || outcome == OutcomeTimeout) {
 		e.deps.Kick()
 	}
 	return err
 }
 
-// restingUntil is when the candidate's model may take work again, or the zero time.
+// restingUntil is when the candidate's model or seat may take work again, or the
+// zero time.
 func restingUntil(v *view, c store.Candidate) (time.Time, string) {
-	if r, ok := v.restModel[modelKey(c.Backend, c.Model)]; ok {
+	k := modelKey(c.Backend, c.Model)
+	if r, ok := v.restModel[k]; ok {
+		return time.UnixMilli(r.Until), r.Reason
+	}
+	if r, ok := v.restSeat[k]; ok {
 		return time.UnixMilli(r.Until), r.Reason
 	}
 	return time.Time{}, ""
 }
 
-func restReason(c store.Candidate, until time.Time, why string) string {
+func restReason(c store.Candidate, until time.Time, why string, set store.Settings) string {
+	if why == store.RestUsedUp {
+		return usedUpReason(c.Backend, set)
+	}
 	return fmt.Sprintf("model %s on %s is resting until %s (%s)", c.Model, c.Backend, until.Format("15:04"), why)
 }
 
@@ -72,7 +176,16 @@ func (v *view) candidates(role, slug string) []store.Candidate {
 	all := v.snap.CandidatesFor(role, slug)
 	for i, c := range all {
 		k := modelKey(c.Backend, c.Model)
-		if _, resting := v.restModel[k]; resting && v.held[k] {
+		_, restingModel := v.restModel[k]
+		_, restingSeat := v.restSeat[k]
+		if (restingModel || restingSeat) && v.held[k] {
+			// A forbidden coordinator must never hold up its eligible successors.
+			if role == "coordinator" {
+				b := v.candidateBackend(c.Backend)
+				if b == nil || !model.CoordinatorModelAllowed(b.APIType, c.Model) {
+					continue
+				}
+			}
 			return all[:i+1]
 		}
 	}

@@ -2,6 +2,7 @@ package verify
 
 import (
 	"context"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -9,7 +10,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -23,7 +27,7 @@ type fb struct {
 
 func newFB(t *testing.T) *fb {
 	t.Helper()
-	if _, err := exec.LookPath("bwrap"); err != nil {
+	if _, err := exec.LookPath("bwrap"); err != nil && runtime.GOOS != "darwin" {
 		t.Fatalf("bwrap not installed; it is a fixed host dependency (D16): %v", err)
 	}
 	root := t.TempDir()
@@ -174,6 +178,23 @@ func TestRealTrueFalseAndReadOnlyWorktreeAndStageHomeCache(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(cfg.Spec.StageHome, ".cache", "go-build")); err != nil {
 		t.Fatalf("go cache must live in the stage home: %v", err)
+	}
+
+	hidden := filepath.Join(f.root, "hidden")
+	write(t, hidden, "fixture", "synthetic fixture")
+	cfg.Spec.HideDirs = []string{hidden}
+	cfg.Spec.Env["FIXTURE"] = "go.mod"
+	cfg.Spec.Env["FIXTURE_DIR"] = "."
+	ctx := context.Background()
+	if err := CheckFeedbackInputs(ctx, cfg, []string{"FIXTURE", "FIXTURE_DIR"}); err != nil {
+		t.Fatalf("readable verifier inputs: %v", err)
+	}
+	for _, path := range []string{"missing-synthetic-file", filepath.Join(hidden, "fixture")} {
+		cfg.Spec.Env["FIXTURE"] = path
+		err := CheckFeedbackInputs(ctx, cfg, []string{"FIXTURE"})
+		if !errors.Is(err, ErrFeedbackEnvironment) || !strings.Contains(err.Error(), "variable FIXTURE ") || strings.Contains(err.Error(), path) {
+			t.Fatalf("want redacted error naming the unavailable verifier input, got %v", err)
+		}
 	}
 }
 
@@ -326,6 +347,9 @@ func TestParseArgvAndDetect(t *testing.T) {
 		{"npm invalid json", map[string]string{"package.json": `{`}, nil},
 		{"go and npm", map[string]string{"go.mod": "module x\n", "package.json": `{"scripts":{"test":"t"}}`},
 			[]Argv{{"go", "build", "-o", "/dev/null", "./..."}, {"go", "vet", "./..."}, {"go", "test", "./..."}, {"npm", "test", "--silent"}}},
+		{"node tests without npm", map[string]string{"static/app.test.js": "x"}, []Argv{{"node", "--test"}}},
+		{"npm runs the node tests", map[string]string{"package.json": `{"scripts":{"test":"t"}}`, "a.test.js": "x"}, []Argv{{"npm", "test", "--silent"}}},
+		{"tests of installed packages", map[string]string{"node_modules/x/a.test.js": "x"}, nil},
 		{"nothing", map[string]string{"README.md": "x"}, nil},
 	}
 	for _, c := range cases {
@@ -456,4 +480,24 @@ func TestEvidenceCarriesWhatAFailingTestSaid(t *testing.T) {
 	if got := evidenceText(long); len(got) > 810 || strings.Count(got, "\n") > 7 {
 		t.Fatalf("evidence not capped: %d bytes", len(got))
 	}
+}
+
+// A check that leaves a program running must not leave it to the next one: it may hold a port or a file.
+func TestACheckEndsWhatItLeftRunning(t *testing.T) {
+	f := newFB(t)
+	cfg := f.worktree(t, time.Minute)
+	res, err := runOne(context.Background(), cfg.Spec, Argv{"/bin/sh", "-c", "sleep 47 >/dev/null 2>&1 & echo $!"}, time.Minute, false)
+	if err != nil || res.Failed() {
+		t.Fatalf("result %+v, err %v", res, err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(res.Output))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			return
+		}
+	}
+	t.Fatalf("program %d still runs after the check that started it has ended", pid)
 }

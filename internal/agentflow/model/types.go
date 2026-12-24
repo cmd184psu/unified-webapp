@@ -15,23 +15,23 @@ import (
 // Effort statuses (state_model.effort_statuses). An effort in complete or
 // abandoned is finished; every other status is active (PJ4).
 const (
-	EffortDraft        = "draft"
-	EffortPlanning     = "planning"
-	EffortPlanReady    = "plan_ready"
-	EffortPlanApproved = "plan_approved"
-	EffortCompiling    = "compiling"
-	EffortQueueDraft   = "queue_draft"
-	EffortQueueAppr    = "queue_approved"
-	EffortRunning      = "running"
-	EffortPaused       = "paused"
-	EffortComplete     = "complete"
-	EffortAbandoned    = "abandoned"
+	EffortDraft      = "draft"
+	EffortPlanning   = "planning"
+	EffortQueueDraft = "queue_draft"
+	EffortQueueAppr  = "queue_approved"
+	// EffortReady is a prepared effort parked in the backlog: its FRD, plan and
+	// compiled queue are approved, but it is not running yet (AF-15).
+	EffortReady     = "ready"
+	EffortRunning   = "running"
+	EffortPaused    = "paused"
+	EffortComplete  = "complete"
+	EffortAbandoned = "abandoned"
 )
 
 // EffortStatuses lists every effort status in lifecycle order.
 var EffortStatuses = []string{
-	EffortDraft, EffortPlanning, EffortPlanReady, EffortPlanApproved, EffortCompiling,
-	EffortQueueDraft, EffortQueueAppr, EffortRunning, EffortPaused, EffortComplete, EffortAbandoned,
+	EffortDraft, EffortPlanning,
+	EffortQueueDraft, EffortQueueAppr, EffortReady, EffortRunning, EffortPaused, EffortComplete, EffortAbandoned,
 }
 
 // Run states (state_model.run_states). Persisted on an effort for display only.
@@ -76,6 +76,10 @@ const (
 	OutcomeAbandoned       = "abandoned"        // closed without a verdict (stop, cancel, restart, reset); never counts as an attempt
 )
 
+// StageVerifyEnvironment is an infrastructure outcome that requires an owner
+// to correct a verifier input before the task can be retried.
+const StageVerifyEnvironment = "infra:verify_environment"
+
 // Stage states and roles.
 const (
 	StageQueued  = "queued"
@@ -83,8 +87,9 @@ const (
 	StageDone    = "done"
 )
 
-// StageRoles lists the roles a stage can have.
-var StageRoles = []string{"worker", "reviewer", "planner", "architect", "critic", "compiler", "verify", "merge", "cleanup"}
+// StageRoles lists the roles a new stage can have. The database also holds stages of roles from before
+// v0.1 (architect, critic, compiler, critique), which stay readable.
+var StageRoles = []string{"worker", "reviewer", "planner", "plan_reviewer", "verify", "merge", "cleanup", "merger", "coordinator"}
 
 // Effort is one unit of work on a project: FRD, plan, queue and run.
 type Effort struct {
@@ -101,8 +106,21 @@ type Effort struct {
 	// run time (AT12); 0 means no limit.
 	BudgetTokens  int64 `json:"budget_tokens"`
 	BudgetSeconds int64 `json:"budget_seconds"`
-	Created       int64 `json:"created"`
-	Updated       int64 `json:"updated"`
+	// Priority orders ready efforts in the backlog; higher starts first (AF-15).
+	Priority int64 `json:"priority"`
+	// StartCondition optionally holds a ready effort back until a git condition
+	// holds, for example "branch feature/turn-loop contains feature/fs3-engine-10".
+	StartCondition string `json:"start_condition,omitempty"`
+	// CleanupAfterMerge is the effort's own cleanup_after_merge value (on/off/empty);
+	// empty inherits the project or global setting (D15).
+	CleanupAfterMerge string `json:"cleanup_after_merge,omitempty"`
+	// AutoStart controls whether the ready effort is auto-started from the backlog
+	// (AF-15); off by default.
+	AutoStart bool `json:"auto_start"`
+	// ReviewDrySpell is the family that blocks review on the effort, empty when there is none.
+	ReviewDrySpell string `json:"review_dry_spell,omitempty"`
+	Created        int64  `json:"created"`
+	Updated        int64  `json:"updated"`
 }
 
 // Doc is one immutable revision of an effort's FRD, plan or review.
@@ -124,6 +142,26 @@ type Approval struct {
 	At         int64  `json:"at"`
 }
 
+// A task's risk as stored (AF-26). Nothing in the engine decides when a task
+// is risky: a caller (planner, web client) sets it and the engine only keeps
+// the value.
+const (
+	RiskNormal = "normal"
+	RiskRisky  = "risky"
+)
+
+// NormalizeRisk maps an unset risk to normal and reports whether risk is one
+// of the two accepted words.
+func NormalizeRisk(risk string) (string, bool) {
+	switch risk {
+	case "", RiskNormal:
+		return RiskNormal, true
+	case RiskRisky:
+		return RiskRisky, true
+	}
+	return "", false
+}
+
 // TaskDef is a task's definition. It carries no executable content (V1).
 type TaskDef struct {
 	Key          string   `json:"key"`
@@ -133,6 +171,21 @@ type TaskDef struct {
 	Acceptance   []string `json:"acceptance"`
 	FilesTouched []string `json:"files_touched"`
 	DependsOn    []string `json:"depends_on"`
+	// Toolchains are the host toolchains the task's verify stage needs, for
+	// example "dotnet" (AF-6b). The engine also infers them from FilesTouched
+	// and acts on the union, so a hint can add a toolchain but never remove one.
+	Toolchains []string `json:"toolchains,omitempty"`
+	// Risk is normal (the zero value) or risky (AF-26); RiskReason says why.
+	Risk       string `json:"risk,omitempty"`
+	RiskReason string `json:"risk_reason,omitempty"`
+	// Reference is the path and name of the nearest existing code that does a
+	// similar job, filled by the compiler for tasks that add UI or API code
+	// (D7). The worker names what it reused from it, or why nothing fit.
+	Reference string `json:"reference,omitempty"`
+	// Cluster is the group of files the task belongs to, named by the key of the task that closes it, and
+	// Part is what the task does there (see cluster.go). Both are empty for a task on its own.
+	Cluster string `json:"cluster,omitempty"`
+	Part    string `json:"part,omitempty"`
 }
 
 // Queue is an effort's task queue. Hash covers the task definitions.
@@ -152,6 +205,10 @@ type Task struct {
 	Queue int64 `json:"queue"`
 	TaskDef
 	WaitingReason string `json:"waiting_reason"`
+	// NeedsRepairReason is why the task is parked in needs repair (D9, FR6).
+	// It survives generic waiting-reason updates and clears only on an owner
+	// reset or a successful retry clean.
+	NeedsRepairReason string `json:"needs_repair_reason"`
 }
 
 // Attempt is one worker/verify/review chain on a task.
@@ -171,17 +228,54 @@ type Attempt struct {
 	Finished           int64  `json:"finished"`
 }
 
+// Review is a branch review requested through the API (AF-14). It is
+// independent of an effort: verify runs on a checkout of the branch, then one
+// reviewer model from another family than the author gives the verdict.
+// State is queued, running, done or failed.
+type Review struct {
+	ID              int64           `json:"id"`
+	Project         string          `json:"project"`
+	RepoPath        string          `json:"repo_path,omitempty"`
+	Branch          string          `json:"branch"`
+	Base            string          `json:"base,omitempty"`
+	Commit          string          `json:"commit,omitempty"`
+	TaskID          string          `json:"task_id"`
+	Title           string          `json:"title,omitempty"`
+	Objective       string          `json:"objective,omitempty"`
+	Acceptance      string          `json:"acceptance,omitempty"`
+	Exclusions      string          `json:"exclusions,omitempty"`
+	AuthorModel     string          `json:"author_model,omitempty"`
+	AuthorFamily    string          `json:"author_family,omitempty"`
+	State           string          `json:"state"`
+	Verify          json.RawMessage `json:"verify,omitempty"`
+	Verdict         string          `json:"verdict,omitempty"`
+	Findings        string          `json:"findings,omitempty"`
+	ReviewerBackend string          `json:"reviewer_backend,omitempty"`
+	ReviewerModel   string          `json:"reviewer_model,omitempty"`
+	NotifyRoom      string          `json:"notify_room,omitempty"`
+	NotifyPrefix    string          `json:"notify_prefix,omitempty"`
+	Error           string          `json:"error,omitempty"`
+	Created         int64           `json:"created"`
+	Finished        int64           `json:"finished,omitempty"`
+	Dry             DrySpell        `json:"dry,omitempty"`
+	ContinueReview  bool            `json:"continue_review,omitempty"`
+	WeakerReview    bool            `json:"weaker_review,omitempty"`
+}
+
 // Stage is one runner or engine step. It belongs to an attempt, or to an
 // effort (plan, review and compile stages), never both.
 type Stage struct {
-	ID        int64           `json:"id"`
-	Attempt   int64           `json:"attempt"` // 0 when the stage belongs to an effort
-	Effort    int64           `json:"effort"`  // 0 when the stage belongs to an attempt
-	Role      string          `json:"role"`
-	Backend   string          `json:"backend"`
-	Model     string          `json:"model"`
-	LaneJobID string          `json:"lane_job_id"`
-	QueueHash string          `json:"queue_hash"`
+	ID        int64  `json:"id"`
+	Attempt   int64  `json:"attempt"` // 0 when the stage belongs to an effort
+	Effort    int64  `json:"effort"`  // 0 when the stage belongs to an attempt
+	Role      string `json:"role"`
+	Backend   string `json:"backend"`
+	Model     string `json:"model"`
+	LaneJobID string `json:"lane_job_id"`
+	QueueHash string `json:"queue_hash"`
+	// InputHash scopes invalidation to the stage's own effective inputs. It is
+	// empty for legacy stages and effort stages, which keep the queue-hash rule.
+	InputHash string          `json:"input_hash,omitempty"`
 	State     string          `json:"state"`
 	Outcome   string          `json:"outcome"`
 	RawOutput string          `json:"raw_output"`
@@ -192,6 +286,10 @@ type Stage struct {
 	// Tokens is the runner-reported token usage of the stage (AT12); 0 for
 	// engine stages and for runners that report none.
 	Tokens int64 `json:"tokens"`
+	// Relaxations are the sandbox protections this stage was allowed to relax,
+	// for example loopback for a .NET verify or unconfined_runner for a worker
+	// outside the sandbox (AF-6b). Empty for a normally confined stage.
+	Relaxations []string `json:"relaxations,omitempty"`
 }
 
 // VerifyReport is the engine's deterministic verification of an attempt.
@@ -245,6 +343,10 @@ type FRD struct {
 	Findings           json.RawMessage  `json:"findings,omitempty"`
 	OutOfScope         []string         `json:"out_of_scope,omitempty"`
 	PlanningSpikes     json.RawMessage  `json:"planning_spikes,omitempty"`
+	// Toolchains are the host toolchains the work needs, for example
+	// "dotnet" (AF-6b). The planner carries them into the phases that touch
+	// that toolchain's files and the compiler into the tasks.
+	Toolchains []string `json:"toolchains,omitempty"`
 }
 
 // FRDGroup groups related requirements.

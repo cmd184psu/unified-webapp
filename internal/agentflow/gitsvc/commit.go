@@ -113,34 +113,35 @@ func (e *GitlinkError) Is(target error) bool { return target == ErrGitlink }
 // disabled (see Hardened), so file bytes are committed raw: no git-lfs, no
 // eol conversion.
 func (s *Service) CommitAll(ctx context.Context, repo, wt, msg string, tr Trailers) (string, error) {
-	if !s.underRoot(wt) {
-		return "", fmt.Errorf("%w: %s", ErrOutsideDataDir, wt)
+	return s.CommitAllExcept(ctx, repo, wt, msg, tr, nil)
+}
+
+// CommitAllExcept is CommitAll leaving out the named files (plain file names, matched literally). A
+// file left out is never staged, so a tracked one is not committed as an edit or a deletion.
+func (s *Service) CommitAllExcept(ctx context.Context, repo, wt, msg string, tr Trailers, exclude []string) (string, error) {
+	add := append([]string(nil), addAllArgs...)
+	for _, name := range exclude {
+		add = append(add, ":(exclude,literal)"+name)
 	}
+	return s.stageAndCommit(ctx, repo, wt, msg, tr, add)
+}
+
+// stageAndCommit stages with the git arguments add and commits what is staged as the engine.
+func (s *Service) stageAndCommit(ctx context.Context, repo, wt, msg string, tr Trailers, add []string) (string, error) {
 	full, err := message(msg, tr)
 	if err != nil {
 		return "", err
 	}
-	admin, err := s.AdminGitDir(ctx, repo, wt)
+	pre, _, err := s.wtPre(ctx, repo, wt)
 	if err != nil {
 		return "", err
 	}
-	pre := []string{"--git-dir=" + admin, "--work-tree=" + resolve(wt)}
-	if _, err := s.runIn(ctx, repo, wt, pre, nil, addAllArgs...); err != nil {
+	if _, err := s.runIn(ctx, repo, wt, pre, nil, add...); err != nil {
 		return "", err
 	}
-	raw, err := s.runIn(ctx, repo, wt, pre, nil, "diff", "--cached", "--raw", "--no-ext-diff", "--no-textconv", "--no-renames")
+	links, err := s.stagedLinks(ctx, repo, wt, pre)
 	if err != nil {
 		return "", err
-	}
-	if raw == "" {
-		return "", ErrNothingToCommit
-	}
-	var links []string
-	for _, line := range strings.Split(raw, "\n") {
-		meta, path, _ := strings.Cut(line, "\t")
-		if f := strings.Fields(meta); len(f) >= 2 && f[1] == "160000" {
-			links = append(links, path)
-		}
 	}
 	if len(links) > 0 {
 		s.runIn(ctx, repo, wt, pre, nil, "reset", "-q")
@@ -152,6 +153,25 @@ func (s *Service) CommitAll(ctx context.Context, repo, wt, msg string, tr Traile
 		return "", err
 	}
 	return s.runIn(ctx, repo, wt, pre, nil, "rev-parse", "--verify", "HEAD")
+}
+
+// stagedLinks are the nested repositories among the staged changes; nothing staged is ErrNothingToCommit.
+func (s *Service) stagedLinks(ctx context.Context, repo, wt string, pre []string) ([]string, error) {
+	raw, err := s.runIn(ctx, repo, wt, pre, nil, "diff", "--cached", "--raw", "--no-ext-diff", "--no-textconv", "--no-renames")
+	if err != nil {
+		return nil, err
+	}
+	if raw == "" {
+		return nil, ErrNothingToCommit
+	}
+	var links []string
+	for _, line := range strings.Split(raw, "\n") {
+		meta, path, _ := strings.Cut(line, "\t")
+		if f := strings.Fields(meta); len(f) >= 2 && f[1] == "160000" {
+			links = append(links, path)
+		}
+	}
+	return links, nil
 }
 
 // toolStateDirs are directories tools write into a worktree (orchestrator and

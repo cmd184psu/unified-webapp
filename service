@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# Manage the unified-webapp service: launchd on macOS, systemd on Linux.
+# Usage: ./service {install|uninstall|start|stop|restart|status|logs|enable|disable}
+set -euo pipefail
+
+NAME=unified
+LABEL=com.cmd184psu.unified-webapp
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BIN="$DIR/unified-webapp"
+
+usage() {
+	echo "Usage: $0 {install|uninstall|start|stop|restart|status|logs|enable|disable}" >&2
+	exit 1
+}
+
+die() { echo "error: $*" >&2; exit 1; }
+
+cmd="${1:-}"
+[ -n "$cmd" ] || usage
+
+case "$(uname -s)" in
+Darwin)
+	PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+	LOGDIR="$HOME/Library/Logs"
+	DOMAIN="gui/$(id -u)"
+	TARGET="$DOMAIN/$LABEL"
+
+	loaded() { launchctl print "$TARGET" >/dev/null 2>&1; }
+
+	write_plist() {
+		mkdir -p "$(dirname "$PLIST")" "$LOGDIR"
+		cat >"$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$BIN</string>
+  </array>
+  <key>WorkingDirectory</key><string>$DIR</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>$LOGDIR/unified-webapp.log</string>
+  <key>StandardErrorPath</key><string>$LOGDIR/unified-webapp.log</string>
+</dict></plist>
+EOF
+	}
+
+	case "$cmd" in
+	install)
+		[ -x "$BIN" ] || echo "warning: $BIN not found; run 'make build' first" >&2
+		loaded && launchctl bootout "$TARGET" || true
+		write_plist
+		launchctl bootstrap "$DOMAIN" "$PLIST"
+		echo "installed and started ($PLIST)"
+		;;
+	uninstall)
+		loaded && launchctl bootout "$TARGET" || true
+		rm -f "$PLIST"
+		echo "uninstalled"
+		;;
+	start | enable)
+		[ -f "$PLIST" ] || die "not installed; run '$0 install'"
+		loaded || launchctl bootstrap "$DOMAIN" "$PLIST"
+		launchctl kickstart "$TARGET"
+		;;
+	stop | disable)
+		loaded && launchctl bootout "$TARGET"
+		;;
+	restart)
+		[ -f "$PLIST" ] || die "not installed; run '$0 install'"
+		if loaded; then
+			launchctl kickstart -k "$TARGET"
+		else
+			launchctl bootstrap "$DOMAIN" "$PLIST"
+		fi
+		;;
+	status)
+		if loaded; then
+			launchctl print "$TARGET" | grep -E 'state|pid|last exit code|program' || true
+		else
+			echo "not loaded"
+			exit 3
+		fi
+		;;
+	logs)
+		exec tail -n 100 -f "$LOGDIR/unified-webapp.log"
+		;;
+	*) usage ;;
+	esac
+	;;
+
+Linux)
+	UNIT="/etc/systemd/system/$NAME.service"
+	SUDO=""
+	[ "$(id -u)" -eq 0 ] || SUDO="sudo"
+
+	case "$cmd" in
+	install)
+		[ -x "$BIN" ] || echo "warning: $BIN not found; run 'make build' first" >&2
+		$SUDO install -m 644 "$DIR/unified.service" "$UNIT"
+		$SUDO systemctl daemon-reload
+		$SUDO systemctl enable "$NAME.service"
+		$SUDO systemctl restart "$NAME.service"
+		echo "installed and started ($UNIT)"
+		;;
+	uninstall)
+		$SUDO systemctl disable --now "$NAME.service" || true
+		$SUDO rm -f "$UNIT"
+		$SUDO systemctl daemon-reload
+		echo "uninstalled"
+		;;
+	start | stop | restart | enable | disable)
+		$SUDO systemctl "$cmd" "$NAME.service"
+		;;
+	status)
+		systemctl status "$NAME.service" --no-pager
+		;;
+	logs)
+		exec journalctl -u "$NAME.service" -n 100 -f
+		;;
+	*) usage ;;
+	esac
+	;;
+
+*)
+	die "unsupported OS: $(uname -s)"
+	;;
+esac

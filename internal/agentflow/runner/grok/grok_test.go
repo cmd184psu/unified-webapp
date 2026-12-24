@@ -102,6 +102,8 @@ func TestRunClassifiesFailures(t *testing.T) {
 		want       runner.ErrClass
 	}{
 		{"rate limit", `{"type":"error","message":"Usage limit reached, try again in 3 hours"}`, 1, runner.ErrRateLimit},
+		{"exhausted credit balance", `{"type":"error","message":"402 Payment Required: usage balance exhausted"}`, 1, runner.ErrRateLimit},
+		{"unrelated 402", `{"type":"error","message":"could not parse source line 402"}`, 1, runner.ErrCrash},
 		{"not signed in", `{"type":"error","message":"Not signed in. run grok login"}`, 1, runner.ErrCrash},
 		{"network", `{"type":"error","message":"connection refused"}`, 1, runner.ErrUnreachable},
 		{"silent", ``, 0, runner.ErrTimeout},

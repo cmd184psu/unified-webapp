@@ -49,3 +49,22 @@ func (s *Service) Diff(ctx context.Context, repo, wt, base string, maxBytes int)
 	}
 	return out, nil
 }
+
+// CleanAt reports whether the registered worktree is clean at the given target.
+// A preserved retry can have unpublished edits even with HEAD still at its base.
+func (s *Service) CleanAt(ctx context.Context, repo, wt, target string) (bool, error) {
+	pre, _, err := s.wtPre(ctx, repo, wt)
+	if err != nil {
+		return false, err
+	}
+	dst, err := s.resolveCommit(ctx, repo, target)
+	if err != nil {
+		return false, err
+	}
+	head, err := s.runIn(ctx, repo, wt, pre, nil, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil || head != dst {
+		return false, err
+	}
+	status, err := s.runIn(ctx, repo, wt, pre, nil, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
+	return status == "", err
+}

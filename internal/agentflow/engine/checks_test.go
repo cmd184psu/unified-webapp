@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,8 +18,8 @@ import (
 func TestH27_CheckModelsRecordsEachModelAndFailedOnesAreSkipped(t *testing.T) {
 	f := newPlanFix(t, false)
 	f.addBackend("gpu", 2, false, false, "m1", "m2", "m3")
-	f.candidates("global", "", "critic", "gpu/m1", "gpu/m2", "gpu/m3")
-	f.fake.Script("critic",
+	f.candidates("global", "", "plan_reviewer", "gpu/m1", "gpu/m2", "gpu/m3")
+	f.fake.Script("plan_reviewer",
 		runner.Step{Reply: "ok"},
 		runner.Step{ErrClass: runner.ErrCrash, Err: os.ErrInvalid},
 		runner.Step{ErrClass: runner.ErrRateLimit, Err: os.ErrInvalid})
@@ -51,13 +52,13 @@ func TestH27_CheckModelsRecordsEachModelAndFailedOnesAreSkipped(t *testing.T) {
 		t.Fatal(err)
 	}
 	var why []string
-	for _, c := range vw.snap.CandidatesFor("critic", f.slug) {
+	for _, c := range vw.snap.CandidatesFor("plan_reviewer", f.slug) {
 		why = append(why, c.Model+": "+skipReason(vw, p, c, false))
 	}
 	if why[0] != "m1: " || !strings.Contains(why[1], "failed its check (failing)") || !strings.Contains(why[2], "(rate_limited)") {
 		t.Fatalf("skip reasons = %q", why)
 	}
-	f.fake.Script("critic", runner.Step{Reply: "ok"}, runner.Step{Reply: "ok"}, runner.Step{Reply: "ok"})
+	f.fake.Script("plan_reviewer", runner.Step{Reply: "ok"}, runner.Step{Reply: "ok"}, runner.Step{Reply: "ok"})
 	if err := f.eng.CheckModels(ctx, "alice", "gpu"); err != nil {
 		t.Fatal(err)
 	}
@@ -110,9 +111,7 @@ func TestH29_PreflightNamesRolesWithNoModelAndWorkersWithNoReviewer(t *testing.T
 	f := newPlanFix(t, true)
 	f.addBackend("gpu", 2, false, false, "m1", "m2")
 	f.candidates("global", "", "planner", "gpu/m1")
-	f.candidates("global", "", "architect", "gpu/m2")
-	f.candidates("global", "", "critic", "gpu/m2")
-	f.candidates("global", "", "compiler", "gpu/m1")
+	f.candidates("global", "", "plan_reviewer", "gpu/m2")
 	f.candidates("global", "", "worker", "gpu/m1")
 	f.candidates("global", "", "reviewer", "gpu/m1") // the worker's own model: no one else can review
 	ctx := context.Background()
@@ -126,13 +125,140 @@ func TestH29_PreflightNamesRolesWithNoModelAndWorkersWithNoReviewer(t *testing.T
 	}
 	f.candidates("global", "", "reviewer", "gpu/m2")
 	v, err = f.eng.Preflight(ctx, f.slug)
-	if err != nil || !v.OK || len(v.Roles) != 6 {
+	if err != nil || !v.OK || len(v.Roles) != 4 {
 		t.Fatalf("with a second model to review: %+v (%v)", v, err)
 	}
 	if err := f.st.SaveModelCheck(ctx, store.ModelCheck{Backend: "gpu", Model: "m2", Class: "failing", Message: "gone", Checked: time.Now().UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
-	if v, _ = f.eng.Preflight(ctx, f.slug); v.OK || !strings.Contains(strings.Join(v.Problems, "\n"), "no model can serve critic") {
+	if v, _ = f.eng.Preflight(ctx, f.slug); v.OK || !strings.Contains(strings.Join(v.Problems, "\n"), "no model can serve plan_reviewer") {
 		t.Fatalf("a role with no candidates: %+v", v)
 	}
+}
+
+// AF-1: a backend whose stored last check failed is re-checked at startup.
+func TestAF1_RecheckFailingBackendsAtStartup(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.addBackend("gpu", 1, false, false, "m1")
+	f.fake.Script("plan_reviewer", runner.Step{Reply: "ok"})
+	ctx := context.Background()
+	// store a failing last result for the model
+	if err := f.st.SaveModelCheck(ctx, store.ModelCheck{Backend: "gpu", Model: "m1", OK: false, Class: "failing", Checked: f.eng.deps.Clock().UnixMilli()}); err != nil {
+		t.Fatal(err)
+	}
+	f.eng.recheckFailingBackends(ctx)
+	var v CheckView
+	waitFor(t, "recheck finished", func() bool {
+		v, _ = f.eng.CheckStatus(ctx, "gpu")
+		return v.State == "idle" && len(v.Results) == 1
+	})
+	if !v.Results[0].OK {
+		t.Fatalf("model not rechecked: %+v", v.Results[0])
+	}
+}
+
+func TestFR3_PreflightWebDeps(t *testing.T) {
+	setupRepo := func(t *testing.T, fn func(repo string)) (string, *Engine) {
+		t.Helper()
+		h := newHarness(t)
+		h.start()
+		repo := t.TempDir()
+		if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if fn != nil {
+			fn(repo)
+		}
+		slug := "webproj"
+		if err := h.st.CreateProject(context.Background(), "t", store.Project{Slug: slug, RepoPath: repo, ModelScope: "any"}); err != nil {
+			t.Fatal(err)
+		}
+		return slug, h.eng
+	}
+
+	t.Run("missing dependency", func(t *testing.T) {
+		slug, eng := setupRepo(t, func(repo string) {
+			os.MkdirAll(filepath.Join(repo, "web"), 0o755)
+			os.WriteFile(filepath.Join(repo, "web", "package.json"), []byte(`{"dependencies":{"missingdep":"1.0.0"},"devDependencies":{"alsoMissing":"2.0.0"}}`), 0o644)
+		})
+		v, err := eng.Preflight(context.Background(), slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := strings.Join(v.Problems, "\n")
+		if !strings.Contains(all, "missingdep") {
+			t.Fatalf("preflight = %+v", v)
+		}
+	})
+
+	t.Run("present dependency", func(t *testing.T) {
+		slug, eng := setupRepo(t, func(repo string) {
+			os.MkdirAll(filepath.Join(repo, "web", "node_modules", "presentdep"), 0o755)
+			os.MkdirAll(filepath.Join(repo, "web"), 0o755)
+			os.WriteFile(filepath.Join(repo, "web", "package.json"), []byte(`{"dependencies":{"presentdep":"1.0.0"}}`), 0o644)
+		})
+		v, err := eng.Preflight(context.Background(), slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := strings.Join(v.Problems, "\n")
+		if strings.Contains(all, "presentdep") {
+			t.Fatalf("preflight = %+v", v)
+		}
+	})
+
+	t.Run("npm unavailable", func(t *testing.T) {
+		t.Setenv("PATH", "")
+		slug, eng := setupRepo(t, func(repo string) {
+			os.MkdirAll(filepath.Join(repo, "web"), 0o755)
+			os.WriteFile(filepath.Join(repo, "web", "package.json"), []byte(`{}`), 0o644)
+			// tsc available locally
+			os.MkdirAll(filepath.Join(repo, "web", "node_modules", ".bin"), 0o755)
+			os.WriteFile(filepath.Join(repo, "web", "node_modules", ".bin", "tsc"), []byte(""), 0o755)
+		})
+		v, err := eng.Preflight(context.Background(), slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := strings.Join(v.Problems, "\n")
+		if !strings.Contains(all, "npm") {
+			t.Fatalf("preflight = %+v", v)
+		}
+	})
+
+	t.Run("tsc unavailable", func(t *testing.T) {
+		t.Setenv("PATH", "")
+		slug, eng := setupRepo(t, func(repo string) {
+			os.MkdirAll(filepath.Join(repo, "web"), 0o755)
+			os.WriteFile(filepath.Join(repo, "web", "package.json"), []byte(`{}`), 0o644)
+			os.MkdirAll(filepath.Join(repo, "web", "node_modules", ".bin"), 0o755)
+			os.WriteFile(filepath.Join(repo, "web", "node_modules", ".bin", "npm"), []byte(""), 0o755)
+		})
+		v, err := eng.Preflight(context.Background(), slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := strings.Join(v.Problems, "\n")
+		if !strings.Contains(all, "tsc") {
+			t.Fatalf("preflight = %+v", v)
+		}
+	})
+
+	t.Run("all present", func(t *testing.T) {
+		stubTsc(t)
+		// ensure global tools are found; do not wipe PATH
+		slug, eng := setupRepo(t, func(repo string) {
+			os.MkdirAll(filepath.Join(repo, "web", "node_modules", "dep"), 0o755)
+			os.MkdirAll(filepath.Join(repo, "web"), 0o755)
+			os.WriteFile(filepath.Join(repo, "web", "package.json"), []byte(`{"dependencies":{"dep":"1.0.0"}}`), 0o644)
+		})
+		v, err := eng.Preflight(context.Background(), slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := strings.Join(v.Problems, "\n")
+		if strings.Contains(all, "dep") || strings.Contains(all, "npm") || strings.Contains(all, "tsc") {
+			t.Fatalf("preflight = %+v", v)
+		}
+	})
 }

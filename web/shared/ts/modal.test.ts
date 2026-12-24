@@ -5,7 +5,7 @@
 // calls to run under `npm run test:web`'s esbuild-cjs/node18 pipeline.
 // There is no browser here; a non-zero exit is the whole report.
 
-import { openModal, confirmDialog, alertDialog, promptDialog } from "./modal";
+import { closeAllModals, openModal, confirmDialog, alertDialog, promptDialog } from "./modal";
 import * as barrel from "./index";
 
 // --- a hand-rolled element stub, no jsdom ------------------------------------
@@ -48,7 +48,7 @@ class FakeElement {
   querySelectorAll(): FakeElement[] {
     return [];
   }
-  focus(): void {}
+  focus(_options?: unknown): void {}
   select(): void {}
   remove(): void {}
 }
@@ -79,10 +79,14 @@ const documentListeners: Record<string, FakeListener[]> = {};
   },
 };
 
-function dispatchDocumentKeydown(key: string): void {
+// Returns whether any handler called preventDefault, so a test can tell a key the modal kept
+// (Tab trapped inside the panel) from one it let through to the page.
+function dispatchDocumentKeydown(key: string, opts: { shiftKey?: boolean } = {}): boolean {
+  let prevented = false;
   for (const fn of (documentListeners["keydown"] ?? []).slice()) {
-    fn({ key, preventDefault: () => {} });
+    fn({ key, shiftKey: opts.shiftKey, preventDefault: () => { prevented = true; } } as never);
   }
+  return prevented;
 }
 
 function check(name: string, cond: boolean, detail: string): void {
@@ -221,6 +225,54 @@ function check(name: string, cond: boolean, detail: string): void {
   );
 }
 
+// --- panelClass and trapFocus: a terminal needs its own size and its Tab key ---------
+
+{
+  const content = new FakeElement("div") as unknown as HTMLElement;
+  const handle = openModal(content, { panelClass: "seat-terminal-lightbox" });
+  const panel = handle.panel as unknown as FakeElement;
+  check(
+    "panelClass adds a class to the panel and keeps ui-modal-panel",
+    panel.className === "ui-modal-panel seat-terminal-lightbox",
+    `got "${panel.className}"`,
+  );
+  handle.close();
+}
+
+{
+  const content = new FakeElement("div") as unknown as HTMLElement;
+  const focused: unknown[] = [];
+  const plain = FakeElement.prototype.focus;
+  FakeElement.prototype.focus = (options?: unknown) => { focused.push(options); };
+  const handle = openModal(content);
+  FakeElement.prototype.focus = plain;
+  check("a long dialog opens at its top: taking the focus does not scroll", JSON.stringify(focused) === '[{"preventScroll":true}]', JSON.stringify(focused));
+  handle.close();
+}
+
+// The trap pulls focus back onto the panel; count that on this modal's own panel, because other
+// modals opened earlier in this file are still listening for keys.
+function tabFocusCalls(opts: Parameters<typeof openModal>[1]): number {
+  const handle = openModal(new FakeElement("div") as unknown as HTMLElement, opts);
+  const panel = handle.panel as unknown as FakeElement;
+  let calls = 0;
+  panel.focus = () => { calls++; };
+  dispatchDocumentKeydown("Tab");
+  handle.close();
+  return calls;
+}
+
+check("default options: Tab is held inside the panel", tabFocusCalls({}) === 1, "the trap did not act on Tab");
+check("trapFocus:false lets Tab through to the page", tabFocusCalls({ trapFocus: false }) === 0, "the trap still acted on Tab");
+
+{
+  let closed = 0;
+  const handle = openModal(new FakeElement("div") as unknown as HTMLElement, { trapFocus: false, onClose: () => { closed++; } });
+  dispatchDocumentKeydown("Escape");
+  check("trapFocus:false does not change closing on Escape", closed === 1, `closed ${closed} time(s)`);
+  handle.close();
+}
+
 // --- the barrel's export shape (A5.2) ---------------------------------------
 
 check("barrel exposes openModal", typeof barrel.openModal === "function", "");
@@ -228,6 +280,16 @@ check("barrel exposes confirmDialog", typeof barrel.confirmDialog === "function"
 check("barrel exposes alertDialog", typeof barrel.alertDialog === "function", "");
 check("barrel exposes promptDialog", typeof barrel.promptDialog === "function", "");
 check("barrel exposes setTheme", typeof barrel.setTheme === "function", "");
+{
+  const closed: string[] = [];
+  openModal(new FakeElement("div") as unknown as HTMLElement, { onClose: () => closed.push("first") });
+  openModal(new FakeElement("div") as unknown as HTMLElement, { onClose: () => closed.push("second") });
+  closeAllModals();
+  check("leaving a page closes every dialog on it, the newest first", closed.join() === "second,first", closed.join());
+  closeAllModals();
+  check("a closed dialog is not closed again", closed.length === 2, closed.join());
+}
+
 check(
   "barrel exposes THEMES as the canonical 8-name array",
   Array.isArray(barrel.THEMES) && barrel.THEMES.length === 8,

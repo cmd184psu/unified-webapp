@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -76,7 +77,7 @@ func (e *Engine) indexJobs() (map[int64][]jobRef, error) {
 // kindForRole is the lane kind that runs a stage role.
 func kindForRole(role string) string {
 	switch role {
-	case "worker", "cleanup":
+	case "worker", "cleanup", "merger":
 		return KindWork
 	case "reviewer":
 		return KindReview
@@ -88,16 +89,37 @@ func kindForRole(role string) string {
 	return KindPlan
 }
 
+// submitAdmission is the load and disk gate every stage passes before it is
+// created. Callers that open state first (an attempt) check it first.
+func (e *Engine) submitAdmission(ctx context.Context) error {
+	open := e.LoadGateOK(ctx)
+	e.gate.note(e.deps.Clock(), open)
+	if !open {
+		return errBusyComputer
+	}
+	return e.checkStageDiskAdmission(ctx)
+}
+
 // Submit creates the stage row and submits its lane job as one step with
 // respect to reconciliation, which would otherwise see the new row without a
 // job and close it as lost. p.Stage is filled in. If the job cannot be
 // submitted the stage is closed as infra:crash.
 func (e *Engine) Submit(ctx context.Context, laneName string, sp store.StageSpec, p StagePayload) (model.Stage, golane.Job, error) {
+	if err := e.submitAdmission(ctx); err != nil {
+		return model.Stage{}, golane.Job{}, err
+	}
 	e.submitMu.RLock()
 	defer e.submitMu.RUnlock()
 	l, ok := e.Lane(laneName)
 	if !ok {
 		return model.Stage{}, golane.Job{}, fmt.Errorf("no such lane %q", laneName)
+	}
+	if sp.InputHash == "" && sp.Attempt != 0 {
+		// Scope invalidation to this stage's own task and inputs. A failure here
+		// leaves the legacy queue-hash rule in place; it never blocks the stage.
+		if ih, herr := e.stageInputHash(ctx, p.Project, model.Stage{Attempt: sp.Attempt, Role: sp.Role, PromptRef: sp.PromptRef}); herr == nil {
+			sp.InputHash = ih
+		}
 	}
 	st, err := e.deps.Store.CreateStage(ctx, sp)
 	if err != nil {
@@ -166,6 +188,11 @@ func (e *Engine) reconcile(ctx context.Context, fromPrevious bool) (ReconcileRep
 		if alive {
 			continue
 		}
+		// A seat survives a restart: its stage gets a new job and the runner adopts the
+		// seat's session or task instead of starting again.
+		if e.adoptSeat(ctx, st, idx[st.ID]) {
+			continue
+		}
 		// The job list was read before this re-read, so a job that finished
 		// since has its outcome written (write-before-return) and shows done.
 		cur, err := e.deps.Store.GetStage(ctx, st.ID)
@@ -179,12 +206,25 @@ func (e *Engine) reconcile(ctx context.Context, fromPrevious bool) (ReconcileRep
 			continue
 		}
 		rep.Lost = append(rep.Lost, st.ID)
+		if isReleaseVerify(st) || isReleaseReview(st) {
+			project, err := e.deps.Store.GetEffortProject(ctx, st.Effort)
+			if err == nil {
+				err = e.removeReleaseWorktree(ctx, st, project)
+			}
+			errs = append(errs, err)
+		}
 		if fromPrevious && st.Role == "merge" {
 			if err := e.undoLostMerge(ctx, st.ID); err != nil {
 				errs = append(errs, err)
 			}
 		}
 	}
+	if fromPrevious {
+		if err := e.deps.Store.RecordInterruptedHostVerifications(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("recover host verification audit: %w", err))
+		}
+	}
+	e.sweepSeats(ctx)
 	ab, err := e.abandonInterrupted(ctx, fromPrevious)
 	rep.Abandoned = ab
 	if err != nil {
@@ -197,8 +237,9 @@ func (e *Engine) reconcile(ctx context.Context, fromPrevious bool) (ReconcileRep
 // stage ended infra:cancel or infra:lost and has nothing left in flight: the
 // operator or a restart interrupted it, and the task becomes eligible again.
 // At start (orphans) it also closes every open attempt with nothing in flight,
-// stage-less ones included: every project boots stopped (RC1), so such an
-// attempt was left by the previous process and must not resume by itself.
+// stage-less ones included, of an effort that stays stopped (RC1): such an
+// attempt was left by the previous process and must not resume by itself. An
+// effort that goes on keeps its attempts between two steps.
 func (e *Engine) abandonInterrupted(ctx context.Context, orphans bool) ([]int64, error) {
 	s := e.deps.Store
 	projects, err := s.ListProjects(ctx)
@@ -234,11 +275,11 @@ func (e *Engine) abandonInterrupted(ctx context.Context, orphans bool) ([]int64,
 				if err != nil {
 					return out, err
 				}
-				if orphans {
+				if orphans && !goesOnAfterRestart(ef) {
 					if !allDone(stages) {
 						continue
 					}
-				} else if len(stages) == 0 || !interrupted(stages) {
+				} else if len(stages) == 0 && !orphans || len(stages) > 0 && !interrupted(stages) {
 					continue
 				}
 				if err := s.FinishAttempt(ctx, a.ID, model.OutcomeAbandoned, "", ""); err != nil {
@@ -263,12 +304,23 @@ func allDone(stages []model.Stage) bool {
 	return true
 }
 
+// interrupted says the newest stage was cut off and its attempt cannot go on: it was cancelled, or it was
+// changing the files when the process ended. A check or a review that was lost is simply repeated.
 func interrupted(stages []model.Stage) bool {
 	if !allDone(stages) {
 		return false
 	}
-	last := stages[len(stages)-1].Outcome
-	return last == OutcomeInfraCancel || last == OutcomeInfraLost
+	last := stages[len(stages)-1]
+	return last.Outcome == OutcomeInfraCancel || last.Outcome == OutcomeInfraLost && !repeatable(last.Role)
+}
+
+// repeatable says a stage of this role leaves the attempt's files as they are, so it can be repeated.
+func repeatable(role string) bool { return role == "verify" || role == "reviewer" }
+
+// goesOnAfterRestart says the effort was running when AF ended. The status decides only for old rows without
+// a run state. A deliberate stop writes the run state stopped and survives a restart.
+func goesOnAfterRestart(ef model.Effort) bool {
+	return ef.RunState == model.RunRunning || ef.RunState == "" && ef.Status == model.EffortRunning
 }
 
 type tickerState struct {
@@ -289,9 +341,40 @@ func (e *Engine) Start(ctx context.Context) error {
 	if _, err := e.reconcile(ctx, true); err != nil {
 		return fmt.Errorf("reconcile at start: %w", err)
 	}
+	if err := e.recoverStageHomeRetirement(ctx); err != nil {
+		log.Printf("agentflow: recover stage home retirement: %v", err)
+	}
+	e.maintainStageHomePressure(ctx)
 	if err := e.Resume(ctx); err != nil {
 		return err
 	}
+	// Restored-running (FR1/D1): an effort that was running before the restart
+	// keeps running, so its in-memory run controller is brought back up without a
+	// user Start call. Stale runs stay stopped.
+	projects, err := e.deps.Store.ListProjects(ctx)
+	if err != nil {
+		log.Printf("agentflow: list projects at start: %v", err)
+	} else {
+		for _, p := range projects {
+			ef, err := e.deps.Store.ActiveEffort(ctx, p.Slug)
+			if err != nil {
+				if !errors.Is(err, store.ErrNotFound) {
+					log.Printf("agentflow: active effort for %s at start: %v", p.Slug, err)
+				}
+				continue
+			}
+			if !goesOnAfterRestart(ef) {
+				continue
+			}
+			if err := e.runs.Start(ctx, SystemActor, p.Slug); err != nil {
+				log.Printf("agentflow: restore run for %s: %v", p.Slug, err)
+			}
+		}
+	}
+	// Re-run the health check once at startup for every non-retired backend
+	// whose stored last result is failing, so a restart does not leave a
+	// backend stuck 'failing' until an operator calls POST .../check (AF-1).
+	e.recheckFailingBackends(ctx)
 	// Planning and compile stages closed as lost by the reconcile above are
 	// submitted again now, not a tick later.
 	if err := e.AdvancePlans(ctx); err != nil {
@@ -325,6 +408,7 @@ func (e *Engine) Start(ctx context.Context) error {
 			case <-ticks:
 				_, _ = e.Reconcile(bg)
 				e.probeSuspended(bg)
+				e.checkUsedUp(bg)
 				for _, h := range e.tickHooks {
 					h(bg)
 				}
@@ -335,9 +419,11 @@ func (e *Engine) Start(ctx context.Context) error {
 	return nil
 }
 
-// Close stops the periodic reconcile. It does not close the taskmaster engine
-// or the store, which the composition root owns.
+// Close stops the periodic reconcile and cancels and drains backend checks.
+// The composition root owns the taskmaster engine and the store.
 func (e *Engine) Close() {
+	checksDone := e.checkJobs.stop()
+	defer waitForBackendChecks(checksDone, time.Now().Add(backendCheckShutdownTimeout))
 	e.mu.Lock()
 	ts := e.ticker
 	e.ticker = nil

@@ -1,0 +1,135 @@
+{
+ "models": [
+  "qwen3.8:27b"
+ ],
+ "scenarios": [
+  {
+   "name": "title-a",
+   "when": {
+    "system": "title generator"
+   },
+   "steps": [
+    {
+     "text": "task"
+    }
+   ]
+  },
+  {
+   "name": "title-b",
+   "when": {
+    "system": "name conversations"
+   },
+   "steps": [
+    {
+     "text": "task"
+    }
+   ]
+  },
+  {
+   "name": "worker-usage",
+   "when": {
+    "system": "agentflow worker",
+    "user": "USAGE.md"
+   },
+   "steps": [
+    {
+     "tool": "write",
+     "path": "USAGE.md",
+     "content": "# Usage\n\nRun `./hello.sh`. It asks for a name and prints `Hello world, <name>!`.\n"
+    },
+    {
+     "text": "{\"summary\": \"Created USAGE.md, a short note about ./hello.sh.\", \"files_changed\": [\"USAGE.md\"], \"learnings\": []}"
+    }
+   ]
+  },
+  {
+   "name": "worker-hello-garbage",
+   "when": {
+    "system": "agentflow worker",
+    "user": "hello.sh",
+    "conv_from": 1,
+    "conv_to": 1
+   },
+   "steps": [
+    {
+     "tool": "write",
+     "path": "hello.sh",
+     "content": "#!/bin/sh\n@@ not a program ##\n"
+    },
+    {
+     "text": "{\"summary\": \"Created hello.sh.\", \"files_changed\": [\"hello.sh\"], \"learnings\": []}"
+    }
+   ]
+  },
+  {
+   "name": "worker-hello",
+   "when": {
+    "system": "agentflow worker",
+    "user": "hello.sh"
+   },
+   "steps": [
+    {
+     "tool": "write",
+     "path": "hello.sh",
+     "content": "#!/bin/sh\necho 'What is your name?'\nread name\necho \"Hello world, $name!\"\n"
+    },
+    {
+     "tool": "bash",
+     "command": "chmod +x hello.sh"
+    },
+    {
+     "tool": "bash",
+     "command": "echo Steve | sh hello.sh"
+    },
+    {
+     "text": "{\"summary\": \"Created hello.sh, a POSIX sh greeter; made it executable.\", \"files_changed\": [\"hello.sh\"], \"learnings\": []}"
+    }
+   ]
+  },
+  {
+   "name": "reviewer-usage-pass",
+   "when": {
+    "system": "agentflow reviewer",
+    "user": "USAGE.md"
+   },
+   "steps": [
+    {
+     "text": "{\"verdict\": \"pass\", \"summary\": \"The change matches the acceptance criteria and stays in scope.\", \"issues\": []}"
+    }
+   ]
+  },
+  {
+   "name": "reviewer-hello-repair",
+   "group": "rev-hello",
+   "when": {
+    "system": "agentflow reviewer",
+    "conv_from": 1,
+    "conv_to": 1
+   },
+   "steps": [
+    {
+     "text": "{\"verdict\": \"repair\", \"summary\": \"hello.sh is not a working script.\", \"issues\": [{\"description\": \"hello.sh contains no greeting logic.\", \"severity\": \"blocker\", \"file\": \"hello.sh\", \"line\": 2}], \"repair_prompt\": \"Rewrite hello.sh so it prints 'What is your name?', reads a name and prints 'Hello world, <name>!'. Make it executable.\"}"
+    }
+   ]
+  },
+  {
+   "name": "reviewer-pass",
+   "when": {
+    "system": "agentflow reviewer"
+   },
+   "steps": [
+    {
+     "text": "{\"verdict\": \"pass\", \"summary\": \"The change matches the acceptance criteria and stays in scope.\", \"issues\": []}"
+    }
+   ]
+  }
+ ],
+ "description": "the first hello.sh worker output is garbage; the reviewer asks for a repair; the repair is correct and passes",
+ "expect": {
+  "min_conversations": {
+   "worker-hello": 1,
+   "worker-hello-garbage": 1,
+   "reviewer-hello-repair": 1
+  }
+ }
+}

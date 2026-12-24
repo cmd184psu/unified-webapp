@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// Deleting a backend: only a disabled one that no candidate list names, its
+// Deleting a backend: only a disabled one that is no job's only choice, its
 // models and checks go with it, and the history that names it as plain text
 // stays.
 func TestDeleteBackend(t *testing.T) {
@@ -29,7 +29,7 @@ func TestDeleteBackend(t *testing.T) {
 		t.Fatalf("an enabled backend = %v, want ErrConflict that says to disable it", err)
 	}
 
-	// A global list and a project list both block it, and the reason names them.
+	// It is the only choice for a job, in general and in a project: both block it, and the reason names them.
 	// (Lists are set while the backend is enabled; disabling it leaves them.)
 	for _, c := range []struct{ scope, project, role string }{{"global", "", "worker"}, {"project", "p", "reviewer"}} {
 		if err := s.SetRoleCandidates(ctx, "t", c.scope, c.project, c.role, []CandidateRef{{"gone", "free-model"}}); err != nil {
@@ -62,11 +62,14 @@ func TestDeleteBackend(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Once the lists name another backend, it can go.
+	// Once somebody else can do those jobs, it can go, also from a list that still names it.
 	for _, c := range []struct{ scope, project, role string }{{"global", "", "worker"}, {"project", "p", "reviewer"}} {
 		if err := s.SetRoleCandidates(ctx, "t", c.scope, c.project, c.role, []CandidateRef{{"other", "free-model"}}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := s.db.Exec(`INSERT INTO role_candidates (scope, project_id, role, position, backend, model) VALUES ('global', '', 'worker', 1, 'gone', 'free-model')`); err != nil {
+		t.Fatal(err)
 	}
 	if err := s.DeleteBackend(ctx, "t", "gone"); err != nil {
 		t.Fatalf("delete = %v", err)
@@ -77,6 +80,7 @@ func TestDeleteBackend(t *testing.T) {
 	var n int
 	for _, q := range []string{
 		`SELECT COUNT(*) FROM backend_models WHERE backend = 'gone'`,
+		`SELECT COUNT(*) FROM role_candidates WHERE backend = 'gone'`,
 		`SELECT COUNT(*) FROM model_checks WHERE backend = 'gone'`,
 	} {
 		if err := s.db.QueryRow(q).Scan(&n); err != nil || n != 0 {
@@ -96,5 +100,27 @@ func TestDeleteBackend(t *testing.T) {
 	}
 	if err := s.DeleteBackend(ctx, "t", "gone"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("second delete = %v, want ErrNotFound", err)
+	}
+}
+
+// A job that is given to models and to the pool does not look at the list it had before.
+func TestAnOldListDoesNotKeepABackend(t *testing.T) {
+	s, _ := openTemp(t)
+	for _, n := range []string{"gone", "other"} {
+		if err := s.CreateBackend(ctx, "t", goodBackend(n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SetRoleCandidates(ctx, "t", "global", "", "worker", []CandidateRef{{"gone", "free-model"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRoleSources(ctx, "t", "worker", []string{"free-model"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RetireBackend(ctx, "t", "gone"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteBackend(ctx, "t", "gone"); err != nil {
+		t.Errorf("delete = %v", err)
 	}
 }
