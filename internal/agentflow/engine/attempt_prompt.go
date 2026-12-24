@@ -134,7 +134,7 @@ func (e *Engine) roleText(ctx context.Context, p *taskPrompt, text string) strin
 
 // addReviewParts gives a work reviewer the files, and what it has to know about the work.
 func (e *Engine) addReviewParts(ctx context.Context, p *taskPrompt) error {
-	p.WriteString(e.howToSeeChanges(p.task))
+	p.WriteString(e.changesForReview(ctx, p))
 	p.WriteString(e.reviewFiles(ctx, p.att, p.task, p.listFiles))
 	stages, err := e.earlierStages(ctx, p.att, p.st.ID)
 	if err != nil {

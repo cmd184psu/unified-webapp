@@ -1,35 +1,50 @@
 package engine
 
 import (
-	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
 )
 
-// The work reviewer is told how to see only what changed, from the commit the group started from. Without it
-// a reviewer looks for that by itself, one slow request after the other.
-func TestTheWorkReviewerIsToldHowToSeeTheChanges(t *testing.T) {
-	c := newGroupRun(t, groupDefs())
-	c.work(3, goodWriters().write)
-	c.review(reviewPass)
+// A work reviewer sees the change itself, without asking for it: the lines of a file that was there before, and
+// the names of the new files, which it has in full anyway.
+func TestTheWorkReviewerSeesWhatChanged(t *testing.T) {
+	c := newChainRun(t, nil, []model.TaskDef{{Key: "T1", Phase: "P", Title: "t", Prompt: "p", Acceptance: []string{"ok"}, FilesTouched: []string{"README", "a.txt"}}})
+	c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: changeOneAddOne})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
 	c.run()
 	c.waitComplete()
-	calls := c.fake.CallsFor("reviewer")
-	if len(calls) == 0 {
-		t.Fatal("no work review")
+
+	_, rest, found := strings.Cut(c.fake.CallsFor("reviewer")[0].Prompt, "## What changed")
+	part, _, _ := strings.Cut(rest, "\n## ")
+	for _, want := range []string{"-readme\n", "+read this first\n", "added these files", "a.txt"} {
+		if !found || !strings.Contains(part, want) {
+			t.Errorf("the change does not show %q:\n%s", want, part)
+		}
 	}
-	_, rest, found := strings.Cut(calls[0].Prompt, "`git diff ")
-	command, _, _ := strings.Cut(rest, "`")
-	base, files, named := strings.Cut(command, " -- ")
-	if !found || !named {
-		t.Fatalf("the request does not name the command (%q)", command)
+	for _, not := range []string{"+brand new", "git diff "} {
+		if strings.Contains(part, not) {
+			t.Errorf("the change holds %q:\n%s", not, part)
+		}
 	}
-	ef, err := c.st.GetEffort(context.Background(), c.effort)
-	if err != nil {
-		t.Fatal(err)
+}
+
+func changeOneAddOne(r runner.Request) error {
+	if err := os.WriteFile(filepath.Join(r.Workdir, "README"), []byte("read this first\n"), 0o644); err != nil {
+		return err
 	}
-	args := append([]string{"diff", "--name-only", base, ef.IntegrationBranch, "--"}, strings.Fields(files)...)
-	if got := strings.Join(strings.Fields(gitT(t, c.repo, args...)), " "); got != "a.txt b.txt group_test.txt" {
-		t.Errorf("%s shows %q", command, got)
+	return os.WriteFile(filepath.Join(r.Workdir, "a.txt"), []byte("brand new\n"), 0o644)
+}
+
+// A change too long for the prompt is left to the command that prints it.
+func TestAVeryLongChangeIsNamedNotShown(t *testing.T) {
+	long := "diff --git a/x b/x\n--- a/x\n+++ b/x\n" + strings.Repeat("+more\n", reviewTotalCap/5)
+	text := changeSection(long, "abc", []string{"x"})
+	if !strings.Contains(text, "`git diff abc -- x`") || strings.Contains(text, "+more") {
+		t.Errorf("a long change is shown as %.200q", text)
 	}
 }

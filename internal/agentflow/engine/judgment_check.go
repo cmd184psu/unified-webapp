@@ -122,11 +122,7 @@ func (e *Engine) judgmentOf(ctx context.Context, st model.Stage) (*judgment, err
 
 func (e *Engine) judgeDiff(ctx context.Context, j *judgment) string {
 	const none = "(no change)"
-	base, err := os.ReadFile(e.baseCommitFile(j.task.ID))
-	if err != nil || e.deps.Git == nil {
-		return none
-	}
-	d, err := e.deps.Git.Diff(ctx, j.proj.RepoPath, j.last.Worktree, strings.TrimSpace(string(base)), maxRepairDiff)
+	d, err := e.taskDiff(ctx, j.proj, j.last, maxRepairDiff)
 	if err != nil || strings.TrimSpace(d) == "" {
 		return none
 	}

@@ -181,7 +181,7 @@ func ruleExportedAlias(f FileFacts) []Violation {
 	if len(f.Aliases) == 0 && len(f.ExportedAliases) == 0 && len(f.TypeAliases) == 0 {
 		return nil
 	}
-	return []Violation{{Path: f.Path, File: f.Path, Line: firstLine(f), Rule: "exported-alias", Message: "exported alias violates one-name-per-thing"}}
+	return []Violation{{Path: f.Path, File: f.Path, Line: firstLine(f), Rule: "exported-alias", Message: "a second exported name for the same thing"}}
 }
 
 func ruleVariadicAnyParams(f FileFacts) []Violation {

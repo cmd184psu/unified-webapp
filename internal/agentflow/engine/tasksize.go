@@ -100,8 +100,8 @@ func (e *Engine) taskAddedDiffLines(ctx context.Context, project string, effort 
 
 // taskBase is the commit a task's work started from, "" when it is not known.
 func (e *Engine) taskBase(ctx context.Context, effort, task int64) string {
-	if b, err := os.ReadFile(e.baseCommitFile(task)); err == nil && len(strings.TrimSpace(string(b))) > 0 {
-		return strings.TrimSpace(string(b))
+	if base := e.notedBase(task); base != "" {
+		return base
 	}
 	ef, err := e.deps.Store.GetEffort(ctx, effort)
 	if err != nil {

@@ -1,21 +1,78 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
-// howToSeeChanges names the command that shows a work reviewer only what this work changed, or "" when AF has
-// not noted where the work started.
-func (e *Engine) howToSeeChanges(task model.Task) string {
-	b, err := os.ReadFile(e.baseCommitFile(task.ID))
-	base := strings.TrimSpace(string(b))
-	if err != nil || base == "" || len(task.FilesTouched) == 0 {
+// taskDiff is what a try changed since its task started, cut to maxBytes (0: no cut). It is empty when AF has
+// not noted where the task started.
+func (e *Engine) taskDiff(ctx context.Context, proj store.Project, att model.Attempt, maxBytes int) (string, error) {
+	base := e.notedBase(att.Task)
+	if base == "" || e.deps.Git == nil || att.Worktree == "" {
+		return "", nil
+	}
+	return e.deps.Git.Diff(ctx, proj.RepoPath, att.Worktree, base, maxBytes)
+}
+
+// notedBase is the commit a task started from, or "" when AF has not noted it.
+func (e *Engine) notedBase(task int64) string {
+	b, err := os.ReadFile(e.baseCommitFile(task))
+	if err != nil {
 		return ""
 	}
-	return fmt.Sprintf("\n\n## What changed\n\n`git diff %s -- %s` shows what this work changed. Run it once, first. A file that is not in it is new or unchanged. You need no other git command.\n",
-		base, strings.Join(task.FilesTouched, " "))
+	return strings.TrimSpace(string(b))
+}
+
+// changesForReview shows a work reviewer what this work changed, or nothing when AF cannot tell.
+func (e *Engine) changesForReview(ctx context.Context, p *taskPrompt) string {
+	proj, err := e.deps.Store.GetProject(ctx, p.project)
+	if err != nil {
+		return ""
+	}
+	diff, err := e.taskDiff(ctx, proj, p.att, 0)
+	if err != nil || strings.TrimSpace(diff) == "" {
+		return ""
+	}
+	return changeSection(diff, e.notedBase(p.task.ID), p.task.FilesTouched)
+}
+
+// changeSection writes a change down for a reviewer. New files are only named: the FILES section has them in
+// full. A change too long for the prompt is left to the command that prints it.
+func changeSection(diff, base string, files []string) string {
+	changed, added := splitChange(diff)
+	text := "\n\n## What changed\n"
+	switch {
+	case len(changed) > reviewTotalCap:
+		text += fmt.Sprintf("\nThe change is too long to show here: `git diff %s -- %s` prints it.\n", base, strings.Join(files, " "))
+	case changed != "":
+		text += "\nThis work changed these lines:\n\n```diff\n" + changed + "```\n"
+	}
+	if len(added) > 0 {
+		text += "\nIt added these files, which the FILES section holds: " + strings.Join(added, ", ") + "\n"
+	}
+	return text + "\nNothing else changed.\n"
+}
+
+// splitChange parts a diff into the changes of files that were there before and the names of new files.
+func splitChange(diff string) (changed string, added []string) {
+	const start = "diff --git "
+	for _, part := range strings.Split("\n"+diff, "\n"+start) {
+		if strings.TrimSpace(part) == "" {
+			continue
+		}
+		head, _, _ := strings.Cut(part, "\n@@")
+		if strings.Contains(head, "\nnew file mode ") {
+			first, _, _ := strings.Cut(part, "\n")
+			added = append(added, first[strings.LastIndex(first, " b/")+len(" b/"):])
+			continue
+		}
+		changed += start + strings.TrimSuffix(part, "\n") + "\n"
+	}
+	return changed, added
 }

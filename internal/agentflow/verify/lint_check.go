@@ -47,7 +47,7 @@ func LintCheck(ctx context.Context, root, gitDir, base string, files []string, m
 		if f == "" {
 			f = v.Path
 		}
-		carry(fmt.Sprintf("%s:%d: %s", f, v.Line, v.Rule))
+		carry(fmt.Sprintf("%s:%d: %s (%s)", f, v.Line, v.Rule, v.Message))
 	}
 	if len(relevantList) > 0 {
 		alreadyStale := map[string]bool{}
