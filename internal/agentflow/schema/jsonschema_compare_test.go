@@ -22,7 +22,7 @@ func parseFixture(role string, raw json.RawMessage) error {
 	case "planner":
 		_, err := Parse[PlanOut](raw)
 		return err
-	case "plan_reviewer":
+	case "plan_reviewer", "second_reader":
 		_, err := Parse[PlanReviewOut](raw)
 		return err
 	case "reword":

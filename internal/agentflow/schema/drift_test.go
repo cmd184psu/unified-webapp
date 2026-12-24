@@ -24,6 +24,7 @@ func TestPromptContractsMatchGoTypes(t *testing.T) {
 		{"reviewer", func() any { return new(ReviewOut) }},
 		{"planner", func() any { return new(PlanOut) }},
 		{"plan_reviewer", func() any { return new(PlanReviewOut) }},
+		{"second_reader", func() any { return new(PlanReviewOut) }},
 		{"reword", func() any { return new(RewordOut) }},
 		{"cleanup", func() any { return new(WorkerOut) }},
 		{"drafter", func() any { return new(FRDDraft) }},
