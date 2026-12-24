@@ -620,7 +620,7 @@ func (e *Engine) releaseReviewPrompt(ctx context.Context, st model.Stage) (strin
 	checks := "The configured release verifications passed on the exact candidate. The release can proceed only when the FRD is met and the combined tree has no blocking regression."
 	text = strings.ReplaceAll(text, "{{ENGINE_CHECKS}}", checks)
 	text = strings.ReplaceAll(text, "{{FRD_JSON}}", compactJSON(doc.JSON))
-	standards, err := prompts.Load("standards")
+	standards, err := e.houseRules(ctx, nil, false)
 	if err != nil {
 		return "", err
 	}

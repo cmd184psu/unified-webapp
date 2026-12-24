@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/prompts"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
@@ -79,6 +80,7 @@ func settingsView(s store.Settings) map[string]any {
 		"backend_cooldown":      s.BackendCooldown.String(),
 		"browse_roots":          s.BrowseRoots,
 		"opening_lines":         s.OpeningLines,
+		"house_rules":           houseRulesText(s),
 		"seat_mux":              s.SeatMux,
 		"seat_profiles":         s.SeatProfiles,
 		"notify_macos":          onOff(s.NotifyMacOS),
@@ -191,4 +193,13 @@ func onOff(b bool) string {
 		return "on"
 	}
 	return "off"
+}
+
+// houseRulesText is the owner's text, or the built-in one while there is none.
+func houseRulesText(s store.Settings) string {
+	if s.HouseRules != "" {
+		return s.HouseRules
+	}
+	text, _ := prompts.Load("standards") // built into the program: it cannot be missing
+	return strings.TrimSpace(text)
 }

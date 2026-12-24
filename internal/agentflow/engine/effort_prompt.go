@@ -15,14 +15,6 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
-func (e *Engine) loadedStandards() (string, error) {
-	s, err := prompts.Load("standards")
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(s), nil
-}
-
 func compactJSON(raw []byte) string {
 	var b bytes.Buffer
 	if err := json.Compact(&b, raw); err != nil {
@@ -105,7 +97,7 @@ func (e *Engine) planPrompt(ctx context.Context, st model.Stage, opensFiles bool
 	if err != nil {
 		return "", err
 	}
-	standards, err := e.loadedStandards()
+	standards, err := e.houseRules(ctx, nil, false)
 	if err != nil {
 		return "", err
 	}

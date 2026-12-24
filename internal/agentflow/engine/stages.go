@@ -273,7 +273,7 @@ func (e *Engine) buildStagePrompt(ctx context.Context, st model.Stage, project s
 	if err != nil {
 		return "", err
 	}
-	standards, err := prompts.Load("standards")
+	standards, err := e.stageRules(ctx, st)
 	if err != nil {
 		return "", err
 	}

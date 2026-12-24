@@ -63,7 +63,7 @@ func (e *Engine) acceptancePrompt(ctx context.Context, st model.Stage) (string, 
 	if err != nil {
 		return "", err
 	}
-	standards, err := prompts.Load("standards")
+	standards, err := e.houseRules(ctx, nil, false)
 	if err != nil {
 		return "", err
 	}

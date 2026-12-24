@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -134,6 +135,8 @@ type Settings struct {
 	RoleSources map[string][]string
 	// HomeAccounts is the account that belongs to each home.
 	HomeAccounts map[string]string
+	// HouseRules are the owner's rules for all code AF makes (T14); empty means the built-in ones.
+	HouseRules string
 	// OpeningLines start a seat's job; the owner edits them on the Seats page (H17).
 	OpeningLines []string
 	// BrowseRoots are the directories the server-side directory picker may
@@ -508,6 +511,7 @@ func parseSettings(m map[string]string) (Settings, error) {
 	if s.HomeAccounts, err = parseHomeAccounts(m[homeAccountsKey]); err != nil {
 		return s, err
 	}
+	s.HouseRules = strings.TrimSpace(m[houseRulesKey])
 	if s.OpeningLines, err = parseOpeningLines(m[openingLinesKey]); err != nil {
 		return s, err
 	}
@@ -799,7 +803,7 @@ func (s *Store) UpdateSettings(ctx context.Context, actor string, patch map[stri
 				return Invalid(k, "set required_feedback_env on the project")
 			}
 			_, known := m[k]
-			if _, isTunable := tunable(k); !known && !isTunable && k != stageHomePressureKey && k != saveCriticFindingsKey && k != debugModeKey && k != reviewRepairLimitKey && k != logKeepDaysKey && k != lintModeKey && k != jobPerAccountLimitKey && k != jobNodeLimitKey && k != jobBuildLimitKey && k != openingLinesKey && k != homeAccountsKey && k != roleSourcesKey && k != "seat_in_use_rest" {
+			if _, isTunable := tunable(k); !known && !isTunable && !slices.Contains(unstoredKeys, k) {
 				return Invalid(k, "unknown setting")
 			}
 			m[k] = strings.TrimSpace(v)
@@ -1260,4 +1264,24 @@ func ResolveCleanupValuesStrings(globalCAM, projectCAM, effortCAM, globalCM, pro
 }
 func resolveCleanupValues(globalCAM, projectCAM, effortCAM, globalCM, projectCM string) (bool, string, error) {
 	return resolveCleanup(globalCAM, projectCAM, effortCAM, globalCM, projectCM)
+}
+
+const houseRulesKey = "house_rules"
+
+// unstoredKeys are settings that have no row in the database until they are changed.
+var unstoredKeys = []string{
+	"seat_in_use_rest",
+	debugModeKey,
+	homeAccountsKey,
+	jobBuildLimitKey,
+	jobNodeLimitKey,
+	jobPerAccountLimitKey,
+	lintModeKey,
+	logKeepDaysKey,
+	openingLinesKey,
+	reviewRepairLimitKey,
+	roleSourcesKey,
+	saveCriticFindingsKey,
+	stageHomePressureKey,
+	houseRulesKey,
 }
