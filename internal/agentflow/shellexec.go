@@ -40,6 +40,7 @@ func shellExec(gd opencode.GitDirs, df opencode.DockerFor) openaiapi.ExecFunc {
 			WorktreeGitDir:   wt,
 			StageHome:        home,
 			Net:              true,
+			HideDirs:         req.Barred,
 			Argv:             []string{"/bin/sh", "-c", command},
 		}
 		if df != nil {

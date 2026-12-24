@@ -40,7 +40,7 @@ func TestSandboxedRunUsesWorktreeAsCwd(t *testing.T) {
 	home := HomeDir(stage)
 	factory := SandboxCommand(func(runner.Request) (string, string, error) { return repo, wtGit, nil }, nil)
 	for role, readOnly := range map[string]bool{"worker": false, "reviewer": true} {
-		req := runner.Request{Role: role, Backend: runner.Backend{Name: "local"}, Model: "m", Workdir: wt, StageDir: stage, PromptPath: "p"}
+		req := runner.Request{Role: role, Backend: runner.Backend{Name: "local"}, Model: "m", Workdir: wt, StageDir: stage, PromptPath: "p", Barred: []string{repo}}
 		cmd, err := factory(context.Background(), req, Argv(bin, req), IsolationEnv(stage, []string{"PATH=/usr/bin"}, nil))
 		if err != nil {
 			t.Fatal(err)
@@ -49,6 +49,9 @@ func TestSandboxedRunUsesWorktreeAsCwd(t *testing.T) {
 			t.Errorf("%s: cwd = %q, want the worktree %q", role, cmd.Dir, wt)
 		}
 		profile := cmd.Args[2]
+		if !strings.Contains(profile, "(deny file-read* (subpath \""+repo+"\"))") {
+			t.Errorf("%s: a barred folder can be read", role)
+		}
 		wtWrite := strings.Contains(profile, "(allow file-write* (subpath \""+home+"\") (subpath \""+wt+"\")")
 		if wtWrite == readOnly {
 			t.Errorf("%s: worktree writable = %v, want %v", role, wtWrite, !readOnly)

@@ -91,6 +91,8 @@ type Request struct {
 	// for a project that has opted into none, which is the default.
 	Plugins []Plugin
 	Env     []string
+	// Barred are folders the project lets no job read (T29). A runner that confines its program hides them.
+	Barred []string
 	// Job names the engine job this call serves, for runners that route work through a
 	// message service; zero for calls that belong to no stage (a model check).
 	Job Job

@@ -477,6 +477,7 @@ func SandboxCommand(gitDirs GitDirs, dockerFor DockerFor) CommandFactory {
 			Net:              true,
 			ExtraROBinds:     extraBinds,
 			Env:              sbEnv,
+			HideDirs:         req.Barred,
 			Argv:             append([]string{sandboxBin}, rest...),
 		}
 		if dockerFor != nil {

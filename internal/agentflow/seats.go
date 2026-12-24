@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"time"
 
@@ -156,7 +157,7 @@ func seatSandbox(dirs func(runner.Request) (string, string, error)) seat.Sandbox
 			Net:              net,
 			Env:              env,
 			Argv:             argv,
-			HideDirs:         o.HideDirs,
+			HideDirs:         slices.Concat(o.HideDirs, req.Barred),
 			ReadFiles:        o.ReadFiles,
 		}
 		if runtime.GOOS == "linux" && len(argv) > 0 && filepath.IsAbs(argv[0]) {

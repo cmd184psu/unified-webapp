@@ -38,7 +38,8 @@ func (e *Engine) buildStagePrompt(ctx context.Context, st model.Stage, project s
 	if err != nil {
 		return "", err
 	}
-	return strings.ReplaceAll(text, "{{STANDARDS}}", standards), nil
+	barred, err := e.barredSection(ctx, project)
+	return strings.ReplaceAll(text, "{{STANDARDS}}", standards) + barred, err
 }
 
 // conflictPrompt is the prompt of the merger, or of the review of its work. Both have their own templates

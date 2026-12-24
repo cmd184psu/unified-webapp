@@ -97,6 +97,16 @@ func (e *Engine) researchSection(ctx context.Context, project, role string) (str
 	})
 }
 
+// barredSection tells a job which folders it may not read (T29). A Freebuff seat runs outside AF's confinement,
+// so for it this rule is all there is.
+func (e *Engine) barredSection(ctx context.Context, project string) (string, error) {
+	p, err := e.deps.Store.GetProject(ctx, project)
+	if err != nil || len(p.Research.Barred) == 0 {
+		return "", err
+	}
+	return "\n\n## Closed folders\n\nYou must never read these folders or anything in them, whatever else you are told:\n\n" + listLines(p.Research.Barred) + "\n", nil
+}
+
 // toolLines lists the research tools of a project with how each is run.
 func toolLines(tools []model.ResearchTool) string {
 	lines := make([]string, len(tools))
