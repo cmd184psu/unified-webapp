@@ -131,6 +131,9 @@ func (e *Engine) advancePlan(ctx context.Context, p store.Project, ef model.Effo
 	if !ok {
 		return e.startEffortStage(ctx, p, ef.ID, rolePlanner, nil, "")
 	}
+	if isReading(last) {
+		return e.afterReading(ctx, p, ef, sess, last)
+	}
 	if IsInfra(last.Outcome) {
 		return e.retryPlanStage(ctx, p, ef, sess, last)
 	}
@@ -174,6 +177,11 @@ func (e *Engine) afterPlan(ctx context.Context, p store.Project, ef model.Effort
 		out, err := schema.Parse[schema.PlanOut](st.Parsed)
 		if err != nil {
 			return fmt.Errorf("stage %d: %w", st.ID, err)
+		}
+		if len(out.Questions) > 0 {
+			if reading, err := e.startReading(ctx, p, ef, sess); err != nil || reading {
+				return err
+			}
 		}
 		asked, err := e.askOwner(ctx, ef.ID, st, sess.start.FRDRevision, out.Questions)
 		if err != nil || asked {

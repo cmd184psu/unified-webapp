@@ -60,7 +60,7 @@ func (e *Engine) askOwner(ctx context.Context, effort int64, st model.Stage, rev
 	var qs []model.FRDQuestion
 	for _, a := range asked {
 		q := model.FRDQuestion{Kind: a.Kind, Problem: a.Problem, Lines: standingLines(f, a.Lines), Changes: a.Changes}
-		if !keptAsIs(settled, q) {
+		if !alreadyAsked(settled, q) {
 			qs = append(qs, q)
 		}
 	}
@@ -86,9 +86,14 @@ func standingLines(f model.FRD, quoted []model.QuotedLine) []model.QuotedLine {
 	return out
 }
 
-func keptAsIs(settled []model.FRDQuestion, q model.FRDQuestion) bool {
-	for _, s := range settled {
-		if s.State == store.QuestionLeft && len(s.Lines) > 0 && slices.Equal(s.Lines, q.Lines) {
+// alreadyAsked says a question is one the owner has: the same words about the same lines, or lines the
+// owner has said to leave as they are.
+func alreadyAsked(before []model.FRDQuestion, q model.FRDQuestion) bool {
+	for _, b := range before {
+		if len(b.Lines) == 0 || !slices.Equal(b.Lines, q.Lines) {
+			continue
+		}
+		if b.State == store.QuestionLeft || b.Problem == q.Problem {
 			return true
 		}
 	}

@@ -22,7 +22,7 @@ Do not check these again: every requirement has an entry in `tests`; every test 
 
 ## What you check
 
-First the requirements, alone. Would anyone building from them have to guess? Look for two lines that cannot both be true, a line two careful people would build in two ways, and something that must be decided and is not. Report each one in `questions`, with the lines copied word for word and new wording in `changes` (the full new text of each line that changes). The owner decides. Do not ask again about a point listed as settled.
+{{READ_REQUIREMENTS}}
 
 Then the plan, one requirement at a time:
 

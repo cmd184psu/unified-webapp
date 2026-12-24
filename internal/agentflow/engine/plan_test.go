@@ -209,14 +209,15 @@ func TestOwnersWordsBecomeWordingToAccept(t *testing.T) {
 	}
 }
 
-// Lines the owner keeps are not asked about again: the same question from the plan reviewer is dropped.
+// Lines the owner keeps are not asked about again: the same question from the plan reviewer is dropped,
+// while both read the requirements and when it reviews the plan.
 func TestKeptLinesAreNotAskedAboutAgain(t *testing.T) {
 	f := newPlanFix(t, false)
 	f.standardPool()
 	f.saveFRD(loanFRD)
 	again := strings.Replace(loanQuestion, `{"questions"`, `{"summary":"","issues":[],"questions"`, 1)
 	f.fake.Script("planner", runner.Step{Reply: loanQuestion}, runner.Step{Reply: loanPlan})
-	f.fake.Script("plan_reviewer", runner.Step{Reply: again})
+	f.fake.Script("plan_reviewer", runner.Step{Reply: again}, runner.Step{Reply: again})
 	f.plan()
 	f.answer(f.openQuestions(1)[0], QuestionAnswer{Keep: true, Text: "a week of grace"})
 	waitFor(t, "the run to start", func() bool { return f.eng.Runs().State(f.slug) == model.RunRunning })

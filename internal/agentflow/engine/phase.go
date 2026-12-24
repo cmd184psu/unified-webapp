@@ -85,6 +85,9 @@ func (e *Engine) planningPhase(ctx context.Context, effort int64) (Phase, error)
 		return "", err
 	}
 	if n := len(stages); n > 0 && stages[n-1].Role == rolePlanReviewer && stages[n-1].State != model.StageDone {
+		if isReading(stages[n-1]) {
+			return PhaseReading, nil
+		}
 		return PhaseReview, nil
 	}
 	if len(questions) == 0 && planned(stages) == 0 {

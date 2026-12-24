@@ -78,6 +78,8 @@ func (e *Engine) effortPromptText(ctx context.Context, st model.Stage, opensFile
 		return e.judgePrompt(ctx, st)
 	case rewordOf(st) != 0:
 		return e.rewordPrompt(ctx, st)
+	case isReading(st):
+		return e.readingPrompt(ctx, st)
 	}
 	return e.planPrompt(ctx, st, opensFiles)
 }
@@ -111,7 +113,12 @@ func (e *Engine) planPrompt(ctx context.Context, st model.Stage, opensFiles bool
 	if err != nil {
 		return "", err
 	}
+	reading, err := e.readingRules(ctx, st)
+	if err != nil {
+		return "", err
+	}
 	fill := map[string]string{
+		"{{READ_REQUIREMENTS}}": reading,
 		"{{FRD}}":               model.RequirementLines(f),
 		"{{SETTLED}}":           settled,
 		"{{REVISION_CONTEXT}}":  earlier,
