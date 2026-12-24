@@ -51,7 +51,7 @@ func newSeats(dataDir string, git *gitsvc.Service, st *store.Store) *seats {
 				if err != nil {
 					return nil
 				}
-				return seatProfiles(set.SeatProfiles)
+				return withOpeningLines(seatProfiles(set.SeatProfiles), set.OpeningLines)
 			},
 			// Debug mode keeps everything and records a trace of what was typed and shown on each queue seat.
 			Debug: func(ctx context.Context) bool {
@@ -63,7 +63,7 @@ func newSeats(dataDir string, git *gitsvc.Service, st *store.Store) *seats {
 			Board:    board,
 			// Store records refusal rests persistently so the Seats page and the
 			// engine see them and they survive a restart (FR4).
-			Store:    st,
+			Store: st,
 			// Typing into an owner's session is rationed: no two nudges within half a minute of each other,
 			// and at most twelve an hour to one session.
 			NudgeMinGap:    30 * time.Second,
@@ -117,6 +117,17 @@ func seatProfiles(text string) map[string]seat.Profile {
 		}
 	}
 	return out
+}
+
+// withOpeningLines gives every seat that is started by a line the owner's list (H17).
+func withOpeningLines(profiles map[string]seat.Profile, lines []string) map[string]seat.Profile {
+	for name, p := range profiles {
+		if p.QueueFile != "" {
+			p.NudgeTexts = lines
+			profiles[name] = p
+		}
+	}
+	return profiles
 }
 
 // seatBinDst is where a seat program's binary is bound read-only inside a bwrap sandbox.

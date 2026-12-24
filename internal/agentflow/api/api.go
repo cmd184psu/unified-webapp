@@ -188,6 +188,7 @@ func (a *API) Register(m muxer) {
 	a.registerStats(mux)
 	a.registerEfforts(mux)
 	a.registerWork(mux)
+	a.registerHomes(mux)
 	a.registerClean(mux)
 	mux.HandleFunc("/api/efforts/{id}/clean", a.cleanEffort)
 	mux.HandleFunc("POST /api/efforts/{id}/review-dry-spell", a.reviewDrySpellEffort)

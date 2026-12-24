@@ -27,6 +27,7 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
 	"cmd184psu/unified-webapp/internal/agentflow/schema"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 // The screens of a Freebuff seat, as they look on a live seat.
@@ -581,7 +582,7 @@ func TestStressRandomGlitchesAcrossManyStages(t *testing.T) {
 // isBuiltinNudge reports whether a typed line is one of the wordings a queue seat is nudged with when its
 // profile names none. A real seat reads any of them; the adapter rotates through them.
 func isBuiltinNudge(line string) bool {
-	for _, n := range builtinNudges {
+	for _, n := range store.DefaultOpeningLines {
 		if strings.HasPrefix(line, strings.Split(n, "{queue}")[0]) {
 			return true
 		}
@@ -592,7 +593,7 @@ func isBuiltinNudge(line string) bool {
 // firstBuiltinNudge is the index of the earliest built-in nudge wording in log, or -1.
 func firstBuiltinNudge(log string) int {
 	first := -1
-	for _, n := range builtinNudges {
+	for _, n := range store.DefaultOpeningLines {
 		if i := strings.Index(log, strings.Split(n, "{queue}")[0]); i >= 0 && (first < 0 || i < first) {
 			first = i
 		}

@@ -1,0 +1,108 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"cmd184psu/unified-webapp/internal/agentflow/engine"
+	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
+)
+
+// homesFlow is a service with two homes of two seats each; only home-1 has a sign-in.
+func homesFlow(t *testing.T) *flow {
+	t.Helper()
+	f := newFlow(t, envOpt{widthZero: true})
+	root := t.TempDir()
+	ctx := context.Background()
+	st := f.st
+	profiles := `{"p1":{"home":"home-1"},"p2":{"home":"home-2"}}`
+	if err := st.UpdateSettings(ctx, "t", map[string]string{"seat_profiles": profiles, "seat_mux": "termsvc:" + filepath.Join(root, "termd.sock")}); err != nil {
+		t.Fatal(err)
+	}
+	login := filepath.Join(root, "homes", "home-1", ".config", "manicode")
+	if err := os.MkdirAll(login, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(login, "credentials.json"), []byte(`{"default":{"email":"one@example.com"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake := &mux.Fake{}
+	t.Cleanup(fake.KillAll)
+	sm := &SeatManager{Store: st, Mux: func(context.Context) (mux.Multiplexer, error) { return fake, nil }, Actor: "t"}
+	f.api.deps.SeatManager = sm
+	for _, name := range []string{"1a", "1b", "2a", "2b"} {
+		if err := st.CreateBackend(ctx, "t", store.Backend{Name: "b-fb-" + name, APIType: "freebuff_seat", Slots: 1, Models: []store.BackendModel{{Model: "m"}}}); err != nil {
+			t.Fatal(err)
+		}
+		seat := store.Seat{Callsign: "fb-" + name, Provider: "freebuff", Command: []string{"/bin/sleep", "30"}, Workdir: t.TempDir(),
+			Backend: "b-fb-" + name, Profile: "p" + name[:1], Session: "s" + name, DesiredState: "running"}
+		if _, err := sm.Create(ctx, "local", seat); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f
+}
+
+func TestHomesGroupTheSeatsOfOneAccount(t *testing.T) {
+	f := homesFlow(t)
+	view := decode[HomesView](t, f.ok("GET", "/api/homes", nil, http.StatusOK))
+	if len(view.Homes) != 2 || len(view.Homes[0].Seats) != 2 {
+		t.Fatalf("homes = %+v, want two with two seats each", view.Homes)
+	}
+	if h := view.Homes[0]; h.Name != "home-1" || h.State != HomeReady || h.Account != "one@example.com" {
+		t.Errorf("first home = %+v", h)
+	}
+	if h := view.Homes[1]; h.State != HomeSignedOut {
+		t.Errorf("a home without a sign-in = %+v", h)
+	}
+	board := decode[engine.WorkBoard](t, f.ok("GET", "/api/work", nil, http.StatusOK))
+	if len(board.Needs) != 1 || board.Needs[0].Kind != engine.NeedSeat || board.Needs[0].Message != "Home 2 needs you to sign in." {
+		t.Errorf("needs = %+v, want the sign-in of home 2", board.Needs)
+	}
+
+	view = decode[HomesView](t, f.ok("PUT", "/api/homes/home-2", map[string]any{"on": false}, http.StatusOK))
+	if view.Homes[1].State != HomeOff {
+		t.Errorf("a home that was switched off = %+v", view.Homes[1])
+	}
+	board = decode[engine.WorkBoard](t, f.ok("GET", "/api/work", nil, http.StatusOK))
+	if len(board.Needs) != 0 {
+		t.Errorf("a home that is off needs nobody: %+v", board.Needs)
+	}
+	view = decode[HomesView](t, f.ok("PUT", "/api/homes/home-2", map[string]any{"on": true}, http.StatusOK))
+	if view.Homes[1].State != HomeSignedOut {
+		t.Errorf("a home that was switched on again = %+v", view.Homes[1])
+	}
+	f.ok("PUT", "/api/homes/home-9", map[string]any{"on": true}, http.StatusNotFound)
+}
+
+func TestARestingSeatRestsItsHome(t *testing.T) {
+	f := homesFlow(t)
+	until := time.Now().Add(time.Hour).Truncate(time.Millisecond)
+	if _, err := f.st.RestSeat(context.Background(), "b-fb-1a", "m", "refused", 3, time.Now(), until); err != nil {
+		t.Fatal(err)
+	}
+	h := decode[HomesView](t, f.ok("GET", "/api/homes", nil, http.StatusOK)).Homes[0]
+	if h.State != HomeResting || h.Strikes != 3 || h.Until != until.UnixMilli() {
+		t.Errorf("home = %+v, want it resting until %d with 3 strikes", h, until.UnixMilli())
+	}
+}
+
+func TestAnotherAccountInAHomeIsCalledOut(t *testing.T) {
+	f := homesFlow(t)
+	view := decode[HomesView](t, f.ok("PUT", "/api/homes/home-1", map[string]any{"account": "own@example.com"}, http.StatusOK))
+	if h := view.Homes[0]; h.Account != "own@example.com" || h.SignedIn != "one@example.com" {
+		t.Fatalf("home = %+v, want its own account and who is signed in", h)
+	}
+	view = decode[HomesView](t, f.ok("PUT", "/api/homes/home-1", map[string]any{"account": "one@example.com"}, http.StatusOK))
+	if h := view.Homes[0]; h.Account != h.SignedIn {
+		t.Errorf("home = %+v, want the owner's acceptance of the account", h)
+	}
+	if h := view.Homes[0]; h.State != HomeReady || len(h.Seats) != 2 {
+		t.Errorf("a change of account must not switch the home: %+v", h)
+	}
+}

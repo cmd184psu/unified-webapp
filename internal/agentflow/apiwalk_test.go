@@ -318,6 +318,8 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("GET", base+"/plan", "", 200)
 	// The Projects page and the build screen.
 	ok("GET", "/api/work", "", 200)
+	ok("GET", "/api/homes", "", 200)
+	ok("PUT", "/api/homes/none", `{"on":true}`, 404)
 	ok("PUT", "/api/work/order", `{"efforts":[`+id+`]}`, 200)
 	ok("GET", base+"/build", "", 200)
 	ok("GET", base+"/log", "", 200)

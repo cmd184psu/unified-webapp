@@ -71,6 +71,15 @@ func readFile(t *testing.T, p string) string {
 	return string(b)
 }
 
+// anyOpeningLine is a pattern for the built-in lines a job starts with, up to the path of the task file.
+func anyOpeningLine() string {
+	var starts []string
+	for _, line := range store.DefaultOpeningLines {
+		starts = append(starts, regexp.QuoteMeta(strings.Split(line, "{queue}")[0]))
+	}
+	return "(?:" + strings.Join(starts, "|") + ")"
+}
+
 func TestQueueSeatIsNudgedAndReports(t *testing.T) {
 	a, fm, queue := queueSeat(t, "react")
 	req := queueReq(t, "worker")
@@ -84,7 +93,7 @@ func TestQueueSeatIsNudgedAndReports(t *testing.T) {
 	}
 	st, _ := readQueueState(req.StageDir)
 	typed := strings.Join(fm.TypedInto(ownerSession), "|")
-	want := regexp.MustCompile(`^do this task: ` + regexp.QuoteMeta(st.TaskFile+" "+st.Result) + `\|<Enter>\|<Enter>$`)
+	want := regexp.MustCompile(`^` + anyOpeningLine() + regexp.QuoteMeta(st.TaskFile+" "+st.Result) + `\|<Enter>\|<Enter>$`)
 	if !want.MatchString(typed) {
 		t.Fatalf("nudge missing RESULT.json path")
 	}
@@ -158,7 +167,7 @@ func TestADeafQueueSeatIsNudgedThreeTimesThenNeedsAttention(t *testing.T) {
 	time.Sleep(300 * time.Millisecond) // more than one nudge wait: no fourth nudge
 	st, _ := readQueueState(req.StageDir)
 	named := regexp.QuoteMeta(st.TaskFile + " " + st.Result)
-	want := regexp.MustCompile(`^do this task: ` + named + `\|<Enter>\|<Enter>\|can you do this task\? ` + named + `\|<Enter>\|<Enter>\|please take a look at ` + named + `\|<Enter>\|<Enter>$`)
+	want := regexp.MustCompile(`^(` + anyOpeningLine() + named + `\|<Enter>\|<Enter>\|?){3}$`)
 	if got := strings.Join(fm.TypedInto(ownerSession), "|"); !want.MatchString(got) {
 		t.Fatalf("unexpected nudge sequence: %q", got)
 	}
@@ -348,7 +357,7 @@ func TestQueueNudgeVariesAndNeverRepeatsTheSameText(t *testing.T) {
 	prof := Profile{QueueFile: "/q/fb-1.md", NudgeTexts: []string{"Stage {stage}: read {queue}.", "Please open {queue} (task {stage}).", "Work is waiting in {queue} for stage {stage}."}}
 	seen := map[string]bool{}
 	for stage := int64(10); stage < 16; stage++ {
-		got := a.queueNudge(prof, stage, 0, "fb-1").NudgeText
+		got := a.queueNudge(prof, stage, "fb-1").NudgeText
 		if strings.Contains(got, "{") || !strings.Contains(got, "/q/fb-1.md") || !strings.Contains(got, fmt.Sprint(stage)) {
 			t.Fatalf("placeholders not filled: %q", got)
 		}
@@ -359,13 +368,13 @@ func TestQueueNudgeVariesAndNeverRepeatsTheSameText(t *testing.T) {
 	}
 	// A single wording asked for twice in a row still comes out different the second time.
 	one := Profile{NudgeText: "check the file"}
-	first := a.queueNudge(one, 1, 0, "fb-2").NudgeText
-	second := a.queueNudge(one, 1, 0, "fb-2").NudgeText
+	first := a.queueNudge(one, 1, "fb-2").NudgeText
+	second := a.queueNudge(one, 1, "fb-2").NudgeText
 	if first == second {
 		t.Fatalf("the same exact text was typed twice: %q", first)
 	}
 	// Another session may use the same text as the first one did.
-	if other := a.queueNudge(one, 1, 0, "fb-3").NudgeText; other != first {
+	if other := a.queueNudge(one, 1, "fb-3").NudgeText; other != first {
 		t.Fatalf("sessions are independent: %q vs %q", other, first)
 	}
 }
@@ -487,6 +496,8 @@ func TestQueueSeatPrintedResultWithoutFileNamesTheResultPath(t *testing.T) {
 func TestEngagedButSilentSeatIsNudgedAgain(t *testing.T) {
 	a, fm, queue := queueSeat(t, "react")
 	a.EngagedStall = 100 * time.Millisecond
+	// The seat had the second line last, so it gets the first one now.
+	a.NudgeLoad = func() ([]byte, error) { return []byte(`{"lines":{"` + ownerSession + `":"check your queue {queue}"}}`), nil }
 	a.Profiles = func(context.Context) map[string]Profile {
 		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
 			// The fake seat answers "got: ..." (a screen change, no work) to the first and acts on the second.
@@ -617,7 +628,7 @@ func TestNudgeMemorySurvivesARestart(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		// a fresh adapter each time, as after each restart, asking again for the very same stage and attempt
 		a := newAdapter()
-		got := a.queueNudge(prof, 6077, 0, "fb-1").NudgeText
+		got := a.queueNudge(prof, 6077, "fb-1").NudgeText
 		if got == prev {
 			t.Fatalf("restart %d typed the same text twice in a row: %q", i, got)
 		}
@@ -733,7 +744,7 @@ func TestQueueSeatResetOnContextUseOverLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := filepath.Join(t.TempDir(), "q.sh")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'owner seat idle'\necho 'context: 90%'\nwhile read -r line; do\n  [ -z \"$line\" ] && continue\n  named=$(printf '%s\\n' \"$line\" | sed -n 's/^[^/]*\\(\\/[^ ]*TASK-[^ ]*\\.md\\).*/\\1/p'); [ -n \"$named\" ] && task=$named\n  case \"$line\" in\n  \"do this task:\"*)\n    result=$(sed -n 's/.*write the file `\\(.*RESULT\\.json\\)`.*/\\1/p' \"$task\" | head -1)\n    word=$(sed -n 's/.*Check word: `\\([^`]*\\)`.*/\\1/p' \"$task\" | head -1)\n    printf '{\"status\":\"done\",\"summary\":\"queue task done\",\"end_marker\":\"%s\"}' \"$word\" > \"$result\"\n    ;;\n  *) echo \"got: $line\" ;;\n  esac\ndone\n"), 0o700); err != nil {
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'owner seat idle'\necho 'context: 90%'\nwhile read -r line; do\n  [ -z \"$line\" ] && continue\n  named=$(printf '%s\\n' \"$line\" | sed -n 's/^[^/]*\\(\\/[^ ]*TASK-[^ ]*\\.md\\).*/\\1/p'); [ -n \"$named\" ] && task=$named\n  case \"$line\" in\n  *TASK-*)\n    result=$(sed -n 's/.*write the file `\\(.*RESULT\\.json\\)`.*/\\1/p' \"$task\" | head -1)\n    word=$(sed -n 's/.*Check word: `\\([^`]*\\)`.*/\\1/p' \"$task\" | head -1)\n    printf '{\"status\":\"done\",\"summary\":\"queue task done\",\"end_marker\":\"%s\"}' \"$word\" > \"$result\"\n    ;;\n  *) echo \"got: $line\" ;;\n  esac\ndone\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := fm.Create(context.Background(), mux.Spec{Name: ownerSession, Argv: []string{"/bin/sh", script},
@@ -1549,7 +1560,7 @@ func TestQueueSeatRecoversARefusedMessageWithoutRestarting(t *testing.T) {
 		t.Fatalf("the seat was not told to continue: %s", typed)
 	}
 	// The one /new is the ordinary reset before a stage starts; none may follow the error.
-	if i := strings.Index(typed, "continue"); i < 0 || strings.Contains(typed[:i][strings.Index(typed, "do this task"):], "/new") || strings.Contains(typed[i:], "/new") {
+	if i := strings.Index(typed, "continue"); i < 0 || strings.Contains(typed[:i][regexp.MustCompile(anyOpeningLine()).FindStringIndex(typed)[0]:], "/new") || strings.Contains(typed[i:], "/new") {
 		t.Fatalf("a restart (/new) was typed after the error; the job must carry on in the same session: %s", typed)
 	}
 	var recovered, restarted bool
@@ -1593,7 +1604,7 @@ func TestQueueNudgeIsPlainAndNeverTwiceInARow(t *testing.T) {
 	stamp := regexp.MustCompile(`\d\d:\d\d|reminder`)
 	last := ""
 	for stage := int64(1); stage <= 12; stage++ {
-		got := a.queueNudge(prof, stage, 0, "fb-1").NudgeText
+		got := a.queueNudge(prof, stage, "fb-1").NudgeText
 		if stamp.MatchString(got) {
 			t.Fatalf("the nudge carries a clock or a counter: %q", got)
 		}
@@ -1605,7 +1616,7 @@ func TestQueueNudgeIsPlainAndNeverTwiceInARow(t *testing.T) {
 	// A profile with no wordings of its own rotates the built-in ones, also with no suffix.
 	last = ""
 	for stage := int64(1); stage <= 6; stage++ {
-		got := a.queueNudge(Profile{QueueFile: "/q/x.md"}, stage, 0, "fb-9").NudgeText
+		got := a.queueNudge(Profile{QueueFile: "/q/x.md"}, stage, "fb-9").NudgeText
 		if stamp.MatchString(got) || got == last {
 			t.Fatalf("built-in wording, stage %d: %q (last %q)", stage, got, last)
 		}
@@ -1659,11 +1670,11 @@ func TestQueueSeatTraceRecordsEverythingWhenDebugIsOn(t *testing.T) {
 		if kinds["typed"] == 0 || kinds["keys"] == 0 || kinds["screen"] == 0 || kinds["note"] == 0 {
 			t.Fatalf("the trace is missing a kind of record: %v", kinds)
 		}
-		want := strings.Split(DefaultNudgeText, "{queue}")[0] // the fake seat answers the built-in wording
-		if len(typed) == 0 || !strings.HasPrefix(typed[0], want) {
+		want := regexp.MustCompile("^" + anyOpeningLine()) // the fake seat answers the built-in lines
+		if len(typed) == 0 || !want.MatchString(typed[0]) {
 			t.Fatalf("the nudge text was not recorded in full: %q", typed)
 		}
-		if typedLog := strings.Join(fm.TypedInto(ownerSession), "|"); !strings.Contains(typedLog, want) {
+		if typedLog := strings.Join(fm.TypedInto(ownerSession), "|"); !want.MatchString(typedLog) {
 			t.Fatalf("the trace changed what was sent: %q", typedLog)
 		}
 		if !strings.Contains(strings.Join(notes, "\n"), "nudging:") {

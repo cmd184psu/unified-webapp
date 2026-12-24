@@ -31,6 +31,7 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/seatkit"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 // Queue-mode defaults.
@@ -239,16 +240,12 @@ func (a *Adapter) nudgeGap() time.Duration {
 	return 2 * time.Second
 }
 
-// builtinNudges are the wordings a queue seat gets when its profile names none. Each names the
-// file: a seat starts every task in a fresh chat and remembers no queue.
-var builtinNudges = [...]string{DefaultNudgeText, "can you do this task? {queue}", "please take a look at {queue}"}
-
 // QueueNudge rotates the built-in reminder while keeping explicit profile instructions verbatim.
 func QueueNudge(prof Profile, sent int) Profile {
 	if prof.NudgeText != "" {
 		return prof
 	}
-	prof.NudgeText = builtinNudges[sent%len(builtinNudges)]
+	prof.NudgeText = store.DefaultOpeningLines[sent%len(store.DefaultOpeningLines)]
 	return prof
 }
 
@@ -280,6 +277,7 @@ func seatBusy(prof Profile, screen string) bool {
 type nudgeMemory struct {
 	Loaded bool                   `json:"-"`
 	Texts  map[string][]string    `json:"texts"`
+	Lines  map[string]string      `json:"lines"` // the last opening line of each session and each home
 	At     map[string][]time.Time `json:"at"`
 	Any    time.Time              `json:"any"`
 }
@@ -298,6 +296,9 @@ func (a *Adapter) nudgeLoad() {
 	if a.nudgeState.At == nil {
 		a.nudgeState.At = map[string][]time.Time{}
 	}
+	if a.nudgeState.Lines == nil {
+		a.nudgeState.Lines = map[string]string{}
+	}
 	if a.NudgeLoad == nil {
 		return
 	}
@@ -309,6 +310,9 @@ func (a *Adapter) nudgeLoad() {
 			}
 			if m.At != nil {
 				a.nudgeState.At = m.At
+			}
+			if m.Lines != nil {
+				a.nudgeState.Lines = m.Lines
 			}
 			a.nudgeState.Any = m.Any
 		}
@@ -323,75 +327,6 @@ func (a *Adapter) nudgeSave() {
 	if b, err := json.Marshal(a.nudgeState); err == nil {
 		_ = a.NudgeSave(b)
 	}
-}
-
-// queueNudge is the nudge for one stage: a wording chosen from the profile's alternatives by stage and
-// attempt, with the queue file and stage id filled in. It never types the same text twice in a row into a
-// session: it prefers a wording the session has not had lately, else the one it had longest ago. The text is
-// plain on purpose, with no time of day or counter; only a profile with a single wording, asked twice in a
-// row, gets a "(reminder N)" tail, since nothing else can tell the two apart.
-func (a *Adapter) queueNudge(prof Profile, stage int64, sent int, session string) Profile {
-	var wordings []string // in the order this stage and attempt would try them
-	switch n := len(prof.NudgeTexts); {
-	case n > 0:
-		for i := 0; i < n; i++ {
-			wordings = append(wordings, prof.NudgeTexts[(int(stage%int64(n))+sent+i)%n])
-		}
-	case prof.NudgeText == "":
-		for i := range builtinNudges {
-			wordings = append(wordings, builtinNudges[(sent+i)%len(builtinNudges)])
-		}
-	default:
-		wordings = []string{prof.NudgeText}
-	}
-	// Every nudge names the task file: nothing else tells the seat where its task is.
-	for i := range wordings {
-		if !strings.Contains(wordings[i], "{queue}") {
-			wordings[i] += ", it's in {queue}"
-		}
-	}
-	fill := strings.NewReplacer("{queue}", prof.QueueFile, "{stage}", fmt.Sprint(stage))
-	a.nudgeMu.Lock()
-	defer a.nudgeMu.Unlock()
-	a.nudgeLoad()
-	recent := a.nudgeState.Texts[session]
-	last := ""
-	if len(recent) > 0 {
-		last = recent[len(recent)-1]
-	}
-	age := func(t string) int { // index in recent (newest last); -1: not typed lately
-		for i := len(recent) - 1; i >= 0; i-- {
-			if recent[i] == t {
-				return i
-			}
-		}
-		return -1
-	}
-	text, best := "", len(recent)+1
-	for _, w := range wordings {
-		t := strings.TrimSpace(fill.Replace(w))
-		if t == last {
-			continue
-		}
-		if g := age(t); g < best {
-			text, best = t, g
-		}
-	}
-	if text == "" { // one wording only, and it was the last thing typed
-		base := strings.TrimSpace(fill.Replace(wordings[0]))
-		text = base
-		for i := 1; age(text) >= 0; i++ {
-			text = fmt.Sprintf("%s (reminder %d)", base, i)
-		}
-	}
-	recent = append(recent, text)
-	if len(recent) > nudgeTextsKept {
-		recent = recent[len(recent)-nudgeTextsKept:]
-	}
-	a.nudgeState.Texts[session] = recent
-	a.nudgeSave()
-	prof.NudgeText = text
-	return prof
 }
 
 // nudgeAllowed says whether a nudge to session may go now: not sooner than NudgeMinGap after the last nudge to any
@@ -1078,7 +1013,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				break // rate limited: the next poll tries again
 			}
 			traceNote(m, fmt.Sprintf("nudging: screen state %v, not busy, %d nudge(s) so far, last nudge %s ago, engaged=%v", screenState, st.Nudges, a.now().Sub(st.LastNudge).Round(time.Second), st.Engaged))
-			if err := a.nudge(ctx, m, st.Session, nudgeWithResult(a.queueNudge(prof, stage, st.Nudges, st.Session), st.Result)); err != nil {
+			if err := a.nudge(ctx, m, st.Session, nudgeWithResult(a.queueNudge(prof, stage, st.Session), st.Result)); err != nil {
 				if ctx.Err() != nil {
 					return a.queueStopped(ctx, req.StageDir)
 				}

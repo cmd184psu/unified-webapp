@@ -228,7 +228,7 @@ func (a *Adapter) restartEndedSession(ctx context.Context, m mux.Multiplexer, se
 	if s, err := m.Capture(ctx, session, 200); err == nil {
 		base = endedCount(prof, s)
 	}
-	if err := a.nudge(ctx, m, session, nudgeWithResult(a.queueNudge(prof, stage, 0, session), result)); err != nil {
+	if err := a.nudge(ctx, m, session, nudgeWithResult(a.queueNudge(prof, stage, session), result)); err != nil {
 		return base, err
 	}
 	a.noteNudge(session)
@@ -319,7 +319,7 @@ func (a *Adapter) retryReleasedSession(ctx context.Context, m mux.Multiplexer, s
 			return nil
 		}
 	}
-	if err := a.nudge(ctx, m, session, nudgeWithResult(a.queueNudge(prof, stage, 0, session), result)); err != nil {
+	if err := a.nudge(ctx, m, session, nudgeWithResult(a.queueNudge(prof, stage, session), result)); err != nil {
 		return err
 	}
 	a.noteNudge(session)

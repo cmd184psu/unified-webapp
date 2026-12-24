@@ -35,7 +35,7 @@ while read -r line; do
       continue
     fi
     case "$line" in
-    "do this task:"*|"can you do this task?"*|"please take a look at"*|"check your queue"*)
+    "do this task:"*|"can you do this task?"*|"please take a look at"*|"could you work through"*|"have a go at"*|"check your queue"*)
       if [ "$died" = 0 ]; then died=1; dead=1; echo "This session was released. Enter: retry"; continue; fi
       [ "$dead" = 1 ] && continue ;;
     *) continue ;;
@@ -46,7 +46,7 @@ while read -r line; do
     # refused: the first nudge gets an error but the session lives on; it ignores everything until it is
     # told to continue, then carries on with the job it already has (no /new, no new nudge needed).
     case "$line" in
-    "do this task:"*|"can you do this task?"*|"please take a look at"*|"check your queue"*)
+    "do this task:"*|"can you do this task?"*|"please take a look at"*|"could you work through"*|"have a go at"*|"check your queue"*)
       if [ "$died" = 0 ]; then died=1; dead=1; echo "Error"; echo "Your session ended before this request started. Send your message again to start a new one."; continue; fi ;;
     continue) if [ "$dead" = 1 ]; then dead=0; line="do this task: again"; else continue; fi ;;
     *) continue ;;
@@ -55,7 +55,7 @@ while read -r line; do
   if [ "$QSEAT_MODE" = ended ]; then
     case "$line" in
     "/new") if [ "$dead" = 1 ]; then dead=0; echo "owner seat idle"; fi; continue ;;
-    "do this task:"*|"can you do this task?"*|"please take a look at"*|"check your queue"*)
+    "do this task:"*|"can you do this task?"*|"please take a look at"*|"could you work through"*|"have a go at"*|"check your queue"*)
       if [ "$died" = 0 ]; then died=1; dead=1; echo "Error: Your free session ended, so the agent stopped here. Send a message to start a new session and continue."; continue; fi
       [ "$dead" = 1 ] && continue ;;
     *) continue ;;
@@ -66,7 +66,7 @@ while read -r line; do
   badresult)
     # badresult: go on working, and answer the task and its correction with an unreadable report.
     case "$line" in
-    "do this task:"*|"can you do this task?"*|"please take a look at"*|"check your queue"*) result=$(sed -n 's/.*write the file `\(.*RESULT\.json\)`.*/\1/p' "$task" | head -1) ;;
+    "do this task:"*|"can you do this task?"*|"please take a look at"*|"could you work through"*|"have a go at"*|"check your queue"*) result=$(sed -n 's/.*write the file `\(.*RESULT\.json\)`.*/\1/p' "$task" | head -1) ;;
     "agentflow "*) ;;
     *) continue ;;
     esac
@@ -76,16 +76,16 @@ while read -r line; do
   takes|takes-busy)
     # takes: react to the nudge, then sit idle without ever writing a result. takes-busy: go on working.
     after="owner seat idle"; [ "$QSEAT_MODE" = takes-busy ] && after="agent working..."
-    case "$line" in "do this task:"*|"can you do this task?"*|"please take a look at"*|"check your queue"*) echo "reading the queue"; echo "$after" ;; esac
+    case "$line" in "do this task:"*|"can you do this task?"*|"please take a look at"*|"could you work through"*|"have a go at"*|"check your queue"*) echo "reading the queue"; echo "$after" ;; esac
     continue
     ;;
   working)
-    case "$line" in "do this task:"*|"can you do this task?"*|"please take a look at"*|"check your queue"*) echo "agent working..." ;; esac
+    case "$line" in "do this task:"*|"can you do this task?"*|"please take a look at"*|"could you work through"*|"have a go at"*|"check your queue"*) echo "agent working..." ;; esac
     continue
     ;;
   esac
   case "$line" in
-  "do this task:"*|"can you do this task?"*|"please take a look at"*|"check your queue"*)
+  "do this task:"*|"can you do this task?"*|"please take a look at"*|"could you work through"*|"have a go at"*|"check your queue"*)
     echo "reading the queue"
     result=$(sed -n 's/.*write the file `\(.*RESULT\.json\)`.*/\1/p' "$task" | head -1)
     word=$(sed -n 's/.*Check word: `\([^`]*\)`.*/\1/p' "$task" | head -1)

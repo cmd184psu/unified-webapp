@@ -26,6 +26,12 @@ func (a *API) getWork(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	homes, err := a.homeNeeds(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	board.Needs = append(board.Needs, homes...)
 	writeJSON(w, http.StatusOK, board)
 }
 

@@ -127,6 +127,48 @@ export interface FrdDocument {
   requirements?: FrdLine[];
 }
 
+/** SeatJob is the work a seat is doing now. */
+export interface SeatJob {
+  stage: number;
+  project: string;
+  effort: number;
+  task?: string;
+  name?: string;
+  role: string;
+  last_output: number;
+}
+
+export interface HomeSeat {
+  callsign: string;
+  open: boolean;
+  job?: SeatJob;
+}
+
+export type HomeState = 'ready' | 'off' | 'signed_out' | 'resting';
+
+/** Home is one account with the seats that share it. */
+export interface Home {
+  name: string;
+  title: string;
+  account: string;
+  signed_in: string;
+  state: HomeState;
+  until?: number;
+  strikes?: number;
+  seats: HomeSeat[];
+}
+
+export interface HomesView {
+  homes: Home[];
+  terminals: HomeSeat[];
+}
+
+export interface SignIn {
+  state: 'waiting' | 'signed_in' | 'failed' | 'none';
+  url?: string;
+  email?: string;
+}
+
 function effortPath(project: string, effort: number): string {
   return `/api/projects/${encodeURIComponent(project)}/efforts/${effort}`;
 }
@@ -134,6 +176,19 @@ function effortPath(project: string, effort: number): string {
 export const workApi = {
   work(): Promise<WorkBoard> {
     return apiFetch('/api/work', { quiet: true });
+  },
+  homes(): Promise<HomesView> {
+    return apiFetch('/api/homes', { quiet: true });
+  },
+  switchHome(name: string, on: boolean): Promise<HomesView> {
+    return apiFetch(`/api/homes/${encodeURIComponent(name)}`, { method: 'PUT', body: { on } });
+  },
+  setAccount(name: string, account: string): Promise<HomesView> {
+    return apiFetch(`/api/homes/${encodeURIComponent(name)}`, { method: 'PUT', body: { account } });
+  },
+  /** signIn starts a sign-in on a seat of the home, or with poll asks how the one that is going stands. */
+  signIn(seat: string, poll: boolean): Promise<SignIn> {
+    return apiFetch(`/api/seats/managed/${encodeURIComponent(seat)}/login`, { method: 'POST', body: { poll }, quiet: poll });
   },
   setOrder(efforts: number[]): Promise<WorkBoard> {
     return apiFetch('/api/work/order', { method: 'PUT', body: { efforts } });

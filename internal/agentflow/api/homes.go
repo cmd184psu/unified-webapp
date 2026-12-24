@@ -1,0 +1,250 @@
+package api
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"cmd184psu/unified-webapp/internal/agentflow/engine"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
+)
+
+// The Seats page. A home is one account's sign-in with the seats that share it (H1): it is switched on and
+// off, signed in and rested as a whole.
+
+// HomeState is what a home can do now.
+type HomeState string
+
+const (
+	HomeReady     HomeState = "ready"
+	HomeOff       HomeState = "off"
+	HomeSignedOut HomeState = "signed_out"
+	HomeResting   HomeState = "resting"
+)
+
+// Home is one account with its seats.
+type Home struct {
+	Name     string     `json:"name"`
+	Title    string     `json:"title"`
+	Account  string     `json:"account"`   // the account that belongs to it
+	SignedIn string     `json:"signed_in"` // the account it is signed in with, empty for none
+	State    HomeState  `json:"state"`
+	Until    int64      `json:"until,omitempty"` // when a resting home comes back, Unix ms
+	Strikes  int        `json:"strikes,omitempty"`
+	Seats    []HomeSeat `json:"seats"`
+}
+
+// HomeSeat is one terminal of a home, with the work it is doing.
+type HomeSeat struct {
+	Callsign string          `json:"callsign"`
+	Open     bool            `json:"open"` // its terminal exists
+	Job      *engine.SeatJob `json:"job,omitempty"`
+	backend  string
+}
+
+// HomesView is everything the Seats page shows.
+type HomesView struct {
+	Homes []Home `json:"homes"`
+	// Terminals are the owner's own, which AF gives no work.
+	Terminals []HomeSeat `json:"terminals"`
+}
+
+func (a *API) registerHomes(mux muxer) {
+	mux.HandleFunc("GET /api/homes", a.getHomes)
+	mux.HandleFunc("PUT /api/homes/{name}", a.putHome)
+}
+
+func (a *API) getHomes(w http.ResponseWriter, r *http.Request) {
+	view, err := a.homes(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+// putHome switches a home on or off, or says which account belongs to it. Switching it off puts the work of
+// its seats back in the queue (H20).
+func (a *API) putHome(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		On      *bool   `json:"on"`
+		Account *string `json:"account"`
+	}
+	if !decodeBody(w, r, &body, false) {
+		return
+	}
+	home, err := a.homeNamed(r.Context(), r.PathValue("name"))
+	if err == nil && body.On != nil {
+		err = a.switchHome(r.Context(), actorOf(r), home, *body.On)
+	}
+	if err == nil && body.Account != nil {
+		err = a.setHomeAccount(r.Context(), actorOf(r), home.Name, *body.Account)
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	a.emit("state.changed", nil)
+	a.getHomes(w, r)
+}
+
+func (a *API) homeNamed(ctx context.Context, name string) (Home, error) {
+	view, err := a.homes(ctx)
+	if err != nil {
+		return Home{}, err
+	}
+	for _, h := range view.Homes {
+		if h.Name == name {
+			return h, nil
+		}
+	}
+	return Home{}, fmt.Errorf("home %s: %w", name, store.ErrNotFound)
+}
+
+func (a *API) setHomeAccount(ctx context.Context, actor, home, account string) error {
+	set, err := a.deps.Store.GetSettings(ctx)
+	if err != nil {
+		return err
+	}
+	key, text := set.WithHomeAccount(home, account)
+	return a.deps.Store.UpdateSettings(ctx, actor, map[string]string{key: text})
+}
+
+func (a *API) switchHome(ctx context.Context, actor string, home Home, on bool) error {
+	for _, seat := range home.Seats {
+		b, err := a.deps.Store.GetBackend(ctx, seat.backend)
+		if err != nil {
+			return err
+		}
+		if b.Retired != on {
+			continue // it is that way already
+		}
+		if on {
+			err = a.deps.Engine.EnableBackend(ctx, actor, seat.backend)
+		} else {
+			_, err = a.deps.Engine.RetireBackend(ctx, actor, seat.backend, engine.RetireOptions{CancelRunning: true})
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// homes reads the seats and puts each with its home, in the order of their names.
+func (a *API) homes(ctx context.Context) (HomesView, error) {
+	view := HomesView{Homes: []Home{}, Terminals: []HomeSeat{}}
+	sm := a.managedSeatManager()
+	if sm == nil {
+		return view, nil
+	}
+	seats, err := sm.List(ctx, "local")
+	if err != nil {
+		return view, err
+	}
+	set, err := a.deps.Store.GetSettings(ctx)
+	if err != nil {
+		return view, err
+	}
+	jobs, err := a.deps.Engine.SeatJobs(ctx)
+	if err != nil {
+		return view, err
+	}
+	byName := map[string]*Home{}
+	for _, s := range seats {
+		seat := HomeSeat{Callsign: s.Callsign, Open: s.State == "running", backend: s.Backend}
+		if job, ok := jobs[s.Backend]; ok {
+			seat.Job = &job
+		}
+		if !isFreebuffSeat(s.Seat) {
+			view.Terminals = append(view.Terminals, seat)
+			continue
+		}
+		name := sm.homeFor(ctx, s.Callsign)
+		if byName[name] == nil {
+			byName[name] = &Home{Name: name, Title: homeTitle(name), Account: cmp.Or(set.HomeAccounts[name], s.AccountEmail), SignedIn: s.AccountEmail}
+		}
+		byName[name].Seats = append(byName[name].Seats, seat)
+	}
+	for _, h := range byName {
+		if err := a.homeState(ctx, h); err != nil {
+			return view, err
+		}
+		view.Homes = append(view.Homes, *h)
+	}
+	slices.SortFunc(view.Homes, byHomeName)
+	return view, nil
+}
+
+func byHomeName(x, y Home) int { return cmp.Compare(x.Name, y.Name) }
+
+// homeTitle is a home's name as a person reads it: "home-2" is Home 2.
+func homeTitle(name string) string {
+	words := strings.ReplaceAll(name, "-", " ")
+	return strings.ToUpper(words[:1]) + words[1:]
+}
+
+// homeState finds out whether a home is on, signed in and rested.
+func (a *API) homeState(ctx context.Context, h *Home) error {
+	h.State = HomeOff
+	for _, seat := range h.Seats {
+		b, err := a.deps.Store.GetBackend(ctx, seat.backend)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if err == nil && !b.Retired {
+			h.State = HomeReady
+		}
+	}
+	if h.State == HomeOff {
+		return nil
+	}
+	if h.SignedIn == "" {
+		h.State = HomeSignedOut
+		return nil
+	}
+	return a.homeRest(ctx, h)
+}
+
+// homeRest marks a home that was refused work: one seat's refusal counts for the whole account.
+func (a *API) homeRest(ctx context.Context, h *Home) error {
+	rests, err := a.deps.Store.SeatRests(ctx)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UnixMilli()
+	for _, rest := range rests {
+		if rest.Until <= now || strings.HasPrefix(rest.Reason, "in use") || !slices.ContainsFunc(h.Seats, seatOf(rest.Backend).is) {
+			continue
+		}
+		h.State = HomeResting
+		h.Until = max(h.Until, rest.Until)
+		h.Strikes = max(h.Strikes, rest.Strike)
+	}
+	return nil
+}
+
+// seatOf names a backend, to find its seat in a list.
+type seatOf string
+
+func (b seatOf) is(s HomeSeat) bool { return s.backend == string(b) }
+
+// homeNeeds are the homes that are switched on and wait for the owner to sign in (U16).
+func (a *API) homeNeeds(ctx context.Context) ([]engine.Need, error) {
+	view, err := a.homes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []engine.Need
+	for _, h := range view.Homes {
+		if h.State == HomeSignedOut {
+			out = append(out, engine.Need{Kind: engine.NeedSeat, Message: h.Title + " needs you to sign in."})
+		}
+	}
+	return out, nil
+}

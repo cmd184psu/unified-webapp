@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -68,7 +69,7 @@ func TestQueueSeatOnRealTmux(t *testing.T) {
 	if w, err := schema.Parse[schema.WorkerOut](json.RawMessage(res.Final)); err != nil || w.Summary != "queue task done" {
 		t.Fatalf("%s %v", res.Final, err)
 	}
-	if screen, _ := tm.Capture(ctx, ownerSession, 0); !strings.Contains(screen, "do this task") || !strings.Contains(screen, "reading the queue") {
+	if screen, _ := tm.Capture(ctx, ownerSession, 0); !regexp.MustCompile(anyOpeningLine()).MatchString(screen) || !strings.Contains(screen, "reading the queue") {
 		t.Fatalf("screen:\n%s", screen)
 	}
 	if ok, _ := tm.Has(ctx, ownerSession); !ok {

@@ -78,6 +78,7 @@ func settingsView(s store.Settings) map[string]any {
 		"context_floor_tokens":  s.ContextFloor,
 		"backend_cooldown":      s.BackendCooldown.String(),
 		"browse_roots":          s.BrowseRoots,
+		"opening_lines":         s.OpeningLines,
 		"seat_mux":              s.SeatMux,
 		"seat_profiles":         s.SeatProfiles,
 		"notify_macos":          onOff(s.NotifyMacOS),
@@ -121,15 +122,8 @@ func (a *API) putSettings(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &body, false) {
 		return
 	}
-	// browse_roots is a list; the store keeps it as JSON text.
-	if raw, ok := body["browse_roots"]; ok {
-		var roots []string
-		if err := json.Unmarshal(raw, &roots); err != nil {
-			badRequest(w, "browse_roots", "browse_roots must be a list of absolute paths")
-			return
-		}
-		text, _ := json.Marshal(roots)
-		body["browse_roots"], _ = json.Marshal(string(text))
+	if !listAsText(w, body, "browse_roots", "must be a list of absolute paths") || !listAsText(w, body, "opening_lines", "must be a list of lines") {
+		return
 	}
 	patch, ok := flexStrings(w, body, "")
 	if !ok {
@@ -152,6 +146,22 @@ func (a *API) putSettings(w http.ResponseWriter, r *http.Request) {
 	a.applySettings(r.Context(), changed)
 	a.emit("settings.update", nil)
 	a.getSettings(w, r)
+}
+
+// listAsText turns a setting that is a list into the JSON text the store keeps.
+func listAsText(w http.ResponseWriter, body map[string]json.RawMessage, key, shape string) bool {
+	raw, ok := body[key]
+	if !ok {
+		return true
+	}
+	var items []string
+	if err := json.Unmarshal(raw, &items); err != nil {
+		badRequest(w, key, key+" "+shape)
+		return false
+	}
+	text, _ := json.Marshal(items)
+	body[key], _ = json.Marshal(string(text))
+	return true
 }
 
 // applySettings makes a saved patch take effect now. Limits, cooldown and

@@ -427,13 +427,8 @@ func TestSeatProfileDefaultCreateStoresQueueProfile(t *testing.T) {
 	if !strings.HasPrefix(prof.QueueFile, queueDir) || !strings.HasSuffix(prof.QueueFile, "fb-9.md") {
 		t.Fatalf("queue_file = %q, want under %s ending fb-9.md", prof.QueueFile, queueDir)
 	}
-	if len(prof.NudgeTexts) != 4 {
-		t.Fatalf("nudge_texts = %d, want 4", len(prof.NudgeTexts))
-	}
-	for _, text := range prof.NudgeTexts {
-		if !strings.Contains(text, "{queue}") || !strings.Contains(text, "{stage}") {
-			t.Fatalf("nudge text %q lacks a placeholder", text)
-		}
+	if len(prof.NudgeTexts) != 0 {
+		t.Fatalf("nudge_texts = %q, want none: the owner's list is used", prof.NudgeTexts)
 	}
 	if len(prof.BusyTexts) != 1 || prof.BusyTexts[0] != "working..." {
 		t.Fatalf("busy_texts = %v, want [working...]", prof.BusyTexts)
