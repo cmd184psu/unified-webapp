@@ -1,10 +1,12 @@
 package gitsvc
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -176,5 +178,24 @@ func TestMergeDropsDevLine(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(integ3.Path, "a.txt")); !os.IsNotExist(err) {
 		t.Fatalf("a.txt should be deleted after merge: %v", err)
+	}
+}
+
+// FilesAt lists what a commit holds, without a copy of it being checked out.
+func TestFilesAtListsTheFilesOfACommit(t *testing.T) {
+	repo := newRepo(t)
+	svc, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, repo, "static/naïve app.js", "x\n")
+	tgit(t, repo, "add", "-A")
+	tgit(t, repo, "commit", "-q", "-m", "page")
+	files, err := svc.FilesAt(context.Background(), repo, "HEAD")
+	if err != nil || !slices.Contains(files, "static/naïve app.js") {
+		t.Fatalf("files = %q (%v)", files, err)
+	}
+	if _, err := svc.FilesAt(context.Background(), repo, "no-such-branch"); err == nil {
+		t.Error("a branch that does not exist gave no error")
 	}
 }

@@ -23,7 +23,7 @@ let settings: Setting[] = [];
 
 function fakeFetch(path: string, init: { method?: string; body?: string }): Promise<unknown> {
   if (path === '/api/settings/all') return answer(200, { settings });
-  if (init.method !== 'PUT') return answer(200, { peers: [] });
+  if (init.method !== 'PUT') return answer(200, { peers: [], active: false, open_stages: 0, status: 'ok' });
   if (refuse) return answer(400, { error: refuse });
   const body = JSON.parse(init.body ?? '{}') as Record<string, unknown>;
   sent.push(body);
@@ -102,6 +102,19 @@ test('the search leaves the settings that hold the words, and hides empty groups
   page.handleEvent({ type: 'input', target: search } as unknown as Event);
   eq(hidden(host, 'max_attempts'), true);
   eq(hidden(host, 'stall_minutes'), false);
+  page.dispose();
+});
+
+test('the service part is on the page, and the search finds it too', async () => {
+  const { page, host } = await shown([setting({})]);
+  const service = byAttr(host, 'data-role', 'service')[0] as unknown as FakeEl & { hidden: boolean };
+  ok(service.textContent.includes('Hold everything'), 'it is drawn');
+  eq(service.hidden, false);
+  const search = byAttr(host, 'data-keep', 'find-setting')[0];
+  search.value = 'opencode';
+  page.handleEvent({ type: 'input', target: search } as unknown as Event);
+  eq(service.hidden, false);
+  eq(hidden(host, 'max_attempts'), true);
   page.dispose();
 });
 

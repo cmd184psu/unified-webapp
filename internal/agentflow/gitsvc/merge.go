@@ -453,14 +453,22 @@ func (s *Service) AbortMerge(ctx context.Context, repo, wt string) error {
 // ChangedFiles returns the paths changed between fromRef and toRef.
 func (s *Service) ChangedFiles(ctx context.Context, repo, fromRef, toRef string) ([]string, error) {
 	out, err := s.run(ctx, repo, "diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", fromRef, toRef)
-	if err != nil {
-		return nil, err
-	}
+	return splitPaths(out), err
+}
+
+// FilesAt returns the paths of all files a commit holds.
+func (s *Service) FilesAt(ctx context.Context, repo, ref string) ([]string, error) {
+	out, err := s.run(ctx, repo, "ls-tree", "-r", "-z", "--name-only", "--full-tree", ref)
+	return splitPaths(out), err
+}
+
+// splitPaths reads the paths git prints with -z.
+func splitPaths(out string) []string {
 	var paths []string
 	for _, p := range strings.Split(out, "\x00") {
 		if p != "" {
 			paths = append(paths, p)
 		}
 	}
-	return paths, nil
+	return paths
 }

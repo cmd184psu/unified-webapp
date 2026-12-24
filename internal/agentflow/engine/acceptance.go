@@ -283,8 +283,8 @@ func (e *Engine) afterFinalCheck(ctx context.Context, c finalCheck, last model.S
 // addGapTasks adds one task for each gap to the effort's queue.
 func (e *Engine) addGapTasks(ctx context.Context, c finalCheck, gaps []schema.Gap, detail map[string]any) error {
 	detail["round"], detail["gaps"] = c.round+1, gaps
-	defs := followUpTasks(c.round+1, gaps)
-	if err := e.deps.Store.AddTasks(ctx, SystemActor, c.ef.ID, e.AutoRiskTasks(ctx, defs), eventAcceptanceFound, detail); err != nil {
+	defs := e.gapTasks(ctx, c.proj, c.ef, "A", c.round+1, gaps)
+	if err := e.deps.Store.AddTasks(ctx, SystemActor, c.ef.ID, defs, eventAcceptanceFound, detail); err != nil {
 		return err
 	}
 	e.changed()
@@ -297,41 +297,6 @@ func gapSummary(gaps []schema.Gap) string {
 		parts[i] = g.Requirement + ": " + g.Problem
 	}
 	return strings.Join(parts, "; ")
-}
-
-// followUpTasks turns the gaps of one round into tasks, one after another so
-// that two fixes never edit the same file in parallel. The criterion names the
-// requirement, so the worker and the reviewer are shown its exact wording.
-func followUpTasks(round int, gaps []schema.Gap) []model.TaskDef {
-	return followUpTasksKeyed("A", round, gaps)
-}
-
-// followUpTasksKeyed is followUpTasks with the key prefix chosen by the caller:
-// A for acceptance gaps, R for release-review gaps.
-func followUpTasksKeyed(prefix string, round int, gaps []schema.Gap) []model.TaskDef {
-	defs := make([]model.TaskDef, len(gaps))
-	for i, g := range gaps {
-		d := model.TaskDef{
-			Key:   fmt.Sprintf("%s%d-%d", prefix, round, i+1),
-			Phase: acceptancePhase,
-			Title: "Close gap in " + g.Requirement + ": " + clip(g.Problem, 80),
-			Prompt: fmt.Sprintf("A check of the finished work against the approved requirements found a gap. Close it, and change nothing else: every other task is done and passed.\n\nRequirement: %s\n\nWhat is wrong: %s\n\nEvidence: %s\n\nWhat to change: %s\n\n"+
-				"Note: repairs add the asked behaviour only and remove rather than add variants, and wording gaps remove or rename. The follow-up text forbids variants.\n\n"+
-				"The engine builds, vets, formats-checks and tests the result itself after you finish; do not stop or ask for input because you cannot run those commands. If the files already meet the requirement, change nothing and say why in no_changes_reason.\n",
-				g.Requirement, g.Problem, g.Evidence, g.Fix),
-			Acceptance: []string{g.Requirement + ": the gap is closed: " + g.Problem},
-		}
-		for _, f := range g.Files {
-			if f = strings.TrimPrefix(strings.TrimSpace(f), "./"); f != "" && !strings.HasPrefix(f, "/") {
-				d.FilesTouched = append(d.FilesTouched, f)
-			}
-		}
-		if i > 0 {
-			d.DependsOn = []string{defs[i-1].Key}
-		}
-		defs[i] = d
-	}
-	return defs
 }
 
 // waitedOutcomes end a stage that only waited: for an account, a seat, or a restart of AF.

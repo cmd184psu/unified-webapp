@@ -154,7 +154,8 @@ const maxSeatBlock = 40 << 10
 
 // queueTask is the block written into the queue file: how to report, where to work, and the stage
 // prompt. How to report comes first because a seat's file reader cuts a long block off, and a seat
-// that never reads that section writes no result.
+// that never reads that section writes no result. The first words say that it is a job, because the line
+// that opened the session only points at the file (H17).
 func queueTask(req runner.Request, result string, sent ...int) (string, error) {
 	prompt := req.Message
 	if req.PromptPath != "" {
@@ -165,6 +166,7 @@ func queueTask(req runner.Request, result string, sent ...int) (string, error) {
 		prompt = string(b)
 	}
 	var b strings.Builder
+	b.WriteString("This is a job for you to do now, not a text to read. Do not ask whether to start: reading this file means you have been asked to do all of it, and nobody is there to answer.\n\n")
 	b.WriteString(BuildStageMessage(req, result, sent...))
 	b.WriteString("\n\n")
 	fmt.Fprintf(&b, "Write your result to the file `%s`: the task is not done until that file exists. ", result)

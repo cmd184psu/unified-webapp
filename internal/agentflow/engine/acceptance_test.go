@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/schema"
@@ -247,5 +248,31 @@ func TestFollowUpTasksForbidVariants(t *testing.T) {
 	rdefs := followUpTasksKeyed("R", 1, gaps)
 	if len(rdefs) != 1 || !strings.Contains(rdefs[0].Prompt, "forbids variants") {
 		t.Fatalf("release follow-up prompt missing variant ban: %+v", rdefs)
+	}
+}
+
+// T3: a gap task owns the tests that already cover the files it changes; otherwise it could not finish
+// without asking for them.
+func TestAGapTaskOwnsTheTestsOfItsFiles(t *testing.T) {
+	c := newChainRun(t, nil, []model.TaskDef{truceTask()})
+	for _, f := range []string{"static/app.js", "static/app.test.js", "static/other.test.js", "main.go"} {
+		if err := os.MkdirAll(filepath.Join(c.repo, filepath.Dir(f)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(c.repo, f), "x\n")
+	}
+	gitT(t, c.repo, "add", "-A")
+	gitT(t, c.repo, "commit", "-q", "-m", "the finished work")
+	gitT(t, c.repo, "branch", gitsvc.IntegrationBranch(effortName(c.effort), ""))
+	ch := c.askerChain(t)
+	defs := c.eng.gapTasks(context.Background(), ch.proj, ch.eff, "A", 1, []schema.Gap{
+		{Requirement: "8.1", Problem: "p", Fix: "f", Files: []string{"static/app.js", "main.go"}},
+		{Requirement: "8.2", Problem: "p", Fix: "f", Files: []string{"static/app.js", "static/app.test.js"}},
+	})
+	if got := strings.Join(defs[0].FilesTouched, ","); got != "static/app.js,main.go,static/app.test.js" {
+		t.Errorf("the first task owns %s", got)
+	}
+	if got := strings.Join(defs[1].FilesTouched, ","); got != "static/app.js,static/app.test.js" {
+		t.Errorf("the second task owns %s", got)
 	}
 }

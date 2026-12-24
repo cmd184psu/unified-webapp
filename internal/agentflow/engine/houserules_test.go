@@ -110,3 +110,29 @@ func TestAWorkerGetsTheOwnersHouseRules(t *testing.T) {
 		t.Error("the built-in rules were used, not the owner's")
 	}
 }
+
+// A writer reads its task once, in words: no field of the prompt's form is left unfilled.
+func TestAWorkersPromptHasNoEmptyFields(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []string{model.AttemptNormal, model.AttemptRepair} {
+		c := newChainRun(t, nil, []model.TaskDef{truceTask()})
+		att, err := c.st.StartAttempt(ctx, c.tasks[0].ID, kind, t.TempDir(), "m1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := c.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "worker", Backend: "gpu", Model: "m1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, err := c.eng.buildPrompt(ctx, st, c.slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i := strings.Index(text, "{{"); i >= 0 {
+			t.Errorf("%s: left unfilled: %.60s", kind, text[i:])
+		}
+		if n := strings.Count(text, "Port the truce into"); n != 1 {
+			t.Errorf("%s: the task is described %d times, want once", kind, n)
+		}
+	}
+}

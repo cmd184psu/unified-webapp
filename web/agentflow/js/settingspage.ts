@@ -47,12 +47,18 @@ export class SettingsPage extends Page {
     for (const name of groupsOf(this.settings)) groups.appendChild(this.group(name));
     replace(host, pageHead('All settings'), search, groups, this.service.host, this.peers.host);
     void this.peers.load();
-    void this.service.load();
+    void this.loadService();
+    this.filter();
+  }
+
+  /** loadService fills the part about the service. It comes later than the settings, so the search is made again. */
+  private async loadService(): Promise<void> {
+    await this.service.load();
     this.filter();
   }
 
   protected async press(action: string, el: HTMLElement): Promise<void> {
-    if (await this.service.press(action)) return;
+    if (await this.service.press(action)) return this.filter();
     const setting = this.named(el.getAttribute('data-setting') ?? '');
     if (!setting) return;
     if (action === 'default') return this.save(setting.key, setting.default);

@@ -37,3 +37,26 @@ func IsTestFile(p string) bool {
 	}
 	return false
 }
+
+// IsOwnTest reports whether test is the test of the file code: it has the same name and lies beside it or
+// in a folder for tests. The two belong to one task (T3).
+func IsOwnTest(test, code string) bool {
+	if !IsTestFile(test) || IsTestFile(code) || testedName(test) != testedName(code) {
+		return false
+	}
+	dir := path.Dir(path.Clean(test))
+	return dir == path.Dir(path.Clean(code)) || strings.Contains(strings.ToLower(path.Base(dir)), "test")
+}
+
+// testedName is a file's name without its ending and without what marks it as a test.
+func testedName(p string) string {
+	base := path.Base(p)
+	name := strings.TrimSuffix(base, path.Ext(base))
+	if !IsTestFile(p) {
+		return name
+	}
+	for _, mark := range []string{"_test", ".test", ".spec", "Tests", "Test"} {
+		name = strings.TrimSuffix(name, mark)
+	}
+	return strings.TrimPrefix(name, "test_")
+}

@@ -76,6 +76,45 @@ func TestAMissingFileBecomesAFollowUpTask(t *testing.T) {
 	}
 }
 
+const workerNeedsItsTest = `{"summary":"ported the truce","files_changed":["src/rules/truce.go"],"learnings":[],"needs_files":[{"path":"src/rules/truce_test.go","reason":"the test still expects the old truce"}]}`
+
+// T3: a file and its own test belong to one task. A worker that asks for the test of its file gets it and
+// carries on: as a task of its own the test could never pass before the file it covers is changed.
+func TestAWorkerGetsTheTestOfItsOwnFile(t *testing.T) {
+	c := newChainRun(t, nil, []model.TaskDef{truceTask()})
+	c.fake.Script("worker",
+		runner.Step{Reply: workerNeedsItsTest, Edit: writeAt("src/rules/truce.go", "package rules\n")},
+		runner.Step{Reply: workerOK, Edit: writeAt("src/rules/truce_test.go", "package rules\n")})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	c.run()
+	c.waitComplete()
+	c.nothingWaitsForThePerson(t)
+	tasks, err := c.st.ListTasks(context.Background(), c.effort)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks = %+v (%v), want no task for the test alone", tasks, err)
+	}
+	if got := strings.Join(tasks[0].FilesTouched, ","); got != "src/rules/truce.go,src/rules/truce_test.go" {
+		t.Errorf("the task owns %s", got)
+	}
+	if calls := c.fake.CallsFor("worker"); len(calls) != 2 || !strings.Contains(calls[1].Prompt, "truce_test.go") {
+		t.Errorf("worker calls = %d; the second try must be told that the test is its own", len(calls))
+	}
+}
+
+// T4: a test that another unfinished task will write is waited for, like any other file.
+func TestATestAnotherTaskOwnsIsWaitedFor(t *testing.T) {
+	ctx := context.Background()
+	owner := model.TaskDef{Key: "T006", Phase: "P", Title: "truce tests", Prompt: "Write them.", Acceptance: []string{"ok"}, FilesTouched: []string{"src/rules/truce_test.go"}}
+	c := newChainRun(t, nil, []model.TaskDef{truceTask(), owner})
+	if err := c.eng.waitForFile(ctx, c.askerChain(t), []schema.NeededFile{{Path: "src/rules/truce_test.go", Reason: "old test"}}); err != nil {
+		t.Fatal(err)
+	}
+	tasks, _ := c.st.ListTasks(ctx, c.effort)
+	if len(tasks) != 2 || strings.Join(tasks[0].DependsOn, ",") != "T006" || len(tasks[0].FilesTouched) != 1 {
+		t.Fatalf("tasks = %+v", tasks)
+	}
+}
+
 // T2: when a task that has not finished owns the file, the asker waits for that one and its owner is
 // told what is needed. No new task is made.
 func TestAFileAnotherTaskOwnsIsWaitedFor(t *testing.T) {

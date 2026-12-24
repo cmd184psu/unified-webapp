@@ -944,6 +944,21 @@ func TestQueueTaskUsesBuildStageMessage(t *testing.T) {
 	}
 }
 
+// The opening line only points at the task file ("please take a look at ..."), and a seat has taken that at
+// its word: it read the file and asked whether to go on. So the file itself says, first, that it is a job.
+func TestQueueTaskSaysFirstThatItIsAJob(t *testing.T) {
+	text, err := queueTask(runner.Request{Role: "worker", Workdir: "/w", Message: "Port the truce."}, "/q/RESULT.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(text, "This is a job for you to do now") {
+		t.Errorf("the task file starts with %.80q", text)
+	}
+	if !strings.Contains(text[:400], "Do not ask whether to start") {
+		t.Errorf("the seat is not told to start without asking: %.400q", text)
+	}
+}
+
 // How to report comes before the stage prompt, so a reader that cuts a long block off has seen it.
 func TestQueueTaskSaysWhereToWriteBeforeThePrompt(t *testing.T) {
 	req := seatReq(t, "reviewer")

@@ -69,9 +69,9 @@ func (e *Engine) releaseGapRepairs(ctx context.Context, p store.Project, ef mode
 	if len(gaps) > maxAcceptanceGaps {
 		gaps = gaps[:maxAcceptanceGaps]
 	}
-	defs := followUpTasksKeyed("R", round+1, gaps)
+	defs := e.gapTasks(ctx, p, ef, "R", round+1, gaps)
 	detail := map[string]any{"round": round + 1, "stage": reviewed.ID, "gaps": gaps}
-	if err := e.deps.Store.AddTasks(ctx, SystemActor, ef.ID, e.AutoRiskTasks(ctx, defs), eventReleaseGaps, detail); err != nil {
+	if err := e.deps.Store.AddTasks(ctx, SystemActor, ef.ID, defs, eventReleaseGaps, detail); err != nil {
 		return false, err
 	}
 	e.changed()

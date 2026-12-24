@@ -24,3 +24,26 @@ func TestIsTestFile(t *testing.T) {
 		}
 	}
 }
+
+// T3: a file's own test is the one beside it, or in a test folder, with the same name.
+func TestIsOwnTest(t *testing.T) {
+	cases := []struct {
+		test, code string
+		want       bool
+	}{
+		{"static/app.test.js", "static/app.js", true},
+		{"static/index.test.js", "static/index.html", true},
+		{"rules/truce_test.go", "rules/truce.go", true},
+		{"pkg/test_loans.py", "pkg/loans.py", true},
+		{"tests/test_loans.py", "pkg/loans.py", true},
+		{"static/app.test.js", "static/index.html", false},
+		{"other/app.test.js", "static/app.js", false},
+		{"rules/truce.go", "rules/truce.go", false},
+		{"rules/truce_test.go", "rules/truce_test.go", false},
+	}
+	for _, c := range cases {
+		if got := IsOwnTest(c.test, c.code); got != c.want {
+			t.Errorf("IsOwnTest(%s, %s) = %v, want %v", c.test, c.code, got, c.want)
+		}
+	}
+}
