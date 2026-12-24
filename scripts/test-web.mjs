@@ -94,6 +94,7 @@ const suites = [
   { name: "agentflow-installs", entry: "web/agentflow/js/installs.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-stats", entry: "web/agentflow/js/stats.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-projects", entry: "web/agentflow/js/projects.test.ts", runner: "esbuild-cjs" },
+  { name: "agentflow-researchsetup", entry: "web/agentflow/js/researchsetup.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-frd", entry: "web/agentflow/js/frd-editor.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-plan", entry: "web/agentflow/js/plan-view.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-board", entry: "web/agentflow/js/board.test.ts", runner: "esbuild-cjs" },

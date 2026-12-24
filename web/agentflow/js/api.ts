@@ -184,6 +184,8 @@ export interface ProjectView {
   release_branch?: string;
   /** How many efforts of this project may run at once (AF-15). */
   max_running_efforts?: number;
+  /** What the project's research tasks may use (N11). */
+  research?: ResearchSetup;
   created: number;
   updated: number;
   run_state: string;
@@ -210,6 +212,21 @@ export interface Unregistered {
   commands: string[];
 }
 
+/** ResearchTool is a program that a project's research tasks may run. */
+export interface ResearchTool {
+  name: string;
+  use: string;
+  /** Prints what stands at $ADDRESSES of $FILE. */
+  show?: string;
+}
+
+/** ResearchSetup is what a project lets its research tasks use (N11). */
+export interface ResearchSetup {
+  tools?: ResearchTool[];
+  read?: string[];
+  barred?: string[];
+}
+
 export interface PluginPin {
   name: string;
   version: string;
@@ -233,6 +250,7 @@ export interface ProjectInput {
   base_branch?: string;
   release_branch?: string;
   max_running_efforts?: number;
+  research?: ResearchSetup;
 }
 
 /** ProjectPatch: definition_of_done replaces the detected list; null clears the override. */

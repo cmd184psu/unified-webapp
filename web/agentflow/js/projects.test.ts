@@ -176,7 +176,7 @@ test('edit: the slug is fixed, the save patches, and the project says who does w
   ok(t.log.includes('roles:p1'), 'the project says who does which job');
   await pick(t, '/r/moved');
   await settle();
-  eq(t.bodies.patch, { repo_path: '/r/moved', model_scope: 'local', base_branch: '', release_branch: '', max_running_efforts: 1, feedback_cmds: ['go vet ./...'], cleanup_enabled: false, plugins: [], toolchains: [], feedback_env: {}, verify_in_copy: false, allow_same_family_review: false });
+  eq(t.bodies.patch, { repo_path: '/r/moved', model_scope: 'local', base_branch: '', release_branch: '', max_running_efforts: 1, feedback_cmds: ['go vet ./...'], cleanup_enabled: false, plugins: [], toolchains: [], feedback_env: {}, verify_in_copy: false, allow_same_family_review: false, research: { tools: [], read: [], barred: [] } });
   eq(t.done, []);
   button(t.host, 'Done').click();
   await flush();

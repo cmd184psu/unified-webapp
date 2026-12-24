@@ -8,9 +8,10 @@
 import { autosave, type Autosave } from './autosave.js';
 import { confirmDialog, showToast } from '@shared';
 import { defaultUnregisterDeps, unregister, unregisterBlock, type UnregisterDeps } from './unregister.js';
-import { api, ApiError, type PluginPin, type ProjectInput, type ProjectView } from './api.js';
+import { api, ApiError, type PluginPin, type ProjectInput, type ProjectPatch, type ProjectView } from './api.js';
 import { h, replace } from './dom.js';
 import { pickDirectory } from './dirpicker.js';
+import { ResearchSetupEditor } from './researchsetup.js';
 import { RoleList } from './rolelist.js';
 import { FormErrors, RowsEditor, button, checkbox, type ToggleEl, fieldRow, section, selectInput, textInput } from './forms.js';
 
@@ -98,6 +99,7 @@ export class ProjectForm {
   private toolchains = new Map<string, ToggleEl>();
   private env: RowsEditor<EnvRow>;
   private verifyInCopy: ToggleEl;
+  private research: ResearchSetupEditor;
   private sameFamilyReview: ToggleEl;
   /** Definition of done: the detected list, and the override rows once the project has or starts one. */
   private dodDetected: string[] = [];
@@ -129,6 +131,7 @@ export class ProjectForm {
     for (const [name] of TOOLCHAINS) this.toolchains.set(name, checkbox(`toolchain_${name}`, (p?.toolchains ?? []).includes(name)));
     this.verifyInCopy = checkbox('verify_in_copy', p?.verify_in_copy ?? false);
     this.sameFamilyReview = checkbox('allow_same_family_review', p?.allow_same_family_review ?? false);
+    this.research = new ResearchSetupEditor(p?.research, this.bump);
     this.cmds = new RowsEditor<string>((c) => {
       const input = textInput('feedback_cmd', c, { placeholder: 'go test ./...' });
       const preview = h('code', { class: 'field-hint', attrs: { 'data-role': 'argv' } });
@@ -201,12 +204,18 @@ export class ProjectForm {
     };
   }
 
+  /** patch is what an edit of an existing project sends. */
+  private patch(): ProjectPatch {
+    const { slug: _slug, ...fields } = this.body();
+    return { ...fields, ...this.dodPatch(), research: this.research.read() };
+  }
+
   /** save creates or updates the project; a repo path that is not yet a repository offers git init (PJ1). */
   async save(): Promise<void> {
     this.errors.clear();
     const body = this.body();
     const attempt = (): Promise<ProjectView> => this.mode.project
-      ? this.deps.patchProject(this.mode.project.slug, { repo_path: body.repo_path, model_scope: body.model_scope, base_branch: body.base_branch, release_branch: body.release_branch, max_running_efforts: body.max_running_efforts, feedback_cmds: body.feedback_cmds, cleanup_enabled: body.cleanup_enabled, plugins: body.plugins, toolchains: body.toolchains, feedback_env: body.feedback_env, verify_in_copy: body.verify_in_copy, allow_same_family_review: body.allow_same_family_review, ...this.dodPatch() }, { quiet: true })
+      ? this.deps.patchProject(this.mode.project.slug, this.patch(), { quiet: true })
       : this.deps.createProject(body, { quiet: true });
     let saved: ProjectView;
     try {
@@ -237,9 +246,8 @@ export class ProjectForm {
     const p = this.mode.project;
     if (!p) return false;
     this.errors.clear();
-    const b = this.body();
     try {
-      await this.deps.patchProject(p.slug, { repo_path: b.repo_path, model_scope: b.model_scope, base_branch: b.base_branch, release_branch: b.release_branch, max_running_efforts: b.max_running_efforts, feedback_cmds: b.feedback_cmds, cleanup_enabled: b.cleanup_enabled, plugins: b.plugins, toolchains: b.toolchains, feedback_env: b.feedback_env, verify_in_copy: b.verify_in_copy, allow_same_family_review: b.allow_same_family_review, ...this.dodPatch() }, { quiet: true });
+      await this.deps.patchProject(p.slug, this.patch(), { quiet: true });
     } catch (err) {
       this.errors.show(err);
       return false;
@@ -305,7 +313,7 @@ export class ProjectForm {
     const e = this.errors;
     this.drawDod();
     this.auto?.stop();
-    this.auto = p ? autosave({ snapshot: () => JSON.stringify([this.body(), this.dodPatch()]), save: () => this.autoSave() }) : null;
+    this.auto = p ? autosave({ snapshot: () => JSON.stringify(this.patch()), save: () => this.autoSave() }) : null;
     const root = h('div', { class: 'settings-host', attrs: { 'data-form': p ? 'project-edit' : 'project-create' } },
         section(p ? `Edit ${p.slug}` : 'New project',
           h('div', { class: 'profile-fields' },
@@ -328,6 +336,7 @@ export class ProjectForm {
           e.add('feedback_cmds', fieldRow('Feedback commands', this.cmds.el,
             'Run in the sandbox to verify each task, as a program and arguments, never through a shell. Blank: detected from go.mod, pyproject.toml or package.json')).el,
           p ? e.add('definition_of_done', fieldRow('Definition of done', this.dodHost, 'Applies to every task; need not be written as acceptance criteria')).el : null,
+          p ? this.research.render(e) : null,
           e.add('plugins', fieldRow('Runner plugins', this.plugins.el,
             'Opt-in only: none are loaded unless listed here. Each is pinned to an exact version such as 1.2.3 (no latest, no ranges); listed plugins are fetched by the runner when a stage starts')).el,
           e.general,
