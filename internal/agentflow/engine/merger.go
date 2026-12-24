@@ -324,7 +324,11 @@ func (e *Engine) prepareMergerConflict(ctx context.Context, proj store.Project, 
 	if err := e.deps.Git.ResetTask(ctx, proj.RepoPath, att.Worktree, "HEAD"); err != nil {
 		return err
 	}
-	if _, err := e.deps.Git.PrepareConflictRepair(ctx, proj.RepoPath, att.Worktree, joinBranch(ef, task)); err != nil {
+	tip, err := e.acceptedCommit(ctx, proj.RepoPath, joinBranch(ef, task))
+	if err != nil {
+		return err
+	}
+	if _, err := e.deps.Git.PrepareMerge(ctx, proj.RepoPath, att.Worktree, tip); err != nil {
 		return err
 	}
 	for _, f := range e.resolvedFiles(att.Task) {

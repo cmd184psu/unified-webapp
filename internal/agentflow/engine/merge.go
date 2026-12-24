@@ -73,6 +73,8 @@ func (x mergeExecutor) Execute(ctx context.Context, rc golane.RunContext, st mod
 	if err := e.recordPreMerge(st.ID, preMerge{Project: p.Project, Effort: p.Effort, Commit: before.Commit, Branch: to.branch, Dir: to.dir}); err != nil {
 		return StageResult{}, err
 	}
+	e.startJoin(c.proj.RepoPath, to.branch, before.Commit)
+	defer e.endJoin(c.proj.RepoPath, to.branch)
 	m := &merging{e: e, c: c, stage: st.ID, to: to, before: before.Commit}
 	merged, err := e.deps.Git.Merge(ctx, c.proj.RepoPath, to.dir, to.branch, gitsvc.TaskBranch(effortName(p.Effort), taskName(c.task)))
 	if err != nil {

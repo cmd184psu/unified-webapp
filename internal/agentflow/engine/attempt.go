@@ -631,18 +631,18 @@ func (e *Engine) prepareAttempt(ctx context.Context, proj store.Project, att mod
 	if _, err := g.ReuseWorktree(ctx, proj.RepoPath, proj.Slug, name, tname); err == nil {
 		return e.catchUp(ctx, p)
 	}
-	head, err := g.Head(ctx, from.dir)
+	start, err := e.acceptedCommit(ctx, proj.RepoPath, from.branch)
 	if err != nil {
 		return err
 	}
-	wt, err := g.AddTaskWorktree(ctx, proj.RepoPath, proj.Slug, name, tname, head.Commit)
+	wt, err := g.AddTaskWorktree(ctx, proj.RepoPath, proj.Slug, name, tname, start)
 	if err != nil {
 		return err
 	}
 	if wt.Path != att.Worktree {
 		return fmt.Errorf("worktree %s does not match the attempt's %s", wt.Path, att.Worktree)
 	}
-	return e.writeBaseCommit(task.ID, head.Commit)
+	return e.writeBaseCommit(task.ID, start)
 }
 
 // ensureIntegration creates the effort's integration branch at the project's

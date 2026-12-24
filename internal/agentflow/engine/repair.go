@@ -72,13 +72,13 @@ func (e *Engine) retryClean(ctx context.Context, task int64) error {
 	if err != nil {
 		return e.needsRepair(ctx, task, "the effort's integration worktree could not be prepared: "+err.Error())
 	}
-	head, err := g.Head(ctx, from.dir)
+	start, err := e.acceptedCommit(ctx, proj.RepoPath, from.branch)
 	if err != nil {
 		return e.needsRepair(ctx, task, "the integration head could not be read: "+err.Error())
 	}
 	wt := e.taskWorktreePath(proj.Slug, ef.ID, t)
 	if _, err := os.Lstat(wt); err == nil {
-		if err := e.abortStaleBaseRefresh(ctx, proj, t.ID, wt, head.Commit); err != nil {
+		if err := e.abortStaleBaseRefresh(ctx, proj, t.ID, wt, start); err != nil {
 			return e.needsRepair(ctx, task, "the task worktree's stale base-refresh merge could not be ended: "+err.Error())
 		}
 		if reason := e.taskWorktreeIssue(ctx, proj, wt); reason != "" {
@@ -96,14 +96,14 @@ func (e *Engine) retryClean(ctx context.Context, task int64) error {
 			return e.needsRepair(ctx, task, "the task branch could not be deleted: "+err.Error())
 		}
 	}
-	nwt, err := g.AddTaskWorktree(ctx, proj.RepoPath, proj.Slug, name, tname, head.Commit)
+	nwt, err := g.AddTaskWorktree(ctx, proj.RepoPath, proj.Slug, name, tname, start)
 	if err != nil {
 		return e.needsRepair(ctx, task, "the task worktree could not be recreated: "+err.Error())
 	}
-	if err := e.writeBaseCommit(t.ID, head.Commit); err != nil {
+	if err := e.writeBaseCommit(t.ID, start); err != nil {
 		return e.needsRepair(ctx, task, "the base commit could not be recorded: "+err.Error())
 	}
-	if reason := e.recreatedWorktreeIssue(ctx, proj, nwt, name, tname, head.Commit); reason != "" {
+	if reason := e.recreatedWorktreeIssue(ctx, proj, nwt, name, tname, start); reason != "" {
 		return e.needsRepair(ctx, task, reason)
 	}
 	return s.ClearNeedsRepair(ctx, task)

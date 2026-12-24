@@ -16,7 +16,7 @@ import (
 // in progress with markers for the model to resolve by editing files only; the engine completes the merge
 // on the next verify once no marker remains. It returns a stage result only when the stage ends here.
 func (e *Engine) refreshBase(ctx context.Context, c *chain, st model.Stage, p StagePayload, admin string) (*StageResult, error) {
-	branch, tip := e.newerTip(ctx, c, p.Effort)
+	tip := e.newerTip(ctx, c, p.Effort)
 	if tip == "" {
 		return nil, nil
 	}
@@ -29,9 +29,9 @@ func (e *Engine) refreshBase(ctx context.Context, c *chain, st model.Stage, p St
 	var res *StageResult
 	var err error
 	if mergeInProgress(admin) {
-		res, err = e.finishEarlierRefresh(ctx, c, tip)
+		res, err = e.finishEarlierRefresh(ctx, c, admin)
 	} else {
-		res, err = e.mergeTipIntoTask(ctx, c, branch, tip)
+		res, err = e.mergeTipIntoTask(ctx, c, tip)
 	}
 	if err != nil || res != nil {
 		return res, err
@@ -60,14 +60,14 @@ func (e *Engine) catchUp(ctx context.Context, p StagePayload) error {
 	if err != nil || mergeInProgress(admin) {
 		return err // a merge in progress is the worker's to finish; the next verify completes it
 	}
-	branch, tip := e.newerTip(ctx, c, p.Effort)
+	tip := e.newerTip(ctx, c, p.Effort)
 	if tip == "" {
 		return nil
 	}
 	if _, err := e.setAsideUnnamed(ctx, c, e.catchUpAside(c)); err != nil {
 		return err
 	}
-	clash, err := e.mergeTipIntoTask(ctx, c, branch, tip)
+	clash, err := e.mergeTipIntoTask(ctx, c, tip)
 	if err != nil || clash == nil {
 		return err
 	}
@@ -75,46 +75,51 @@ func (e *Engine) catchUp(ctx context.Context, p StagePayload) error {
 	return e.deps.Store.AppendProgress(ctx, c.task.ID, c.att.ID, note)
 }
 
-// newerTip is the branch the task joins and its newest commit, when that commit is ahead of the one the
-// task started from. An empty tip means there is nothing to bring in.
-func (e *Engine) newerTip(ctx context.Context, c *chain, effort int64) (branch, tip string) {
-	branch = joinBranch(c.eff, c.task)
+// newerTip is the newest accepted commit of the branch the task joins, when it is ahead of the one the task
+// started from. An empty tip means there is nothing to bring in.
+func (e *Engine) newerTip(ctx context.Context, c *chain, effort int64) string {
+	branch := joinBranch(c.eff, c.task)
 	if branch == "" {
 		b, _, err := e.ensureIntegration(ctx, c.proj, effort)
 		if err != nil {
-			return "", ""
+			return ""
 		}
 		branch = b
 	}
-	tip, err := e.deps.Git.HeadOfBranch(ctx, c.proj.RepoPath, branch)
+	tip, err := e.acceptedCommit(ctx, c.proj.RepoPath, branch)
 	if err != nil {
-		return "", ""
+		return ""
 	}
 	b, err := os.ReadFile(e.baseCommitFile(c.task.ID))
 	base := strings.TrimSpace(string(b))
 	if err != nil || base == "" || base == tip {
-		return "", ""
+		return ""
 	}
 	if mb, err := e.deps.Git.MergeBase(ctx, c.proj.RepoPath, base, tip); err != nil || mb != base {
-		return "", ""
+		return ""
 	}
-	return branch, tip
+	return tip
 }
 
-// finishEarlierRefresh completes a refresh a previous verify left to the model, once no marker remains.
-func (e *Engine) finishEarlierRefresh(ctx context.Context, c *chain, tip string) (*StageResult, error) {
+// finishEarlierRefresh completes a refresh a previous verify left to the model, once no marker remains. The
+// branch can be further on by now; the task starts from the commit that was merged in.
+func (e *Engine) finishEarlierRefresh(ctx context.Context, c *chain, admin string) (*StageResult, error) {
 	if marked := conflictMarkers(c.att.Worktree, c.touchedFiles()); len(marked) > 0 {
 		return e.refreshRepair(ctx, c, "task base refresh conflict: "+strings.Join(marked, ", "))
 	}
-	return e.completeBaseRefresh(ctx, c, tip)
+	merged, err := mergedCommit(admin)
+	if err != nil {
+		return nil, err
+	}
+	return e.completeBaseRefresh(ctx, c, merged)
 }
 
 // mergeTipIntoTask commits the worker's pending edits, so that git does not refuse the merge for them,
-// and merges the tip into the task branch.
-func (e *Engine) mergeTipIntoTask(ctx context.Context, c *chain, branch, tip string) (*StageResult, error) {
+// and merges the tip into the task branch. It merges that commit and not the branch, which can move on meanwhile.
+func (e *Engine) mergeTipIntoTask(ctx context.Context, c *chain, tip string) (*StageResult, error) {
 	// An error here (nothing to commit included) is harmless: the merge below says what is wrong.
 	_ = e.commitTask(ctx, c, c.task.Key+": pending work before base refresh")
-	conflicts, err := e.deps.Git.PrepareConflictRepair(ctx, c.proj.RepoPath, c.att.Worktree, branch)
+	conflicts, err := e.deps.Git.PrepareMerge(ctx, c.proj.RepoPath, c.att.Worktree, tip)
 	if len(conflicts) > 0 {
 		return e.refreshRepair(ctx, c, "task base refresh conflict: "+strings.Join(conflicts, ", "))
 	}

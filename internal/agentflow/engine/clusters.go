@@ -46,20 +46,20 @@ func (e *Engine) clusterPlace(ctx context.Context, proj store.Project, effort in
 	if err != nil {
 		return place{}, err
 	}
-	_, dir, err := e.ensureIntegration(ctx, proj, effort)
+	branch, _, err := e.ensureIntegration(ctx, proj, effort)
 	if err != nil {
 		return place{}, err
 	}
-	head, err := g.Head(ctx, dir)
+	start, err := e.acceptedCommit(ctx, proj.RepoPath, branch)
 	if err != nil {
 		return place{}, err
 	}
-	wt, err := g.AddTaskWorktree(ctx, proj.RepoPath, proj.Slug, name, cluster, head.Commit)
+	wt, err := g.AddTaskWorktree(ctx, proj.RepoPath, proj.Slug, name, cluster, start)
 	if err != nil {
 		return place{}, err
 	}
 	pl := place{wt.Branch, wt.Path}
-	err = e.writeBaseCommit(closing.ID, head.Commit)
+	err = e.writeBaseCommit(closing.ID, start)
 	if err == nil {
 		err = e.addNamesOfOthers(ctx, proj, effort, closing, pl)
 	}
@@ -151,11 +151,11 @@ func waitsOutside(tasks []model.Task, t model.Task) bool {
 // mergeEffortInto merges the effort's branch into a group's. A clash changes nothing and is only logged.
 func (e *Engine) mergeEffortInto(ctx context.Context, proj store.Project, ef model.Effort, closing model.Task, pl place) error {
 	g := e.deps.Git
-	tip, err := g.HeadOfBranch(ctx, proj.RepoPath, ef.IntegrationBranch)
+	tip, err := e.acceptedCommit(ctx, proj.RepoPath, ef.IntegrationBranch)
 	if err != nil {
 		return err
 	}
-	clashes, err := g.PrepareConflictRepair(ctx, proj.RepoPath, pl.dir, ef.IntegrationBranch)
+	clashes, err := g.PrepareMerge(ctx, proj.RepoPath, pl.dir, tip)
 	if err == nil && len(clashes) == 0 {
 		err = g.CompleteMerge(ctx, proj.RepoPath, pl.dir)
 	}

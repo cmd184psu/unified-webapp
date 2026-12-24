@@ -192,6 +192,7 @@ type Engine struct {
 	advMu         sync.Mutex
 	prepMu        sync.Mutex
 	clusterMu     sync.Mutex // one change at a time to the branches of groups (clusters.go)
+	joins         joins      // the merges whose checks still run (joins.go)
 
 	// retryTimers (guarded by mu) hold the pending Advance of each infra
 	// retry waiting out its backoff, by stage id.

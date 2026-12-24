@@ -301,12 +301,21 @@ func droppedLines(target, result string, removed map[string]int) []int {
 // clean and is staged, and the engine's next CommitAll completes it. Only the
 // task worktree and its branch are touched.
 func (s *Service) PrepareConflictRepair(ctx context.Context, repo, taskWT, integrationBranch string) ([]string, error) {
+	commit, err := s.branchCommit(ctx, repo, integrationBranch)
+	if err != nil {
+		return nil, err
+	}
+	return s.PrepareMerge(ctx, repo, taskWT, commit)
+}
+
+// PrepareMerge does the same with one commit, for a caller that has to know exactly what was merged in while
+// the branch moves on.
+func (s *Service) PrepareMerge(ctx context.Context, repo, taskWT, commit string) ([]string, error) {
 	pre, admin, err := s.wtPre(ctx, repo, taskWT)
 	if err != nil {
 		return nil, err
 	}
-	commit, err := s.branchCommit(ctx, repo, integrationBranch)
-	if err != nil {
+	if commit, err = s.resolveCommit(ctx, repo, commit); err != nil {
 		return nil, err
 	}
 	artifacts, err := s.ArtifactPaths(ctx, repo)

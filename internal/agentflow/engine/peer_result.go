@@ -213,6 +213,8 @@ func (x mergeExecutor) executePeerResult(ctx context.Context, st model.Stage, p 
 	if err := e.recordPreMerge(st.ID, preMerge{Project: p.Project, Effort: p.Effort, Commit: before.Commit, Branch: branch}); err != nil {
 		return StageResult{}, err
 	}
+	e.startJoin(proj.RepoPath, branch, before.Commit)
+	defer e.endJoin(proj.RepoPath, branch)
 	merged, err := g.MergePeerResult(ctx, proj.RepoPath, wt, branch, r.Delegation, r.Commit)
 	if errors.Is(err, gitsvc.ErrConflict) {
 		return block("conflict")
