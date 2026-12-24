@@ -61,5 +61,8 @@ func (e *Engine) buildProgress(ctx context.Context, effort int64, v *BuildView) 
 		return e.timeLeft(ctx, effort, v)
 	}
 	v.Percent = min(v.Percent, almostDone)
+	if _, running := runningStage(stages); !running && v.Waiting == "" {
+		v.Waiting = e.planWaitingFor(effort, nil)
+	}
 	return e.stageTimes(ctx, stages, v)
 }

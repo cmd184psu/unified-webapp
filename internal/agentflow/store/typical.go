@@ -51,9 +51,11 @@ func (s *Store) middleDuration(ctx context.Context, query string, args ...any) (
 	return time.Duration(all[len(all)/2]) * time.Millisecond, nil
 }
 
-// EffortSpan is when an effort's first attempt started and its last one ended (Unix ms), 0 for none.
+// EffortSpan is when an effort's first attempt started and when its last work or check ended (Unix ms), 0 for none.
 func (s *Store) EffortSpan(ctx context.Context, effort int64) (started, finished int64, err error) {
-	err = s.db.QueryRowContext(ctx, `SELECT COALESCE(MIN(NULLIF(a.started, 0)), 0), COALESCE(MAX(a.finished), 0) FROM attempts a
-		JOIN tasks t ON t.id = a.task JOIN queues q ON q.id = t.queue WHERE q.effort = ?`, effort).Scan(&started, &finished)
-	return started, finished, err
+	var checked int64
+	err = s.db.QueryRowContext(ctx, `SELECT COALESCE(MIN(NULLIF(a.started, 0)), 0), COALESCE(MAX(a.finished), 0),
+		(SELECT COALESCE(MAX(finished), 0) FROM stages WHERE effort = ?1) FROM attempts a
+		JOIN tasks t ON t.id = a.task JOIN queues q ON q.id = t.queue WHERE q.effort = ?1`, effort).Scan(&started, &finished, &checked)
+	return started, max(finished, checked), err
 }
