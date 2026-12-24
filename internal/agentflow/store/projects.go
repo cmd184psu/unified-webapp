@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
+	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/sandbox"
 )
@@ -78,6 +79,8 @@ type Project struct {
 	// AllowSameFamilyReview lets a reviewer from the worker's own model family, or the worker's own model, review a task when no
 	// independent reviewer exists. It exists for tests on a single local model and is shown as a warning in the UI.
 	AllowSameFamilyReview bool
+	// Research is what the project lets its research tasks use, and the folders its tasks may not read.
+	Research model.ResearchSetup
 	// MaxRunningEfforts caps how many efforts of this project may run at once
 	// (AF-15); at least 1.
 	MaxRunningEfforts int
@@ -173,6 +176,9 @@ func (s *Store) validateProject(p Project) (resolved string, err error) {
 		return "", err
 	}
 	if err := validateDocker(p); err != nil {
+		return "", err
+	}
+	if err := validateResearch(p.Research); err != nil {
 		return "", err
 	}
 	for k := range p.Limits {
@@ -357,6 +363,9 @@ func writeRequiredFeedbackEnv(ctx context.Context, tx *sql.Tx, p Project) error 
 
 func writeProjectBody(ctx context.Context, tx *sql.Tx, p Project) error {
 	if err := writeRequiredFeedbackEnv(ctx, tx, p); err != nil {
+		return err
+	}
+	if err := writeResearch(ctx, tx, p); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM project_limits WHERE project = ?`, p.Slug); err != nil {
@@ -641,6 +650,9 @@ func loadProjects(ctx context.Context, q querier, slug string) ([]Project, error
 			return nil, err
 		}
 		out[i].Limits = lim
+		if out[i].Research, err = readResearch(ctx, q, out[i].Slug); err != nil {
+			return nil, err
+		}
 		prows, err := q.QueryContext(ctx, `SELECT name, version FROM project_plugins WHERE project = ? ORDER BY name`, out[i].Slug)
 		if err != nil {
 			return nil, err

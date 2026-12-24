@@ -51,8 +51,8 @@ func validateTaskRisk(defs []model.TaskDef) error {
 func insertTasks(ctx context.Context, tx *sql.Tx, queue int64, defs []model.TaskDef) error {
 	ids := map[string]int64{}
 	for _, d := range defs {
-		res, err := tx.ExecContext(ctx, `INSERT INTO tasks (queue, task_key, phase, title, prompt, acceptance_json, files_touched_json, toolchains_json, risk, risk_reason, reference, cluster, part)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, queue, d.Key, d.Phase, d.Title, d.Prompt, jsonList(d.Acceptance), jsonList(d.FilesTouched), jsonList(d.Toolchains), d.Risk, d.RiskReason, d.Reference, d.Cluster, d.Part)
+		res, err := tx.ExecContext(ctx, `INSERT INTO tasks (queue, task_key, phase, title, prompt, acceptance_json, files_touched_json, toolchains_json, risk, risk_reason, reference, cluster, part, kind, read_json)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, queue, d.Key, d.Phase, d.Title, d.Prompt, jsonList(d.Acceptance), jsonList(d.FilesTouched), jsonList(d.Toolchains), d.Risk, d.RiskReason, d.Reference, d.Cluster, d.Part, d.Kind, jsonList(d.Read))
 		if err != nil {
 			return err
 		}
@@ -92,7 +92,7 @@ func loadQueue(ctx context.Context, q querier, effort int64) (model.Queue, int64
 
 // loadTasks returns a queue's tasks in insertion order with dependency keys.
 func loadTasks(ctx context.Context, q querier, queue int64) ([]model.Task, error) {
-	rows, err := q.QueryContext(ctx, `SELECT id, task_key, phase, title, prompt, acceptance_json, files_touched_json, toolchains_json, waiting_reason, needs_repair_reason, risk, risk_reason, reference, cluster, part
+	rows, err := q.QueryContext(ctx, `SELECT id, task_key, phase, title, prompt, acceptance_json, files_touched_json, toolchains_json, waiting_reason, needs_repair_reason, risk, risk_reason, reference, cluster, part, kind, read_json
 		FROM tasks WHERE queue = ? ORDER BY id`, queue)
 	if err != nil {
 		return nil, err
@@ -100,8 +100,8 @@ func loadTasks(ctx context.Context, q querier, queue int64) ([]model.Task, error
 	var out []model.Task
 	for rows.Next() {
 		t := model.Task{Queue: queue}
-		var acc, files, toolchains string
-		if err := rows.Scan(&t.ID, &t.Key, &t.Phase, &t.Title, &t.Prompt, &acc, &files, &toolchains, &t.WaitingReason, &t.NeedsRepairReason, &t.Risk, &t.RiskReason, &t.Reference, &t.Cluster, &t.Part); err != nil {
+		var acc, files, toolchains, read string
+		if err := rows.Scan(&t.ID, &t.Key, &t.Phase, &t.Title, &t.Prompt, &acc, &files, &toolchains, &t.WaitingReason, &t.NeedsRepairReason, &t.Risk, &t.RiskReason, &t.Reference, &t.Cluster, &t.Part, &t.Kind, &read); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -112,6 +112,12 @@ func loadTasks(ctx context.Context, q querier, queue int64) ([]model.Task, error
 		if err := json.Unmarshal([]byte(files), &t.FilesTouched); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("task %s files_touched: %w", t.Key, err)
+		}
+		if read != "[]" { // most tasks read nothing outside; theirs stays nil, as it was before research
+			if err := json.Unmarshal([]byte(read), &t.Read); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("task %s read: %w", t.Key, err)
+			}
 		}
 		if toolchains != "" {
 			if err := json.Unmarshal([]byte(toolchains), &t.Toolchains); err != nil {
@@ -250,6 +256,7 @@ func (s *Store) EditTask(ctx context.Context, actor string, effort int64, def mo
 			defs[i] = t
 			if t.Key == def.Key {
 				def.Cluster, def.Part = t.Cluster, t.Part // an edit does not move a task to another group
+				def.Kind, def.Read = t.Kind, t.Read       // nor make it another kind of task
 				defs[i], found = def, i
 			}
 		}
@@ -266,8 +273,8 @@ func (s *Store) EditTask(ctx context.Context, actor string, effort int64, def mo
 			return err
 		}
 		def = defs[found]
-		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET phase = ?, title = ?, prompt = ?, acceptance_json = ?, files_touched_json = ?, toolchains_json = ?, risk = ?, risk_reason = ?, reference = ?, cluster = ?, part = ?
-			WHERE queue = ? AND task_key = ?`, def.Phase, def.Title, def.Prompt, jsonList(def.Acceptance), jsonList(def.FilesTouched), jsonList(def.Toolchains), def.Risk, def.RiskReason, def.Reference, def.Cluster, def.Part, qid, def.Key); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET phase = ?, title = ?, prompt = ?, acceptance_json = ?, files_touched_json = ?, toolchains_json = ?, risk = ?, risk_reason = ?, reference = ?, cluster = ?, part = ?, kind = ?, read_json = ?
+			WHERE queue = ? AND task_key = ?`, def.Phase, def.Title, def.Prompt, jsonList(def.Acceptance), jsonList(def.FilesTouched), jsonList(def.Toolchains), def.Risk, def.RiskReason, def.Reference, def.Cluster, def.Part, def.Kind, jsonList(def.Read), qid, def.Key); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM task_deps WHERE task IN (SELECT id FROM tasks WHERE queue = ? AND task_key = ?)`, qid, def.Key); err != nil {

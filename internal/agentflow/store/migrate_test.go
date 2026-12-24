@@ -63,7 +63,9 @@ func TestMigration85RebuildsRoleAndStageCheckConstraints(t *testing.T) {
 	if _, err := s1.db.Exec(`INSERT INTO role_candidates (scope, project_id, role, position, backend, model) VALUES ('global', '', 'critique', 0, 'b', 'free-model')`); err == nil {
 		t.Fatal(migration85Assertion)
 	}
-	newProject(t, s1, "p")
+	if _, err := s1.db.Exec(`INSERT INTO projects (slug, repo_path, model_scope, created, updated) VALUES ('p', '/r', 'local', 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
 	e := newEffort(t, s1, "p")
 	s1.Close()
 

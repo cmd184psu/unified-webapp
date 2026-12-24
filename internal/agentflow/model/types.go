@@ -186,6 +186,10 @@ type TaskDef struct {
 	// Part is what the task does there (see cluster.go). Both are empty for a task on its own.
 	Cluster string `json:"cluster,omitempty"`
 	Part    string `json:"part,omitempty"`
+	// Kind is empty for a task that writes code, or research (see research.go). Read are the folders and files
+	// outside its own copy that the task may read (T29).
+	Kind string   `json:"kind,omitempty"`
+	Read []string `json:"read,omitempty"`
 }
 
 // Queue is an effort's task queue. Hash covers the task definitions.
