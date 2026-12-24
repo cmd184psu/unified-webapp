@@ -25,6 +25,8 @@ export interface WorkCard {
   minutes_left: number;
   last_progress?: number;
   waiting?: string;
+  /** What is still done when every file is finished. */
+  step?: string;
   busy: number;
   needs: Need[];
   finished?: number;
@@ -64,6 +66,8 @@ export interface BuildView {
   minutes_left: number;
   last_progress?: number;
   waiting?: string;
+  /** What is still done when every file is finished. */
+  step?: string;
   started?: number;
   finished?: number;
 }

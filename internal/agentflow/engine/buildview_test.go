@@ -103,3 +103,30 @@ func TestBuildViewBeforeThereIsAPlan(t *testing.T) {
 		t.Errorf("view = %+v, want the documents phase and no files", v)
 	}
 }
+
+// When every file is done the build is not: the finished program is checked, reviewed and merged first.
+func TestAFinishedProgramIsStillBeingChecked(t *testing.T) {
+	done := model.Stage{State: model.StageDone, Outcome: OutcomePass, Role: rolePlanner}
+	cases := []struct {
+		role, ref, want string
+	}{
+		{rolePlanReviewer, acceptanceRef, stepFinalCheck},
+		{"verify", "", stepReleaseTests},
+		{"reviewer", "", stepReleaseReview},
+	}
+	for _, c := range cases {
+		v := BuildView{Phase: PhaseBuilding, Files: viewFiles(FileDone, FileDone), Percent: 100}
+		running := model.Stage{State: model.StageRunning, Role: c.role, PromptRef: c.ref}
+		if got := finishingStep(v, []model.Stage{done, running}); got != c.want {
+			t.Errorf("step for %s = %q, want %q", c.role, got, c.want)
+		}
+	}
+	v := BuildView{Phase: PhaseBuilding, Files: viewFiles(FileDone, FileWaiting)}
+	if got := finishingStep(v, []model.Stage{done}); got != "" {
+		t.Errorf("step while a file is open = %q, want none", got)
+	}
+	v.Files = viewFiles(FileDone)
+	if got := finishingStep(v, []model.Stage{done}); got != stepNext {
+		t.Errorf("step between two checks = %q", got)
+	}
+}

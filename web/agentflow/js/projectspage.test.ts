@@ -23,6 +23,8 @@ test('a card says how far it is and what it waits for', () => {
   eq(cardState(card({ percent: 31, minutes_left: 35 })), '31%, about 35 minutes left');
   eq(cardState(card({ percent: 31, busy: 0 })), '31%, waits for a free seat');
   eq(cardState(card({ phase: 'review', waiting: 'Claude is used up' })), 'Claude is used up');
+  eq(cardState(card({ percent: 99, busy: 0, step: 'All checks run on the finished program.' })), 'every file is finished, being checked');
+  eq(cardState(card({ percent: 40, busy: 0, waiting: 'The computer is busy with other work.' })), '40%, waits: the computer is busy');
   eq(cardState(card({ phase: 'queued' })), 'ready, waits for its turn');
   eq(cardState(card({ phase: 'queued', waiting: 'x' })), 'requirements are clear, planned when its turn comes');
 });

@@ -71,6 +71,8 @@ test('the build says how far it is and whether anything needs the owner', () => 
   eq(headline(view({ needs: [{ kind: 'build', message: 'T003 is held.' }] })).head, '40% done. One thing needs you.');
   eq(headline(view({ files: [file({ state: 'account' })] })).kind, 'waits', 'an account that is used up is no call for the owner');
   eq(headline(view({ phase: 'done' })).head, 'Finished. The program is built and merged.');
+  eq(headline(view({ percent: 99, step: 'All checks run on the finished program.' })).head, 'Every file is finished. Nothing needs you.');
+  eq(headline(view({ waiting: 'The computer is busy with other work.' })).kind, 'waits');
   eq(sharesOf(view({ files: [file({ state: 'done' }), file({ state: 'done' }), file({})] })).map((s) => s.count), [2, 0, 0, 0, 0, 1]);
 });
 

@@ -22,6 +22,7 @@ type WorkCard struct {
 	MinutesLeft  int    `json:"minutes_left"`
 	LastProgress int64  `json:"last_progress,omitempty"`
 	Waiting      string `json:"waiting,omitempty"`
+	Step         string `json:"step,omitempty"` // what is still done when every file is finished
 	Busy         int    `json:"busy"` // files being written or checked now
 	Needs        []Need `json:"needs"`
 	Finished     int64  `json:"finished,omitempty"`
@@ -92,5 +93,5 @@ func (e *Engine) workCard(ctx context.Context, ef model.Effort, needs []Need) (W
 		return WorkCard{}, err
 	}
 	return WorkCard{Project: ef.Project, Effort: ef.ID, Title: ef.Title, Phase: v.Phase, Percent: v.Percent, MinutesLeft: v.MinutesLeft,
-		LastProgress: v.LastProgress, Waiting: v.Waiting, Busy: busyFiles(v.Files), Needs: v.Needs}, nil
+		LastProgress: v.LastProgress, Waiting: v.Waiting, Step: v.Step, Busy: busyFiles(v.Files), Needs: v.Needs}, nil
 }

@@ -69,6 +69,9 @@ func (e *Engine) IdleStall(ctx context.Context, project string, ef model.Effort,
 	if !planning && ef.RunState != model.RunRunning {
 		return time.Time{}, nil, nil
 	}
+	if open, _, err := e.openQuestions(ctx, ef.ID); err != nil || open > 0 {
+		return time.Time{}, nil, err // it waits for the owner's answers
+	}
 	busy, err := e.deps.Store.EffortInFlight(ctx, ef.ID)
 	if err != nil || busy {
 		return time.Time{}, nil, err

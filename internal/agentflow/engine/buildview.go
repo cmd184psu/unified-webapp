@@ -74,7 +74,9 @@ type BuildView struct {
 	// LastProgress is the newest thing any worker produced (Unix ms).
 	LastProgress int64 `json:"last_progress,omitempty"`
 	// Waiting says why nothing goes on although nothing needs the owner.
-	Waiting  string `json:"waiting,omitempty"`
+	Waiting string `json:"waiting,omitempty"`
+	// Step says what is still done to a program whose files are all finished.
+	Step     string `json:"step,omitempty"`
 	Started  int64  `json:"started,omitempty"`
 	Finished int64  `json:"finished,omitempty"`
 }
@@ -113,10 +115,7 @@ func (e *Engine) buildViewOf(ctx context.Context, project string, ef model.Effor
 	}
 	v.LastProgress = newestOutput(v.Files)
 	if v.Phase == PhaseBuilding {
-		if busyFiles(v.Files) == 0 && e.gate.shutLately(e.deps.Clock()) {
-			v.Waiting = busyComputer
-		}
-		err = e.timeLeft(ctx, ef.ID, &v)
+		err = e.buildProgress(ctx, ef.ID, &v)
 	}
 	return v, err
 }

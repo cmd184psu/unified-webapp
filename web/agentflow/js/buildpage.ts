@@ -70,6 +70,8 @@ export function headline(view: BuildView): Headline {
   if (view.files.some(waitsForAccount)) {
     return { kind: 'waits', head: `${view.percent}% done. Some work waits for an account.`, text: ['AF asks it again by itself and carries on when it answers. ', timeLeft(view), ...lastProgress(view)] };
   }
+  if (view.waiting) return { kind: 'waits', head: `${view.percent}% done. Nothing needs you.`, text: [view.waiting, h('br'), files] };
+  if (view.step) return { kind: 'fine', head: 'Every file is finished. Nothing needs you.', text: [`${view.step} `, ...lastProgress(view), h('br'), 'What a check finds missing is built by itself. You can go to bed.'] };
   return { kind: 'fine', head: `${view.percent}% done. Nothing needs you.`, text: [timeLeft(view), ...lastProgress(view), h('br'), `${files} You can go to bed.`] };
 }
 

@@ -125,20 +125,22 @@ func (e *Engine) planTimes(ctx context.Context, effort int64, v *BuildView) erro
 	if err != nil {
 		return err
 	}
-	for i := len(stages) - 1; i >= 0; i-- {
-		st := stages[i]
-		if st.State != model.StageRunning {
-			continue
-		}
-		v.LastProgress = e.pulse.since(st.ID, st.Started)
-		usual, err := e.deps.Store.TypicalStage(ctx, st.Role, st.PromptRef)
-		if err != nil || usual == 0 {
-			return err
-		}
-		left := usual - e.deps.Clock().Sub(time.UnixMilli(st.Started))
-		v.MinutesLeft = max(int(left.Round(time.Minute)/time.Minute), 1)
+	return e.stageTimes(ctx, stages, v)
+}
+
+// stageTimes fills in the time left and the last sign of life from the stage that runs now.
+func (e *Engine) stageTimes(ctx context.Context, stages []model.Stage, v *BuildView) error {
+	st, ok := runningStage(stages)
+	if !ok {
 		return nil
 	}
+	v.LastProgress = e.pulse.since(st.ID, st.Started)
+	usual, err := e.deps.Store.TypicalStage(ctx, st.Role, st.PromptRef)
+	if err != nil || usual == 0 {
+		return err
+	}
+	left := usual - e.deps.Clock().Sub(time.UnixMilli(st.Started))
+	v.MinutesLeft = max(int(left.Round(time.Minute)/time.Minute), 1)
 	return nil
 }
 

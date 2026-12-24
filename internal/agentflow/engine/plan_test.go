@@ -249,6 +249,22 @@ func TestPlanReviewersQuestionGoesToTheOwner(t *testing.T) {
 	}
 }
 
+// While its questions wait for the owner, planning is not stuck: only the questions are named.
+func TestWaitingForAnswersIsNotAStall(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	f.saveFRD(loanFRD)
+	f.fake.Script(rolePlanner, runner.Step{Reply: loanQuestion})
+	f.fake.Script(rolePlanReviewer, runner.Step{Reply: approveReply})
+	f.plan()
+	f.openQuestions(1)
+	f.eng.deps.Clock = anHourAhead
+	needs, err := f.eng.OwnerNeeds(context.Background())
+	if err != nil || len(needs) != 1 || needs[0].Kind != NeedAnswers {
+		t.Errorf("needs = %+v, %v; want the questions and nothing else", needs, err)
+	}
+}
+
 // Two answers that change the same line are brought together instead of one overwriting the other.
 func TestTwoAnswersOnOneLineAreBroughtTogether(t *testing.T) {
 	f := newPlanFix(t, false)

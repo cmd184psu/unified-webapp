@@ -45,6 +45,8 @@ export function cardState(card: WorkCard): string {
 }
 
 function buildingState(card: WorkCard, left: string): string {
+  if (card.step) return `every file is finished, being checked${left ? `, ${left}` : ''}`;
+  if (card.waiting) return `${card.percent}%, waits: the computer is busy`;
   if (card.busy === 0) return `${card.percent}%, waits for a free seat`;
   return left ? `${card.percent}%, ${left}` : `${card.percent}%`;
 }
