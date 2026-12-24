@@ -80,14 +80,14 @@ export interface Effort {
   updated: number;
 }
 
-/** An effort's usage against its budgets; state is ok, no_new_tasks (from 90%) or exhausted (100%). */
+/** An effort's usage against its budgets, for information; exhausted is over the budget. */
 export interface BudgetView {
   tokens: number;
   seconds: number;
   token_limit: number;
   seconds_limit: number;
   fraction: number;
-  state: 'ok' | 'no_new_tasks' | 'exhausted';
+  state: 'ok' | 'exhausted';
 }
 
 export interface EffortBudgetInput {
@@ -188,8 +188,6 @@ export interface ProjectView {
   updated: number;
   run_state: string;
   remembered_run_state: string;
-  /** Why the system stopped the run ("budget"), else empty. */
-  stop_reason?: string;
   effort: Effort | null;
   /** Dry-spell warning of the active effort, if any (FR7/D10). */
   review_dry_spell?: string;

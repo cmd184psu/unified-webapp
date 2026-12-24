@@ -33,7 +33,7 @@ export class ReviewsPage {
   private render(list: Review[]): void {
     replace(this.host,
       h('h2', { text: 'Reviews' }),
-      h('p', { class: 'field-hint', text: 'Independent verify + reviewer runs requested through the review API.' }),
+      h('p', { class: 'field-hint', text: 'Reviews somebody asked for through the API: AF runs the checks of the project, and a work reviewer reads the code.' }),
       this.msg ? h('p', { class: 'field-hint', attrs: { 'data-role': 'reviews-msg' }, text: this.msg }) : null,
       h('button', { text: 'Refresh', attrs: { type: 'button', 'data-role': 'reviews-refresh' }, on: { click: () => void this.load() } }),
       list.length === 0

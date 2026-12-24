@@ -13,7 +13,7 @@ export const LIMIT_FIELDS: LimitField[] = [
   { key: 'max_infra_retries', label: 'Max infra retries', hint: 'Whole number, 0 to 50' },
   { key: 'plan_max_rounds', label: 'Plan max rounds', hint: 'How often a plan may go back to the planner, 1 to 50' },
   { key: 'acceptance_rounds', label: 'Acceptance rounds', hint: 'How many times a finished effort is checked against its FRD, with gaps turned into follow-up tasks; 0 turns the check off, 2 by default' },
-  { key: 'review_panel', label: 'Review panel', hint: 'How many different reviewer models must each pass a task before it merges; 1 to 3, 1 by default' },
+  { key: 'review_panel', label: 'Review panel', hint: 'How many different work reviewers must each pass a task before it merges; 1 to 3, 1 by default' },
   { key: 'stall_minutes', label: 'Stall minutes', hint: 'Minutes a stage may say nothing, or a running effort sit idle, before it counts as stalled; 0 to 100, 0 disables, 10 by default' },
   { key: 'worker_timeout', label: 'Worker timeout', hint: 'A duration such as 30m or 1h' },
   { key: 'review_timeout', label: 'Review timeout', hint: 'A duration such as 15m' },

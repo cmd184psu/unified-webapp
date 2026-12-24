@@ -311,7 +311,7 @@ export class BackendsView {
         row.model, row.warn,
         h('span', { class: 'inline-check' }, row.paid, 'paid'),
         h('span', { class: 'inline-check', attrs: { title: 'The context window the host serves this model with, in tokens. Blank keeps what agentflow knows (learned when a run is cut off, otherwise the context floor in Settings).' } }, 'window', row.ctx),
-        h('span', { class: 'inline-check', attrs: { title: 'How capable the model is. Light models are kept off planning roles; a reviewer is never weaker than the worker it checks.' } }, 'tier', row.tier),
+        h('span', { class: 'inline-check', attrs: { title: 'How capable the model is. Light models are kept off planning roles; a work reviewer is never weaker than the model whose work it checks.' } }, 'tier', row.tier),
         h('span', { class: 'inline-check', attrs: { title: 'Model family label; empty means unlabeled (derived from the name, or its own family).' } }, 'family', row.family),
         h('span', { class: 'inline-check' }, 'at once', row.max),
         button('Remove', () => {

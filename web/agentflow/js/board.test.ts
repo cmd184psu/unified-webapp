@@ -124,7 +124,7 @@ test('selecting a task shows its detail: prompt, acceptance, attempts with Verif
   const pane = byAttr(t.host, 'data-role', 'detail-pane')[0];
   const text = pane.textContent;
   ok(text.includes('prompt of T004') && text.includes('it works') && text.includes('a.go'), 'definition');
-  ok(text.includes('worker m1 · reviewer m2'), 'models');
+  ok(text.includes('worker m1 · work reviewer m2'), 'models');
   ok(!text.includes('model family'), 'an independent reviewer gets no warning');
   ok(byAttr(pane, 'data-role', 'verify-report')[0].textContent.includes('go vet failed — bad'), 'verify report');
   ok(text.includes('New failures') && text.includes('TestX'), 'new failures');
@@ -448,17 +448,14 @@ test('counts and the dynamic status classes', () => {
   eq(statusKey('running'), 'in-progress');
 });
 
-test('AT12: the board shows the budget bar, and a budget stop is explained as not a failure', async () => {
+test('the board shows the budget bar', async () => {
   const w = mixed();
-  w.effort = effort({ budget: { tokens: 9500, seconds: 0, token_limit: 10000, seconds_limit: 0, fraction: 0.95, state: 'no_new_tasks' } });
-  w.live = 'stopped';
-  const t = harness(w, { project: async () => ({ run_state: 'stopped', stop_reason: 'budget' }) as never });
+  w.effort = effort({ budget: { tokens: 9500, seconds: 0, token_limit: 10000, seconds_limit: 0, fraction: 0.95, state: 'ok' } });
+  const t = harness(w);
   const stop = t.board.mount();
   await flush();
   eq(byAttr(t.host, 'data-role', 'budget').length, 1);
   ok(t.host.textContent.includes('tokens 9.5k/10k'), 'usage shown');
-  eq(byAttr(t.host, 'data-role', 'budget-stop').length, 1);
-  ok(t.host.textContent.includes('Nothing failed'), 'says nothing failed');
   stop();
   const plain = harness(mixed());
   const stop2 = plain.board.mount();

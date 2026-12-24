@@ -334,12 +334,11 @@ test('AT12: the effort settings send the token budget and the time budget in sec
   stop();
 });
 
-test('AT12: the budget bar shows usage and what 90% and 100% mean', () => {
-  const warn = asFakeEl(budgetBar({ tokens: 9500, seconds: 0, token_limit: 10000, seconds_limit: 0, fraction: 0.95, state: 'no_new_tasks' }));
-  ok(warn.textContent.includes('95%') && warn.textContent.includes('tokens 9.5k/10k') && warn.textContent.includes('no new task starts'), warn.textContent);
-  eq(findAll(warn, (e) => e.className === 'progress-bar progress-warn').length, 1);
+test('the budget bar shows usage, and says that going over it stops nothing', () => {
+  const near = asFakeEl(budgetBar({ tokens: 9500, seconds: 0, token_limit: 10000, seconds_limit: 0, fraction: 0.95, state: 'ok' }));
+  ok(near.textContent.includes('95%') && near.textContent.includes('tokens 9.5k/10k'), near.textContent);
   const over = asFakeEl(budgetBar({ tokens: 10, seconds: 7300, token_limit: 0, seconds_limit: 7200, fraction: 1.01, state: 'exhausted' }));
-  ok(over.textContent.includes('100%') && over.textContent.includes('time 2h/2h') && over.textContent.includes('run is stopped'), over.textContent);
+  ok(over.textContent.includes('100%') && over.textContent.includes('time 2h/2h') && over.textContent.includes('the work goes on'), over.textContent);
   eq(findAll(over, (e) => e.className === 'progress-bar progress-over').length, 1);
 });
 

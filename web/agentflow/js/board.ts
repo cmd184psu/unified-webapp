@@ -115,8 +115,6 @@ export class Board {
   detail: TaskDetail | null = null;
   /** runState is the LIVE state (project.run_state); the effort's persisted run_state is only a hint. */
   runState = 'stopped';
-  /** stopReason is why the system stopped the run ("budget"), else empty. */
-  stopReason = '';
   git: GitCommands | null = null;
   private editing = false;
   private readonly header = h('div');
@@ -164,7 +162,6 @@ export class Board {
     } else if (ev.type === 'project.run_state' && ev.project === this.slug) {
       this.stateSeq++;
       this.runState = ev.state;
-      if (ev.state !== 'stopped') this.stopReason = '';
       this.render();
       void this.refresh();
     } else if ((ev.type === 'effort.update' || ev.type === 'task.update' || ev.type === 'project.update') && ev.project === this.slug) {
@@ -195,7 +192,6 @@ export class Board {
       const live = await this.deps.project(this.slug);
       if (seq === this.stateSeq) {
         this.runState = live.run_state;
-        this.stopReason = live.stop_reason ?? '';
       }
     } catch {
       // keep the last known live state
@@ -414,7 +410,7 @@ export class Board {
       h('div', { class: 'row-actions' },
         h('strong', { text: `Attempt ${a.n}` }), a.kind === 'repair' ? badge('repair', 'warn') : null,
         chip(a.outcome || 'running'),
-        h('span', { class: 'field-hint', text: `worker ${a.worker_model || '-'} · reviewer ${a.reviewer_model || '-'}` }),
+        h('span', { class: 'field-hint', text: `worker ${a.worker_model || '-'} · work reviewer ${a.reviewer_model || '-'}` }),
         a.review_independence === 'same_family' ? badge('reviewer is the worker\'s model family', 'warn') : null,
         a.review_independence === 'same_model' ? badge('reviewer is the worker\'s model', 'warn') : null),
       h('div', { class: 'wizard-list' }, ...a.stages.map((s) =>
@@ -476,7 +472,7 @@ export class Board {
       this.detailKey = detailKey;
     }
     this.fresh = false;
-    const headerKey = JSON.stringify([this.efforts, ef.id, this.runState, this.stopReason, this.git, pct, text, ef.review_dry_spell]);
+    const headerKey = JSON.stringify([this.efforts, ef.id, this.runState, this.git, pct, text, ef.review_dry_spell]);
     if (this.headerKey !== headerKey) {
       this.headerKey = headerKey;
       const bar = h('div', { class: 'progress-bar-wrap' }, h('div', { class: 'progress-bar', attrs: { style: `width: ${pct}%` } }));
@@ -497,10 +493,7 @@ export class Board {
              h('div', { class: 'row-actions' },
                button('Continue', () => void this.reviewDrySpell('continue'), { field: 'dry-spell-continue', word: true, icon: 'approve' }),
                button('Hold', () => void this.reviewDrySpell('hold'), { field: 'dry-spell-hold', word: true, icon: 'pause' }))))
-       : null,
-        this.runState === 'stopped' && this.stopReason === 'budget'
-          ? h('div', { class: 'warn-box', attrs: { 'data-role': 'budget-stop' } },
-            h('p', { text: 'The run was stopped because the effort used up its budget. Nothing failed: raise the budget on the FRD tab and start the run again.' })) : null);
+       : null);
     }
     const taskKey = JSON.stringify([this.tasks, this.selected, !!ef.queue]);
     if (this.taskKey !== taskKey) {

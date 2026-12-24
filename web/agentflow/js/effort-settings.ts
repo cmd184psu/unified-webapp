@@ -51,17 +51,15 @@ export function budgetText(b: BudgetView): string {
   return parts.join(' · ');
 }
 
-/** budgetBar is the budget progress row: a bar that turns amber at 90% and red at 100%, with the numbers and what the state means. */
+/** budgetBar shows what an effort has used against its budget. A budget is information: going over it stops nothing. */
 export function budgetBar(b: BudgetView): HTMLElement {
   const pct = Math.min(100, Math.round(b.fraction * 100));
-  const cls = b.state === 'exhausted' ? ' progress-over' : b.state === 'no_new_tasks' ? ' progress-warn' : '';
-  const note = b.state === 'exhausted' ? 'budget used up: the run is stopped'
-    : b.state === 'no_new_tasks' ? 'over 90%: no new task starts, running ones finish' : '';
+  const over = b.state === 'exhausted';
   return h('div', { class: 'console-header', attrs: { 'data-role': 'budget' } },
     h('span', { class: 'pane-title', text: 'Budget' }),
-    h('div', { class: 'progress-bar-wrap' }, h('div', { class: 'progress-bar' + cls, attrs: { style: `width: ${pct}%` } })),
+    h('div', { class: 'progress-bar-wrap' }, h('div', { class: over ? 'progress-bar progress-over' : 'progress-bar', attrs: { style: `width: ${pct}%` } })),
     h('span', { class: 'progress-pct', text: `${pct}% — ${budgetText(b)}` }),
-    note ? badge(note, b.state === 'exhausted' ? 'warn' : 'muted') : null);
+    over ? badge('over the budget, the work goes on', 'warn') : null);
 }
 
 /** effortSettings is the FRD tab's section for the selected, unfinished effort: deliberate planning and the budgets. */
@@ -93,11 +91,11 @@ export function effortSettings(ef: EffortView, frdText: string, deps: EffortSett
   const el = section(`Settings for #${ef.id}`,
     suggestion,
     errors.add('deliberate', fieldRow('Deliberate planning', deliberate,
-      'The planner adds a pre-mortem (three failure scenarios) and an expanded test plan, and the critic checks for them')).el,
+      'The planner adds a pre-mortem (three failure scenarios) and an expanded test plan, and the plan reviewer looks for them')).el,
     h('div', { class: 'profile-fields' },
-      errors.add('budget_tokens', fieldRow('Token budget', tokens, 'Runner tokens for the whole effort; blank is unlimited (the default). Only an effort with a budget is auto-raised or stopped')).el,
+      errors.add('budget_tokens', fieldRow('Token budget', tokens, 'What the whole effort may use, for your information: AF shows how much is used and stops nothing. Blank is no budget')).el,
       errors.add('budget_seconds', fieldRow('Time budget (minutes)', minutes,
-        'Total stage run time, so stages running in parallel add up; blank is unlimited. From 90% no new task starts; at 100% the run stops')).el),
+        'The time of all jobs added up, for your information: AF stops nothing. Blank is no budget')).el),
     errors.general,
     h('div', { class: 'settings-actions' }, auto.status));
   auto.watch(el);
