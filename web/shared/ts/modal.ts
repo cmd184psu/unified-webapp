@@ -136,7 +136,8 @@ export function openModal(contentEl: HTMLElement, opts: ModalOptions = {}): Moda
 
   // Initial focus: first focusable element in the content, else the panel.
   const focusable = getFocusable(panel);
-  (focusable[0] ?? panel).focus();
+  // Without scrolling: a long dialog whose only button is at its end opens at its top all the same.
+  (focusable[0] ?? panel).focus({ preventScroll: true });
 
   function setClosable(closable: boolean): void {
     if (closable) {

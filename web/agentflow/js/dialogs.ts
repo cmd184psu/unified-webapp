@@ -3,7 +3,7 @@
 import { openModal, type ModalHandle } from '@shared';
 import type { ProjectView, TaskDetail } from './api.js';
 import { h, type Child } from './dom.js';
-import { symbolButton } from './bits.js';
+import { marked, symbolButton } from './bits.js';
 import { actionElement } from './page.js';
 import type { FrdDocument, LogLine, PlanView } from './workapi.js';
 
@@ -35,7 +35,7 @@ export function dialogButtons(...buttons: Child[]): HTMLElement {
 
 function bulletList(items: string[]): HTMLElement {
   const list = h('ul', { class: 'plain-list' });
-  for (const item of items) list.appendChild(h('li', { text: item }));
+  for (const item of items) list.appendChild(h('li', {}, ...marked(item)));
   return list;
 }
 
@@ -65,7 +65,7 @@ export function logBody(lines: LogLine[]): HTMLElement {
 
 export function requirementsBody(frd: FrdDocument, plan: PlanView): HTMLElement {
   const requirements = h('div', {});
-  for (const line of frd.requirements ?? []) requirements.appendChild(h('p', {}, h('b', { text: `${line.id} ` }), line.description));
+  for (const line of frd.requirements ?? []) requirements.appendChild(h('p', {}, h('b', { text: `${line.id} ` }), ...marked(line.description)));
   const tasks = h('ul', { class: 'plain-list' });
   for (const task of plan.plan?.tasks ?? []) tasks.appendChild(h('li', { text: `${task.id} ${task.title}: ${(task.files_touched ?? []).join(', ')}` }));
   return h('div', {},

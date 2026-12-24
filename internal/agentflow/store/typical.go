@@ -26,7 +26,7 @@ func (s *Store) TypicalTask(ctx context.Context, effort int64) (time.Duration, e
 	return s.middleDuration(ctx, `SELECT MAX(a.finished) - MIN(a.started) FROM attempts a
 		JOIN tasks t ON t.id = a.task JOIN queues q ON q.id = t.queue
 		WHERE ?1 = 0 OR q.effort = ?1
-		GROUP BY a.task HAVING MAX(a.outcome = 'pass') = 1 AND MIN(a.started) > 0 AND MAX(a.finished) > MIN(a.started)
+		GROUP BY a.task HAVING MAX(a.outcome = 'passed') = 1 AND MIN(a.started) > 0 AND MAX(a.finished) > MIN(a.started)
 		ORDER BY a.task DESC LIMIT ?2`, effort, typicalRuns)
 }
 

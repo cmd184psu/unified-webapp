@@ -48,7 +48,7 @@ class FakeElement {
   querySelectorAll(): FakeElement[] {
     return [];
   }
-  focus(): void {}
+  focus(_options?: unknown): void {}
   select(): void {}
   remove(): void {}
 }
@@ -236,6 +236,17 @@ function check(name: string, cond: boolean, detail: string): void {
     panel.className === "ui-modal-panel seat-terminal-lightbox",
     `got "${panel.className}"`,
   );
+  handle.close();
+}
+
+{
+  const content = new FakeElement("div") as unknown as HTMLElement;
+  const focused: unknown[] = [];
+  const plain = FakeElement.prototype.focus;
+  FakeElement.prototype.focus = (options?: unknown) => { focused.push(options); };
+  const handle = openModal(content);
+  FakeElement.prototype.focus = plain;
+  check("a long dialog opens at its top: taking the focus does not scroll", JSON.stringify(focused) === '[{"preventScroll":true}]', JSON.stringify(focused));
   handle.close();
 }
 

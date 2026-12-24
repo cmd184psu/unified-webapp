@@ -5,6 +5,8 @@ import { partState, partsOf } from './buildviews';
 import { changesBody, nextOpen, settledCount } from './questioncard';
 import { RequirementsPage, projectName, titleOf } from './requirementspage';
 import { ProjectsPage } from './projectspage';
+import { marked } from './bits';
+import { h } from './dom';
 import type { BuildFile, BuildView, Question, WorkBoard } from './workapi';
 
 installFakeDom();
@@ -50,6 +52,19 @@ function question(over: Partial<Question>): Question {
   return { id: 1, source: 'planner', kind: 'conflict', problem: '3.1 and 6.1 disagree.', state: 'open',
     lines: [{ requirement: '3.1', text: 'Seven days.' }, { requirement: '6.1', text: 'Fourteen days.' }], changes: [{ requirement: '6.1', text: 'From the day after it is due.' }], ...over };
 }
+
+function byTag(el: FakeEl, tag: string): string[] {
+  const out: string[] = [];
+  for (const child of el.childNodes) if (child instanceof FakeEl && child.tagName === tag) out.push(child.textContent);
+  return out;
+}
+
+test('a name in backticks is shown as code, and an odd backtick stays a backtick', () => {
+  const line = h('p', {}, ...marked('`tools.csv` sits next to `main.go`.')) as unknown as FakeEl;
+  eq(line.textContent, 'tools.csv sits next to main.go.');
+  eq(byTag(line, 'CODE'), ['tools.csv', 'main.go']);
+  eq((h('p', {}, ...marked('one ` alone')) as unknown as FakeEl).textContent, 'one ` alone');
+});
 
 test('the build says how far it is and whether anything needs the owner', () => {
   eq(headline(view({})).head, '40% done. Nothing needs you.');

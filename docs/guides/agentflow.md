@@ -612,7 +612,7 @@ It seeds a temporary store with 40 projects, 40 running efforts, 4000 tasks, 400
 - **Edit your files in place.** All changes happen on `af/` and `af-task/` branches in
   worktrees under `data_dir`. Only a finished effort moves the release branch.
 - **Store state in your repository.** No dotfiles, no JSON, nothing committed except the
-  work itself on agentflow branches.
+  work itself on AgentFlow's own branches.
 - **Run model-written commands outside the sandbox.** Models run in bwrap with no SSH
   agent, no `~/.ssh`, no git credentials and no access to your home or the server's data.
 - **Run unverified feedback commands.** Verification commands come only from your project

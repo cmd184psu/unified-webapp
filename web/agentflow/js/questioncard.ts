@@ -1,7 +1,7 @@
 // questioncard.ts — one question about the requirements, the list of all of them, and the document beside them.
 
 import { h, type Child } from './dom.js';
-import { symbolButton } from './bits.js';
+import { marked, symbolButton } from './bits.js';
 import type { FrdDocument, Question, QuotedLine } from './workapi.js';
 
 const KIND_WORD: Record<string, string> = { conflict: 'Two lines disagree', unclear: 'Not clear enough', missing: 'Something is missing' };
@@ -47,15 +47,15 @@ function oldText(question: Question, requirement: string): string {
 }
 
 function quote(line: QuotedLine): HTMLElement {
-  return h('blockquote', { class: 'quote' }, h('b', { text: `${line.requirement} ` }), line.text);
+  return h('blockquote', { class: 'quote' }, h('b', { text: `${line.requirement} ` }), ...marked(line.text));
 }
 
 /** changeText shows one line as it was and as it would be. */
 export function changeText(question: Question, change: QuotedLine): HTMLElement {
   const old = oldText(question, change.requirement);
   return h('div', {}, h('b', { text: change.requirement }),
-    old ? h('p', { class: 'text-old', text: old }) : null,
-    h('p', { class: 'text-new', text: change.text || 'This line goes.' }));
+    old ? h('p', { class: 'text-old' }, ...marked(old)) : null,
+    h('p', { class: 'text-new' }, ...marked(change.text || 'This line goes.')));
 }
 
 export function questionCard(question: Question, questions: Question[], typed: string): HTMLElement {
@@ -138,7 +138,7 @@ export function documentPane(frd: FrdDocument, questions: Question[], current: Q
     for (const line of frd.requirements ?? []) {
       if (line.group !== group.id) continue;
       const mark = cited.has(line.id) ? 'cited' : changed.has(line.id) ? 'changed' : '';
-      pane.appendChild(h('p', { class: mark }, h('b', { text: `${line.id} ` }), line.description));
+      pane.appendChild(h('p', { class: mark }, h('b', { text: `${line.id} ` }), ...marked(line.description)));
     }
   }
   return pane;

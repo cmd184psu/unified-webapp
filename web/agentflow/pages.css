@@ -39,7 +39,9 @@
 .view .ui-queue-name { flex: 1; font-family: var(--font-mono); font-size: var(--text-sm); overflow-wrap: anywhere; }
 
 /* Windows */
-.af-dialog { width: min(760px, 92vw); max-height: 88vh; overflow: auto; }
+.af-dialog { width: min(760px, 92vw); max-width: none; max-height: 88vh; overflow: auto; }
+/* The buttons stay in sight while a long dialog scrolls. */
+.af-dialog > div > .ui-modal-actions { position: sticky; bottom: -1.25em; margin-top: var(--space-4); padding: var(--space-3) 0; background: var(--color-surface-2); }
 .wrap-text { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: var(--text-sm); }
 .needs-text { color: var(--color-warning); }
 .log-lines { max-height: 60vh; overflow: auto; }

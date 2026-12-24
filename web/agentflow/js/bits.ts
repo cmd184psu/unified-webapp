@@ -36,6 +36,15 @@ export function statusCard(kind: StatusKind, head: string, text: Child[], ...res
     ...rest);
 }
 
+/** marked is a text whose names in backticks are shown as code. A backtick without a partner stays as it is. */
+export function marked(text: string): Child[] {
+  const parts = text.split('`');
+  if (parts.length % 2 === 0) return [text];
+  const out: Child[] = [];
+  for (let n = 0; n < parts.length; n++) out.push(n % 2 === 0 ? parts[n] : h('code', { text: parts[n] }));
+  return out;
+}
+
 export type Tone = 'good' | 'busy' | 'warn' | 'bad' | 'idle';
 
 export interface Share {
