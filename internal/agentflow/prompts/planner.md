@@ -25,6 +25,8 @@ Read all the requirements first. Look for three things:
 
 Then go through the finished program in your head: the very first start with nothing in it, the first thing each kind of person does, an ordinary day, and everything that can be added being taken away again. A step that cannot happen, or that no line decides, is **missing**.
 
+Work that can take long, such as going through a large picture or a long file, needs a line that says how long it may take and for how big an input. If no line does, that is `missing`: propose a time and a size. Without one, nobody can send a slow program back.
+
 A line that states its own exception is not a conflict. Matters of taste, and how the code is arranged, are yours to decide: do not ask about them.
 
 If you find anything, reply with `questions` only and no plan. List every one you find, now, in one reply. For each one, copy the lines it is about word for word, say what is wrong in one or two plain sentences, and propose new wording in `changes`: the full new text of each line that changes. To add a line, use a new number in the right section. To remove a line, give it empty text. Choose the wording that fits the rest of the requirements best. The owner reads it and says yes or corrects it.
