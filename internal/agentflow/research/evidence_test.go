@@ -1,0 +1,70 @@
+package research
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestAnswersAreSplitByAddress(t *testing.T) {
+	got := Answers("INFO starting\n=== 0x10\nint price()\n{\n}\n=== 0x20\n\n=== 0x30\nint tax()\n")
+	if len(got) != 2 || got["0x10"] != "int price()\n{\n}" || got["0x30"] != "int tax()" {
+		t.Errorf("answers = %q", got)
+	}
+}
+
+func TestAddressesAreAskedForOncePerProgram(t *testing.T) {
+	claims := []Claim{
+		{Places: []Place{{Source: "demo", Address: "0x10"}, {Source: "rules.txt", From: 1, To: 1}}},
+		{Places: []Place{{Source: "demo", Address: "0x20"}, {Source: "other", Address: "0x10"}, {Source: "demo", Address: "0x10"}}},
+	}
+	if got := Addresses(claims, "demo"); !slices.Equal(got, []string{"0x10", "0x20"}) {
+		t.Errorf("addresses of demo = %v", got)
+	}
+	if got := Programs(claims); !slices.Equal(got, []string{"demo", "other"}) {
+		t.Errorf("programs = %v", got)
+	}
+}
+
+func TestEvidenceStandsUnderItsClaim(t *testing.T) {
+	r, _, _ := readerFor(t)
+	note := "- [confirmed] Two comes second. {rules.txt:2}\n- [guess] Prices exist. {bin/demo:0x10}\n- [not found] Taxes. Tried: rules.txt.\n"
+	claims, _ := ReadNote(note)
+	ev, err := Gather(context.Background(), r, claims)
+	if err != nil || len(ev.Problems) != 0 {
+		t.Fatalf("%v, problems %v", err, ev.Problems)
+	}
+	for _, want := range []string{"### Line 1 [confirmed]", "Two comes second.", "{rules.txt:2}", "2  two", "### Line 2 [guess]", "int price", "### Line 3 [not found]"} {
+		if !strings.Contains(ev.Text, want) {
+			t.Errorf("the evidence lacks %q:\n%s", want, ev.Text)
+		}
+	}
+	if len(ev.Code) != 1 || !strings.Contains(ev.Code[0], "int price") {
+		t.Errorf("code shown = %q", ev.Code)
+	}
+}
+
+func TestEvidenceNamesEveryPlaceThatIsMissing(t *testing.T) {
+	r, _, _ := readerFor(t)
+	claims, _ := ReadNote("- [confirmed] A. {rules.txt:99}\n- [confirmed] B. {rules.txt:1}\n- [guess] C. {bin/demo:0x99}\n")
+	ev, err := Gather(context.Background(), r, claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ev.Problems) != 2 || !strings.HasPrefix(ev.Problems[0], "line 1: ") || !strings.HasPrefix(ev.Problems[1], "line 3: ") {
+		t.Errorf("problems = %q", ev.Problems)
+	}
+}
+
+func TestANoteMayNotRepeatTheProgramsCode(t *testing.T) {
+	code := []string{"int price(int base, int level)\n{\n  int result = base + level * 5;\n  if (level > 3)\n    result = base * 2 + 7;\n  return result;\n}"}
+	copied := "# Prices\n\n```\nint result = base + level * 5;\nif (level > 3)\nresult = base * 2 + 7;\n```\n"
+	if got := Copied(copied, code); got != 4 {
+		t.Errorf("copied code was found at line %d, want 4", got)
+	}
+	own := "# Prices\n\nAbove level 3 the price is twice the base plus 7.\n\n    return result;\n\n- [confirmed] So it is. {demo:0x10}\n"
+	if got := Copied(own, code); got != 0 {
+		t.Errorf("the note's own words were taken for a copy, line %d", got)
+	}
+}
