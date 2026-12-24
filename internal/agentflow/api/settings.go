@@ -57,6 +57,7 @@ func settingsView(s store.Settings) map[string]any {
 		"stage_home_keep_days":  s.StageHomeKeepDays,
 		"log_keep_days":         s.LogKeepDays,
 		"min_free_space_gb":     s.MinFreeSpaceGB,
+		"copies_folder":         s.CopiesFolder,
 		"min_running_efforts":   s.MinRunningEfforts,
 		"job_per_account_limit": s.JobPerAccountLimit,
 		"job_node_limit":        s.JobNodeLimit,

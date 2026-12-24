@@ -99,7 +99,7 @@ type Settings struct {
 	// NodeRank decides which node leads: the highest that answers. ClusterWaits is how long they wait for
 	// each other.
 	NodeRank int
-	// CopiesFolder is where this node keeps its copies of other nodes' projects.
+	// CopiesFolder is where this node keeps its copies of other nodes' projects. It may start with ~/.
 	CopiesFolder string
 	ClusterWaits cluster.Waits
 	// LoadCapTenths is the 1-min load cap as tenths of a core multiple (15 = 1.5x cores).

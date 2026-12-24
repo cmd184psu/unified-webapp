@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"cmd184psu/unified-webapp/internal/agentflow/store"
+	"cmd184psu/unified-webapp/internal/platform/config"
 )
 
 // A build that goes to another node takes its project along (M3, M15). That node makes a copy of the project in its
@@ -148,7 +149,11 @@ func (a *API) projectFolder(ctx context.Context, slug string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	folder := filepath.Join(set.CopiesFolder, slug)
+	copies, err := config.ExpandPath(set.CopiesFolder)
+	if err != nil {
+		return "", err
+	}
+	folder := filepath.Join(copies, slug)
 	entries, err := os.ReadDir(folder)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err

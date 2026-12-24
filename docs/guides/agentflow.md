@@ -8,6 +8,8 @@ every change. The finished work goes into the branch you choose, or waits for yo
 
 It is a local, single-user tool.
 
+It can run on several computers that share accounts and work: see [several computers](../agentflow/nodes.md).
+
 ---
 
 ## Requirements
