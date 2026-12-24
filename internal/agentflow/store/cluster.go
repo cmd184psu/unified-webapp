@@ -101,21 +101,22 @@ func (s *Store) ClusterReported(ctx context.Context, peer string) (bool, error) 
 // ClusterNodeName is what a paired node calls itself; until it has reported, the name it has here.
 func (s *Store) ClusterNodeName(ctx context.Context, peer string) (string, error) {
 	var raw string
-	if err := s.db.QueryRowContext(ctx, "SELECT report_json FROM peers WHERE name=?", peer).Scan(&raw); err != nil {
+	err := s.db.QueryRowContext(ctx, "SELECT report_json FROM peers WHERE name=?", peer).Scan(&raw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) { // a node that was removed is still called by its name
 		return "", err
 	}
 	n := cluster.Node{Name: peer}
 	if raw == "" {
 		return n.Name, nil
 	}
-	err := json.Unmarshal([]byte(raw), &n)
+	err = json.Unmarshal([]byte(raw), &n)
 	return n.Name, err
 }
 
 // LentTo counts the builds that a paired node is working on for this one.
 func (s *Store) LentTo(ctx context.Context, peer string) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM efforts WHERE execution_peer=? AND status NOT IN ('complete','abandoned')", peer).Scan(&n)
+	err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM efforts WHERE execution_peer=? AND status NOT IN ('complete','abandoned') AND NOT "+goneHome, peer).Scan(&n)
 	return n, err
 }
 

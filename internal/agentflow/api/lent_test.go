@@ -80,4 +80,27 @@ func TestABuildIsSentToAnotherNodeAndBroughtBack(t *testing.T) {
 	step(box, mac)
 	mac.ok("PUT", page+"/node", map[string]string{"node": ""}, http.StatusOK)
 	mac.untilBuiltOn(page, "", box, mac)
+	if cards := decode[engine.WorkBoard](t, box.ok("GET", "/api/work", nil, http.StatusOK)).Cards; len(cards) != 0 {
+		t.Errorf("the build went home, and box still shows %+v", cards)
+	}
+	if n, err := box.st.LentTo(t.Context(), "mac"); err != nil || n != 0 {
+		t.Errorf("box says that mac has %d of its builds (%v); it is mac's own", n, err)
+	}
+}
+
+func TestABuildOnANodeNobodyKnowsAnyMoreIsStillShown(t *testing.T) {
+	mac, box := newClusterNode(t, "mac", "9"), newClusterNode(t, "box", "1")
+	box.set("copies_folder", filepath.Join(t.TempDir(), "copies"))
+	pairNodes(t, mac, box)
+	step(mac, box, mac, box)
+	page, _ := mac.agreedBuild()
+	mac.ok("PUT", page+"/node", map[string]string{"node": "box"}, http.StatusOK)
+	mac.untilBuiltOn(page, "box", mac, box)
+	if _, err := mac.st.DB().ExecContext(t.Context(), "DELETE FROM peers"); err != nil {
+		t.Fatal(err)
+	}
+	if v := mac.build(page); !v.Silent || v.Node != "box" {
+		t.Errorf("the build: %+v", v)
+	}
+	mac.ok("GET", "/api/work", nil, http.StatusOK)
 }

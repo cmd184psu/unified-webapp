@@ -47,6 +47,10 @@ func (e *Engine) WorkBoard(ctx context.Context) (WorkBoard, error) {
 	if err != nil {
 		return board, err
 	}
+	gone, err := e.deps.Store.EffortsGoneHome(ctx)
+	if err != nil {
+		return board, err
+	}
 	var open []seatClaim
 	var finished []model.Effort
 	efforts := map[int64]model.Effort{}
@@ -55,10 +59,14 @@ func (e *Engine) WorkBoard(ctx context.Context) (WorkBoard, error) {
 		if err != nil {
 			return board, err
 		}
-		if !slices.ContainsFunc(list, isShown) {
+		here := stillHere(list, gone)
+		if len(list) > 0 && len(here) == 0 {
+			continue // the project was only here for a build that has gone home
+		}
+		if !slices.ContainsFunc(here, isShown) {
 			board.Cards = append(board.Cards, WorkCard{Project: p.Slug, Phase: PhaseDocuments, Needs: []Need{}})
 		}
-		for _, ef := range list {
+		for _, ef := range here {
 			if ef.Status == model.EffortComplete {
 				finished = append(finished, ef)
 			} else if isShown(ef) {
@@ -82,6 +90,17 @@ func (e *Engine) WorkBoard(ctx context.Context) (WorkBoard, error) {
 		board.Cards = append(board.Cards, WorkCard{Project: ef.Project, Effort: ef.ID, Title: ef.Title, Phase: PhaseDone, Percent: 100, Needs: []Need{}, Finished: ef.Updated})
 	}
 	return board, nil
+}
+
+// stillHere leaves out the efforts of other nodes that have gone home.
+func stillHere(list []model.Effort, gone map[int64]bool) []model.Effort {
+	var here []model.Effort
+	for _, ef := range list {
+		if !gone[ef.ID] {
+			here = append(here, ef)
+		}
+	}
+	return here
 }
 
 func isShown(ef model.Effort) bool { return ef.Status != model.EffortAbandoned }
