@@ -37,6 +37,7 @@ type Home struct {
 	Account  string     `json:"account"`   // the account that belongs to it
 	SignedIn string     `json:"signed_in"` // the account it is signed in with, empty for none
 	State    HomeState  `json:"state"`
+	There    HomeState  `json:"there,omitempty"` // for a home that is away: what it can do there
 	Until    int64      `json:"until,omitempty"` // when a resting home comes back, Unix ms
 	Strikes  int        `json:"strikes,omitempty"`
 	Node     string     `json:"node,omitempty"` // where a home that is leaving or away belongs
@@ -46,7 +47,8 @@ type Home struct {
 // HomeSeat is one terminal of a home, with the work it is doing.
 type HomeSeat struct {
 	Callsign string          `json:"callsign"`
-	Open     bool            `json:"open"` // its terminal exists
+	Open     bool            `json:"open"`           // its terminal exists
+	Peer     string          `json:"peer,omitempty"` // the paired node its terminal is on, empty for this one
 	Job      *engine.SeatJob `json:"job,omitempty"`
 	backend  string
 	away     store.SeatState
@@ -62,10 +64,14 @@ type HomesView struct {
 func (a *API) registerHomes(mux muxer) {
 	mux.HandleFunc("GET /api/homes", a.getHomes)
 	mux.HandleFunc("PUT /api/homes/{name}", a.putHome)
+	mux.HandleFunc("POST /api/peer/homes", a.receiveHomesAsked)
 }
 
 func (a *API) getHomes(w http.ResponseWriter, r *http.Request) {
 	view, err := a.homes(r.Context())
+	if err == nil {
+		err = a.addHomesElsewhere(r.Context(), &view)
+	}
 	if err != nil {
 		writeErr(w, err)
 		return

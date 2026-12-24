@@ -176,6 +176,44 @@ func (n *clusterNode) needs() []string {
 	return out
 }
 
+// home finds a home on a node's Seats page.
+func (n *clusterNode) home(name string) Home {
+	n.t.Helper()
+	for _, h := range decode[HomesView](n.t, n.ok("GET", "/api/homes", nil, http.StatusOK)).Homes {
+		if h.Name == name {
+			return h
+		}
+	}
+	return Home{}
+}
+
+func TestTheSeatsPageShowsWhatSeatsDoOnOtherNodes(t *testing.T) {
+	freebuffStandIn(t)
+	mac, box := newClusterNode(t, "mac", "9", "home-1"), newClusterNode(t, "box", "1", "home-2")
+	pairNodes(t, mac, box)
+	box.until("home-2", mac, box)
+	seats, err := box.api.homeSeats(t.Context())
+	moveMust(t, err)
+	stage := box.busy(seats[0].Backend)
+	h := mac.home("home-2")
+	if h.State != HomeAway || h.There != HomeSignedOut || h.Node != "box" || len(h.Seats) != 2 {
+		t.Fatalf("mac shows %+v", h)
+	}
+	if s := h.Seats[0]; s.Peer != "box" || !s.Open || s.Job == nil || s.Job.Stage != stage {
+		t.Errorf("the busy seat: %+v", s)
+	}
+	if own := mac.home("home-1"); own.State == HomeAway || own.Seats[0].Peer != "" {
+		t.Errorf("a home of its own: %+v", own)
+	}
+	if info := mac.ok("GET", "/api/peers/box/seats/home-2-a/terminal/info", nil, http.StatusOK); !strings.Contains(string(info), `"terminal":true`) {
+		t.Errorf("the terminal on box: %s", info)
+	}
+	box.cutOff.Store(true)
+	if h := mac.home("home-2"); h.Name != "" {
+		t.Errorf("a node that does not answer: %+v", h)
+	}
+}
+
 func TestANodeThatStaysAwayIsAnnounced(t *testing.T) {
 	freebuffStandIn(t)
 	mac, box := newClusterNode(t, "mac", "9", "home-1"), newClusterNode(t, "box", "1")

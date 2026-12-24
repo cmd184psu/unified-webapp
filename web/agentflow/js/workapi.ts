@@ -179,6 +179,8 @@ export interface SeatJob {
 export interface HomeSeat {
   callsign: string;
   open: boolean;
+  /** The other node its terminal is on. */
+  peer?: string;
   job?: SeatJob;
 }
 
@@ -191,6 +193,8 @@ export interface Home {
   account: string;
   signed_in: string;
   state: HomeState;
+  /** For a home that is away: what it can do there, as far as that node has said. */
+  there?: HomeState;
   until?: number;
   strikes?: number;
   /** Where a home that is leaving or away belongs. */

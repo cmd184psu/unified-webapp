@@ -166,7 +166,7 @@ func TestAHomeMovesToAnotherNodeAndBack(t *testing.T) {
 		t.Errorf("mac shows home-2 as %s on %q", there.State, there.Node)
 	}
 	view := decode[HomesView](t, box.ok("GET", "/api/homes", nil, http.StatusOK))
-	if len(view.Homes) != 1 || view.Homes[0].State != HomeSignedOut || len(view.Homes[0].Seats) != 2 {
+	if len(view.Homes) != 2 || view.Homes[1].State != HomeSignedOut || len(view.Homes[1].Seats) != 2 {
 		t.Errorf("on box the home waits for the owner's sign-in: %+v", view.Homes)
 	}
 	moveMust(t, mac.api.moveHome(t.Context(), "home-2", "mac", cluster.Moving{}))

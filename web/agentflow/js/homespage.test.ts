@@ -1,5 +1,5 @@
 import { test, run, eq } from './testkit';
-import { homeNote, seatsHeadline, seatShares } from './homespage';
+import { homeNote, seatsHeadline, seatShares, seatWord } from './homespage';
 import { movedLine } from './openinglines';
 import type { Home, HomeSeat } from './workapi';
 
@@ -23,6 +23,14 @@ test('a seat that is not running is not free', () => {
   eq(seatShares(homes).map((s) => s.count), [0, 1, 1]);
 });
 
+test('only the seat of a home that gets work is called free', () => {
+  const ready = home({});
+  const out = home({ state: 'signed_out' });
+  eq(seatWord(ready, ready.seats[1]), 'Free');
+  eq(seatWord(out, out.seats[1]), 'Not available');
+  eq(seatWord(ready, { callsign: 'fb-1c', open: false }), 'Not running');
+});
+
 test('a signed-out home needs the owner, a resting one does not', () => {
   eq(seatsHeadline([home({}), home({ title: 'Home 2', state: 'signed_out' })]).head, 'Home 2 needs you to sign in.');
   eq(seatsHeadline([home({}), home({ title: 'Home 2', state: 'signed_out' })]).kind, 'needs');
@@ -37,10 +45,13 @@ test('a home signed in with another account says so', () => {
   eq(homeNote(home({ state: 'off' })), 'Switched off. Its 2 seats are not used.');
 });
 
-test('a home on another node says so and is not counted here', () => {
+test('a home on another node says so, and its seats count when they can be given work', () => {
   eq(homeNote(home({ state: 'away', node: 'box', signed_in: '' })), 'box uses it now.');
+  eq(homeNote(home({ state: 'away', there: 'signed_out', node: 'box' })), 'box uses it now. Sign in on box.');
+  eq(homeNote(home({ state: 'away', there: 'off', node: 'box' })), 'box uses it now. It is switched off there.');
   eq(homeNote(home({ state: 'leaving', node: 'box' })), 'Moves to box when its last jobs are done.');
-  eq(seatShares([home({}), home({ state: 'away', node: 'box' })]).map((s) => s.count), [1, 1, 0]);
+  eq(seatShares([home({}), home({ state: 'away', there: 'ready', node: 'box' })]).map((s) => s.count), [2, 2, 0]);
+  eq(seatShares([home({}), home({ state: 'away', node: 'box' })]).map((s) => s.count), [1, 1, 2]);
 });
 
 test('a dragged line lands where it is dropped', () => {

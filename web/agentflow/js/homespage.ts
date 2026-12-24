@@ -32,7 +32,7 @@ export class SeatsPage extends Page {
   protected press(action: string, el: HTMLElement): void | Promise<void> {
     const home = this.homeNamed(el.getAttribute('data-home') ?? '');
     if (action === 'lines') void new OpeningLines().open();
-    else if (action === 'watch') watchSeat(el.getAttribute('data-seat') ?? '');
+    else if (action === 'watch') watchSeat(el.getAttribute('data-seat') ?? '', el.getAttribute('data-peer') ?? '');
     else if (home && action === 'signin') this.signIn(home);
     else if (home && action === 'account') return this.changeAccount(home);
     else if (home && action === 'accept') return this.show(workApi.setAccount(home.name, home.signed_in));
@@ -46,11 +46,12 @@ export class SeatsPage extends Page {
   private homeCard(home: Home): HTMLElement {
     const data = { home: home.name };
     const here = home.state !== 'away' && home.state !== 'leaving';
+    const change = symbolButton('edit', 'Change the account', 'account', { data });
     const on = here && home.state !== 'off';
     const toggle = here ? createToggle({ checked: on, label: on ? 'On' : 'Off', onChange: this.flip.bind(this, home) }) : null;
     const card = h('section', { class: 'ui-card home-card', attrs: { 'data-home-card': home.name } },
       h('div', { class: 'home-head' }, h('h3', { text: home.title }), toggle),
-      h('div', { class: 'home-account' }, h('span', { text: home.account || 'No account yet', attrs: { title: home.account } }), symbolButton('edit', 'Change the account', 'account', { data })));
+      h('div', { class: 'home-account' }, h('span', { text: home.account || 'No account yet', attrs: { title: home.account } }), here ? change : null));
     if (home.strikes) card.appendChild(h('span', { class: 'strikes', text: counted(home.strikes, 'strike') }));
     const note = homeNote(home);
     if (note) card.appendChild(h('p', { class: 'ui-tile-note', text: note }));
@@ -58,7 +59,7 @@ export class SeatsPage extends Page {
     if (otherAccount(home)) {
       card.appendChild(h('div', { class: 'button-row' }, symbolButton('retry', 'Sign in again', 'signin', { word: 'Sign in again', data }), symbolButton('approve', 'Use this account', 'accept', { word: 'Use it anyway', data })));
     }
-    if (on || home.state === 'leaving') for (const seat of home.seats) card.appendChild(seatTile(seat));
+    if (on || !here) for (const seat of home.seats) card.appendChild(seatTile(seat, seatWord(home, seat)));
     return card;
   }
 
@@ -90,7 +91,7 @@ export class SeatsPage extends Page {
 
 /** seatsUp are the seats of a home that can be given work. */
 function seatsUp(home: Home): HomeSeat[] {
-  return home.state === 'ready' ? home.seats.filter(isOpen) : [];
+  return home.state === 'ready' || home.there === 'ready' ? home.seats.filter(isOpen) : [];
 }
 
 function isOpen(seat: HomeSeat): boolean {
@@ -100,7 +101,6 @@ function isOpen(seat: HomeSeat): boolean {
 export function seatShares(homes: Home[]): Share[] {
   const shares: Share[] = [{ tone: 'busy', label: 'Busy', count: 0 }, { tone: 'good', label: 'Free', count: 0 }, { tone: 'idle', label: 'Not available', count: 0 }];
   for (const home of homes) {
-    if (home.state === 'away') continue; // another node counts it
     const up = seatsUp(home);
     for (const seat of up) shares[seat.job ? 0 : 1].count++;
     shares[2].count += home.seats.length - up.length;
@@ -151,11 +151,19 @@ function otherAccount(home: Home): boolean {
 /** homeNote says why a home gets no work, or what is odd about it. */
 export function homeNote(home: Home): string {
   if (home.state === 'off') return `Switched off. Its ${counted(home.seats.length, 'seat')} are not used.`;
-  if (home.state === 'away') return `${home.node} uses it now.`;
+  if (home.state === 'away') return `${home.node} uses it now.${noteThere(home)}`;
   if (home.state === 'leaving') return `Moves to ${home.node} when its last jobs are done.`;
   if (home.state === 'signed_out') return 'Signed out.';
   if (home.state === 'resting') return `Cooling down until ${clock(home.until)}. Its work went back in the queue.`;
   if (otherAccount(home)) return `Signed in as ${home.signed_in}, not ${home.account}. Two homes on one account share one limit.`;
+  return '';
+}
+
+/** noteThere says what keeps a home from working on the node that uses it. */
+function noteThere(home: Home): string {
+  if (home.there === 'signed_out') return ` Sign in on ${home.node}.`;
+  if (home.there === 'resting') return ` It is cooling down until ${clock(home.until)}.`;
+  if (home.there === 'off') return ' It is switched off there.';
   return '';
 }
 
@@ -166,17 +174,23 @@ function offText(home: Home): string {
   return `Its ${counted(home.seats.length, 'seat')} get no more work.${jobs}`;
 }
 
-/** seatTile shows what a seat is doing. Pressing it opens the seat's terminal (U4). */
-function seatTile(seat: HomeSeat): HTMLElement {
+/** seatWord is what a seat without a job can do. */
+export function seatWord(home: Home, seat: HomeSeat): string {
+  if (!seat.open) return 'Not running';
+  return seatsUp(home).includes(seat) ? 'Free' : 'Not available';
+}
+
+/** seatTile shows what a seat is doing, or how it stands. Pressing it opens the seat's terminal (U4). */
+function seatTile(seat: HomeSeat, standing: string): HTMLElement {
   const job = seat.job;
-  const what = job ? `${ROLE_WORD[job.role] ?? 'Working on'} ${job.name ?? job.project}` : seat.open ? 'Free' : 'Not running';
+  const what = job ? `${ROLE_WORD[job.role] ?? 'Working on'} ${job.name ?? job.project}` : standing;
   const note = job ? h('small', {}, `${seat.callsign} · ${job.project} · `, ago(job.last_output)) : h('small', { text: seat.callsign });
-  return h('button', { class: 'ui-tile seat-tile', attrs: { type: 'button', 'data-do': 'watch', 'data-seat': seat.callsign, title: `Open the terminal of ${seat.callsign}`, disabled: !seat.open } },
+  return h('button', { class: 'ui-tile seat-tile', attrs: { type: 'button', 'data-do': 'watch', 'data-seat': seat.callsign, 'data-peer': seat.peer ?? '', title: `Open the terminal of ${seat.callsign}`, disabled: !seat.open } },
     h('span', {}, what, h('br', {}), note), icon('terminal'));
 }
 
 function ownTerminals(terminals: HomeSeat[]): HTMLElement {
   const list = h('div', { class: 'button-row' });
-  for (const t of terminals) list.appendChild(symbolButton('terminal', `Open ${t.callsign}`, 'watch', { word: t.callsign, data: { seat: t.callsign } }));
+  for (const t of terminals) list.appendChild(symbolButton('terminal', `Open ${t.callsign}`, 'watch', { word: t.callsign, data: { seat: t.callsign, peer: t.peer ?? '' } }));
   return h('section', { class: 'idle-projects' }, h('h3', { class: 'ui-column-title', text: 'Your own terminals' }), list);
 }
