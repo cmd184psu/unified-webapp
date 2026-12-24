@@ -25,6 +25,8 @@
 .drag-row .ui-tile { flex: 1; min-width: 0; }
 .drag-grip { color: var(--color-text-muted); }
 
+.idle-projects { margin-top: var(--space-6); }
+
 /* Build */
 .page > .ui-tabs { margin-top: var(--space-5); }
 .view { margin-top: var(--space-4); }
@@ -49,10 +51,11 @@
 .wide-page .question-cols { grid-template-columns: 1fr 1fr; }
 @media (max-width: 900px) { .wide-page .question-cols { grid-template-columns: 1fr; } }
 .question-side { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
-.question-text { font-size: var(--text-lg); margin: var(--space-2) 0 var(--space-3); }
+.question-text { font-size: var(--text-lg); font-weight: 500; line-height: 1.45; margin: var(--space-2) 0 var(--space-3); }
 .quote { margin: 0 0 var(--space-2); padding-left: var(--space-3); border-left: 3px solid var(--color-border); white-space: pre-line; }
 .text-old { text-decoration: line-through; color: var(--color-text-muted); margin: var(--space-2) 0; white-space: pre-line; }
 .text-new { background: color-mix(in srgb, var(--color-success) 16%, transparent); border-radius: var(--radius-md); padding: var(--space-2) var(--space-3); margin: var(--space-2) 0 var(--space-4); white-space: pre-line; }
+.question-side textarea { margin-top: var(--space-4); min-height: 4.5em; }
 .question-list { display: flex; flex-direction: column; gap: var(--space-1); }
 .question-list .ui-queue-row { width: 100%; box-sizing: border-box; align-items: center; gap: var(--space-3); cursor: pointer; font: inherit; font-size: var(--text-sm); color: var(--color-text); text-align: left; }
 .question-list .ui-queue-row[aria-current="true"] { border-color: var(--color-primary); }

@@ -1,0 +1,159 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"cmd184psu/unified-webapp/internal/agentflow/model"
+)
+
+// A task that adds far more lines than the others of its effort is pointed out, to the work reviewer and on
+// the attention list. Its size comes from a git diff, which is too slow to repeat for every task each time
+// a page asks, so a size is remembered: for good once the attempt has ended, for a minute while it runs.
+
+const (
+	outlierLines   = 150 // a smaller task is never an outlier
+	outlierTimes   = 3   // how many times the middle size it must exceed
+	sizeKeptFor    = time.Minute
+	sizeOutlierAsk = "\n\n## Size outlier\n\nThis task is a size outlier: it adds %d lines, over 3x the effort median (%d). What could be deleted?\n"
+)
+
+type taskSize struct {
+	attempt  int64
+	finished bool
+	at       time.Time
+	lines    int
+}
+
+type taskSizes struct {
+	mu    sync.Mutex
+	known map[int64]taskSize // by task
+}
+
+// addedLines is how many lines a task has added, measured again only when it may have changed.
+func (e *Engine) addedLines(ctx context.Context, project string, effort int64, t model.Task) int {
+	last := e.lastAttempt(ctx, t.ID)
+	now := e.deps.Clock()
+	e.sizes.mu.Lock()
+	known, ok := e.sizes.known[t.ID]
+	e.sizes.mu.Unlock()
+	if ok && known.attempt == last.ID && (known.finished || last.Finished == 0 && now.Sub(known.at) < sizeKeptFor) {
+		return known.lines
+	}
+	size := taskSize{attempt: last.ID, finished: last.Finished != 0, at: now, lines: e.taskAddedDiffLines(ctx, project, effort, t, last)}
+	e.sizes.mu.Lock()
+	defer e.sizes.mu.Unlock()
+	if e.sizes.known == nil {
+		e.sizes.known = map[int64]taskSize{}
+	}
+	e.sizes.known[t.ID] = size
+	return size.lines
+}
+
+// lastAttempt is a task's newest attempt, the zero value when it has none.
+func (e *Engine) lastAttempt(ctx context.Context, task int64) model.Attempt {
+	atts, err := e.deps.Store.ListAttempts(ctx, task)
+	if err != nil || len(atts) == 0 {
+		return model.Attempt{}
+	}
+	return atts[len(atts)-1]
+}
+
+// taskAddedDiffLines counts the lines a task added, from its working copy's diff against the commit it
+// started from. It is 0 when there is no working copy yet or git cannot say.
+func (e *Engine) taskAddedDiffLines(ctx context.Context, project string, effort int64, t model.Task, last model.Attempt) int {
+	if e.deps.Git == nil {
+		return 0
+	}
+	worktree := last.Worktree
+	if worktree == "" {
+		worktree = e.taskWorktreePath(project, effort, t)
+	}
+	if _, err := os.Stat(worktree); err != nil {
+		return 0
+	}
+	base := e.taskBase(ctx, effort, t.ID)
+	if base == "" {
+		return 0
+	}
+	proj, err := e.deps.Store.GetProject(ctx, project)
+	if err != nil {
+		return 0
+	}
+	diff, err := e.deps.Git.Diff(ctx, proj.RepoPath, worktree, base, 0)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, line := range strings.Split(diff, "\n") {
+		if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
+			n++
+		}
+	}
+	return n
+}
+
+// taskBase is the commit a task's work started from, "" when it is not known.
+func (e *Engine) taskBase(ctx context.Context, effort, task int64) string {
+	if b, err := os.ReadFile(e.baseCommitFile(task)); err == nil && len(strings.TrimSpace(string(b))) > 0 {
+		return strings.TrimSpace(string(b))
+	}
+	ef, err := e.deps.Store.GetEffort(ctx, effort)
+	if err != nil {
+		return ""
+	}
+	return ef.BaseCommit
+}
+
+// middleSize is the middle number of lines the effort's tasks added.
+func (e *Engine) middleSize(ctx context.Context, project string, effort int64, tasks []model.Task) int {
+	var sizes []int
+	for _, t := range tasks {
+		sizes = append(sizes, e.addedLines(ctx, project, effort, t))
+	}
+	if len(sizes) == 0 {
+		return 0
+	}
+	slices.Sort(sizes)
+	n := len(sizes)
+	return (sizes[(n-1)/2] + sizes[n/2]) / 2
+}
+
+func isOutlier(lines, middle int) bool {
+	return middle > 0 && lines >= outlierLines && lines > outlierTimes*middle
+}
+
+// sizeOutliers names the tasks of an effort that are outliers, each with what the owner is told about it.
+func (e *Engine) sizeOutliers(ctx context.Context, project string, effort int64, tasks []model.Task) map[string]string {
+	middle := e.middleSize(ctx, project, effort, tasks)
+	out := map[string]string{}
+	for _, t := range tasks {
+		if lines := e.addedLines(ctx, project, effort, t); isOutlier(lines, middle) {
+			out[t.Key] = fmt.Sprintf("%s %q is %d added lines, over 3x the median (%d)", t.Key, t.Title, lines, middle)
+		}
+	}
+	return out
+}
+
+// sizeOutlierFigure tells the work reviewer that the task is an outlier and asks what could go; "" when it is none.
+func (e *Engine) sizeOutlierFigure(ctx context.Context, task model.Task) string {
+	p, ef, _, err := e.locateTask(ctx, task.ID)
+	if err != nil {
+		return ""
+	}
+	tasks, err := e.deps.Store.ListTasks(ctx, ef.ID)
+	if err != nil {
+		return ""
+	}
+	middle := e.middleSize(ctx, p.Slug, ef.ID, tasks)
+	lines := e.taskAddedDiffLines(ctx, p.Slug, ef.ID, task, e.lastAttempt(ctx, task.ID))
+	if !isOutlier(lines, middle) {
+		return ""
+	}
+	return fmt.Sprintf(sizeOutlierAsk, lines, middle)
+}

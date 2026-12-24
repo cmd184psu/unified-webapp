@@ -314,6 +314,18 @@ func TestAttentionSizeOutlier(t *testing.T) {
 	if !found {
 		t.Fatalf("size_outlier attention item missing: %+v", items)
 	}
+
+	// Pages ask for the list all the time, so a size is not measured again until a minute has passed.
+	writeFile(t, filepath.Join(h.eng.deps.Git.WorktreeRoot(), fmt.Sprintf("size-%d", tasks[2].ID), "added.txt"), strings.Repeat("z\n", 300))
+	if n := h.eng.addedLines(ctx, "proj", ef.ID, tasks[2]); n != 200 {
+		t.Errorf("size measured again: %d", n)
+	}
+	size := h.eng.sizes.known[tasks[2].ID]
+	size.at = size.at.Add(-2 * sizeKeptFor)
+	h.eng.sizes.known[tasks[2].ID] = size
+	if n := h.eng.addedLines(ctx, "proj", ef.ID, tasks[2]); n != 300 {
+		t.Errorf("size after a minute = %d, want 300", n)
+	}
 }
 
 func TestAttentionCachedFor3Seconds(t *testing.T) {

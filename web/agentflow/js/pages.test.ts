@@ -118,6 +118,12 @@ test('reading waits for a document and a folder', async () => {
   ok(button(host, 'Read them').hasAttribute('disabled'), 'nothing to read yet');
 });
 
+test('a page that cannot be loaded says so', async () => {
+  answers = {};
+  const host = await shown(new ProjectsPage());
+  ok(host.textContent.includes('This page could not be loaded: not in the test.'), host.textContent);
+});
+
 test('the projects page puts what needs the owner on top', async () => {
   const board: WorkBoard = {
     needs: [{ kind: 'questions', project: 'shelf', effort: 7, message: '3 questions about the requirements' }],

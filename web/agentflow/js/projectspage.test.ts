@@ -14,6 +14,7 @@ test('a card stands in the column that says what happens to it', () => {
   eq(columnOf(card({ phase: 'review' })), 'planning');
   eq(columnOf(card({ phase: 'done' })), 'done');
   eq(columnOf(card({ phase: 'documents' })), 'needs', 'without requirements');
+  eq(columnOf(card({ phase: 'documents', effort: undefined })), 'idle', 'a project with nothing going on needs nobody');
   eq(columnOf(card({ phase: 'building', needs: [{ kind: 'build', message: 'held' }] })), 'needs', 'with a held task');
 });
 

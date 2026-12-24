@@ -113,7 +113,7 @@ func TestReviewerPromptCarriesSizeOutlierFigure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"size outlier", "200", "what could be deleted"} {
+	for _, want := range []string{"size outlier", "200", "What could be deleted?"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("reviewer prompt lacks %q:\n%s", want, got)
 		}

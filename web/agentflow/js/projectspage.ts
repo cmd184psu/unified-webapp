@@ -9,13 +9,14 @@ import { Page } from './page.js';
 import { go } from './route.js';
 import { workApi, type Need, type Phase, type WorkBoard, type WorkCard } from './workapi.js';
 
-type Column = 'needs' | 'planning' | 'building' | 'done';
+type Column = 'needs' | 'planning' | 'building' | 'done' | 'idle';
 
 const COLUMNS: Array<[Column, string]> = [['needs', 'Needs you'], ['planning', 'Being planned'], ['building', 'Building'], ['done', 'Finished']];
 const BEFORE_BUILD: Phase[] = ['documents', 'reading', 'questions', 'planning', 'review'];
 
 /** columnOf is the column a card stands in. */
 export function columnOf(card: WorkCard): Column {
+  if (!card.effort) return 'idle';
   if (card.needs.length > 0 || card.phase === 'documents' || card.phase === 'stopped') return 'needs';
   if (card.phase === 'done') return 'done';
   return BEFORE_BUILD.includes(card.phase) ? 'planning' : 'building';
@@ -31,7 +32,7 @@ export function cardState(card: WorkCard): string {
     case 'planning': return card.waiting || (left ? `writing the plan, ${left}` : 'writing the plan');
     case 'review': return card.waiting || (left ? `plan review, ${left}` : 'plan review');
     case 'queued': return 'ready, waits for its turn';
-    case 'paused': return `${card.percent}%, paused`;
+    case 'paused': return `${card.percent}%, paused: press it to go on`;
     case 'stopped': return 'stopped';
     case 'done': return 'finished';
     case 'building': return buildingState(card, left);
@@ -78,7 +79,7 @@ export class ProjectsPage extends Page {
       replace(host, pageHead('Projects'), noProjects());
       return;
     }
-    replace(host, pageHead('Projects', add), needs.length > 0 ? needsCard(needs) : quietCard(cards), workColumns(cards));
+    replace(host, pageHead('Projects', add), needs.length > 0 ? needsCard(needs) : quietCard(cards), workColumns(cards), idleProjects(cards));
   }
 
   protected press(action: string, el: HTMLElement): void {
@@ -178,6 +179,16 @@ function workColumns(cards: WorkCard[]): HTMLElement {
       h('h3', { class: 'ui-column-title', text: `${title} (${count})` }), count > 0 ? el : h('p', { class: 'ui-tile-note', text: 'Nothing' })));
   }
   return board;
+}
+
+/** idleProjects are the projects with nothing going on. Pressing one adds requirements to it. */
+function idleProjects(cards: WorkCard[]): HTMLElement | null {
+  const row = h('div', { class: 'button-row' });
+  for (const card of cards) {
+    if (columnOf(card) === 'idle') row.appendChild(symbolButton('add', `Add requirements to ${card.project}`, 'requirements', { word: card.project, data: { project: card.project } }));
+  }
+  if (row.childNodes.length === 0) return null;
+  return h('div', { class: 'idle-projects' }, h('h3', { class: 'ui-column-title', text: 'Nothing going on' }), row);
 }
 
 function workTile(card: WorkCard): HTMLElement {

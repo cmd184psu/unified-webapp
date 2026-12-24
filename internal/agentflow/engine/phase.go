@@ -42,6 +42,13 @@ func (e *Engine) runPhase(ctx context.Context, ef model.Effort) (Phase, error) {
 	case model.RunPausing, model.RunPaused:
 		return PhasePaused, nil
 	}
+	started, _, err := e.deps.Store.EffortSpan(ctx, ef.ID)
+	if err != nil {
+		return "", err
+	}
+	if started > 0 {
+		return PhasePaused, nil // stopped halfway: it goes on from there when it is started again
+	}
 	return PhaseQueued, nil
 }
 

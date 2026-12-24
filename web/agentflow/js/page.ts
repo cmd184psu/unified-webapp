@@ -4,6 +4,7 @@
 
 import { subscribe, type AgentflowEvent } from './events.js';
 import { tickAges } from './bits.js';
+import { h, replace } from './dom.js';
 
 /** How long the page waits before it asks again without having been told of a change. */
 export const refreshEvery = { ms: 10_000 };
@@ -35,6 +36,7 @@ export abstract class Page {
     this.unsubscribe = subscribe(this.onServerEvent.bind(this));
     this.refreshTimer = setInterval(refreshPage, refreshEvery.ms, this);
     this.ageTimer = setInterval(tickAges, 1000, host);
+    replace(host, h('p', { class: 'ui-tile-note', text: 'Loading…' }));
     void this.refresh();
   }
 
@@ -69,19 +71,24 @@ export abstract class Page {
       return;
     }
     this.busy = true;
+    do {
+      this.again = false;
+      const now = await this.loaded();
+      if (now === '' || now === this.drawn) continue;
+      this.drawn = now;
+      this.redraw();
+    } while (this.again && this.host);
+    this.busy = false;
+  }
+
+  /** loaded is what the page would show, or '' when the server gave no answer: then it keeps what it has. */
+  private async loaded(): Promise<string> {
     try {
-      do {
-        this.again = false;
-        const now = JSON.stringify(await this.load());
-        if (now !== this.drawn) {
-          this.drawn = now;
-          this.redraw();
-        }
-      } while (this.again && this.host);
-    } catch {
-      // The request has shown its own message; the page keeps what it shows and asks again later.
-    } finally {
-      this.busy = false;
+      return JSON.stringify(await this.load());
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
+      if (this.drawn === '' && this.host) replace(this.host, h('p', { text: `This page could not be loaded: ${why}. AF tries again by itself.` }));
+      return '';
     }
   }
 
