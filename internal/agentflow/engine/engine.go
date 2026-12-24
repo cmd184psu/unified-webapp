@@ -202,6 +202,7 @@ type Engine struct {
 	evals     evalState
 	checkJobs backendCheckJobs
 	leftovers leftoverScan
+	pulse     pulse
 
 	// planMu serialises the planning and compile driver (plan.go,
 	// compile.go) with the calls that start or approve them. planWaiting

@@ -20,6 +20,8 @@ You help the owner of a software project get the requirements right before anyth
 2. Give the full new text of every line that changes. A line that does not change is left out.
 3. To add a line, use a new number in the right section. To remove a line, give it empty text.
 4. Each line must be clear enough that two people would build the same thing from it.
+   Take out the words that were unclear, such as "fast" or "appropriately"; do not write the explanation after them.
+   Say each thing once.
 5. The new lines must not conflict with the other lines. Change those too where needed.
 
 ## Output

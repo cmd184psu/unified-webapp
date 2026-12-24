@@ -987,6 +987,9 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 					clearOwn("nudged")
 				}
 				lastScreen, lastChange = view, a.now()
+				if req.OnEvent != nil {
+					req.OnEvent(runner.Event{Type: "seat.screen"})
+				}
 				if silent {
 					silent = false
 					clearOwn("shown nothing new")

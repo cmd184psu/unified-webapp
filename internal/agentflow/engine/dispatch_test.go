@@ -138,38 +138,41 @@ func (h *harness) standard(slots int) {
 	h.candidates("global", "", "reviewer", "gpu/m2")
 }
 
-// AC-PJ1: only the running project gets jobs; with two running projects on a
-// one-slot backend, six dispatches alternate A, B, A, B, ...
-func TestPJ1_OnlyRunningProjectsAndRoundRobin(t *testing.T) {
+// Only running projects get jobs. The project that started first gets every free slot it can use, and what
+// it leaves goes down the owner's Up next list (Q2, U13).
+func TestSeatsGoToTheFirstBuildThenDownTheList(t *testing.T) {
 	h := newDispHarness(t)
 	h.standard(1)
-	h.dispProject("alpha", "any", indep(3))
-	h.dispProject("beta", "any", indep(3))
+	h.dispProject("alpha", "any", indep(2))
+	h.dispProject("beta", "any", indep(1))
+	gamma := h.dispProject("gamma", "any", indep(1))
 
 	h.startRun("alpha")
-	h.pass()
-	open := h.openStages()
-	if len(open) != 1 || h.projectOf(open[0]) != "alpha" {
-		t.Fatalf("stopped beta must get nothing, alpha one stage: %+v", open)
-	}
-	h.finish(open[0])
-
+	got := []string{h.placeOne()}
 	h.startRun("beta")
-	got := []string{"alpha"}
-	for i := 0; i < 5; i++ {
-		h.pass()
-		open := h.openStages()
-		if len(open) != 1 {
-			t.Fatalf("pass %d: %d open stages, want 1 (slot width 1)", i, len(open))
-		}
-		got = append(got, h.projectOf(open[0]))
-		h.finish(open[0])
+	h.startRun("gamma")
+	if err := h.eng.SetUpNext(context.Background(), "t", []int64{gamma.effort}); err != nil {
+		t.Fatal(err)
 	}
-	want := "alpha,beta,alpha,beta,alpha,beta"
-	// The first dispatch above was alpha alone; the cursor then favours beta.
-	if strings.Join(got, ",") != want {
+	for range 3 {
+		got = append(got, h.placeOne())
+	}
+	if want := "alpha,alpha,gamma,beta"; strings.Join(got, ",") != want {
 		t.Fatalf("order = %v, want %s", got, want)
 	}
+}
+
+// placeOne runs a pass on a one-slot backend, ends the stage it placed and says whose it was.
+func (h *harness) placeOne() string {
+	h.t.Helper()
+	h.pass()
+	open := h.openStages()
+	if len(open) != 1 {
+		h.t.Fatalf("%d open stages, want 1 (slot width 1)", len(open))
+	}
+	project := h.projectOf(open[0])
+	h.finish(open[0])
+	return project
 }
 
 // Free slots are the lane width minus in-flight stages from the DB: a pass on

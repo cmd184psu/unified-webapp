@@ -142,9 +142,10 @@ func TestC7_AT6_BlockedTwiceIsHeldWithoutAPlanner(t *testing.T) {
 	if got[0] != model.StatusRepair || got[1] != model.StatusStuck {
 		t.Fatalf("statuses = %v, want repair then stuck", got)
 	}
-	if r := c.task0().WaitingReason; !strings.HasPrefix(r, "Held after 2 tries") || !strings.Contains(r, "need the staging API key") {
-		t.Fatalf("waiting reason = %q", r)
-	}
+	waitFor(t, "the task to be held with the worker's words", func() bool {
+		r := c.task0().WaitingReason
+		return strings.HasPrefix(r, "Held after 2 tries") && strings.Contains(r, "need the staging API key")
+	})
 	as := c.attempts(0)
 	if as[0].Outcome != model.OutcomeFailed || as[0].Fingerprint != "blocked" || as[1].Fingerprint != "blocked" {
 		t.Fatalf("attempts = %+v", as)

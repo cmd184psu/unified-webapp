@@ -655,11 +655,13 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 	timeout := roleTimeout(set, st.Role)
 	var lastSeen atomic.Int64 // when the model last said anything (H30)
 	lastSeen.Store(d.Clock().UnixNano())
+	defer e.pulse.forget(st.ID)
 	req := runner.Request{
 		Role: st.Role, Backend: be, Model: st.Model,
 		Workdir: workdir, StageDir: dir, PromptPath: promptPath, Message: promptMessage, Plugins: proj.Plugins, Job: job, SessionID: session,
 		OnEvent: func(ev runner.Event) {
 			lastSeen.Store(d.Clock().UnixNano())
+			e.pulse.beat(st.ID, d.Clock())
 			if ev.Text != "" {
 				fmt.Fprintln(rc.Log(), ev.Text)
 			}

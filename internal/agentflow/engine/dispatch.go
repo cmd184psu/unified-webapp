@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -32,10 +31,8 @@ type dispatcher struct {
 	e    *Engine
 	wake chan struct{}
 
-	// passMu serialises passes (the goroutine and DispatchOnce) and guards
-	// cursor, the slug of the project served last (PJ3).
+	// passMu serialises passes (the goroutine and DispatchOnce).
 	passMu sync.Mutex
-	cursor string
 
 	mu   sync.Mutex
 	stop chan struct{}
@@ -288,8 +285,8 @@ func (e *Engine) newView(ctx context.Context) (*view, error) {
 	return v, nil
 }
 
-// pass places stages for every running project, round-robin from the cursor,
-// one task per project per round, until nothing more can be placed.
+// pass places stages for every running project in the order they may claim seats (seatorder.go), each
+// project as many as it can use, until nothing more can be placed.
 func (d *dispatcher) pass(ctx context.Context) error {
 	d.passMu.Lock()
 	defer d.passMu.Unlock()
@@ -316,22 +313,16 @@ func (d *dispatcher) pass(ctx context.Context) error {
 		}
 		running = append(running, p)
 	}
-	sort.Slice(running, func(i, j int) bool { return running[i].Slug < running[j].Slug })
-	start := sort.Search(len(running), func(i int) bool { return running[i].Slug > d.cursor })
-	order := append(slices.Clone(running[start:]), running[:start]...)
-	for len(order) > 0 {
-		var next []store.Project
-		for _, p := range order {
-			placed, err := d.e.dispatchOne(ctx, v, p)
-			if err != nil {
+	order, err := d.e.projectsInSeatOrder(ctx, running)
+	if err != nil {
+		return err
+	}
+	for _, p := range order {
+		for placed := true; placed; {
+			if placed, err = d.e.dispatchOne(ctx, v, p); err != nil {
 				errs = append(errs, fmt.Errorf("project %s: %w", p.Slug, err))
 			}
-			if placed {
-				d.cursor = p.Slug
-				next = append(next, p)
-			}
 		}
-		order = next
 	}
 	return errors.Join(errs...)
 }
