@@ -113,6 +113,8 @@ type ProjectView struct {
 	AllowSameFamilyReview bool `json:"allow_same_family_review"`
 	// MaxRunningEfforts caps concurrently running efforts (AF-15).
 	MaxRunningEfforts int `json:"max_running_efforts"`
+	// Research is what the project's research tasks may use (N11).
+	Research model.ResearchSetup `json:"research"`
 	// ReviewDrySpell is the active effort's dry-spell warning, empty when there is none (FR7/D10).
 	ReviewDrySpell string               `json:"review_dry_spell,omitempty"`
 	Created        int64                `json:"created"`
@@ -141,7 +143,8 @@ func (a *API) projectView(ctx context.Context, p store.Project, attention []engi
 		Toolchains: p.Toolchains, FeedbackEnv: p.FeedbackEnv, RequiredFeedbackEnv: p.RequiredFeedbackEnv, WorkerEnv: p.WorkerEnv, VerifyInCopy: p.VerifyInCopy,
 		Sandbox: p.Sandbox, DockerImage: p.DockerImage, DockerNetwork: p.DockerNetwork, DockerMounts: p.DockerMounts, DockerSELinux: p.DockerSELinux,
 		BaseBranch: p.BaseBranch, ReleaseBranch: p.ReleaseBranch, PublishRemote: p.PublishRemote, KeepMergedBranches: p.KeepMergedBranches, Unsandboxed: p.Unsandboxed, AllowSameFamilyReview: p.AllowSameFamilyReview, MaxRunningEfforts: p.MaxRunningEfforts,
-		Created: p.Created.UnixMilli(), Updated: p.Updated.UnixMilli(),
+		Research: p.Research,
+		Created:  p.Created.UnixMilli(), Updated: p.Updated.UnixMilli(),
 		RunState: a.deps.Engine.Runs().State(p.Slug), Remembered: model.RunStopped,
 		StopReason: a.deps.Engine.Runs().StopReason(p.Slug),
 		Progress:   map[string]int{}, Current: []WorkItem{},
@@ -323,29 +326,30 @@ func (a *API) respondProject(w http.ResponseWriter, r *http.Request, slug string
 // projectBody is the writable part of a project. Absent fields keep their
 // value on PATCH and take the default on POST.
 type projectBody struct {
-	Slug                  *string            `json:"slug"`
-	RepoPath              *string            `json:"repo_path"`
-	ModelScope            *string            `json:"model_scope"`
-	FeedbackCmds          *[]string          `json:"feedback_cmds"`
-	Limits                *map[string]string `json:"limits"`
-	Cleanup               *bool              `json:"cleanup_enabled"`
-	Plugins               *[]PluginView      `json:"plugins"`
-	Toolchains            *[]string          `json:"toolchains"`
-	FeedbackEnv           *map[string]string `json:"feedback_env"`
-	WorkerEnv             *map[string]string `json:"worker_env"`
-	VerifyInCopy          *bool              `json:"verify_in_copy"`
-	Sandbox               *string            `json:"sandbox"`
-	DockerImage           *string            `json:"docker_image"`
-	DockerNet             *string            `json:"docker_network"`
-	DockerMounts          *[]string          `json:"docker_mounts"`
-	DockerSELinux         *bool              `json:"docker_selinux"`
-	BaseBranch            *string            `json:"base_branch"`
-	ReleaseBranch         *string            `json:"release_branch"`
-	PublishRemote         *string            `json:"publish_remote"`
-	KeepMergedBranches    *bool              `json:"keep_merged_branches"`
-	Unsandboxed           *bool              `json:"unsandboxed"`
-	AllowSameFamilyReview *bool              `json:"allow_same_family_review"`
-	MaxRunning            *int               `json:"max_running_efforts"`
+	Slug                  *string              `json:"slug"`
+	RepoPath              *string              `json:"repo_path"`
+	ModelScope            *string              `json:"model_scope"`
+	FeedbackCmds          *[]string            `json:"feedback_cmds"`
+	Limits                *map[string]string   `json:"limits"`
+	Cleanup               *bool                `json:"cleanup_enabled"`
+	Plugins               *[]PluginView        `json:"plugins"`
+	Toolchains            *[]string            `json:"toolchains"`
+	FeedbackEnv           *map[string]string   `json:"feedback_env"`
+	WorkerEnv             *map[string]string   `json:"worker_env"`
+	VerifyInCopy          *bool                `json:"verify_in_copy"`
+	Sandbox               *string              `json:"sandbox"`
+	DockerImage           *string              `json:"docker_image"`
+	DockerNet             *string              `json:"docker_network"`
+	DockerMounts          *[]string            `json:"docker_mounts"`
+	DockerSELinux         *bool                `json:"docker_selinux"`
+	BaseBranch            *string              `json:"base_branch"`
+	ReleaseBranch         *string              `json:"release_branch"`
+	PublishRemote         *string              `json:"publish_remote"`
+	KeepMergedBranches    *bool                `json:"keep_merged_branches"`
+	Unsandboxed           *bool                `json:"unsandboxed"`
+	AllowSameFamilyReview *bool                `json:"allow_same_family_review"`
+	MaxRunning            *int                 `json:"max_running_efforts"`
+	Research              *model.ResearchSetup `json:"research"`
 	// DefinitionOfDone is a list, or null to go back to the derived one.
 	DefinitionOfDone json.RawMessage `json:"definition_of_done"`
 	// RequiredFeedbackEnv lists feedback variables that must point to readable paths.
@@ -420,6 +424,9 @@ func (b projectBody) apply(p *store.Project) error {
 	}
 	if b.AllowSameFamilyReview != nil {
 		p.AllowSameFamilyReview = *b.AllowSameFamilyReview
+	}
+	if b.Research != nil {
+		p.Research = *b.Research
 	}
 	if b.MaxRunning != nil {
 		p.MaxRunningEfforts = *b.MaxRunning
