@@ -191,6 +191,7 @@ type Engine struct {
 	verifyInputMu sync.Mutex // serialises rechecks outside the attempt advancement lock
 	advMu         sync.Mutex
 	prepMu        sync.Mutex
+	clusterMu     sync.Mutex // one change at a time to the branches of groups (clusters.go)
 
 	// retryTimers (guarded by mu) hold the pending Advance of each infra
 	// retry waiting out its backoff, by stage id.

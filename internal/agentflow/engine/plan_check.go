@@ -22,10 +22,18 @@ func (e *Engine) planProblems(ctx context.Context, p store.Project, effort int64
 	if len(plan.Tasks) == 0 {
 		return []string{"There is no plan. The points you asked about are settled: reply with the plan."}, nil
 	}
-	defs := tasksOfPlan(f, plan)
-	if err := model.ValidateTasks(defs); err != nil {
-		return []string{err.Error()}, nil
+	limit, err := e.groupLimit(ctx, p)
+	if err != nil {
+		return nil, err
 	}
+	if probs := clusterProblems(plan, limit); len(probs) > 0 {
+		return probs, nil
+	}
+	plan = tidyClusters(plan)
+	if probs := orderProblems(f, plan); len(probs) > 0 {
+		return probs, nil
+	}
+	defs := tasksOfPlan(f, plan)
 	dir, err := e.planFolder(ctx, p, effort)
 	if err != nil {
 		return nil, err
@@ -43,6 +51,12 @@ func (e *Engine) planProblems(ctx context.Context, p store.Project, effort int64
 	return append(probs, QueueContextProblems(defs, workerWindows(v, p))...), nil
 }
 
+// groupLimit is the most files the planner may put in one group.
+func (e *Engine) groupLimit(ctx context.Context, p store.Project) (int, error) {
+	set, err := e.deps.Store.EffectiveSettings(ctx, p.Slug)
+	return set.Tuned(store.TuneGroupFiles), err
+}
+
 // firstBuildProblems finds a new Go program that cannot build after its first task. A project that has
 // main.go already builds whichever task comes first.
 func firstBuildProblems(repo string, defs []model.TaskDef) []string {
@@ -55,7 +69,8 @@ func firstBuildProblems(repo string, defs []model.TaskDef) []string {
 // setupFiles are small files that come with the first code of a project and need no task of their own.
 var setupFiles = []string{"go.mod", "go.sum", "main.go", "package.json"}
 
-// fileProblems finds paths outside the project and tasks that write more than one file and its test.
+// fileProblems finds paths outside the project and tasks that write more than one file and its test. The setup
+// task of a group starts all of its files.
 func fileProblems(repo string, plan schema.PlanOut) []string {
 	var out []string
 	for _, t := range plan.Tasks {
@@ -70,7 +85,7 @@ func fileProblems(repo string, plan schema.PlanOut) []string {
 		}
 		if t.Rename != nil {
 			out = append(out, renameProblems(repo, t)...)
-		} else if len(code) > 1 {
+		} else if len(code) > 1 && !t.Setup {
 			out = append(out, fmt.Sprintf("Task %s writes %d files (%s). Give each file its own task: one file and its test.", t.ID, len(code), strings.Join(code, ", ")))
 		}
 	}
@@ -95,8 +110,12 @@ func renameProblems(repo string, t schema.PlanTask) []string {
 // testProblems finds requirements without a test, and tests that do not fit the plan.
 func testProblems(f model.FRD, plan schema.PlanOut) []string {
 	files := map[string][]string{}
+	setups := setupOf(plan.Tasks)
 	for _, t := range plan.Tasks {
 		files[t.ID] = t.FilesTouched
+		if t.Cluster != "" { // the tests of a group are its setup task's
+			files[t.ID] = setups[t.Cluster].FilesTouched
+		}
 	}
 	var out []string
 	covered := map[string]bool{}
@@ -133,11 +152,16 @@ func hasCriterion(f model.FRD, id string) bool {
 // tasksOfPlan turns a plan into the task queue (F9). Each task gets, as acceptance, the requirements it
 // delivers with the test that shows each one, so nothing depends on a model repeating them.
 func tasksOfPlan(f model.FRD, plan schema.PlanOut) []model.TaskDef {
+	return model.FormClusters(plainTasks(f, tidyClusters(plan)))
+}
+
+// plainTasks are the tasks as the planner gave them, before the groups are formed.
+func plainTasks(f model.FRD, plan schema.PlanOut) []model.TaskDef {
 	defs := make([]model.TaskDef, len(plan.Tasks))
 	for i, t := range plan.Tasks {
 		defs[i] = model.TaskDef{
 			Key: t.ID, Title: t.Title, Prompt: t.Prompt, FilesTouched: t.FilesTouched, DependsOn: t.DependsOn,
-			Toolchains: t.Toolchains, Reference: strings.TrimSpace(t.Reference),
+			Toolchains: t.Toolchains, Reference: strings.TrimSpace(t.Reference), Cluster: t.Cluster, Part: partOf(t),
 			Acceptance: append(testLines(plan.Tests, t.ID), t.Acceptance...),
 		}
 		if len(defs[i].Acceptance) == 0 {
@@ -147,6 +171,7 @@ func tasksOfPlan(f model.FRD, plan schema.PlanOut) []model.TaskDef {
 	}
 	orderSharedFiles(defs)
 	defs, _ = model.RepairCoverage(f, defs)
+	addGroupTests(defs, plan.Tests)
 	return defs
 }
 
@@ -178,7 +203,7 @@ func (e *Engine) buildQueue(ctx context.Context, p store.Project, ef model.Effor
 	}
 	defs := e.AutoRiskTasks(ctx, tasksOfPlan(f, plan.PlanOut))
 	for i := range defs {
-		if defs[i].Reference == "" {
+		if defs[i].Reference == "" && !defs[i].ClosesCluster() {
 			defs[i].Reference = nearestSimilarCode(dir, defs[i])
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
@@ -18,6 +19,12 @@ func (e *Engine) refreshBase(ctx context.Context, c *chain, st model.Stage, p St
 	branch, tip := e.newerTip(ctx, c, p.Effort)
 	if tip == "" {
 		return nil, nil
+	}
+	if c.task.ClosesCluster() { // nobody writes in its copy, so no clash is left there to solve
+		if err := e.mergeEffortInto(ctx, c.proj, c.eff, c.task, place{gitsvc.TaskBranch(effortName(c.eff.ID), c.task.Key), c.att.Worktree}); err != nil {
+			return nil, err
+		}
+		return nil, e.recordTree(ctx, p.Project, st)
 	}
 	var res *StageResult
 	var err error
@@ -71,7 +78,7 @@ func (e *Engine) catchUp(ctx context.Context, p StagePayload) error {
 // newerTip is the branch the task joins and its newest commit, when that commit is ahead of the one the
 // task started from. An empty tip means there is nothing to bring in.
 func (e *Engine) newerTip(ctx context.Context, c *chain, effort int64) (branch, tip string) {
-	branch = c.eff.IntegrationBranch
+	branch = joinBranch(c.eff, c.task)
 	if branch == "" {
 		b, _, err := e.ensureIntegration(ctx, c.proj, effort)
 		if err != nil {

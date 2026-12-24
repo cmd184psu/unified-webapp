@@ -69,6 +69,8 @@ type chain struct {
 	task   model.Task
 	att    model.Attempt
 	stages []model.Stage
+	// merging is set while the attempt's work is being merged, not checked on its own.
+	merging bool
 }
 
 func (c *chain) payload(queueHash string) StagePayload {
@@ -283,8 +285,9 @@ func (e *Engine) advanceAttempt(ctx context.Context, c *chain) (bool, error) {
 		return handled, err
 	}
 	// A merge conflict goes to a merger model when the project has one
-	// (AF-18); without one it fails as before.
-	if last.Role == "merge" && len(mergeConflictFiles(c)) > 0 {
+	// (AF-18); without one it fails as before. A merge that went through is done,
+	// also when an earlier one of the same attempt had a conflict.
+	if last.Role == "merge" && last.Outcome != OutcomePass && len(mergeConflictFiles(c)) > 0 {
 		if handled, err := e.handleMergeConflict(ctx, c, last); handled || err != nil {
 			return handled, err
 		}
@@ -416,12 +419,15 @@ func (e *Engine) submitReview(ctx context.Context, c *chain, last model.Stage) (
 	// coordinator answer is needed.
 	if c.task.Phase == acceptancePhase {
 		if reason := c.noChangesReason(); reason != "" {
-			if none, err := e.deps.Git.CleanAt(ctx, c.proj.RepoPath, c.att.Worktree, c.eff.IntegrationBranch); err != nil {
+			if none, err := e.deps.Git.CleanAt(ctx, c.proj.RepoPath, c.att.Worktree, joinBranch(c.eff, c.task)); err != nil {
 				return false, err
 			} else if none {
 				return true, e.completeNoChanges(ctx, c, reason)
 			}
 		}
+	}
+	if c.task.JoinsCluster() { // a part is reviewed with its whole group (C8)
+		return e.commitAndMerge(ctx, c, last)
 	}
 	if handled, ok, err := e.waivedReview(ctx, c, last); handled {
 		return ok, err
@@ -460,7 +466,7 @@ func (e *Engine) commitAndMerge(ctx context.Context, c *chain, last model.Stage)
 	case errors.Is(err, gitsvc.ErrNothingToCommit):
 		// Committed by an earlier pass that died before queueing the merge.
 		if reason := c.noChangesReason(); reason != "" {
-			if none, err := e.deps.Git.CleanAt(ctx, c.proj.RepoPath, c.att.Worktree, c.eff.IntegrationBranch); err != nil {
+			if none, err := e.deps.Git.CleanAt(ctx, c.proj.RepoPath, c.att.Worktree, joinBranch(c.eff, c.task)); err != nil {
 				return false, err
 			} else if none {
 				return true, e.completeNoChanges(ctx, c, reason)
@@ -614,11 +620,18 @@ func (e *Engine) prepareAttempt(ctx context.Context, proj store.Project, att mod
 	if err := e.ensureBaseline(ctx, proj, p.Effort, intWT); err != nil {
 		return err
 	}
+	from, err := e.joinPlace(ctx, proj, p.Effort, task)
+	if err != nil {
+		return err
+	}
+	if err := e.bringInOutside(ctx, proj, p.Effort, task, from); err != nil {
+		return err
+	}
 	name, tname := effortName(p.Effort), taskName(task)
 	if _, err := g.ReuseWorktree(ctx, proj.RepoPath, proj.Slug, name, tname); err == nil {
 		return e.catchUp(ctx, p)
 	}
-	head, err := g.Head(ctx, intWT)
+	head, err := g.Head(ctx, from.dir)
 	if err != nil {
 		return err
 	}
@@ -629,11 +642,7 @@ func (e *Engine) prepareAttempt(ctx context.Context, proj store.Project, att mod
 	if wt.Path != att.Worktree {
 		return fmt.Errorf("worktree %s does not match the attempt's %s", wt.Path, att.Worktree)
 	}
-	f := e.baseCommitFile(task.ID)
-	if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
-		return err
-	}
-	return os.WriteFile(f, []byte(head.Commit), 0o600)
+	return e.writeBaseCommit(task.ID, head.Commit)
 }
 
 // ensureIntegration creates the effort's integration branch at the project's

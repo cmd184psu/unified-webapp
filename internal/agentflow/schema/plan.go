@@ -36,6 +36,10 @@ type PlanTask struct {
 	Prompt       string   `json:"prompt"`
 	FilesTouched []string `json:"files_touched"`
 	DependsOn    []string `json:"depends_on,omitempty"`
+	// Cluster names the group of files the task belongs to. Setup marks the one task of the group that writes
+	// its tests and the agreed names of every file, before the others fill the files in (C6).
+	Cluster string `json:"cluster,omitempty"`
+	Setup   bool   `json:"setup,omitempty"`
 	// Rename marks a task that only gives a name a new one, in every file that uses it. It is the one
 	// kind of task that may write many files.
 	Rename *PlanRename `json:"rename,omitempty"`

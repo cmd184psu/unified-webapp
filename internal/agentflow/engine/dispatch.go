@@ -325,89 +325,125 @@ func (d *dispatcher) pass(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// dispatchOne places the next eligible task of the project: it picks a
-// backend (waiting_reason recorded on the task when none is eligible),
-// then, with the run controller's admission, opens the attempt and submits its
-// work stage. It reports whether a stage was submitted.
-func (e *Engine) dispatchOne(ctx context.Context, v *view, p store.Project) (bool, error) {
-	s := e.deps.Store
-	ef, err := s.ActiveEffort(ctx, p.Slug)
-	if errors.Is(err, store.ErrNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	fenced, err := s.TransferFenced(ctx, ef.ID)
-	if err != nil || fenced {
-		return false, err
-	}
-	hash, err := s.ApprovedQueueHash(ctx, ef.ID)
-	if errors.Is(err, store.ErrNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	tasks, err := s.ListTasks(ctx, ef.ID)
-	if errors.Is(err, store.ErrNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	eff := v.snap.Effective[p.Slug]
-	status, err := s.TaskStatuses(ctx, ef.ID, e.limitsFor(eff))
-	if err != nil {
-		return false, err
-	}
-	var inflight []model.Task
-	for _, t := range tasks {
-		if status[t.Key] == model.StatusRunning {
-			inflight = append(inflight, t)
+// openWork is what one pass knows about a project's effort: its queue, and where every task stands.
+type openWork struct {
+	proj   store.Project
+	eff    model.Effort
+	hash   string
+	tasks  []model.Task
+	status map[string]model.Status
+}
+
+// inflight are the tasks being worked on.
+func (w *openWork) inflight() []model.Task {
+	var out []model.Task
+	for _, t := range w.tasks {
+		if w.status[t.Key] == model.StatusRunning {
+			out = append(out, t)
 		}
 	}
+	return out
+}
+
+// openWorkOf reads a project's effort. It is nil when the project has nothing that could be placed.
+func (e *Engine) openWorkOf(ctx context.Context, v *view, p store.Project) (*openWork, error) {
+	s := e.deps.Store
+	w := &openWork{proj: p}
+	var err error
+	if w.eff, err = s.ActiveEffort(ctx, p.Slug); err != nil {
+		return nil, ignoreMissing(err)
+	}
+	if fenced, err := s.TransferFenced(ctx, w.eff.ID); err != nil || fenced {
+		return nil, err
+	}
+	if w.hash, err = s.ApprovedQueueHash(ctx, w.eff.ID); err != nil {
+		return nil, ignoreMissing(err)
+	}
+	if w.tasks, err = s.ListTasks(ctx, w.eff.ID); err != nil {
+		return nil, ignoreMissing(err)
+	}
+	w.status, err = s.TaskStatuses(ctx, w.eff.ID, e.limitsFor(v.snap.Effective[p.Slug]))
+	return w, err
+}
+
+func ignoreMissing(err error) error {
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
+// dispatchOne places the next eligible task of the project. It reports whether one was placed.
+func (e *Engine) dispatchOne(ctx context.Context, v *view, p store.Project) (bool, error) {
+	w, err := e.openWorkOf(ctx, v, p)
+	if err != nil || w == nil {
+		return false, err
+	}
+	inflight := w.inflight()
 	var errs []error
-	for _, t := range tasks {
-		if st := status[t.Key]; (st != model.StatusReady && st != model.StatusRepair) || coScheduleConflict(tasks, t, inflight) {
+	for _, t := range w.tasks {
+		if st := w.status[t.Key]; (st != model.StatusReady && st != model.StatusRepair) || coScheduleConflict(w.tasks, t, inflight) {
 			continue
 		}
-		avoid, err := e.repeatFailers(ctx, t, eff.StuckThreshold)
+		placed, err := e.placeTask(ctx, v, w, t)
+		if errors.Is(err, errNotAdmitted) {
+			return false, errors.Join(errs...)
+		}
 		if err != nil {
 			errs = append(errs, err)
-			continue
+		}
+		if placed {
+			return true, errors.Join(append(errs, e.markRunning(ctx, w.eff))...)
+		}
+	}
+	return false, errors.Join(errs...)
+}
+
+// errNotAdmitted says that the project may not start anything now.
+var errNotAdmitted = errors.New("the project takes no new work")
+
+// placeTask picks a backend for a task's work (waiting_reason recorded on the task when none is eligible)
+// and, with the run controller's admission, starts it. A finished group is closed instead: nobody writes for it.
+func (e *Engine) placeTask(ctx context.Context, v *view, w *openWork, t model.Task) (bool, error) {
+	var pk Pick
+	if !t.ClosesCluster() {
+		avoid, err := e.repeatFailers(ctx, t, v.snap.Effective[w.proj.Slug].StuckThreshold)
+		if err != nil {
+			return false, err
 		}
 		maxTier, err := e.escalationTier(ctx, v, t)
 		if err != nil {
-			errs = append(errs, err)
-			continue
+			return false, err
 		}
-		e.needFor(v, p, t)
-		pk, reason := pickWorker(v, p, avoid, maxTier, e.workerRequirements(p.Slug, ef.ID, t))
+		e.needFor(v, w.proj, t)
+		var reason string
+		pk, reason = pickWorker(v, w.proj, avoid, maxTier, e.workerRequirements(w.proj.Slug, w.eff.ID, t))
 		v.need = 0
 		if reason != "" {
-			errs = append(errs, e.setWaiting(ctx, t, reason))
-			continue
+			return false, e.setWaiting(ctx, t, reason)
 		}
-		done, ok := e.runs.admit(ctx, p.Slug, ef.ID)
-		if !ok {
-			return false, errors.Join(errs...)
-		}
-		err = e.submitWork(ctx, v, ef, hash, p, t, pk, status[t.Key] == model.StatusRepair)
-		done()
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		if ef.Status == model.EffortQueueAppr || ef.Status == model.EffortReady {
-			st := model.EffortRunning
-			if _, err := s.UpdateEffortStatusIf(ctx, SystemActor, ef.ID, ef.Status, st); err != nil {
-				errs = append(errs, err)
-			}
-		}
-		return true, errors.Join(errs...)
 	}
-	return false, errors.Join(errs...)
+	done, ok := e.runs.admit(ctx, w.proj.Slug, w.eff.ID)
+	if !ok {
+		return false, errNotAdmitted
+	}
+	defer done()
+	var err error
+	if t.ClosesCluster() {
+		err = e.closeCluster(ctx, w.eff, w.hash, w.proj, t)
+	} else {
+		err = e.submitWork(ctx, v, w.eff, w.hash, w.proj, t, pk, w.status[t.Key] == model.StatusRepair)
+	}
+	return err == nil, err
+}
+
+// markRunning notes that the effort's first task has started.
+func (e *Engine) markRunning(ctx context.Context, ef model.Effort) error {
+	if ef.Status != model.EffortQueueAppr && ef.Status != model.EffortReady {
+		return nil
+	}
+	_, err := e.deps.Store.UpdateEffortStatusIf(ctx, SystemActor, ef.ID, ef.Status, model.EffortRunning)
+	return err
 }
 
 // submitWork opens the task's attempt and submits its work stage on the

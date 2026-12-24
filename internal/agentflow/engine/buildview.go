@@ -167,9 +167,9 @@ func (e *Engine) buildFiles(ctx context.Context, project string, effort int64) (
 }
 
 func fileOf(t model.Task, status model.Status) BuildFile {
-	f := BuildFile{Task: t.Key, Name: t.Key, Title: t.Title, Part: t.Phase, State: FileWaiting, Reason: t.WaitingReason, after: t.DependsOn}
-	if len(t.FilesTouched) > 0 {
-		f.Name = t.FilesTouched[0]
+	f := BuildFile{Task: t.Key, Name: nameOf(t), Title: t.Title, Part: t.Phase, State: FileWaiting, Reason: t.WaitingReason, after: t.DependsOn}
+	if t.Cluster != "" {
+		f.Part = t.Cluster
 	}
 	switch status {
 	case model.StatusPassed, model.StatusOverridden:
@@ -182,6 +182,21 @@ func fileOf(t model.Task, status model.Status) BuildFile {
 		}
 	}
 	return f
+}
+
+// nameOf is the name a task goes by on the page: the file it writes. The setup task of a group goes by the
+// tests it writes, and the closing task, which writes nothing, by what it does.
+func nameOf(t model.Task) string {
+	switch {
+	case t.ClosesCluster():
+		return t.Cluster + ": tests and review"
+	case len(t.FilesTouched) == 0:
+		return t.Key
+	}
+	if tests := testFilesOf(t.TaskDef); t.Part == model.PartSetup && len(tests) > 0 {
+		return tests[0]
+	}
+	return t.FilesTouched[0]
 }
 
 // addWorker says who works on the file, from the attempt's open stage. A file between two stages keeps the

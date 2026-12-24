@@ -317,10 +317,14 @@ func (e *Engine) prepareMergerConflict(ctx context.Context, proj store.Project, 
 	if err != nil {
 		return err
 	}
+	task, err := e.deps.Store.GetTask(ctx, att.Task)
+	if err != nil {
+		return err
+	}
 	if err := e.deps.Git.ResetTask(ctx, proj.RepoPath, att.Worktree, "HEAD"); err != nil {
 		return err
 	}
-	if _, err := e.deps.Git.PrepareConflictRepair(ctx, proj.RepoPath, att.Worktree, ef.IntegrationBranch); err != nil {
+	if _, err := e.deps.Git.PrepareConflictRepair(ctx, proj.RepoPath, att.Worktree, joinBranch(ef, task)); err != nil {
 		return err
 	}
 	for _, f := range e.resolvedFiles(att.Task) {
@@ -511,7 +515,7 @@ func (e *Engine) markResolved(ctx context.Context, c *chain, file string) error 
 // the deliberate drop).
 func (e *Engine) noLoss(ctx context.Context, c *chain, out schema.MergerOut) []string {
 	taskBranch := gitsvc.TaskBranch(effortName(c.eff.ID), taskName(c.task))
-	base, err := e.deps.Git.MergeBase(ctx, c.proj.RepoPath, c.eff.IntegrationBranch, taskBranch)
+	base, err := e.deps.Git.MergeBase(ctx, c.proj.RepoPath, joinBranch(c.eff, c.task), taskBranch)
 	if err != nil {
 		return []string{"could not find the merge base: " + err.Error()}
 	}
@@ -519,7 +523,7 @@ func (e *Engine) noLoss(ctx context.Context, c *chain, out schema.MergerOut) []s
 	if err != nil {
 		return []string{"could not read the task diff: " + err.Error()}
 	}
-	integrationDiff, err := e.deps.Git.DiffRefs(ctx, c.proj.RepoPath, base, c.eff.IntegrationBranch, 1<<20)
+	integrationDiff, err := e.deps.Git.DiffRefs(ctx, c.proj.RepoPath, base, joinBranch(c.eff, c.task), 1<<20)
 	if err != nil {
 		return []string{"could not read the integration diff: " + err.Error()}
 	}
@@ -687,7 +691,7 @@ func (e *Engine) mergerPrompt(ctx context.Context, project string, st model.Stag
 	tj, _ := json.Marshal(task.TaskDef)
 	var allFiles []string
 	var conflictStageID int64
-	base, _ := e.deps.Git.MergeBase(ctx, proj.RepoPath, ef.IntegrationBranch, taskBranch)
+	base, _ := e.deps.Git.MergeBase(ctx, proj.RepoPath, joinBranch(ef, task), taskBranch)
 	stages, _ := e.deps.Store.ListAttemptStages(ctx, st.Attempt)
 	var prior strings.Builder
 	for _, s := range stages {
@@ -717,12 +721,12 @@ func (e *Engine) mergerPrompt(ctx context.Context, project string, st model.Stag
 		files = []string{allFiles[0]}
 	}
 	incoming, _ := e.deps.Git.LogRange(ctx, proj.RepoPath, base, taskBranch, 16<<10)
-	baseLog, _ := e.deps.Git.LogRange(ctx, proj.RepoPath, base, ef.IntegrationBranch, 16<<10)
+	baseLog, _ := e.deps.Git.LogRange(ctx, proj.RepoPath, base, joinBranch(ef, task), 16<<10)
 	rep := strings.NewReplacer(
 		"{{TASK_JSON}}", string(tj),
 		"{{FRD_SECTION}}", e.frdSection(ctx, task),
 		"{{TASK_BRANCH}}", taskBranch,
-		"{{BASE_BRANCH}}", ef.IntegrationBranch,
+		"{{BASE_BRANCH}}", joinBranch(ef, task),
 		"{{CONFLICT_FILES}}", bullet(files),
 		"{{RESOLVED_FILES}}", bulletOrNone(resolved),
 		"{{INCOMING_LOG}}", logOrNone(incoming),
@@ -791,7 +795,7 @@ func (e *Engine) mergerReviewPrompt(ctx context.Context, project string, st mode
 		"{{TASK_JSON}}", string(tj),
 		"{{FRD_SECTION}}", e.frdSection(ctx, task),
 		"{{TASK_BRANCH}}", taskBranch,
-		"{{BASE_BRANCH}}", ef.IntegrationBranch,
+		"{{BASE_BRANCH}}", joinBranch(ef, task),
 		"{{CONFLICT_FILES}}", bullet(files),
 		"{{MERGER_OUT}}", mergerOut,
 		"{{RESOLUTION_DIFF}}", diffOrNone(diff),

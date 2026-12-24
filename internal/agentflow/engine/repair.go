@@ -64,12 +64,15 @@ func (e *Engine) retryClean(ctx context.Context, task int64) error {
 		return fmt.Errorf("task %d: retry clean needs the git service", task)
 	}
 
+	if t.ClosesCluster() { // its copy holds the finished parts of the group: there is nothing to start over
+		return s.ClearNeedsRepair(ctx, task)
+	}
 	name, tname := effortName(ef.ID), taskName(t)
-	_, intWT, err := e.ensureIntegration(ctx, proj, ef.ID)
+	from, err := e.joinPlace(ctx, proj, ef.ID, t)
 	if err != nil {
 		return e.needsRepair(ctx, task, "the effort's integration worktree could not be prepared: "+err.Error())
 	}
-	head, err := g.Head(ctx, intWT)
+	head, err := g.Head(ctx, from.dir)
 	if err != nil {
 		return e.needsRepair(ctx, task, "the integration head could not be read: "+err.Error())
 	}

@@ -22,6 +22,7 @@ const (
 	TuneFollowUps  = "follow_up_limit"
 	TuneJudgments  = "judgment_limit"
 	TuneUsageCheck = "usage_check_minutes"
+	TuneGroupFiles = "group_files"
 )
 
 // Tunables lists them in the order the settings page shows them.
@@ -30,6 +31,8 @@ var Tunables = []Tunable{
 		Help: "How many times a task may ask for a file it does not own and wait for it. After that, asking counts as a failed try."},
 	{Key: TuneJudgments, Group: groupWork, Label: "Planner's turns per task", Default: 3, Min: 0, Max: 20,
 		Help: "How many times the planner may rewrite, split or overrule for one task that keeps failing. After that the task is held."},
+	{Key: TuneGroupFiles, Group: groupWork, Label: "Files written together", Default: 8, Min: 0, Max: 30,
+		Help: "The most files the planner may put in one group. The files of a group are written at the same time by different models and are tested and reviewed together. 0 makes no groups."},
 	{Key: TuneUsageCheck, Group: groupAccounts, Label: "Minutes between checks of a used-up account", Default: 15, Min: 1, Max: 1440,
 		Help: "While an account is used up, AF asks it something tiny this often and carries on as soon as it answers."},
 }

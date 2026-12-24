@@ -110,11 +110,16 @@ func (e *Engine) planPrompt(ctx context.Context, st model.Stage, opensFiles bool
 	if err != nil {
 		return "", err
 	}
+	groups, err := e.groupSection(ctx, ef.Project, st.Role)
+	if err != nil {
+		return "", err
+	}
 	fill := map[string]string{
 		"{{READ_REQUIREMENTS}}": reading,
 		"{{FRD}}":               model.RequirementLines(f),
 		"{{SETTLED}}":           settled,
 		"{{REVISION_CONTEXT}}":  earlier,
+		"{{GROUPS}}":            groups,
 		"{{PLAN_JSON}}":         "null",
 		"{{CHECK_SCOPE}}":       e.verifyScopeText(ctx, ef.Project),
 		"{{STANDARDS}}":         standards,

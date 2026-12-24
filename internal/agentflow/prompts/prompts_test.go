@@ -32,14 +32,14 @@ func TestEmbeddedMatchesDirectory(t *testing.T) {
 			n++
 		}
 	}
-	if n != len(Roles)+1 { // and Resume
-		t.Fatalf("%d md files, %d roles and the resume note", n, len(Roles))
+	if n != len(Roles)+len(Sections)+1 { // and Resume
+		t.Fatalf("%d md files, %d roles, %d sections and the resume note", n, len(Roles), len(Sections))
 	}
 	// standards.md is embedded but is not a role prompt.
 	if _, err := os.Stat("standards.md"); err != nil {
 		t.Fatalf("standards.md missing: %v", err)
 	}
-	for _, role := range Roles {
+	for _, role := range append(Sections, Roles...) {
 		if _, err := Load(role); err != nil {
 			t.Fatalf("role %s: %v", role, err)
 		}

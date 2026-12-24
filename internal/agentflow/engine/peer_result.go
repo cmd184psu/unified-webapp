@@ -210,7 +210,7 @@ func (x mergeExecutor) executePeerResult(ctx context.Context, st model.Stage, p 
 	if err != nil {
 		return StageResult{}, err
 	}
-	if err := e.recordPreMerge(st.ID, p, before.Commit, branch); err != nil {
+	if err := e.recordPreMerge(st.ID, preMerge{Project: p.Project, Effort: p.Effort, Commit: before.Commit, Branch: branch}); err != nil {
 		return StageResult{}, err
 	}
 	merged, err := g.MergePeerResult(ctx, proj.RepoPath, wt, branch, r.Delegation, r.Commit)

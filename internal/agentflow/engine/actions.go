@@ -285,7 +285,7 @@ func (e *Engine) Override(ctx context.Context, actor string, task int64, reason 
 			}
 		}
 		branch := gitsvc.TaskBranch(effortName(ef.ID), taskName(t))
-		intBranch := ef.IntegrationBranch
+		intBranch := joinBranch(ef, t)
 		if intBranch != "" {
 			anc, aerr := gitAncestor(ctx, proj.RepoPath, "refs/heads/"+branch, "refs/heads/"+intBranch)
 			if aerr == nil && !anc {

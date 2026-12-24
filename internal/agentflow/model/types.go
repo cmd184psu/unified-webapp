@@ -182,6 +182,10 @@ type TaskDef struct {
 	// similar job, filled by the compiler for tasks that add UI or API code
 	// (D7). The worker names what it reused from it, or why nothing fit.
 	Reference string `json:"reference,omitempty"`
+	// Cluster is the group of files the task belongs to, named by the key of the task that closes it, and
+	// Part is what the task does there (see cluster.go). Both are empty for a task on its own.
+	Cluster string `json:"cluster,omitempty"`
+	Part    string `json:"part,omitempty"`
 }
 
 // Queue is an effort's task queue. Hash covers the task definitions.

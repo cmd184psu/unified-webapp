@@ -32,7 +32,7 @@ var portableTables = []transferTable{
 	{"documents", "effort,kind,revision,json,created_by,created", "effort=?"},
 	{"approvals", "effort,kind,revision,approved_by,at", "effort=?"},
 	{"queues", "id,effort,revision,hash,status,approved_by,approved_at", "effort=?"},
-	{"tasks", "id,queue,task_key,phase,title,prompt,acceptance_json,files_touched_json,waiting_reason,toolchains_json", "queue IN (SELECT id FROM queues WHERE effort=?)"},
+	{"tasks", "id,queue,task_key,phase,title,prompt,acceptance_json,files_touched_json,waiting_reason,toolchains_json,cluster,part", "queue IN (SELECT id FROM queues WHERE effort=?)"},
 	{"task_deps", "task,depends_on", "task IN (" + taskScope + ")"},
 	{"attempts", "id,task,n,kind,outcome,fingerprint,worker_model,reviewer_model,started,finished", "task IN (" + taskScope + ")"},
 	{"stages", "id,attempt,effort,role,backend,model,queue_hash,state,outcome,tokens,started,finished", "(effort=? OR attempt IN (" + attemptScope + ")) AND NOT (role='merge' AND prompt_path LIKE 'peer-result:%')"},

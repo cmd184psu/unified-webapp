@@ -515,8 +515,7 @@ func (e *Engine) applyCoordinatorAction(ctx context.Context, actor string, a sch
 		if err != nil {
 			return err
 		}
-		def := model.TaskDef{Key: t.Key, Phase: t.Phase, Title: t.Title, Prompt: t.Prompt,
-			Acceptance: t.Acceptance, FilesTouched: t.FilesTouched, DependsOn: t.DependsOn, Toolchains: t.Toolchains}
+		def := t.TaskDef
 		def.Prompt += fmt.Sprintf("\n\nCOORDINATOR NOTE (%s, %s, for the worker AND the reviewer): %s", actor, e.deps.Clock().Format("01-02 15:04"), a.Note)
 		_, err = e.EditTaskAndResume(ctx, actor, ef.ID, def)
 		return err

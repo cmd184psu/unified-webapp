@@ -143,6 +143,9 @@ func QueueContextProblems(defs []model.TaskDef, windows []int) []string {
 	}
 	var out []string
 	for _, d := range defs {
+		if d.ClosesCluster() { // nobody writes for it
+			continue
+		}
 		need := TaskNeed(defPromptTokens(d), d.FilesTouched)
 		if need > best {
 			out = append(out, fmt.Sprintf("task %s needs about %d tokens of context (it writes %d file(s)) but the largest worker context window is %d: split it into smaller tasks that each write fewer files", d.Key, need, len(d.FilesTouched), best))

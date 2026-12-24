@@ -15,6 +15,10 @@ func (e *Engine) applyJudgment(ctx context.Context, j *judgment, st model.Stage,
 	var err error
 	switch out.Decision {
 	case judgeRewritten:
+		if j.task.ClosesCluster() {
+			err = e.addRewrittenPart(ctx, j, st, out)
+			break
+		}
 		err = e.deps.Store.RewriteTaskPrompt(ctx, SystemActor, j.task.ID, out.Prompt)
 	case judgeOverruled:
 		note := fmt.Sprintf("Decided by the planner: this finding is not part of this task and must not fail it: %q. %s", out.Finding, out.Reason)
@@ -52,6 +56,9 @@ func (e *Engine) splitTask(ctx context.Context, j *judgment, st model.Stage, out
 	if err := s.AddTasks(ctx, SystemActor, j.eff.ID, e.AutoRiskTasks(ctx, defs), "queue.split", map[string]any{"task": j.task.Key, "stage": st.ID}); err != nil {
 		return err
 	}
+	if j.task.ClosesCluster() {
+		return nil // the parts went into the group, and its closing task waits for every part
+	}
 	if err := s.AddTaskDeps(ctx, SystemActor, j.task.ID, keys[len(keys)-1:]); err != nil {
 		return err
 	}
@@ -70,7 +77,8 @@ func (e *Engine) partsOf(ctx context.Context, j *judgment, out schema.JudgeOut) 
 	defs := make([]model.TaskDef, 0, len(out.Tasks))
 	for i, part := range out.Tasks {
 		d := model.TaskDef{Key: nextTaskKey(tasks, j.task.Key, "S"), Phase: j.task.Phase, Title: part.Title, Prompt: part.Prompt,
-			Acceptance: part.Acceptance, FilesTouched: part.FilesTouched, Toolchains: j.task.Toolchains}
+			Acceptance: part.Acceptance, FilesTouched: part.FilesTouched, Toolchains: j.task.Toolchains,
+			Cluster: j.task.Cluster, Part: addedPart(j.task)}
 		if i > 0 {
 			d.DependsOn = []string{defs[i-1].Key}
 		}

@@ -231,9 +231,11 @@ func (e *Engine) followUpTask(ctx context.Context, c *chain, f schema.NeededFile
 	}
 	reason := strings.TrimSpace(f.Reason)
 	return model.TaskDef{
-		Key:   nextTaskKey(tasks, c.task.Key, "F"),
-		Phase: c.task.Phase,
-		Title: fmt.Sprintf("Change %s for %s", f.Path, c.task.Key),
+		Key:     nextTaskKey(tasks, c.task.Key, "F"),
+		Phase:   c.task.Phase,
+		Cluster: c.task.Cluster,
+		Part:    addedPart(c.task),
+		Title:   fmt.Sprintf("Change %s for %s", f.Path, c.task.Key),
 		Prompt: fmt.Sprintf("Change `%s` so that task %s (%s) can be finished.\n\nWhat that task needs: %s\n\nMake only this change. If the file does not exist, create it. Everything that uses the file today must keep working.",
 			f.Path, c.task.Key, c.task.Title, reason),
 		Acceptance:   []string{fmt.Sprintf("`%s` provides this: %s", f.Path, reason)},

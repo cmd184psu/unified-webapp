@@ -19,7 +19,18 @@ var Roles = []string{"worker", "reviewer", "planner", "plan_reviewer", "second_r
 // Resume is what a model whose work was cut off is told when it carries on (R15). It asks for no answer of its own.
 const Resume = "resume"
 
-// Load returns the prompt text for a role.
+// Sections are parts of a prompt that only some tasks or plans get. Those here are about groups of files.
+var Sections = []string{GroupSetup, GroupFile, GroupRepair, GroupPlan, GroupReview}
+
+const (
+	GroupSetup  = "group_setup"  // for the worker that sets a group up
+	GroupFile   = "group_file"   // for a worker that writes one file of it
+	GroupRepair = "group_repair" // for a worker that mends it
+	GroupPlan   = "group_plan"   // for the planner
+	GroupReview = "group_review" // for the plan reviewer
+)
+
+// Load returns the prompt text for a role, or that of a section.
 func Load(role string) (string, error) {
 	b, err := files.ReadFile(role + ".md")
 	if err != nil {

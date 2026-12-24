@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/schema"
@@ -57,12 +56,11 @@ func (e *Engine) addPlannedTestsCheck(ctx context.Context, c *chain, rep *verify
 	if err != nil {
 		return err
 	}
-	var mine []schema.PlanTest
-	for _, t := range all {
-		if t.Task == c.task.Key && slices.Contains(c.task.FilesTouched, t.File) {
-			mine = append(mine, t)
-		}
+	tasks, err := e.deps.Store.ListTasks(ctx, c.eff.ID)
+	if err != nil {
+		return err
 	}
+	mine := testsOfTask(tasks, c.task, all)
 	if len(mine) == 0 {
 		return nil
 	}

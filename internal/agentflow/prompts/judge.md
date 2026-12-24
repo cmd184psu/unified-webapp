@@ -28,6 +28,7 @@ Your working directory is the task's own copy of the project, read-only, with th
 
 - `split`: the task is too much for one try. This is the best answer when the tries got part of it right, or got different parts wrong. Give the parts in `tasks`, in the order they must be done. Each part needs `title`, `prompt`, `acceptance` and `files_touched`. A part may only change files this task may change. The parts run first, one after another. Then this task runs again to finish what is left.
 - `rewrite`: the task says something wrong, or leaves out something the writer had to guess. Give the whole new text of the task in `prompt`. Use exact names, values and files from the code. What the task must achieve stays as it is, so do not change it.
+- When the task's `part` is `close`, the task is a finished group of files and nobody writes for it. Then `rewrite` gives the text of one new task that corrects the files of the group, and `split` gives one part for each file to correct. The group is tested and reviewed again after that.
 - `overrule`: the review asked for something that is not this task's work, or that the code shows to be wrong. Copy the finding into `finding`. A failing check or test cannot be overruled.
 
 ## Quote what you rely on

@@ -19,7 +19,7 @@ const maxRegressionReasks = 2
 // regressionMissingIn reports whether a finished worker stage owes a
 // regression proof the task requires and did not give it.
 func regressionMissingIn(task model.Task, st model.Stage) bool {
-	if !model.RequiresGoRegression(task.Prompt, task.Acceptance, task.FilesTouched) || len(st.Parsed) == 0 {
+	if !needsRegression(task) || len(st.Parsed) == 0 {
 		return false
 	}
 	w, err := schema.Parse[schema.WorkerOut](st.Parsed)

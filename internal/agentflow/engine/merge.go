@@ -38,79 +38,107 @@ func mergeResult(outcome, raw string, m mergeReport) (StageResult, error) {
 	return StageResult{Outcome: outcome, Raw: raw, Parsed: b}, err
 }
 
+// merging is one merge under way: the work, where it goes, and the commit to go back to when it does not hold.
+type merging struct {
+	e      *Engine
+	c      *chain
+	stage  int64
+	to     place
+	before string
+}
+
 // Execute implements Executor.
 func (x mergeExecutor) Execute(ctx context.Context, rc golane.RunContext, st model.Stage, p StagePayload) (StageResult, error) {
 	if strings.HasPrefix(st.PromptRef, peerResultPrefix) {
 		return x.executePeerResult(ctx, st, p)
 	}
 	e := x.e
-	g := e.deps.Git
 	c, err := e.loadChain(ctx, p)
 	if err != nil {
 		return StageResult{}, err
 	}
-	set, err := e.deps.Store.EffectiveSettings(ctx, p.Project)
+	c.merging = true
+	to, err := e.joinPlace(ctx, c.proj, p.Effort, c.task)
 	if err != nil {
 		return StageResult{}, err
 	}
-	repo, name := c.proj.RepoPath, effortName(p.Effort)
-	branch, intWT, err := e.ensureIntegration(ctx, c.proj, p.Effort)
+	if c.task.JoinsCluster() {
+		e.clusterMu.Lock()
+		defer e.clusterMu.Unlock()
+	}
+	before, err := e.deps.Git.Head(ctx, to.dir)
 	if err != nil {
 		return StageResult{}, err
 	}
-	before, err := g.Head(ctx, intWT)
+	if err := e.recordPreMerge(st.ID, preMerge{Project: p.Project, Effort: p.Effort, Commit: before.Commit, Branch: to.branch, Dir: to.dir}); err != nil {
+		return StageResult{}, err
+	}
+	m := &merging{e: e, c: c, stage: st.ID, to: to, before: before.Commit}
+	merged, err := e.deps.Git.Merge(ctx, c.proj.RepoPath, to.dir, to.branch, gitsvc.TaskBranch(effortName(p.Effort), taskName(c.task)))
 	if err != nil {
-		return StageResult{}, err
+		return m.refused(ctx, err)
 	}
-	if err := e.recordPreMerge(st.ID, p, before.Commit, branch); err != nil {
-		return StageResult{}, err
+	if !c.task.JoinsCluster() { // pages are built when the whole group is in
+		merged, err = e.rebuildPages(ctx, c.proj.RepoPath, to.dir, m.before, merged, gitsvc.Trailers{Task: taskName(c.task), Attempt: c.att.N})
 	}
-	merged, err := g.Merge(ctx, repo, intWT, branch, gitsvc.TaskBranch(name, taskName(c.task)))
-	var conflict *gitsvc.ConflictError
-	if errors.As(err, &conflict) {
-		return mergeResult(OutcomeRepair, conflict.Error(), mergeReport{Kind: "conflict", Files: conflict.Files})
-	}
-	var dropped *gitsvc.DroppedLinesError
-	if errors.As(err, &dropped) {
-		if rerr := g.ResetIntegration(context.WithoutCancel(ctx), repo, intWT, branch, before.Commit); rerr != nil {
-			return StageResult{}, errors.Join(err, fmt.Errorf("reset integration branch after dropped lines: %w", rerr))
-		}
-		reason := dropped.Error()
-		if err := e.deps.Store.SetWaitingReason(ctx, c.task.ID, reason); err != nil {
-			return StageResult{}, err
-		}
-		if err := e.deps.Store.SetNeedsRepair(ctx, c.task.ID, reason); err != nil {
-			return StageResult{}, err
-		}
-		return mergeResult(OutcomeRepair, reason, mergeReport{Kind: "dropped", Files: []string{dropped.File}})
-	}
-	if err != nil {
-		return StageResult{}, err
-	}
-
-	merged, err = e.rebuildPages(ctx, repo, intWT, before.Commit, merged, gitsvc.Trailers{Task: taskName(c.task), Attempt: c.att.N})
 	var failed *buildFailed
 	if errors.As(err, &failed) {
-		if rerr := g.ResetIntegration(context.WithoutCancel(ctx), repo, intWT, branch, before.Commit); rerr != nil {
-			return StageResult{}, errors.Join(fmt.Errorf("npm run build: %w", failed), fmt.Errorf("reset integration branch after failed build: %w", rerr))
+		if rerr := m.undo(ctx); rerr != nil {
+			return StageResult{}, errors.Join(fmt.Errorf("npm run build: %w", failed), rerr)
 		}
 		return mergeResult(OutcomeRepair, failed.output, mergeReport{Kind: "build"})
 	}
 	if err != nil {
 		return StageResult{}, err
 	}
+	return m.check(ctx, merged)
+}
 
-	rep, results, err := x.verifyMerged(ctx, rc, c, st, intWT, set, before.Commit)
+// undo takes the merge back.
+func (m *merging) undo(ctx context.Context) error {
+	if err := m.e.deps.Git.ResetIntegration(context.WithoutCancel(ctx), m.c.proj.RepoPath, m.to.dir, m.to.branch, m.before); err != nil {
+		return fmt.Errorf("reset integration branch after a merge that did not hold: %w", err)
+	}
+	return nil
+}
+
+// refused is the result of a merge git could not make, or one that would have lost lines.
+func (m *merging) refused(ctx context.Context, err error) (StageResult, error) {
+	var conflict *gitsvc.ConflictError
+	if errors.As(err, &conflict) {
+		return mergeResult(OutcomeRepair, conflict.Error(), mergeReport{Kind: "conflict", Files: conflict.Files})
+	}
+	var dropped *gitsvc.DroppedLinesError
+	if !errors.As(err, &dropped) {
+		return StageResult{}, err
+	}
+	if rerr := m.undo(ctx); rerr != nil {
+		return StageResult{}, errors.Join(err, rerr)
+	}
+	reason := dropped.Error()
+	if err := m.e.deps.Store.SetWaitingReason(ctx, m.c.task.ID, reason); err != nil {
+		return StageResult{}, err
+	}
+	if err := m.e.deps.Store.SetNeedsRepair(ctx, m.c.task.ID, reason); err != nil {
+		return StageResult{}, err
+	}
+	return mergeResult(OutcomeRepair, reason, mergeReport{Kind: "dropped", Files: []string{dropped.File}})
+}
+
+// check runs the project's checks on the merged tree. Anything short of green takes the merge back; the user
+// never sees an unverified integration commit.
+func (m *merging) check(ctx context.Context, merged string) (StageResult, error) {
+	rep, results, err := m.verify(ctx)
 	if err == nil && reportOK(rep) {
-		if err := e.saveBaseline(ctx, p.Effort, baselineFrom(merged, results)); err != nil {
-			return StageResult{}, err
+		if !m.c.task.JoinsCluster() { // a part of a group ran only some of the checks
+			if err := m.e.saveBaseline(ctx, m.c.eff.ID, baselineFrom(merged, results)); err != nil {
+				return StageResult{}, err
+			}
 		}
 		return mergeResult(OutcomePass, "merged "+merged, mergeReport{Kind: "merged", Commit: merged, Report: &rep})
 	}
-	// Anything short of a green integrated tree undoes the merge; the user
-	// never sees an unverified integration commit.
-	if rerr := g.ResetIntegration(context.WithoutCancel(ctx), repo, intWT, branch, before.Commit); rerr != nil {
-		return StageResult{}, errors.Join(err, fmt.Errorf("reset integration branch after failed merge: %w", rerr))
+	if rerr := m.undo(ctx); rerr != nil {
+		return StageResult{}, errors.Join(err, rerr)
 	}
 	if err != nil {
 		return StageResult{}, err
@@ -126,14 +154,16 @@ type preMerge struct {
 	Effort  int64  `json:"effort"`
 	Commit  string `json:"commit"`
 	Branch  string `json:"branch,omitempty"`
+	// Dir is the copy that was merged into: the effort's, or that of a group of files.
+	Dir string `json:"dir,omitempty"`
 }
 
 func (e *Engine) preMergeFile(stage int64) string {
 	return filepath.Join(e.StageDir(stage), "pre_merge.json")
 }
 
-func (e *Engine) recordPreMerge(stage int64, p StagePayload, commit, branch string) error {
-	b, err := json.Marshal(preMerge{Project: p.Project, Effort: p.Effort, Commit: commit, Branch: branch})
+func (e *Engine) recordPreMerge(stage int64, pm preMerge) error {
+	b, err := json.Marshal(pm)
 	if err != nil {
 		return err
 	}
@@ -171,9 +201,11 @@ func (e *Engine) undoLostMerge(ctx context.Context, stage int64) error {
 	if err != nil {
 		return err
 	}
-	intWT, err := g.IntegrationPath(proj.Slug, effortName(ef.ID))
-	if err != nil {
-		return err
+	intWT := pm.Dir
+	if intWT == "" {
+		if intWT, err = g.IntegrationPath(proj.Slug, effortName(ef.ID)); err != nil {
+			return err
+		}
 	}
 	if _, err := os.Stat(intWT); err != nil {
 		return nil // effort already cleaned up
@@ -188,24 +220,27 @@ func (e *Engine) undoLostMerge(ctx context.Context, stage int64) error {
 	return os.Remove(e.preMergeFile(stage))
 }
 
-// verifyMerged runs the feedback commands on the integrated tree against the
-// baseline, with verify_timeout.
-func (x mergeExecutor) verifyMerged(ctx context.Context, rc golane.RunContext, c *chain, st model.Stage, intWT string, set store.Settings, baseCommit string) (verify.VerifyReport, []verify.CommandResult, error) {
-	e := x.e
+// verify runs the feedback commands on the merged tree against the baseline, with verify_timeout.
+func (m *merging) verify(ctx context.Context) (verify.VerifyReport, []verify.CommandResult, error) {
+	e, c := m.e, m.c
+	rep := verify.VerifyReport{Checks: []verify.Check{}, Warnings: []string{}, NewFailures: []string{}, BaselineFailures: []string{}}
+	set, err := e.deps.Store.EffectiveSettings(ctx, c.proj.Slug)
+	if err != nil {
+		return rep, nil, err
+	}
 	ctx, cancel := withTimeout(ctx, set.VerifyTimeout)
 	defer cancel()
-	admin, err := e.deps.Git.AdminGitDir(ctx, c.proj.RepoPath, intWT)
+	admin, err := e.deps.Git.AdminGitDir(ctx, c.proj.RepoPath, m.to.dir)
 	if err != nil {
-		return verify.VerifyReport{}, nil, err
+		return rep, nil, err
 	}
-	rep := verify.VerifyReport{Checks: []verify.Check{}, Warnings: []string{}, NewFailures: []string{}, BaselineFailures: []string{}}
 	toolchains := model.MergeToolchains(c.proj.Toolchains, model.TaskToolchains(c.task.TaskDef))
 	dotnet := model.HasToolchain(c.task.TaskDef, model.ToolchainDotnet)
-	results, err := e.feedback(ctx, c, &rep, intWT, admin, filepath.Join(e.StageDir(st.ID), "home"), st.ID, set, c.touchedFiles(), toolchains, dotnet)
+	results, err := e.feedback(ctx, c, &rep, m.to.dir, admin, filepath.Join(e.StageDir(m.stage), "home"), m.stage, set, c.touchedFiles(), toolchains, dotnet)
 	// Carry diff-lint findings on the merged tree into the report, with file,
 	// line and rule, so a post-merge repair prompt names them. Honour the
 	// worktree's exceptions list and lint_mode the same way task verify does.
-	lintCheck, lintWarnings, ran := verify.LintCheck(ctx, intWT, admin, baseCommit, c.touchedFiles(), set.LintMode)
+	lintCheck, lintWarnings, ran := verify.LintCheck(ctx, m.to.dir, admin, m.before, c.touchedFiles(), set.LintMode)
 	if ran {
 		rep.Checks = append(rep.Checks, lintCheck)
 		rep.Warnings = append(rep.Warnings, lintWarnings...)

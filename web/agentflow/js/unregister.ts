@@ -83,7 +83,7 @@ export const defaultDropAllDeps = (): DropAllDeps => ({
  */
 export async function dropAll(deps: DropAllDeps, beforeDrop: () => void = () => {}): Promise<boolean> {
   const warning = 'Drop every project and effort? All their history, statistics and strikes are removed from AgentFlow, and any run in progress is stopped. ' +
-    'Your backends, models, tiers, keys, candidate lists and settings stay, and so do your repositories and their branches. ' +
+    'Your backends, models, tiers, keys, settings and who does what stay, and so do your repositories and their branches. ' +
     'A copy of the database is saved first. This cannot be undone from here.';
   if (!(await deps.confirm(warning, 'Drop all'))) return false;
   let res: Dropped;

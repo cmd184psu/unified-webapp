@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 
@@ -134,7 +135,7 @@ type ProjectActiveEffort struct {
 }
 
 // projectView assembles the overview of one project.
-func (a *API) projectView(ctx context.Context, p store.Project) (ProjectView, error) {
+func (a *API) projectView(ctx context.Context, p store.Project, attention []engine.AttentionItem) (ProjectView, error) {
 	v := ProjectView{
 		Slug: p.Slug, RepoPath: p.RepoPath, ModelScope: p.ModelScope, FeedbackCmds: p.FeedbackCmds, DefinitionOfDone: p.DefinitionOfDone, Limits: p.Limits, Cleanup: p.CleanupEnabled,
 		Toolchains: p.Toolchains, FeedbackEnv: p.FeedbackEnv, RequiredFeedbackEnv: p.RequiredFeedbackEnv, WorkerEnv: p.WorkerEnv, VerifyInCopy: p.VerifyInCopy,
@@ -188,10 +189,8 @@ func (a *API) projectView(ctx context.Context, p store.Project) (ProjectView, er
 		return v, err
 	}
 	v.Effort, v.Remembered = &ProjectActiveEffort{Effort: ef, Release: release}, ef.RunState
-	if items, aerr := a.deps.Engine.Attention(ctx); aerr == nil {
-		v.Effort.Attention = engine.EffortAttention(items, ef.ID)
-		v.Effort.NeedsAttention = len(v.Effort.Attention) > 0
-	}
+	v.Effort.Attention = engine.EffortAttention(attention, ef.ID)
+	v.Effort.NeedsAttention = len(v.Effort.Attention) > 0
 	v.ReviewDrySpell = ef.ReviewDrySpell
 	statuses, err := a.deps.Engine.TaskStatuses(ctx, p.Slug, ef.ID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -274,15 +273,26 @@ func (a *API) currentWork(ctx context.Context, effort int64, statuses map[string
 	return out, nil
 }
 
+// attentionNow is what needs attention anywhere. A page that shows every project reads it once, because even
+// finding out that nothing has changed takes a while. A project is shown without it when it cannot be read.
+func (a *API) attentionNow(ctx context.Context) []engine.AttentionItem {
+	items, err := a.deps.Engine.Attention(ctx)
+	if err != nil {
+		log.Printf("agentflow: read what needs attention: %v", err)
+	}
+	return items
+}
+
 func (a *API) listProjects(w http.ResponseWriter, r *http.Request) {
 	ps, err := a.deps.Store.ListProjects(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
+	attention := a.attentionNow(r.Context())
 	out := make([]ProjectView, 0, len(ps))
 	for _, p := range ps {
-		v, err := a.projectView(r.Context(), p)
+		v, err := a.projectView(r.Context(), p, attention)
 		if err != nil {
 			writeErr(w, err)
 			return
@@ -302,7 +312,7 @@ func (a *API) respondProject(w http.ResponseWriter, r *http.Request, slug string
 		writeErr(w, err)
 		return
 	}
-	v, err := a.projectView(r.Context(), p)
+	v, err := a.projectView(r.Context(), p, a.attentionNow(r.Context()))
 	if err != nil {
 		writeErr(w, err)
 		return

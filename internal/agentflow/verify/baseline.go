@@ -180,7 +180,8 @@ type Baseline struct {
 	Failures []Failure `json:"failures"`
 }
 
-func (b Baseline) has(sig string) bool {
+// Has says whether the failure was there before.
+func (b Baseline) Has(sig string) bool {
 	for _, f := range b.Failures {
 		if f.Sig == sig {
 			return true
@@ -214,7 +215,7 @@ func Compare(rep *VerifyReport, results []CommandResult, base Baseline, touched 
 		check := Check{Name: CheckFeedbackPrefix + r.Argv.String(), Pass: true}
 		for _, f := range r.Failures {
 			switch {
-			case !base.has(f.Sig):
+			case !base.Has(f.Sig):
 				rep.NewFailures = append(rep.NewFailures, f.Sig)
 				check.Pass = false
 				check.Details = append(check.Details, f.Sig)

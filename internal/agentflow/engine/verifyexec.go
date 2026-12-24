@@ -122,7 +122,7 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 			return StageResult{}, err
 		}
 	}
-	if rep.Pass && model.RequiresGoRegression(c.task.Prompt, c.task.Acceptance, c.task.FilesTouched) {
+	if rep.Pass && needsRegression(c.task) {
 		check := e.regressionCheck(ctx, c, st.ID, strings.TrimSpace(string(base)), unchanged, set, toolchains)
 		rep.Checks = append(rep.Checks, check)
 		rep.Finalize()
@@ -331,6 +331,7 @@ func (e *Engine) feedback(ctx context.Context, c *chain, rep *verify.VerifyRepor
 	if touchesWeb(touched) {
 		cmds = append(cmds, webChecks(wt)...)
 	}
+	cmds = c.checksFor(cmds)
 	if len(cmds) == 0 && len(c.proj.RequiredFeedbackEnv) == 0 {
 		return nil, nil
 	}
@@ -368,8 +369,7 @@ func (e *Engine) feedback(ctx context.Context, c *chain, rep *verify.VerifyRepor
 	if err != nil {
 		return nil, err
 	}
-	verify.Compare(rep, results, base, touched)
-	return results, nil
+	return results, e.compareResults(ctx, c, rep, results, base, touched)
 }
 
 func (e *Engine) loadBaseline(ctx context.Context, effort int64) (verify.Baseline, error) {
