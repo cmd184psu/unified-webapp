@@ -44,12 +44,12 @@ test('the table shows time, tokens, tier and family; hostile model names stay te
 });
 
 test('the role filter narrows the rows; the project filter asks the server', async () => {
-  const t = harness([row(), row({ model: 'gpt-oss:20b', role: 'critic', family: 'gpt-oss' })]);
+  const t = harness([row(), row({ model: 'gpt-oss:20b', role: 'plan_reviewer', family: 'gpt-oss' })]);
   const stop = t.view.mount();
   await flush();
   eq(findAll(t.host, (e) => e.tagName === 'TR').length, 3);
   const role = byField(t.host, 'role');
-  role.value = 'critic';
+  role.value = 'plan_reviewer';
   role.fire('change');
   ok(!byAttr(t.host, 'data-role', 'pass-rates')[0].textContent.includes('qwen3-coder'), 'worker row hidden');
   const project = byField(t.host, 'project');

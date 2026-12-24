@@ -4,7 +4,7 @@
 import { HamburgerMenu, ThemeManager, confirmDialog, showToast, type MenuItem } from '@shared';
 import { api, type ServiceHoldView } from './api.js';
 import { mountSaveMark } from './autosave.js';
-import { mountBackends } from './backends.js';
+import { BackendsPage } from './backendspage.js';
 import { BuildPage } from './buildpage.js';
 import { h, replace } from './dom.js';
 import { startPoll, subscribe } from './events.js';
@@ -36,7 +36,7 @@ function mountPage(route: Route, host: HTMLElement): void | (() => void) {
     case 'requirements': return openPage(new RequirementsPage(route.project, route.effort), host);
     case 'build': return openPage(new BuildPage(route.project, route.effort), host);
     case 'seats': return openPage(new SeatsPage(), host);
-    case 'backends': return mountBackends(host);
+    case 'backends': return openPage(new BackendsPage(), host);
     case 'settings': return mountSettings(host);
     case 'stats': return mountStats(host);
     case 'reviews': return mountReviewsPage(host);

@@ -451,28 +451,30 @@ func TestMergeExecutorDroppedLinesEngine(t *testing.T) {
 		t.Fatalf("attention items for %s = %d, want 1 (total items %d)", droppedKey, n, len(items))
 	}
 
-	found := false
+	// The task is marked before its merge stage has ended.
+	waitFor(t, "a merge stage that says what was dropped", c.droppedMerge)
+}
+
+// droppedMerge says whether some task's merge ended because lines would have been lost.
+func (c *chainRun) droppedMerge() bool {
 	for i := range c.tasks {
 		attempts := c.attempts(i)
 		if len(attempts) == 0 {
 			continue
 		}
-		stages, _ := c.st.ListAttemptStages(ctx, attempts[0].ID)
+		stages, _ := c.st.ListAttemptStages(context.Background(), attempts[0].ID)
 		if len(stages) == 0 {
 			continue
 		}
-		if last := stages[len(stages)-1]; last.Role == "merge" {
-			var m struct {
-				Kind string `json:"kind"`
-			}
-			if json.Unmarshal(last.Parsed, &m) == nil && m.Kind == "dropped" {
-				found = true
-			}
+		var m struct {
+			Kind string `json:"kind"`
+		}
+		last := stages[len(stages)-1]
+		if last.Role == "merge" && json.Unmarshal(last.Parsed, &m) == nil && m.Kind == "dropped" {
+			return true
 		}
 	}
-	if !found {
-		t.Fatal("no merge stage with kind dropped")
-	}
+	return false
 }
 
 // stubTsc puts a no-op tsc first on PATH: preflight refuses web work when no tsc is installed, and

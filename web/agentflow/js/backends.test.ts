@@ -349,11 +349,11 @@ test('F4: isPrivateHost recognises loopback and private ranges only', () => {
   eq(no.filter((h) => isPrivateHost(h)), []);
 });
 test('candidates reorder and remove locally before saving', async () => {
-  const t = harness({ backends: [be('b1'), be('b2')], candidates: [cand('critic', 0, 'b1', 'm1'), cand('critic', 1, 'b2', 'm1')] });
+  const t = harness({ backends: [be('b1'), be('b2')], candidates: [cand('plan_reviewer', 0, 'b1', 'm1'), cand('plan_reviewer', 1, 'b2', 'm1')] });
   const stop = t.view.mount();
   await flush();
-  const ed = (): FakeEl => byAttr(t.host, 'data-role-editor', 'critic')[0];
-  const row = (i: number): FakeEl => byAttr(ed(), 'data-candidate', 'critic:' + i)[0];
+  const ed = (): FakeEl => byAttr(t.host, 'data-role-editor', 'plan_reviewer')[0];
+  const row = (i: number): FakeEl => byAttr(ed(), 'data-candidate', 'plan_reviewer:' + i)[0];
   const handle = (i: number): FakeEl => byAttr(row(i), 'data-action', 'reorder')[0];
   handle(1).fire('keydown', { key: 'ArrowUp' });
   ok(row(0).textContent.includes('b2 / m1'), 'moved up');
@@ -364,11 +364,11 @@ test('candidates reorder and remove locally before saving', async () => {
   stop();
 });
 test('H4: the reorder handle is a focusable labelled control; arrow keys move a candidate and the ends are no-ops', async () => {
-  const t = harness({ backends: [be('b1'), be('b2'), be('b3')], candidates: [cand('critic', 0, 'b1', 'm1'), cand('critic', 1, 'b2', 'm1'), cand('critic', 2, 'b3', 'm1')] });
+  const t = harness({ backends: [be('b1'), be('b2'), be('b3')], candidates: [cand('plan_reviewer', 0, 'b1', 'm1'), cand('plan_reviewer', 1, 'b2', 'm1'), cand('plan_reviewer', 2, 'b3', 'm1')] });
   const stop = t.view.mount();
   await flush();
-  const ed = (): FakeEl => byAttr(t.host, 'data-role-editor', 'critic')[0];
-  const row = (i: number): FakeEl => byAttr(ed(), 'data-candidate', 'critic:' + i)[0];
+  const ed = (): FakeEl => byAttr(t.host, 'data-role-editor', 'plan_reviewer')[0];
+  const row = (i: number): FakeEl => byAttr(ed(), 'data-candidate', 'plan_reviewer:' + i)[0];
   const handle = (i: number): FakeEl => byAttr(row(i), 'data-action', 'reorder')[0];
   eq(handle(0).getAttribute('tabindex'), '0');
   ok(handle(0).getAttribute('aria-label')?.includes('b1 / m1'), 'labelled with the candidate');
@@ -399,7 +399,7 @@ test('isPaid, unconsented and lastForRoles', () => {
   const bs = [be('b1'), be('b2', { paid: true })];
   ok(isPaid(bs, 'b1', 'm2-paid') && !isPaid(bs, 'b1', 'm1') && isPaid(bs, 'b2', 'm1'), 'paid by model or backend');
   eq(unconsented(bs, [{ backend: 'b2', model: 'm1', optIn: false }, { backend: 'b1', model: 'm1', optIn: false }]).length, 1);
-  eq(lastForRoles([cand('worker', 0, 'b1', 'm1'), cand('critic', 0, 'b1', 'm1'), cand('critic', 1, 'b2', 'm1')], 'b1'), ['worker']);
+  eq(lastForRoles([cand('worker', 0, 'b1', 'm1'), cand('plan_reviewer', 0, 'b1', 'm1'), cand('plan_reviewer', 1, 'b2', 'm1')], 'b1'), ['worker']);
 });
 test('CF2: project limits show blank as inherit and send blanks for the unset ones', async () => {
   const t = harness({ backends: [be('b1')], projects: [project('p1')] });
@@ -632,12 +632,12 @@ test('bulk append explicitly opts a paid model into the selected roles and retai
   const pay = byField(t.host, 'bulk-paid');
   pay.checked = true;
   pay.fire('change');
-  const critic = byField(t.host, 'bulk-critic');
-  critic.checked = false;
-  critic.fire('change');
+  const planReviewer = byField(t.host, 'bulk-plan_reviewer');
+  planReviewer.checked = false;
+  planReviewer.fire('change');
   add.click();
   await flush();
-  eq(calls, [{ backend: 'reflection', model: 'm2-paid', roles: ROLES.filter(r => r !== 'critic'), paid_opt_in: true }]);
+  eq(calls, [{ backend: 'reflection', model: 'm2-paid', roles: ROLES.filter(r => r !== 'plan_reviewer'), paid_opt_in: true }]);
   ok(t.host.textContent.includes('Added to worker. Already listed for reviewer. Ineligible for planner.'), 'per-role result');
   ok(byField(t.host, 'bulk-model') === pick, 'saved bulk picker retains identity');
   pick.value = '0';

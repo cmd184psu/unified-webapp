@@ -123,7 +123,7 @@ function effortOf(card: WorkCard): number {
 }
 
 /** movedOrder is the list with one item put where another one is. */
-export function movedOrder(list: number[], from: number, to: number): number[] {
+export function movedOrder<T>(list: T[], from: T, to: T): T[] {
   const at = list.indexOf(to);
   const rest = [...list];
   rest.splice(list.indexOf(from), 1);

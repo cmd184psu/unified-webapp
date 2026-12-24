@@ -169,6 +169,30 @@ export interface SignIn {
   email?: string;
 }
 
+/** RoleSource is a model, or the seat pool, that a role can be given to. */
+export interface RoleSource {
+  name: string;
+  pool?: boolean;
+  family: string;
+  backends: string[];
+  /** How many of the backends can take work now. */
+  serving: number;
+  waits?: string;
+  waits_until?: number;
+  /** Why it may not have a role, by role. */
+  barred?: Record<string, string>;
+}
+
+export interface RoleView {
+  role: string;
+  sources: RoleSource[];
+}
+
+export interface RolesView {
+  roles: RoleView[];
+  models: RoleSource[];
+}
+
 function effortPath(project: string, effort: number): string {
   return `/api/projects/${encodeURIComponent(project)}/efforts/${effort}`;
 }
@@ -176,6 +200,12 @@ function effortPath(project: string, effort: number): string {
 export const workApi = {
   work(): Promise<WorkBoard> {
     return apiFetch('/api/work', { quiet: true });
+  },
+  roles(): Promise<RolesView> {
+    return apiFetch('/api/roles', { quiet: true });
+  },
+  setRole(role: string, sources: string[]): Promise<RolesView> {
+    return apiFetch(`/api/roles/${encodeURIComponent(role)}`, { method: 'PUT', body: { sources } });
   },
   homes(): Promise<HomesView> {
     return apiFetch('/api/homes', { quiet: true });
