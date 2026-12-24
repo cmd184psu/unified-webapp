@@ -72,6 +72,12 @@ func (e *Engine) afterReview(ctx context.Context, c *chain, last model.Stage) (b
 // proceedAfterReview is the step after the review is settled (passed, or waived
 // by the review repair limit): commit and merge, or the cleanup pass first.
 func (e *Engine) proceedAfterReview(ctx context.Context, c *chain, last model.Stage) (bool, error) {
+	if c.task.IsResearch() {
+		if err := e.markClaims(c); err != nil {
+			return false, err
+		}
+		return e.commitAndMerge(ctx, c, last)
+	}
 	if !c.proj.CleanupEnabled || c.hasStage("cleanup") {
 		return e.commitAndMerge(ctx, c, last)
 	}

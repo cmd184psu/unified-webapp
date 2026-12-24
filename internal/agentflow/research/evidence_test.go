@@ -2,6 +2,7 @@ package research
 
 import (
 	"context"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -15,15 +16,18 @@ func TestAnswersAreSplitByAddress(t *testing.T) {
 }
 
 func TestAddressesAreAskedForOncePerProgram(t *testing.T) {
+	r, _, root := readerFor(t)
+	file, err := r.find("bin/demo")
+	if err != nil {
+		t.Fatal(err)
+	}
 	claims := []Claim{
-		{Places: []Place{{Source: "demo", Address: "0x10"}, {Source: "rules.txt", From: 1, To: 1}}},
-		{Places: []Place{{Source: "demo", Address: "0x20"}, {Source: "other", Address: "0x10"}, {Source: "demo", Address: "0x10"}}},
+		{Places: []Place{{Source: "bin/demo", Address: "0x10"}, {Source: "rules.txt", From: 1, To: 1}}},
+		{Places: []Place{{Source: "bin/demo", Address: "0x20"}, {Source: "rules.txt", Address: "0x30"}, {Source: "gone", Address: "0x40"}}},
+		{Places: []Place{{Source: filepath.Join(root, "game", "bin", "demo"), Address: "0x50"}, {Source: "bin/demo", Address: "0x10"}}},
 	}
-	if got := Addresses(claims, "demo"); !slices.Equal(got, []string{"0x10", "0x20"}) {
+	if got := r.AddressesIn(claims, file); !slices.Equal(got, []string{"0x10", "0x20", "0x50"}) {
 		t.Errorf("addresses of demo = %v", got)
-	}
-	if got := Programs(claims); !slices.Equal(got, []string{"demo", "other"}) {
-		t.Errorf("programs = %v", got)
 	}
 }
 

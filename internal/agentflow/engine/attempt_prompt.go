@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
-	"cmd184psu/unified-webapp/internal/agentflow/prompts"
 )
 
 // The prompt of a stage: the role's own text, then what is known about this task and this try.
@@ -19,7 +18,7 @@ func (e *Engine) buildStagePrompt(ctx context.Context, st model.Stage, project s
 	if e.deps.Prompt != nil {
 		return e.deps.Prompt(ctx, st)
 	}
-	text, err := prompts.Load(st.Role)
+	text, err := e.roleTemplate(ctx, st, project)
 	if err != nil {
 		return "", err
 	}
@@ -94,6 +93,8 @@ func (e *Engine) attemptPrompt(ctx context.Context, st model.Stage, project, tex
 	}
 	if st.Role == "worker" || st.Role == "reviewer" {
 		p.WriteString(e.frdSection(ctx, p.task))
+	}
+	if (st.Role == "worker" || st.Role == "reviewer") && !p.task.IsResearch() { // it speaks of builds and tests
 		dod, err := e.dodSection(ctx, st.Role, project, p.att)
 		if err != nil {
 			return "", err
@@ -134,6 +135,9 @@ func (e *Engine) roleText(ctx context.Context, p *taskPrompt, text string) strin
 
 // addReviewParts gives a work reviewer the files, and what it has to know about the work.
 func (e *Engine) addReviewParts(ctx context.Context, p *taskPrompt) error {
+	if p.task.IsResearch() {
+		return e.addNoteParts(ctx, p)
+	}
 	p.WriteString(e.changesForReview(ctx, p))
 	p.WriteString(e.reviewFiles(ctx, p.att, p.task, p.listFiles))
 	stages, err := e.earlierStages(ctx, p.att, p.st.ID)

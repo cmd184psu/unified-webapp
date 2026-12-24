@@ -19,10 +19,12 @@ type Tunable struct {
 
 // Keys of the tunables, for Settings.Tuned.
 const (
-	TuneFollowUps  = "follow_up_limit"
-	TuneJudgments  = "judgment_limit"
-	TuneUsageCheck = "usage_check_minutes"
-	TuneGroupFiles = "group_files"
+	TuneFollowUps   = "follow_up_limit"
+	TuneJudgments   = "judgment_limit"
+	TuneUsageCheck  = "usage_check_minutes"
+	TuneGroupFiles  = "group_files"
+	TuneLinesAround = "research_lines_around"
+	TuneLinesShown  = "research_lines_shown"
 )
 
 // Tunables lists them in the order the settings page shows them.
@@ -33,6 +35,10 @@ var Tunables = []Tunable{
 		Help: "How many times the planner may rewrite, split or overrule for one task that keeps failing. After that the task is held."},
 	{Key: TuneGroupFiles, Group: groupWork, Label: "Files written together", Default: 8, Min: 0, Max: 30,
 		Help: "The most files the planner may put in one group. The files of a group are written at the same time by different models and are tested and reviewed together. 0 makes no groups."},
+	{Key: TuneLinesAround, Group: groupWork, Label: "Research: lines around a cited place", Default: 3, Min: 0, Max: 50,
+		Help: "A research note says for each claim which lines of a file it was read in. The work reviewer sees those lines and this many before and after them."},
+	{Key: TuneLinesShown, Group: groupWork, Label: "Research: most lines of one place", Default: 80, Min: 5, Max: 1000,
+		Help: "The most lines the work reviewer sees of one cited place. The rest is left out."},
 	{Key: TuneUsageCheck, Group: groupAccounts, Label: "Minutes between checks of a used-up account", Default: 15, Min: 1, Max: 1440,
 		Help: "While an account is used up, AF asks it something tiny this often and carries on as soon as it answers."},
 }

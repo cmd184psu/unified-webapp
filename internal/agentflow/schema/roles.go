@@ -46,6 +46,15 @@ type ReviewOut struct {
 	Issues       []Issue `json:"issues"`
 	RepairPrompt string  `json:"repair_prompt"`
 	Blocked      string  `json:"blocked,omitempty"`
+	// Claims judges each claim of a research note (N10). Every other review leaves it out.
+	Claims []ClaimJudgment `json:"claims,omitempty"`
+}
+
+// ClaimJudgment says how sure one claim of a note is, by what stands at its places.
+type ClaimJudgment struct {
+	Line int    `json:"line"`
+	Mark string `json:"mark"`
+	Why  string `json:"why"`
 }
 
 func bad(field, format string, args ...any) error {

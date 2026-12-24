@@ -55,6 +55,8 @@ type Report struct {
 	RepairPrompt string  `json:"repair_prompt,omitempty"`
 	// Gaps is the answer shape of an acceptance or release review; it reads as issues.
 	Gaps []Gap `json:"gaps,omitempty"`
+	// Claims judges the claims of a research note.
+	Claims json.RawMessage `json:"claims,omitempty"`
 	// Output is the role's whole final object, for roles other than worker and reviewer.
 	Output json.RawMessage `json:"output,omitempty"`
 	// EndMarker is the check word from the last line of the task, proof the seat read that far.
@@ -262,6 +264,9 @@ func Final(role string, r Report) (string, error) {
 			repair = b.String()
 		}
 		rv["repair_prompt"] = repair
+		if len(r.Claims) > 0 {
+			rv["claims"] = r.Claims
+		}
 		out = rv
 	default:
 		if len(r.Output) == 0 {

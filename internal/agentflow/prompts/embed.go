@@ -20,7 +20,7 @@ var Roles = []string{"worker", "reviewer", "planner", "plan_reviewer", "second_r
 const Resume = "resume"
 
 // Sections are parts of a prompt that only some tasks or plans get: about groups of files, and about research.
-var Sections = []string{GroupSetup, GroupFile, GroupRepair, GroupPlan, GroupReview, ResearchPlan, ResearchReview}
+var Sections = []string{GroupSetup, GroupFile, GroupRepair, GroupPlan, GroupReview, ResearchPlan, ResearchReview, Researcher, NoteReviewer}
 
 const (
 	GroupSetup  = "group_setup"  // for the worker that sets a group up
@@ -31,6 +31,8 @@ const (
 
 	ResearchPlan   = "research_plan"        // for the planner
 	ResearchReview = "research_plan_review" // for the plan reviewer
+	Researcher     = "researcher"           // the whole prompt of a worker that answers a question
+	NoteReviewer   = "note_reviewer"        // the whole prompt of a work reviewer that reads its note
 )
 
 // Load returns the prompt text for a role, or that of a section.

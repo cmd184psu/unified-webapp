@@ -33,25 +33,15 @@ func Answers(output string) map[string]string {
 	return answers
 }
 
-// Programs lists the programs whose addresses the claims cite, in the order of the note.
-func Programs(claims []Claim) []string {
+// AddressesIn lists the addresses of one program file that the claims cite, each once.
+func (r *Reader) AddressesIn(claims []Claim, file string) []string {
 	var out []string
 	for _, claim := range claims {
 		for _, p := range claim.Places {
-			if p.Address != "" && !slices.Contains(out, p.Source) {
-				out = append(out, p.Source)
+			if p.Address == "" || slices.Contains(out, p.Address) {
+				continue
 			}
-		}
-	}
-	return out
-}
-
-// Addresses lists the addresses of one program that the claims cite, each once.
-func Addresses(claims []Claim, program string) []string {
-	var out []string
-	for _, claim := range claims {
-		for _, p := range claim.Places {
-			if p.Address != "" && p.Source == program && !slices.Contains(out, p.Address) {
+			if found, err := r.find(p.Source); err == nil && found == file {
 				out = append(out, p.Address)
 			}
 		}

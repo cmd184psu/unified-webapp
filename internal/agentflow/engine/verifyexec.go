@@ -98,6 +98,15 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 		return StageResult{}, err
 	}
 	rep.Warnings = append(rep.Warnings, leftOutWarnings(leftOut)...)
+	if c.task.IsResearch() {
+		if rep.Pass {
+			if err := e.verifyNote(ctx, c, st, set, admin, &rep); err != nil {
+				return StageResult{}, err
+			}
+		}
+		rep.Finalize()
+		return e.reportResult(ctx, p, rep, false, sandbox.UnconfinedResult{})
+	}
 	unchanged := rep.Pass && len(rep.Checks) == 1 && rep.Checks[0].Name == verify.CheckNoChanges
 	toolchains := model.MergeToolchains(c.proj.Toolchains, model.TaskToolchains(c.task.TaskDef))
 	dotnet := model.HasToolchain(c.task.TaskDef, model.ToolchainDotnet)

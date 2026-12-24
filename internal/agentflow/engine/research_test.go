@@ -1,0 +1,168 @@
+package engine
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
+)
+
+// The tool of the tests knows one address of any program.
+const showOneAddress = `for a in $ADDRESSES; do echo "=== $a"; if [ "$a" = 0x10 ]; then echo "int price() in $(cat "$FILE")"; fi; done`
+
+const priceNote = `# Prices
+
+- [confirmed] The price doubles above level 3. {demo:0x10}
+- [confirmed] Level 0 is free. {rules.txt:2}
+`
+
+// newResearchRun is an effort with one question. Its project has a check that always fails, which must not
+// matter to a note.
+func newResearchRun(t *testing.T) (*chainRun, string) {
+	t.Helper()
+	folder := t.TempDir()
+	writeFile(t, filepath.Join(folder, "demo"), "the program")
+	writeFile(t, filepath.Join(folder, "rules.txt"), "levels\nlevel 0 costs nothing\nlevel 4 costs double\n")
+	c := newChainRun(t, nil, []model.TaskDef{{Key: "Q1", Phase: "P", Title: "How are prices worked out?", Prompt: "Look at price().",
+		Acceptance: []string{"R1 is answered"}, FilesTouched: []string{"notes/prices.md"}, Kind: model.KindResearch, Read: []string{folder}}})
+	p, err := c.st.GetProject(context.Background(), c.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Research = model.ResearchSetup{Read: []string{folder},
+		Tools: []model.ResearchTool{{Name: "reader", Use: "Run it with an address.", Show: showOneAddress}}}
+	if err := c.st.UpdateProject(context.Background(), "t", p); err != nil {
+		t.Fatal(err)
+	}
+	return c, folder
+}
+
+// writeNote is a worker that writes the note.
+func writeNote(note string) runner.Step {
+	return runner.Step{Reply: `{"summary":"looked it up","files_changed":["notes/prices.md"],"learnings":[]}`, Edit: noteWriter(note).write}
+}
+
+type noteWriter string
+
+func (n noteWriter) write(r runner.Request) error {
+	file := filepath.Join(r.Workdir, "notes", "prices.md")
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(file, []byte(n), 0o644)
+}
+
+func (c *chainRun) mergedNote() string {
+	c.t.Helper()
+	ef, err := c.st.GetEffort(context.Background(), c.effort)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return gitT(c.t, c.repo, "show", ef.IntegrationBranch+":notes/prices.md")
+}
+
+func reviewOf(claims string) runner.Step {
+	return runner.Step{Reply: `{"verdict":"pass","summary":"read","issues":[],"repair_prompt":"","claims":[` + claims + `]}`}
+}
+
+// A question goes from the worker's note to the merge. The reviewer sees what stands at each place, and a
+// claim it does not believe is marked down in the note, not sent back.
+func TestAQuestionEndsInANoteWithHonestMarks(t *testing.T) {
+	c, folder := newResearchRun(t)
+	c.fake.Script("worker", writeNote(priceNote))
+	c.fake.Script("reviewer", reviewOf(`{"line":3,"mark":"partial","why":"Only the first branch is shown."},{"line":4,"mark":"confirmed","why":"It says so."}`))
+	c.run()
+	c.waitComplete()
+
+	note := c.mergedNote()
+	if !strings.Contains(note, "- [partial] The price doubles above level 3. {demo:0x10}\n  - Review: Only the first branch is shown.") {
+		t.Errorf("the claim was not marked down:\n%s", note)
+	}
+	if !strings.Contains(note, "- [confirmed] Level 0 is free. {rules.txt:2}") {
+		t.Errorf("a claim that holds was changed:\n%s", note)
+	}
+	asked := c.fake.CallsFor("reviewer")[0].Prompt
+	for _, want := range []string{"int price() in the program", "2  level 0 costs nothing", `"claims"`} {
+		if !strings.Contains(asked, want) {
+			t.Errorf("the reviewer does not see %q", want)
+		}
+	}
+	told := c.fake.CallsFor("worker")[0].Prompt
+	for _, want := range []string{folder, "Run it with an address.", "[not found]", "Look at price()."} {
+		if !strings.Contains(told, want) {
+			t.Errorf("the worker is not told %q", want)
+		}
+	}
+	for _, not := range []string{"{{", "Definition of done", "Never search or read outside it"} {
+		if strings.Contains(told, not) {
+			t.Errorf("the worker is told %q", not)
+		}
+	}
+}
+
+// A place that does not exist goes back to the worker, before any reviewer reads the note.
+func TestAPlaceThatDoesNotExistGoesBackToTheWorker(t *testing.T) {
+	c, _ := newResearchRun(t)
+	c.fake.Script("worker", writeNote("- [confirmed] It doubles. {demo:0x99}\n- [guess] Free. {rules.txt:70}\n"), writeNote(priceNote))
+	c.fake.Script("reviewer", reviewOf(`{"line":3,"mark":"confirmed","why":"Yes."},{"line":4,"mark":"confirmed","why":"Yes."}`))
+	c.run()
+	c.waitComplete()
+	calls := c.fake.CallsFor("worker")
+	if len(calls) != 2 || len(c.fake.CallsFor("reviewer")) != 1 {
+		t.Fatalf("%d workers and %d reviewers, want 2 and 1", len(calls), len(c.fake.CallsFor("reviewer")))
+	}
+	for _, want := range []string{"line 1: ", "0x99", "line 2: ", "3 lines"} {
+		if !strings.Contains(calls[1].Prompt, want) {
+			t.Errorf("the second try is not told %q", want)
+		}
+	}
+}
+
+// A claim the reviewer passes over is not left as confirmed.
+func TestAClaimNobodyJudgedIsNotConfirmed(t *testing.T) {
+	c, _ := newResearchRun(t)
+	c.fake.Script("worker", writeNote(priceNote))
+	c.fake.Script("reviewer", reviewOf(`{"line":3,"mark":"confirmed","why":"Yes."}`))
+	c.run()
+	c.waitComplete()
+	if note := c.mergedNote(); !strings.Contains(note, "- [partial] Level 0 is free.") || !strings.Contains(note, "- [confirmed] The price doubles") {
+		t.Errorf("note:\n%s", note)
+	}
+}
+
+// The project's checks are about code. They do not hold up a note.
+func TestANoteIsNotHeldUpByTheProjectsChecks(t *testing.T) {
+	c, _ := newResearchRun(t)
+	p, err := c.st.GetProject(context.Background(), c.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.FeedbackCmds = []string{"sh check.sh"}
+	if err := c.st.UpdateProject(context.Background(), "t", p); err != nil {
+		t.Fatal(err)
+	}
+	c.fake.Script("worker", writeNote(priceNote))
+	c.fake.Script("reviewer", reviewOf(`{"line":3,"mark":"confirmed","why":"Yes."},{"line":4,"mark":"confirmed","why":"Yes."}`))
+	c.run()
+	c.waitComplete()
+	stages, err := c.st.ListAttemptStages(context.Background(), c.attempts(0)[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range stages {
+		if st.Role == "verify" && strings.Contains(string(st.Parsed), "check.sh") {
+			t.Errorf("the note was checked like code: %s", st.Parsed)
+		}
+	}
+}
+
+func TestANoteThatRepeatsTheProgramIsSentBack(t *testing.T) {
+	problems := copyProblems("```\nint a;\nint b;\nint c;\n```\n- [guess] So. {demo:0x10}\n", []string{"int a;\n  int b;\n  int c;\n"})
+	if len(problems) != 1 || !strings.Contains(problems[0], "line 2") {
+		t.Errorf("problems = %q", problems)
+	}
+}
