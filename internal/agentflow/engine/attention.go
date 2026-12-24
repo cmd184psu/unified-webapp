@@ -191,7 +191,7 @@ func (e *Engine) computeAttention(ctx context.Context) ([]AttentionItem, error) 
 		msg := fmt.Sprintf("Seat %s is in use by %s", r.Backend, login)
 		out = append(out, AttentionItem{Backend: r.Backend, Kind: "seat_in_use", Message: msg, Since: r.Since})
 	}
-	orphans, err := e.OrphanWorktrees(ctx)
+	orphans, err := e.leftoverWorktrees(ctx)
 	if err != nil {
 		return nil, err
 	}

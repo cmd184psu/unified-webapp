@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestOrphanWorktreesReportsDeletedEffortsAndDeadJobs(t *testing.T) {
@@ -133,7 +134,7 @@ func TestAttentionRaisesOneOrphanItemPerProject(t *testing.T) {
 	if err := c.eng.saveJob(JobStatus{ID: "jdead1", State: "done"}); err != nil {
 		t.Fatal(err)
 	}
-	c.eng.ClearAttentionCache()
+	c.eng.leftovers.at = time.Time{} // the next look scans again
 
 	before, err := c.eng.computeAttention(ctx)
 	if err != nil {
