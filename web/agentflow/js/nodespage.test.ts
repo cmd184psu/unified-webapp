@@ -1,5 +1,5 @@
 import { test, run, eq } from './testkit';
-import { homeAt, hostText, nameIn, nodesHeadline } from './nodespage';
+import { homeAt, hostText, isPrivate, nameIn, nodesHeadline } from './nodespage';
 import type { NodeHome, NodesView, NodeView } from './workapi';
 
 function node(over: Partial<NodeView>): NodeView {
@@ -29,6 +29,12 @@ test('a silent node waits, a refused one needs the owner', () => {
 test('a node is first called what its address says', () => {
   eq(nameIn('http://agentflow.box.example.net:8787/'), 'box');
   eq(nameIn('http://box:8787'), 'box');
+});
+
+test('both addresses must be encrypted', () => {
+  eq(isPrivate('https://box', 'https://mac'), true);
+  eq(isPrivate('https://box', 'http://mac:8787'), false);
+  eq(isPrivate('box:8787', 'https://mac'), false);
 });
 
 test('a home says where it is on its way to', () => {

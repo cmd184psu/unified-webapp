@@ -31,8 +31,9 @@ open any seat's terminal.
    WantedBy=multi-user.target
    ```
 
-4. Give it an address that the other nodes can reach, `http` or `https`. Behind a proxy, keep the `Host` header and
-   allow long-lived connections: the terminals need them.
+4. Give it an `https` address that the other nodes can reach. Pairing sends the keys of your providers across, so AF
+   asks before it uses plain `http`. Behind a proxy, keep the `Host` header and allow long-lived connections: the
+   terminals need them. For HAProxy that is `timeout tunnel 1h`.
 
 ## Add it
 

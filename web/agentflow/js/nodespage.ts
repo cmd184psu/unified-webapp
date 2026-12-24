@@ -211,9 +211,22 @@ async function addNode(): Promise<void> {
     h('p', {}, 'Address: ', h('code', { text: a_url })), h('p', {}, 'Code: ', h('code', { text: code })), dialogButtons()));
 }
 
+/** isPrivate says whether what two nodes tell each other cannot be read on the way. */
+export function isPrivate(...addresses: string[]): boolean {
+  for (const address of addresses) {
+    if (!address.startsWith('https://')) return false;
+  }
+  return true;
+}
+
+function joinInTheOpen(): Promise<boolean> {
+  return confirmDialog('One of the two addresses does not start with https. The keys of your providers would cross the network readable for others on it.',
+    { title: 'Join without encryption?', confirmLabel: 'Join anyway', cancelLabel: 'Do not join' });
+}
+
 /** JoinDialog asks for the address and the code that another node gave out. */
 class JoinDialog {
-  private readonly address = textInput('address', '', { placeholder: 'http://…' });
+  private readonly address = textInput('address', '', { placeholder: 'https://…' });
   private readonly code = textInput('code', '');
 
   constructor(private readonly joined: () => Promise<void>) {
@@ -224,6 +237,7 @@ class JoinDialog {
 
   private async join(): Promise<void> {
     const address = this.address.value.trim();
+    if (!isPrivate(address, window.location.origin) && !(await joinInTheOpen())) return;
     await workApi.useNodes();
     await api.acceptPeer({ a_url: address, code: this.code.value.trim(), name: nameIn(address), b_url: window.location.origin });
     showToast('This node has joined. The settings and providers of the others now count here too.', 'success');
