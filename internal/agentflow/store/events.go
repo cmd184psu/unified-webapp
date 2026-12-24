@@ -113,6 +113,22 @@ func (s *Store) LatestReleaseEvent(ctx context.Context, effort int64, action str
 	return s.latestEffortEvent(ctx, effort, "action IN ('release.prepared', 'release.verifying', 'release.reviewing', 'release.blocked', 'release.merged', 'release.resumed')")
 }
 
+// LatestRunStart is the last time a build was started, or an Event without an id when it never was. A start is
+// recorded on the project, with the effort in its detail.
+func (s *Store) LatestRunStart(ctx context.Context, project string, effort int64) (Event, error) {
+	var ev Event
+	var ts int64
+	err := s.db.QueryRowContext(ctx, `SELECT id, ts, actor, action, subject_type, subject_id, detail_json
+		FROM events WHERE subject_type = 'project' AND subject_id = ? AND action = 'run.start'
+		AND json_extract(detail_json, '$.effort') = ? ORDER BY id DESC LIMIT 1`, project, effort).
+		Scan(&ev.ID, &ts, &ev.Actor, &ev.Action, &ev.SubjectType, &ev.SubjectID, &ev.DetailJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Event{}, nil
+	}
+	ev.TS = time.UnixMilli(ts)
+	return ev, err
+}
+
 func (s *Store) latestEffortEvent(ctx context.Context, effort int64, actionFilter string, args ...any) (Event, error) {
 	var ev Event
 	var ts int64

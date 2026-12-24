@@ -170,7 +170,7 @@ func TestASkippedFinalCheckIsShownAndMadeAfterANewStart(t *testing.T) {
 	}
 	before := acceptStages(c)
 	c.fake.Script("reviewer", runner.Step{Reply: acceptOK})
-	if err := c.eng.noteEffort(ctx, SystemActor, "run.start", c.effort, map[string]any{}); err != nil {
+	if err := c.st.RecordRunState(ctx, "owner", "run.start", c.slug, c.effort, model.RunRunning); err != nil {
 		t.Fatal(err)
 	}
 	if done, err := c.eng.acceptance(ctx, proj, ef); err != nil || done {

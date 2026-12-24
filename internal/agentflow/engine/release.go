@@ -256,7 +256,7 @@ func (e *Engine) completeRelease(ctx context.Context, p store.Project, ef model.
 	if err != nil {
 		return false, err
 	}
-	run, err := s.LatestEffortEvent(ctx, ef.ID, "run.start")
+	run, err := s.LatestRunStart(ctx, p.Slug, ef.ID)
 	if err != nil {
 		return false, err
 	}

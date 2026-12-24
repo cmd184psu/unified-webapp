@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -146,7 +145,7 @@ func (e *Engine) finalCheckOver(ctx context.Context, c finalCheck) (bool, error)
 			continue
 		}
 		if a == eventAcceptanceSkipped {
-			return e.skipHolds(ctx, evs[len(evs)-1])
+			return e.skipHolds(ctx, c, evs[len(evs)-1])
 		}
 		return true, nil
 	}
@@ -222,12 +221,8 @@ func (e *Engine) skipFinalCheck(ctx context.Context, effort int64, reason string
 }
 
 // skipHolds says whether a check that was left out stays left out: until the build is started again.
-func (e *Engine) skipHolds(ctx context.Context, skip store.Event) (bool, error) {
-	effort, err := strconv.ParseInt(skip.SubjectID, 10, 64)
-	if err != nil {
-		return false, err
-	}
-	run, err := e.deps.Store.LatestEffortEvent(ctx, effort, "run.start")
+func (e *Engine) skipHolds(ctx context.Context, c finalCheck, skip store.Event) (bool, error) {
+	run, err := e.deps.Store.LatestRunStart(ctx, c.proj.Slug, c.ef.ID)
 	return run.ID < skip.ID, err
 }
 

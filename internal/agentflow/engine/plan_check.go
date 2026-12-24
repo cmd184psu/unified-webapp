@@ -188,9 +188,9 @@ func (e *Engine) startPlanned(ctx context.Context, ef model.Effort) error {
 	if _, err := e.deps.Store.ApprovedRevision(ctx, ef.ID, model.DocPlan); err != nil {
 		return nil
 	}
-	started, err := e.effortEvents(ctx, ef.ID, "run.start")
-	if err != nil || len(started) > 0 {
-		return err
+	started, err := e.deps.Store.LatestRunStart(ctx, ef.Project, ef.ID)
+	if err != nil || started.ID != 0 {
+		return err // it was started before: when it stands still now, the owner stopped it
 	}
 	if err := e.runs.Start(ctx, SystemActor, ef.Project); err != nil {
 		e.setPlanWaiting(ef.ID, "the build has not started: "+err.Error())
