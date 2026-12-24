@@ -130,6 +130,8 @@ type Settings struct {
 	// {"text": ...}. Empty means off.
 	NotifyCommand string
 	NotifyURL     string
+	// RoleSources is what each role is given to: models by name, and SeatPool. See rolesources.go.
+	RoleSources map[string][]string
 	// HomeAccounts is the account that belongs to each home.
 	HomeAccounts map[string]string
 	// OpeningLines start a seat's job; the owner edits them on the Seats page (H17).
@@ -500,6 +502,9 @@ func parseSettings(m map[string]string) (Settings, error) {
 	if s.BrowseRoots, err = parseBrowseRoots(m["browse_roots"]); err != nil {
 		return s, err
 	}
+	if s.RoleSources, err = parseRoleSources(m[roleSourcesKey]); err != nil {
+		return s, err
+	}
 	if s.HomeAccounts, err = parseHomeAccounts(m[homeAccountsKey]); err != nil {
 		return s, err
 	}
@@ -794,7 +799,7 @@ func (s *Store) UpdateSettings(ctx context.Context, actor string, patch map[stri
 				return Invalid(k, "set required_feedback_env on the project")
 			}
 			_, known := m[k]
-			if _, isTunable := tunable(k); !known && !isTunable && k != stageHomePressureKey && k != saveCriticFindingsKey && k != debugModeKey && k != reviewRepairLimitKey && k != logKeepDaysKey && k != lintModeKey && k != jobPerAccountLimitKey && k != jobNodeLimitKey && k != jobBuildLimitKey && k != openingLinesKey && k != homeAccountsKey && k != "seat_in_use_rest" {
+			if _, isTunable := tunable(k); !known && !isTunable && k != stageHomePressureKey && k != saveCriticFindingsKey && k != debugModeKey && k != reviewRepairLimitKey && k != logKeepDaysKey && k != lintModeKey && k != jobPerAccountLimitKey && k != jobNodeLimitKey && k != jobBuildLimitKey && k != openingLinesKey && k != homeAccountsKey && k != roleSourcesKey && k != "seat_in_use_rest" {
 				return Invalid(k, "unknown setting")
 			}
 			m[k] = strings.TrimSpace(v)

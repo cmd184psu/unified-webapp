@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -44,8 +46,9 @@ func (e *Engine) verifyScopeText(ctx context.Context, project string) string {
 }
 
 // EffortPrompt builds the prompt of a stage that belongs to an effort and not to one task: the role's
-// prompt with its inputs filled in, and the project's rulings after it.
-func (e *Engine) EffortPrompt(ctx context.Context, st model.Stage) (string, error) {
+// prompt with its inputs filled in, and the project's rulings after it. A model that opens files gets the
+// long inputs as files.
+func (e *Engine) EffortPrompt(ctx context.Context, st model.Stage, opensFiles bool) (string, error) {
 	p, err := e.deps.Store.GetEffortProject(ctx, st.Effort)
 	if err != nil {
 		return "", err
@@ -53,7 +56,7 @@ func (e *Engine) EffortPrompt(ctx context.Context, st model.Stage) (string, erro
 	if isCoordinator(st) {
 		return e.coordinatorPrompt(ctx, st)
 	}
-	text, err := e.effortPromptText(ctx, st)
+	text, err := e.effortPromptText(ctx, st, opensFiles)
 	if err != nil {
 		return "", err
 	}
@@ -63,7 +66,7 @@ func (e *Engine) EffortPrompt(ctx context.Context, st model.Stage) (string, erro
 	return text, nil
 }
 
-func (e *Engine) effortPromptText(ctx context.Context, st model.Stage) (string, error) {
+func (e *Engine) effortPromptText(ctx context.Context, st model.Stage, opensFiles bool) (string, error) {
 	switch {
 	case draftPurpose(st) != "":
 		return e.draftPrompt(ctx, st, draftPurpose(st))
@@ -76,11 +79,11 @@ func (e *Engine) effortPromptText(ctx context.Context, st model.Stage) (string, 
 	case rewordOf(st) != 0:
 		return e.rewordPrompt(ctx, st)
 	}
-	return e.planPrompt(ctx, st)
+	return e.planPrompt(ctx, st, opensFiles)
 }
 
 // planPrompt is the prompt of the planner or the plan reviewer.
-func (e *Engine) planPrompt(ctx context.Context, st model.Stage) (string, error) {
+func (e *Engine) planPrompt(ctx context.Context, st model.Stage, opensFiles bool) (string, error) {
 	sess, err := e.loadPlanSession(ctx, st.Effort)
 	if err != nil {
 		return "", err
@@ -104,10 +107,14 @@ func (e *Engine) planPrompt(ctx context.Context, st model.Stage) (string, error)
 	if err != nil {
 		return "", err
 	}
+	earlier, err := e.revisionContext(sess, st.ID, opensFiles)
+	if err != nil {
+		return "", err
+	}
 	fill := map[string]string{
 		"{{FRD}}":               model.RequirementLines(f),
 		"{{SETTLED}}":           settled,
-		"{{REVISION_CONTEXT}}":  revisionContext(sess, st.ID),
+		"{{REVISION_CONTEXT}}":  earlier,
 		"{{PLAN_JSON}}":         "null",
 		"{{CHECK_SCOPE}}":       e.verifyScopeText(ctx, ef.Project),
 		"{{STANDARDS}}":         standards,
@@ -173,10 +180,10 @@ func planJSON(p schema.PlanOut) string {
 
 // revisionContext gives a planner the plan it starts from and what was found wrong with it. A plan made
 // before the owner settled the requirements comes with that said.
-func revisionContext(sess *planSession, stage int64) string {
+func (e *Engine) revisionContext(sess *planSession, stage int64, opensFiles bool) (string, error) {
 	prev, ok := sess.planBefore(stage)
 	if !ok {
-		return ""
+		return "", nil
 	}
 	var b strings.Builder
 	b.WriteString("## Your earlier plan\n\n")
@@ -185,7 +192,15 @@ func revisionContext(sess *planSession, stage int64) string {
 	} else {
 		b.WriteString("Keep every part that is fine, change only what the faults below ask for, and give the whole plan again.\n")
 	}
-	b.WriteString("\n```json\n" + planJSON(prev.PlanOut) + "\n```\n")
+	if opensFiles {
+		file := filepath.Join(e.StageDir(stage), earlierPlanFile)
+		if err := writeStageFile(file, planJSON(prev.PlanOut)); err != nil {
+			return "", err
+		}
+		b.WriteString("\nIt is in the file " + file + ". Open it first.\n")
+	} else {
+		b.WriteString("\n```json\n" + planJSON(prev.PlanOut) + "\n```\n")
+	}
 	faults := append([]string(nil), prev.Problems...)
 	for _, r := range sess.reviewsOf(prev.Revision) {
 		for _, is := range r.Issues {
@@ -195,7 +210,17 @@ func revisionContext(sess *planSession, stage int64) string {
 	if len(faults) > 0 {
 		b.WriteString("\n## Faults to fix\n\n" + joinLines(faults) + "\n")
 	}
-	return b.String()
+	return b.String(), nil
+}
+
+// earlierPlanFile is the plan a seat starts from, beside the prompt that names it.
+const earlierPlanFile = "earlier-plan.json"
+
+func writeStageFile(path, text string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(text), 0o600)
 }
 
 // Deliberate mode (RP5) asks the planner for a pre-mortem and tells the plan reviewer to check it.

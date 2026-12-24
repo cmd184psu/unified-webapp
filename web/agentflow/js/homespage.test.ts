@@ -18,6 +18,11 @@ test('the page counts what is busy, free and not available', () => {
   eq(seatsHeadline(homes).text, 'Nothing needs you. Home 1 is switched off.');
 });
 
+test('a seat that is not running is not free', () => {
+  const homes = [home({ seats: [seat('fb-1a'), { callsign: 'fb-1b', open: false }] })];
+  eq(seatShares(homes).map((s) => s.count), [0, 1, 1]);
+});
+
 test('a signed-out home needs the owner, a resting one does not', () => {
   eq(seatsHeadline([home({}), home({ title: 'Home 2', state: 'signed_out' })]).head, 'Home 2 needs you to sign in.');
   eq(seatsHeadline([home({}), home({ title: 'Home 2', state: 'signed_out' })]).kind, 'needs');

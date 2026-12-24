@@ -99,7 +99,11 @@ func (s *Store) GetSeat(ctx context.Context, callsign string) (Seat, error) {
 
 // ListSeats returns every seat, ordered by callsign.
 func (s *Store) ListSeats(ctx context.Context) ([]Seat, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+seatCols+` FROM seats ORDER BY callsign`)
+	return loadSeats(ctx, s.db)
+}
+
+func loadSeats(ctx context.Context, q querier) ([]Seat, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+seatCols+` FROM seats ORDER BY callsign`)
 	if err != nil {
 		return nil, err
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 
@@ -165,8 +166,12 @@ func modelOf(snap store.Snapshot, backend, name string) store.BackendModel {
 	return store.BackendModel{Model: name}
 }
 
-// windowOf is the context window of a candidate.
+// windowOf is the context window of a candidate. A seat's program looks after its own context: it is never
+// too small for a task.
 func windowOf(v *view, c store.Candidate) int {
+	if v.snap.IsSeat(c.Backend) {
+		return math.MaxInt
+	}
 	w, _ := Window(modelOf(v.snap, c.Backend, c.Model), v.snap.Settings.ContextFloor)
 	return w
 }

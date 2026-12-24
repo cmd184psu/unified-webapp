@@ -8,6 +8,7 @@
 // It is built to sit in a lightbox, which sets a closer with setCloser().
 
 import { h, replace } from "./dom.js";
+import { icon } from "./icons.js";
 import type { SeatTerminalFactory, SeatTerminalStatus, SeatTerminalView } from "./seatterminal.js";
 
 export interface SeatTerminalTab {
@@ -66,17 +67,15 @@ export class SeatTerminalWorkspace {
     on: { click: () => this.sendLine() },
   }) as HTMLButtonElement;
   private readonly disconnect = h("button", {
-    text: "Disconnect",
-    class: "ui-modal-btn",
-    attrs: { type: "button", "data-role": "seat-terminal-disconnect" },
+    class: "ui-modal-btn ui-symbol-btn",
+    attrs: { type: "button", title: "Stop watching", "aria-label": "Stop watching", "data-role": "seat-terminal-disconnect" },
     on: { click: () => this.disconnectView() },
-  }) as HTMLButtonElement;
+  }, icon("power")) as HTMLButtonElement;
   private readonly reattach = h("button", {
-    text: "Reattach",
-    class: "ui-modal-btn",
-    attrs: { type: "button", "data-role": "seat-terminal-reattach" },
+    class: "ui-modal-btn ui-symbol-btn",
+    attrs: { type: "button", title: "Connect again", "aria-label": "Connect again", "data-role": "seat-terminal-reattach" },
     on: { click: () => this.select(this.activeKey, true) },
-  }) as HTMLButtonElement;
+  }, icon("retry")) as HTMLButtonElement;
   private readonly actions = h("div", { class: "seat-terminal-actions" }, this.reattach, this.disconnect);
   private closeButton: HTMLElement | null = null;
   private view: SeatTerminalView | null = null;
@@ -230,7 +229,7 @@ export class SeatTerminalWorkspace {
   /** setCloser adds a Close button to the header that calls fn, or removes it for null. A lightbox hosting the workspace sets it. */
   setCloser(fn: (() => void) | null): void {
     this.closeButton = fn
-      ? h("button", { text: "Close", class: "ui-modal-btn", attrs: { type: "button", "data-role": "seat-terminal-close", "aria-label": "Close terminal" }, on: { click: fn } })
+      ? h("button", { class: "ui-modal-btn ui-symbol-btn", attrs: { type: "button", title: "Close", "data-role": "seat-terminal-close", "aria-label": "Close terminal" }, on: { click: fn } }, icon("remove"))
       : null;
     replace(this.actions, this.reattach, this.disconnect, this.closeButton);
   }

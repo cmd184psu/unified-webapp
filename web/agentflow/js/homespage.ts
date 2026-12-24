@@ -89,7 +89,11 @@ export class SeatsPage extends Page {
 
 /** seatsUp are the seats of a home that can be given work. */
 function seatsUp(home: Home): HomeSeat[] {
-  return home.state === 'ready' ? home.seats : [];
+  return home.state === 'ready' ? home.seats.filter(isOpen) : [];
+}
+
+function isOpen(seat: HomeSeat): boolean {
+  return seat.open;
 }
 
 export function seatShares(homes: Home[]): Share[] {

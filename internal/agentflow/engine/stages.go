@@ -281,7 +281,7 @@ func (e *Engine) buildStagePrompt(ctx context.Context, st model.Stage, project s
 	if st.Attempt == 0 {
 		// Effort stages (attempt == 0) get the effort-level ruling header,
 		// files=nil, so only the preamble + process rulings apply.
-		out, err := e.EffortPrompt(ctx, st)
+		out, err := e.EffortPrompt(ctx, st, listFiles)
 		if err != nil {
 			return "", err
 		}

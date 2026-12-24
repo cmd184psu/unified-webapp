@@ -81,6 +81,11 @@ func (s *Store) SetRoleCandidates(ctx context.Context, actor, scope, projectID, 
 				return Invalid(fmt.Sprintf("candidates[%d]", firstRetired), fmt.Sprintf("backend %q is retired", refs[firstRetired].Backend))
 			}
 		}
+		if scope == "global" {
+			if err := dropRoleSources(ctx, tx, role); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM role_candidates WHERE scope = ? AND project_id = ? AND role = ?`,
 			scope, projectID, role); err != nil {
 			return err
