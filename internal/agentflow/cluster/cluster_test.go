@@ -118,6 +118,46 @@ func TestANodeThatAnotherHasMetKeepsItsHomes(t *testing.T) {
 	}
 }
 
+// The clock of the node that decides may be behind the one that decided before.
+func TestTheNewestDecisionCountsWhateverTheClocksSay(t *testing.T) {
+	list := []Home{{Name: "home-3", Node: "mac", Changed: noon.UnixMilli(), Holder: "mac", Given: noon.UnixMilli()}}
+	early := noon.Add(-time.Minute)
+	moved, known := Move(list, "home-3", "builder", Moving{Now: true}, early)
+	if !known || list[0].Node != "mac" {
+		t.Fatalf("known %v, the old list is now %+v", known, list)
+	}
+	if h := one(t, Merge(list, moved), "home-3"); h.Node != "builder" || !h.Now {
+		t.Errorf("the owner's move was lost: %+v", h)
+	}
+	nodes := []Node{{Name: "mac", Rank: 9, Heard: early, Homes: moved}, {Name: "builder", Rank: 1, Heard: early}}
+	given := Holders(moved, nodes, early.Add(-time.Hour), early, waits)
+	if h := one(t, Merge(list, given), "home-3"); h.Holder != "builder" {
+		t.Errorf("the master's decision was lost: %+v", h)
+	}
+	if _, known := Move(list, "home-9", "builder", Moving{}, early); known {
+		t.Error("moved a home that does not exist")
+	}
+}
+
+// Two nodes out of touch can date two decisions the same. Both must then settle on the same one.
+func TestTwoDecisionsOfTheSameDateAreSettled(t *testing.T) {
+	a := []Home{{Name: "home-3", Node: "rocky", Changed: 5, Holder: "mac", Given: 7}}
+	b := []Home{{Name: "home-3", Node: "builder", Changed: 5, Now: true, Holder: "rocky", Given: 7}}
+	ab, ba := one(t, Merge(a, b), "home-3"), one(t, Merge(b, a), "home-3")
+	if ab != ba || ab.Node != "rocky" || ab.Holder != "rocky" {
+		t.Errorf("one node says %+v, the other %+v", ab, ba)
+	}
+}
+
+// builder's clock is ten minutes behind this one.
+func TestAReportIsReadWithTheSendersClock(t *testing.T) {
+	said := Node{Name: "builder", Met: map[string]time.Time{"rocky": noon.Add(-11 * time.Minute)}}
+	got := said.Arrived(noon, noon.Add(-10*time.Minute))
+	if !got.Heard.Equal(noon) || !got.Met["rocky"].Equal(noon.Add(-time.Minute)) {
+		t.Errorf("%+v", got)
+	}
+}
+
 func TestAHomeMovesOnlyWhenItsNodeHasLetGo(t *testing.T) {
 	list := []Home{{Name: "home-2", Node: "builder", Holder: "mac"}}
 	if o := OrdersFor("mac", list, []string{"home-2"}, false); !slices.Equal(o.GiveUp, []string{"home-2"}) || len(o.Take) != 0 {

@@ -36,6 +36,29 @@ func Holders(homes []Home, nodes []Node, leads, now time.Time, w Waits) []Home {
 
 func byName(a, b Home) int { return cmp.Compare(a.Name, b.Name) }
 
+// after dates a decision, always later than the one it replaces: that may have been made on a node whose clock
+// is ahead of this one's.
+func after(last int64, now time.Time) int64 { return max(last+1, now.UnixMilli()) }
+
+// Moving is how the owner wants a home moved.
+type Moving struct {
+	Now    bool // stop its running jobs, which are then done again
+	Forced bool // do not wait for a node that does not answer (M7)
+}
+
+// Move is the owner's decision that a home belongs on another node. It says whether the home is known.
+func Move(homes []Home, name, node string, how Moving, now time.Time) ([]Home, bool) {
+	out := slices.Clone(homes)
+	for i := range out {
+		if out[i].Name == name {
+			out[i].Node, out[i].Now, out[i].Forced = node, how.Now, how.Forced
+			out[i].Changed = after(out[i].Changed, now)
+			return out, true
+		}
+	}
+	return out, false
+}
+
 // holderOf says who may work in a home now. The one that does keeps it until it has let go; only then does the
 // node it belongs to get it.
 func holderOf(h Home, nodes []Node, leads, now time.Time, w Waits) Home {
@@ -57,7 +80,7 @@ func holderOf(h Home, nodes []Node, leads, now time.Time, w Waits) Home {
 
 func (h Home) givenTo(node string, now time.Time) Home {
 	if h.Holder != node {
-		h.Holder, h.Given = node, now.UnixMilli()
+		h.Holder, h.Given = node, after(h.Given, now)
 	}
 	return h
 }
@@ -136,15 +159,21 @@ func Merge(mine, theirs []Home) []Home {
 			out = append(out, h)
 			continue
 		}
-		if h.Changed > out[i].Changed {
+		if newer(h.Changed, h.Node, out[i].Changed, out[i].Node) {
 			out[i].Node, out[i].Changed, out[i].Now, out[i].Forced = h.Node, h.Changed, h.Now, h.Forced
 		}
-		if h.Given > out[i].Given {
+		if newer(h.Given, h.Holder, out[i].Given, out[i].Holder) {
 			out[i].Holder, out[i].Given = h.Holder, h.Given
 		}
 	}
 	slices.SortFunc(out, byName)
 	return out
+}
+
+// newer says whether one decision replaces another. Of two with the same date the one that names the later
+// node in the alphabet counts, so that every node settles on the same.
+func newer(date int64, node string, thanDate int64, thanNode string) bool {
+	return date > thanDate || date == thanDate && node > thanNode
 }
 
 func (h Home) sameName(o Home) bool { return h.Name == o.Name }

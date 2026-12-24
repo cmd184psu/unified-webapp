@@ -13,6 +13,7 @@ type simNode struct {
 	Node
 	peers  map[string]Node // what the others last told it
 	self   Self
+	ahead  time.Duration // how wrong its clock is
 	on     bool
 	cutOff bool // it runs, but reaches nobody
 }
@@ -31,13 +32,14 @@ func newSimulation(seed int64) *simulation {
 	s := &simulation{now: noon, rnd: rand.New(rand.NewSource(seed)), clash: map[string]time.Time{}}
 	for i, name := range []string{"mac", "builder", "rocky"} {
 		n := &simNode{Node: Node{Name: name, Rank: 9 - i}, peers: map[string]Node{}, self: Self{Name: name}, on: true}
+		n.ahead = time.Duration(s.rnd.Intn(181)-90) * time.Second
 		n.Holds = []string{fmt.Sprintf("home-%d", i+1)}
 		s.nodes = append(s.nodes, n)
 	}
 	for _, n := range s.nodes { // they have been paired, and so have heard each other once
 		for _, o := range s.nodes {
 			if o != n {
-				n.peers[o.Name] = o.report(s.now)
+				n.peers[o.Name] = s.told(n, o)
 			}
 		}
 	}
@@ -50,17 +52,17 @@ func (s *simulation) reaches(a, b *simNode) bool { return a.on && b.on && !a.cut
 func (s *simulation) tick(n *simNode) {
 	for _, o := range s.nodes {
 		if o != n && s.reaches(n, o) {
-			n.peers[o.Name], o.peers[n.Name] = o.report(s.now), n.report(s.now) // each tells the other
+			n.peers[o.Name], o.peers[n.Name] = s.told(n, o), s.told(o, n) // each tells the other
 		}
 	}
-	all := []Node{{Name: n.Name, Rank: n.Rank, Heard: s.now, Holds: n.Holds}}
+	all := []Node{{Name: n.Name, Rank: n.Rank, Heard: s.clock(n), Holds: n.Holds}}
 	for _, o := range s.nodes {
 		if p, ok := n.peers[o.Name]; ok {
 			all = append(all, p)
 		}
 	}
 	var o Orders
-	n.self, o = n.self.Round(all, s.now, waits)
+	n.self, o = n.self.Round(all, s.clock(n), waits)
 	for _, h := range o.GiveUp {
 		i := slices.Index(n.Holds, h)
 		n.Holds = slices.Delete(n.Holds, i, i+1)
@@ -69,8 +71,12 @@ func (s *simulation) tick(n *simNode) {
 	s.takes += len(o.Take)
 }
 
-func (n *simNode) report(now time.Time) Node {
-	return Node{Name: n.Name, Rank: n.Rank, Heard: now, Holds: slices.Clone(n.Holds), Homes: slices.Clone(n.self.Homes), Met: n.met()}
+func (s *simulation) clock(n *simNode) time.Time { return s.now.Add(n.ahead) }
+
+// told is what one node hears from another.
+func (s *simulation) told(hears, says *simNode) Node {
+	said := Node{Name: says.Name, Rank: says.Rank, Holds: slices.Clone(says.Holds), Homes: slices.Clone(says.self.Homes), Met: says.met()}
+	return said.Arrived(s.clock(hears), s.clock(says))
 }
 
 func (n *simNode) met() map[string]time.Time {
@@ -94,7 +100,8 @@ func (s *simulation) surprise() {
 	default:
 		if n.on && len(n.self.Homes) > 0 {
 			i := s.rnd.Intn(len(n.self.Homes))
-			n.self.Homes[i].Node, n.self.Homes[i].Changed = s.nodes[s.rnd.Intn(len(s.nodes))].Name, s.now.UnixMilli()+1
+			to := s.nodes[s.rnd.Intn(len(s.nodes))].Name
+			n.self.Homes, _ = Move(n.self.Homes, n.self.Homes[i].Name, to, Moving{}, s.clock(n))
 			s.moves++
 		}
 	}

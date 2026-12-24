@@ -1,0 +1,131 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"cmd184psu/unified-webapp/internal/agentflow/cluster"
+)
+
+// ClusterSelf reads the list of homes and when this node did its last round, the zero time for never.
+func (s *Store) ClusterSelf(ctx context.Context) ([]cluster.Home, time.Time, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT name,node,changed,now,forced,holder,given FROM cluster_homes ORDER BY name")
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	defer rows.Close()
+	homes := []cluster.Home{}
+	for rows.Next() {
+		var h cluster.Home
+		if err := rows.Scan(&h.Name, &h.Node, &h.Changed, &h.Now, &h.Forced, &h.Holder, &h.Given); err != nil {
+			return nil, time.Time{}, err
+		}
+		homes = append(homes, h)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, time.Time{}, err
+	}
+	var at int64
+	err = s.db.QueryRowContext(ctx, "SELECT at FROM cluster_round").Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return homes, time.Time{}, nil
+	}
+	return homes, time.UnixMilli(at), err
+}
+
+// SaveClusterSelf keeps the list of homes after a round.
+func (s *Store) SaveClusterSelf(ctx context.Context, self cluster.Self, at time.Time) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM cluster_homes"); err != nil {
+			return err
+		}
+		for _, h := range self.Homes {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO cluster_homes(name,node,changed,now,forced,holder,given) VALUES(?,?,?,?,?,?,?)",
+				h.Name, h.Node, h.Changed, h.Now, h.Forced, h.Holder, h.Given); err != nil {
+				return err
+			}
+		}
+		_, err := tx.ExecContext(ctx, "INSERT INTO cluster_round(one,at) VALUES(1,?) ON CONFLICT(one) DO UPDATE SET at=excluded.at", at.UnixMilli())
+		return err
+	})
+}
+
+// SaveClusterReport keeps what a paired node said about itself. It may call itself otherwise than it is
+// called here.
+func (s *Store) SaveClusterReport(ctx context.Context, peer string, said cluster.Node, at time.Time) error {
+	raw, err := json.Marshal(said)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, "UPDATE peers SET report_json=?, reported=? WHERE name=?", string(raw), at.UnixMilli(), peer)
+	return err
+}
+
+// ClusterNodes are the paired nodes as last heard. One that has not reported yet was heard when it was paired.
+func (s *Store) ClusterNodes(ctx context.Context) ([]cluster.Node, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT name,paired_at,report_json,reported FROM peers WHERE enabled=1 ORDER BY name")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []cluster.Node{}
+	for rows.Next() {
+		var name, raw string
+		var paired, reported int64
+		if err := rows.Scan(&name, &paired, &raw, &reported); err != nil {
+			return nil, err
+		}
+		n := cluster.Node{Name: name, Heard: time.Unix(paired, 0)}
+		if reported > 0 {
+			if err := json.Unmarshal([]byte(raw), &n); err != nil {
+				return nil, err
+			}
+			n.Heard = time.UnixMilli(reported)
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// SeatState is why a seat of a home that belongs on another node is not used here.
+type SeatState string
+
+const (
+	SeatLeaving SeatState = "leaving" // its last job may still be running
+	SeatAway    SeatState = "away"    // it is closed
+)
+
+// SetSeatAway marks a seat as leaving or closed because its home belongs on another node. A seat that the
+// owner has switched off is not marked, and so stays off when the home comes back.
+func (s *Store) SetSeatAway(ctx context.Context, backend string, state SeatState) error {
+	_, err := s.db.ExecContext(ctx, "INSERT INTO cluster_away(backend,state) VALUES(?,?) ON CONFLICT(backend) DO UPDATE SET state=excluded.state", backend, state)
+	return err
+}
+
+// SeatIsBack takes the mark away.
+func (s *Store) SeatIsBack(ctx context.Context, backend string) error {
+	_, err := s.db.ExecContext(ctx, "DELETE FROM cluster_away WHERE backend=?", backend)
+	return err
+}
+
+// SeatsAway are the marked seats by backend.
+func (s *Store) SeatsAway(ctx context.Context) (map[string]SeatState, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT backend,state FROM cluster_away")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]SeatState{}
+	for rows.Next() {
+		var backend string
+		var state SeatState
+		if err := rows.Scan(&backend, &state); err != nil {
+			return nil, err
+		}
+		out[backend] = state
+	}
+	return out, rows.Err()
+}

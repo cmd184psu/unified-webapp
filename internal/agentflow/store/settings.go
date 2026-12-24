@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"cmd184psu/unified-webapp/internal/agentflow/cluster"
 )
 
 // Settings is the typed view of the settings table (CF1). The same shape,
@@ -94,6 +96,10 @@ type Settings struct {
 	NodeName string
 	// PeerPollSeconds is the peer status poll interval (AF-24).
 	PeerPollSeconds int
+	// NodeRank decides which node leads: the highest that answers. ClusterWaits is how long they wait for
+	// each other.
+	NodeRank     int
+	ClusterWaits cluster.Waits
 	// LoadCapTenths is the 1-min load cap as tenths of a core multiple (15 = 1.5x cores).
 	LoadCapTenths int
 	// MinFreeMemGB is the free-memory floor in GB below which new stages are not started.
@@ -609,6 +615,9 @@ func parseSettings(m map[string]string) (Settings, error) {
 		return s, Invalid("peers_enabled", "must be on or off")
 	}
 	s.NodeName = strings.TrimSpace(m["node_name"])
+	if err := readClusterSettings(m, &s); err != nil {
+		return s, err
+	}
 	if s.PeerPollSeconds, err = validateInt("peer_poll_seconds", m["peer_poll_seconds"], 0, 3600); err != nil {
 		if strings.TrimSpace(m["peer_poll_seconds"]) == "" {
 			s.PeerPollSeconds = 60

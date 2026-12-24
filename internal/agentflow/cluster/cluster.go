@@ -36,6 +36,17 @@ type Waits struct {
 	Release time.Duration // the master takes a silent node's homes to be free after this long, a little more than Grace
 }
 
+// Arrived is a report as this node keeps it: heard now, and with the sender's times put into this node's.
+func (n Node) Arrived(here, there time.Time) Node {
+	n.Heard = here
+	met := map[string]time.Time{}
+	for name, at := range n.Met {
+		met[name] = at.Add(here.Sub(there))
+	}
+	n.Met = met
+	return n
+}
+
 // NodeNamed finds a node by its name.
 func NodeNamed(nodes []Node, name string) (Node, bool) {
 	for _, n := range nodes {
