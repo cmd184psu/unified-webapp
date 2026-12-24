@@ -1,0 +1,149 @@
+package api
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
+)
+
+// smallRepo is a project with a dev branch and one file.
+func smallRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"commit", "-q", "--allow-empty", "-m", "start"}, {"branch", "dev"}} {
+		gitIn(t, dir, args...)
+	}
+	return dir
+}
+
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := moveGit(t.Context(), dir, nil, append([]string{"-c", "user.name=fixture", "-c", "user.email=a@example.org"}, args...)...)
+	moveMust(t, err)
+	return out
+}
+
+// commitFile adds a commit with one file and returns it.
+func commitFile(t *testing.T, dir, name, text string) string {
+	t.Helper()
+	moveMust(t, os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644))
+	gitIn(t, dir, "add", name)
+	gitIn(t, dir, "commit", "-q", "-m", name)
+	return gitIn(t, dir, "rev-parse", "HEAD")
+}
+
+// lender and helper are two paired nodes, of which only the first has the project "game".
+func lenderAndHelper(t *testing.T) (*transferNode, *transferNode, string) {
+	t.Helper()
+	repo, copies := smallRepo(t), t.TempDir()
+	gitIn(t, repo, "checkout", "-q", "dev")
+	commitFile(t, repo, "a.txt", "one\n")
+	a, b := testNode(t, repo), testNode(t, smallRepo(t))
+	a.pair("builder", b, "fixture-outbound-A", "fixture-outbound-B")
+	b.pair("mac", a, "fixture-outbound-B", "fixture-outbound-A")
+	b.sql("DELETE FROM projects WHERE slug='game'")
+	moveMust(t, b.api.deps.Store.UpdateSettings(t.Context(), "t", map[string]string{"copies_folder": copies}))
+	p := a.project("game")
+	p.BaseBranch, p.ReleaseBranch, p.DefinitionOfDone = "dev", "dev", []string{"it works"}
+	moveMust(t, a.api.deps.Store.UpdateProject(t.Context(), "t", p))
+	return a, b, copies
+}
+
+func (n *transferNode) project(slug string) store.Project {
+	n.t.Helper()
+	p, err := n.api.deps.Store.GetProject(n.t.Context(), slug)
+	moveMust(n.t, err)
+	return p
+}
+
+// lend sends an agreed build and waits until the other node has it.
+func (n *transferNode) lend(title, request string, other *transferNode) {
+	n.t.Helper()
+	s := n.api.deps.Store
+	e, err := s.CreateEffort(n.t.Context(), "t", "game", title, false)
+	moveMust(n.t, err)
+	q, err := s.SaveQueue(n.t.Context(), "t", e.ID, []model.TaskDef{{Key: "T1", Title: title, Prompt: "do it", Acceptance: []string{"done"}}})
+	moveMust(n.t, err)
+	_, err = s.ApproveQueue(n.t.Context(), "t", e.ID, q.Hash)
+	moveMust(n.t, err)
+	scope := moveScope{Request: strings.Repeat(request, 32), Project: "game", Effort: e.ID}
+	scope.Preview = true
+	n.call("builder", scope, http.StatusOK)
+	scope.Preview = false
+	n.call("builder", scope, http.StatusAccepted)
+	for end := time.Now().Add(15 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		n.api.recoverMoves(n.t.Context())
+		if other.count("SELECT count(*) FROM efforts WHERE title=?", title) == 1 {
+			return
+		}
+	}
+	rows, _ := s.TransferRows(n.t.Context(), scope.Request)
+	n.t.Fatalf("%s did not arrive: %+v", title, rows)
+}
+
+func TestAProjectGoesAlongWithABuild(t *testing.T) {
+	a, b, copies := lenderAndHelper(t)
+	a.lend("first", "1", b)
+	p := b.project("game")
+	if p.RepoPath != mustResolve(t, filepath.Join(copies, "game")) || p.BaseBranch != "dev" || p.ReleaseBranch != "" || len(p.DefinitionOfDone) != 1 {
+		t.Fatalf("the copy: %+v", p)
+	}
+	if text, err := os.ReadFile(filepath.Join(p.RepoPath, "a.txt")); err != nil || string(text) != "one\n" {
+		t.Errorf("a.txt in the copy: %q, %v", text, err)
+	}
+
+	// The next build starts from a newer commit, and the settings have changed.
+	b.sql("UPDATE efforts SET status='complete' WHERE title='first'")
+	newer := commitFile(t, a.repo, "b.txt", "two\n")
+	source := a.project("game")
+	source.DefinitionOfDone = []string{"it works", "it is fast"}
+	moveMust(t, a.api.deps.Store.UpdateProject(t.Context(), "t", source))
+	a.lend("second", "2", b)
+	if got := gitIn(t, p.RepoPath, "rev-parse", "dev"); got != newer {
+		t.Errorf("the copy's dev is at %s, want %s", got, newer)
+	}
+	if got := b.project("game").DefinitionOfDone; len(got) != 2 {
+		t.Errorf("the copy's settings did not follow: %v", got)
+	}
+}
+
+func TestAProjectTheOwnerSetUpThereIsLeftAlone(t *testing.T) {
+	a, b, _ := lenderAndHelper(t)
+	own := smallRepo(t)
+	moveMust(t, b.api.deps.Store.CreateProject(t.Context(), "t", store.Project{Slug: "game", RepoPath: own, ModelScope: "local", DefinitionOfDone: []string{"mine"}}))
+	before := gitIn(t, own, "show-ref", "dev", "main")
+	a.lend("first", "1", b)
+	p := b.project("game")
+	if p.RepoPath != mustResolve(t, own) || p.DefinitionOfDone[0] != "mine" {
+		t.Errorf("the owner's project was changed: %+v", p)
+	}
+	if after := gitIn(t, own, "show-ref", "dev", "main"); after != before {
+		t.Errorf("its branches moved: %s, before %s", after, before)
+	}
+}
+
+func TestAFolderThatIsNoCopyIsNotTouched(t *testing.T) {
+	a, b, copies := lenderAndHelper(t)
+	moveMust(t, os.Mkdir(filepath.Join(copies, "game"), 0o755))
+	moveMust(t, os.WriteFile(filepath.Join(copies, "game", "notes.txt"), []byte("mine"), 0o644))
+	err := a.api.bringProject(t.Context(), "builder", "game", "")
+	if err == nil || !strings.Contains(err.Error(), "is not a copy AF made") {
+		t.Fatalf("a folder with other things in it: %v", err)
+	}
+	if b.count("SELECT count(*) FROM projects") != 0 {
+		t.Error("the project was registered all the same")
+	}
+}
+
+func mustResolve(t *testing.T, path string) string {
+	t.Helper()
+	out, err := filepath.EvalSymlinks(path)
+	moveMust(t, err)
+	return out
+}

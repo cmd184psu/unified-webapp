@@ -49,6 +49,8 @@ const clusterRepeats = 5
 func (a *API) registerCluster(mux muxer) {
 	mux.HandleFunc("POST /api/peer/cluster", a.receiveCluster)
 	mux.HandleFunc("POST /api/peer/shared", a.receiveShared)
+	mux.HandleFunc("POST /api/peer/project", a.receiveProject)
+	mux.HandleFunc("GET /api/peer/projects/{slug}/history", a.sendHistory)
 	a.registerAcquaint(mux)
 }
 

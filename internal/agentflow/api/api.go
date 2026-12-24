@@ -87,6 +87,7 @@ type API struct {
 	// restart is the restart waiting for running work to end, if any.
 	restart      restartState
 	cluster      clusterState
+	copies       projectCopies
 	resultCursor [2]string
 	resultPollMu sync.Mutex
 

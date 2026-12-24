@@ -85,6 +85,7 @@ var fixedSettings = []SettingInfo{
 	{"cleanup_after_merge", groupMac, "Tidy up after a build", "A finished build's branches, work folders and records are removed once it is merged.", KindSwitch, "on", nil},
 	{debugModeKey, groupMac, "Keep everything, to look for a fault", "Nothing is cleaned up while this is on. Turn it off again afterwards.", KindSwitch, "off", nil},
 	{"browse_roots", groupMac, "Folders AF may browse", "The folder picker shows these and what is in them.", KindFolders, `["/"]`, nil},
+	{copiesFolderKey, groupMac, "Folder for projects of other nodes", "When this computer builds for another node, it keeps a copy of the project here.", KindText, defaultCopiesFolder, nil},
 	{"api_read_timeout_ms", groupMac, "Longest wait for a page's data", "In thousandths of a second. 0 waits for ever.", KindNumber, "5000", nil},
 	{"api_slow_log_ms", groupMac, "When an answer counts as slow", "In thousandths of a second. Slow ones are written to the log. 0 turns this off.", KindNumber, "2000", nil},
 

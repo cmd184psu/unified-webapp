@@ -87,10 +87,19 @@ func macGUI(text string) bool {
 	text = strings.ToLower(text)
 	return strings.Contains(text, "mac-only") || strings.Contains(text, "macos gui") || strings.Contains(text, "mac gui") || strings.Contains(text, "xcodebuild") || strings.Contains(text, "osascript")
 }
+
+// What keeps a build away that the sending node can mend itself, by bringing the project (project_copy.go).
+const (
+	blockNoProject = "register the paired project"
+	blockNoCommit  = "sync the pinned project base on the destination"
+)
+
+var errProjectMissing = errors.New("the project is not there yet")
+
 func (a *API) disposition(ctx context.Context, req moveRequirements) moveDisposition {
 	p, err := a.deps.Store.GetProject(ctx, req.Project)
 	if err != nil {
-		return moveDisposition{Blocker: "register the paired project"}
+		return moveDisposition{Blocker: blockNoProject}
 	}
 	if req.NeedsActive {
 		if _, err := a.deps.Store.ActiveEffort(ctx, req.Project); err == nil {
@@ -107,23 +116,17 @@ func (a *API) disposition(ctx context.Context, req moveRequirements) moveDisposi
 			return moveDisposition{Blocker: "invalid base"}
 		}
 		if _, err := revision(ctx, p.RepoPath, req.Base); err != nil {
-			return moveDisposition{Blocker: "sync the pinned project base on the destination"}
+			return moveDisposition{Blocker: blockNoCommit}
 		}
 	}
 	return moveDisposition{Compatible: true}
 }
 func (a *API) transferPreflight(w http.ResponseWriter, r *http.Request) {
-	peer, ok := a.peerMoveIdentity(r)
-	if !ok {
-		http.Error(w, "denied", 403)
+	if _, ok := a.clusterPeer(w, r); !ok {
 		return
 	}
 	var in moveRequirements
 	if !moveJSON(w, r, 4096, &in) {
-		return
-	}
-	if !a.moveAllowed(r.Context(), peer, in.Project) {
-		http.Error(w, "denied", 403)
 		return
 	}
 	writeJSON(w, 200, a.disposition(r.Context(), in))
@@ -165,13 +168,24 @@ func (a *API) checkDestination(ctx context.Context, peer string, need moveRequir
 	}
 	if !out.Compatible {
 		switch out.Blocker {
-		case "finish or park the destination active effort", "Mac-only verification requires a Mac execution host", "sync the pinned project base on the destination":
+		case blockNoProject, blockNoCommit:
+			return errProjectMissing
+		case "finish or park the destination active effort", "Mac-only verification requires a Mac execution host":
 			return errors.New(out.Blocker)
 		}
 		return errors.New("destination incompatible")
 	}
 	return nil
 }
+
+// readyDestination brings the project up to date on the other node and checks that the build can go there.
+func (a *API) readyDestination(ctx context.Context, peer string, need moveRequirements) error {
+	if err := a.bringProject(ctx, peer, need.Project, need.Base); err != nil {
+		return err
+	}
+	return a.checkDestination(ctx, peer, need)
+}
+
 func (a *API) moveWork(w http.ResponseWriter, r *http.Request) {
 	peer := r.PathValue("name")
 	ctx := r.Context()
@@ -262,7 +276,7 @@ func (a *API) moveFromHere(w http.ResponseWriter, r *http.Request, peer, actor s
 			if err == nil {
 				err = a.checkDestination(ctx, peer, need)
 			}
-			if err != nil {
+			if err != nil && !errors.Is(err, errProjectMissing) {
 				writeJSON(w, 409, map[string]string{"error": err.Error(), "blocker": err.Error()})
 				return
 			}
@@ -272,7 +286,7 @@ func (a *API) moveFromHere(w http.ResponseWriter, r *http.Request, peer, actor s
 				http.Error(w, "open effort not found", 404)
 				return
 			}
-			if err = a.checkDestination(ctx, peer, moveRequirements{Project: in.Project}); err != nil {
+			if err = a.checkDestination(ctx, peer, moveRequirements{Project: in.Project}); err != nil && !errors.Is(err, errProjectMissing) {
 				writeJSON(w, 409, map[string]string{"error": err.Error(), "blocker": err.Error()})
 				return
 			}
@@ -286,7 +300,7 @@ func (a *API) moveFromHere(w http.ResponseWriter, r *http.Request, peer, actor s
 		writeErr(w, err)
 		return
 	}
-	if err := a.syncPlacements(ctx, in.Request); err != nil {
+	if err := a.syncPlacements(ctx, in.Request); err != nil && !errors.Is(err, errProjectMissing) {
 		http.Error(w, "placement acknowledgment pending; retry the same request", 503)
 		return
 	}
@@ -337,7 +351,7 @@ func (a *API) advanceTransfer(ctx context.Context, d store.Delegation) {
 			block("check the source repository and queue")
 			return
 		}
-		if err = a.checkDestination(ctx, d.Peer, need); err != nil {
+		if err = a.readyDestination(ctx, d.Peer, need); err != nil {
 			block(err.Error())
 			return
 		}
@@ -546,6 +560,10 @@ func (a *API) syncPlacements(ctx context.Context, request string) error {
 		}
 		if !a.moveAllowed(ctx, p.Peer, p.Project) {
 			failed = store.ErrConflict
+			continue
+		}
+		if a.bringProject(ctx, p.Peer, p.Project, "") != nil {
+			failed = errProjectMissing
 			continue
 		}
 		var ack struct{ ID string }

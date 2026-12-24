@@ -27,6 +27,7 @@ var streamingRoutes = map[string]bool{
 	"GET /api/jobs/{id}":          true, // a job wait (?wait=SECONDS) holds the request until the job ends
 	// Seat terminals upgrade to a WebSocket, which needs the raw connection.
 	"GET /api/seats/{callsign}/terminal":              true,
+	"GET /api/peer/projects/{slug}/history":           true, // a project's whole history can take minutes
 	"GET /api/peer/seats/{callsign}/terminal":         true,
 	"GET /api/peers/{name}/seats/{callsign}/terminal": true,
 }

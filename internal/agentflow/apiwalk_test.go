@@ -492,7 +492,7 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("POST", "/api/projects/_all_", `{"confirm":true}`, 200)
 	ok("GET", "/api/projects/demo", "", 404)
 
-	for _, path := range []string{"/api/peers/foo/delegate", "/api/peer/delegate", "/api/peer/delegate/preflight", "/api/peer/delegate/placement", "/api/peer/delegate/request", "/api/peer/cancel"} {
+	for _, path := range []string{"/api/peers/foo/delegate", "/api/peer/delegate", "/api/peer/delegate/placement", "/api/peer/delegate/request", "/api/peer/cancel"} {
 		ok("POST", path, "{}", 403)
 	}
 	ok("PUT", "/api/peers/foo/projects/demo/transfer", "{}", 403)
@@ -521,9 +521,10 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("PUT", "/api/nodes/foo", `{"rank":2}`, 404)
 	ok("DELETE", "/api/nodes/foo", "", 404)
 	ok("PUT", "/api/nodes/homes/home-1", `{"node":"foo"}`, 400)
-	for _, path := range []string{"cluster", "node", "shared", "homes", "introduce", "invite"} {
+	for _, path := range []string{"cluster", "node", "shared", "homes", "project", "delegate/preflight", "introduce", "invite"} {
 		ok("POST", "/api/peer/"+path, "{}", 401)
 	}
+	ok("GET", "/api/peer/projects/walk/history", "", 401)
 
 	// Peer seats (R6): with peers disabled every route is a JSON 404, never a 500.
 	ok("GET", "/api/peer/seats", "", 404)
