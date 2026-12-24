@@ -622,6 +622,15 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 	if err := os.WriteFile(promptPath, []byte(prompt), 0o600); err != nil {
 		return fail(err)
 	}
+	session := e.cutOffSession(ctx, st, b.APIType)
+	if session != "" {
+		if prompt, err = resumePrompt(); err != nil {
+			return fail(err)
+		}
+		if err := os.WriteFile(promptPath, []byte(prompt), 0o600); err != nil {
+			return fail(err)
+		}
+	}
 	be := runner.Backend{Name: b.Name, Host: b.Host, APIType: b.APIType, CLIPath: b.CLIPath, Slots: b.Slots}
 	// A seat keeps its own clock: no deadline and no stall watch on the call, the role's
 	// timeout goes to the runner as a budget, and a seat past it is reported as needing
@@ -648,7 +657,7 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 	lastSeen.Store(d.Clock().UnixNano())
 	req := runner.Request{
 		Role: st.Role, Backend: be, Model: st.Model,
-		Workdir: workdir, StageDir: dir, PromptPath: promptPath, Message: promptMessage, Plugins: proj.Plugins, Job: job,
+		Workdir: workdir, StageDir: dir, PromptPath: promptPath, Message: promptMessage, Plugins: proj.Plugins, Job: job, SessionID: session,
 		OnEvent: func(ev runner.Event) {
 			lastSeen.Store(d.Clock().UnixNano())
 			if ev.Text != "" {
@@ -728,6 +737,11 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 		}
 		res, err := e.runWatched(cctx, r, stall, &lastSeen)
 		*tokens += usageTokens(res.Usage)
+		if res.SessionID != "" {
+			if err := d.Store.RecordStageSession(context.WithoutCancel(ctx), st.ID, res.SessionID); err != nil {
+				fmt.Fprintf(rc.Log(), "record session: %v\n", err)
+			}
+		}
 		if isDetached(err) {
 			return res, OutcomeDetached, err
 		}

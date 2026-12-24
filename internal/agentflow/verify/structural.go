@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	agentflowlint "cmd184psu/unified-webapp/internal/agentflow/lint"
+	"cmd184psu/unified-webapp/internal/agentflow/model"
 
 	"github.com/BurntSushi/toml"
 	"go.yaml.in/yaml/v3"
@@ -266,15 +267,7 @@ func outOfScope(changed, touched []string, inside bool) []string {
 	}
 	var out []string
 	for _, f := range changed {
-		covered := false
-		for _, t := range touched {
-			t = path.Clean(filepath.ToSlash(t))
-			if t == "." || f == t || strings.HasPrefix(f, t+"/") {
-				covered = true
-				break
-			}
-		}
-		if covered == inside {
+		if model.Covers(touched, f) == inside {
 			out = append(out, f)
 		}
 	}

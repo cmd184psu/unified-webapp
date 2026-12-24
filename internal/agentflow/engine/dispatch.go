@@ -773,7 +773,7 @@ func skipReason(v *view, p store.Project, c store.Candidate, needSlot bool) stri
 		r := v.restSeat[modelKey(c.Backend, c.Model)]
 		return fmt.Sprintf("model %s on %s is resting until %s (%s)", c.Model, c.Backend, time.UnixMilli(r.Until).Format("15:04"), r.Reason)
 	case needSlot && !restTime(v, c).IsZero():
-		return restReason(c, restTime(v, c), restWhy(v, c))
+		return restReason(c, restTime(v, c), restWhy(v, c), v.snap.Settings)
 	case needSlot && v.stoppedSeat[c.Backend] != "":
 		return "seat " + v.stoppedSeat[c.Backend] + " is stopped"
 	case needSlot && v.down[c.Backend]:

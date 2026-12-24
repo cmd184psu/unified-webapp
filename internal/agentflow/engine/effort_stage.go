@@ -72,7 +72,7 @@ func (e *Engine) pickEffortStage(ctx context.Context, p store.Project, role stri
 			continue
 		}
 		if until := restTime(v, c); !until.IsZero() {
-			reasons = append(reasons, restReason(c, until, restWhy(v, c)))
+			reasons = append(reasons, restReason(c, until, restWhy(v, c), v.snap.Settings))
 			continue
 		}
 		clash := ""
@@ -149,14 +149,14 @@ func (e *Engine) effortInfra(ctx context.Context, p store.Project, stages []mode
 	strikes := 0
 	for i := len(stages) - 1; i >= 0 && IsInfra(stages[i].Outcome); i-- {
 		switch stages[i].Outcome {
-		case OutcomeInfraCancel, OutcomeInfraLost, OutcomeInfraRerouted, OutcomeInfraCredential, OutcomeInfraSeatBusy, OutcomeInfraSeatInUse, OutcomeInfraUsageTapped:
+		case OutcomeInfraCancel, OutcomeInfraLost, OutcomeInfraRerouted, OutcomeInfraCredential, OutcomeInfraSeatBusy, OutcomeInfraSeatInUse, OutcomeInfraUsageTapped, OutcomeInfraRateLimit:
 		default:
 			strikes++
 		}
 	}
 	switch last.Outcome {
-	case OutcomeInfraCancel, OutcomeInfraLost, OutcomeInfraRerouted, OutcomeInfraCredential, OutcomeInfraUsageTapped:
-		return retry("")
+	case OutcomeInfraCancel, OutcomeInfraLost, OutcomeInfraRerouted, OutcomeInfraCredential, OutcomeInfraUsageTapped, OutcomeInfraRateLimit:
+		return retry("") // a limited model rests (noteRest), so this waits for it or takes another candidate
 	case OutcomeInfraSeatBusy, OutcomeInfraSeatInUse:
 		// No strike, but not the same seat again while another can take it.
 		return retry(avoidKey(last.Backend, last.Model))

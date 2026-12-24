@@ -385,6 +385,7 @@ func TestMergeExecutorDroppedLinesEngine(t *testing.T) {
 	}
 	c.run()
 	ctx := context.Background()
+	defer c.tellIfFailed()
 	waitFor(t, "task needs attention", func() bool {
 		statuses, err := c.eng.TaskStatuses(ctx, c.slug, c.effort)
 		if err != nil {

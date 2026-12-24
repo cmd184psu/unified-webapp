@@ -364,7 +364,7 @@ func (e *Engine) pickCoordinator(ctx context.Context, p store.Project) (Pick, st
 			continue
 		}
 		if until := restTime(v, c); !until.IsZero() {
-			reasons = append(reasons, restReason(c, until, restWhy(v, c)))
+			reasons = append(reasons, restReason(c, until, restWhy(v, c), v.snap.Settings))
 			continue
 		}
 		return Pick{Backend: c.Backend, Model: c.Model}, "", nil

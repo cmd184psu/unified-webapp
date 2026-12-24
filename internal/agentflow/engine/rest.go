@@ -52,9 +52,6 @@ func parseRateLimitRenewal(msg string, now time.Time) (time.Time, bool) {
 	return t, true
 }
 
-// usageTappedRestDefault is how long a backend rests when its usage-tapped message gives no reset time.
-const usageTappedRestDefault = time.Hour
-
 // resetRE finds the RFC 3339 time a provider gives for when a used-up key resets, as in
 // "resets 2026-12-22T00:00:00.000Z".
 var resetRE = regexp.MustCompile(`(?i)\bresets?\b[^0-9]{0,40}(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))`)
@@ -117,11 +114,8 @@ func (e *Engine) noteRest(ctx context.Context, stage int64, outcome string) erro
 	now := e.deps.Clock()
 	switch outcome {
 	case OutcomeInfraUsageTapped:
-		until, ok := parseUsageReset(st.RawOutput, now)
-		if !ok {
-			until = now.Add(usageTappedRestDefault)
-		}
-		err = e.deps.Store.RestBackendUntil(ctx, st.Backend, "usage tapped, resets "+until.Local().Format("Jan 2 15:04"), until, now)
+		e.noteBackend(ctx, eventUsedUp, st.Backend)
+		err = e.noteUsedUp(ctx, st.Backend, st.Model, st.RawOutput)
 	case OutcomeInfraRateLimit:
 		if until, ok := parseRateLimitRenewal(st.RawOutput, now); ok && until.Sub(now) > rateLimitRestMax {
 			// The provider said when the limit renews and it is further off than the
@@ -142,7 +136,7 @@ func (e *Engine) noteRest(ctx context.Context, stage int64, outcome string) erro
 		}
 	default:
 		if !IsInfra(outcome) && outcome != OutcomeDiscarded {
-			_, err = e.deps.Store.ClearModelRest(ctx, st.Backend, st.Model)
+			err = e.answered(ctx, st)
 		}
 	}
 	if err == nil && e.deps.Kick != nil && (outcome == OutcomeInfraUsageTapped || outcome == OutcomeInfraRateLimit || outcome == OutcomeInfraTimeout || outcome == OutcomeTimeout) {
@@ -164,7 +158,10 @@ func restingUntil(v *view, c store.Candidate) (time.Time, string) {
 	return time.Time{}, ""
 }
 
-func restReason(c store.Candidate, until time.Time, why string) string {
+func restReason(c store.Candidate, until time.Time, why string, set store.Settings) string {
+	if why == store.RestUsedUp {
+		return usedUpReason(c.Backend, set)
+	}
 	return fmt.Sprintf("model %s on %s is resting until %s (%s)", c.Model, c.Backend, until.Format("15:04"), why)
 }
 

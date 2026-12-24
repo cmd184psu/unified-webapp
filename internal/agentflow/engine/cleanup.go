@@ -110,8 +110,8 @@ func (e *Engine) checkpoint(ctx context.Context, c *chain) error {
 	if _, err := os.Stat(f); err == nil {
 		return nil
 	}
-	sha, err := e.deps.Git.CommitAll(ctx, c.proj.RepoPath, c.att.Worktree,
-		c.task.Key+": "+c.task.Title+" (before cleanup)", gitsvc.Trailers{Task: taskName(c.task), Attempt: c.att.N})
+	sha, err := e.deps.Git.CommitNamed(ctx, c.proj.RepoPath, c.att.Worktree, c.task.Key+": "+c.task.Title+" (before cleanup)",
+		c.trailers(), model.WritableFiles(c.task.TaskDef))
 	if errors.Is(err, gitsvc.ErrNothingToCommit) {
 		var h gitsvc.HeadInfo
 		if h, err = e.deps.Git.Head(ctx, c.att.Worktree); err == nil {

@@ -455,8 +455,7 @@ func (e *Engine) commitAndMerge(ctx context.Context, c *chain, last model.Stage)
 	if w, ok := c.workerOut(); ok && strings.TrimSpace(w.Summary) != "" {
 		msg += "\n\n" + strings.TrimSpace(w.Summary)
 	}
-	_, err := e.deps.Git.CommitAll(ctx, c.proj.RepoPath, c.att.Worktree, msg,
-		gitsvc.Trailers{Task: taskName(c.task), Attempt: c.att.N})
+	err := e.commitTask(ctx, c, msg)
 	switch {
 	case errors.Is(err, gitsvc.ErrNothingToCommit):
 		// Committed by an earlier pass that died before queueing the merge.

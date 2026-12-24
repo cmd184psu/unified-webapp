@@ -27,6 +27,9 @@ const modelCheckTimeout = 2 * time.Minute
 
 const checkPrompt = "Reply with exactly: ok\n"
 
+// checkUsedUpClass is the class of a check the provider refused because the account is used up.
+const checkUsedUpClass = "used_up"
+
 // CheckView is the progress of a backend's model check.
 type CheckView struct {
 	State   string             `json:"state"` // idle or running
@@ -65,24 +68,13 @@ func (e *Engine) checkModels(ctx context.Context, actor, backend string, probeRe
 	if e.deps.Runner == nil {
 		return errors.New("no runner is configured")
 	}
-	e.checks.mu.Lock()
-	if _, busy := e.checks.running[backend]; busy {
-		e.checks.mu.Unlock()
+	if !e.claimCheck(backend, "") {
 		return fmt.Errorf("%w: backend %s is already being checked", store.ErrConflict, backend)
 	}
-	if e.checks.running == nil {
-		e.checks.running = map[string]string{}
-	}
-	e.checks.running[backend] = ""
-	e.checks.mu.Unlock()
 	started = true
 	go func() {
 		defer finish()
-		defer func() {
-			e.checks.mu.Lock()
-			delete(e.checks.running, backend)
-			e.checks.mu.Unlock()
-		}()
+		defer e.releaseCheck(backend)
 		var failed []string
 		for _, m := range b.Models {
 			if bg.Err() != nil {
@@ -196,6 +188,8 @@ func (e *Engine) checkOne(ctx context.Context, b store.Backend, mdl string, prob
 		switch {
 		case errors.As(err, &re) && re.Class == runner.ErrRateLimit:
 			class = "rate_limited"
+		case errors.As(err, &re) && re.Class == runner.ErrUsageTapped:
+			class = checkUsedUpClass
 		case errors.As(err, &re) && re.Class == runner.ErrUnreachable:
 			class = "unreachable"
 		case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &re) && re.Class == runner.ErrTimeout):
@@ -218,8 +212,8 @@ func (e *Engine) failedChecks(ctx context.Context, now time.Time) (map[string]st
 	}
 	out := map[string]store.ModelCheck{}
 	for _, c := range all {
-		// Backend health owns credential cooldowns for every model.
-		if !c.OK && c.Class != "credential_rejected" && now.Sub(time.UnixMilli(c.Checked)) < modelCheckStale {
+		// Backend health owns credential cooldowns for every model, and a used-up account rests as a whole.
+		if !c.OK && c.Class != "credential_rejected" && c.Class != checkUsedUpClass && now.Sub(time.UnixMilli(c.Checked)) < modelCheckStale {
 			out[modelKey(c.Backend, c.Model)] = c
 		}
 	}

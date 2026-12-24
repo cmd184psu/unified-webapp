@@ -15,8 +15,9 @@ type Tunable struct {
 
 // Keys of the tunables, for Settings.Tuned.
 const (
-	TuneFollowUps = "follow_up_limit"
-	TuneJudgments = "judgment_limit"
+	TuneFollowUps  = "follow_up_limit"
+	TuneJudgments  = "judgment_limit"
+	TuneUsageCheck = "usage_check_minutes"
 )
 
 // Tunables lists them in the order the settings page shows them.
@@ -25,6 +26,8 @@ var Tunables = []Tunable{
 		Help: "How many times a task may ask for a file it does not own and wait for it. After that, asking counts as a failed try."},
 	{Key: TuneJudgments, Label: "Planner's turns per task", Default: 3, Min: 0, Max: 20,
 		Help: "How many times the planner may rewrite, split or overrule for one task that keeps failing. After that the task is held."},
+	{Key: TuneUsageCheck, Label: "Minutes between checks of a used-up account", Default: 15, Min: 1, Max: 1440,
+		Help: "While an account is used up, AF asks it something tiny this often and carries on as soon as it answers."},
 }
 
 func tunable(key string) (Tunable, bool) {

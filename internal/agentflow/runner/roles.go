@@ -8,3 +8,7 @@ package runner
 func WritesWorktree(role string) bool {
 	return role == "worker" || role == "cleanup" || role == "merger"
 }
+
+// KeepsSessions reports whether the runner of apiType leaves its session where a later run can carry on in
+// it. Claude Code does, because it keeps its own home; the others get a home of their own for each stage.
+func KeepsSessions(apiType string) bool { return apiType == "claude" }

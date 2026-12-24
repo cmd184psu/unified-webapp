@@ -37,6 +37,15 @@ const reviewOppositeNotes = "ConnectedToCapital stays false: connectivity does n
 
 // ---- Test 1: header for task touching corruption files (with area map) ----
 
+// writeDistance does the work of a task that names distance.go.
+func writeDistance(r runner.Request) error {
+	dir := filepath.Join(r.Workdir, "src/rules/corruption")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "distance.go"), []byte("package corruption\n\n// Distance is the distance.\nconst Distance = 1\n"), 0o644)
+}
+
 // TestEngineRulingsHeader_CorruptionFiles checks that a reviewer prompt for a
 // task touching src/rules/corruption/* files carries the ruling header with
 // R-003 and R-PROC injected, the full file path named, and the area map used
@@ -107,10 +116,7 @@ func TestEngineRulingsHeader_CorruptionFiles(t *testing.T) {
 	}
 
 	// Script one worker + reviewer.
-	h.fake.Script("worker", runner.Step{Reply: workerOK, Edit: func(r runner.Request) error {
-		name := filepath.Base(r.Workdir)
-		return os.WriteFile(filepath.Join(r.Workdir, name+".txt"), []byte("work of "+name+"\n"), 0o644)
-	}})
+	h.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeDistance})
 	h.fake.Script("reviewer", runner.Step{Reply: reviewPass})
 
 	if err := h.eng.Start(ctx); err != nil {
@@ -205,10 +211,7 @@ func TestEngineRulingsHeader_EmptySetting(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h.fake.Script("worker", runner.Step{Reply: workerOK, Edit: func(r runner.Request) error {
-		name := filepath.Base(r.Workdir)
-		return os.WriteFile(filepath.Join(r.Workdir, name+".txt"), []byte("work of "+name+"\n"), 0o644)
-	}})
+	h.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeDistance})
 	h.fake.Script("reviewer", runner.Step{Reply: reviewPass})
 
 	if err := h.eng.Start(ctx); err != nil {
@@ -305,10 +308,7 @@ func TestEngineRulings_ReviewerRepairContradictsRuling(t *testing.T) {
 	}
 
 	// Script worker + reviewer with a repair that contradicts R-003.
-	h.fake.Script("worker", runner.Step{Reply: workerOK, Edit: func(r runner.Request) error {
-		name := filepath.Base(r.Workdir)
-		return os.WriteFile(filepath.Join(r.Workdir, name+".txt"), []byte("work of "+name+"\n"), 0o644)
-	}})
+	h.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeDistance})
 	h.fake.Script("reviewer", runner.Step{Reply: reviewContradiction})
 
 	if err := h.eng.Start(ctx); err != nil {

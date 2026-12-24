@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -22,6 +23,11 @@ func (c *chainRun) frd() {
 	if _, err := c.st.SaveDoc(context.Background(), "t", c.effort, model.DocFRD, []byte(raw)); err != nil {
 		c.t.Fatal(err)
 	}
+}
+
+// writeFix writes the file the gap names, as the follow-up task's worker does.
+func writeFix(_ *testing.T, r runner.Request) error {
+	return os.WriteFile(filepath.Join(r.Workdir, "fix.txt"), []byte("calls the API\n"), 0o644)
 }
 
 func (c *chainRun) acceptanceRounds(n string) {
@@ -52,7 +58,7 @@ func TestH31_AGapBecomesAFollowUpTaskAndTheEffortCompletesWhenTheCheckPasses(t *
 	// follow-up's review, the second check.
 	c.script(1, reviewPass, nil)
 	c.fake.Script("reviewer", runner.Step{Reply: acceptGap})
-	c.script(1, reviewPass, nil)
+	c.script(1, reviewPass, writeFix)
 	c.fake.Script("reviewer", runner.Step{Reply: acceptOK})
 	c.run()
 	c.waitComplete()
@@ -102,7 +108,7 @@ func TestH31_GapsLeftAfterTheLastRoundDoNotBlockCompletion(t *testing.T) {
 	c.acceptanceRounds("1")
 	c.script(1, reviewPass, nil)
 	c.fake.Script("reviewer", runner.Step{Reply: acceptGap})
-	c.script(1, reviewPass, nil)
+	c.script(1, reviewPass, writeFix)
 	c.fake.Script("reviewer", runner.Step{Reply: acceptGap})
 	c.run()
 	c.waitComplete()
@@ -147,7 +153,7 @@ func TestH31_RaisingTheLimitTakesLeftoverGapsUpAgain(t *testing.T) {
 	c.acceptanceRounds("1")
 	c.script(1, reviewPass, nil)
 	c.fake.Script("reviewer", runner.Step{Reply: acceptGap})
-	c.script(1, reviewPass, nil)
+	c.script(1, reviewPass, writeFix)
 	c.fake.Script("reviewer", runner.Step{Reply: acceptGap})
 	c.run()
 	c.waitComplete()

@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
@@ -30,13 +29,17 @@ func (e *Engine) refreshBase(ctx context.Context, c *chain, st model.Stage, p St
 	if err != nil || res != nil {
 		return res, err
 	}
-	// The refresh changed the worktree after the stage's input hash was recorded; record the hash of the
-	// tree this stage actually verifies so the post-stage staleness check does not discard it.
-	ih, herr := e.stageInputHash(ctx, p.Project, st)
-	if herr != nil {
-		return nil, nil
+	return nil, e.recordTree(ctx, p.Project, st)
+}
+
+// recordTree records the hash of the tree a stage really checks, after AF itself changed the copy, so that
+// the staleness check afterwards does not discard the stage. A hash that cannot be made is left as it was.
+func (e *Engine) recordTree(ctx context.Context, project string, st model.Stage) error {
+	ih, err := e.stageInputHash(ctx, project, st)
+	if err != nil {
+		return nil
 	}
-	return nil, e.deps.Store.SetStageInputHash(ctx, st.ID, ih)
+	return e.deps.Store.SetStageInputHash(ctx, st.ID, ih)
 }
 
 // catchUp brings a task's copy up to date before a try that reuses it: what the task wrote stays, and the
@@ -53,6 +56,9 @@ func (e *Engine) catchUp(ctx context.Context, p StagePayload) error {
 	branch, tip := e.newerTip(ctx, c, p.Effort)
 	if tip == "" {
 		return nil
+	}
+	if _, err := e.setAsideUnnamed(ctx, c, e.catchUpAside(c)); err != nil {
+		return err
 	}
 	clash, err := e.mergeTipIntoTask(ctx, c, branch, tip)
 	if err != nil || clash == nil {
@@ -100,7 +106,7 @@ func (e *Engine) finishEarlierRefresh(ctx context.Context, c *chain, tip string)
 // and merges the tip into the task branch.
 func (e *Engine) mergeTipIntoTask(ctx context.Context, c *chain, branch, tip string) (*StageResult, error) {
 	// An error here (nothing to commit included) is harmless: the merge below says what is wrong.
-	_, _ = e.deps.Git.CommitAll(ctx, c.proj.RepoPath, c.att.Worktree, c.task.Key+": pending work before base refresh", gitsvc.Trailers{Task: taskName(c.task), Attempt: c.att.N})
+	_ = e.commitTask(ctx, c, c.task.Key+": pending work before base refresh")
 	conflicts, err := e.deps.Git.PrepareConflictRepair(ctx, c.proj.RepoPath, c.att.Worktree, branch)
 	if len(conflicts) > 0 {
 		return e.refreshRepair(ctx, c, "task base refresh conflict: "+strings.Join(conflicts, ", "))

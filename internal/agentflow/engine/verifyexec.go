@@ -68,6 +68,15 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 	if err != nil {
 		return StageResult{}, err
 	}
+	leftOut, err := e.setAsideUnnamed(ctx, c, filepath.Join(e.StageDir(st.ID), "left-out"))
+	if err != nil {
+		return StageResult{}, err
+	}
+	if len(leftOut) > 0 {
+		if err := e.recordTree(ctx, p.Project, st); err != nil {
+			return StageResult{}, err
+		}
+	}
 	if res, err := e.refreshBase(ctx, c, st, p, admin); err != nil {
 		return StageResult{}, err
 	} else if res != nil {
@@ -88,6 +97,7 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 	if err != nil {
 		return StageResult{}, err
 	}
+	rep.Warnings = append(rep.Warnings, leftOutWarnings(leftOut)...)
 	unchanged := rep.Pass && len(rep.Checks) == 1 && rep.Checks[0].Name == verify.CheckNoChanges
 	toolchains := model.MergeToolchains(c.proj.Toolchains, model.TaskToolchains(c.task.TaskDef))
 	dotnet := model.HasToolchain(c.task.TaskDef, model.ToolchainDotnet)
@@ -499,8 +509,7 @@ func passedReport(parsed []byte) (string, bool) {
 // this task's tree, so changing them cannot conflict at merge; a file of an
 // unrelated task can (H11). A task already passed (merged) is no longer "to
 // write" anything: its files are in the effort branch this task started from, and
-// a later task that finds a defect in one of them may fix it (the reviewer sees the
-// change as outside files_touched).
+// a later task that finds a defect in one of them asks for it in needs_files.
 func (e *Engine) ownedByOthers(ctx context.Context, c *chain, lim model.Limits) ([]string, error) {
 	tasks, err := e.deps.Store.ListTasks(ctx, c.eff.ID)
 	if err != nil {

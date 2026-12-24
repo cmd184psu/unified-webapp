@@ -9,6 +9,9 @@ package store
 //
 // Usage stops nothing any more (R21), and the settings nothing reads go.
 //
+// usage_limits notes when an account was used up and when it came back (R22), and stages.session the
+// provider's session, so that a review that was cut off carries on in it (R15).
+//
 // frd_questions holds what the planner and the plan reviewer need settled about the requirements (F3).
 const migration90SQL = `
 CREATE TABLE role_candidates_new (
@@ -46,6 +49,7 @@ CREATE TABLE stages_new (
   tokens INTEGER NOT NULL DEFAULT 0 CHECK (tokens >= 0),
   relaxations_json TEXT NOT NULL DEFAULT '',
   input_hash TEXT NOT NULL DEFAULT '',
+  session TEXT NOT NULL DEFAULT '',
   CHECK ((attempt IS NULL) <> (effort IS NULL))
 );
 INSERT INTO stages_new (id, attempt, effort, role, backend, model, lane_job_id, queue_hash, state, outcome, raw_output, parsed_json, prompt_path, started, finished, tokens, relaxations_json, input_hash)
@@ -81,6 +85,19 @@ CREATE TABLE frd_questions (
   created INTEGER NOT NULL,
   answered INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE usage_limits (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  backend TEXT NOT NULL,
+  model TEXT NOT NULL,
+  said TEXT NOT NULL DEFAULT '',
+  counted_from INTEGER NOT NULL DEFAULT 0,
+  tokens INTEGER NOT NULL DEFAULT 0,
+  used_up INTEGER NOT NULL,
+  resets INTEGER NOT NULL DEFAULT 0,
+  checked INTEGER NOT NULL,
+  back INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX idx_usage_limits_open ON usage_limits(backend) WHERE back = 0;
 CREATE INDEX idx_frd_questions_effort ON frd_questions(effort, state);
 DELETE FROM settings WHERE key IN ('resolver_mode', 'plan_revise_limit', 'auto_allow_files', 'auto_approve', 'auto_budget', 'budget_raise_percent', 'budget_raise_cap');
 DELETE FROM project_limits WHERE key IN ('resolver_mode', 'plan_revise_limit', 'auto_allow_files', 'auto_approve', 'auto_budget', 'budget_raise_percent', 'budget_raise_cap');

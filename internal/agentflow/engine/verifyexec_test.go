@@ -314,7 +314,7 @@ func TestVerifyBaseRefreshCommitsPendingWorkDelayedMergeError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defs := []model.TaskDef{{Key: "T1", Phase: "P", Title: "first", Prompt: "do", Acceptance: []string{"ok"}, FilesTouched: []string{"README"}}}
+	defs := []model.TaskDef{{Key: "T1", Phase: "P", Title: "first", Prompt: "do", Acceptance: []string{"ok"}, FilesTouched: []string{"README", "T1.txt"}}}
 	q, err := h.st.SaveQueue(ctx, "t", ef.ID, defs)
 	if err != nil {
 		t.Fatal(err)

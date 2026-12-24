@@ -719,8 +719,8 @@ func TestH30_StalledClearsWhenStageStarts(t *testing.T) {
 // how much runs side by side.
 func TestIndependentTasksRunTogether(t *testing.T) {
 	defs := []model.TaskDef{
-		{Key: "T1", Phase: "P", Title: "a", Prompt: "do", Acceptance: []string{"ok"}, FilesTouched: []string{"a.txt"}},
-		{Key: "T2", Phase: "P", Title: "b", Prompt: "do", Acceptance: []string{"ok"}, FilesTouched: []string{"b.txt"}},
+		{Key: "T1", Phase: "P", Title: "a", Prompt: "do", Acceptance: []string{"ok"}, FilesTouched: []string{"T1.txt"}},
+		{Key: "T2", Phase: "P", Title: "b", Prompt: "do", Acceptance: []string{"ok"}, FilesTouched: []string{"T2.txt"}},
 	}
 	c := newChainRun(t, nil, defs)
 	var active, peak atomic.Int32

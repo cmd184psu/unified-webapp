@@ -397,6 +397,7 @@ func (e *Engine) Start(ctx context.Context) error {
 			case <-ticks:
 				_, _ = e.Reconcile(bg)
 				e.probeSuspended(bg)
+				e.checkUsedUp(bg)
 				for _, h := range e.tickHooks {
 					h(bg)
 				}
