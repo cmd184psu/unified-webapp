@@ -6,8 +6,8 @@
 
 import { copyText, openModal, promptDialog, type ModalHandle } from '@shared';
 import { api, type CoordReport, type ExternalSeat, type ManagedSeat, seatTerminalURL, peerSeatTerminalURL } from './api.js';
+import { elapsedText } from './bits.js';
 import { h, replace } from './dom.js';
-import { elapsedText } from './plan-view.js';
 import { SeatTaskBacklog } from './seatbacklog.js';
 import { SeatTerminalWorkspace } from './seatsterminals.js';
 import { createSeatTerminal } from './seatterminal.js';

@@ -89,6 +89,12 @@ export function tickAges(host: HTMLElement): void {
   for (const el of host.querySelectorAll('[data-since]')) el.textContent = agoText(Number(el.getAttribute('data-since')));
 }
 
+/** elapsedText formats a duration as "42s" or "3m 05s". */
+export function elapsedText(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
+}
+
 /** durationText is a number of minutes in words. */
 export function durationText(minutes: number): string {
   if (minutes < 60) return `${minutes} minute${minutes === 1 ? '' : 's'}`;

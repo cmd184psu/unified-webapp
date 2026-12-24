@@ -4,11 +4,11 @@
 
 import { confirmDialog, copyText } from '@shared';
 import { api, type Effort, type GitCommands, type ProjectView, type RunOp, type WorkItem } from './api.js';
+import { elapsedText } from './bits.js';
 import { forgetEfforts } from './current.js';
 import { chip, h, needsAttentionBadge, replace } from './dom.js';
 import { button } from './forms.js';
 import type { IconName } from './icons.js';
-import { elapsedText } from './plan-view.js';
 import { seatTerminalURL } from './api.js';
 import { isTransient, startPoll, subscribe, type AgentflowEvent } from './events.js';
 import { mergeCard } from './merge-card.js';

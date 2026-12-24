@@ -12,15 +12,12 @@ test('with no effort only the FRD tab is open', () => {
   for (const id of ['plan', 'queue', 'board', 'history']) eq(subTabBlock(id, undefined) !== '', true, id);
 });
 
-test('Plan opens once an FRD is saved; Queue once the plan is approved; Board only once the queue is approved', () => {
+test('Plan opens once an FRD is saved; Queue and Board once there are tasks', () => {
   const planning = ef({ status: 'planning', frd: { latest: 2, approved: 2 }, plan: { latest: 1, approved: 0 } });
   eq(subTabBlock('plan', ef()) !== '', true);
   eq(subTabBlock('plan', planning), '');
   eq(subTabBlock('queue', planning) !== '', true);
   eq(subTabBlock('board', planning) !== '', true);
-  const compiling = ef({ status: 'compiling', frd: { latest: 2, approved: 2 }, plan: { latest: 1, approved: 1 } });
-  eq(subTabBlock('queue', compiling), '');
-  eq(subTabBlock('board', compiling) !== '', true);
   const draft = ef({ status: 'queue_draft', frd: { latest: 2, approved: 2 }, plan: { latest: 1, approved: 1 }, queue: { revision: 1, hash: 'h', status: 'draft' } });
   eq(subTabBlock('queue', draft), '');
   eq(subTabBlock('board', draft) !== '', true);
@@ -29,7 +26,7 @@ test('Plan opens once an FRD is saved; Queue once the plan is approved; Board on
 });
 
 test('the reason names what to do', () => {
-  eq(subTabBlock('board', ef({ status: 'planning', frd: { latest: 1, approved: 1 } })), 'Available once the queue is approved');
+  eq(subTabBlock('board', ef({ status: 'planning', frd: { latest: 1, approved: 1 } })), 'Available once the plan has passed its review');
 });
 
 void run('agentflow-current');

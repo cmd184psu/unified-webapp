@@ -31,7 +31,6 @@ function harness(o: { effort?: EffortView; queue?: QueueView | null; approve?: Q
       if (!q) throw new ApiError(404, 'no queue');
       return q;
     },
-    compile: async () => { log.push('compile'); return effort(); },
     approveQueue: o.approve ?? (async (_s, _id, hash) => { log.push('approve:' + hash); return q as QueueView; }),
     confirm: async (m) => { log.push('confirm:' + m); return o.confirm ?? true; },
     notify: (m) => { log.push('notify:' + m); },
@@ -96,21 +95,18 @@ test('an approved queue shows who approved it and offers no approve button', asy
   stop();
 });
 
-test('H3: with an approved plan and no queue the view says the compile has not started and offers Compile', async () => {
-  const t = harness({ queue: null, effort: effort({ status: 'plan_approved' }) });
+test('without a queue the view says where the tasks come from and offers nothing to press', async () => {
+  const t = harness({ queue: null, effort: effort({ status: 'planning' }) });
   const stop = t.v.mount();
   await flush();
   ok(t.host.textContent.includes('No queue yet'), 'empty state');
-  ok(byAttr(t.host, 'data-role', 'queue-note')[0].textContent.includes('has not started'), 'not-started note');
-  eq(findAll(t.host, (e) => e.tagName === 'BUTTON' && e.getAttribute('aria-label') === 'Compile plan').length, 0);
-  button(t.host, 'Compile').click();
-  await flush();
-  eq(t.log.filter((l) => l === 'compile'), ['compile']);
+  ok(byAttr(t.host, 'data-role', 'queue-note')[0].textContent.includes('as soon as it has passed its review'), 'where tasks come from');
+  eq(findAll(t.host, (e) => e.tagName === 'BUTTON').length, 0);
   stop();
 });
 
-test('F1: the queue refetches on project.update and polls while compiling, then stops once the queue is a draft', async () => {
-  const o = { effort: effort({ status: 'compiling' }), queue: null as QueueView | null };
+test('F1: the queue refetches on project.update and polls while planning, then stops once the queue is a draft', async () => {
+  const o = { effort: effort({ status: 'planning' }), queue: null as QueueView | null };
   const t = harness(o);
   const stop = t.v.mount();
   await flush();
@@ -120,7 +116,7 @@ test('F1: the queue refetches on project.update and polls while compiling, then 
   ok(t.calls.queue > first, 'refetched on the event');
   const afterEvent = t.calls.queue;
   await new Promise((r) => setTimeout(r, 120));
-  ok(t.calls.queue > afterEvent + 1, 'polled while compiling');
+  ok(t.calls.queue > afterEvent + 1, 'polled while planning');
   t.setQueue(queue('hash-1'));
   o.effort = effort({ status: 'queue_draft' });
   await new Promise((r) => setTimeout(r, 80));

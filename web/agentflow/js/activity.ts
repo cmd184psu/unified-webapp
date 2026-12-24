@@ -44,11 +44,6 @@ export function describe(ef: EffortView, draft: DraftState | null, tasks: TaskVi
       return { kind: 'wait', text: `${n}: describe what to build`, tab: 'frd', since: 0 };
     case 'planning':
       return { kind: 'busy', text: `${n}: planning…`, tab: 'plan', since: ef.updated };
-    case 'plan_ready':
-      return { kind: 'wait', text: `${n}: review the plan and approve it`, tab: 'plan', since: 0 };
-    case 'plan_approved':
-    case 'compiling':
-      return { kind: 'busy', text: `${n}: turning the plan into tasks…`, tab: 'queue', since: ef.updated };
     case 'queue_draft':
       return { kind: 'wait', text: `${n}: review the queue and approve it`, tab: 'queue', since: 0 };
     case 'queue_approved':

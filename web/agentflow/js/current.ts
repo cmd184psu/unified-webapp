@@ -37,9 +37,9 @@ export function subTabBlock(id: string, ef: EffortView | undefined): string {
     case 'plan':
       return ef.frd.latest > 0 ? '' : 'Available once the FRD is saved';
     case 'queue':
-      return ef.queue || ef.status === 'plan_approved' || ef.status === 'compiling' ? '' : 'Available once the plan is approved';
+      return ef.queue ? '' : 'Available once the plan has passed its review';
     case 'board':
-      return ef.queue?.status === 'approved' ? '' : 'Available once the queue is approved';
+      return ef.queue?.status === 'approved' ? '' : 'Available once the plan has passed its review';
     default:
       return '';
   }

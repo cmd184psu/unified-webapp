@@ -15,7 +15,7 @@ import { effortSettings, formatTokens } from './effort-settings.js';
 import { chip, h, replace, type Child } from './dom.js';
 import { icon } from './icons.js';
 import { isTransient, startPoll, subscribe, type AgentflowEvent } from './events.js';
-import { elapsedText } from './plan-view.js';
+import { elapsedText } from './bits.js';
 import { FormErrors, RowsEditor, badge, button, checkbox, fieldRow, section, selectInput, textArea, textInput } from './forms.js';
 
 export type FrdDeps = Pick<typeof api, 'efforts' | 'createEffort' | 'patchEffort' | 'frd' | 'putFRD' | 'frdRevisions' | 'frdRevision' | 'approveFRD' |

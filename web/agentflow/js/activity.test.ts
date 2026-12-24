@@ -21,8 +21,6 @@ test('AV1: every status says what is going on and which tab shows it', () => {
     [effort(), null, [], 'wait', '#3: describe what to build', 'frd'],
     [effort({ frd: { latest: 1, approved: 0 } }), null, [], 'wait', '#3: review the FRD and approve it', 'frd'],
     [effort({ status: 'planning' }), null, [], 'busy', '#3: planning…', 'plan'],
-    [effort({ status: 'plan_ready' }), null, [], 'wait', '#3: review the plan and approve it', 'plan'],
-    [effort({ status: 'compiling' }), null, [], 'busy', '#3: turning the plan into tasks…', 'queue'],
     [effort({ status: 'queue_draft' }), null, [], 'wait', '#3: review the queue and approve it', 'queue'],
     [effort({ status: 'queue_approved' }), null, [], 'wait', '#3: queue approved; start the run', 'board'],
     [effort({ status: 'complete' }), null, [], 'rest', '#3: complete; ready to merge', 'board'],
@@ -55,10 +53,10 @@ test('AV3: the strip shows the line, ticks a clock for timed work, hides with no
   byAttr(el, 'data-action', 'open-activity')[0].click();
   eq(opened, ['plan']);
   // the poll picks up a change the events missed
-  efforts = [effort({ status: 'plan_ready' })];
+  efforts = [effort({ status: 'queue_draft' })];
   await new Promise((r) => setTimeout(r, 80));
   await flush();
-  eq(byAttr(el, 'data-role', 'activity-text')[0].textContent, '#3: review the plan and approve it');
+  eq(byAttr(el, 'data-role', 'activity-text')[0].textContent, '#3: review the queue and approve it');
   eq(el.getAttribute('data-kind'), 'wait');
   efforts = [];
   a.setProject('p2');

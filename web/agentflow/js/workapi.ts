@@ -105,13 +105,47 @@ export interface PlannedTask {
   prompt: string;
   files_touched?: string[];
   depends_on?: string[];
+  acceptance?: string[];
+}
+
+/** PlannedTest is the test that shows a requirement is met, or why no test can. */
+export interface PlannedTest {
+  requirement: string;
+  task: string;
+  file?: string;
+  name?: string;
+  shows?: string;
+  cannot_test?: string;
+}
+
+export interface Plan {
+  approach?: string;
+  tasks?: PlannedTask[];
+  tests?: PlannedTest[];
+  premortem?: string[];
+  problems?: string[];
+}
+
+export interface PlanFault {
+  requirement?: string;
+  quote?: string;
+  problem?: string;
+  fix?: string;
+}
+
+export interface PlanReview {
+  plan_revision?: number;
+  verdict: string;
+  summary?: string;
+  issues?: PlanFault[];
 }
 
 export interface PlanView {
   status: string;
+  revision?: number;
   waiting?: string;
-  plan?: { approach?: string; tasks?: PlannedTask[]; problems?: string[] };
-  reviews?: Array<{ verdict: string; summary?: string; issues?: Array<{ problem?: string }> }>;
+  plan?: Plan;
+  reviews?: PlanReview[];
   warnings?: string[];
 }
 

@@ -604,7 +604,7 @@ test('U6 (review): gauge spans have aria-labels, unknown models get a warning, a
   stop();
 
   const w = world();
-  w.efforts = [effort(1, 'Alpha', { status: 'plan_ready' })];
+  w.efforts = [effort(1, 'Alpha', { status: 'queue_draft' })];
   const ro = harness(w);
   const stop2 = ro.ed.mount();
   await flush();

@@ -508,7 +508,7 @@ export class Board {
       replace(this.left,
           h('h3', { class: 'pane-title', text: 'Tasks' }),
           this.tasks.length === 0
-            ? h('p', { class: 'field-hint', text: ef.queue ? 'The queue has no tasks.' : 'No queue yet: plan, compile and approve the queue first.' })
+            ? h('p', { class: 'field-hint', text: ef.queue ? 'The queue has no tasks.' : 'No tasks yet: they are made from the plan as soon as it has passed its review.' })
             : h('ul', { class: 'task-list' }, ...this.tasks.map((t) =>
               h('li', { class: `task-item status-${statusKey(t.status)}` + (t.key === this.selected ? ' selected' : ''), attrs: { 'data-task': t.key }, on: {
                 click: () => void this.select(t.key),

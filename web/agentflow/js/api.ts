@@ -3,6 +3,7 @@
 // ApiError. The typed wrappers below cover the whole /api contract (progress.md,
 // "API contract for the UI"); views only consume them.
 
+import type { Plan } from './workapi.js';
 import { alertDialog } from '@shared';
 
 // ─── Shapes (mirror internal/agentflow/api and model) ───────────────────────
@@ -759,59 +760,17 @@ export interface FRD {
   planning_spikes?: unknown;
 }
 
-// ─── Plan (mirrors schema.PlanOut and engine.PlanView) ───
+// ─── Plan ───
 
-export interface PlanIssue { description: string; severity: string; file?: string; line?: number }
-
-/** PlanReview is one architect or critic review. */
-export interface PlanReview {
-  revision: number;
-  role: string;
-  round: number;
-  plan_revision: number;
-  stage: number;
-  verdict: string;
-  summary?: string;
-  issues: PlanIssue[];
-}
-
-export interface PlanRound {
-  round: number;
-  reviews: PlanReview[];
-}
-
-export interface PlanDoc {
-  principles: string[];
-  drivers: string[];
-  options: Array<{ name: string; description: string; pros?: string[]; cons?: string[] }>;
-  phases: Array<{ id: string; name: string; tasks_description: string; depends_on?: string[] }>;
-  adr: { decision: string; drivers: string[]; alternatives: string[]; why: string; consequences: string[]; followups: string[] };
+/** OldPlan is a plan as it was written before plans listed their tasks. Such plans can still be read. */
+export interface OldPlan {
+  principles?: string[];
+  drivers?: string[];
+  options?: Array<{ name: string; description: string; pros?: string[]; cons?: string[] }>;
+  phases?: Array<{ id: string; name: string; tasks_description: string; depends_on?: string[] }>;
+  adr?: { decision: string; why: string; alternatives?: string[]; consequences?: string[]; followups?: string[] };
   premortem?: string[];
   test_plan?: string[];
-  round?: number;
-  stage?: number;
-}
-
-/** PlanRounds is GET .../plan/rounds: the reviews grouped by round. */
-export interface PlanRounds {
-  rounds: PlanRound[];
-  revision: number;
-  not_critic_approved: boolean;
-  warnings: string[] | null;
-  waiting?: string;
-}
-
-/** PlanView is GET .../plan: the presented plan revision and the planning state. */
-export interface PlanView {
-  effort: number;
-  status: string;
-  rounds: number;
-  revision: number;
-  plan?: PlanDoc;
-  not_critic_approved: boolean;
-  reviews: PlanReview[];
-  warnings: string[] | null;
-  waiting?: string;
 }
 
 /** GET .../git-commands: what to run to merge a complete effort; commits, diffstat and files are optional extras. */
@@ -1414,19 +1373,11 @@ export const api = {
   startPart: (slug: string, id: number, n: number, o?: FetchOptions): Promise<EffortView> =>
     send('POST', `${eff(slug, id)}/frd/parts/${n}/start`, undefined, o),
   generatePlan: (slug: string, id: number): Promise<EffortView> => send('POST', `${eff(slug, id)}/plan/generate`),
-  plan: (slug: string, id: number, o?: FetchOptions): Promise<PlanView> => get(`${eff(slug, id)}/plan`, o),
-  putPlan: (slug: string, id: number, plan: PlanDoc, o?: FetchOptions): Promise<DocView<PlanDoc>> =>
-    send('PUT', `${eff(slug, id)}/plan`, plan, o),
-  planRounds: (slug: string, id: number): Promise<PlanRounds> => get(`${eff(slug, id)}/plan/rounds`),
   planRevisions: (slug: string, id: number): Promise<DocView[]> => get(`${eff(slug, id)}/plan/revisions`),
-  planRevision: (slug: string, id: number, n: number): Promise<DocView<PlanDoc>> =>
+  planRevision: (slug: string, id: number, n: number): Promise<DocView<Plan | OldPlan>> =>
     get(`${eff(slug, id)}/plan/revisions/${n}`),
-  approvePlan: (slug: string, id: number): Promise<EffortView> => send('POST', `${eff(slug, id)}/plan/approve`),
-  /** reopenPlan clears a halted plan so planning can run again. */
-  reopenPlan: (slug: string, id: number): Promise<EffortView> => send('POST', `${eff(slug, id)}/plan/reopen`),
 
   // Queue and tasks
-  compile: (slug: string, id: number): Promise<EffortView> => send('POST', `${eff(slug, id)}/compile`),
   queue: (slug: string, id: number, o?: FetchOptions): Promise<QueueView> => get(`${eff(slug, id)}/queue`, o),
   /** gitCommands lists the commands to merge and push a complete effort's branch; agentflow runs none of them (GIT4). */
   gitCommands: (slug: string, id: number, o?: FetchOptions): Promise<GitCommands> => get(`${eff(slug, id)}/git-commands`, o),
