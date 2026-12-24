@@ -123,6 +123,20 @@ test('questions are asked one at a time and an answer is sent', async () => {
   eq(sent[0], { method: 'POST', path: '/api/projects/shelf/efforts/7/questions/1/answer', body: { accept: true } });
 });
 
+test('an answered question that is still being written in is not called open', async () => {
+  const questions = [question({ state: 'agreed' }), question({ id: 2, state: 'rewording', problem: 'What does `lap` hold?' })];
+  answers = {
+    '/api/projects/shelf': { slug: 'shelf', repo_path: '/work/shelf' },
+    '/api/projects/shelf/efforts/7/build': view({ phase: 'questions', percent: 0 }),
+    '/api/projects/shelf/efforts/7/questions': questions,
+    '/api/projects/shelf/efforts/7/frd': { json: { groups: [], requirements: [] } },
+  };
+  const host = await shown(new RequirementsPage('shelf', 7));
+  ok(!host.textContent.includes('to clear up'), host.textContent);
+  ok(host.textContent.includes('Writing 1 answer into your requirements.'), host.textContent);
+  ok(!host.textContent.includes('`'), 'names in a question are shown as code, not in backticks');
+});
+
 test('the next open question follows, going round', () => {
   const list = [question({ id: 1 }), question({ id: 2, state: 'agreed' }), question({ id: 3 })];
   eq(nextOpen(list, 1), 3);

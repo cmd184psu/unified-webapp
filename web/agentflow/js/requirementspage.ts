@@ -129,8 +129,9 @@ export class RequirementsPage extends Page {
     const total = this.questions.length;
     const settled = settledCount(this.questions);
     const open = openQuestions(this.questions).length;
-    const card = statusCard('needs', `${counted(open, 'thing')} to clear up before anything is built.`,
-      ['Your answers are saved as you go, so you can stop and come back.'],
+    const headline = open > 0 ? `${counted(open, 'thing')} to clear up before anything is built.` : `Writing ${counted(total - settled, 'answer')} into your requirements.`;
+    const card = statusCard(open > 0 ? 'needs' : 'fine', headline,
+      [open > 0 ? 'Your answers are saved as you go, so you can stop and come back.' : 'You can leave: the Projects page says when there is something to read again.'],
       bar([{ tone: 'good', count: settled, label: 'Settled' }, { tone: 'idle', count: total - settled, label: 'Open' }], true));
     const shown = this.shownQuestion();
     const side = h('div', { class: 'question-side' },

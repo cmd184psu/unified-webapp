@@ -62,7 +62,7 @@ export function questionCard(question: Question, questions: Question[], typed: s
   const number = questions.indexOf(question) + 1;
   const head = [
     h('div', { class: 'ui-tile-note', text: `Question ${number} of ${questions.length} · ${KIND_WORD[question.kind] ?? question.kind}` }),
-    h('h2', { class: 'question-text', text: question.problem }),
+    h('h2', { class: 'question-text' }, ...marked(question.problem)),
   ];
   const card = h('section', { class: 'ui-card', attrs: { 'data-question': question.id, 'data-state': question.state } }, ...head);
   card.append(...(question.state === 'open' ? openBody(question, questions, typed) : settledBody(question)));
@@ -112,7 +112,7 @@ export function questionList(questions: Question[], current: number): HTMLElemen
     number++;
     const mark = MARK[question.state];
     list.appendChild(h('button', { class: 'ui-queue-row', attrs: { type: 'button', 'data-do': 'question', 'data-id': question.id, 'aria-current': question.id === current ? 'true' : undefined } },
-      h('span', { class: mark === '✓' ? 'mark mark-ok' : 'mark', text: mark || String(number) }), h('span', { class: 'ui-queue-name', text: question.problem })));
+      h('span', { class: mark === '✓' ? 'mark mark-ok' : 'mark', text: mark || String(number) }), h('span', { class: 'ui-queue-name' }, ...marked(question.problem))));
   }
   return list;
 }
