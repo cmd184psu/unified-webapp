@@ -8,6 +8,7 @@ import { pickDirectory } from './dirpicker.js';
 import { h, replace } from './dom.js';
 import { Page } from './page.js';
 import { PeersPanel } from './peerspanel.js';
+import { ServicePanel } from './servicepanel.js';
 import { workApi, type Setting } from './workapi.js';
 
 const searchField = 'find-setting';
@@ -15,6 +16,7 @@ const searchField = 'find-setting';
 export class SettingsPage extends Page {
   private settings: Setting[] = [];
   private readonly peers = new PeersPanel();
+  private readonly service = new ServicePanel();
   private readonly wrong = new Map<string, string>();
 
   mount(host: HTMLElement): void {
@@ -43,12 +45,14 @@ export class SettingsPage extends Page {
     const search = h('input', { class: 'ui-modal-input settings-search', attrs: { type: 'search', placeholder: 'Find a setting', 'aria-label': 'Find a setting', 'data-keep': searchField, value: this.typedIn(searchField) } });
     const groups = h('div', {});
     for (const name of groupsOf(this.settings)) groups.appendChild(this.group(name));
-    replace(host, pageHead('All settings'), search, groups, this.peers.host);
+    replace(host, pageHead('All settings'), search, groups, this.service.host, this.peers.host);
     void this.peers.load();
+    void this.service.load();
     this.filter();
   }
 
-  protected press(action: string, el: HTMLElement): void | Promise<void> {
+  protected async press(action: string, el: HTMLElement): Promise<void> {
+    if (await this.service.press(action)) return;
     const setting = this.named(el.getAttribute('data-setting') ?? '');
     if (!setting) return;
     if (action === 'default') return this.save(setting.key, setting.default);

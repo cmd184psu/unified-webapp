@@ -45,7 +45,6 @@ func TestEverySettingShowsItsRealDefault(t *testing.T) {
 // shownElsewhere are settings with their own place, or none on purpose.
 var shownElsewhere = map[string]bool{
 	"opening_lines": true, "seat_mux": true, "seat_profiles": true, // the Seats page and the seats' own set-up
-	"botchat_mode":         true, // handing work out through BotChat is going away
 	"save_critic_findings": true, // a study that ends
 }
 

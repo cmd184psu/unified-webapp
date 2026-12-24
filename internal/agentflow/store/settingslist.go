@@ -94,6 +94,7 @@ var fixedSettings = []SettingInfo{
 	{"notify_command", groupMessages, "Run a command", "It gets the message as its only argument. Empty: none.", KindText, "", nil},
 	{"notify_url", groupMessages, "Send to an address", "The message is posted there as JSON. Empty: none.", KindText, "", nil},
 	{"botchat_url", groupMessages, "BotChat address", "Such as https://botchat.example.net. Empty turns BotChat off.", KindText, "", nil},
+	{"botchat_mode", groupMessages, "Work through BotChat", "mirror: AF does the work itself and only tells BotChat what happens. dispatch: each step is also handed out through BotChat.", KindChoice, "mirror", []string{"mirror", "dispatch"}},
 	{"botchat_key_file", groupMessages, "BotChat key file", "The file that holds the key. It is read for every message.", KindText, "", nil},
 
 	{"coordinator_check_minutes", groupHelper, "Minutes between its checks", "0 turns it off.", KindNumber, "60", nil},
