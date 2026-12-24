@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestOrphanWorktreesReportsDeletedEffortsAndDeadJobs(t *testing.T) {
@@ -121,6 +120,11 @@ func TestAttentionRaisesOneOrphanItemPerProject(t *testing.T) {
 	if it := itemOf(); it != nil {
 		t.Fatalf("orphan_worktrees item with no orphans = %+v", it)
 	}
+	waitFor(t, "the first scan to end", func() bool {
+		c.eng.leftovers.mu.Lock()
+		defer c.eng.leftovers.mu.Unlock()
+		return !c.eng.leftovers.busy
+	})
 
 	deletedWT := filepath.Join(c.eng.deps.Git.WorktreeRoot(), c.slug, "effort-99999", "T1")
 	if _, err := c.eng.deps.Git.AddTaskWorktree(ctx, c.repo, c.slug, "effort-99999", "T1", "main"); err != nil {
@@ -134,7 +138,7 @@ func TestAttentionRaisesOneOrphanItemPerProject(t *testing.T) {
 	if err := c.eng.saveJob(JobStatus{ID: "jdead1", State: "done"}); err != nil {
 		t.Fatal(err)
 	}
-	c.eng.leftovers.at = time.Time{} // the next look scans again
+	c.eng.rescanLeftovers(ctx, func() {})
 
 	before, err := c.eng.computeAttention(ctx)
 	if err != nil {

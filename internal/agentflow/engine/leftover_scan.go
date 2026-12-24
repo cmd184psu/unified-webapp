@@ -7,9 +7,8 @@ import (
 	"time"
 )
 
-// Looking through every working copy for leftovers asks git about each of them, which takes seconds in a
-// large project, and pages ask for the attention list all the time. So the list uses the last scan, and a
-// scan that is getting old is repeated in the background.
+// Looking through every working copy for leftovers asks git about each of them, which takes seconds, and pages
+// ask for the attention list all the time. So the list uses the last scan, and scans run in the background.
 const leftoverScanEvery = 10 * time.Minute
 
 type leftoverScan struct {
@@ -19,19 +18,12 @@ type leftoverScan struct {
 	busy  bool
 }
 
-// leftoverWorktrees is OrphanWorktrees from the last scan. Only the first call waits for one.
-func (e *Engine) leftoverWorktrees(ctx context.Context) ([]OrphanWorktree, error) {
+// leftoverWorktrees is OrphanWorktrees from the last scan. Nobody waits for one: until the first scan after a
+// start is done, there are none to show.
+func (e *Engine) leftoverWorktrees(ctx context.Context) []OrphanWorktree {
 	scan := &e.leftovers
 	scan.mu.Lock()
 	defer scan.mu.Unlock()
-	if scan.at.IsZero() {
-		found, err := e.OrphanWorktrees(ctx)
-		if err != nil {
-			return nil, err
-		}
-		scan.at, scan.found = e.deps.Clock(), found
-		return found, nil
-	}
 	if !scan.busy && e.deps.Clock().Sub(scan.at) >= leftoverScanEvery {
 		bg, finish, err := e.checkJobs.begin(ctx)
 		if err == nil {
@@ -39,7 +31,7 @@ func (e *Engine) leftoverWorktrees(ctx context.Context) ([]OrphanWorktree, error
 			go e.rescanLeftovers(bg, finish)
 		}
 	}
-	return scan.found, nil
+	return scan.found
 }
 
 func (e *Engine) rescanLeftovers(ctx context.Context, finish func()) {
