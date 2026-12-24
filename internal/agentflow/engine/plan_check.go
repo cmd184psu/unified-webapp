@@ -33,6 +33,7 @@ func (e *Engine) planProblems(ctx context.Context, p store.Project, effort int64
 	probs := fileProblems(dir, plan)
 	probs = append(probs, testProblems(f, plan)...)
 	probs = append(probs, model.QueueOrderProblems(defs)...)
+	probs = append(probs, firstBuildProblems(dir, defs)...)
 	probs = append(probs, model.QueueTestShapeProblems(defs)...)
 	probs = append(probs, model.QueueFileNameProblems(defs)...)
 	v, err := e.newView(ctx)
@@ -40,6 +41,15 @@ func (e *Engine) planProblems(ctx context.Context, p store.Project, effort int64
 		return nil, err
 	}
 	return append(probs, QueueContextProblems(defs, workerWindows(v, p))...), nil
+}
+
+// firstBuildProblems finds a new Go program that cannot build after its first task. A project that has
+// main.go already builds whichever task comes first.
+func firstBuildProblems(repo string, defs []model.TaskDef) []string {
+	if _, err := os.Stat(filepath.Join(repo, "main.go")); err == nil {
+		return nil
+	}
+	return model.MainComesLate(defs)
 }
 
 // setupFiles are small files that come with the first code of a project and need no task of their own.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -504,5 +505,20 @@ func TestTasksThatShareAFileAreOrdered(t *testing.T) {
 	}
 	if got != "T1: T2: T3:T1 T4:T3 " {
 		t.Errorf("order = %q", got)
+	}
+}
+
+// A new program needs its main function first. One that has main.go already builds without that.
+func TestMainFirstIsOnlyForANewProgram(t *testing.T) {
+	repo := t.TempDir()
+	defs := []model.TaskDef{{Key: "T1", FilesTouched: []string{"laps.go"}}, {Key: "T2", FilesTouched: []string{"main.go"}}}
+	if got := firstBuildProblems(repo, defs); len(got) != 1 || !strings.Contains(got[0], "main.go comes later in T2") {
+		t.Fatalf("new program: %q", got)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := firstBuildProblems(repo, defs); len(got) != 0 {
+		t.Fatalf("a program that has main.go already: %q", got)
 	}
 }

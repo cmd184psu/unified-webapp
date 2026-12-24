@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -31,8 +32,7 @@ func normID(id string) string {
 	return b.String()
 }
 
-// QueueOrderProblems finds a Go test that cannot reach the code it tests, and a Go queue whose first
-// task cannot build.
+// QueueOrderProblems finds a Go test that cannot reach the code it tests.
 func QueueOrderProblems(defs []TaskDef) []string {
 	var problems []string
 	for _, t := range defs {
@@ -42,7 +42,7 @@ func QueueOrderProblems(defs []TaskDef) []string {
 			}
 		}
 	}
-	return append(problems, mainComesLate(defs)...)
+	return problems
 }
 
 func isMisplacedGoTest(p string) bool {
@@ -56,42 +56,27 @@ func isMisplacedGoTest(p string) bool {
 	return false
 }
 
-// mainComesLate finds a Go queue whose first task writes code in the module
+// MainComesLate finds a new Go program whose first task writes code in the module
 // root while main.go belongs to a later task. The build after that first task
 // fails for want of a main function, and the worker that adds one is stopped
 // by the scope check, so no model can pass the task.
-func mainComesLate(defs []TaskDef) []string {
-	first := -1
-	for i, t := range defs {
-		for _, p := range t.FilesTouched {
-			if strings.HasSuffix(p, ".go") && !strings.HasSuffix(p, "_test.go") && !strings.Contains(p, "/") {
-				first = i
-			}
-		}
-		if first >= 0 {
-			break
-		}
-	}
-	if first < 0 {
-		return nil
-	}
-	has := func(t TaskDef) bool {
-		for _, p := range t.FilesTouched {
-			if p == "main.go" {
-				return true
-			}
-		}
-		return false
-	}
-	if has(defs[first]) {
+func MainComesLate(defs []TaskDef) []string {
+	first := slices.IndexFunc(defs, writesRootGo)
+	if first < 0 || slices.Contains(defs[first].FilesTouched, "main.go") {
 		return nil
 	}
 	for _, t := range defs[first+1:] {
-		if has(t) {
+		if slices.Contains(t.FilesTouched, "main.go") {
 			return []string{fmt.Sprintf("task %s is the first to write Go code in the module root but main.go comes later in %s: the build fails until a main function exists, so put main.go (with a minimal main function) in %s and let later tasks extend it", defs[first].Key, t.Key, defs[first].Key)}
 		}
 	}
 	return nil
+}
+
+func writesRootGo(t TaskDef) bool { return slices.ContainsFunc(t.FilesTouched, isRootGo) }
+
+func isRootGo(p string) bool {
+	return strings.HasSuffix(p, ".go") && !strings.HasSuffix(p, "_test.go") && !strings.Contains(p, "/")
 }
 
 // RepairCoverage adds, to the task that builds the requirement, a criterion
