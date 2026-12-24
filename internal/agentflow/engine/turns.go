@@ -31,7 +31,7 @@ func (e *Engine) WaitsItsTurn(ctx context.Context, ef model.Effort) (bool, error
 
 // advanceTurns takes the next step for every effort of a project that waits its turn, oldest first.
 func (e *Engine) advanceTurns(ctx context.Context, p store.Project) error {
-	efforts, err := e.deps.Store.ListEfforts(ctx, p.Slug)
+	efforts, err := e.deps.Store.EffortsHere(ctx, p.Slug)
 	if err != nil {
 		return err
 	}

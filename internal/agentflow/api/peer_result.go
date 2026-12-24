@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -208,19 +207,6 @@ func (a *API) buildPeerResult(ctx context.Context, d store.PeerResultDelegation)
 	proj, err := s.GetProject(ctx, d.Project)
 	if err != nil {
 		return m, "", err
-	}
-	set, err := s.EffectiveSettings(ctx, d.Project)
-	if err != nil {
-		return m, "", err
-	}
-	if _, err := s.ApprovedRevision(ctx, ef.ID, model.DocFRD); err == nil && set.AcceptanceRounds > 0 {
-		evs, err := s.ListLatestEvents(ctx, "effort", strconv.FormatInt(ef.ID, 10), 64)
-		if err != nil {
-			return m, "", err
-		}
-		if !slices.ContainsFunc(evs, func(ev store.Event) bool { return ev.Action == "acceptance.passed" }) {
-			return m, "", nil
-		}
 	}
 	m.Tasks, err = a.peerTaskProofs(ctx, ef.ID)
 	if err != nil {

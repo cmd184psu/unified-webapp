@@ -310,6 +310,11 @@ func (e *Engine) completeEffort(ctx context.Context, proj store.Project, ef mode
 	if !model.AllDone(status) {
 		return e.judgePass(ctx, proj, ef, status)
 	}
+	if received, err := e.deps.Store.BuiltForAnotherNode(ctx, ef.ID); err != nil {
+		return err
+	} else if received {
+		return e.closeEffort(ctx, proj, ef) // the node it came from checks and releases it (M14)
+	}
 	if proj.ReleaseBranch != "" {
 		if ok, err := e.releaseAllowed(ctx, proj.Slug); err != nil || !ok {
 			return err
@@ -327,6 +332,11 @@ func (e *Engine) completeEffort(ctx context.Context, proj store.Project, ef mode
 		// marked the effort complete and run the full cleanup pass.
 		return nil
 	}
+	return e.closeEffort(ctx, proj, ef)
+}
+
+// closeEffort marks an effort complete that has nothing left to release, and clears its folders.
+func (e *Engine) closeEffort(ctx context.Context, proj store.Project, ef model.Effort) error {
 	intWT, err := e.deps.Git.IntegrationPath(proj.Slug, effortName(ef.ID))
 	if err != nil {
 		return err

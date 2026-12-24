@@ -155,7 +155,6 @@ func (n *transferNode) count(q string, args ...any) int64 {
 	return v
 }
 func TestProjectTransferLostAckRestartAndHandback(t *testing.T) {
-	t.Skip("multi-node: parked until AF v0.1 is complete (single node only); fails on dev too, UNIFIED-206")
 	ctx := t.Context()
 	left, right := t.TempDir(), t.TempDir()
 	git := func(repo string, args ...string) string {

@@ -26,7 +26,11 @@ func peerResultPrompt(r store.PeerResult) string {
 func (e *Engine) advancePeerResults(ctx context.Context) (bool, error) {
 	s := e.deps.Store
 	rows, err := s.PendingPeerResults(ctx, 24)
-	if err != nil || len(rows) == 0 {
+	if err != nil {
+		return false, err
+	}
+	returning, err := s.ReturningEfforts(ctx)
+	if err != nil || len(rows)+len(returning) == 0 {
 		return false, err
 	}
 	hold, err := s.ServiceHold(ctx)
@@ -41,7 +45,29 @@ func (e *Engine) advancePeerResults(ctx context.Context) (bool, error) {
 		changed = changed || did
 		errs = append(errs, err)
 	}
+	if canStart {
+		for _, d := range returning {
+			changed = true
+			errs = append(errs, e.takeHome(ctx, d))
+		}
+	}
 	return changed, errors.Join(errs...)
+}
+
+// takeHome makes an effort that another node has built this node's own again and starts it, so that it gets
+// its final check and its release here (M14).
+func (e *Engine) takeHome(ctx context.Context, d store.Delegation) error {
+	proj, err := e.deps.Store.GetProject(ctx, d.Project)
+	if err != nil {
+		return err
+	}
+	if err := e.deps.Store.TakeHome(ctx, d); err != nil {
+		return err
+	}
+	if _, _, err := e.ensureIntegration(ctx, proj, d.Effort); err != nil {
+		return err
+	}
+	return e.runs.Start(ctx, SystemActor, d.Project)
 }
 
 func (e *Engine) advancePeerResult(ctx context.Context, r store.PeerResult, canStart bool) (bool, error) {
@@ -73,10 +99,7 @@ func (e *Engine) advancePeerResult(ctx context.Context, r store.PeerResult, canS
 			if err := e.deps.Git.PeerResultIntegrated(ctx, p.RepoPath, merged.Commit, head); err != nil {
 				return true, s.BlockPeerResult(ctx, r.Delegation, store.PeerResultConflict, e.deps.Clock())
 			}
-			if err := s.CompletePeerResult(ctx, r.Delegation, merged.Commit, e.deps.Clock()); err != nil {
-				return true, err
-			}
-			return true, s.FinishMovedEffort(ctx, r.Delegation)
+			return true, s.CompletePeerResult(ctx, r.Delegation, merged.Commit, e.deps.Clock())
 		}
 		if stage.Outcome == OutcomeDiscarded {
 			if err := e.undoLostMerge(ctx, stage.ID); err != nil {

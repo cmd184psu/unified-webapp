@@ -65,7 +65,6 @@ func approveResultFixture(t *testing.T, s *store.Store, slug string) (model.Effo
 }
 
 func TestPeerTransferResultAutomaticRecovery(t *testing.T) {
-	t.Skip("multi-node: parked until AF v0.1 is complete (single node only); fails on dev too, UNIFIED-206")
 	worker.SetPollIntervalForTest(20 * time.Millisecond)
 	t.Cleanup(func() { worker.SetPollIntervalForTest(5 * time.Second) })
 	ctx := t.Context()
@@ -117,7 +116,7 @@ func TestPeerTransferResultAutomaticRecovery(t *testing.T) {
 	git := owner.api.deps.Git
 	branch, err := git.EnsureIntegrationBranch(ctx, ownerRepo, effortName, base, "")
 	peerTestMust(t, err)
-	wt, err := git.AddIntegrationWorktree(ctx, ownerRepo, "game", effortName, branch)
+	_, err = git.AddIntegrationWorktree(ctx, ownerRepo, "game", effortName, branch)
 	peerTestMust(t, err)
 	_, err = s.UpdateEffort(ctx, "fixture", source.ID, store.EffortPatch{BaseCommit: &base, IntegrationBranch: &branch})
 	peerTestMust(t, err)
@@ -248,8 +247,8 @@ func TestPeerTransferResultAutomaticRecovery(t *testing.T) {
 	})
 	result, err := s.GetPeerResult(ctx, move.ID)
 	peerTestMust(t, err)
-	if result.Commit != commit || accepted.Commit != peerResultTestGit(t, wt.Path, "rev-parse", "HEAD") ||
-		peerResultTestGit(t, wt.Path, "show", "HEAD:game.txt") != "reviewed result" ||
+	if result.Commit != commit || accepted.Commit != peerResultTestGit(t, ownerRepo, "rev-parse", branch) ||
+		peerResultTestGit(t, ownerRepo, "show", branch+":game.txt") != "reviewed result" ||
 		peerResultTestGit(t, ownerRepo, "rev-parse", "HEAD") != base {
 		t.Fatalf("unexpected integration or promotion: %+v", result)
 	}
@@ -272,8 +271,12 @@ func TestPeerTransferResultAutomaticRecovery(t *testing.T) {
 		owner.count("SELECT count(*) FROM attempts WHERE task=?", dependent.ID) != 1 {
 		t.Fatalf("replayed receipt changed a completed workflow: source=%+v mirror=%+v", accepted, mirror)
 	}
-	// An integrated result releases the origin: the source effort completes
-	// and is no longer fenced, so the project can be closed and deleted.
+	// An integrated result brings the effort home, where it gets its final check and completes, so the
+	// project can be closed and deleted.
+	peerResultObserved(t, func() bool {
+		got, err := s.GetEffort(ctx, source.ID)
+		return err == nil && got.Status == model.EffortComplete
+	})
 	if fenced, err := s.TransferFenced(ctx, source.ID); err != nil || fenced {
 		t.Fatalf("integrated result left the source effort fenced: fenced=%v err=%v", fenced, err)
 	}
@@ -500,7 +503,7 @@ func TestPeerResultTwoNodeNativeReplay(t *testing.T) {
 			peerResultObserved(t, func() bool { a, _ := owner.st.ListAttempts(ctx, dependent.ID); return len(a) == 1 })
 			r, err := owner.st.GetPeerResult(ctx, id)
 			peerTestMust(t, err)
-			if r.Commit != resultCommit || r.IntegratedCommit == "" || peerResultTestGit(t, localWT.Path, "show", "HEAD:kept.txt") != "owner diverged" {
+			if r.Commit != resultCommit || r.IntegratedCommit == "" || peerResultTestGit(t, ownerRepo, "show", localBranch+":kept.txt") != "owner diverged" {
 				t.Fatalf("wrong integration: %+v", r)
 			}
 			remote.api.PollPeerResults(ctx)
