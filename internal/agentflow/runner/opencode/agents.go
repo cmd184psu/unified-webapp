@@ -29,7 +29,7 @@ import (
 var agentFS embed.FS
 
 // Roles are the agent roles agentflow ships definitions for (OA1).
-var Roles = []string{"worker", "reviewer", "planner", "architect", "critic", "compiler", "cleanup", "critique", "merger", "coordinator"}
+var Roles = []string{"worker", "reviewer", "planner", "architect", "critic", "compiler", "cleanup", "merger", "coordinator"}
 
 // AgentName is the opencode agent name for a role. The adapter selects it with
 // --agent in B7.

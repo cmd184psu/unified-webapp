@@ -1141,7 +1141,7 @@ func TestReleaseReviewerFallsBackToTheFamilyThatAuthoredFewestTasks(t *testing.T
 	}
 }
 
-// UNIFIED-201: task review and critique judge independence against THIS attempt's worker only. A family
+// UNIFIED-201: task review judges independence against THIS attempt's worker only. A family
 // that was the worker on an earlier attempt is a fine reviewer, and a listed seat of it is chosen ahead of
 // a model lower in the list (kilo).
 func TestTaskReviewPicksAnEarlierWorkerFamilyAheadOfALaterListedModel(t *testing.T) {
@@ -1170,7 +1170,6 @@ func TestTaskReviewPicksAnEarlierWorkerFamilyAheadOfALaterListedModel(t *testing
 	setFamily("bm", "beam", "bm-worker")
 	setFamily("kl", "kilo", "kilo-review")
 	h.candidates("global", "", "reviewer", "ds/ds-review", "kl/kilo-review")
-	h.candidates("global", "", "critique", "ds/ds-review", "kl/kilo-review")
 
 	f := h.dispProject("proj", "any", indep(1))
 	tk := f.tasks[0]
@@ -1184,14 +1183,12 @@ func TestTaskReviewPicksAnEarlierWorkerFamilyAheadOfALaterListedModel(t *testing
 	}
 	p, _ := h.st.GetProject(ctx, f.slug)
 	// Attempt 2: the worker is Beam. A DeepSeek seat reviews it, not kilo.
-	for _, role := range []string{"reviewer", "critique"} {
-		pk, why, err := h.eng.pickBackend(ctx, role, tk, p, "bm", "bm-worker")
-		if err != nil || why != "" {
-			t.Fatalf("%s: pick failed: %q, %v", role, why, err)
-		}
-		if pk.Backend != "ds" || pk.Model != "ds-review" {
-			t.Fatalf("%s: picked %+v, want ds/ds-review ahead of kilo", role, pk)
-		}
+	pk, why, err := h.eng.pickBackend(ctx, "reviewer", tk, p, "bm", "bm-worker")
+	if err != nil || why != "" {
+		t.Fatalf("pick failed: %q, %v", why, err)
+	}
+	if pk.Backend != "ds" || pk.Model != "ds-review" {
+		t.Fatalf("picked %+v, want ds/ds-review ahead of kilo", pk)
 	}
 }
 
@@ -1225,7 +1222,6 @@ func TestReviewerAfterAFamilyAWorkerFamilyBReviewerAttemptCanBeFamilyA(t *testin
 	setFamily("fc", "C", "wc")
 	setFamily("fk", "K", "rk")
 	h.candidates("global", "", "reviewer", "fa/ra", "fb/rb", "fk/rk")
-	h.candidates("global", "", "critique", "fa/ra", "fb/rb", "fk/rk")
 
 	f := h.dispProject("proj", "any", indep(1))
 	tk := f.tasks[0]
@@ -1245,10 +1241,8 @@ func TestReviewerAfterAFamilyAWorkerFamilyBReviewerAttemptCanBeFamilyA(t *testin
 		}
 		return pk
 	}
-	for _, role := range []string{"reviewer", "critique"} {
-		if pk := pick(role); pk.Model != "ra" {
-			t.Fatalf("%s: %+v, want ra (Family A is first listed and eligible; no preference for the earlier reviewer)", role, pk)
-		}
+	if pk := pick("reviewer"); pk.Model != "ra" {
+		t.Fatalf("%+v, want ra (Family A is first listed and eligible; no preference for the earlier reviewer)", pk)
 	}
 	// A cannot serve now: Family B reviews, not kilo.
 	if err := h.st.RestModelUntil(ctx, "fa", "ra", "test", time.Now().Add(time.Hour), time.Now()); err != nil {

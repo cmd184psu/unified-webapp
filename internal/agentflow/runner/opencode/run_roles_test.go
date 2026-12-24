@@ -14,9 +14,8 @@ import (
 // engine can dispatch through Adapter.Run with a recording stand-in for the
 // opencode binary, and checks that the agent named on its command line is
 // defined in the config Run generated. This is the live path of UNIFIED-125:
-// a critique on Beam (an opencode-routed backend) ran with --agent
-// af-critique while the config defined no such agent, so opencode refused to
-// start and every critique crashed.
+// a stage on Beam (an opencode-routed backend) ran with an --agent
+// the config did not define, so opencode refused to start and the stage crashed.
 func TestRunSelectsAnAgentTheGeneratedConfigDefines(t *testing.T) {
 	for _, role := range model.StageRoles {
 		if engineOnly[role] {

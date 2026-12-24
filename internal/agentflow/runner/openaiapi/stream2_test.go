@@ -67,7 +67,7 @@ func streamFixture(t *testing.T, h http.HandlerFunc, heartbeat time.Duration) (*
 		Heartbeat: heartbeat,
 	}
 	req := runner.Request{
-		Role: "critique", Model: "Beam-test", Workdir: wt, StageDir: stage, PromptPath: pp,
+		Role: "reviewer", Model: "Beam-test", Workdir: wt, StageDir: stage, PromptPath: pp,
 		Backend: runner.Backend{Name: "reflection2", Host: srv.URL + "/openai/v1", APIType: "openai_compatible"},
 		Env:     []string{"AGENTFLOW_KEY_REFLECTION2=" + testKey},
 		OnEvent: func(e runner.Event) {

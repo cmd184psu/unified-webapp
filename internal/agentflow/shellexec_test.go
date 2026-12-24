@@ -44,7 +44,7 @@ func TestShellExecWorkerWritesAndReaderCannot(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(wt, "made.txt")); err != nil {
 		t.Fatalf("worker's file missing: %v", err)
 	}
-	r, rwt := shellFixture(t, "critique")
+	r, rwt := shellFixture(t, "reviewer")
 	_, code, _ := r("echo x > made.txt")
 	if code == 0 {
 		t.Error("a read-only role wrote into the worktree")

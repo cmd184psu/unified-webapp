@@ -11,12 +11,12 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 )
 
-// TestRealHostCritique calls a real OpenAI-compatible host with the critique
+// TestRealHostReviewer calls a real OpenAI-compatible host with the reviewer
 // role: the model has to read a file in the worktree through the read tool and
 // answer with a verdict. It is opt-in (it spends tokens); run it with
 //
-//	AGENTFLOW_REAL_API_HOST=https://api.reflection.ai/openai/v1 AGENTFLOW_REAL_API_MODEL=Beam-1.0-501B-A23B AGENTFLOW_REAL_API_KEY=... go test -run TestRealHostCritique ./internal/agentflow/runner/openaiapi
-func TestRealHostCritique(t *testing.T) {
+//	AGENTFLOW_REAL_API_HOST=https://api.reflection.ai/openai/v1 AGENTFLOW_REAL_API_MODEL=Beam-1.0-501B-A23B AGENTFLOW_REAL_API_KEY=... go test -run TestRealHostReviewer ./internal/agentflow/runner/openaiapi
+func TestRealHostReviewer(t *testing.T) {
 	host, model, key := os.Getenv("AGENTFLOW_REAL_API_HOST"), os.Getenv("AGENTFLOW_REAL_API_MODEL"), os.Getenv("AGENTFLOW_REAL_API_KEY")
 	if host == "" || model == "" || key == "" {
 		t.Skip("AGENTFLOW_REAL_API_HOST, _MODEL and _KEY not set (opt-in)")
@@ -39,14 +39,14 @@ func TestRealHostCritique(t *testing.T) {
 	a := &Adapter{
 		KeyEnv: func(string) string { return "AGENTFLOW_KEY_REAL" },
 		Prompt: func(role string) (string, float64, error) {
-			return "You are the agentflow critique. You cannot edit files.", 0.2, nil
+			return "You are the agentflow reviewer. You cannot edit files.", 0.2, nil
 		},
 	}
 	var used []string
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	res, err := a.Run(ctx, runner.Request{
-		Role: "critique", Model: model, Workdir: wt, StageDir: stage, PromptPath: pp,
+		Role: "reviewer", Model: model, Workdir: wt, StageDir: stage, PromptPath: pp,
 		Backend: runner.Backend{Name: "real", Host: host, APIType: APIType},
 		Env:     []string{"AGENTFLOW_KEY_REAL=" + key},
 		OnEvent: func(e runner.Event) {

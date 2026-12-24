@@ -372,7 +372,7 @@ func scoreEval(layer, target string, raw json.RawMessage) (flagged, caught bool,
 	if len(out.Issues) > 0 {
 		detail += ": " + out.Issues[0].Description
 	}
-	repair := out.Verdict == "repair" && !onlyMinorIssues(out.Issues)
+	repair := reviewNeedsRepair(out)
 	return repair, repair, detail, nil
 }
 

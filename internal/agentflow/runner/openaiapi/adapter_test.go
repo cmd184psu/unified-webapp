@@ -159,7 +159,7 @@ func has(list []string, s string) bool {
 
 func TestRunReturnsTheModelsAnswer(t *testing.T) {
 	f := newFixture(t, text("VERDICT: approve", "stop"))
-	res, err := f.a.Run(context.Background(), f.req("critique", "judge this"))
+	res, err := f.a.Run(context.Background(), f.req("reviewer", "judge this"))
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -180,7 +180,7 @@ func TestRunReturnsTheModelsAnswer(t *testing.T) {
 		t.Errorf("model = %v", r["model"])
 	}
 	msgs := r["messages"].([]any)
-	if msgs[0].(map[string]any)["role"] != "system" || !strings.Contains(msgs[0].(map[string]any)["content"].(string), "ROLE PROMPT critique") {
+	if msgs[0].(map[string]any)["role"] != "system" || !strings.Contains(msgs[0].(map[string]any)["content"].(string), "ROLE PROMPT reviewer") {
 		t.Errorf("first message is not the role prompt: %v", msgs[0])
 	}
 	if msgs[1].(map[string]any)["content"] != "judge this" {
@@ -197,7 +197,7 @@ func TestRunReturnsTheModelsAnswer(t *testing.T) {
 
 func TestKeyNeverReachesEventsOrResult(t *testing.T) {
 	f := newFixture(t, text("echo "+testKey, "stop"))
-	res, err := f.a.Run(context.Background(), f.req("critique", "p"))
+	res, err := f.a.Run(context.Background(), f.req("reviewer", "p"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestToolCallResultsGoBackToTheModel(t *testing.T) {
 		toolCall("c1", "read", `{"path":"notes.txt"}`),
 		text("done", "stop"))
 	f.write("notes.txt", "hello from the worktree")
-	res, err := f.a.Run(context.Background(), f.req("critique", "p"))
+	res, err := f.a.Run(context.Background(), f.req("reviewer", "p"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestToolCallResultsGoBackToTheModel(t *testing.T) {
 }
 
 func TestReadOnlyRolesGetNoWriteTools(t *testing.T) {
-	for _, role := range []string{"critique", "reviewer", "planner", "architect", "critic", "compiler", "coordinator"} {
+	for _, role := range []string{"reviewer", "planner", "architect", "critic", "compiler", "coordinator"} {
 		f := newFixture(t, text("ok", "stop"))
 		if _, err := f.a.Run(context.Background(), f.req(role, "p")); err != nil {
 			t.Fatal(err)
@@ -256,7 +256,7 @@ func TestReadOnlyRoleCannotWriteEvenIfItAsks(t *testing.T) {
 	f := newFixture(t,
 		toolCall("c1", "write", `{"path":"x.txt","content":"pwned"}`),
 		text("ok", "stop"))
-	if _, err := f.a.Run(context.Background(), f.req("critique", "p")); err != nil {
+	if _, err := f.a.Run(context.Background(), f.req("reviewer", "p")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(f.wt, "x.txt")); err == nil {
@@ -363,7 +363,7 @@ func TestListGrepGlob(t *testing.T) {
 		text("done", "stop"))
 	f.write("a.txt", "a needle here\nnothing")
 	f.write("pkg/b.go", "package b")
-	if _, err := f.a.Run(context.Background(), f.req("critique", "p")); err != nil {
+	if _, err := f.a.Run(context.Background(), f.req("reviewer", "p")); err != nil {
 		t.Fatal(err)
 	}
 	got := f.toolMessages(3)
@@ -446,7 +446,7 @@ func TestBashRefusesSearchesOutsideTheRepository(t *testing.T) {
 
 func TestReadOnlyRolesHaveNoBashWithoutSandboxHook(t *testing.T) {
 	f := newFixture(t, text("ok", "stop"))
-	if _, err := f.a.Run(context.Background(), f.req("critique", "p")); err != nil {
+	if _, err := f.a.Run(context.Background(), f.req("reviewer", "p")); err != nil {
 		t.Fatal(err)
 	}
 	if has(toolNames(f.s.reqs[0]), "bash") {
@@ -472,7 +472,7 @@ func TestErrorClasses(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t, c.reply)
-			res, err := f.a.Run(context.Background(), f.req("critique", "p"))
+			res, err := f.a.Run(context.Background(), f.req("reviewer", "p"))
 			var re *runner.Error
 			if !errors.As(err, &re) || re.Class != c.want {
 				t.Fatalf("err = %v, want class %s", err, c.want)
@@ -492,7 +492,7 @@ func TestErrorClasses(t *testing.T) {
 
 func TestUnreachableHostIsClassified(t *testing.T) {
 	f := newFixture(t)
-	req := f.req("critique", "p")
+	req := f.req("reviewer", "p")
 	f.srv.Close()
 	_, err := f.a.Run(context.Background(), req)
 	var re *runner.Error
@@ -505,7 +505,7 @@ func TestReasoningOnlyReplyIsIncomplete(t *testing.T) {
 	b, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"index": 0, "finish_reason": "stop",
 		"message": map[string]any{"role": "assistant", "content": nil, "reasoning_content": "thinking..."}}}})
 	f := newFixture(t, reply{200, string(b)})
-	res, err := f.a.Run(context.Background(), f.req("critique", "p"))
+	res, err := f.a.Run(context.Background(), f.req("reviewer", "p"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -521,7 +521,7 @@ func TestTurnLimitStopsARunawayLoop(t *testing.T) {
 	}
 	f := newFixture(t, rs...)
 	f.a.MaxTurns = 3
-	_, err := f.a.Run(context.Background(), f.req("critique", "p"))
+	_, err := f.a.Run(context.Background(), f.req("reviewer", "p"))
 	var re *runner.Error
 	if !errors.As(err, &re) || re.Class != runner.ErrTimeout {
 		t.Fatalf("err = %v, want a timeout-class turn limit", err)
@@ -535,7 +535,7 @@ func TestCancelledContextIsNotAFailure(t *testing.T) {
 	f := newFixture(t, text("x", "stop"))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := f.a.Run(ctx, f.req("critique", "p"))
+	_, err := f.a.Run(ctx, f.req("reviewer", "p"))
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
@@ -543,11 +543,11 @@ func TestCancelledContextIsNotAFailure(t *testing.T) {
 
 func TestFollowUpContinuesTheSession(t *testing.T) {
 	f := newFixture(t, text("first", "stop"), text("second", "stop"))
-	res, err := f.a.Run(context.Background(), f.req("critique", "question one"))
+	res, err := f.a.Run(context.Background(), f.req("reviewer", "question one"))
 	if err != nil || res.SessionID == "" {
 		t.Fatalf("first run: %v, session %q", err, res.SessionID)
 	}
-	req := f.req("critique", "fix your format")
+	req := f.req("reviewer", "fix your format")
 	req.SessionID = res.SessionID
 	if _, err := f.a.Run(context.Background(), req); err != nil {
 		t.Fatal(err)
@@ -568,7 +568,7 @@ func TestFollowUpContinuesTheSession(t *testing.T) {
 
 func TestRequestAsksForTheRolesTemperature(t *testing.T) {
 	f := newFixture(t, text("ok", "stop"))
-	if _, err := f.a.Run(context.Background(), f.req("critique", "p")); err != nil {
+	if _, err := f.a.Run(context.Background(), f.req("reviewer", "p")); err != nil {
 		t.Fatal(err)
 	}
 	if f.s.reqs[0]["temperature"] != 0.2 {
@@ -590,7 +590,7 @@ func TestReasoningContentIsSentBackWithTheAssistantMessage(t *testing.T) {
 		"message": map[string]any{"role": "assistant", "content": nil, "reasoning_content": "I should list first.",
 			"tool_calls": []any{map[string]any{"id": "c1", "type": "function", "function": map[string]any{"name": "list", "arguments": `{"path":"."}`}}}}}}})
 	f := newFixture(t, reply{200, string(b)}, text("done", "stop"))
-	if _, err := f.a.Run(context.Background(), f.req("critique", "p")); err != nil {
+	if _, err := f.a.Run(context.Background(), f.req("reviewer", "p")); err != nil {
 		t.Fatal(err)
 	}
 	var found bool
@@ -611,7 +611,7 @@ func TestReasoningContentIsSentBackWithTheAssistantMessage(t *testing.T) {
 // An ollama host is called at <host>/v1 and needs no key.
 func TestOllamaBackendUsesTheV1EndpointWithoutAKey(t *testing.T) {
 	f := newFixture(t, text("ok", "stop"))
-	req := f.req("critique", "p")
+	req := f.req("reviewer", "p")
 	req.Backend = runner.Backend{Name: "local", Host: f.srv.URL, APIType: "ollama"}
 	req.Env = nil
 	if _, err := f.a.Run(context.Background(), req); err != nil {
@@ -768,7 +768,7 @@ func TestStreamUnsupportedFallsBack(t *testing.T) {
 // entered as .../api/v1/chat/completions); the path is not appended twice.
 func TestHostThatAlreadyNamesTheEndpointIsUsedAsIs(t *testing.T) {
 	f := newFixture(t, text("ok", "stop"))
-	req := f.req("critique", "p")
+	req := f.req("reviewer", "p")
 	req.Backend.Host = f.srv.URL + "/api/v1/chat/completions/"
 	if _, err := f.a.Run(context.Background(), req); err != nil {
 		t.Fatal(err)

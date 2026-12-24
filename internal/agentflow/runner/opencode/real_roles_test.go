@@ -17,9 +17,9 @@ import (
 // per stage role the engine can dispatch, against a local stub model server (an
 // Ollama-shaped backend, the same kind of host a Beam backend presents), and
 // requires each run to start and return the stub's answer. This is the
-// integration test for UNIFIED-125: a critique on an opencode-routed backend
-// crashed because opencode refused to start with --agent af-critique when the
-// generated config defined no such agent. It is opt-in like
+// integration test for UNIFIED-125: a stage on an opencode-routed backend
+// crashed because opencode refused to start with an --agent the generated config
+// did not define. It is opt-in like
 // TestRealOpencodeAgainstStub; run it with
 //
 //	AGENTFLOW_REAL_OPENCODE=$HOME/.opencode/bin/opencode go test -run TestRealOpencodeRunsEveryDispatchableRole ./internal/agentflow/runner/opencode

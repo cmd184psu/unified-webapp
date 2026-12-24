@@ -751,7 +751,7 @@ func mergePayloadLinesAdded(st model.Stage) (int, bool) {
 }
 
 // countAddedLines counts a unified diff's added lines: the "+" lines that are
-// not the "+++" file header, the same measure shouldCritique uses.
+// not the "+++" file header.
 func countAddedLines(diff string) int {
 	added := 0
 	for _, line := range strings.Split(diff, "\n") {

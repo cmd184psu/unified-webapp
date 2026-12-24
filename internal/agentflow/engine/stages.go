@@ -245,7 +245,7 @@ func roleTimeout(set store.Settings, role string) time.Duration {
 	switch role {
 	case "worker", "cleanup":
 		return set.WorkerTimeout
-	case "reviewer", "critique":
+	case "reviewer":
 		return set.ReviewTimeout
 	case "verify":
 		return set.VerifyTimeout
@@ -300,7 +300,7 @@ func (e *Engine) buildStagePrompt(ctx context.Context, st model.Stage, project s
 		}
 		return strings.ReplaceAll(text, "{{STANDARDS}}", standards), nil
 	}
-	if st.Role == "reviewer" || st.Role == "critique" {
+	if st.Role == "reviewer" {
 		ev, err := e.reviewEvidence(ctx, st.Attempt)
 		if err != nil {
 			return "", err
@@ -331,14 +331,14 @@ func (e *Engine) buildStagePrompt(ctx context.Context, st model.Stage, project s
 	}
 	var b strings.Builder
 	repair := att.Kind == model.AttemptRepair && (st.Role == "worker" || st.Role == "reviewer")
-	if st.Role == "reviewer" || st.Role == "critique" {
+	if st.Role == "reviewer" {
 		text = strings.ReplaceAll(text, "{{TASK_JSON}}", reviewTaskJSON(task, repair))
 	}
 	b.WriteString(text)
 	if !repair {
 		writeTaskRequirements(&b, task)
 	}
-	if st.Role == "worker" || st.Role == "reviewer" || st.Role == "critique" {
+	if st.Role == "worker" || st.Role == "reviewer" {
 		b.WriteString(e.frdSection(ctx, task))
 		dod, err := e.dodSection(ctx, st.Role, project, att)
 		if err != nil {
@@ -346,7 +346,7 @@ func (e *Engine) buildStagePrompt(ctx context.Context, st model.Stage, project s
 		}
 		b.WriteString(dod)
 	}
-	if st.Role == "reviewer" || st.Role == "critique" {
+	if st.Role == "reviewer" {
 		b.WriteString(e.reviewFiles(ctx, att, task, listFiles))
 		stages, err := e.earlierStages(ctx, att, st.ID)
 		if err != nil {
@@ -358,24 +358,6 @@ func (e *Engine) buildStagePrompt(ctx context.Context, st model.Stage, project s
 			}
 			if fig := e.sizeOutlierFigure(ctx, att, task); fig != "" {
 				b.WriteString(fig)
-			}
-		}
-		for _, cs := range stages {
-			if p := critiqueRepairPrompt(cs); p != "" {
-				fmt.Fprintf(&b, "\n\n## Critique repair prompt\n\n%s\n", p)
-			}
-		}
-	}
-	if st.Role == "worker" {
-		// D8: a worker repair stage submitted straight after a critique carries
-		// the critique's repair prompt, so the findings reach the worker.
-		stages, err := e.earlierStages(ctx, att, st.ID)
-		if err != nil {
-			return "", err
-		}
-		if n := len(stages); n > 0 && stages[n-1].Role == "critique" {
-			if p := critiqueRepairPrompt(stages[n-1]); p != "" {
-				fmt.Fprintf(&b, "\n\n## Critique repair prompt\n\n%s\n", p)
 			}
 		}
 	}
@@ -430,8 +412,7 @@ func (e *Engine) buildStagePrompt(ctx context.Context, st model.Stage, project s
 }
 
 // earlierStages returns every stage of the task's attempts before stage id, in
-// stage order. It reads attempts before this one too, so a repair attempt that
-// a critique opened still sees that critique. An id of 0, used while a stage's
+// stage order, those of the attempts before this one included. An id of 0, used while a stage's
 // prompt is hashed before its row exists, means every stage.
 func (e *Engine) earlierStages(ctx context.Context, att model.Attempt, id int64) ([]model.Stage, error) {
 	atts, err := e.deps.Store.ListAttempts(ctx, att.Task)
@@ -451,15 +432,6 @@ func (e *Engine) earlierStages(ctx context.Context, att model.Attempt, id int64)
 		}
 	}
 	return out, nil
-}
-
-// critiqueRepairPrompt returns the repair prompt a parsed critique stage asked
-// the worker to apply, or empty when the stage is not a critique with one.
-func critiqueRepairPrompt(st model.Stage) string {
-	if st.Role != "critique" || len(st.Parsed) == 0 {
-		return ""
-	}
-	return critiqueRepairText(st.Parsed)
 }
 
 // cutSection removes the "## " section whose heading starts with heading, up to the next one.

@@ -113,18 +113,16 @@ func isStall(re *runner.Error) bool {
 	return re != nil && strings.HasPrefix(re.Msg, "stalled:")
 }
 
-// onlyMinorIssues reports whether the review lists issues and every one is
-// minor. A repair with no issues listed is not minor: it keeps its repair.
-func onlyMinorIssues(issues []schema.Issue) bool {
-	if len(issues) == 0 {
-		return false
-	}
-	for _, i := range issues {
+// reviewNeedsRepair says whether a work review sends the work back (K4). What it found decides: any
+// issue that is not minor, whatever the verdict word says. A review that lists no issue at all is taken
+// at its word, and one with only minor issues goes on.
+func reviewNeedsRepair(r schema.ReviewOut) bool {
+	for _, i := range r.Issues {
 		if i.Severity != "minor" {
-			return false
+			return true
 		}
 	}
-	return true
+	return len(r.Issues) == 0 && r.Verdict == "repair"
 }
 
 // parseFinal extracts and validates the role's final message; deliberate
@@ -152,24 +150,9 @@ func parseFinal(role, final string, deliberate bool) (json.RawMessage, string, e
 		switch {
 		case r.Blocked != "":
 			return raw, OutcomeBlocked, nil
-		case r.Verdict == "repair" && !onlyMinorIssues(r.Issues):
+		case reviewNeedsRepair(r):
 			return raw, OutcomeRepair, nil
 		}
-	case "critique":
-		r, err := schema.Parse[schema.ReviewOut](raw)
-		if err != nil {
-			return nil, "", err
-		}
-		switch {
-		case r.Blocked != "":
-			return raw, OutcomeBlocked, nil
-		case r.Verdict == "repair":
-			return raw, OutcomeRepair, nil
-		}
-		// A repair whose issues are all minor passes: the reviewer prompt
-		// already says style and wording are never a reason to repair alone,
-		// and a model that inflates a nit into a repair costs a full worker
-		// cycle. The notes stay in the stored review.
 	case "planner":
 		_, err = schema.ParsePlan(raw, deliberate)
 	case "architect", "critic":

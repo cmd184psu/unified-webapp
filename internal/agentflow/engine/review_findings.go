@@ -12,14 +12,14 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 )
 
-// criticFindingsFile is where the temporary save_critic_findings option keeps each critique's issues.
-const criticFindingsFile = "critic-findings.jsonl"
+// reviewFindingsFile is where the temporary save_critic_findings option keeps each work review's issues.
+const reviewFindingsFile = "critic-findings.jsonl"
 
-// saveCriticFindings is the temporary save_critic_findings option (owner, 2026-12-21). While it is on,
-// a finished critique appends one line with its issues, so the recurring minor findings can be studied:
+// saveReviewFindings is the temporary save_critic_findings option (owner, 2026-12-21; D1). While it is on,
+// a finished work review appends one line with its issues, so the recurring minor findings can be studied:
 // a finished or abandoned effort's rows are deleted, and nothing else keeps them. Best effort: a failure
 // here never affects the attempt. A stage is written once, even when the chain is advanced again.
-func (e *Engine) saveCriticFindings(ctx context.Context, taskKey string, last model.Stage) {
+func (e *Engine) saveReviewFindings(ctx context.Context, taskKey string, last model.Stage) {
 	if e.deps.DataDir == "" || len(last.Parsed) == 0 {
 		return
 	}
@@ -40,7 +40,7 @@ func (e *Engine) saveCriticFindings(ctx context.Context, taskKey string, last mo
 	if err != nil {
 		return
 	}
-	path := filepath.Join(e.deps.DataDir, criticFindingsFile)
+	path := filepath.Join(e.deps.DataDir, reviewFindingsFile)
 	if old, err := os.ReadFile(path); err == nil && bytes.Contains(old, []byte(fmt.Sprintf(`"stage":%d,`, last.ID))) {
 		return
 	}

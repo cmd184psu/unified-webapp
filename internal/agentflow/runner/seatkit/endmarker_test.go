@@ -14,7 +14,7 @@ func TestCheckWordInsideOutputIsTakenOut(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		final, err := Final("critique", r)
+		final, err := Final("critic", r)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}

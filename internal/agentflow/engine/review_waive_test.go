@@ -35,13 +35,11 @@ func TestAcceptWithoutReviewMergesTheAttempt(t *testing.T) {
 	t.Cleanup(h.eng.Close)
 	// The reviewer candidate is resting from the start: the MB6 worker gate only
 	// needs a reviewer that could serve (ignoring capacity), so the worker,
-	// verify and critique still run, while the review-time pick finds nobody.
+	// and verify still run, while the review-time pick finds nobody.
 	h.addBackend("gpu", 2, false, false, "m1")
-	h.addBackend("cpu", 1, false, false, "n1")
 	h.addBackend("rev", 1, false, false, "m2")
 	h.candidates("global", "", "worker", "gpu/m1")
 	h.candidates("global", "", "reviewer", "rev/m2")
-	h.candidates("global", "", "critique", "cpu/n1")
 
 	ctx := context.Background()
 	slug := "proj"
@@ -74,7 +72,6 @@ func TestAcceptWithoutReviewMergesTheAttempt(t *testing.T) {
 		f.Close()
 		return nil
 	}})
-	h.fake.Script("critique", runner.Step{Reply: `{"verdict":"pass","summary":"ok","issues":[]}`})
 
 	if err := h.st.RestModelUntil(ctx, "rev", "m2", "test", time.Now().Add(time.Hour), time.Now()); err != nil {
 		t.Fatal(err)

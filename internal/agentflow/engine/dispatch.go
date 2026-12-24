@@ -605,13 +605,9 @@ func (e *Engine) pickBackend(ctx context.Context, role string, t model.Task, p s
 	}
 	var pk Pick
 	var reason string
-	if role == "reviewer" || role == "critique" {
+	if role == "reviewer" {
 		wb, wm := resolveWorkerArgs(v, workerArgs...)
-		if role == "reviewer" {
-			pk, reason = reviewerFor(v, p, wb, wm, true)
-		} else {
-			pk, reason = critiqueFor(v, p, wb, wm, true)
-		}
+		pk, reason = reviewerFor(v, p, wb, wm, true)
 	} else {
 		var reasons []string
 		for _, c := range v.candidates(role, p.Slug) {
@@ -730,51 +726,6 @@ func reviewerPickImpl(v *view, p store.Project, workerBackend, workerModel strin
 		return Pick{Backend: c.Backend, Model: c.Model}, ""
 	}
 	return Pick{}, noEligible("reviewer", reasons)
-}
-
-// critiqueFor walks the critique candidates, requiring a different model family
-// than the worker (FR8).
-func critiqueFor(v *view, p store.Project, workerBackend, workerModel string, needSlot bool) (Pick, string) {
-	cands := v.candidates("critique", p.Slug)
-	fams := v.families
-	if fams == nil {
-		if v.Families != nil {
-			fams = v.Families
-		} else {
-			empty := model.Families{}
-			fams = &empty
-		}
-	}
-	if workerBackend == "" && workerModel != "" {
-		for _, b := range v.snap.Backends {
-			for _, m := range b.Models {
-				if m.Model == workerModel {
-					workerBackend = b.Name
-					break
-				}
-			}
-			if workerBackend != "" {
-				break
-			}
-		}
-	}
-	workerFamily := ""
-	if workerModel != "" {
-		workerFamily = fams.Of(workerBackend, workerModel)
-	}
-	var reasons []string
-	for _, c := range cands {
-		if why := skipReason(v, p, c, needSlot); why != "" {
-			reasons = append(reasons, why)
-			continue
-		}
-		if workerFamily != "" && fams.Of(c.Backend, c.Model) == workerFamily {
-			reasons = append(reasons, fmt.Sprintf("critique model %s is the same family as the worker", c.Model))
-			continue
-		}
-		return Pick{Backend: c.Backend, Model: c.Model}, ""
-	}
-	return Pick{}, noEligible("critique", reasons)
 }
 
 func skipReviewer(v *view, p store.Project, c store.Candidate, workerModel string, needSlot, notWeaker bool) string {

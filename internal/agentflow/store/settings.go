@@ -40,7 +40,7 @@ type Settings struct {
 	// (stage homes, worktrees, branches, baselines, old logs, an abandoned or finished effort's records) and
 	// the queue seats record a full trace of what was typed and shown. Normal operation keeps nothing.
 	DebugMode bool
-	// SaveCriticFindings is a TEMPORARY option (owner, 2026-12-21): while on, every finished critique
+	// SaveCriticFindings is a TEMPORARY option (owner, 2026-12-21): while on, every finished work review
 	// appends its issues to critic-findings.jsonl in the data directory, so the recurring minor
 	// findings can be studied. A finished effort's rows are deleted, so nothing else keeps them.
 	// Default off; remove it once the study is done.

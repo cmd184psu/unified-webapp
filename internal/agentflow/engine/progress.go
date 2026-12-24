@@ -130,11 +130,6 @@ func (e *Engine) WorkerContext(ctx context.Context, project string, attemptID in
 			if r, err := schema.Parse[schema.ReviewOut](st.Parsed); err == nil {
 				writeReview(&b, r)
 			}
-		case st.Role == "critique" && st.Outcome == OutcomeRepair:
-			if r, err := schema.Parse[schema.ReviewOut](st.Parsed); err == nil {
-				b.WriteString("\n### Critique findings\n\n")
-				writeReview(&b, r)
-			}
 		case st.Role == "worker" && st.Outcome == OutcomeBlocked && prev.Fingerprint == string(FailBlocked):
 			b.WriteString("\n### The previous worker said it was blocked\n\n" + clip(st.RawOutput, maxEntryDetail) +
 				"\n\nThat may be a mistake: a model can name a file that does not exist or misread the task. Check the files the task names yourself and do the work. Report blocked only if you truly cannot go on.\n")
@@ -183,6 +178,9 @@ func writeReview(b *strings.Builder, r schema.ReviewOut) {
 			loc = fmt.Sprintf("%s:%d", is.File, is.Line)
 		}
 		fmt.Fprintf(b, "- [%s] %s %s\n", is.Severity, loc, is.Description)
+	}
+	if strings.TrimSpace(r.RepairPrompt) == "" {
+		return
 	}
 	b.WriteString("\n### Repair proposal from the previous review\n\n")
 	b.WriteString("> " + strings.ReplaceAll(r.RepairPrompt, "\n", "\n> ") + "\n")

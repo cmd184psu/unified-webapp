@@ -11,8 +11,8 @@ import (
 var engineOnly = map[string]bool{"verify": true, "merge": true}
 
 // TestEveryDispatchableRoleHasAnAgent guards the regression behind UNIFIED-125:
-// the engine added the "critique" stage role, the adapter had no af-critique
-// agent, and every critique on an opencode-routed backend (Beam, any
+// the engine added a stage role, the adapter had no agent for it, and every
+// such stage on an opencode-routed backend (Beam, any
 // openai_compatible backend) crashed. A role the engine can dispatch to an LLM
 // backend must have an agent definition.
 func TestEveryDispatchableRoleHasAnAgent(t *testing.T) {
