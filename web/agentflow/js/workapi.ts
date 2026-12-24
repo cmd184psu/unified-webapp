@@ -255,9 +255,11 @@ export interface HomesView {
 }
 
 export interface SignIn {
-  state: 'waiting' | 'signed_in' | 'failed' | 'none';
+  state: 'waiting' | 'signed_in' | 'in_use' | 'failed' | 'none';
   url?: string;
   email?: string;
+  /** The node that uses the account already, for in_use. */
+  node?: string;
 }
 
 /** RoleSource is a model, or the seat pool, that a role can be given to. */

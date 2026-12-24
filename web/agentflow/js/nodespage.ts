@@ -205,10 +205,10 @@ async function addNode(): Promise<void> {
   const name = await promptDialog('What is the other computer called?', { title: 'Add a node', confirmLabel: 'Get a code' });
   if (!name) return;
   await workApi.useNodes();
-  const { code, a_url } = await api.invitePeer(name.trim());
+  const { code } = await api.invitePeer(name.trim());
   new Dialog(`Add ${name}`, h('div', {},
     h('p', { text: `Start AF on ${name}, open its Nodes page and press "Join with a code". Then type in:` }),
-    h('p', {}, 'Address: ', h('code', { text: a_url })), h('p', {}, 'Code: ', h('code', { text: code })), dialogButtons()));
+    h('p', {}, 'Address: ', h('code', { text: window.location.origin })), h('p', {}, 'Code: ', h('code', { text: code })), dialogButtons()));
 }
 
 /** isPrivate says whether what two nodes tell each other cannot be read on the way. */

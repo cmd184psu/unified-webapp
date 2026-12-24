@@ -54,7 +54,7 @@ func (a *API) followOrders(ctx context.Context, self cluster.Self, orders cluste
 	acted, errs := false, []error{}
 	for _, name := range orders.GiveUp {
 		home, _ := cluster.HomeNamed(self.Homes, name)
-		errs = append(errs, a.leaveHome(ctx, seatsOf(seats, name), self.Lost || home.Now))
+		errs = append(errs, a.keepAccount(ctx, name, seatsOf(seats, name)), a.leaveHome(ctx, seatsOf(seats, name), self.Lost || home.Now))
 	}
 	for _, h := range self.Homes {
 		mine := h.Node == self.Name && h.Holder == self.Name && !self.Lost

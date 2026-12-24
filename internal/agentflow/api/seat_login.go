@@ -12,12 +12,13 @@ import (
 )
 
 // SeatLogin is where a seat's sign-in stands: "waiting" (the URL to open is in URL), "signed_in"
-// (Email says as whom), "failed" (the login program ended without signing in) or "none" (no
+// (Email says as whom), "in_use" (Node uses that account already, so the seats here are closed), "failed" (the login program ended without signing in) or "none" (no
 // login is in progress).
 type SeatLogin struct {
 	State string `json:"state"`
 	URL   string `json:"url,omitempty"`
 	Email string `json:"email,omitempty"`
+	Node  string `json:"node,omitempty"`
 }
 
 // loginSession is the name of the terminal session that runs a seat's login.
@@ -72,8 +73,7 @@ func (m *SeatManager) Login(ctx context.Context, callsign string, poll bool) (Se
 		screen, _ := mx.Capture(ctx, name, 50)
 		if strings.Contains(screen, "Logged in as") {
 			_ = mx.Kill(ctx, name)
-			email, _ := m.seatAccount(ctx, s.Callsign)
-			return SeatLogin{State: "signed_in", Email: email}, nil
+			return m.signedIn(ctx, s.Callsign)
 		}
 		if dead, _ := mx.Dead(ctx, name); dead {
 			_ = mx.Kill(ctx, name)

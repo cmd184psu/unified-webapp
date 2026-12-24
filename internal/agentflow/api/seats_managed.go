@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -615,42 +614,9 @@ func (m *SeatManager) Start(ctx context.Context, args ...interface{}) (ManagedSe
 	if err != nil {
 		return ManagedSeat{}, err
 	}
-	// Guard: refuse to start a seat whose account is already live on another node
-	// (a paired peer). Seats on the same node may share one login and home.
-	email, _ := m.seatAccount(ctx, callsign)
-	if strings.TrimSpace(email) != "" {
-		// Peers: a paired peer holding the same account. Skip entirely when PeerKeyFunc is nil.
-		if m.PeerKeyFunc != nil {
-			peers, err := m.Store.ListPeers(ctx)
-			if err != nil {
-				return ManagedSeat{}, fmt.Errorf("cannot list peers: %w", err)
-			}
-			for _, p := range peers {
-				if !p.Enabled {
-					continue
-				}
-				key, kerr := m.peerKey(p.Name, ctx)
-				if kerr != nil {
-					// A key-function configuration error is not force-bypassable;
-					// only network unreachability is.
-					return ManagedSeat{}, fmt.Errorf("your paid account is in use elsewhere: peer %s unreachable", p.Name)
-				}
-				client := newPeerClient(p, 15*time.Second)
-				var out peerSeatListResponse
-				url := peerURL(p, "/api/peer/seats")
-				if err := client.Do(ctx, http.MethodGet, url, key, p.HostHeader, nil, &out); err != nil {
-					if !force {
-						return ManagedSeat{}, fmt.Errorf("your paid account is in use elsewhere: peer %s unreachable", p.Name)
-					}
-					continue
-				}
-				for _, ps := range out.Seats {
-					if strings.EqualFold(strings.TrimSpace(ps.AccountEmail), email) && ps.Running {
-						return ManagedSeat{}, fmt.Errorf("your paid account is in use elsewhere: seat %s on node %s holds it", ps.Callsign, p.Name)
-					}
-				}
-			}
-		}
+	account, _ := m.seatAccount(ctx, callsign)
+	if err := m.accountFree(ctx, account, force); err != nil {
+		return ManagedSeat{}, err
 	}
 
 	s.Node = node

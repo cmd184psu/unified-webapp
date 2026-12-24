@@ -59,8 +59,19 @@ export class SignInDialog {
       this.done();
       return;
     }
-    this.note.textContent = now.state === 'waiting' ? 'Waiting for you to sign in…' : 'The sign-in ended without an account. Close this and try again.';
+    this.note.textContent = signInNote(now, this.home.account);
+    if (now.state === 'waiting') return;
+    this.stop();
+    this.done();
   }
+}
+
+/** signInNote says how a sign-in stands that has not succeeded. */
+export function signInNote(now: SignIn, account: string): string {
+  if (now.state === 'waiting') return 'Waiting for you to sign in…';
+  if (now.state !== 'in_use') return 'The sign-in ended without an account. Close this and try again.';
+  const right = account && account !== now.email ? account : 'another account';
+  return `${now.email} is already used on ${now.node}. One account on two computers can get it closed, so the seats here stay closed. Close this, and sign in again as ${right}.`;
 }
 
 function askAgain(dialog: SignInDialog): void {
