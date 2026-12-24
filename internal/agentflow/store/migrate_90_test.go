@@ -31,6 +31,7 @@ func TestMigration90(t *testing.T) {
 			('global', '', 'compiler', 0, 'b', 'm'), ('global', '', 'critique', 0, 'b', 'm'), ('global', '', 'resolver', 0, 'b', 'm'),
 			('global', '', 'reviewer', 0, 'b', 'm')`,
 		`INSERT INTO projects (slug, repo_path, model_scope, created, updated) VALUES ('p', '/r', 'local', 1, 1)`,
+		`INSERT INTO project_limits (project, key, value) VALUES ('p', 'resolver_mode', 'auto'), ('p', 'max_attempts', '4')`,
 		`INSERT INTO efforts (project, title, status, created, updated) VALUES ('p', 'e', 'plan_ready', 1, 1)`,
 		`INSERT INTO queues (effort, revision, hash, status) VALUES (1, 1, 'h', 'approved')`,
 		`INSERT INTO tasks (queue, task_key, title, prompt, acceptance_json, files_touched_json) VALUES (1, 'T1', 't', 'p', '[]', '[]')`,
@@ -49,10 +50,12 @@ func TestMigration90(t *testing.T) {
 	}
 	defer s.Close()
 	for query, want := range map[string]string{
-		`SELECT group_concat(role) FROM (SELECT role FROM role_candidates ORDER BY role)`: "plan_reviewer,planner,reviewer",
-		`SELECT status FROM efforts`:                                     "draft",
-		`SELECT role || ' ' || outcome || ' ' || input_hash FROM stages`: "critique pass h1",
-		`SELECT stage FROM infra_retries`:                                "1",
+		`SELECT group_concat(role) FROM (SELECT role FROM role_candidates ORDER BY role)`:                         "plan_reviewer,planner,reviewer",
+		`SELECT group_concat(key) FROM project_limits`:                                                            "max_attempts",
+		`SELECT count(*) FROM settings WHERE key IN ('resolver_mode', 'auto_budget', 'budget_raise_cap')`:         "0",
+		`SELECT status FROM efforts`:                                                                              "draft",
+		`SELECT role || ' ' || outcome || ' ' || input_hash FROM stages`:                                          "critique pass h1",
+		`SELECT stage FROM infra_retries`:                                                                         "1",
 		`SELECT count(*) FROM sqlite_master WHERE name LIKE 'idx_stages_%' OR name LIKE 'idx_peer_result_%stage'`: "5",
 		`SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'peer_stage_owner'`:                 "1",
 	} {

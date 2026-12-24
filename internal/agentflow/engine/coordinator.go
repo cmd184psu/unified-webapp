@@ -520,8 +520,6 @@ func (e *Engine) applyCoordinatorAction(ctx context.Context, actor string, a sch
 		def.Prompt += fmt.Sprintf("\n\nCOORDINATOR NOTE (%s, %s, for the worker AND the reviewer): %s", actor, e.deps.Clock().Format("01-02 15:04"), a.Note)
 		_, err = e.EditTaskAndResume(ctx, actor, ef.ID, def)
 		return err
-	case "budget":
-		return e.raiseCoordinatorBudget(ctx, actor, a)
 	case "park":
 		_, err := e.Park(ctx, actor, a.Effort, nil, nil)
 		return err
@@ -537,28 +535,6 @@ func (e *Engine) applyCoordinatorAction(ctx context.Context, actor string, a sch
 		return err
 	}
 	return fmt.Errorf("action %q is not one the coordinator may make", a.Kind)
-}
-
-// raiseCoordinatorBudget raises an effort's token budget. It may only go up, and
-// at most double the current limit: a runaway budget is worse than a halted
-// effort.
-func (e *Engine) raiseCoordinatorBudget(ctx context.Context, actor string, a schema.CoordinatorAction) error {
-	ef, err := e.deps.Store.GetEffort(ctx, a.Effort)
-	if err != nil {
-		return err
-	}
-	if ef.BudgetTokens <= 0 {
-		return fmt.Errorf("effort %d has no token budget to raise: %w", a.Effort, store.ErrConflict)
-	}
-	if a.Tokens <= ef.BudgetTokens {
-		return fmt.Errorf("effort %d's budget is %d; a raise must be above it: %w", a.Effort, ef.BudgetTokens, store.ErrConflict)
-	}
-	if a.Tokens > 2*ef.BudgetTokens {
-		return fmt.Errorf("effort %d's budget is %d; at most %d in one raise: %w", a.Effort, ef.BudgetTokens, 2*ef.BudgetTokens, store.ErrConflict)
-	}
-	tokens := a.Tokens
-	_, err = e.deps.Store.UpdateEffort(ctx, actor, a.Effort, store.EffortPatch{BudgetTokens: &tokens})
-	return err
 }
 
 // coordinatorTask finds a task by its project and key in the project's active

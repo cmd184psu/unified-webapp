@@ -19,7 +19,7 @@ func repairWith(n int) string {
 func TestReviewRepairWaivedAfterTheLimit(t *testing.T) {
 	ctx := t.Context()
 	c := newChainRun(t, nil, chainDefs()[:1])
-	c.setLimits(map[string]string{"review_repair_limit": "3", "resolver_mode": "off"})
+	c.setLimits(map[string]string{"review_repair_limit": "3"})
 	steps := []runner.Step{}
 	for i := 0; i < 5; i++ {
 		steps = append(steps, runner.Step{Reply: workerOK, Edit: writeWork})
@@ -44,7 +44,7 @@ func TestReviewRepairWaivedAfterTheLimit(t *testing.T) {
 // With the limit at 0 a repair verdict is never waived.
 func TestReviewRepairNotWaivedWhenTheLimitIsZero(t *testing.T) {
 	c := newChainRun(t, nil, chainDefs()[:1])
-	c.setLimits(map[string]string{"review_repair_limit": "0", "resolver_mode": "off", "stuck_threshold": "5", "max_attempts": "6"})
+	c.setLimits(map[string]string{"review_repair_limit": "0", "stuck_threshold": "5", "max_attempts": "6"})
 	steps := []runner.Step{}
 	for i := 0; i < 6; i++ {
 		steps = append(steps, runner.Step{Reply: workerOK, Edit: writeWork})

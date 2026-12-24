@@ -39,8 +39,7 @@ type QueueInfo struct {
 }
 
 // BudgetView is an effort's usage against its token and time budgets (AT12).
-// State is ok, no_new_tasks (from 90%: in-flight work continues, nothing new
-// starts) or exhausted (from 100%: the run is stopped).
+// State is ok or exhausted (the usage has reached the budget). Neither stops work.
 type BudgetView struct {
 	engine.Budget
 	Fraction float64 `json:"fraction"`
@@ -110,11 +109,8 @@ func (a *API) effortView(ctx context.Context, ef model.Effort) (EffortView, erro
 			return v, err
 		}
 		bv := BudgetView{Budget: b, Fraction: b.Fraction(), State: "ok"}
-		switch {
-		case b.Exhausted():
+		if b.Exhausted() {
 			bv.State = "exhausted"
-		case b.NoNewTasks():
-			bv.State = "no_new_tasks"
 		}
 		v.Budget = &bv
 	}

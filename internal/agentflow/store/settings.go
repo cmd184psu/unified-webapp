@@ -21,9 +21,6 @@ type Settings struct {
 	StuckThreshold  int
 	MaxInfraRetries int
 	PlanMaxRounds   int
-	// PlanReviseLimit stops a planning loop after this many revise rounds on
-	// the same FRD (AF-15); 3 by default.
-	PlanReviseLimit int
 	// ReviewRepairLimit is how many review repairs a task may fail on while its
 	// verify passes before the next repair verdict is recorded as follow-up
 	// findings and the task goes on; 0 never waives a review.
@@ -136,19 +133,9 @@ type Settings struct {
 	// BrowseRoots are the directories the server-side directory picker may
 	// list; an empty stored value means the server user's home directory.
 	BrowseRoots []string
-	// ResolverMode is what the resolver may do with a stuck task (AF-13 item 6): off (the
-	// task goes to the owner as before), advise (its decision is recorded and shown, and the
-	// owner applies it) or auto (the engine applies it and retries). A project may override it.
-	ResolverMode, LintMode string // LintMode: off, warn or enforce (global-only)
-	// AutoAllowFiles allows a task stopped on needs_files to proceed when every requested
-	// path is safe (AF-17).
-	AutoAllowFiles bool
-	// AutoBudget raises an effort's budget automatically when it runs dry with progress (AF-17).
-	AutoBudget bool
+	LintMode    string // off, warn or enforce (global-only)
 	// AutoRetry allows infrastructure failures to retry on the next candidate model (AF-17).
 	AutoRetry bool
-	// AutoApprove approves FRDs/plans/queues automatically under the configured conditions (AF-17).
-	AutoApprove bool
 	// AutoReplan turns a quoted FRD contradiction into a single attention item (AF-17).
 	AutoReplan bool
 	// AutoRisk flags a task automatically when it touches risky code (AF-26):
@@ -161,10 +148,6 @@ type Settings struct {
 	// half of the rule off.
 	RiskyPaths []string
 	RiskyWords []string
-	// BudgetRaisePercent is how much a budget is raised at once (AF-17); default 50.
-	BudgetRaisePercent int
-	// BudgetRaiseCap is how many automatic raises an effort may receive (AF-17); default 3.
-	BudgetRaiseCap int
 	// RulingsFile is the project-relative path to the project's RULINGS.md (the oracle),
 	// e.g. docs/rulings/RULINGS.md. Empty means the oracle is off for this project. It must
 	// be a relative path (not absolute, no ".." components) so it cannot point outside the
@@ -210,9 +193,9 @@ const reviewRepairLimitKey = "review_repair_limit"
 const jobPerAccountLimitKey, jobNodeLimitKey, jobBuildLimitKey = "job_per_account_limit", "job_node_limit", "job_build_limit"
 
 const (
-	ResolverOff, LintOff      = "off", "off"
-	ResolverAdvise, LintWarn  = "advise", "warn"
-	ResolverAuto, LintEnforce = "auto", "enforce"
+	LintOff     = "off"
+	LintWarn    = "warn"
+	LintEnforce = "enforce"
 )
 
 // DefaultRiskyPaths and DefaultRiskyWords are the AF-26 auto-risk rules: the
@@ -234,7 +217,7 @@ var (
 // limitKeys are the settings a project may override.
 var limitKeys = []string{
 	"max_attempts", "stuck_threshold", "max_infra_retries", "plan_max_rounds", "stall_minutes", "acceptance_rounds", "review_panel", "risky_review_panel",
-	"worker_timeout", "review_timeout", "plan_timeout", "verify_timeout", "merger_timeout", "resolver_mode",
+	"worker_timeout", "review_timeout", "plan_timeout", "verify_timeout", "merger_timeout",
 	"cleanup_after_merge", "cleaner_mode", "review_repair_limit",
 	"rulings_file", "rulings_file_area_map",
 }
@@ -295,9 +278,6 @@ func parseSettings(m map[string]string) (Settings, error) {
 		return s, err
 	}
 	if s.PlanMaxRounds, err = validateInt("plan_max_rounds", m["plan_max_rounds"], 1, 50); err != nil {
-		return s, err
-	}
-	if s.PlanReviseLimit, err = validateInt("plan_revise_limit", m["plan_revise_limit"], 1, 50); err != nil {
 		return s, err
 	}
 	rrl := m["review_repair_limit"]
@@ -474,13 +454,6 @@ func parseSettings(m map[string]string) (Settings, error) {
 	if s.BotchatMode != "mirror" && s.BotchatMode != "dispatch" {
 		return s, Invalid("botchat_mode", "must be mirror or dispatch")
 	}
-	s.ResolverMode = strings.TrimSpace(m["resolver_mode"])
-	if s.ResolverMode == "" {
-		s.ResolverMode = ResolverAdvise
-	}
-	if s.ResolverMode != ResolverOff && s.ResolverMode != ResolverAdvise && s.ResolverMode != ResolverAuto {
-		return s, Invalid("resolver_mode", "must be off, advise or auto")
-	}
 	s.LintMode = strings.TrimSpace(m[lintModeKey])
 	if s.LintMode == "" {
 		s.LintMode = LintWarn
@@ -489,11 +462,8 @@ func parseSettings(m map[string]string) (Settings, error) {
 		return s, Invalid(lintModeKey, "must be off, warn or enforce")
 	}
 	for key, dst := range map[string]*bool{
-		"auto_allow_files": &s.AutoAllowFiles,
-		"auto_budget":      &s.AutoBudget,
-		"auto_retry":       &s.AutoRetry,
-		"auto_approve":     &s.AutoApprove,
-		"auto_replan":      &s.AutoReplan,
+		"auto_retry":  &s.AutoRetry,
+		"auto_replan": &s.AutoReplan,
 	} {
 		switch strings.ToLower(strings.TrimSpace(m[key])) {
 		case "", "off", "false", "0", "no":
@@ -506,26 +476,6 @@ func parseSettings(m map[string]string) (Settings, error) {
 	}
 	if strings.TrimSpace(m["auto_retry"]) == "" {
 		s.AutoRetry = true
-	}
-	if s.BudgetRaisePercent, err = validateInt("budget_raise_percent", m["budget_raise_percent"], 1, 500); err != nil {
-		if strings.TrimSpace(m["budget_raise_percent"]) == "" {
-			s.BudgetRaisePercent = 50
-		} else {
-			return s, err
-		}
-	}
-	if strings.TrimSpace(m["budget_raise_percent"]) == "" {
-		s.BudgetRaisePercent = 50
-	}
-	if s.BudgetRaiseCap, err = validateInt("budget_raise_cap", m["budget_raise_cap"], 0, 100); err != nil {
-		if strings.TrimSpace(m["budget_raise_cap"]) == "" {
-			s.BudgetRaiseCap = 3
-		} else {
-			return s, err
-		}
-	}
-	if strings.TrimSpace(m["budget_raise_cap"]) == "" {
-		s.BudgetRaiseCap = 3
 	}
 	if s.VerifySlots, err = validateInt("verify_slots", m["verify_slots"], 1, 64); err != nil {
 		return s, err

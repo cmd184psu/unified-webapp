@@ -4,19 +4,7 @@ import (
 	"context"
 	"testing"
 	"time"
-
-	"cmd184psu/unified-webapp/internal/agentflow/model"
 )
-
-func TestAF20_UnlimitedBudgetIsNeverGated(t *testing.T) {
-	b, err := (&Engine{}).budgetGate(context.Background(), model.Effort{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if b.Set() || b.NoNewTasks() || b.Exhausted() {
-		t.Fatalf("an effort without a budget must never gate: %+v", b)
-	}
-}
 
 func setMetered(t *testing.T, h *harness, name string, metered bool, daily int64) {
 	t.Helper()

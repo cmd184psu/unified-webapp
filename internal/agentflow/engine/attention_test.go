@@ -349,48 +349,7 @@ func TestAttentionCachedFor3Seconds(t *testing.T) {
 	}
 }
 
-func TestBudgetAttentionItem(t *testing.T) {
-	ctx := context.Background()
-	h := newHarness(t)
-	h.start()
-	st := h.st
-	repo := t.TempDir()
-	gitT(t, repo, "init", "-q", "-b", "main")
-	if err := st.CreateProject(ctx, "t", store.Project{Slug: "proj", RepoPath: repo, ModelScope: "any"}); err != nil {
-		t.Fatal(err)
-	}
-	ef, err := st.CreateEffort(ctx, "t", "proj", "e", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	budget := int64(10)
-	if _, err := st.UpdateEffort(ctx, "t", ef.ID, store.EffortPatch{BudgetTokens: &budget}); err != nil {
-		t.Fatal(err)
-	}
-	sg, err := st.CreateStage(ctx, store.StageSpec{Effort: ef.ID, Role: "verify", Backend: "b", Model: "m1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.RecordStageTokens(ctx, sg.ID, 9); err != nil {
-		t.Fatal(err)
-	}
-	items, err := h.eng.Attention(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, it := range items {
-		if it.Kind == "budget_cap" && strings.Contains(it.Message, "token budget") &&
-			strings.Contains(it.Message, "PATCH /api/projects/proj/efforts/") {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("budget attention item missing: %+v", items)
-	}
-}
-
-func TestAttentionBudgetSurvivesStaleGuidanceConflict(t *testing.T) {
+func TestStaleGuidanceConflictIsNotListed(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
 	h.start()
@@ -419,17 +378,6 @@ func TestAttentionBudgetSurvivesStaleGuidanceConflict(t *testing.T) {
 	if _, err := st.ApproveQueue(ctx, "t", ef.ID, q.Hash); err != nil {
 		t.Fatal(err)
 	}
-	budget := int64(10)
-	if _, err := st.UpdateEffort(ctx, "t", ef.ID, store.EffortPatch{BudgetTokens: &budget}); err != nil {
-		t.Fatal(err)
-	}
-	sg, err := st.CreateStage(ctx, store.StageSpec{Effort: ef.ID, Role: "verify", Backend: "b", Model: "m1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.RecordStageTokens(ctx, sg.ID, 9); err != nil {
-		t.Fatal(err)
-	}
 	if err := h.eng.noteEffort(ctx, "t", "guidance.conflict", ef.ID, map[string]string{"task": "T404", "note": "stale"}); err != nil {
 		t.Fatal(err)
 	}
@@ -437,17 +385,10 @@ func TestAttentionBudgetSurvivesStaleGuidanceConflict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	foundBudget := false
 	for _, it := range items {
-		if it.Kind == "budget_cap" && it.Effort == ef.ID && strings.Contains(it.Message, "token budget") {
-			foundBudget = true
-		}
 		if it.Kind == "conflicting_guidance" && it.Task == "T404" {
 			t.Fatalf("stale conflicting_guidance item was added: %+v", it)
 		}
-	}
-	if !foundBudget {
-		t.Fatalf("budget attention item missing after stale guidance conflict: %+v", items)
 	}
 
 	if err := h.eng.noteEffort(ctx, "t", "guidance.conflict", ef.ID, map[string]string{"task": "T1", "note": "current conflict"}); err != nil {
@@ -538,89 +479,5 @@ func TestSeatInUseAttentionNamesTheLogin(t *testing.T) {
 		if it.Kind == "seat_in_use" {
 			t.Fatalf("expired seat_in_use item should be gone: %+v", items)
 		}
-	}
-}
-
-// The budget attention item names the effort, shows how much of the budget is
-// used and which setting to change. It clears when the budget is raised or
-// the effort ends.
-func TestBudgetAttentionItemShowsUsageAndClears(t *testing.T) {
-	ctx := context.Background()
-	h := newHarness(t)
-	h.start()
-	st := h.st
-	repo := t.TempDir()
-	gitT(t, repo, "init", "-q", "-b", "main")
-	if err := st.CreateProject(ctx, "t", store.Project{Slug: "proj", RepoPath: repo, ModelScope: "any"}); err != nil {
-		t.Fatal(err)
-	}
-	ef, err := st.CreateEffort(ctx, "t", "proj", "Budget Effort", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	budget := int64(10)
-	if _, err := st.UpdateEffort(ctx, "t", ef.ID, store.EffortPatch{BudgetTokens: &budget}); err != nil {
-		t.Fatal(err)
-	}
-	sg, err := st.CreateStage(ctx, store.StageSpec{Effort: ef.ID, Role: "verify", Backend: "b", Model: "m1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.RecordStageTokens(ctx, sg.ID, 9); err != nil {
-		t.Fatal(err)
-	}
-	budgetItem := func() *AttentionItem {
-		t.Helper()
-		items, err := h.eng.Attention(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for i := range items {
-			if items[i].Kind == "budget_cap" && items[i].Effort == ef.ID {
-				return &items[i]
-			}
-		}
-		return nil
-	}
-	it := budgetItem()
-	if it == nil {
-		t.Fatalf("budget attention item missing")
-	}
-	if it.Project != "proj" || it.Effort != ef.ID {
-		t.Fatalf("item project/effort = %q/%d, want proj/%d", it.Project, it.Effort, ef.ID)
-	}
-	msg := it.Message
-	if !strings.Contains(msg, fmt.Sprintf("Effort %d", ef.ID)) || !strings.Contains(msg, "Budget Effort") {
-		t.Fatalf("message %q does not name the effort", msg)
-	}
-	if !strings.Contains(msg, "9 of 10 tokens") || !strings.Contains(msg, "90%") {
-		t.Fatalf("message %q does not show how much of the budget is used", msg)
-	}
-	if !strings.Contains(msg, "budget_tokens") {
-		t.Fatalf("message %q does not name the setting to change", msg)
-	}
-
-	// Raising the budget clears the item.
-	higher := int64(100)
-	if _, err := st.UpdateEffort(ctx, "t", ef.ID, store.EffortPatch{BudgetTokens: &higher}); err != nil {
-		t.Fatal(err)
-	}
-	if it := budgetItem(); it != nil {
-		t.Fatalf("budget item still present after the budget was raised: %+v", it)
-	}
-
-	// Exhausting again, then ending the effort, clears the item too.
-	if _, err := st.UpdateEffort(ctx, "t", ef.ID, store.EffortPatch{BudgetTokens: &budget}); err != nil {
-		t.Fatal(err)
-	}
-	if budgetItem() == nil {
-		t.Fatalf("budget item missing after the budget was lowered again")
-	}
-	done := model.EffortComplete
-	if _, err := st.UpdateEffort(ctx, "t", ef.ID, store.EffortPatch{Status: &done}); err != nil {
-		t.Fatal(err)
-	}
-	if it := budgetItem(); it != nil {
-		t.Fatalf("budget item still present after the effort ended: %+v", it)
 	}
 }

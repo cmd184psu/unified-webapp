@@ -650,25 +650,6 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 			}
 		}
 	}
-	// A budget at 90 percent stops dispatch quietly. Say which effort, how
-	// much of the budget is used and which setting raises it. The item is
-	// derived, so it clears when the budget is raised or the effort ends.
-	if b, err := e.EffortBudget(ctx, ef); err == nil && b.NoNewTasks() {
-		var parts, settings []string
-		if b.TokenLimit > 0 && b.Tokens*100 >= b.TokenLimit*90 {
-			parts = append(parts, fmt.Sprintf("token budget at %d%% (%d of %d tokens used)", b.Tokens*100/b.TokenLimit, b.Tokens, b.TokenLimit))
-			settings = append(settings, "budget_tokens")
-		}
-		if b.SecondsLimit > 0 && b.Seconds*100 >= b.SecondsLimit*90 {
-			parts = append(parts, fmt.Sprintf("time budget at %d%% (%d of %d seconds used)", b.Seconds*100/b.SecondsLimit, b.Seconds, b.SecondsLimit))
-			settings = append(settings, "budget_seconds")
-		}
-		if len(parts) == 0 {
-			parts = append(parts, "budget at 90%")
-			settings = append(settings, "budget_tokens", "budget_seconds")
-		}
-		add("budget_cap", "", fmt.Sprintf("Effort %d %q: %s; no new tasks start at 90%%; raise %s via PATCH /api/projects/%s/efforts/%d", ef.ID, ef.Title, strings.Join(parts, " and "), strings.Join(settings, " or "), project, ef.ID), time.Time{})
-	}
 	return out, nil
 }
 

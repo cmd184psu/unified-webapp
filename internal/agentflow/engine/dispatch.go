@@ -314,12 +314,6 @@ func (d *dispatcher) pass(ctx context.Context) error {
 		if d.e.runs.State(p.Slug) != model.RunRunning {
 			continue
 		}
-		// A project whose effort has used up its budget is stopped, not run (AT12).
-		if stopped, err := d.e.enforceBudget(ctx, p.Slug); err != nil {
-			errs = append(errs, fmt.Errorf("project %s: budget: %w", p.Slug, err))
-		} else if stopped {
-			continue
-		}
 		running = append(running, p)
 	}
 	sort.Slice(running, func(i, j int) bool { return running[i].Slug < running[j].Slug })
@@ -365,12 +359,6 @@ func (e *Engine) dispatchOne(ctx context.Context, v *view, p store.Project) (boo
 	}
 	if err != nil {
 		return false, err
-	}
-	// From 90% of a budget no new task attempt starts; the ones in flight go on (AT12).
-	if b, err := e.budgetGate(ctx, ef); err != nil {
-		return false, err
-	} else if b.NoNewTasks() {
-		return false, nil
 	}
 	tasks, err := s.ListTasks(ctx, ef.ID)
 	if errors.Is(err, store.ErrNotFound) {

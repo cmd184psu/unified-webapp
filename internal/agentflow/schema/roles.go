@@ -270,22 +270,20 @@ type CoordinatorOut struct {
 
 // CoordinatorAction is one change the coordinator asks the engine to make.
 type CoordinatorAction struct {
-	// Kind is allow_files, retry, budget, note, park, unpark, approve_queue or
+	// Kind is allow_files, retry, note, park, unpark, approve_queue or
 	// override for one it may make; approve_frd, merge, promote, delete,
 	// set_settings, set_candidates or restart_service is refused.
 	Kind string `json:"kind"`
 	// Project is the project slug and Task the task key, for a task action.
 	Project string `json:"project,omitempty"`
 	Task    string `json:"task,omitempty"`
-	// Effort is the effort id, for an effort action (budget, park, unpark,
+	// Effort is the effort id, for an effort action (park, unpark,
 	// approve_queue).
 	Effort int64 `json:"effort,omitempty"`
 	// Files are the paths to allow (allow_files), repo-relative.
 	Files []string `json:"files,omitempty"`
 	// Clean removes the task's worktree before the retry (retry).
 	Clean bool `json:"clean,omitempty"`
-	// Tokens is the new token budget (budget), which may only go up.
-	Tokens int64 `json:"tokens,omitempty"`
 	// Note is the text appended to the task's prompt (note).
 	Note string `json:"note,omitempty"`
 	// Reason says why, in the words the event log and the owner read.
@@ -357,7 +355,7 @@ func (q CoordinatorQuestion) Label() string {
 }
 
 // coordinatorKinds are the actions the engine applies for the coordinator.
-var coordinatorKinds = []string{"allow_files", "retry", "budget", "note", "park", "unpark", "approve_queue", "override"}
+var coordinatorKinds = []string{"allow_files", "retry", "note", "park", "unpark", "approve_queue", "override"}
 
 // coordinatorRefused are the actions the coordinator may never make: they stay
 // with the owner (AF-19 item 4). A run may still name one, and the engine turns
@@ -409,10 +407,6 @@ func (c *CoordinatorOut) Validate() error {
 		case "note":
 			if err := nonEmpty(fmt.Sprintf("actions[%d].note", i), a.Note); err != nil {
 				return err
-			}
-		case "budget":
-			if a.Effort == 0 || a.Tokens <= 0 {
-				return bad(fmt.Sprintf("actions[%d].tokens", i), "budget needs an effort and a token count")
 			}
 		case "park", "unpark", "approve_queue":
 			if a.Effort == 0 {

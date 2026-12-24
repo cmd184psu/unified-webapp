@@ -178,17 +178,6 @@ func (e *Engine) AutoStartBacklog(ctx context.Context) error {
 		if n >= cap {
 			continue
 		}
-		if ef.BudgetTokens <= 0 && ef.BudgetSeconds <= 0 {
-			continue // a backlog effort without a budget never starts on its own
-		}
-		b, err := e.EffortBudget(ctx, ef)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		if b.Exhausted() {
-			continue
-		}
 		ok, err := e.StartConditionMet(ctx, ef)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("effort %d start condition: %w", ef.ID, err))
@@ -212,7 +201,7 @@ func (e *Engine) AutoStartBacklog(ctx context.Context) error {
 		}
 		if err := e.runs.Start(ctx, SystemActor, p.Slug); err != nil {
 			// Put it back so the next tick can try again; the run controller
-			// may have refused because the service is held or the budget moved.
+			// may have refused because the service is held.
 			_, _ = e.deps.Store.UpdateEffortStatusIf(context.WithoutCancel(ctx), SystemActor, ef.ID, model.EffortRunning, model.EffortReady)
 			errs = append(errs, fmt.Errorf("effort %d auto-start: %w", ef.ID, err))
 			continue

@@ -225,7 +225,6 @@ func New(d Deps) (*Engine, error) {
 	e.tickHooks = append(e.tickHooks, e.maintainStageHomePressure)
 	e.runs = newRunControl(e)
 	e.tickHooks = append(e.tickHooks, func(ctx context.Context) { _ = e.AutoStartBacklog(ctx) })
-	e.tickHooks = append(e.tickHooks, func(ctx context.Context) { _ = e.AutoBudget(ctx) })
 	e.disp = newDispatcher(e)
 	// Every kick, including the caller's own hook, wakes the dispatcher.
 	userKick := d.Kick

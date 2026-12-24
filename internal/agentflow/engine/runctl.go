@@ -28,7 +28,7 @@ type RunEvent struct {
 	Action  string `json:"action"`
 	Actor   string `json:"actor"`
 	// Reason is why a stop happened when the system, not a person, stopped the
-	// run ("budget"); empty otherwise.
+	// run; empty otherwise.
 	Reason string `json:"reason,omitempty"`
 }
 
@@ -52,7 +52,7 @@ type ProjectRun struct {
 	State      string `json:"state"`
 	Effort     int64  `json:"effort"`
 	Remembered string `json:"remembered"`
-	// Reason is why the system stopped the run ("budget"), if it did.
+	// Reason is why the system stopped the run, if it did.
 	Reason string `json:"reason,omitempty"`
 }
 
@@ -98,7 +98,7 @@ func (r *RunControl) entry(project string) *runEntry {
 	return en
 }
 
-// StopReason is why the project's run was stopped by the system ("budget"), or
+// StopReason is why the project's run was stopped by the system, or
 // "" while it runs or after a person stopped it.
 func (r *RunControl) StopReason(project string) string {
 	r.mu.Lock()
@@ -174,18 +174,6 @@ func (r *RunControl) recordWhy(ctx context.Context, actor, action, project strin
 	return err
 }
 
-// budgetOpen refuses to start a run on an effort whose budget is used up.
-func (r *RunControl) budgetOpen(ctx context.Context, ef model.Effort) error {
-	b, err := r.e.budgetGate(ctx, ef)
-	if err != nil {
-		return err
-	}
-	if b.Exhausted() {
-		return fmt.Errorf("effort %d has used up its budget: raise it first: %w", ef.ID, store.ErrConflict)
-	}
-	return nil
-}
-
 // held refuses new work while the whole service is held (AF-10), naming the
 // reason in the conflict.
 func (r *RunControl) held(ctx context.Context) error {
@@ -211,9 +199,6 @@ func (r *RunControl) Start(ctx context.Context, actor, project string) error {
 	}
 	ef, err := r.approvedEffort(ctx, project)
 	if err != nil {
-		return err
-	}
-	if err := r.budgetOpen(ctx, ef); err != nil {
 		return err
 	}
 	r.mu.Lock()
@@ -252,9 +237,6 @@ func (r *RunControl) RunOne(ctx context.Context, actor, project string) error {
 	}
 	ef, err := r.approvedEffort(ctx, project)
 	if err != nil {
-		return err
-	}
-	if err := r.budgetOpen(ctx, ef); err != nil {
 		return err
 	}
 	r.mu.Lock()

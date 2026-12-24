@@ -11,7 +11,7 @@ import (
 )
 
 // readyEffort creates and parks a queue-approved effort with a valid budget.
-func (h *harness) readyEffort(t *testing.T, project string, priority int64, budget int64) int64 {
+func (h *harness) readyEffort(t *testing.T, project string, priority int64) int64 {
 	t.Helper()
 	ctx := context.Background()
 	ef, err := h.st.CreateEffort(ctx, "test", project, "ready effort", false)
@@ -41,11 +41,6 @@ func (h *harness) readyEffort(t *testing.T, project string, priority int64, budg
 	ready := model.EffortReady
 	p := priority
 	on := true
-	if budget > 0 {
-		if _, err := h.st.UpdateEffort(ctx, "test", ef.ID, store.EffortPatch{BudgetTokens: &budget}); err != nil {
-			t.Fatal(err)
-		}
-	}
 	if _, err := h.st.UpdateEffort(ctx, "test", ef.ID, store.EffortPatch{Status: &ready, Priority: &p, AutoStart: &on}); err != nil {
 		t.Fatal(err)
 	}
@@ -63,15 +58,13 @@ func (h *harness) project(t *testing.T, slug string) {
 	}
 }
 
-func TestAF15_AutoStartHonoursMinimumPriorityAndBudget(t *testing.T) {
+func TestAF15_AutoStartHonoursMinimumAndPriority(t *testing.T) {
 	h := newHarness(t)
 	h.start()
 	h.project(t, "low")
 	h.project(t, "high")
-	h.project(t, "unfunded")
-	h.readyEffort(t, "low", 1, 1000)
-	h.readyEffort(t, "high", 9, 1000)
-	h.readyEffort(t, "unfunded", 99, 0)
+	h.readyEffort(t, "low", 1)
+	h.readyEffort(t, "high", 9)
 	if err := h.st.UpdateSettings(context.Background(), "test", map[string]string{"min_running_efforts": "1"}); err != nil {
 		t.Fatal(err)
 	}
@@ -84,9 +77,6 @@ func TestAF15_AutoStartHonoursMinimumPriorityAndBudget(t *testing.T) {
 	}
 	if n, _ := h.st.CountEffortsByStatus(context.Background(), "low", model.EffortRunning); n != 0 {
 		t.Fatalf("lower priority effort started with the minimum already met")
-	}
-	if n, _ := h.st.CountEffortsByStatus(context.Background(), "unfunded", model.EffortRunning); n != 0 {
-		t.Fatalf("an effort without a budget auto-started")
 	}
 	if st := h.eng.Runs().State("high"); st != model.RunRunning {
 		t.Fatalf("run state = %s, want running", st)
@@ -103,7 +93,7 @@ func TestAF15_AutoStartSkipsFullyHaltedEffortInRunningMinimum(t *testing.T) {
 	if err := c.st.CreateProject(ctx, "test", store.Project{Slug: "backlog", RepoPath: c.repo, ModelScope: "any"}); err != nil {
 		t.Fatal(err)
 	}
-	ready := c.readyEffort(t, "backlog", 1, 1000)
+	ready := c.readyEffort(t, "backlog", 1)
 	c.setLimits(map[string]string{"max_attempts": "2", "min_running_efforts": "1"})
 	finish := func(task int64, outcome string) {
 		t.Helper()
@@ -140,7 +130,7 @@ func TestAF15_ParkAndUnpark(t *testing.T) {
 	h := newHarness(t)
 	h.start()
 	h.project(t, "p")
-	id := h.readyEffort(t, "p", 3, 1000)
+	id := h.readyEffort(t, "p", 3)
 	// readyEffort parks it already; check the stored metadata, then unpark.
 	ef, err := h.st.GetEffort(context.Background(), id)
 	if err != nil {
@@ -174,7 +164,7 @@ func TestAF15_StartConditionParserAndSkip(t *testing.T) {
 	h := newHarness(t)
 	h.start()
 	h.project(t, "p")
-	id := h.readyEffort(t, "p", 1, 1000)
+	id := h.readyEffort(t, "p", 1)
 	if _, err := h.eng.Unpark(context.Background(), "test", id); err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +187,7 @@ func TestR6c_RunStopStaysStoppedAcrossTicks(t *testing.T) {
 	h := newHarness(t)
 	h.start()
 	h.project(t, "p")
-	id := h.readyEffort(t, "p", 1, 1000)
+	id := h.readyEffort(t, "p", 1)
 	ctx := context.Background()
 	if err := h.st.UpdateSettings(ctx, "test", map[string]string{"min_running_efforts": "1"}); err != nil {
 		t.Fatal(err)
@@ -220,7 +210,7 @@ func TestR6c_RunStartRestoresAutoStart(t *testing.T) {
 	h := newHarness(t)
 	h.start()
 	h.project(t, "p")
-	id := h.readyEffort(t, "p", 1, 1000)
+	id := h.readyEffort(t, "p", 1)
 	ctx := context.Background()
 	if err := h.st.UpdateSettings(ctx, "test", map[string]string{"min_running_efforts": "1"}); err != nil {
 		t.Fatal(err)

@@ -7,6 +7,8 @@ package store
 // planner when it keeps failing (T5), so the lists of critique and resolver go too. Stages those roles ran
 // in the past stay readable.
 //
+// Usage stops nothing any more (R21), and the settings nothing reads go.
+//
 // frd_questions holds what the planner and the plan reviewer need settled about the requirements (F3).
 const migration90SQL = `
 CREATE TABLE role_candidates_new (
@@ -80,5 +82,7 @@ CREATE TABLE frd_questions (
   answered INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX idx_frd_questions_effort ON frd_questions(effort, state);
+DELETE FROM settings WHERE key IN ('resolver_mode', 'plan_revise_limit', 'auto_allow_files', 'auto_approve', 'auto_budget', 'budget_raise_percent', 'budget_raise_cap');
+DELETE FROM project_limits WHERE key IN ('resolver_mode', 'plan_revise_limit', 'auto_allow_files', 'auto_approve', 'auto_budget', 'budget_raise_percent', 'budget_raise_cap');
 UPDATE efforts SET status = 'draft' WHERE status IN ('plan_ready', 'plan_approved', 'compiling');
 `

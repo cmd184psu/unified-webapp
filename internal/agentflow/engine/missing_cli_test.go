@@ -58,7 +58,7 @@ func TestMissingReviewerExecutableWaitsWithoutReworkingTask(t *testing.T) {
 			c.run()
 			select {
 			case <-r.first:
-			case <-time.After(5 * time.Second):
+			case <-time.After(time.Minute): // a loaded machine is slow
 				t.Fatal("Kilo was not selected first")
 			}
 			busy, err := c.st.CreateStage(ctx, store.StageSpec{Effort: c.effort, Role: "planner", Backend: "alternate", Model: "other"})
