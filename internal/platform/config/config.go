@@ -97,7 +97,7 @@ const (
 
 // legacyModuleAuthError is returned when a module's auth.modules entry is a
 // legacy JSON array (the old accepted-methods list) rather than an object.
-const legacyModuleAuthErrFmt = "per-module method lists were removed; use {} (protected) or {\"pin_file\": \"./todo.pin\"} — see docs/FRD-admin-identity.md"
+const legacyModuleAuthErrFmt = "per-module method lists were removed; use {} (protected) or {\"pin_file\": \"./todo.pin\"} — see Authentication in README.md"
 
 // UnmarshalJSON detects the legacy per-module accepted-methods array
 // (`["ldap", "pin"]`) and fails with a targeted migration error instead of

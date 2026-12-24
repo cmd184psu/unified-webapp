@@ -3,8 +3,7 @@
 utuber is a small web frontend over `yt-dlp`: paste a URL, pick video or
 audio, and the server downloads it into a Plex-friendly
 `Show - S01E02 - Title.mp4` / `.mp3` filename. It was ported into
-unified-webapp virtually unchanged from the standalone app; the FRD lives at
-[docs/frd/FRD-utuber-taskmaster-lane.md](../frd/FRD-utuber-taskmaster-lane.md).
+unified-webapp virtually unchanged from the standalone app.
 
 The module owns its hostname's whole path space (host-header dispatch), so
 every endpoint below is root-relative. Like multissh, it has **no login** —

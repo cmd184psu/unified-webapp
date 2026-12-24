@@ -6,9 +6,7 @@ after a cooldown *rest*; watch their output live over SSE; and drive
 everything from a live lane board. Ported from the standalone
 `continuous-task-runner-queue` reference project into unified-webapp's
   module contract (`docs/guides/adding-a-module.md`); the object-model/UI
-  rework described here is specced in
-  `docs/archived/taskmaster-ui-FRD-14Sept2026.md` and
-  `docs/archived/taskmaster-ui-plan-26Sept2026.md`.
+  rework is described here.
 
 **Read this before turning on `allow_sudo` or exposing this module beyond a
 trusted operator group** — see [Security](#security) below.
@@ -659,9 +657,7 @@ accepted risks for v1**, not open questions:
 curated, separately-audited **setuid-root helper** that hard-codes a fixed
 allow-list of privileged operations (an "own sudo" taskmaster can call
 directly, dropping the `sudoers` dependency entirely), plus platform-level
-scoped/per-module API keys to close the flattening risk. See
-  `docs/archived/taskmaster-ui-FRD-14Sept2026.md` /
-  `docs/archived/taskmaster-ui-plan-26Sept2026.md` for the rationale.
+scoped/per-module API keys to close the flattening risk.
 
 **Until that lands:** only enable `allow_sudo` on a deployment where every
 holder of a platform API key, and every user who can log into taskmaster at

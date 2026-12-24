@@ -357,8 +357,7 @@ environment as `AGENTFLOW_KEY_<NAME>`; a key change needs a restart. Old keys
 6. **TLS / proxy**: same pattern as any other module (see
    [Production: HAProxy Configuration](#production-haproxy-configuration)).
 
-The full operator guide is at **[docs/guides/agentflow.md](docs/guides/agentflow.md)** and the
-architecture at **[docs/agentflow-design.md](docs/agentflow-design.md)**.
+The full guide is at **[docs/guides/agentflow.md](docs/guides/agentflow.md)**.
 
 ---
 

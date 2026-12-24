@@ -6,8 +6,7 @@ queue, and models then implement each task in an isolated git worktree. The engi
 and reviews every change and merges it into an integration branch. You merge that branch
 into your own, on your terms.
 
-It is a local, single-user tool. How it works inside is in
-[docs/agentflow-design.md](../agentflow-design.md).
+It is a local, single-user tool.
 
 ---
 
@@ -15,7 +14,7 @@ It is a local, single-user tool. How it works inside is in
 
 | Needs | Why |
 |---|---|
-| Linux with `bwrap` (bubblewrap) and unprivileged user namespaces, **or macOS** (uses the built-in `/usr/bin/sandbox-exec`) | Every model stage and verify command runs sandboxed. There is no unsandboxed mode. See the design doc, [Sandbox](../agentflow-design.md#7-sandbox), for how the macOS sandbox differs. |
+| Linux with `bwrap` (bubblewrap) and unprivileged user namespaces, **or macOS** (uses the built-in `/usr/bin/sandbox-exec`) | Every model stage and verify command runs sandboxed. There is no unsandboxed mode. |
 | `git` on the server's `PATH` | The engine runs all git work. |
 | The real `opencode` binary | The model runner. Install it so the binary is at `~/.opencode/bin/opencode`, or on `PATH`. |
 | A project repository that is already a git repository | See [Projects](#projects). |
@@ -33,7 +32,7 @@ repositories you will point it at.
 
 macOS is supported. There is no `bwrap`: the engine runs every model stage and feedback command
 under the built-in `/usr/bin/sandbox-exec` (Seatbelt) instead. The rules are the same where macOS
-allows them; see [the macOS sandbox](../agentflow-design.md#macos-sandbox-exec) for the differences.
+allows them. Two differ: files outside the denied folders can be read, and a stage can see other processes.
 
 - **Grok stages** rely on Grok's own sandbox with two profiles in `~/.grok/sandbox.toml`:
   `agentflow` (write) and `agentflow-ro` (read-only). agentflow never writes that file — copy the

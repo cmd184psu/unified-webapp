@@ -1,8 +1,7 @@
 # AgentFlow in containers (AF-12)
 
 > **Status (2026-12-01):** built and reviewed, but not exercised. No project uses it, Docker is not required, and the host
-> sandbox stays the default. The doctor tooling, image build and hello-world smokes that make it a supported feature are in
-> `docs/agentflow/backlog.md`; they are planned for when Ghidra work starts.
+> sandbox stays the default. It is meant for toolchains the host does not have, such as Ghidra.
 
 A project may run every stage — worker, verifier, reviewer — inside a container
 instead of the host sandbox. This is how a toolchain that does not exist on the
