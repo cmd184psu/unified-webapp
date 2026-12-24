@@ -107,7 +107,7 @@ func (e *Engine) buildViewOf(ctx context.Context, project string, ef model.Effor
 	if v.Phase, err = e.phaseOf(ctx, ef, len(files) > 0); err != nil {
 		return v, err
 	}
-	if beforeBuild(v.Phase) {
+	if beforeBuild(v.Phase) || v.Phase == PhaseQueued && len(files) == 0 {
 		err = e.planTimes(ctx, ef.ID, &v)
 		return v, err
 	}

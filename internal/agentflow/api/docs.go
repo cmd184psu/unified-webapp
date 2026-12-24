@@ -251,14 +251,25 @@ func (a *API) approveFRD(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if ef.Status == model.EffortDraft && a.deps.Engine != nil {
-		if err := a.deps.Engine.GeneratePlan(r.Context(), actorOf(r), ef.ID); err != nil {
-			writeErr(w, err)
-			return
-		}
+	if err := a.planAgreed(r, ef); err != nil {
+		writeErr(w, err)
+		return
 	}
 	a.emit("effort.update", map[string]any{"project": ef.Project, "effort": ef.ID})
 	a.respondEffort(w, r, ef.ID, http.StatusOK)
+}
+
+// planAgreed starts planning once the owner has agreed to the requirements. An effort that already has its
+// tasks is left as it is.
+func (a *API) planAgreed(r *http.Request, ef model.Effort) error {
+	if a.deps.Engine == nil {
+		return nil
+	}
+	waits, err := a.deps.Engine.WaitsItsTurn(r.Context(), ef)
+	if err != nil || ef.Status != model.EffortDraft && !waits {
+		return err
+	}
+	return a.deps.Engine.GeneratePlan(r.Context(), actorOf(r), ef.ID)
 }
 
 // generatePlan starts planning again after it stopped. It returns at once and

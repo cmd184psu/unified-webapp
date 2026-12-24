@@ -3,7 +3,7 @@ import { test, run, eq, ok, installFakeDom, FakeEl, asEl, byAttr, button, flush 
 import { BuildPage, headline, sharesOf } from './buildpage';
 import { partState, partsOf } from './buildviews';
 import { changesBody, nextOpen, settledCount } from './questioncard';
-import { RequirementsPage, projectName, titleOf } from './requirementspage';
+import { RequirementsPage, phaseCard, projectName, titleOf } from './requirementspage';
 import { ProjectsPage } from './projectspage';
 import { marked } from './bits';
 import { h } from './dom';
@@ -157,6 +157,34 @@ test('reading waits for a document and a folder', async () => {
   ok(host.textContent.includes('no folder chosen yet'), host.textContent);
   ok(button(host, 'Read them').hasAttribute('disabled'), 'nothing to read yet');
 });
+
+test('requirements that wait behind another build say so and let the owner go', () => {
+  const card = phaseCard(view({ phase: 'queued', percent: 0, waiting: 'The plan is made when “Tool Shelf” is finished.' }), []) as unknown as FakeEl;
+  ok(card.textContent.includes('Your requirements are clear. You can go.') && card.textContent.includes('when “Tool Shelf” is finished'), card.textContent);
+  ok(!card.textContent.includes('Watch the build'), 'there is no build yet');
+});
+
+test('requirements for a folder that has a project go to that project', async () => {
+  answers = {
+    '/api/projects': [{ slug: 'shelf', repo_path: '/work/shelf' }],
+    '/api/projects/shelf/efforts': { id: 9 },
+    '/api/projects/shelf/efforts/9/frd/text': {},
+    '/api/projects/shelf/efforts/9/frd/approve': {},
+  };
+  sent.length = 0;
+  const page = new RequirementsPage('', 0);
+  await page.readInto('/work/shelf/', [{ name: 'frd.md', text: '# More tools' }]);
+  eq(sent.filter(isChange).map(pathOf), ['/api/projects/shelf/efforts', '/api/projects/shelf/efforts/9/frd/text', '/api/projects/shelf/efforts/9/frd/approve']);
+  eq(place.hash, '#requirements/shelf/9');
+});
+
+function isChange(call: Sent): boolean {
+  return call.method !== 'GET';
+}
+
+function pathOf(call: Sent): string {
+  return call.path;
+}
 
 test('a page that cannot be loaded says so', async () => {
   answers = {};

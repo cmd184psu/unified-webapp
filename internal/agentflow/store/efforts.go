@@ -48,6 +48,16 @@ func activeEffort(ctx context.Context, q querier, project string, except int64) 
 // CreateEffort starts a draft effort on a project. A project may have at most
 // one active effort (PJ4); a second is ErrConflict.
 func (s *Store) CreateEffort(ctx context.Context, actor, project, title string, deliberate bool) (model.Effort, error) {
+	return s.createEffort(ctx, actor, project, title, deliberate, false)
+}
+
+// CreateEffortInTurn starts a draft effort when the project has none open. Otherwise the new effort is
+// "ready": it waits until those before it are finished.
+func (s *Store) CreateEffortInTurn(ctx context.Context, actor, project, title string, deliberate bool) (model.Effort, error) {
+	return s.createEffort(ctx, actor, project, title, deliberate, true)
+}
+
+func (s *Store) createEffort(ctx context.Context, actor, project, title string, deliberate, mayWait bool) (model.Effort, error) {
 	if strings.TrimSpace(title) == "" {
 		return model.Effort{}, Invalid("title", "required")
 	}
@@ -56,25 +66,46 @@ func (s *Store) CreateEffort(ctx context.Context, actor, project, title string, 
 		if err := requireProject(ctx, tx, project); err != nil {
 			return err
 		}
-		if id, err := activeEffort(ctx, tx, project, 0); err != nil {
+		before, err := effortBefore(ctx, tx, project, mayWait)
+		if err != nil {
 			return err
-		} else if id != 0 {
-			return fmt.Errorf("project %q already has active effort %d: %w", project, id, ErrConflict)
+		}
+		if before != 0 && !mayWait {
+			return fmt.Errorf("project %q already has active effort %d: %w", project, before, ErrConflict)
+		}
+		status := model.EffortDraft
+		if before != 0 {
+			status = model.EffortReady
 		}
 		now := nowMS()
 		res, err := tx.ExecContext(ctx, `INSERT INTO efforts (project, title, status, deliberate, created, updated)
-			VALUES (?, ?, 'draft', ?, ?, ?)`, project, title, b2i(deliberate), now, now)
+			VALUES (?, ?, ?, ?, ?, ?)`, project, title, status, b2i(deliberate), now, now)
 		if err != nil {
 			return err
 		}
 		id, _ := res.LastInsertId()
-		if _, err := AppendEvent(tx, actor, "effort.create", "effort", fmt.Sprint(id), map[string]any{"project": project}); err != nil {
+		if _, err := AppendEvent(tx, actor, "effort.create", "effort", fmt.Sprint(id), map[string]any{"project": project, "status": status}); err != nil {
 			return err
 		}
 		out, err = requireEffort(ctx, tx, id)
 		return err
 	})
 	return out, err
+}
+
+// effortBefore is an effort that a new one has to wait for, or 0: the active one, or with waiting ones
+// counted, one that waits for its turn and so has no tasks yet.
+func effortBefore(ctx context.Context, q querier, project string, waiting bool) (int64, error) {
+	id, err := activeEffort(ctx, q, project, 0)
+	if err != nil || id != 0 || !waiting {
+		return id, err
+	}
+	err = q.QueryRowContext(ctx, `SELECT id FROM efforts WHERE project = ? AND status = 'ready'
+		AND NOT EXISTS (SELECT 1 FROM queues WHERE queues.effort = efforts.id) ORDER BY id LIMIT 1`, project).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return id, err
 }
 
 // GetEffort returns one effort or ErrNotFound.

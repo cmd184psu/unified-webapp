@@ -2,7 +2,7 @@
 // them one at a time, and wait for the plan and its review. Building then starts by itself (P1).
 
 import { confirmDialog, showToast } from '@shared';
-import { api, ApiError } from './api.js';
+import { api, ApiError, type ProjectView } from './api.js';
 import { h, replace, type Child } from './dom.js';
 import { ago, bar, counted, durationText, pageHead, statusCard, symbolButton } from './bits.js';
 import { Dialog, dialogButtons } from './dialogs.js';
@@ -94,7 +94,7 @@ export class RequirementsPage extends Page {
   }
 
   private steps(): HTMLElement {
-    const at = STEP_OF[this.view?.phase ?? 'documents'];
+    const at = stepOf(this.view);
     const el = h('div', { class: 'ui-steps' });
     for (let n = 0; n < STEPS.length; n++) {
       const state = n < at ? ' ui-step-done' : n === at ? ' ui-step-now' : '';
@@ -200,7 +200,20 @@ export class RequirementsPage extends Page {
     }
   }
 
+  /** readInto hands over documents for a folder without the page being filled in by hand. */
+  async readInto(folder: string, documents: AddedDocument[]): Promise<void> {
+    this.folder = folder;
+    this.documents = documents;
+    await this.read();
+  }
+
+  /** makeProject finds the project of the chosen folder, or makes one. */
   private async makeProject(): Promise<boolean> {
+    const known = projectIn(await api.projects(), this.folder);
+    if (known !== '') {
+      this.project = known;
+      return true;
+    }
     const input = { slug: projectName(this.folder), repo_path: this.folder, model_scope: 'any', set_up: true };
     try {
       await api.createProject(input, { quiet: true });
@@ -216,6 +229,16 @@ export class RequirementsPage extends Page {
     this.project = input.slug;
     return true;
   }
+}
+
+/** projectIn is the name of the project whose code lives in a folder, '' when there is none. */
+function projectIn(projects: ProjectView[], folder: string): string {
+  for (const project of projects) if (withoutSlash(project.repo_path) === withoutSlash(folder)) return project.slug;
+  return '';
+}
+
+function withoutSlash(path: string): string {
+  return path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path;
 }
 
 function isNoRepository(err: unknown): boolean {
@@ -235,6 +258,12 @@ function lastProgress(view: BuildView): Child[] {
   return view.last_progress ? [left, 'Last progress ', ago(view.last_progress), '.'] : [left];
 }
 
+/** stepOf is the step the page stands at. Requirements that wait behind another build have no plan yet. */
+function stepOf(view: BuildView | null): number {
+  if (view?.phase === 'queued' && view.waiting) return STEP_OF.planning;
+  return STEP_OF[view?.phase ?? 'documents'];
+}
+
 /** phaseCard says what AF is doing while the owner has nothing to answer. */
 export function phaseCard(view: BuildView, questions: Question[]): HTMLElement {
   const changes = questions.length > 0 ? symbolButton('log', 'Show what changed', 'changes', { word: 'What changed' }) : null;
@@ -246,6 +275,7 @@ export function phaseCard(view: BuildView, questions: Question[]): HTMLElement {
   if (view.phase === 'planning') return statusCard('waits', "Your requirements are agreed. Don't go yet.", [view.waiting ?? 'Writing the plan. ', ...lastProgress(view), h('br'), 'The plan is reviewed next, and that can turn up something only you can settle.'], buttons);
   if (view.phase === 'review') return statusCard('waits', view.waiting ? 'The plan review is waiting.' : "Don't go yet: the plan is being reviewed.", [view.waiting ? `${view.waiting} ` : '', ...lastProgress(view)], buttons);
   if (view.phase === 'stopped') return statusCard('needs', 'Planning has stopped.', [view.needs[0]?.message ?? view.waiting ?? ''], h('div', { class: 'button-row' }, symbolButton('retry', 'Plan again', 'plan-again', { word: 'Plan again', primary: true }), changes));
+  if (view.phase === 'queued' && view.waiting) return statusCard('fine', 'Your requirements are clear. You can go.', [view.waiting], buttons);
   buttons.prepend(symbolButton('view', 'Watch the build', 'watch-build', { word: 'Watch the build', primary: true }));
   return statusCard('fine', 'The plan passed its review. Building starts by itself.', ['You can go to bed.'], buttons);
 }

@@ -23,6 +23,10 @@ func (e *Engine) phaseOf(ctx context.Context, ef model.Effort, hasQueue bool) (P
 			return e.runPhase(ctx, ef)
 		}
 		return e.draftPhase(ctx, ef.ID)
+	case model.EffortReady:
+		if !hasQueue {
+			return e.turnPhase(ctx, ef.ID)
+		}
 	}
 	return e.runPhase(ctx, ef)
 }

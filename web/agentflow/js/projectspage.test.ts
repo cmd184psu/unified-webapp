@@ -11,6 +11,7 @@ function card(over: Partial<WorkCard>): WorkCard {
 test('a card stands in the column that says what happens to it', () => {
   eq(columnOf(card({ phase: 'building' })), 'building');
   eq(columnOf(card({ phase: 'queued' })), 'building');
+  eq(columnOf(card({ phase: 'queued', waiting: 'The plan is made when “x” is finished.' })), 'planning', 'before its plan is made');
   eq(columnOf(card({ phase: 'review' })), 'planning');
   eq(columnOf(card({ phase: 'done' })), 'done');
   eq(columnOf(card({ phase: 'documents' })), 'needs', 'without requirements');
@@ -22,6 +23,8 @@ test('a card says how far it is and what it waits for', () => {
   eq(cardState(card({ percent: 31, minutes_left: 35 })), '31%, about 35 minutes left');
   eq(cardState(card({ percent: 31, busy: 0 })), '31%, waits for a free seat');
   eq(cardState(card({ phase: 'review', waiting: 'Claude is used up' })), 'Claude is used up');
+  eq(cardState(card({ phase: 'queued' })), 'ready, waits for its turn');
+  eq(cardState(card({ phase: 'queued', waiting: 'x' })), 'requirements are clear, planned when its turn comes');
 });
 
 test('dragging puts a project where it is dropped', () => {

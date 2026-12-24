@@ -19,7 +19,12 @@ export function columnOf(card: WorkCard): Column {
   if (!card.effort) return 'idle';
   if (card.needs.length > 0 || card.phase === 'documents' || card.phase === 'stopped') return 'needs';
   if (card.phase === 'done') return 'done';
-  return BEFORE_BUILD.includes(card.phase) ? 'planning' : 'building';
+  return isBeforeBuild(card) ? 'planning' : 'building';
+}
+
+/** isBeforeBuild says whether a card's requirements are still read or planned, or wait to be. */
+function isBeforeBuild(card: WorkCard): boolean {
+  return BEFORE_BUILD.includes(card.phase) || (card.phase === 'queued' && !!card.waiting);
 }
 
 /** cardState says in a few words where the work stands. */
@@ -31,7 +36,7 @@ export function cardState(card: WorkCard): string {
     case 'questions': return card.needs[0]?.message ?? 'questions for you';
     case 'planning': return card.waiting || (left ? `writing the plan, ${left}` : 'writing the plan');
     case 'review': return card.waiting || (left ? `plan review, ${left}` : 'plan review');
-    case 'queued': return 'ready, waits for its turn';
+    case 'queued': return card.waiting ? 'requirements are clear, planned when its turn comes' : 'ready, waits for its turn';
     case 'paused': return `${card.percent}%, paused: press it to go on`;
     case 'stopped': return 'stopped';
     case 'done': return 'finished';
@@ -193,7 +198,7 @@ function idleProjects(cards: WorkCard[]): HTMLElement | null {
 
 function workTile(card: WorkCard): HTMLElement {
   const column = columnOf(card);
-  const page = BEFORE_BUILD.includes(card.phase) || (card.phase === 'stopped' && card.percent === 0) ? 'requirements' : 'build';
+  const page = isBeforeBuild(card) || (card.phase === 'stopped' && card.percent === 0) ? 'requirements' : 'build';
   const edge = column === 'needs' ? ' ui-tile-bad' : card.phase === 'building' ? ' ui-tile-busy' : '';
   const note: Child[] = column === 'needs' && card.needs.length > 0 ? [needsText(card.needs)] : [cardState(card)];
   if (card.last_progress) note.push(' · ', ago(card.last_progress));

@@ -332,7 +332,11 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 		if later(eventPlanHalted, eventPlanStart) {
 			add("plan_halted", "", "Planning halted: "+reasonOf(last[eventPlanHalted]), last[eventPlanHalted].TS)
 		}
-	case model.EffortPlanning:
+	case model.EffortPlanning, model.EffortReady:
+		// one that waits its turn keeps its status when its reading stops
+		if ef.Status == model.EffortReady && later(eventPlanHalted, eventPlanStart) {
+			add("plan_halted", "", "Planning halted: "+reasonOf(last[eventPlanHalted]), last[eventPlanHalted].TS)
+		}
 		open, since, err := e.openQuestions(ctx, ef.ID)
 		if err != nil {
 			return nil, err

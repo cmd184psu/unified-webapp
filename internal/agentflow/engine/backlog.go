@@ -132,6 +132,11 @@ func (e *Engine) Unpark(ctx context.Context, actor string, effort int64) (model.
 	if ef.Status != model.EffortReady {
 		return ef, fmt.Errorf("effort %d is %s, not ready: %w", effort, ef.Status, store.ErrConflict)
 	}
+	if waits, err := e.WaitsItsTurn(ctx, ef); err != nil {
+		return ef, err
+	} else if waits {
+		return ef, fmt.Errorf("effort %d waits to be planned and has no tasks to start: %w", effort, store.ErrConflict)
+	}
 	approved := model.EffortQueueAppr
 	return e.deps.Store.UpdateEffort(ctx, actor, effort, store.EffortPatch{Status: &approved})
 }
@@ -160,6 +165,10 @@ func (e *Engine) AutoStartBacklog(ctx context.Context) error {
 		}
 		if !ef.AutoStart {
 			continue // stop cleared this effort's auto_start
+		}
+		if waits, err := e.WaitsItsTurn(ctx, ef); err != nil || waits {
+			errs = append(errs, err)
+			continue // it has no tasks yet
 		}
 		p, err := e.deps.Store.GetProject(ctx, ef.Project)
 		if err != nil {

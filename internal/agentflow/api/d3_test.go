@@ -176,7 +176,11 @@ func TestD3_FRDPlanQueueFlow(t *testing.T) {
 	f.field("PUT", f.base+"/frd", `{"id":"X","title":"t","requirements":[{"id":"R1","description":"d"}]}`, "objective")
 	f.field("PUT", f.base+"/frd", `{"id":"X","title":"t","objective":"o","requirements":[],"surprise":1}`, "surprise")
 	f.field("PUT", f.base+"/frd", `{"id":"X","title":5}`, "title")
-	f.ok("POST", "/api/projects/p1/efforts", map[string]any{"title": "second"}, http.StatusConflict) // PJ4
+	second := decode[EffortView](t, f.ok("POST", "/api/projects/p1/efforts", map[string]any{"title": "second"}, http.StatusCreated))
+	if second.Status != model.EffortReady {
+		t.Fatalf("a second effort is %q, want it to wait for its turn", second.Status)
+	}
+	f.ok("POST", "/api/projects/p1/efforts/"+itoa(second.ID)+"/abandon", nil, http.StatusOK)
 	f.ok("GET", "/api/projects/other/efforts/"+itoa(f.effort), nil, http.StatusNotFound)
 	f.ok("GET", "/api/projects/p1/efforts/abc", nil, http.StatusBadRequest)
 	f.ok("POST", f.base+"/plan/generate", nil, http.StatusConflict) // no FRD yet
@@ -303,7 +307,7 @@ func TestD3_FRDPlanQueueFlow(t *testing.T) {
 	}
 	f.ok("POST", "/api/projects/p1/efforts", map[string]any{"title": "again"}, http.StatusCreated)
 	f.ok("DELETE", "/api/projects/p1", nil, http.StatusConflict)
-	if list := decode[[]EffortView](t, f.ok("GET", "/api/projects/p1/efforts", nil, http.StatusOK)); len(list) != 2 || list[1].Status != model.EffortAbandoned {
+	if list := decode[[]EffortView](t, f.ok("GET", "/api/projects/p1/efforts", nil, http.StatusOK)); len(list) != 3 || list[1].Status != model.EffortAbandoned || list[2].Status != model.EffortAbandoned {
 		t.Fatalf("efforts = %+v", list)
 	}
 }

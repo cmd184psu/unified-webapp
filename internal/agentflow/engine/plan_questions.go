@@ -220,7 +220,7 @@ func (e *Engine) AnswerQuestion(ctx context.Context, actor string, effort, id in
 	if err != nil {
 		return err
 	}
-	if q.Effort != effort || q.State != store.QuestionOpen || ef.Status != model.EffortPlanning {
+	if q.Effort != effort || q.State != store.QuestionOpen || ef.Status != model.EffortPlanning && ef.Status != model.EffortReady {
 		return fmt.Errorf("question %d is not waiting for an answer: %w", id, store.ErrConflict)
 	}
 	p, err := e.deps.Store.GetProject(ctx, ef.Project)

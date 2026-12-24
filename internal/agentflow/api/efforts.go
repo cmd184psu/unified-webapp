@@ -198,7 +198,7 @@ func (a *API) createEffort(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &body, false) {
 		return
 	}
-	ef, err := a.deps.Store.CreateEffort(r.Context(), actorOf(r), slug, body.Title, body.Deliberate)
+	ef, err := a.deps.Store.CreateEffortInTurn(r.Context(), actorOf(r), slug, body.Title, body.Deliberate)
 	if err != nil {
 		writeErr(w, err)
 		return

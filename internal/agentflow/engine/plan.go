@@ -34,6 +34,14 @@ func (e *Engine) GeneratePlan(ctx context.Context, actor string, effort int64) e
 	case model.EffortPlanning:
 		return e.advancePlan(ctx, p, ef)
 	case model.EffortDraft:
+	case model.EffortReady:
+		waits, err := e.WaitsItsTurn(ctx, ef)
+		if err != nil {
+			return err
+		}
+		if !waits {
+			return fmt.Errorf("effort %d has its tasks already: %w", effort, store.ErrConflict)
+		}
 	default:
 		return fmt.Errorf("effort %d is %s, a plan cannot be generated: %w", effort, ef.Status, store.ErrConflict)
 	}
@@ -45,9 +53,11 @@ func (e *Engine) GeneratePlan(ctx context.Context, actor string, effort int64) e
 	if err := e.openPlanSession(ctx, actor, effort); err != nil {
 		return err
 	}
-	planning := model.EffortPlanning
-	if ef, err = e.deps.Store.UpdateEffort(ctx, actor, effort, store.EffortPatch{Status: &planning}); err != nil {
-		return err
+	if ef.Status == model.EffortDraft {
+		planning := model.EffortPlanning
+		if ef, err = e.deps.Store.UpdateEffort(ctx, actor, effort, store.EffortPatch{Status: &planning}); err != nil {
+			return err
+		}
 	}
 	e.changed()
 	return e.advancePlan(ctx, p, ef)
@@ -90,18 +100,23 @@ func (e *Engine) AdvancePlans(ctx context.Context) error {
 	}
 	var errs []error
 	for _, p := range projects {
-		ef, err := e.deps.Store.ActiveEffort(ctx, p.Slug)
-		if errors.Is(err, store.ErrNotFound) {
-			continue
-		}
-		if err == nil {
-			err = e.advanceBeforeRun(ctx, p, ef)
-		}
-		if err != nil {
+		if err := e.advanceProject(ctx, p); err != nil {
 			errs = append(errs, fmt.Errorf("project %s: %w", p.Slug, err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// advanceProject moves the project's active effort and then those that wait behind it.
+func (e *Engine) advanceProject(ctx context.Context, p store.Project) error {
+	ef, err := e.deps.Store.ActiveEffort(ctx, p.Slug)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		err = nil
+	case err == nil:
+		err = e.advanceBeforeRun(ctx, p, ef)
+	}
+	return errors.Join(err, e.advanceTurns(ctx, p))
 }
 
 func (e *Engine) advanceBeforeRun(ctx context.Context, p store.Project, ef model.Effort) error {
@@ -191,6 +206,9 @@ func (e *Engine) afterPlan(ctx context.Context, p store.Project, ef model.Effort
 		if plan, err = e.savePlan(ctx, p, ef, sess, st, out); err != nil {
 			return err
 		}
+	}
+	if ef.Status == model.EffortReady {
+		return e.waitForTurn(ctx, ef)
 	}
 	if len(plan.Problems) == 0 {
 		return e.startEffortStage(ctx, p, ef.ID, rolePlanReviewer, sess.others(rolePlanReviewer), "")
@@ -327,10 +345,12 @@ func provenIssues(f model.FRD, issues []schema.PlanIssue) (proven, unproven []sc
 // haltPlan gives up a planning session that cannot go on. The effort returns to draft, with the reason,
 // and planning can be started again.
 func (e *Engine) haltPlan(ctx context.Context, ef model.Effort, last model.Stage, reason string) error {
-	draft := model.EffortDraft
 	defer e.changed()
-	if _, err := e.deps.Store.UpdateEffort(ctx, SystemActor, ef.ID, store.EffortPatch{Status: &draft}); err != nil {
-		return err
+	if ef.Status != model.EffortReady { // one that waits its turn goes on waiting
+		draft := model.EffortDraft
+		if _, err := e.deps.Store.UpdateEffort(ctx, SystemActor, ef.ID, store.EffortPatch{Status: &draft}); err != nil {
+			return err
+		}
 	}
 	e.setPlanWaiting(ef.ID, "planning stopped: "+reason)
 	return e.noteEffort(ctx, SystemActor, eventPlanHalted, ef.ID, map[string]any{"stage": last.ID, "role": last.Role, "reason": reason})

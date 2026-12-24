@@ -1,0 +1,153 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
+)
+
+// second adds an effort to a project that has one already, and lets the fixture's helpers work on it.
+func (f *planFix) second(t *testing.T) (first int64) {
+	t.Helper()
+	first = f.effort
+	ef, err := f.st.CreateEffortInTurn(context.Background(), "t", f.slug, "Second", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ef.Status != model.EffortReady {
+		t.Fatalf("status = %q, want it to wait for its turn", ef.Status)
+	}
+	f.effort = ef.ID
+	f.saveFRD(loanFRD)
+	return first
+}
+
+func (f *planFix) phase(t *testing.T) Phase {
+	t.Helper()
+	v, err := f.eng.BuildView(context.Background(), f.slug, f.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v.Phase
+}
+
+func (f *planFix) finish(t *testing.T, effort int64) {
+	t.Helper()
+	done := model.EffortComplete
+	if _, err := f.st.UpdateEffort(context.Background(), "t", effort, store.EffortPatch{Status: &done}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.eng.AdvancePlans(context.Background()); err != nil { // what the next tick does
+		t.Fatal(err)
+	}
+}
+
+// Q3: a second FRD for the same folder is cleared up at once, but planned only when the one before it is
+// done, so that its plan is made against the finished code.
+func TestASecondFRDIsClearedUpAtOnceAndPlannedInItsTurn(t *testing.T) {
+	ctx := context.Background()
+	f := newPlanFix(t, false)
+	f.standardPool()
+	first := f.second(t)
+	f.fake.Script(rolePlanner, runner.Step{Reply: loanQuestion}, runner.Step{Reply: loanPlan}, runner.Step{Reply: loanPlan})
+	f.fake.Script(rolePlanReviewer, runner.Step{Reply: approveReply}, runner.Step{Reply: approveReply})
+	f.plan()
+	q := f.openQuestions(1)[0]
+	if p := f.phase(t); p != PhaseQuestions {
+		t.Errorf("phase = %q, want the questions while the first effort is still open", p)
+	}
+	needs, err := f.eng.OwnerNeeds(ctx)
+	if err != nil || len(needsOf(needs, f.effort)) != 1 {
+		t.Errorf("needs = %+v, %v; want the questions", needs, err)
+	}
+	f.answer(q, QuestionAnswer{Accept: true})
+	waitFor(t, "it to wait for its turn and name the effort before it", func() bool {
+		v, err := f.eng.BuildView(ctx, f.slug, f.effort)
+		return err == nil && v.Phase == PhaseQueued && strings.Contains(v.Waiting, "“e”")
+	})
+	if n := len(f.fake.CallsFor(rolePlanReviewer)); n != 1 {
+		t.Errorf("plan reviewer calls = %d, want only the reading before its turn", n)
+	}
+	f.finish(t, first)
+	waitFor(t, "the build to start", func() bool { return f.eng.Runs().State(f.slug) == model.RunRunning })
+	if n := len(f.fake.CallsFor(rolePlanner)); n != 3 {
+		t.Errorf("planner calls = %d, want a new plan made when its turn came", n)
+	}
+	if active, err := f.st.ActiveEffort(ctx, f.slug); err != nil || active.ID != f.effort {
+		t.Errorf("active effort = %+v, %v", active, err)
+	}
+}
+
+// An effort nobody has agreed to yet becomes an ordinary draft when its turn comes.
+func TestAnEffortWithoutAgreedRequirementsBecomesADraftInItsTurn(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	first := f.second(t)
+	if p := f.phase(t); p != PhaseDocuments {
+		t.Errorf("phase = %q, want the documents", p)
+	}
+	f.finish(t, first)
+	f.waitStatus(model.EffortDraft)
+	if n := len(f.fake.CallsFor(rolePlanner)); n != 0 {
+		t.Errorf("planner calls = %d, want none before the owner agrees", n)
+	}
+}
+
+// A reading that cannot be done stops once and says so. It does not take the place of the effort before it.
+func TestAQueuedReadingThatFailsStopsOnce(t *testing.T) {
+	ctx := context.Background()
+	f := newPlanFix(t, false)
+	f.standardPool()
+	first := f.second(t)
+	if err := f.st.UpdateSettings(ctx, "t", map[string]string{"max_infra_retries": "1"}); err != nil {
+		t.Fatal(err)
+	}
+	f.eng.deps.Clock = anHourAhead // the wait before another try is over at once
+	f.fake.Script(rolePlanner, runner.Step{Reply: "no json"}, runner.Step{Reply: "no json"}, runner.Step{Reply: "no json"})
+	f.plan()
+	waitFor(t, "the reading to stop", func() bool { return f.phase(t) == PhaseStopped })
+	calls := len(f.fake.CallsFor(rolePlanner))
+	for range 3 {
+		if err := f.eng.AdvancePlans(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(f.fake.CallsFor(rolePlanner)); n != calls {
+		t.Errorf("planner calls = %d, want it left alone after %d", n, calls)
+	}
+	halted, err := f.eng.effortEvents(ctx, f.effort, eventPlanHalted)
+	if err != nil || len(halted) != 1 {
+		t.Errorf("halted events = %d, %v; want one", len(halted), err)
+	}
+	if active, err := f.st.ActiveEffort(ctx, f.slug); err != nil || active.ID != first {
+		t.Errorf("active effort = %+v, %v; want still the first", active, err)
+	}
+}
+
+// The backlog starts efforts that were planned and then parked. One that waits to be planned has no tasks.
+func TestTheBacklogDoesNotStartAnEffortWithoutTasks(t *testing.T) {
+	ctx := context.Background()
+	f := newPlanFix(t, false)
+	first := f.second(t)
+	done := model.EffortComplete
+	if _, err := f.st.UpdateEffort(ctx, "t", first, store.EffortPatch{Status: &done}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.eng.AutoStartBacklog(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.eng.Unpark(ctx, "t", f.effort); !errors.Is(err, store.ErrConflict) {
+		t.Errorf("unpark = %v, want a refusal: there is nothing to start", err)
+	}
+	if ef, err := f.st.GetEffort(ctx, f.effort); err != nil || ef.Status != model.EffortReady {
+		t.Errorf("effort = %+v, %v; want it untouched", ef, err)
+	}
+}
+
+func anHourAhead() time.Time { return time.Now().Add(time.Hour) }
