@@ -24,15 +24,18 @@ type TransferCheckpoint struct {
 }
 type transferTable struct{ name, columns, where string }
 
+// checkpointVersion goes up whenever portableTables changes: both nodes must read the same columns.
+const checkpointVersion = 2
+
 const taskScope = "SELECT t.id FROM tasks t JOIN queues q ON q.id=t.queue WHERE q.effort=?"
 const attemptScope = "SELECT id FROM attempts WHERE task IN (" + taskScope + ")"
 
 var portableTables = []transferTable{
-	{"efforts", "id,title,status,run_state,deliberate,budget_tokens,budget_seconds,priority,start_condition,created,updated", "id=?"},
+	{"efforts", "id,title,status,run_state,deliberate,budget_tokens,budget_seconds,priority,start_condition,created,updated,review_dry_spell", "id=?"},
 	{"documents", "effort,kind,revision,json,created_by,created", "effort=?"},
 	{"approvals", "effort,kind,revision,approved_by,at", "effort=?"},
 	{"queues", "id,effort,revision,hash,status,approved_by,approved_at", "effort=?"},
-	{"tasks", "id,queue,task_key,phase,title,prompt,acceptance_json,files_touched_json,waiting_reason,toolchains_json,cluster,part", "queue IN (SELECT id FROM queues WHERE effort=?)"},
+	{"tasks", "id,queue,task_key,phase,title,prompt,acceptance_json,files_touched_json,waiting_reason,toolchains_json,cluster,part,risk,risk_reason,needs_repair_reason,reference,kind,read_json", "queue IN (SELECT id FROM queues WHERE effort=?)"},
 	{"task_deps", "task,depends_on", "task IN (" + taskScope + ")"},
 	{"attempts", "id,task,n,kind,outcome,fingerprint,worker_model,reviewer_model,started,finished", "task IN (" + taskScope + ")"},
 	{"stages", "id,attempt,effort,role,backend,model,queue_hash,state,outcome,tokens,started,finished", "(effort=? OR attempt IN (" + attemptScope + ")) AND NOT (role='merge' AND prompt_path LIKE 'peer-result:%')"},
@@ -43,12 +46,13 @@ var portableTables = []transferTable{
 	{"decision_inbox", "id,effort,task,ruling_id,proposed_by,proposed_text,status,created", "effort=?"},
 	{"baselines", "id,effort,commit_sha,report_json,at", "effort=?"},
 	{"frd_parts", "effort,n,title,summary,json,tokens,started_effort", "effort=?"},
+	{"frd_questions", "id,effort,frd_revision,reword_after,source,kind,problem,lines_json,changes_json,state,answer,answered_by,created,answered", "effort=?"},
 }
 var transferForeign = map[string]string{"effort": "efforts", "queue": "queues", "task": "tasks", "depends_on": "tasks", "attempt": "attempts", "stage": "stages", "after_attempt_id": "attempts", "after_infra_id": "infra_retries"}
 var transferKey = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 func snapshotTransfer(ctx context.Context, tx *sql.Tx, effort int64) (TransferCheckpoint, error) {
-	cp := TransferCheckpoint{Version: 1, Tables: make(map[string][][]*string)}
+	cp := TransferCheckpoint{Version: checkpointVersion, Tables: make(map[string][][]*string)}
 	for _, t := range portableTables {
 		args := []any{effort}
 		if strings.Count(t.where, "?") == 2 {
@@ -140,7 +144,7 @@ func (s *Store) FreezeTransfer(ctx context.Context, d Delegation, base string, e
 	})
 }
 func (c TransferCheckpoint) Validate(source int64) error {
-	if c.Version != 1 || len(c.Tables) != len(portableTables) || len(c.Tables["efforts"]) != 1 {
+	if c.Version != checkpointVersion || len(c.Tables) != len(portableTables) || len(c.Tables["efforts"]) != 1 {
 		return ErrConflict
 	}
 	for _, t := range portableTables {
