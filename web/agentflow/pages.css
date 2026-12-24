@@ -1,0 +1,65 @@
+/* pages.css — the Projects page, the requirements wizard, the build screen and the frame around them.
+   Cards, bars, tiles, tabs and steps are the shared library's; only what no other module needs is here. */
+
+.nav-brand { color: inherit; text-decoration: none; }
+.nav-right { gap: var(--space-3); }
+.page-buttons { display: flex; gap: var(--space-2); }
+.page-buttons .ui-modal-btn { position: relative; margin: 0; }
+.page-buttons [aria-current="page"] { border-color: var(--color-primary); color: var(--color-primary); }
+.need-mark { width: 8px; height: 8px; border-radius: 50%; background: var(--color-danger); position: absolute; top: -3px; right: -3px; }
+@media (max-width: 640px) { .page-buttons .ui-modal-btn { font-size: 0; gap: 0; } }
+
+.page { max-width: 1100px; margin: 0 auto; }
+.page.wide-page { max-width: 1320px; }
+.page-head { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-4); }
+.page-head h1 { flex: 1; margin: 0; font-size: var(--text-xl); overflow-wrap: anywhere; }
+.button-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-top: var(--space-4); }
+.plain-list { margin: 0 0 var(--space-3); padding-left: var(--space-5); }
+.settings-search { margin-bottom: var(--space-4); }
+
+/* Projects */
+.need-list { list-style: none; padding: 0; margin: var(--space-3) 0 0; display: flex; flex-direction: column; gap: var(--space-3); }
+.need-list li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.page > .ui-columns { margin-top: var(--space-5); }
+.drag-row { display: flex; align-items: center; gap: var(--space-1); cursor: grab; }
+.drag-row .ui-tile { flex: 1; min-width: 0; }
+.drag-grip { color: var(--color-text-muted); }
+
+/* Build */
+.page > .ui-tabs { margin-top: var(--space-5); }
+.view { margin-top: var(--space-4); }
+.quiet { color: var(--color-warning); }
+.part { margin-top: var(--space-3); }
+.part > summary { display: flex; align-items: center; gap: var(--space-3); cursor: pointer; }
+.part > summary b { flex: 1; }
+.part .ui-queue-list { margin-top: var(--space-3); }
+.view .ui-queue-row { align-items: center; gap: var(--space-3); }
+.view .ui-queue-name { flex: 1; font-family: var(--font-mono); font-size: var(--text-sm); overflow-wrap: anywhere; }
+
+/* Windows */
+.af-dialog { width: min(760px, 92vw); max-height: 88vh; overflow: auto; }
+.wrap-text { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: var(--text-sm); }
+.needs-text { color: var(--color-warning); }
+.log-lines { max-height: 60vh; overflow: auto; }
+.log-line { display: grid; grid-template-columns: 4.5em 1fr; gap: var(--space-3); padding: var(--space-2) 0; border-bottom: 1px solid var(--color-border); }
+.log-line time { color: var(--color-text-muted); font-size: var(--text-sm); }
+
+/* Requirements */
+.question-cols { display: grid; gap: var(--space-4); align-items: start; margin-top: var(--space-4); }
+.wide-page .question-cols { grid-template-columns: 1fr 1fr; }
+@media (max-width: 900px) { .wide-page .question-cols { grid-template-columns: 1fr; } }
+.question-side { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.question-text { font-size: var(--text-lg); margin: var(--space-2) 0 var(--space-3); }
+.quote { margin: 0 0 var(--space-2); padding-left: var(--space-3); border-left: 3px solid var(--color-border); white-space: pre-line; }
+.text-old { text-decoration: line-through; color: var(--color-text-muted); margin: var(--space-2) 0; white-space: pre-line; }
+.text-new { background: color-mix(in srgb, var(--color-success) 16%, transparent); border-radius: var(--radius-md); padding: var(--space-2) var(--space-3); margin: var(--space-2) 0 var(--space-4); white-space: pre-line; }
+.question-list { display: flex; flex-direction: column; gap: var(--space-1); }
+.question-list .ui-queue-row { width: 100%; box-sizing: border-box; align-items: center; gap: var(--space-3); cursor: pointer; font: inherit; font-size: var(--text-sm); color: var(--color-text); text-align: left; }
+.question-list .ui-queue-row[aria-current="true"] { border-color: var(--color-primary); }
+.mark { width: 1.5em; flex: 0 0 auto; color: var(--color-text-muted); }
+.mark-ok { color: var(--color-success); }
+.document-pane { max-height: 72vh; overflow: auto; font-size: var(--text-sm); }
+.document-pane h4 { margin: var(--space-4) 0 var(--space-2); }
+.document-pane p { margin: 0 0 var(--space-1); padding: var(--space-1) var(--space-2); border-radius: var(--radius-md); white-space: pre-line; }
+.document-pane .cited { background: color-mix(in srgb, var(--color-warning) 22%, transparent); }
+.document-pane .changed { background: color-mix(in srgb, var(--color-success) 18%, transparent); }

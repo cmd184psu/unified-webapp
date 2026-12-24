@@ -1,0 +1,203 @@
+// projectspage.ts — the Projects page: what needs the owner, and every set of requirements on its way from
+// documents to merged code. Cards that build or wait to build are dragged to say who gets free seats first.
+
+import { showToast } from '@shared';
+import { h, replace, type Child } from './dom.js';
+import { icon } from './icons.js';
+import { ago, bar, counted, durationText, pageHead, statusCard, symbolButton } from './bits.js';
+import { Page } from './page.js';
+import { go } from './route.js';
+import { workApi, type Need, type Phase, type WorkBoard, type WorkCard } from './workapi.js';
+
+type Column = 'needs' | 'planning' | 'building' | 'done';
+
+const COLUMNS: Array<[Column, string]> = [['needs', 'Needs you'], ['planning', 'Being planned'], ['building', 'Building'], ['done', 'Finished']];
+const BEFORE_BUILD: Phase[] = ['documents', 'reading', 'questions', 'planning', 'review'];
+
+/** columnOf is the column a card stands in. */
+export function columnOf(card: WorkCard): Column {
+  if (card.needs.length > 0 || card.phase === 'documents' || card.phase === 'stopped') return 'needs';
+  if (card.phase === 'done') return 'done';
+  return BEFORE_BUILD.includes(card.phase) ? 'planning' : 'building';
+}
+
+/** cardState says in a few words where the work stands. */
+export function cardState(card: WorkCard): string {
+  const left = card.minutes_left > 0 ? `about ${durationText(card.minutes_left)} left` : '';
+  switch (card.phase) {
+    case 'documents': return 'needs its requirements';
+    case 'reading': return left ? `reading, ${left}` : 'reading the requirements';
+    case 'questions': return card.needs[0]?.message ?? 'questions for you';
+    case 'planning': return card.waiting || (left ? `writing the plan, ${left}` : 'writing the plan');
+    case 'review': return card.waiting || (left ? `plan review, ${left}` : 'plan review');
+    case 'queued': return 'ready, waits for its turn';
+    case 'paused': return `${card.percent}%, paused`;
+    case 'stopped': return 'stopped';
+    case 'done': return 'finished';
+    case 'building': return buildingState(card, left);
+  }
+}
+
+function buildingState(card: WorkCard, left: string): string {
+  if (card.busy === 0) return `${card.percent}%, waits for a free seat`;
+  return left ? `${card.percent}%, ${left}` : `${card.percent}%`;
+}
+
+/** What a need's button says and where it goes. */
+const NEED_BUTTON = {
+  questions: { icon: 'next', word: 'Answer', page: 'requirements' },
+  build: { icon: 'view', word: 'Look', page: 'build' },
+  seat: { icon: 'terminal', word: 'Seats', page: 'seats' },
+  backend: { icon: 'server', word: 'Backends', page: 'backends' },
+  service: { icon: 'gear', word: 'Settings', page: 'settings' },
+} as const;
+
+export class ProjectsPage extends Page {
+  private board: WorkBoard = { needs: [], cards: [] };
+  private dragged = 0;
+
+  protected async load(): Promise<unknown> {
+    this.board = await workApi.work();
+    return this.board;
+  }
+
+  mount(host: HTMLElement): void {
+    super.mount(host);
+    for (const type of ['dragstart', 'dragover', 'drop']) host.addEventListener(type, this);
+  }
+
+  handleEvent(ev: Event): void {
+    if (ev.type.startsWith('drag') || ev.type === 'drop') this.drag(ev as DragEvent);
+    else super.handleEvent(ev);
+  }
+
+  protected draw(host: HTMLElement): void {
+    const { needs, cards } = this.board;
+    const add = symbolButton('add', 'Add a project', 'add');
+    if (cards.length === 0) {
+      replace(host, pageHead('Projects'), noProjects());
+      return;
+    }
+    replace(host, pageHead('Projects', add), needs.length > 0 ? needsCard(needs) : quietCard(cards), workColumns(cards));
+  }
+
+  protected press(action: string, el: HTMLElement): void {
+    const project = el.getAttribute('data-project') ?? '';
+    const effort = Number(el.getAttribute('data-effort'));
+    if (action === 'add') go('requirements');
+    else if (action === 'requirements') go('requirements', project, effort);
+    else if (action === 'build') go('build', project, effort);
+    else if (action === 'seats' || action === 'backends' || action === 'settings') go(action);
+  }
+
+  private drag(ev: DragEvent): void {
+    const effort = draggedCard(ev.target as HTMLElement);
+    if (ev.type === 'dragstart' && effort) {
+      this.dragged = effort;
+      ev.dataTransfer?.setData('text/plain', String(effort));
+    } else if (ev.type === 'dragover' && this.dragged && effort) {
+      ev.preventDefault();
+    } else if (ev.type === 'drop' && this.dragged && effort) {
+      ev.preventDefault();
+      void this.move(this.dragged, effort);
+      this.dragged = 0;
+    }
+  }
+
+  /** move puts one card in another's place and saves the order. */
+  async move(from: number, to: number): Promise<void> {
+    const order = movedOrder(this.board.cards.filter(waitsForSeats).map(effortOf), from, to);
+    this.board = await workApi.setOrder(order);
+    this.redraw();
+    showToast('Free seats now go out in this order.');
+  }
+}
+
+function waitsForSeats(card: WorkCard): boolean {
+  return !!card.effort && card.phase !== 'done';
+}
+
+function effortOf(card: WorkCard): number {
+  return card.effort ?? 0;
+}
+
+/** movedOrder is the list with one item put where another one is. */
+export function movedOrder(list: number[], from: number, to: number): number[] {
+  const at = list.indexOf(to);
+  const rest = [...list];
+  rest.splice(list.indexOf(from), 1);
+  rest.splice(at, 0, from);
+  return rest;
+}
+
+/** draggedCard is the effort of the card around an element, 0 when there is none to drag. */
+function draggedCard(el: HTMLElement | null): number {
+  return Number(el?.closest?.('[draggable="true"]')?.getAttribute('data-effort') ?? 0);
+}
+
+function noProjects(): HTMLElement {
+  return statusCard('fine', 'No projects yet.', ['Add your requirements and say where the code goes.'],
+    symbolButton('add', 'Add a project', 'add', { word: 'Add a project', primary: true }));
+}
+
+function needsCard(needs: Need[]): HTMLElement {
+  const list = h('ul', { class: 'need-list' });
+  for (const need of needs) list.appendChild(needRow(need));
+  return statusCard('needs', needs.length === 1 ? 'One thing needs you.' : `${needs.length} things need you.`, [], list);
+}
+
+function needRow(need: Need): HTMLElement {
+  const button = NEED_BUTTON[need.kind];
+  const whose = need.project ? h('b', { text: `${need.project} ` }) : null;
+  return h('li', {}, h('span', {}, whose, need.message),
+    symbolButton(button.icon, button.word, button.page, { word: button.word, primary: true, data: { project: need.project ?? '', effort: need.effort ?? 0 } }));
+}
+
+function quietCard(cards: WorkCard[]): HTMLElement {
+  let building = 0;
+  let planning = 0;
+  for (const card of cards) {
+    if (columnOf(card) === 'building') building++;
+    if (columnOf(card) === 'planning') planning++;
+  }
+  const text = building + planning === 0 ? 'Nothing is being built.' : `${building} building, ${planning} being planned.`;
+  return statusCard('fine', 'Nothing needs you.', [text]);
+}
+
+function workColumns(cards: WorkCard[]): HTMLElement {
+  const board = h('div', { class: 'ui-columns' });
+  for (const [column, title] of COLUMNS) {
+    const el = h('div', {});
+    let count = 0;
+    for (const card of cards) {
+      if (columnOf(card) !== column) continue;
+      count++;
+      el.appendChild(workTile(card));
+    }
+    board.appendChild(h('div', { attrs: { 'data-column': column } },
+      h('h3', { class: 'ui-column-title', text: `${title} (${count})` }), count > 0 ? el : h('p', { class: 'ui-tile-note', text: 'Nothing' })));
+  }
+  return board;
+}
+
+function workTile(card: WorkCard): HTMLElement {
+  const column = columnOf(card);
+  const page = BEFORE_BUILD.includes(card.phase) || (card.phase === 'stopped' && card.percent === 0) ? 'requirements' : 'build';
+  const edge = column === 'needs' ? ' ui-tile-bad' : card.phase === 'building' ? ' ui-tile-busy' : '';
+  const note: Child[] = column === 'needs' && card.needs.length > 0 ? [needsText(card.needs)] : [cardState(card)];
+  if (card.last_progress) note.push(' · ', ago(card.last_progress));
+  const tile = h('button', { class: `ui-tile ui-tile-open${edge}`, attrs: { type: 'button', 'data-do': page, 'data-project': card.project, 'data-effort': card.effort ?? 0 } },
+    h('b', { text: card.project }), h('small', { class: 'ui-tile-note', text: card.title }), h('small', { class: 'ui-tile-note' }, ...note),
+    card.phase === 'building' ? progress(card.percent) : null);
+  if (column !== 'building') return tile;
+  return h('div', { class: 'drag-row', attrs: { draggable: 'true', 'data-effort': card.effort ?? 0 } },
+    h('span', { class: 'drag-grip', attrs: { title: 'Drag to change who gets free seats first' } }, icon('grip')), tile);
+}
+
+function needsText(needs: Need[]): string {
+  return needs.length === 1 ? needs[0].message : `${counted(needs.length, 'thing')} for you`;
+}
+
+function progress(percent: number): HTMLElement {
+  return bar([{ tone: 'good', count: percent, label: 'Done' }, { tone: 'idle', count: 100 - percent, label: 'Left' }], true);
+}

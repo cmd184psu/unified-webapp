@@ -1,6 +1,13 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+
+	"cmd184psu/unified-webapp/internal/agentflow/botchat"
+)
+
+// logLines is how much of the build log a page shows.
+const logLines = 200
 
 // The requests behind the Projects page and the build screen. Each page needs one request, which reads
 // every table once (U3).
@@ -9,6 +16,7 @@ func (a *API) registerWork(mux muxer) {
 	mux.HandleFunc("GET /api/work", a.getWork)
 	mux.HandleFunc("PUT /api/work/order", a.putWorkOrder)
 	mux.HandleFunc("GET /api/projects/{slug}/efforts/{id}/build", a.getBuild)
+	mux.HandleFunc("GET /api/projects/{slug}/efforts/{id}/log", a.getBuildLog)
 }
 
 // getWork is the Projects page: what needs the owner, and a card for each set of requirements.
@@ -49,4 +57,18 @@ func (a *API) getBuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, view)
+}
+
+// getBuildLog is what has happened to an effort, newest first.
+func (a *API) getBuildLog(w http.ResponseWriter, r *http.Request) {
+	ef, ok := a.loadEffort(w, r)
+	if !ok {
+		return
+	}
+	lines, err := botchat.EffortLog(r.Context(), a.deps.Store, ef.ID, logLines)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, lines)
 }

@@ -1,0 +1,135 @@
+// The new pages drawn from made-up server answers: what they say and what a press sends.
+import { test, run, eq, ok, installFakeDom, FakeEl, asEl, byAttr, button, flush } from './testkit';
+import { BuildPage, headline, sharesOf } from './buildpage';
+import { partState, partsOf } from './buildviews';
+import { changesBody, nextOpen, settledCount } from './questioncard';
+import { RequirementsPage, projectName, titleOf } from './requirementspage';
+import { ProjectsPage } from './projectspage';
+import type { BuildFile, BuildView, Question, WorkBoard } from './workapi';
+
+installFakeDom();
+(globalThis as unknown as { localStorage: unknown }).localStorage = { getItem: () => null, setItem: () => {} };
+(FakeEl.prototype as unknown as { querySelector: () => null }).querySelector = () => null;
+const place = { hash: '' };
+(globalThis as unknown as { window: unknown }).window = { location: place };
+
+interface Sent { method: string; path: string; body: unknown }
+const sent: Sent[] = [];
+let answers: Record<string, unknown> = {};
+
+function fakeFetch(path: string, init: { method?: string; body?: string }): Promise<unknown> {
+  sent.push({ method: init.method ?? 'GET', path, body: init.body ? JSON.parse(init.body) : undefined });
+  const found = path in answers;
+  return Promise.resolve({ ok: found, status: found ? 200 : 404, statusText: 'not in the test', json: () => Promise.resolve(found ? answers[path] : {}) });
+}
+(globalThis as unknown as { fetch: unknown }).fetch = fakeFetch;
+
+async function shown(page: { mount(host: HTMLElement): void; dispose(): void }): Promise<FakeEl> {
+  const host = new FakeEl('DIV');
+  page.mount(asEl(host));
+  for (let n = 0; n < 8; n++) await flush();
+  page.dispose();
+  return host;
+}
+
+/** press delivers a click the way a page hears it: on its host, with the pressed element as target. */
+async function press(page: { handleEvent(ev: Event): void }, el: FakeEl): Promise<void> {
+  page.handleEvent({ type: 'click', target: el } as unknown as Event);
+  for (let n = 0; n < 8; n++) await flush();
+}
+
+function file(over: Partial<BuildFile>): BuildFile {
+  return { task: 'T001', name: 'store.go', title: 'Store', state: 'waiting', ...over };
+}
+
+function view(over: Partial<BuildView>): BuildView {
+  return { project: 'shelf', effort: 7, title: 'Tool Shelf', phase: 'building', percent: 40, files: [], needs: [], minutes_left: 12, ...over };
+}
+
+function question(over: Partial<Question>): Question {
+  return { id: 1, source: 'planner', kind: 'conflict', problem: '3.1 and 6.1 disagree.', state: 'open',
+    lines: [{ requirement: '3.1', text: 'Seven days.' }, { requirement: '6.1', text: 'Fourteen days.' }], changes: [{ requirement: '6.1', text: 'From the day after it is due.' }], ...over };
+}
+
+test('the build says how far it is and whether anything needs the owner', () => {
+  eq(headline(view({})).head, '40% done. Nothing needs you.');
+  eq(headline(view({ needs: [{ kind: 'build', message: 'T003 is held.' }] })).head, '40% done. One thing needs you.');
+  eq(headline(view({ files: [file({ state: 'account' })] })).kind, 'waits', 'an account that is used up is no call for the owner');
+  eq(headline(view({ phase: 'done' })).head, 'Finished. The program is built and merged.');
+  eq(sharesOf(view({ files: [file({ state: 'done' }), file({ state: 'done' }), file({})] })).map((s) => s.count), [2, 0, 0, 0, 0, 1]);
+});
+
+test('a part shows what holds it up first', () => {
+  const files = [file({ part: 'Store', state: 'done' }), file({ part: 'Store', state: 'writing' }), file({ part: 'Pages', state: 'held' })];
+  eq([...partsOf(files).keys()], ['Store', 'Pages']);
+  eq(partState(files.slice(0, 2)), 'writing');
+  eq(partState(files), 'held');
+  eq(partState(files.slice(0, 1)), 'done');
+});
+
+test('the build screen shows each file and opens its worker', async () => {
+  answers = { '/api/projects/shelf/efforts/7/build': view({ files: [file({ state: 'writing', stage: 12, backend: 'fb-2b', seat: true, last_output: Date.now() }), file({ name: 'main.go', state: 'done' })] }) };
+  const page = new BuildPage('shelf', 7);
+  const host = await shown(page);
+  ok(host.textContent.includes('40% done. Nothing needs you.'), host.textContent);
+  ok(host.textContent.includes('Being written (1)') && host.textContent.includes('Done (1)'), host.textContent);
+  eq(byAttr(host, 'data-do', 'watch')[0].getAttribute('data-seat'), 'fb-2b');
+  ok(button(host, 'Pause') !== null, 'a running build can be paused');
+});
+
+test('questions are asked one at a time and an answer is sent', async () => {
+  const questions = [question({}), question({ id: 2, problem: 'What is quick?', kind: 'unclear', changes: [{ requirement: '9.1', text: 'Within a second.' }] })];
+  answers = {
+    '/api/projects/shelf': { slug: 'shelf', repo_path: '/work/shelf' },
+    '/api/projects/shelf/efforts/7/build': view({ phase: 'questions', percent: 0 }),
+    '/api/projects/shelf/efforts/7/questions': questions,
+    '/api/projects/shelf/efforts/7/frd': { json: { groups: [], requirements: [] } },
+    '/api/projects/shelf/efforts/7/questions/1/answer': [question({ state: 'agreed' }), questions[1]],
+  };
+  const page = new RequirementsPage('shelf', 7);
+  const host = await shown(page);
+  ok(host.textContent.includes('2 things to clear up before anything is built.'), host.textContent);
+  ok(host.textContent.includes('Question 1 of 2 · Two lines disagree'), host.textContent);
+  ok(host.textContent.includes('Fourteen days.') && host.textContent.includes('From the day after it is due.'), 'the old and the new wording');
+  ok(host.textContent.includes('3.1 Seven days.'), 'the other half of the contradiction');
+  sent.length = 0;
+  await press(page, button(host, 'Yes'));
+  eq(sent[0], { method: 'POST', path: '/api/projects/shelf/efforts/7/questions/1/answer', body: { accept: true } });
+});
+
+test('the next open question follows, going round', () => {
+  const list = [question({ id: 1 }), question({ id: 2, state: 'agreed' }), question({ id: 3 })];
+  eq(nextOpen(list, 1), 3);
+  eq(nextOpen(list, 3), 1);
+  eq(nextOpen([question({ id: 1, state: 'left' })], 1), 0);
+  eq(settledCount(list), 1);
+  ok(changesBody(list as Question[]).textContent!.includes('From the day after it is due.'), 'what changed');
+});
+
+test('a project is named after its folder and an effort after its document', () => {
+  eq(projectName('/work/Tool Shelf_2/'), 'tool-shelf-2');
+  eq(titleOf({ name: 'frd.md', text: 'x\n# Tool Shelf\n\n## 1. Purpose' }), 'Tool Shelf');
+  eq(titleOf({ name: 'my frd.md', text: 'no heading' }), 'my frd');
+});
+
+test('reading waits for a document and a folder', async () => {
+  const host = await shown(new RequirementsPage('', 0));
+  ok(host.textContent.includes('no folder chosen yet'), host.textContent);
+  ok(button(host, 'Read them').hasAttribute('disabled'), 'nothing to read yet');
+});
+
+test('the projects page puts what needs the owner on top', async () => {
+  const board: WorkBoard = {
+    needs: [{ kind: 'questions', project: 'shelf', effort: 7, message: '3 questions about the requirements' }],
+    cards: [{ project: 'shelf', effort: 7, title: 'Tool Shelf', phase: 'questions', percent: 0, minutes_left: 0, busy: 0, needs: [{ kind: 'questions', message: '3 questions about the requirements' }] }],
+  };
+  answers = { '/api/work': board };
+  const page = new ProjectsPage();
+  const host = await shown(page);
+  ok(host.textContent.includes('One thing needs you.'), host.textContent);
+  ok(host.textContent.includes('Needs you (1)'), host.textContent);
+  await press(page, button(host, 'Answer'));
+  eq(place.hash, '#requirements/shelf/7');
+});
+
+void run('agentflow-pages');

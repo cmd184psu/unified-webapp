@@ -1,0 +1,165 @@
+// workapi.ts — the requests behind the Projects page, the requirements wizard and the build screen.
+
+import { apiFetch } from './api.js';
+
+export type Phase = 'documents' | 'reading' | 'questions' | 'planning' | 'review' | 'queued' | 'building' | 'paused' | 'stopped' | 'done';
+export type NeedKind = 'questions' | 'build' | 'seat' | 'backend' | 'service';
+
+/** Need is one thing that only the owner can settle. */
+export interface Need {
+  project?: string;
+  effort?: number;
+  task?: string;
+  backend?: string;
+  kind: NeedKind;
+  message: string;
+  since?: number;
+}
+
+export interface WorkCard {
+  project: string;
+  effort?: number;
+  title: string;
+  phase: Phase;
+  percent: number;
+  minutes_left: number;
+  last_progress?: number;
+  waiting?: string;
+  busy: number;
+  needs: Need[];
+  finished?: number;
+}
+
+export interface WorkBoard {
+  needs: Need[];
+  cards: WorkCard[];
+}
+
+export type FileState = 'waiting' | 'writing' | 'checking' | 'account' | 'held' | 'done';
+
+export interface BuildFile {
+  task: string;
+  name: string;
+  title: string;
+  part?: string;
+  state: FileState;
+  reason?: string;
+  stage?: number;
+  role?: string;
+  backend?: string;
+  model?: string;
+  seat?: boolean;
+  tries?: number;
+  last_output?: number;
+}
+
+export interface BuildView {
+  project: string;
+  effort: number;
+  title: string;
+  phase: Phase;
+  percent: number;
+  files: BuildFile[];
+  needs: Need[];
+  minutes_left: number;
+  last_progress?: number;
+  waiting?: string;
+  started?: number;
+  finished?: number;
+}
+
+export interface LogLine {
+  at: number;
+  who: string;
+  text: string;
+}
+
+export interface QuotedLine {
+  requirement: string;
+  text: string;
+}
+
+export type QuestionState = 'open' | 'rewording' | 'agreed' | 'left';
+
+/** Question is one point about the requirements, with the wording a model proposes for it. */
+export interface Question {
+  id: number;
+  source: string;
+  kind: string;
+  problem: string;
+  lines: QuotedLine[];
+  changes: QuotedLine[];
+  state: QuestionState;
+  answer?: string;
+}
+
+export interface Answer {
+  accept?: boolean;
+  keep?: boolean;
+  text?: string;
+}
+
+export interface PlannedTask {
+  id: string;
+  title: string;
+  prompt: string;
+  files_touched?: string[];
+  depends_on?: string[];
+}
+
+export interface PlanView {
+  status: string;
+  waiting?: string;
+  plan?: { approach?: string; tasks?: PlannedTask[]; problems?: string[] };
+  reviews?: Array<{ verdict: string; summary?: string; issues?: Array<{ problem?: string }> }>;
+  warnings?: string[];
+}
+
+export interface FrdLine {
+  id: string;
+  group?: string;
+  description: string;
+}
+
+export interface FrdDocument {
+  title?: string;
+  groups?: Array<{ id: string; title: string }>;
+  requirements?: FrdLine[];
+}
+
+function effortPath(project: string, effort: number): string {
+  return `/api/projects/${encodeURIComponent(project)}/efforts/${effort}`;
+}
+
+export const workApi = {
+  work(): Promise<WorkBoard> {
+    return apiFetch('/api/work', { quiet: true });
+  },
+  setOrder(efforts: number[]): Promise<WorkBoard> {
+    return apiFetch('/api/work/order', { method: 'PUT', body: { efforts } });
+  },
+  build(project: string, effort: number): Promise<BuildView> {
+    return apiFetch(`${effortPath(project, effort)}/build`, { quiet: true });
+  },
+  log(project: string, effort: number): Promise<LogLine[]> {
+    return apiFetch(`${effortPath(project, effort)}/log`);
+  },
+  questions(project: string, effort: number): Promise<Question[]> {
+    return apiFetch(`${effortPath(project, effort)}/questions`, { quiet: true });
+  },
+  answer(project: string, effort: number, question: number, answer: Answer): Promise<Question[]> {
+    return apiFetch(`${effortPath(project, effort)}/questions/${question}/answer`, { method: 'POST', body: answer });
+  },
+  plan(project: string, effort: number): Promise<PlanView> {
+    return apiFetch(`${effortPath(project, effort)}/plan`, { quiet: true });
+  },
+  requirements(project: string, effort: number): Promise<{ json: FrdDocument }> {
+    return apiFetch(`${effortPath(project, effort)}/frd`, { quiet: true });
+  },
+  putRequirements(project: string, effort: number, text: string): Promise<unknown> {
+    return apiFetch(`${effortPath(project, effort)}/frd/text`, { method: 'PUT', body: { text } });
+  },
+  agree(project: string, effort: number): Promise<unknown> {
+    return apiFetch(`${effortPath(project, effort)}/frd/approve`, { method: 'POST' });
+  },
+};

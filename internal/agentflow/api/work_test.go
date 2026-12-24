@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"cmd184psu/unified-webapp/internal/agentflow/engine"
@@ -33,6 +34,12 @@ func TestBuildShowsTheFilesOfAPlannedEffort(t *testing.T) {
 	view = decode[engine.BuildView](t, f.ok("GET", f.base+"/build", nil, http.StatusOK))
 	if view.Phase != engine.PhaseQueued || len(view.Files) == 0 || view.Files[0].State != engine.FileWaiting {
 		t.Errorf("view of a planned effort = %+v, want its files waiting", view)
+	}
+	log := string(f.ok("GET", f.base+"/log", nil, http.StatusOK))
+	for _, want := range []string{"planning started", "queue approved", `"who":"planner"`, `"who":"plan_reviewer"`} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the build log does not say %q: %s", want, log)
+		}
 	}
 	f.ok("GET", "/api/projects/p1/efforts/9999/build", nil, http.StatusNotFound)
 }
