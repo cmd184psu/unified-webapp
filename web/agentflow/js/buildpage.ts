@@ -8,6 +8,7 @@ import { ago, bar, counted, durationText, legend, workHead, statusCard, symbolBu
 import { VIEWS, STATE_TONE, STATE_WORD, boardView, checklistView, doneCount, seatsView, type ViewName } from './buildviews.js';
 import { Dialog, logBody, projectBody, requirementsBody, taskBody } from './dialogs.js';
 import type { AgentflowEvent } from './events.js';
+import { bringBack, builtBy, chooseNode, lentButton, lentLine } from './lentbuild.js';
 import { Page } from './page.js';
 import { go } from './route.js';
 import { giveUpWork, removeProject } from './removing.js';
@@ -64,6 +65,8 @@ export function headline(view: BuildView): Headline {
   const files = `${doneCount(view.files)} of ${counted(view.files.length, 'file')} finished.`;
   if (view.phase === 'done') return { kind: 'fine', head: 'Finished. The program is built and merged.', text: [finishedText(view)] };
   if (view.needs.length > 0) return { kind: 'needs', head: `${view.percent}% done. ${needsHead(view.needs)}`, text: [needsText(view.needs), ...lastProgress(view)] };
+  const lent = lentLine(view);
+  if (lent) return { kind: 'waits', head: lent.head, text: [lent.text, h('br'), files] };
   if (view.phase === 'paused') return { kind: 'waits', head: `Paused at ${view.percent}%.`, text: ["Press Resume when you're ready."] };
   if (view.phase === 'queued') return { kind: 'waits', head: 'Ready to build. It has not started.', text: [files] };
   if (view.phase === 'stopped') return { kind: 'needs', head: 'This work has stopped.', text: [files] };
@@ -72,7 +75,7 @@ export function headline(view: BuildView): Headline {
   }
   if (view.waiting) return { kind: 'waits', head: `${view.percent}% done. Nothing needs you.`, text: [view.waiting, h('br'), files] };
   if (view.step) return { kind: 'fine', head: 'Every file is finished. Nothing needs you.', text: [`${view.step} `, ...lastProgress(view), h('br'), 'What a check finds missing is built by itself. You can go to bed.'] };
-  return { kind: 'fine', head: `${view.percent}% done. Nothing needs you.`, text: [timeLeft(view), ...lastProgress(view), h('br'), `${files} You can go to bed.`] };
+  return { kind: 'fine', head: `${view.percent}% done. Nothing needs you.`, text: [builtBy(view), timeLeft(view), ...lastProgress(view), h('br'), `${files} You can go to bed.`] };
 }
 
 function waitsForAccount(file: { state: FileState }): boolean {
@@ -139,7 +142,7 @@ export class BuildPage extends Page {
     if (!view) return;
     const line = headline(view);
     const head = workHead(this.project, view.title, symbolButton('doc', 'Requirements and plan', 'documents'), symbolButton('gear', 'This project', 'project'),
-      symbolButton('log', 'Build log', 'log'), this.runButton(view));
+      symbolButton('log', 'Build log', 'log'), lentButton(view), this.runButton(view));
     if (PLANNING.includes(view.phase)) {
       replace(host, head, statusCard(line.kind, line.head, line.text, this.wizardButton(view)));
       return;
@@ -149,6 +152,7 @@ export class BuildPage extends Page {
   }
 
   private runButton(view: BuildView): Child {
+    if (view.node) return null; // the other node runs it
     if (view.phase === 'building') return symbolButton('pause', 'Pause', 'pause');
     if (view.phase === 'paused' || view.phase === 'queued') return symbolButton('start', view.phase === 'paused' ? 'Resume' : 'Start', 'start', { primary: true });
     return null;
@@ -184,6 +188,8 @@ export class BuildPage extends Page {
       case 'log': new Dialog('Build log', logBody(await workApi.log(this.project, this.effort))); break;
       case 'requirements': go('requirements', this.project, this.effort); break;
       case 'pause': await this.pause(); break;
+      case 'lend': if (this.view) chooseNode(this.view, this.refresh.bind(this)); break;
+      case 'bring-back': if (this.view && await bringBack(this.view)) await this.refresh(); break;
       case 'start': await api.run(this.project, 'start'); await this.refresh(); break;
       case 'retry': await api.retryTask(this.project, this.effort, el.getAttribute('data-task') ?? '', false); await this.refresh(); break;
       case 'edit-project': go('tasks', this.project); break;

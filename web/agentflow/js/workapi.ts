@@ -30,6 +30,8 @@ export interface WorkCard {
   busy: number;
   needs: Need[];
   finished?: number;
+  /** The other node that builds it. */
+  node?: string;
 }
 
 export interface WorkBoard {
@@ -70,6 +72,11 @@ export interface BuildView {
   step?: string;
   started?: number;
   finished?: number;
+  /** The other node that builds it, and whether that one does not answer. */
+  node?: string;
+  silent?: boolean;
+  /** The other nodes it could go to. */
+  nodes?: string[];
 }
 
 export interface LogLine {
@@ -365,6 +372,14 @@ export const workApi = {
   },
   build(project: string, effort: number): Promise<BuildView> {
     return apiFetch(`${effortPath(project, effort)}/build`, { quiet: true });
+  },
+  /** buildOn has another node do a build, or brings it back when no node is named. */
+  buildOn(project: string, effort: number, node: string): Promise<BuildView> {
+    return apiFetch(`${effortPath(project, effort)}/node`, { method: 'PUT', body: { node } });
+  },
+  /** takeBack has a build go on here without waiting for the node that has it. */
+  takeBack(project: string, effort: number): Promise<unknown> {
+    return apiFetch(`${effortPath(project, effort)}/cancel-move`, { method: 'POST', body: {} });
   },
   log(project: string, effort: number): Promise<LogLine[]> {
     return apiFetch(`${effortPath(project, effort)}/log`);

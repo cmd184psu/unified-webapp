@@ -26,6 +26,7 @@ type WorkCard struct {
 	Busy         int    `json:"busy"`           // files being written or checked now
 	Needs        []Need `json:"needs"`
 	Finished     int64  `json:"finished,omitempty"`
+	Node         string `json:"node,omitempty"` // the node that builds it, when that is another one
 }
 
 // WorkBoard is everything the Projects page shows.
@@ -89,9 +90,5 @@ func newestFirst(a, b model.Effort) int { return int(b.ID - a.ID) }
 
 func (e *Engine) workCard(ctx context.Context, ef model.Effort, needs []Need) (WorkCard, error) {
 	v, err := e.buildViewOf(ctx, ef.Project, ef, needsOf(needs, ef.ID))
-	if err != nil {
-		return WorkCard{}, err
-	}
-	return WorkCard{Project: ef.Project, Effort: ef.ID, Title: ef.Title, Phase: v.Phase, Percent: v.Percent, MinutesLeft: v.MinutesLeft,
-		LastProgress: v.LastProgress, Waiting: v.Waiting, Step: v.Step, Busy: busyFiles(v.Files), Needs: v.Needs}, nil
+	return v.Card(), err
 }

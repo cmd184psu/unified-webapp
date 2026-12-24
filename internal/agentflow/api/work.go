@@ -17,12 +17,19 @@ func (a *API) registerWork(mux muxer) {
 	mux.HandleFunc("GET /api/work", a.getWork)
 	mux.HandleFunc("PUT /api/work/order", a.putWorkOrder)
 	mux.HandleFunc("GET /api/projects/{slug}/efforts/{id}/build", a.getBuild)
+	mux.HandleFunc("PUT /api/projects/{slug}/efforts/{id}/node", a.putBuildNode)
+	mux.HandleFunc("POST /api/peer/build", a.receiveBuildAsked)
 	mux.HandleFunc("GET /api/projects/{slug}/efforts/{id}/log", a.getBuildLog)
 }
 
 // getWork is the Projects page: what needs the owner, and a card for each set of requirements.
 func (a *API) getWork(w http.ResponseWriter, r *http.Request) {
 	board, err := a.deps.Engine.WorkBoard(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	lent, err := a.lentCards(r.Context(), board.Cards)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -37,7 +44,7 @@ func (a *API) getWork(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	board.Needs = slices.Concat(board.Needs, homes, nodes)
+	board.Needs = slices.Concat(board.Needs, lent, homes, nodes)
 	writeJSON(w, http.StatusOK, board)
 }
 
@@ -63,7 +70,7 @@ func (a *API) getBuild(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	view, err := a.deps.Engine.BuildView(r.Context(), ef.Project, ef.ID)
+	view, err := a.buildView(r.Context(), ef.Project, ef.ID)
 	if err != nil {
 		writeErr(w, err)
 		return

@@ -5,6 +5,7 @@ import { showToast } from '@shared';
 import { DRAG_EVENTS, h, replace, type Child } from './dom.js';
 import { icon } from './icons.js';
 import { ago, bar, counted, durationText, pageHead, statusCard, symbolButton } from './bits.js';
+import { lentState } from './lentbuild.js';
 import { Page } from './page.js';
 import { go } from './route.js';
 import { workApi, type Need, type Phase, type WorkBoard, type WorkCard } from './workapi.js';
@@ -45,6 +46,7 @@ export function cardState(card: WorkCard): string {
 }
 
 function buildingState(card: WorkCard, left: string): string {
+  if (card.node) return lentState(card);
   if (card.step) return `every file is finished, being checked${left ? `, ${left}` : ''}`;
   if (card.waiting) return `${card.percent}%, waits: the computer is busy`;
   if (card.busy === 0) return `${card.percent}%, waits for a free seat`;

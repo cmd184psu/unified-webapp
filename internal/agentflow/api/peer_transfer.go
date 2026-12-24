@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"runtime"
@@ -36,6 +37,7 @@ type moveEnvelope struct {
 	Source                                       int64
 	Pack                                         []byte
 	Checkpoint                                   store.TransferCheckpoint
+	Start                                        bool // the owner sent this build to have it built
 }
 type moveAck struct {
 	ID, Digest string
@@ -327,8 +329,8 @@ func (a *API) advanceTransfer(ctx context.Context, d store.Delegation) {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	s := a.deps.Store
-	var placed bool
-	if err := s.DB().QueryRowContext(ctx, "SELECT effort<>0 OR placed=1 FROM peer_moves WHERE id=?", d.Request).Scan(&placed); err != nil || !placed {
+	var named, placed bool // whether the move names this build, or is about the whole project and that has been told
+	if err := s.DB().QueryRowContext(ctx, "SELECT effort<>0, placed=1 FROM peer_moves WHERE id=?", d.Request).Scan(&named, &placed); err != nil || !named && !placed {
 		return
 	}
 	block := func(reason string) { _ = s.TransferBlocker(ctx, d.ID, reason) }
@@ -398,7 +400,7 @@ func (a *API) advanceTransfer(ctx context.Context, d store.Delegation) {
 			if err = scan.check(raw); err != nil {
 				return nil, "", err
 			}
-			out := moveEnvelope{ID: d.ID, Request: d.Request, Project: d.Project, Predecessor: d.Predecessor, Base: need.Base, Tip: tip, Source: d.Effort, Pack: pack, Checkpoint: cp}
+			out := moveEnvelope{ID: d.ID, Request: d.Request, Project: d.Project, Predecessor: d.Predecessor, Base: need.Base, Tip: tip, Source: d.Effort, Pack: pack, Checkpoint: cp, Start: named && e.RunState != model.RunPaused}
 			b, err := json.Marshal(out)
 			if len(b) > maxMoveBody {
 				return nil, "", store.ErrConflict
@@ -510,8 +512,23 @@ func (a *API) receiveMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.resumeTransfer(ctx, local, in.Project)
+	if in.Start {
+		a.startArrived(ctx, local, in.Project)
+	}
 	writeJSON(w, 200, moveAck{in.ID, digest, local})
 }
+
+// startArrived starts a build that was sent here to be built, when its tasks are agreed and nothing else runs.
+func (a *API) startArrived(ctx context.Context, id int64, project string) {
+	ef, err := a.deps.Store.GetEffort(ctx, id)
+	if err != nil || a.deps.Engine == nil || ef.RunState == model.RunRunning {
+		return
+	}
+	if err := a.deps.Engine.Runs().Start(ctx, "peer-handoff", project); err != nil {
+		log.Printf("agentflow: starting %s, which another node sent: %v", project, err)
+	}
+}
+
 func (a *API) resumeTransfer(ctx context.Context, id int64, project string) {
 	if a.deps.Engine == nil {
 		return
@@ -562,7 +579,7 @@ func (a *API) syncPlacements(ctx context.Context, request string) error {
 			failed = store.ErrConflict
 			continue
 		}
-		if a.bringProject(ctx, p.Peer, p.Project, "") != nil {
+		if errors.Is(a.checkDestination(ctx, p.Peer, moveRequirements{Project: p.Project}), errProjectMissing) && a.bringProject(ctx, p.Peer, p.Project, "") != nil {
 			failed = errProjectMissing
 			continue
 		}

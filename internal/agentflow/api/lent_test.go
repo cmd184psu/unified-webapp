@@ -1,0 +1,83 @@
+package api
+
+import (
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"cmd184psu/unified-webapp/internal/agentflow/engine"
+	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
+)
+
+// agreedBuild gives a node a project with one build whose tasks are agreed, and returns its page's address.
+func (n *clusterNode) agreedBuild() (string, int64) {
+	n.t.Helper()
+	ctx := n.t.Context()
+	moveMust(n.t, n.st.CreateProject(ctx, "t", store.Project{Slug: "p1", RepoPath: smallRepo(n.t), ModelScope: "any"}))
+	ef, err := n.st.CreateEffort(ctx, "t", "p1", "first", false)
+	moveMust(n.t, err)
+	q, err := n.st.SaveQueue(ctx, "t", ef.ID, []model.TaskDef{{Key: "T1", Title: "one", Prompt: "do it", Acceptance: []string{"done"}}})
+	moveMust(n.t, err)
+	_, err = n.st.ApproveQueue(ctx, "t", ef.ID, q.Hash)
+	moveMust(n.t, err)
+	return fmt.Sprintf("/api/projects/p1/efforts/%d", ef.ID), ef.ID
+}
+
+func (n *clusterNode) build(page string) engine.BuildView {
+	n.t.Helper()
+	return decode[engine.BuildView](n.t, n.ok("GET", page+"/build", nil, http.StatusOK))
+}
+
+// untilBuiltOn waits until a build's page names the node that does it, "" for its own.
+func (n *clusterNode) untilBuiltOn(page, node string, nodes ...*clusterNode) engine.BuildView {
+	n.t.Helper()
+	var view engine.BuildView
+	for end := time.Now().Add(15 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		for _, other := range nodes {
+			other.api.recoverMoves(n.t.Context())
+		}
+		if view = n.build(page); view.Node == node && !strings.Contains(view.Waiting, "on its way") {
+			return view
+		}
+	}
+	n.t.Fatalf("the build is not on %q: %+v", node, view)
+	return view
+}
+
+func TestABuildIsSentToAnotherNodeAndBroughtBack(t *testing.T) {
+	mac, box := newClusterNode(t, "mac", "9"), newClusterNode(t, "box", "1")
+	box.set("copies_folder", filepath.Join(t.TempDir(), "copies"))
+	pairNodes(t, mac, box)
+	step(mac, box, mac, box)
+	page, id := mac.agreedBuild()
+	if v := mac.build(page); !slices.Equal(v.Nodes, []string{"box"}) || v.Node != "" {
+		t.Fatalf("before: %+v", v)
+	}
+	mac.ok("PUT", page+"/node", map[string]string{"node": "nowhere"}, http.StatusBadRequest)
+	mac.ok("PUT", page+"/node", map[string]string{"node": "box"}, http.StatusOK)
+	view := mac.untilBuiltOn(page, "box", mac, box)
+	if view.Effort != id || view.Title != "first" || len(view.Files) != 1 || len(view.Nodes) != 0 || view.Silent {
+		t.Errorf("the build on box, seen from mac: %+v", view)
+	}
+	if state := box.eng.Runs().State("p1"); state != model.RunRunning {
+		t.Errorf("the build is %s on box, want it started", state)
+	}
+	cards := decode[engine.WorkBoard](t, mac.ok("GET", "/api/work", nil, http.StatusOK)).Cards
+	if len(cards) != 1 || cards[0].Node != "box" {
+		t.Errorf("the project's card: %+v", cards)
+	}
+	mac.ok("PUT", page+"/node", map[string]string{"node": "box"}, http.StatusConflict)
+	box.cutOff.Store(true)
+	if v := mac.build(page); !v.Silent || v.Node != "box" {
+		t.Errorf("while box does not answer: %+v", v)
+	}
+	box.cutOff.Store(false)
+	step(box, mac)
+	mac.ok("PUT", page+"/node", map[string]string{"node": ""}, http.StatusOK)
+	mac.untilBuiltOn(page, "", box, mac)
+}

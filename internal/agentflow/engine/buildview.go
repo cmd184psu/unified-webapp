@@ -79,6 +79,20 @@ type BuildView struct {
 	Step     string `json:"step,omitempty"`
 	Started  int64  `json:"started,omitempty"`
 	Finished int64  `json:"finished,omitempty"`
+	// Node is the node that does the build when this one has lent it out, and Silent says that it does not answer.
+	Node   string `json:"node,omitempty"`
+	Silent bool   `json:"silent,omitempty"`
+	// Nodes are the other nodes it could go to.
+	Nodes []string `json:"nodes,omitempty"`
+}
+
+// BeforeBuild says whether the requirements are still being read or planned.
+func (v BuildView) BeforeBuild() bool { return beforeBuild(v.Phase) }
+
+// Card is the build in short, for the Projects page.
+func (v BuildView) Card() WorkCard {
+	return WorkCard{Project: v.Project, Effort: v.Effort, Title: v.Title, Phase: v.Phase, Percent: v.Percent, MinutesLeft: v.MinutesLeft,
+		LastProgress: v.LastProgress, Waiting: v.Waiting, Step: v.Step, Busy: busyFiles(v.Files), Needs: v.Needs, Node: v.Node}
 }
 
 // BuildView reads where an effort stands.

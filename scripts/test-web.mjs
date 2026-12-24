@@ -74,6 +74,7 @@ const suites = [
   { name: "agentflow-pages", entry: "web/agentflow/js/pages.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-projectspage", entry: "web/agentflow/js/projectspage.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-homespage", entry: "web/agentflow/js/homespage.test.ts", runner: "esbuild-cjs" },
+  { name: "agentflow-lentbuild", entry: "web/agentflow/js/lentbuild.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-nodespage", entry: "web/agentflow/js/nodespage.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-backendspage", entry: "web/agentflow/js/backendspage.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-rolelist", entry: "web/agentflow/js/rolelist.test.ts", runner: "esbuild-cjs" },
