@@ -497,30 +497,30 @@ type CleanSummary struct {
 	Leftovers  []CleanPlanLeftover `json:"leftovers"`
 	Removed    []string            `json:"removed"`
 	Mode       string              `json:"mode"`
-	Audit      []CleanTaskAudit     `json:"audit,omitempty"`
+	Audit      []CleanTaskAudit    `json:"audit,omitempty"`
 }
 
 // CleanTaskAudit is a per-task audit record stored in a cleaned effort's summary
 // (FR6/AC5): the task prompt, each attempt's worker and review chain, lines added
 // per attempt, and the final commit that the cleanup pass removed.
 type CleanTaskAudit struct {
-	TaskKey      string                       `json:"task_key"`
-	Prompt       string                       `json:"prompt"`
-	Attempts     []CleanAttemptAudit          `json:"attempts"`
-	FinalCommit  string                       `json:"final_commit,omitempty"`
+	TaskKey     string              `json:"task_key"`
+	Prompt      string              `json:"prompt"`
+	Attempts    []CleanAttemptAudit `json:"attempts"`
+	FinalCommit string              `json:"final_commit,omitempty"`
 }
 
 // CleanAttemptAudit is one attempt's audit footprint embedded in a task audit.
 type CleanAttemptAudit struct {
-	N               int      `json:"n"`
-	Kind            string   `json:"kind"`
-	WorkerBackend   string   `json:"worker_backend"`
-	WorkerModel     string   `json:"worker_model"`
-	ReviewerBackend string   `json:"reviewer_backend,omitempty"`
-	ReviewerModel   string   `json:"reviewer_model,omitempty"`
-	Verdict         string   `json:"verdict,omitempty"`
-	Issues          []model.Issue  `json:"issues,omitempty"`
-	LinesAdded      int      `json:"lines_added"`
+	N               int           `json:"n"`
+	Kind            string        `json:"kind"`
+	WorkerBackend   string        `json:"worker_backend"`
+	WorkerModel     string        `json:"worker_model"`
+	ReviewerBackend string        `json:"reviewer_backend,omitempty"`
+	ReviewerModel   string        `json:"reviewer_model,omitempty"`
+	Verdict         string        `json:"verdict,omitempty"`
+	Issues          []model.Issue `json:"issues,omitempty"`
+	LinesAdded      int           `json:"lines_added"`
 }
 
 // CleanSummaryPath returns the legacy file path for an effort's CleanSummary.
@@ -629,10 +629,10 @@ func (e *Engine) auditForEffort(ctx context.Context, st *store.Store, tasks []mo
 				continue
 			}
 			aa := CleanAttemptAudit{
-				N:               att.N,
-				Kind:            att.Kind,
-				WorkerBackend:   att.WorkerModel,
-				WorkerModel:     att.WorkerModel,
+				N:             att.N,
+				Kind:          att.Kind,
+				WorkerBackend: att.WorkerModel,
+				WorkerModel:   att.WorkerModel,
 			}
 			var reviewerBackend, reviewerModel, verdict string
 			var issues []model.Issue

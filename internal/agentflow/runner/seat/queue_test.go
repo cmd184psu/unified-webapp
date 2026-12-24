@@ -497,7 +497,9 @@ func TestEngagedButSilentSeatIsNudgedAgain(t *testing.T) {
 	a, fm, queue := queueSeat(t, "react")
 	a.EngagedStall = 100 * time.Millisecond
 	// The seat had the second line last, so it gets the first one now.
-	a.NudgeLoad = func() ([]byte, error) { return []byte(`{"lines":{"` + ownerSession + `":"check your queue {queue}"}}`), nil }
+	a.NudgeLoad = func() ([]byte, error) {
+		return []byte(`{"lines":{"` + ownerSession + `":"check your queue {queue}"}}`), nil
+	}
 	a.Profiles = func(context.Context) map[string]Profile {
 		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
 			// The fake seat answers "got: ..." (a screen change, no work) to the first and acts on the second.

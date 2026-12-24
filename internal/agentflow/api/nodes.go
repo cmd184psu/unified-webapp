@@ -321,8 +321,7 @@ func (a *API) leftOnNode(ctx context.Context, name, peer string) (string, error)
 // clusterDecided spreads a decision made here at once, or has it wait for the next round when nobody is there.
 func (a *API) clusterDecided() {
 	a.emit("state.changed", nil)
-	a.cluster.tell.Store(true)
-	a.wakeCluster()
+	a.tellSoon()
 }
 
 func byNodeRank(x, y NodeView) int {

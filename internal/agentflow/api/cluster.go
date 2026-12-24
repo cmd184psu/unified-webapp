@@ -24,8 +24,9 @@ import (
 
 // clusterMessage is what two nodes tell each other: one asks with its own and is answered with the other's.
 type clusterMessage struct {
-	Time int64        `json:"time"` // the sender's clock, Unix ms
-	Node cluster.Node `json:"node"`
+	Time   int64            `json:"time"` // the sender's clock, Unix ms
+	Node   cluster.Node     `json:"node"`
+	Shared store.SharedMark `json:"shared"`
 }
 
 // clusterState is what this node knows besides the database.
@@ -36,6 +37,10 @@ type clusterState struct {
 	tell   atomic.Bool // something was decided here that the others should hear now
 	saidMu sync.Mutex
 	issues map[string]string // why a node was not heard, by the name it has here
+	marks  map[string]store.SharedMark
+
+	sharedMu    sync.Mutex // one look at the shared settings at a time
+	sharedIssue string     // why the newest set could not be taken over
 }
 
 // clusterRepeats ends a run of rounds that never settles; the next one follows soon enough.
@@ -43,6 +48,7 @@ const clusterRepeats = 5
 
 func (a *API) registerCluster(mux muxer) {
 	mux.HandleFunc("POST /api/peer/cluster", a.receiveCluster)
+	mux.HandleFunc("POST /api/peer/shared", a.receiveShared)
 }
 
 // clusterOn says whether this node has others.
@@ -93,19 +99,32 @@ func (a *API) localNode(ctx context.Context) (cluster.Node, error) {
 
 func (a *API) clusterMessage(ctx context.Context) (clusterMessage, error) {
 	n, err := a.localNode(ctx)
-	return clusterMessage{Time: time.Now().UnixMilli(), Node: n}, err
+	if err != nil {
+		return clusterMessage{}, err
+	}
+	set, err := a.sharedSet(ctx)
+	return clusterMessage{Time: time.Now().UnixMilli(), Node: n, Shared: set.SharedMark}, err
 }
 
-// receiveCluster hears another node and answers with this one's report.
-func (a *API) receiveCluster(w http.ResponseWriter, r *http.Request) {
+// clusterPeer is the node that asks, by the name it has here.
+func (a *API) clusterPeer(w http.ResponseWriter, r *http.Request) (string, bool) {
 	name, ok := a.peerMoveIdentity(r)
 	if !ok {
 		writeJSON(w, http.StatusUnauthorized, errorBody{Error: "unauthorized"})
-		return
+		return "", false
 	}
 	peer, err := a.deps.Store.GetPeer(r.Context(), name)
 	if err != nil || !peer.Enabled {
 		writeJSON(w, http.StatusForbidden, errorBody{Error: "this node is switched off here"})
+		return "", false
+	}
+	return name, true
+}
+
+// receiveCluster hears another node and answers with this one's report.
+func (a *API) receiveCluster(w http.ResponseWriter, r *http.Request) {
+	name, ok := a.clusterPeer(w, r)
+	if !ok {
 		return
 	}
 	var said clusterMessage
@@ -142,6 +161,7 @@ func (a *API) hearNode(ctx context.Context, peer string, said clusterMessage) er
 	if both := sharedHomes(me.Holds, said.Node.Holds); !known && len(both) > 0 {
 		return store.Invalid("home", fmt.Sprintf("%s and %s each have a home called %s; rename it on one of them", me.Name, said.Node.Name, strings.Join(both, " and ")))
 	}
+	a.heardMark(peer, said.Shared)
 	now := time.Now()
 	return a.deps.Store.SaveClusterReport(ctx, peer, said.Node.Arrived(now, time.UnixMilli(said.Time)), now)
 }
@@ -283,6 +303,7 @@ func (a *API) clusterStep(ctx context.Context, tell bool) {
 		if tell {
 			a.tellNodes(ctx)
 		}
+		a.keepShared(ctx)
 		changed, err := a.clusterRound(ctx)
 		if err != nil && !errors.Is(err, context.Canceled) {
 			log.Printf("agentflow: cluster: %v", err)
@@ -293,6 +314,26 @@ func (a *API) clusterStep(ctx context.Context, tell bool) {
 		a.emit("state.changed", nil)
 		tell = true
 	}
+}
+
+// keepShared takes over newer settings, and logs a failure once.
+func (a *API) keepShared(ctx context.Context) {
+	issue := ""
+	if err := a.takeShared(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		issue = "The settings of the other nodes could not be taken over: " + err.Error()
+	}
+	a.cluster.saidMu.Lock()
+	defer a.cluster.saidMu.Unlock()
+	if issue != "" && issue != a.cluster.sharedIssue {
+		log.Printf("agentflow: cluster: %s", issue)
+	}
+	a.cluster.sharedIssue = issue
+}
+
+// tellSoon has the others hear at once what was decided here.
+func (a *API) tellSoon() {
+	a.cluster.tell.Store(true)
+	a.wakeCluster()
 }
 
 func (a *API) wakeCluster() {

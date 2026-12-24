@@ -56,7 +56,7 @@ func TestSeatRestUntilMidnight(t *testing.T) {
 func TestSeatRestEscalatesWithDuration(t *testing.T) {
 	s, _ := openTemp(t)
 	now := time.Unix(1_800_000_000, 0)
-	base, max := 5 * time.Minute, 20 * time.Minute
+	base, max := 5*time.Minute, 20*time.Minute
 	want := []time.Duration{5 * time.Minute, 10 * time.Minute, 20 * time.Minute, 20 * time.Minute}
 	for i, w := range want {
 		r, err := s.RestSeat(ctx, "b", "m", "refused", base, max, now)
