@@ -632,7 +632,6 @@ type attentionCacheEntry struct {
 	at           time.Time
 	signature    int64
 	items        []AttentionItem
-	err          error
 	valid        bool
 	computations int
 	computing    chan struct{}
@@ -655,7 +654,6 @@ func (c *attentionCacheEntry) clear() {
 	c.at = time.Time{}
 	c.signature = 0
 	c.items = nil
-	c.err = nil
 	c.valid = false
 }
 
@@ -721,9 +719,9 @@ func (e *Engine) Attention(ctx context.Context) ([]AttentionItem, error) {
 		now := e.deps.Clock()
 		c.mu.Lock()
 		if c.valid && sig == c.signature && now.Sub(c.at) < attentionCacheWindow {
-			items, err := c.items, c.err
+			items := c.items
 			c.mu.Unlock()
-			return items, err
+			return items, nil
 		}
 		if ch := c.computing; ch != nil {
 			c.mu.Unlock()
@@ -734,10 +732,11 @@ func (e *Engine) Attention(ctx context.Context) ([]AttentionItem, error) {
 		c.computing = ch
 		c.mu.Unlock()
 
-		items, err := e.computeAttention(ctx)
+		// The list is for every caller that waits, so it is finished even when the page that asked first has gone.
+		items, err := e.computeAttention(context.WithoutCancel(ctx))
 
 		c.mu.Lock()
-		c.at, c.signature, c.items, c.err, c.valid = e.deps.Clock(), sig, items, err, true
+		c.at, c.signature, c.items, c.valid = e.deps.Clock(), sig, items, err == nil
 		c.computations++
 		c.computing = nil
 		close(ch)

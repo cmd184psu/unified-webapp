@@ -361,6 +361,34 @@ func TestAttentionCachedFor3Seconds(t *testing.T) {
 	}
 }
 
+// cutOffClock is a clock that ends a request while the attention list is being built.
+type cutOffClock struct{ cut context.CancelFunc }
+
+func (c cutOffClock) now() time.Time {
+	c.cut()
+	return time.Unix(1_800_000_000, 0)
+}
+
+// A page that gives up while the list is being built, as right after a restart, must not leave its
+// "cancelled" behind as the answer for every other page, nor throw the work away.
+func TestAttentionOutlivesTheRequestThatAskedForIt(t *testing.T) {
+	h := newHarness(t)
+	h.start()
+	ctx, cut := context.WithCancel(context.Background())
+	h.eng.deps.Clock = cutOffClock{cut: cut}.now
+	h.eng.clearAttentionCache()
+	before := h.eng.AttentionComputations()
+	if _, err := h.eng.Attention(ctx); err != nil {
+		t.Errorf("the list was given up with the request: %v", err)
+	}
+	if _, err := h.eng.Attention(context.Background()); err != nil {
+		t.Errorf("the next page got the first page's error: %v", err)
+	}
+	if n := h.eng.AttentionComputations() - before; n != 1 {
+		t.Errorf("the list was built %d times, want once", n)
+	}
+}
+
 func TestStaleGuidanceConflictIsNotListed(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
