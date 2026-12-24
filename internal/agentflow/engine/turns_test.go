@@ -152,6 +152,51 @@ func TestTheBacklogDoesNotStartAnEffortWithoutTasks(t *testing.T) {
 
 func anHourAhead() time.Time { return time.Now().Add(time.Hour) }
 
+// A second reading does not queue behind the first one while another seat with the same model is free.
+func TestPlanningTakesAFreeSeatOfTheSameModel(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	f.addBackend("seat-a", 1, false, false, "m")
+	f.addBackend("seat-b", 1, false, false, "m")
+	f.addBackend("other", 1, false, false, "weaker")
+	f.candidates("global", "", "planner", "seat-a/m", "other/weaker", "seat-b/m")
+	first := f.second(t)
+	busy, err := f.st.CreateStage(context.Background(), store.StageSpec{Effort: first, Role: rolePlanner, Backend: "seat-a", Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := f.st.GetProject(context.Background(), f.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pk, _, why, err := f.eng.pickEffortStage(context.Background(), p, rolePlanner, nil, "")
+	if err != nil || pk.Backend != "seat-b" {
+		t.Errorf("picked %+v (%s), %v; want the free seat with the same model", pk, why, err)
+	}
+	if err := f.st.FinishStage(context.Background(), busy.ID, OutcomePass, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if pk, _, _, err := f.eng.pickEffortStage(context.Background(), p, rolePlanner, nil, ""); err != nil || pk.Backend != "seat-a" {
+		t.Errorf("picked %+v, %v; want the first of the list when it is free", pk, err)
+	}
+}
+
+// Seats are listed under their own names and all run the model of the role.
+func TestSeatsCountAsTheSameModel(t *testing.T) {
+	h := newHarness(t)
+	h.tweak = func(d *Deps) { d.Seats = &fakeSeats{} }
+	h.start()
+	v := &view{}
+	v.snap.Backends = []store.Backend{{Name: "2a", APIType: seatAPI}, {Name: "2b", APIType: seatAPI}, {Name: "gpu", APIType: "ollama"}}
+	chosen := Pick{Backend: "2a", Model: "2a"}
+	if !h.eng.sameModel(v, store.Candidate{Backend: "2b", Model: "2b"}, chosen) {
+		t.Error("another seat does not count as the same model")
+	}
+	if h.eng.sameModel(v, store.Candidate{Backend: "gpu", Model: "m1"}, chosen) {
+		t.Error("another model counts as the same")
+	}
+}
+
 // Giving up requirements that wait must not touch the build in front of them.
 func TestGivingUpWaitingRequirementsLeavesTheBuildAlone(t *testing.T) {
 	ctx := context.Background()

@@ -214,6 +214,30 @@ func (s *Service) AddReleaseWorktree(ctx context.Context, repo, project, name, c
 	return s.addDetachedReview(ctx, repo, project, name, commit, true)
 }
 
+// ReadingCopy is a detached copy of commit that is kept under its name for several readers in a row. An
+// existing one is brought to the commit, and whatever a reader left in it is thrown away.
+func (s *Service) ReadingCopy(ctx context.Context, repo, project, name, commit string) (Worktree, error) {
+	path := filepath.Join(s.WorktreeRoot(), project, "_reviews", name)
+	if _, err := s.registered(ctx, repo, path); errors.Is(err, ErrNotRegistered) {
+		return s.AddReviewWorktree(ctx, repo, project, name, commit)
+	} else if err != nil {
+		return Worktree{}, err
+	}
+	unlock := s.lockRepo(ctx, repo)
+	defer unlock()
+	sha, err := s.resolveCommit(ctx, repo, commit)
+	if err != nil {
+		return Worktree{}, err
+	}
+	if _, err := s.run(ctx, path, "checkout", "--detach", "--force", sha); err != nil {
+		return Worktree{}, err
+	}
+	if _, err := s.run(ctx, path, "clean", "-f", "-d"); err != nil {
+		return Worktree{}, err
+	}
+	return Worktree{Path: path, Commit: sha}, nil
+}
+
 func (s *Service) addDetachedReview(ctx context.Context, repo, project, name, rev string, release bool) (Worktree, error) {
 	if err := validName("project", project); err != nil {
 		return Worktree{}, err

@@ -537,6 +537,9 @@ func (e *Engine) workdir(ctx context.Context, st model.Stage, project string) (s
 	if err != nil {
 		return "", err
 	}
+	if st.Role == rolePlanner || st.Role == rolePlanReviewer {
+		return e.planFolder(ctx, pr, st.Effort)
+	}
 	return pr.RepoPath, nil
 }
 

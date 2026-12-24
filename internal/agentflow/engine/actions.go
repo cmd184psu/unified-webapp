@@ -619,6 +619,7 @@ func (e *Engine) abandonTeardown(ctx context.Context, proj store.Project, ef mod
 		return nil
 	}
 	g := e.deps.Git
+	e.dropPlanFolder(ctx, proj, ef.ID)
 	var actions []CleanAction
 	if g != nil {
 		for _, t := range tasks {

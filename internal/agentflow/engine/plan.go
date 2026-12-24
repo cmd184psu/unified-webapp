@@ -236,7 +236,7 @@ func (e *Engine) savePlan(ctx context.Context, p store.Project, ef model.Effort,
 	}
 	out.Questions = nil
 	doc := planDoc{PlanOut: out, FRDRevision: sess.start.FRDRevision, Round: sess.round(), Stage: st.ID}
-	if doc.Problems, err = e.planProblems(ctx, p, f, out); err != nil {
+	if doc.Problems, err = e.planProblems(ctx, p, ef.ID, f, out); err != nil {
 		return planRec{}, err
 	}
 	raw, err := json.Marshal(doc)

@@ -49,8 +49,8 @@ func avoided(avoid, key string) bool {
 // pickEffortStage chooses the backend and model for a planning-loop or
 // compiler stage. Candidates are walked in order (MB4); a model of
 // the family another planning role used is skipped unless nothing else is
-// eligible, in which case warn says so (F5). Free slots are not required: the lane queues
-// the stage. The string reason is empty on success.
+// eligible, in which case warn says so (F5). When the chosen one is busy, a free place with the
+// same model is taken; without one the lane queues the stage. The string reason is empty on success.
 func (e *Engine) pickEffortStage(ctx context.Context, p store.Project, role string, others map[string]Pick, avoid string) (pk Pick, warn, reason string, err error) {
 	v, err := e.newView(ctx)
 	if err != nil {
@@ -88,12 +88,37 @@ func (e *Engine) pickEffortStage(ctx context.Context, p store.Project, role stri
 			}
 			continue
 		}
-		return Pick{Backend: c.Backend, Model: c.Model}, "", "", nil
+		return e.freePlace(v, p, role, avoid, Pick{Backend: c.Backend, Model: c.Model}), "", "", nil
 	}
 	if fallback != nil {
-		return *fallback, warn, "", nil
+		return e.freePlace(v, p, role, avoid, *fallback), warn, "", nil
 	}
 	return Pick{}, "", noEligible(role, reasons), nil
+}
+
+// freePlace is where the chosen model can start now: the chosen place, or when that is busy the first free
+// one with the same model. It never changes to another model, and stays with the choice when all are busy.
+func (e *Engine) freePlace(v *view, p store.Project, role, avoid string, chosen Pick) Pick {
+	if v.free[chosen.Backend] > 0 {
+		return chosen
+	}
+	for _, c := range v.candidates(role, p.Slug) {
+		if !e.sameModel(v, c, chosen) || avoided(avoid, avoidKey(c.Backend, c.Model)) || skipReason(v, p, c, true) != "" {
+			continue
+		}
+		return Pick{Backend: c.Backend, Model: c.Model}
+	}
+	return chosen
+}
+
+// sameModel says whether a candidate runs the chosen model. A seat is listed under its own name; AF puts
+// every seat of the pool on the role's model before it hands over a job.
+func (e *Engine) sameModel(v *view, c store.Candidate, chosen Pick) bool {
+	if c.Model == chosen.Model {
+		return true
+	}
+	a, b := v.candidateBackend(c.Backend), v.candidateBackend(chosen.Backend)
+	return a != nil && b != nil && e.isSeatAPI(a.APIType) && e.isSeatAPI(b.APIType)
 }
 
 // startEffortStage submits the next stage of an effort's loop. When no backend

@@ -326,6 +326,7 @@ func (e *Engine) completeEffort(ctx context.Context, proj store.Project, ef mode
 	if ok, err := e.acceptance(ctx, proj, ef); err != nil || !ok {
 		return err
 	}
+	e.dropPlanFolder(ctx, proj, ef.ID) // a question during the build makes a new one
 	if proj.ReleaseBranch != "" {
 		if ok, err := e.completeRelease(ctx, proj, ef, status); err != nil || !ok {
 			return err

@@ -18,7 +18,7 @@ import (
 // planProblems is code's own check of a plan, before any reviewer reads it. A plan with a problem goes
 // back to the planner with this list. It is empty when every requirement has a test (F12), every task
 // writes one file of its own (T3, T4) and the tasks hold together.
-func (e *Engine) planProblems(ctx context.Context, p store.Project, f model.FRD, plan schema.PlanOut) ([]string, error) {
+func (e *Engine) planProblems(ctx context.Context, p store.Project, effort int64, f model.FRD, plan schema.PlanOut) ([]string, error) {
 	if len(plan.Tasks) == 0 {
 		return []string{"There is no plan. The points you asked about are settled: reply with the plan."}, nil
 	}
@@ -26,7 +26,11 @@ func (e *Engine) planProblems(ctx context.Context, p store.Project, f model.FRD,
 	if err := model.ValidateTasks(defs); err != nil {
 		return []string{err.Error()}, nil
 	}
-	probs := fileProblems(p.RepoPath, plan)
+	dir, err := e.planFolder(ctx, p, effort)
+	if err != nil {
+		return nil, err
+	}
+	probs := fileProblems(dir, plan)
 	probs = append(probs, testProblems(f, plan)...)
 	probs = append(probs, model.QueueOrderProblems(defs)...)
 	probs = append(probs, model.QueueTestShapeProblems(defs)...)
@@ -158,10 +162,14 @@ func (e *Engine) buildQueue(ctx context.Context, p store.Project, ef model.Effor
 	if err != nil {
 		return err
 	}
+	dir, err := e.planFolder(ctx, p, ef.ID)
+	if err != nil {
+		return err
+	}
 	defs := e.AutoRiskTasks(ctx, tasksOfPlan(f, plan.PlanOut))
 	for i := range defs {
 		if defs[i].Reference == "" {
-			defs[i].Reference = nearestSimilarCode(p.RepoPath, defs[i])
+			defs[i].Reference = nearestSimilarCode(dir, defs[i])
 		}
 	}
 	q, err := e.deps.Store.SaveQueue(ctx, SystemActor, ef.ID, defs)
@@ -178,6 +186,7 @@ func (e *Engine) buildQueue(ctx context.Context, p store.Project, ef model.Effor
 	if ef, err = e.deps.Store.UpdateEffort(ctx, SystemActor, ef.ID, store.EffortPatch{Status: &ready}); err != nil {
 		return err
 	}
+	e.dropPlanFolder(ctx, p, ef.ID)
 	e.changed()
 	return e.startPlanned(ctx, ef)
 }

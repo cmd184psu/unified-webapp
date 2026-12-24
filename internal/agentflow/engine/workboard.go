@@ -23,7 +23,7 @@ type WorkCard struct {
 	LastProgress int64  `json:"last_progress,omitempty"`
 	Waiting      string `json:"waiting,omitempty"`
 	Step         string `json:"step,omitempty"` // what is still done when every file is finished
-	Busy         int    `json:"busy"` // files being written or checked now
+	Busy         int    `json:"busy"`           // files being written or checked now
 	Needs        []Need `json:"needs"`
 	Finished     int64  `json:"finished,omitempty"`
 }
