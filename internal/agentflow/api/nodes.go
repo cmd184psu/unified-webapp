@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -126,9 +127,13 @@ func (a *API) peersByNode(ctx context.Context) (map[string]string, error) {
 	return out, nil
 }
 
+// issueOf is what went wrong last with a node, or with this one when no name is given.
 func (a *API) issueOf(peer string) string {
 	a.cluster.saidMu.Lock()
 	defer a.cluster.saidMu.Unlock()
+	if peer == "" {
+		return a.cluster.ownIssue
+	}
 	return a.cluster.issues[peer]
 }
 
@@ -273,7 +278,7 @@ func (a *API) deleteNode(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, errorBody{Error: name + " still has " + left + ". Move it to another node first."})
 		return
 	}
-	if err := a.unpair(ctx, r, peers[name]); err != nil {
+	if err := errors.Join(a.markRemoved(ctx, actorOf(r), name), a.unpair(ctx, peers[name])); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -282,16 +287,11 @@ func (a *API) deleteNode(w http.ResponseWriter, r *http.Request) {
 }
 
 // unpair ends the pairing with a node here, and tells it so if it answers.
-func (a *API) unpair(ctx context.Context, r *http.Request, peer string) error {
+func (a *API) unpair(ctx context.Context, peer string) error {
 	if p, err := a.deps.Store.GetPeer(ctx, peer); err == nil {
 		client := &peerclient.Client{Peer: peer, Timeout: 10 * time.Second, InsecureSkipVerify: p.InsecureSkipVerify}
 		key, _ := a.readPeerKey(peer)
-		scheme := "http"
-		if r.TLS != nil {
-			scheme = "https"
-		}
-		body := map[string]any{"base_url": scheme + "://" + r.Host}
-		_ = client.Do(ctx, http.MethodPost, peerURL(p, "/api/peer/unpair"), key, p.HostHeader, body, nil)
+		_ = client.Do(ctx, http.MethodPost, peerURL(p, "/api/peer/unpair"), key, p.HostHeader, struct{}{}, nil)
 	}
 	return a.revokeLocalPeer(ctx, peer, "")
 }

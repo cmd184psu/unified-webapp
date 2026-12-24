@@ -1,5 +1,5 @@
 import { test, run, eq } from './testkit';
-import { homeAt, hostText, nodesHeadline } from './nodespage';
+import { homeAt, hostText, nameIn, nodesHeadline } from './nodespage';
 import type { NodeHome, NodesView, NodeView } from './workapi';
 
 function node(over: Partial<NodeView>): NodeView {
@@ -24,6 +24,11 @@ test('a silent node waits, a refused one needs the owner', () => {
   const refused = node({ name: 'box', issue: 'mac and box each have a home called home-1; rename it on one of them' });
   eq(nodesHeadline(view([mac, refused])), { kind: 'needs', head: 'box cannot join.', text: 'mac and box each have a home called home-1; rename it on one of them' });
   eq(nodesHeadline(view([mac, node({ name: 'box' })], [], true)).kind, 'needs');
+});
+
+test('a node is first called what its address says', () => {
+  eq(nameIn('http://agentflow.box.example.net:8787/'), 'box');
+  eq(nameIn('http://box:8787'), 'box');
 });
 
 test('a home says where it is on its way to', () => {

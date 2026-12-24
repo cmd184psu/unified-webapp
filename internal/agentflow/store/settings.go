@@ -141,6 +141,8 @@ type Settings struct {
 	RoleSources map[string][]string
 	// HomeAccounts is the account that belongs to each home.
 	HomeAccounts map[string]string
+	// RemovedNodes says when the owner took a node out of the cluster, in Unix ms by its name.
+	RemovedNodes map[string]int64
 	// HouseRules are the owner's rules for all code AF makes (T14); empty means the built-in ones.
 	HouseRules string
 	// OpeningLines start a seat's job; the owner edits them on the Seats page (H17).
@@ -525,6 +527,9 @@ func parseSettings(m map[string]string) (Settings, error) {
 		return s, err
 	}
 	if s.HomeAccounts, err = parseHomeAccounts(m[homeAccountsKey]); err != nil {
+		return s, err
+	}
+	if s.RemovedNodes, err = parseRemovedNodes(m[RemovedNodesKey]); err != nil {
 		return s, err
 	}
 	s.HouseRules = strings.TrimSpace(m[houseRulesKey])
@@ -1295,6 +1300,7 @@ const houseRulesKey = "house_rules"
 var unstoredKeys = []string{
 	homeAccountsKey,
 	openingLinesKey,
+	RemovedNodesKey,
 	roleSourcesKey,
 	saveCriticFindingsKey,
 }

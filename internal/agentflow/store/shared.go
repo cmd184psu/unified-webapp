@@ -3,12 +3,27 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 )
 
 // The nodes of a cluster share what the owner set up: a setting changed on one node counts on all of them (M2,
 // M10). What describes the computer itself is not shared.
+
+// RemovedNodesKey is the setting that keeps the names of the nodes taken out of the cluster.
+const RemovedNodesKey = "removed_nodes"
+
+func parseRemovedNodes(v string) (map[string]int64, error) {
+	out := map[string]int64{}
+	if v == "" {
+		return out, nil
+	}
+	if json.Unmarshal([]byte(v), &out) != nil {
+		return nil, Invalid(RemovedNodesKey, "must be a JSON object of dates by node")
+	}
+	return out, nil
+}
 
 // sharedSettings are the same on every node.
 var sharedSettings = []string{
@@ -17,7 +32,7 @@ var sharedSettings = []string{
 	"rulings_file_area_map", "plan_max_rounds", "acceptance_rounds", "auto_replan", "worker_timeout", "review_timeout",
 	"plan_timeout", "verify_timeout", "merger_timeout", "stall_minutes", "backend_cooldown", "seat_in_use_rest",
 	"context_floor_tokens", newProjectBranchKey, "cleanup_after_merge", buildViewKey, "notify_url", "botchat_url",
-	"botchat_mode", jobPerAccountLimitKey, homeAccountsKey, openingLinesKey, roleSourcesKey, saveCriticFindingsKey,
+	"botchat_mode", jobPerAccountLimitKey, homeAccountsKey, openingLinesKey, roleSourcesKey, RemovedNodesKey, saveCriticFindingsKey,
 	"peer_poll_seconds", "node_silence", "home_grace", "home_release", "delegation_timeout_minutes",
 	TuneFollowUps, TuneJudgments, TuneUsageCheck, TuneGroupFiles, TuneLinesAround, TuneLinesShown,
 	"coordinator_check_minutes", "coordinator_runs_per_day", "coordinator_timeout", "coordinator_actions_per_run",

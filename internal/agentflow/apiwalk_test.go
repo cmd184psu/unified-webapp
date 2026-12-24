@@ -516,6 +516,15 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("POST", "/api/projects/gone/efforts/1/peer-result/result/retry", "", 404)
 	ok("POST", "/api/projects/gone/efforts/1/peer-result/dependencies", "", 404)
 
+	// The nodes of a cluster. This one is alone.
+	ok("GET", "/api/nodes", "", 200)
+	ok("PUT", "/api/nodes/foo", `{"rank":2}`, 404)
+	ok("DELETE", "/api/nodes/foo", "", 404)
+	ok("PUT", "/api/nodes/homes/home-1", `{"node":"foo"}`, 400)
+	for _, path := range []string{"cluster", "node", "shared", "introduce", "invite"} {
+		ok("POST", "/api/peer/"+path, "{}", 401)
+	}
+
 	// Peer seats (R6): with peers disabled every route is a JSON 404, never a 500.
 	ok("GET", "/api/peer/seats", "", 404)
 	ok("PUT", "/api/peer/seats/x", `{"kind":"other","where":"s"}`, 404)

@@ -329,6 +329,10 @@ export const workApi = {
   nodes(): Promise<NodesView> {
     return apiFetch('/api/nodes', { quiet: true });
   },
+  /** useNodes lets this node work with others. */
+  useNodes(): Promise<unknown> {
+    return apiFetch('/api/settings', { method: 'PUT', body: { peers_enabled: 'on' }, quiet: true });
+  },
   /** moveHome gives a home to a node: now stops its running jobs, force does not wait for a silent node. */
   moveHome(home: string, node: string, how: { now?: boolean; force?: boolean }): Promise<NodesView> {
     return apiFetch(`/api/nodes/homes/${encodeURIComponent(home)}`, { method: 'PUT', body: { node, ...how } });

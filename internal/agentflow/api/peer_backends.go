@@ -473,7 +473,7 @@ func (a *API) peerBackendsSyncToPeer(w http.ResponseWriter, r *http.Request) {
 // isLocalHostAddress reports whether host (a URL or bare host:port as stored on
 // a backend) is a loopback or otherwise local-only address.
 func isLocalHostAddress(raw string) bool {
-	host := hostOf(raw)
+	host := hostPart(raw)
 	if strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".local") {
 		return true
 	}
@@ -486,13 +486,13 @@ func isLocalHostAddress(raw string) bool {
 
 // loopbackHost reports whether an address means the computer it is used on.
 func loopbackHost(raw string) bool {
-	host := hostOf(raw)
+	host := hostPart(raw)
 	ip := net.ParseIP(host)
 	return strings.EqualFold(host, "localhost") || ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
 }
 
-// hostOf is the host in a URL or a bare host:port, without brackets.
-func hostOf(raw string) string {
+// hostPart is the host in a URL or a bare host:port, without brackets.
+func hostPart(raw string) string {
 	host := strings.TrimSpace(raw)
 	if strings.Contains(host, "://") {
 		if u, err := url.Parse(host); err == nil && u.Hostname() != "" {

@@ -615,8 +615,12 @@ func TestNoKeyInAnyPeerOutput(t *testing.T) {
 	}
 	_ = json.Unmarshal(invBody2, &inv2)
 	check("invite", invBody2)
-	accResp, _ := postJSON(srvB.URL+"/api/peers/accept", map[string]any{
-		"a_url": srvA.URL, "code": inv2.Code, "name": "acctest", "b_url": srvB.URL,
+	ec := newEnv(t, envOpt{}) // a node with a partner joins no other
+	enablePeers(t, ec)
+	srvC := httptest.NewServer(ec.mux)
+	defer srvC.Close()
+	accResp, _ := postJSON(srvC.URL+"/api/peers/accept", map[string]any{
+		"a_url": srvA.URL, "code": inv2.Code, "name": "acctest", "b_url": srvC.URL,
 	})
 	if accResp.StatusCode < 200 || accResp.StatusCode >= 300 {
 		b := readAll(accResp)
@@ -627,7 +631,7 @@ func TestNoKeyInAnyPeerOutput(t *testing.T) {
 	accResp.Body.Close()
 	// Capture the keys minted by this accept BEFORE scanning its body, so a
 	// leak in the accept response is actually observable.
-	for _, api := range []*API{ea.api, eb.api} {
+	for _, api := range []*API{ea.api, ec.api} {
 		key, err := api.readPeerKey("acctest")
 		if err != nil || key == "" {
 			t.Fatal("accept fixture did not retain both keys")

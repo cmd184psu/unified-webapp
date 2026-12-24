@@ -2,7 +2,12 @@ package api
 
 import (
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
+	"time"
+
+	"cmd184psu/unified-webapp/internal/agentflow/peerclient"
 )
 
 func (n *clusterNode) nodes() NodesView {
@@ -93,4 +98,68 @@ func TestANodeIsRemovedOnlyWhenNothingIsLeftOnIt(t *testing.T) {
 		t.Errorf("box still knows %+v", left)
 	}
 	mac.ok("DELETE", "/api/nodes/mac", nil, http.StatusBadRequest)
+}
+
+// pairByCode lets b join a with a code, as the owner does on their pages.
+func pairByCode(t *testing.T, a, b *clusterNode) {
+	t.Helper()
+	peerclient.ResetBreakersForTest()
+	b.ok("POST", "/api/peers/accept", map[string]string{"a_url": a.web.URL, "code": a.invites(b.name), "name": a.name, "b_url": b.web.URL}, http.StatusOK)
+}
+
+// invites gets a code for another node.
+func (n *clusterNode) invites(name string) string {
+	n.t.Helper()
+	return decode[map[string]string](n.t, n.ok("POST", "/api/peers/invite", map[string]string{"name": name}, http.StatusOK))["code"]
+}
+
+// names are the nodes a node knows, itself included.
+func (n *clusterNode) names() string {
+	n.t.Helper()
+	var out []string
+	for _, node := range n.nodes().Nodes {
+		out = append(out, node.Name)
+	}
+	slices.Sort(out)
+	return strings.Join(out, " ")
+}
+
+func untilKnown(t *testing.T, want string, nodes ...*clusterNode) {
+	t.Helper()
+	got := map[string]string{}
+	for end := time.Now().Add(6 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		step(nodes...)
+		alike := true
+		for _, n := range nodes {
+			got[n.name] = n.names()
+			alike = alike && got[n.name] == want
+		}
+		if alike {
+			return
+		}
+	}
+	t.Fatalf("the nodes know %v, want %q everywhere", got, want)
+}
+
+func TestNodesIntroduceEachOtherAndARemovalCountsEverywhere(t *testing.T) {
+	a, b, c := newClusterNode(t, "a", "3", "home-1"), newClusterNode(t, "b", "2"), newClusterNode(t, "c", "1")
+	pairByCode(t, a, b)
+	pairByCode(t, a, c)
+	untilKnown(t, "a b c", a, b, c)
+
+	a.ok("DELETE", "/api/nodes/c", nil, http.StatusOK)
+	untilKnown(t, "a b", a, b)
+	step(a, b, c, a, b, c)
+	wantText(t, "what c knows", c.names(), "c")
+	wantText(t, "what a knows", a.names(), "a b")
+
+	pairByCode(t, a, c)
+	untilKnown(t, "a b c", a, b, c)
+}
+
+func TestANodeWithOthersJoinsNobody(t *testing.T) {
+	a, b, c := newClusterNode(t, "a", "3"), newClusterNode(t, "b", "2"), newClusterNode(t, "c", "1")
+	pairByCode(t, a, b)
+	a.ok("POST", "/api/peers/accept", map[string]string{"a_url": c.web.URL, "code": c.invites("a"), "name": "c", "b_url": a.web.URL}, http.StatusConflict)
+	wantText(t, "what a knows", a.names(), "a b")
 }

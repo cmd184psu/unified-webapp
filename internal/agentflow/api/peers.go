@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -289,183 +288,20 @@ func (a *API) peersInvite(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name required"})
 		return
 	}
-	name := strings.TrimSpace(req.Name)
-	if !validPeerName(name) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid name"})
+	code, status, err := a.invitation(r.Context(), strings.TrimSpace(req.Name))
+	if err != nil {
+		writeJSON(w, status, map[string]string{"error": err.Error()})
 		return
 	}
-	if _, err := a.deps.Store.GetPeer(r.Context(), name); err == nil {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
-		return
-	}
-	if _, err := a.deps.Store.InboundKeyHash(r.Context(), name); err == nil {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
-		return
-	}
-	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
-		return
-	}
-	code := base64.RawURLEncoding.EncodeToString(buf)
-	expires := time.Now().Add(10 * time.Minute).Unix()
-	if err := a.deps.Store.CreatePairingCode(r.Context(), name, sha256Hex(code), expires); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	aURL := scheme + "://" + r.Host
-	writeJSON(w, http.StatusOK, map[string]any{"code": code, "a_url": aURL})
+	writeJSON(w, http.StatusOK, map[string]any{"code": code, "a_url": ownURL(r)})
 }
 
-func (a *API) peersAccept(w http.ResponseWriter, r *http.Request) {
-	if !a.peersEnabled() {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "peers disabled"})
-		return
+// ownURL is the address under which this node was asked.
+func ownURL(r *http.Request) string {
+	if r.TLS != nil {
+		return "https://" + r.Host
 	}
-	ip := r.RemoteAddr
-	if !peerLimiter.allow(ip) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
-		return
-	}
-	var req struct {
-		AURL     string `json:"a_url"`
-		Code     string `json:"code"`
-		Name     string `json:"name"`
-		BURL     string `json:"b_url"`
-		HostHdr  string `json:"host_header"`
-		Build    string `json:"build"`
-		NodeName string `json:"node_name"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
-		return
-	}
-	localName := strings.TrimSpace(req.Name)
-	if strings.TrimSpace(req.AURL) == "" || strings.TrimSpace(req.Code) == "" || !validPeerName(localName) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing or invalid fields"})
-		return
-	}
-	if _, err := a.deps.Store.GetPeer(r.Context(), localName); err == nil {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
-		peerLimiter.recordFailure(ip)
-		return
-	}
-	bURL := strings.TrimSpace(req.BURL)
-	if bURL == "" {
-		scheme := "http"
-		if r.TLS != nil {
-			scheme = "https"
-		}
-		bURL = scheme + "://" + r.Host
-	}
-	// B's inbound key: A presents K_B when it calls B.
-	kb, err := genKey()
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
-		return
-	}
-	if err := a.deps.Store.StoreInboundKey(r.Context(), localName, sha256Hex(kb)); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	cleanup := func() {
-		_ = a.deps.Store.DeleteInboundKey(r.Context(), localName)
-		a.forgetPeerKey(localName)
-	}
-	if err := a.mirrorPeerKey(localName, kb); err != nil {
-		cleanup()
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	hostHeader := strings.TrimSpace(req.HostHdr)
-	if hostHeader == "" {
-		hostHeader = r.Host
-	}
-	build := req.Build
-	if build == "" {
-		build = "dev"
-	}
-	// A stores B's host header from this body; it was omitted before, so A
-	// could never reach B through a proxy.
-	client := &peerclient.Client{Peer: "pair:" + localName, Timeout: 30 * time.Second}
-	var resp struct {
-		OK         bool   `json:"ok"`
-		Node       string `json:"node"`
-		BaseURL    string `json:"base_url"`
-		Protocol   int    `json:"protocol"`
-		HostHeader string `json:"host_header"`
-	}
-	body := map[string]any{
-		"code":        req.Code,
-		"node_name":   a.nodeName(),
-		"base_url":    bURL,
-		"host_header": hostHeader,
-		"key":         kb,
-		"protocol":    protocolVersion,
-		"build":       build,
-	}
-	pairURL := strings.TrimRight(req.AURL, "/") + "/api/peer/pair"
-	if err := client.Do(r.Context(), http.MethodPost, pairURL, "", "", body, &resp); err != nil {
-		cleanup()
-		peerLimiter.recordFailure(ip)
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
-		return
-	}
-	if !resp.OK {
-		cleanup()
-		peerLimiter.recordFailure(ip)
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
-		return
-	}
-	// The answer must speak this protocol: a node that still speaks 1 puts a
-	// live key in this body, so the pair is dropped rather than trusted. The
-	// keys minted here go with it.
-	if resp.Protocol != protocolVersion {
-		cleanup()
-		peerLimiter.recordFailure(ip)
-		writeJSON(w, http.StatusConflict, map[string]string{
-			"error": "peer speaks protocol " + strconv.Itoa(resp.Protocol) + "; this node speaks " + strconv.Itoa(protocolVersion) + ", upgrade the older node",
-		})
-		return
-	}
-	// A never sends a key back. B's outbound key for A is the same key B
-	// minted and sent, which A stored as its inbound hash.
-	if err := a.writePeerKey(localName, kb); err != nil {
-		cleanup()
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	// B's row for A carries the Host header B must send to A, which A returns
-	// in the pair response. Older peers omit it, so fall back to the A URL.
-	aHostHeader := strings.TrimSpace(resp.HostHeader)
-	if aHostHeader == "" {
-		if u, err := url.Parse(req.AURL); err == nil {
-			aHostHeader = u.Host
-		}
-	}
-	now := time.Now().Unix()
-	peer := store.Peer{
-		Name:        localName,
-		BaseURL:     strings.TrimRight(req.AURL, "/"),
-		HostHeader:  aHostHeader,
-		Enabled:     true,
-		Protocol:    protocolVersion,
-		RemoteBuild: build,
-		PairedAt:    now,
-		Delegable:   []string{},
-	}
-	if err := a.deps.Store.UpsertPeer(r.Context(), peer); err != nil {
-		cleanup()
-		a.deletePeerKey(localName)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	peerLimiter.reset(ip)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	return "http://" + r.Host
 }
 
 func (a *API) peerPair(w http.ResponseWriter, r *http.Request) {
@@ -519,6 +355,10 @@ func (a *API) peerPair(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
 		return
 	}
+	if err := a.letBackIn(r.Context(), name, req.NodeName); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
 	if err := a.writePeerKey(name, req.Key); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -556,17 +396,14 @@ func (a *API) peerPair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	peerLimiter.reset(ip)
+	a.tellSoon()
 	// No key in the answer: B already holds the only key of this pair, the one
 	// it sent, and A stored that same key's hash. The response confirms who A
 	// is and nothing more.
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"node":        a.nodeName(),
-		"base_url":    scheme + "://" + r.Host,
+		"base_url":    ownURL(r),
 		"protocol":    protocolVersion,
 		"host_header": r.Host,
 	})
@@ -644,7 +481,7 @@ func (a *API) peersRevoke(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 		return
 	}
-	if err := a.unpair(r.Context(), r, name); err != nil {
+	if err := a.unpair(r.Context(), name); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "local peer revocation incomplete; retry using peer management"})
 		return
 	}

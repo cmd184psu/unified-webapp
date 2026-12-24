@@ -256,6 +256,9 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 // ride along with the type; a failed marshal drops the notice, which is only
 // a hint to refetch.
 func (a *API) emit(typ string, fields map[string]any) {
+	if typ == "settings.update" || typ == "backend.update" {
+		a.tellSoon() // the nodes share these
+	}
 	msg := map[string]any{"type": typ}
 	for k, v := range fields {
 		msg[k] = v

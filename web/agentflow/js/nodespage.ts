@@ -187,7 +187,7 @@ export function homeAt(home: NodeHome, nodes: NodeView[]): string {
 /** nodesHeadline says how the nodes stand and whether the owner has something to do. */
 export function nodesHeadline(view: NodesView): { kind: StatusKind; head: string; text: string } {
   if (!view.on) return { kind: 'fine', head: 'AF runs on this computer only.', text: 'Add another one to share your accounts and the work.' };
-  for (const node of view.nodes) if (node.issue && !node.silent) return { kind: 'needs', head: `${node.name} cannot join.`, text: node.issue };
+  for (const node of view.nodes) if (node.issue && !node.silent) return { kind: 'needs', head: node.here ? 'This node cannot keep up with the others.' : `${node.name} cannot join.`, text: node.issue };
   if (view.lost) return { kind: 'needs', head: 'This node has lost the others.', text: 'It has closed its homes, because another node may be using them by now. They open again when it reaches the others.' };
   for (const node of view.nodes) if (node.silent) return { kind: 'waits', head: `${node.name} does not answer.`, text: 'The others go on. Its homes can be moved here if it stays away.' };
   let leader = '';
@@ -195,10 +195,16 @@ export function nodesHeadline(view: NodesView): { kind: StatusKind; head: string
   return { kind: 'fine', head: `${counted(view.nodes.length, 'node')} work together. ${leader} leads.`, text: 'Nothing needs you.' };
 }
 
+/** nameIn is what a node is called at first, by its address. */
+export function nameIn(address: string): string {
+  return new URL(address).hostname.replace(/^agentflow\./, '').split('.')[0];
+}
+
 /** addNode gets a code from this node, to be typed in on the other one. */
 async function addNode(): Promise<void> {
   const name = await promptDialog('What is the other computer called?', { title: 'Add a node', confirmLabel: 'Get a code' });
   if (!name) return;
+  await workApi.useNodes();
   const { code, a_url } = await api.invitePeer(name.trim());
   new Dialog(`Add ${name}`, h('div', {},
     h('p', { text: `Start AF on ${name}, open its Nodes page and press "Join with a code". Then type in:` }),
@@ -211,14 +217,16 @@ class JoinDialog {
   private readonly code = textInput('code', '');
 
   constructor(private readonly joined: () => Promise<void>) {
-    new Dialog('Join with a code', h('div', {}, fieldRow('Address of the other node', this.address).el, fieldRow('Its code', this.code).el,
+    new Dialog('Join with a code', h('div', {},
+      h('p', { text: 'This computer takes over the settings of the others. Providers that only it has are added for all.' }), fieldRow('Address of the other node', this.address).el, fieldRow('Its code', this.code).el,
       dialogButtons(symbolButton('approve', 'Join', 'join', { word: 'Join', primary: true }))), this.join.bind(this));
   }
 
   private async join(): Promise<void> {
     const address = this.address.value.trim();
-    await api.acceptPeer({ a_url: address, code: this.code.value.trim(), name: new URL(address).hostname.replace(/^agentflow\./, '').split('.')[0], b_url: window.location.origin });
-    showToast('The two nodes know each other now.', 'success');
+    await workApi.useNodes();
+    await api.acceptPeer({ a_url: address, code: this.code.value.trim(), name: nameIn(address), b_url: window.location.origin });
+    showToast('This node has joined. The settings and providers of the others now count here too.', 'success');
     await this.joined();
   }
 }

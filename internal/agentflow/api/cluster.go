@@ -39,8 +39,8 @@ type clusterState struct {
 	issues map[string]string // why a node was not heard, by the name it has here
 	marks  map[string]store.SharedMark
 
-	sharedMu    sync.Mutex // one look at the shared settings at a time
-	sharedIssue string     // why the newest set could not be taken over
+	sharedMu sync.Mutex // one look at the shared settings at a time
+	ownIssue string     // what this node could not do as the others do
 }
 
 // clusterRepeats ends a run of rounds that never settles; the next one follows soon enough.
@@ -49,6 +49,7 @@ const clusterRepeats = 5
 func (a *API) registerCluster(mux muxer) {
 	mux.HandleFunc("POST /api/peer/cluster", a.receiveCluster)
 	mux.HandleFunc("POST /api/peer/shared", a.receiveShared)
+	a.registerAcquaint(mux)
 }
 
 // clusterOn says whether this node has others.
@@ -303,7 +304,7 @@ func (a *API) clusterStep(ctx context.Context, tell bool) {
 		if tell {
 			a.tellNodes(ctx)
 		}
-		a.keepShared(ctx)
+		a.keepUp(ctx)
 		changed, err := a.clusterRound(ctx)
 		if err != nil && !errors.Is(err, context.Canceled) {
 			log.Printf("agentflow: cluster: %v", err)
@@ -316,18 +317,18 @@ func (a *API) clusterStep(ctx context.Context, tell bool) {
 	}
 }
 
-// keepShared takes over newer settings, and logs a failure once.
-func (a *API) keepShared(ctx context.Context) {
+// keepUp takes over newer settings and gets to know new nodes. A failure is logged once and shown on the page.
+func (a *API) keepUp(ctx context.Context) {
 	issue := ""
-	if err := a.takeShared(ctx); err != nil && !errors.Is(err, context.Canceled) {
-		issue = "The settings of the other nodes could not be taken over: " + err.Error()
+	if err := errors.Join(a.takeShared(ctx), a.keepAcquainted(ctx)); err != nil && ctx.Err() == nil {
+		issue = err.Error()
 	}
 	a.cluster.saidMu.Lock()
 	defer a.cluster.saidMu.Unlock()
-	if issue != "" && issue != a.cluster.sharedIssue {
+	if issue != "" && issue != a.cluster.ownIssue {
 		log.Printf("agentflow: cluster: %s", issue)
 	}
-	a.cluster.sharedIssue = issue
+	a.cluster.ownIssue = issue
 }
 
 // tellSoon has the others hear at once what was decided here.
