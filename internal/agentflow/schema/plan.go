@@ -48,6 +48,10 @@ type PlanTask struct {
 	Toolchains []string `json:"toolchains,omitempty"`
 	// Reference is existing code that does a similar job.
 	Reference string `json:"reference,omitempty"`
+	// Kind is "research" for a task that answers a question with a note (N7); every other task leaves it out.
+	Kind string `json:"kind,omitempty"`
+	// Read are the folders and files outside the project that the task reads (T29).
+	Read []string `json:"read,omitempty"`
 }
 
 // PlanRename is a name that changes everywhere.

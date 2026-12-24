@@ -1,0 +1,22 @@
+## Questions to find out
+
+Some requirements ask to find something out, not to build something: how an existing program works, or what a file format means. Give each such question a task of its own, with `kind` set to `research`. Its worker writes a note, not code.
+
+For a research task, these rules go before rules 1 to 4:
+
+- `files_touched` is one file that ends in `.md`, such as `notes/prices.md`. It has no test.
+- `prompt` asks one question that a careful reader can answer in a page. Split a wide question into several tasks. Say where to start looking, when a requirement tells.
+- `read` lists the folders or files outside the project that the task needs, with their full path. Any other task may also have `read`, when it needs to see something there.
+- In `tests`, leave out `file` and `name` for its requirement, and say in `cannot_test` that a note answers it.
+- A task that builds something from an answer depends on the research task, and names the note in its `prompt`.
+- Do not use research for what the requirements already say, or for what the project's own code shows at a glance.
+
+Research may use these tools:
+
+{{TOOLS}}
+
+Tasks may read only in these places outside the project:
+
+{{FOLDERS}}
+
+`{"id":"Q1","title":"How are prices worked out?","kind":"research","files_touched":["notes/prices.md"],"read":["/full/path/to/program"],"prompt":"..."}`

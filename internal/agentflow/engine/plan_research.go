@@ -1,0 +1,114 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/prompts"
+	"cmd184psu/unified-webapp/internal/agentflow/schema"
+)
+
+// researchProblems finds research tasks that cannot work, and folders a task may not read (N7, T29).
+func researchProblems(setup model.ResearchSetup, plan schema.PlanOut) []string {
+	var out []string
+	questions := map[string]bool{}
+	for _, t := range plan.Tasks {
+		out = append(out, readProblems(setup, t)...)
+		switch t.Kind {
+		case "":
+		case model.KindResearch:
+			questions[t.ID] = true
+			out = append(out, questionProblems(t)...)
+		default:
+			out = append(out, fmt.Sprintf("Task %s has the kind %q. The only kind is \"research\"; every other task leaves `kind` out.", t.ID, t.Kind))
+		}
+	}
+	for _, t := range plan.Tests {
+		if questions[t.Task] && t.CannotTest == "" {
+			out = append(out, fmt.Sprintf("The research task %s answers requirement %s with a note, so no test can show it: say so in `cannot_test`.", t.Task, t.Requirement))
+		}
+	}
+	return out
+}
+
+// questionProblems checks the shape of one research task.
+func questionProblems(t schema.PlanTask) []string {
+	var out []string
+	if len(t.FilesTouched) != 1 || !strings.HasSuffix(t.FilesTouched[0], ".md") {
+		out = append(out, fmt.Sprintf("The research task %s must write one note, a single file that ends in `.md`, and nothing else.", t.ID))
+	}
+	if t.Cluster != "" {
+		out = append(out, fmt.Sprintf("The research task %s cannot belong to a group: leave out `cluster`.", t.ID))
+	}
+	if t.Rename != nil {
+		out = append(out, fmt.Sprintf("The research task %s cannot be a rename.", t.ID))
+	}
+	return out
+}
+
+// readProblems checks the folders outside the project that a task wants to read.
+func readProblems(setup model.ResearchSetup, t schema.PlanTask) []string {
+	var out []string
+	for _, folder := range t.Read {
+		switch {
+		case !filepath.IsAbs(folder) || filepath.Clean(folder) != folder:
+			out = append(out, fmt.Sprintf("Task %s reads %q: give the full path.", t.ID, folder))
+		case insideAny(setup.Barred, folder):
+			out = append(out, fmt.Sprintf("Task %s reads %s, which no task of this project may read.", t.ID, folder))
+		case !insideAny(setup.Read, folder):
+			out = append(out, fmt.Sprintf("Task %s reads %s. It may read only: %s.", t.ID, folder, orNone(setup.Read)))
+		}
+	}
+	return out
+}
+
+// insideAny says whether a path is one of the folders or lies in one of them.
+func insideAny(folders []string, path string) bool {
+	for _, folder := range folders {
+		if path == folder || strings.HasPrefix(path, strings.TrimSuffix(folder, "/")+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func orNone(list []string) string {
+	if len(list) == 0 {
+		return "nothing outside the project"
+	}
+	return strings.Join(list, ", ")
+}
+
+// researchSection tells the planner what research may use, or the plan reviewer what to look for in it. It is
+// empty for a project that lets its tasks research nothing.
+func (e *Engine) researchSection(ctx context.Context, project, role string) (string, error) {
+	p, err := e.deps.Store.GetProject(ctx, project)
+	if err != nil || len(p.Research.Tools) == 0 && len(p.Research.Read) == 0 {
+		return "", err
+	}
+	if role != rolePlanner {
+		return fillPrompt(prompts.ResearchReview, nil)
+	}
+	return fillPrompt(prompts.ResearchPlan, map[string]string{
+		"{{TOOLS}}": toolLines(p.Research.Tools), "{{FOLDERS}}": listLines(p.Research.Read),
+	})
+}
+
+// toolLines lists the research tools of a project with how each is run.
+func toolLines(tools []model.ResearchTool) string {
+	lines := make([]string, len(tools))
+	for i, tool := range tools {
+		lines[i] = tool.Name + ": " + strings.Join(strings.Fields(tool.Use), " ")
+	}
+	return listLines(lines)
+}
+
+func listLines(items []string) string {
+	if len(items) == 0 {
+		return "- none"
+	}
+	return "- " + strings.Join(items, "\n- ")
+}

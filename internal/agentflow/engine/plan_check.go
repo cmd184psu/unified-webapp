@@ -40,6 +40,7 @@ func (e *Engine) planProblems(ctx context.Context, p store.Project, effort int64
 	}
 	probs := fileProblems(dir, plan, limit)
 	probs = append(probs, testProblems(f, plan)...)
+	probs = append(probs, researchProblems(p.Research, plan)...)
 	probs = append(probs, model.QueueOrderProblems(defs)...)
 	probs = append(probs, firstBuildProblems(dir, defs)...)
 	probs = append(probs, model.QueueTestShapeProblems(defs)...)
@@ -175,6 +176,7 @@ func plainTasks(f model.FRD, plan schema.PlanOut) []model.TaskDef {
 		defs[i] = model.TaskDef{
 			Key: t.ID, Title: t.Title, Prompt: t.Prompt, FilesTouched: t.FilesTouched, DependsOn: t.DependsOn,
 			Toolchains: t.Toolchains, Reference: strings.TrimSpace(t.Reference), Cluster: t.Cluster, Part: partOf(t),
+			Kind: t.Kind, Read: t.Read,
 			Acceptance: append(testLines(plan.Tests, t.ID), t.Acceptance...),
 		}
 		if len(defs[i].Acceptance) == 0 {

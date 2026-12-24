@@ -19,8 +19,8 @@ var Roles = []string{"worker", "reviewer", "planner", "plan_reviewer", "second_r
 // Resume is what a model whose work was cut off is told when it carries on (R15). It asks for no answer of its own.
 const Resume = "resume"
 
-// Sections are parts of a prompt that only some tasks or plans get. Those here are about groups of files.
-var Sections = []string{GroupSetup, GroupFile, GroupRepair, GroupPlan, GroupReview}
+// Sections are parts of a prompt that only some tasks or plans get: about groups of files, and about research.
+var Sections = []string{GroupSetup, GroupFile, GroupRepair, GroupPlan, GroupReview, ResearchPlan, ResearchReview}
 
 const (
 	GroupSetup  = "group_setup"  // for the worker that sets a group up
@@ -28,6 +28,9 @@ const (
 	GroupRepair = "group_repair" // for a worker that mends it
 	GroupPlan   = "group_plan"   // for the planner
 	GroupReview = "group_review" // for the plan reviewer
+
+	ResearchPlan   = "research_plan"        // for the planner
+	ResearchReview = "research_plan_review" // for the plan reviewer
 )
 
 // Load returns the prompt text for a role, or that of a section.

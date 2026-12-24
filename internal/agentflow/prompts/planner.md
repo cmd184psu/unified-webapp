@@ -51,6 +51,7 @@ When nothing is left to ask, reply with the plan.
 12. `reference` names one existing file in the project that does a similar job, when there is one.
 
 {{GROUPS}}
+{{RESEARCH}}
 ## Step 3: a test for every requirement
 
 `tests` has at least one entry for **every** requirement number. Each entry names the task that delivers the requirement, the test file (one of that task's files), the exact name of the test, and what the test shows. The test must fail if the requirement is not met.
