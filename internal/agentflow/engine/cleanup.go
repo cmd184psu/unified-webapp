@@ -90,7 +90,7 @@ func (e *Engine) proceedAfterReview(ctx context.Context, c *chain, last model.St
 			return true, e.completeNoChanges(ctx, c, reason)
 		}
 	}
-	pk, reason, err := e.pickBackend(ctx, "worker", c.task, c.proj, "")
+	pk, reason, err := e.pickBackend(ctx, "worker", c.task, c.proj)
 	if err != nil || reason != "" {
 		return false, err // the reason is on the task; the next Advance tries again
 	}
@@ -265,7 +265,7 @@ func (e *Engine) askAnotherReviewer(ctx context.Context, c *chain, last model.St
 			}
 		}
 	}
-	if _, why := reviewerFor(v, c.proj, c.workerBackend(), c.workerModel(), false); why != "" {
+	if _, why := reviewerFor(v, c.proj, c.writer(), false); why != "" {
 		if risky {
 			// only one family can serve: do not let the single pass stand.
 			// Say what a person has to do: a second distinct family is
@@ -275,7 +275,7 @@ func (e *Engine) askAnotherReviewer(ctx context.Context, c *chain, last model.St
 		}
 		return false, nil // no other reviewer model could serve: the panel is as wide as the pool
 	}
-	pk, why := reviewerFor(v, c.proj, c.workerBackend(), c.workerModel(), true)
+	pk, why := reviewerFor(v, c.proj, c.writer(), true)
 	if why != "" {
 		if risky {
 			why = "risky task: a reviewer from a second model family is required (risky_review_panel=" + strconv.Itoa(panel) + "); " + why

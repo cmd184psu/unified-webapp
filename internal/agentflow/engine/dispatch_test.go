@@ -248,7 +248,7 @@ func TestMB3_ReviewerNeverEqualsWorker(t *testing.T) {
 			a, _ := h.st.GetAttempt(ctx, st.Attempt)
 			tk, _ := h.st.GetTask(ctx, a.Task)
 			h.finish(st) // the work stage is over by review time, freeing its slot
-			pk, why, err := h.eng.pickBackend(ctx, "reviewer", tk, store.Project{Slug: "alpha", ModelScope: "any"}, a.WorkerModel)
+			pk, why, err := h.eng.pickTaskReviewer(ctx, tk, store.Project{Slug: "alpha", ModelScope: "any"}, Pick{Model: a.WorkerModel})
 			if err != nil || why != "" {
 				t.Fatalf("reviewer pick: %v %q", err, why)
 			}
@@ -286,12 +286,12 @@ func TestAllowSameFamilyReviewUsesTheOnlyModelButPrefersAnother(t *testing.T) {
 	f := solo.dispProject("solo", "any", indep(1))
 	tk, _ := solo.st.GetTask(ctx, f.tasks[0].ID)
 	strict := store.Project{Slug: "solo", ModelScope: "any"}
-	if _, why, err := solo.eng.pickBackend(ctx, "reviewer", tk, strict, "m1"); err != nil || why == "" {
+	if _, why, err := solo.eng.pickTaskReviewer(ctx, tk, strict, Pick{Model: "m1"}); err != nil || why == "" {
 		t.Fatalf("strict project must not pick the worker's model: why=%q err=%v", why, err)
 	}
 	loose := strict
 	loose.AllowSameFamilyReview = true
-	pk, why, err := solo.eng.pickBackend(ctx, "reviewer", tk, loose, "m1")
+	pk, why, err := solo.eng.pickTaskReviewer(ctx, tk, loose, Pick{Model: "m1"})
 	if err != nil || why != "" || pk.Model != "m1" {
 		t.Fatalf("override: pick %+v why=%q err=%v, want the worker's own model m1", pk, why, err)
 	}
@@ -303,7 +303,7 @@ func TestAllowSameFamilyReviewUsesTheOnlyModelButPrefersAnother(t *testing.T) {
 	g := two.dispProject("duo", "any", indep(1))
 	tk2, _ := two.st.GetTask(ctx, g.tasks[0].ID)
 	loose.Slug = "duo"
-	pk, why, err = two.eng.pickBackend(ctx, "reviewer", tk2, loose, "m1")
+	pk, why, err = two.eng.pickTaskReviewer(ctx, tk2, loose, Pick{Model: "m1"})
 	if err != nil || why != "" || pk.Model != "m2" {
 		t.Fatalf("with another model available the override still prefers it: pick %+v why=%q err=%v", pk, why, err)
 	}
@@ -355,7 +355,7 @@ func TestSV3_EmptyCandidatesAndBackendsWait(t *testing.T) {
 	if n := len(h.openStages()); n != 0 {
 		t.Fatal("dispatched without candidates")
 	}
-	if _, why, err := h.eng.pickBackend(context.Background(), "reviewer", tk, store.Project{Slug: "alpha"}, ""); err != nil || why == "" {
+	if _, why, err := h.eng.pickTaskReviewer(context.Background(), tk, store.Project{Slug: "alpha"}, Pick{Model: ""}); err != nil || why == "" {
 		t.Fatalf("empty reviewer list: %q %v", why, err)
 	}
 
@@ -559,7 +559,7 @@ func TestH2_ReviewerPrefersAnotherFamily(t *testing.T) {
 		h.candidates("global", "", "reviewer", reviewers...)
 		f := h.dispProject("alpha", "any", indep(1))
 		tk, _ := h.st.GetTask(ctx, f.tasks[0].ID)
-		pk, why, err := h.eng.pickBackend(ctx, "reviewer", tk, store.Project{Slug: "alpha", ModelScope: "any"}, "qwen3")
+		pk, why, err := h.eng.pickTaskReviewer(ctx, tk, store.Project{Slug: "alpha", ModelScope: "any"}, Pick{Model: "qwen3"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -628,11 +628,11 @@ func TestH3_ReviewerIsNotWeakerThanTheWorker(t *testing.T) {
 	h.candidates("global", "", "reviewer", "gpu/weak", "gpu/unrated", "gpu/mid")
 	f := h.dispProject("alpha", "any", indep(1))
 	tk, _ := h.st.GetTask(ctx, f.tasks[0].ID)
-	pk, why, err := h.eng.pickBackend(ctx, "reviewer", tk, store.Project{Slug: "alpha", ModelScope: "any"}, "strong")
+	pk, why, err := h.eng.pickTaskReviewer(ctx, tk, store.Project{Slug: "alpha", ModelScope: "any"}, Pick{Model: "strong"})
 	if err != nil || why != "" || pk.Model == "" || pk.Model == "strong" {
 		t.Fatalf("a strong worker with only weaker reviewers got %+v (%q, %v), want a weaker one to review (H28)", pk, why, err)
 	}
-	pk, why, err = h.eng.pickBackend(ctx, "reviewer", tk, store.Project{Slug: "alpha", ModelScope: "any"}, "weak")
+	pk, why, err = h.eng.pickTaskReviewer(ctx, tk, store.Project{Slug: "alpha", ModelScope: "any"}, Pick{Model: "weak"})
 	if err != nil || why != "" || pk.Model != "unrated" {
 		t.Fatalf("a weak worker got reviewer %+v (%q, %v), want the first reviewer that is not weaker", pk, why, err)
 	}

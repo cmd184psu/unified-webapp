@@ -1179,7 +1179,7 @@ func TestTaskReviewPicksAnEarlierWorkerFamilyAheadOfALaterListedModel(t *testing
 	}
 	p, _ := h.st.GetProject(ctx, f.slug)
 	// Attempt 2: the worker is Beam. A DeepSeek seat reviews it, not kilo.
-	pk, why, err := h.eng.pickBackend(ctx, "reviewer", tk, p, "bm", "bm-worker")
+	pk, why, err := h.eng.pickTaskReviewer(ctx, tk, p, Pick{Backend: "bm", Model: "bm-worker"})
 	if err != nil || why != "" {
 		t.Fatalf("pick failed: %q, %v", why, err)
 	}
@@ -1230,21 +1230,22 @@ func TestReviewerAfterAFamilyAWorkerFamilyBReviewerAttemptCanBeFamilyA(t *testin
 	}
 	p, _ := h.st.GetProject(ctx, f.slug)
 
-	pick := func(role string) Pick {
-		pk, why, err := h.eng.pickBackend(ctx, role, tk, p, "fc", "wc")
+	pick := func() Pick {
+		pk, why, err := h.eng.pickTaskReviewer(ctx, tk, p, Pick{Backend: "fc", Model: "wc"})
 		if err != nil || why != "" {
-			t.Fatalf("%s: %q, %v", role, why, err)
+			t.Fatalf("%q, %v", why, err)
 		}
 		return pk
 	}
-	if pk := pick("reviewer"); pk.Model != "ra" {
+
+	if pk := pick(); pk.Model != "ra" {
 		t.Fatalf("%+v, want ra (Family A is first listed and eligible; no preference for the earlier reviewer)", pk)
 	}
 	// A cannot serve now: Family B reviews, not kilo.
 	if err := h.st.RestModelUntil(ctx, "fa", "ra", "test", time.Now().Add(time.Hour), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if pk := pick("reviewer"); pk.Model != "rb" {
+	if pk := pick(); pk.Model != "rb" {
 		t.Fatalf("reviewer with A resting: %+v, want rb, not kilo", pk)
 	}
 }

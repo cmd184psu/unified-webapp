@@ -400,7 +400,7 @@ func (e *Engine) resubmitModel(ctx context.Context, c *chain, last model.Stage, 
 			}
 		}
 		if last.Role == "reviewer" {
-			pk, why := reviewerFor(v, c.proj, c.workerBackend(), c.workerModel(), true)
+			pk, why := reviewerFor(v, c.proj, c.writer(), true)
 			return pk, why, nil
 		}
 		e.needFor(v, c.proj, c.task)

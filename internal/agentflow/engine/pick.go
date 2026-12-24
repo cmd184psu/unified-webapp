@@ -52,7 +52,7 @@ func pickWorker(v *view, p store.Project, avoid map[string]int, maxTier int, req
 			reasons = append(reasons, fmt.Sprintf("model %s (tier %d) is not stronger than the tier-%d model that failed this task twice", c.Model, effectiveTier(v.snap, c.Backend, c.Model), maxTier+1))
 			continue
 		}
-		if _, why := reviewerFor(v, p, c.Backend, c.Model, false); why != "" {
+		if _, why := reviewerFor(v, p, Pick{Backend: c.Backend, Model: c.Model}, false); why != "" {
 			return Pick{}, why
 		}
 		return Pick{Backend: c.Backend, Model: c.Model}, ""
@@ -124,152 +124,28 @@ func (e *Engine) repeatFailers(ctx context.Context, t model.Task, stuckThreshold
 }
 
 // pickBackend chooses the backend and model for a stage of role for task t of
-// project p, walking the role's candidates in order (MB4). A reviewer is
-// never the worker's model (MB6); workerModel is
-// the attempt's worker model. It reads a fresh snapshot and the in-flight
+// project p, walking the role's candidates in order (MB4). A reviewer is chosen
+// by pickTaskReviewer. It reads a fresh snapshot and the in-flight
 // stages from the DB; the string is empty on success and otherwise the reason
 // no candidate is eligible, which is also recorded on the task (SV3). C6 calls
 // it when chaining work to review. The caller must make sure a successful
 // pick is submitted before the next call, since slots are counted from open
 // stages.
-func (e *Engine) pickBackend(ctx context.Context, role string, t model.Task, p store.Project, workerArgs ...interface{}) (Pick, string, error) {
+func (e *Engine) pickBackend(ctx context.Context, role string, t model.Task, p store.Project) (Pick, string, error) {
 	v, err := e.newView(ctx)
 	if err != nil {
 		return Pick{}, "", err
 	}
-	var pk Pick
-	var reason string
-	if role == "reviewer" {
-		wb, wm := resolveWorkerArgs(v, workerArgs...)
-		pk, reason = reviewerFor(v, p, wb, wm, true)
-	} else {
-		var reasons []string
-		for _, c := range v.candidates(role, p.Slug) {
-			if why := skipReason(v, p, c, true); why != "" {
-				reasons = append(reasons, why)
-				continue
-			}
-			pk = Pick{Backend: c.Backend, Model: c.Model}
-			break
-		}
-		if pk == (Pick{}) {
-			reason = noEligible(role, reasons)
-		}
-	}
-	if reason != "" {
-		return Pick{}, reason, e.setWaiting(ctx, t, reason)
-	}
-	return pk, "", nil
-}
-
-// reviewerFor walks the reviewer candidates. needSlot false only asks whether
-// some reviewer could ever be picked, ignoring free slots (the work stage has
-// not used its slot yet, and a slot is a transient condition).
-//
-// The check is only as good as the reviewer is independent of the worker (H2):
-// a reviewer from another model family is preferred, a different model of the
-// worker's family is the fallback, and the worker's own model is used only by a project with allow_same_family_review.
-// When a different-family reviewer exists but has no free slot, the stage
-// waits for it rather than settling for the weaker check.
-//
-// A reviewer no weaker than the worker is wanted, but when the pool has none
-// the task would wait for ever for a model that is never coming: a weaker
-// one reviews instead (H28).
-func reviewerFor(v *view, p store.Project, args ...interface{}) (Pick, string) {
-	wb, wm, needSlot, _ := resolveReviewerArgs(v, args...)
-	pk, why := reviewerPickImpl(v, p, wb, wm, needSlot, true)
-	if why != "" && strings.Contains(why, "is weaker than the worker") {
-		if pk2, why2 := reviewerPickImpl(v, p, wb, wm, needSlot, false); why2 == "" {
-			return pk2, ""
-		}
-	}
-	return pk, why
-}
-
-func reviewerPick(v *view, p store.Project, args ...interface{}) (Pick, string) {
-	wb, wm, needSlot, notWeaker := resolveReviewerPickArgs(v, args...)
-	return reviewerPickImpl(v, p, wb, wm, needSlot, notWeaker)
-}
-
-func reviewerPickImpl(v *view, p store.Project, workerBackend, workerModel string, needSlot, notWeaker bool) (Pick, string) {
-	cands := v.candidates("reviewer", p.Slug)
-	fams := v.families
-	if fams == nil {
-		if v.Families != nil {
-			fams = v.Families
-		} else {
-			empty := model.Families{}
-			fams = &empty
-		}
-	}
-	// Honour the real worker backend passed in (FR-2); fall back to a snapshot
-	// scan by model name only when it is unknown, and then to the resolver's
-	// labels.
-	if workerBackend == "" && workerModel != "" {
-		for _, b := range v.snap.Backends {
-			for _, m := range b.Models {
-				if m.Model == workerModel {
-					workerBackend = b.Name
-					break
-				}
-			}
-			if workerBackend != "" {
-				break
-			}
-		}
-	}
-	if workerBackend == "" && workerModel != "" && fams != nil && fams.Labels != nil {
-		for key := range fams.Labels {
-			if len(key) > len(workerModel) && key[len(key)-len(workerModel):] == workerModel && key[len(key)-len(workerModel)-1] == '\x00' {
-				workerBackend = key[:len(key)-len(workerModel)-1]
-				break
-			}
-		}
-	}
-	workerFamily := ""
-	if workerModel != "" {
-		workerFamily = fams.Of(workerBackend, workerModel)
-	}
-	// Levels: 0 another family, 1 another model of the worker's family, 2 the
-	// worker's own model, which only a project with allow_same_family_review
-	// may use, and then only when nothing better can serve.
-	level := func(c store.Candidate) int {
-		if c.Model == workerModel && workerModel != "" {
-			return 2
-		}
-		if fams.Of(c.Backend, c.Model) != workerFamily {
-			return 0
-		}
-		return 1
-	}
-	best := 3
-	for _, c := range cands {
-		if skipReviewer(v, p, c, workerModel, false, notWeaker) == "" && level(c) < best {
-			best = level(c)
-		}
-	}
 	var reasons []string
-	for _, c := range cands {
-		if best < 3 && level(c) != best && (p.AllowSameFamilyReview || c.Model != workerModel) {
-			continue
+	for _, c := range v.candidates(role, p.Slug) {
+		why := skipReason(v, p, c, true)
+		if why == "" {
+			return Pick{Backend: c.Backend, Model: c.Model}, "", nil
 		}
-		if why := skipReviewer(v, p, c, workerModel, needSlot, notWeaker); why != "" {
-			reasons = append(reasons, why)
-			continue
-		}
-		return Pick{Backend: c.Backend, Model: c.Model}, ""
+		reasons = append(reasons, why)
 	}
-	return Pick{}, noEligible("reviewer", reasons)
-}
-
-func skipReviewer(v *view, p store.Project, c store.Candidate, workerModel string, needSlot, notWeaker bool) string {
-	if c.Model == workerModel && !p.AllowSameFamilyReview {
-		return "reviewer model equals worker model"
-	}
-	if wt := effectiveTier(v.snap, "", workerModel); notWeaker && effectiveTier(v.snap, c.Backend, c.Model) > wt {
-		return fmt.Sprintf("reviewer model %s (tier %d) is weaker than the worker %s (tier %d)", c.Model, effectiveTier(v.snap, c.Backend, c.Model), workerModel, wt)
-	}
-	return skipReason(v, p, c, needSlot)
+	reason := noEligible(role, reasons)
+	return Pick{}, reason, e.setWaiting(ctx, t, reason)
 }
 
 func (v *view) candidateBackend(name string) *store.Backend {
@@ -437,95 +313,6 @@ func lightForRole(v *view, c store.Candidate) bool {
 func modelFull(v *view, c store.Candidate) bool {
 	free, limited := v.modelFree[modelKey(c.Backend, c.Model)]
 	return limited && free <= 0
-}
-
-// resolveStrings turns the worker-side string arguments into a (backend, model)
-// pair. A single string is treated as a model name (the legacy call shape);
-// two strings are resolved by backend name when one of them is a known backend,
-// otherwise the first is taken as the backend (backend-first, the natural order
-// of a backend/model pair).
-func resolveStrings(v *view, strs []string) (string, string) {
-	switch len(strs) {
-	case 0:
-		return "", ""
-	case 1:
-		return "", strs[0]
-	}
-	a, b := strs[0], strs[1]
-	isBackend := func(name string) bool {
-		if name == "" || v == nil {
-			return false
-		}
-		for _, bb := range v.snap.Backends {
-			if bb.Name == name {
-				return true
-			}
-		}
-		return false
-	}
-	aBack := isBackend(a)
-	bBack := isBackend(b)
-	if aBack && !bBack {
-		return a, b
-	}
-	if bBack && !aBack {
-		return b, a
-	}
-	return a, b
-}
-
-func resolveWorkerArgs(v *view, args ...interface{}) (string, string) {
-	var strs []string
-	for _, a := range args {
-		if s, ok := a.(string); ok {
-			strs = append(strs, s)
-		}
-	}
-	return resolveStrings(v, strs)
-}
-
-func resolveReviewerArgs(v *view, args ...interface{}) (string, string, bool, bool) {
-	var strs []string
-	var bools []bool
-	for _, a := range args {
-		switch x := a.(type) {
-		case string:
-			strs = append(strs, x)
-		case bool:
-			bools = append(bools, x)
-		}
-	}
-	wb, wm := resolveStrings(v, strs)
-	needSlot := true
-	hasNeed := false
-	if len(bools) > 0 {
-		needSlot = bools[0]
-		hasNeed = true
-	}
-	return wb, wm, needSlot, hasNeed
-}
-
-func resolveReviewerPickArgs(v *view, args ...interface{}) (string, string, bool, bool) {
-	var strs []string
-	var bools []bool
-	for _, a := range args {
-		switch x := a.(type) {
-		case string:
-			strs = append(strs, x)
-		case bool:
-			bools = append(bools, x)
-		}
-	}
-	wb, wm := resolveStrings(v, strs)
-	needSlot := true
-	notWeaker := true
-	if len(bools) > 0 {
-		needSlot = bools[0]
-	}
-	if len(bools) > 1 {
-		notWeaker = bools[1]
-	}
-	return wb, wm, needSlot, notWeaker
 }
 
 // noEligible words the reason a role has no usable candidate; when every

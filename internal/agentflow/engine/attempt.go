@@ -109,6 +109,9 @@ func (c *chain) workerBackend() string {
 	return ""
 }
 
+// writer is the model that did the work, with its backend when that is known.
+func (c *chain) writer() Pick { return Pick{Backend: c.workerBackend(), Model: c.workerModel()} }
+
 // workerOut is the parsed output of the attempt's newest worker stage.
 func (c *chain) workerOut() (schema.WorkerOut, bool) {
 	for i := len(c.stages) - 1; i >= 0; i-- {
@@ -432,7 +435,7 @@ func (e *Engine) submitReview(ctx context.Context, c *chain, last model.Stage) (
 	if handled, ok, err := e.waivedReview(ctx, c, last); handled {
 		return ok, err
 	}
-	pk, reason, err := e.pickBackend(ctx, "reviewer", c.task, c.proj, c.workerBackend(), c.workerModel())
+	pk, reason, err := e.pickTaskReviewer(ctx, c.task, c.proj, c.writer())
 	if err != nil || reason != "" {
 		return false, err
 	}
