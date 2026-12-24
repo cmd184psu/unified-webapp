@@ -1,0 +1,178 @@
+package cluster
+
+import (
+	"fmt"
+	"math/rand"
+	"slices"
+	"testing"
+	"time"
+)
+
+// simNode is a node of the simulation, with what it keeps when it is switched off.
+type simNode struct {
+	Node
+	peers  map[string]Node // what the others last told it
+	self   Self
+	on     bool
+	cutOff bool // it runs, but reaches nobody
+}
+
+type simulation struct {
+	nodes    []*simNode
+	now      time.Time
+	rnd      *rand.Rand
+	moves    int
+	takes    int
+	clash    map[string]time.Time // when a home was last used twice by nodes out of touch
+	accepted int
+}
+
+func newSimulation(seed int64) *simulation {
+	s := &simulation{now: noon, rnd: rand.New(rand.NewSource(seed)), clash: map[string]time.Time{}}
+	for i, name := range []string{"mac", "builder", "rocky"} {
+		n := &simNode{Node: Node{Name: name, Rank: 9 - i}, peers: map[string]Node{}, self: Self{Name: name}, on: true}
+		n.Holds = []string{fmt.Sprintf("home-%d", i+1)}
+		s.nodes = append(s.nodes, n)
+	}
+	for _, n := range s.nodes { // they have been paired, and so have heard each other once
+		for _, o := range s.nodes {
+			if o != n {
+				n.peers[o.Name] = o.report(s.now)
+			}
+		}
+	}
+	return s
+}
+
+func (s *simulation) reaches(a, b *simNode) bool { return a.on && b.on && !a.cutOff && !b.cutOff }
+
+// tick is one round of one node: it asks the others, decides, and acts.
+func (s *simulation) tick(n *simNode) {
+	for _, o := range s.nodes {
+		if o != n && s.reaches(n, o) {
+			n.peers[o.Name], o.peers[n.Name] = o.report(s.now), n.report(s.now) // each tells the other
+		}
+	}
+	all := []Node{{Name: n.Name, Rank: n.Rank, Heard: s.now, Holds: n.Holds}}
+	for _, o := range s.nodes {
+		if p, ok := n.peers[o.Name]; ok {
+			all = append(all, p)
+		}
+	}
+	var o Orders
+	n.self, o = n.self.Round(all, s.now, waits)
+	for _, h := range o.GiveUp {
+		i := slices.Index(n.Holds, h)
+		n.Holds = slices.Delete(n.Holds, i, i+1)
+	}
+	n.Holds = append(n.Holds, o.Take...)
+	s.takes += len(o.Take)
+}
+
+func (n *simNode) report(now time.Time) Node {
+	return Node{Name: n.Name, Rank: n.Rank, Heard: now, Holds: slices.Clone(n.Holds), Homes: slices.Clone(n.self.Homes), Met: n.met()}
+}
+
+func (n *simNode) met() map[string]time.Time {
+	out := map[string]time.Time{}
+	for name, p := range n.peers {
+		out[name] = p.Heard
+	}
+	return out
+}
+
+// surprise lets something happen: a node goes off or comes back, loses the others, or the owner moves a home.
+func (s *simulation) surprise() {
+	n := s.nodes[s.rnd.Intn(len(s.nodes))]
+	switch s.rnd.Intn(4) {
+	case 0:
+		n.on = !n.on
+		n.self.Leads, n.Holds = time.Time{}, nil // a start begins with nothing; the list says what it may use
+	case 1:
+		// The node that leads by rank keeps its homes when it is cut off, which the design accepts (M7).
+		n.cutOff = !n.cutOff && n.Name != "mac"
+	default:
+		if n.on && len(n.self.Homes) > 0 {
+			i := s.rnd.Intn(len(n.self.Homes))
+			n.self.Homes[i].Node, n.self.Homes[i].Changed = s.nodes[s.rnd.Intn(len(s.nodes))].Name, s.now.UnixMilli()+1
+			s.moves++
+		}
+	}
+}
+
+// calm has every node on and in touch for a while.
+func (s *simulation) calm(t *testing.T, seed int64) {
+	t.Helper()
+	for _, n := range s.nodes {
+		n.on, n.cutOff = true, false
+	}
+	for step := 0; step < 30; step++ {
+		s.now = s.now.Add(20 * time.Second)
+		s.tick(s.nodes[step%len(s.nodes)])
+		s.check(t, seed, step)
+	}
+	for _, n := range s.nodes {
+		for _, h := range n.self.Homes {
+			if at, _ := NodeNamed(s.all(), h.Node); !slices.Contains(at.Holds, h.Name) {
+				t.Fatalf("run %d: %s belongs to %s, which does not use it: %+v", seed, h.Name, h.Node, n.self.Homes)
+			}
+		}
+	}
+}
+
+func (s *simulation) all() []Node {
+	out := []Node{}
+	for _, n := range s.nodes {
+		out = append(out, n.Node)
+	}
+	return out
+}
+
+// Whatever goes wrong, no home is ever worked in on two nodes at once (H1), and when all is well again each is used
+// where the owner wants it.
+func TestNoHomeIsEverUsedTwice(t *testing.T) {
+	moves, takes, accepted := 0, 0, 0
+	for seed := int64(1); seed <= 200; seed++ {
+		s := newSimulation(seed)
+		for step := 0; step < 3000; step++ {
+			s.now = s.now.Add(20 * time.Second)
+			if s.rnd.Intn(60) == 0 {
+				s.surprise()
+			}
+			if n := s.nodes[step%len(s.nodes)]; n.on {
+				s.tick(n)
+			}
+			s.check(t, seed, step)
+		}
+		s.calm(t, seed)
+		moves, takes, accepted = moves+s.moves, takes+s.takes, accepted+s.accepted
+	}
+	if takes < 1000 {
+		t.Fatalf("only %d homes changed hands in %d moves: the simulation proves little", takes, moves)
+	}
+	t.Logf("%d moves by the owner, %d homes changed hands, %d rounds of the accepted case", moves, takes, accepted)
+}
+
+// check fails when a home is used on two nodes. One case is accepted (M7): the node that outranks all others
+// goes on alone while it cannot reach the other one. It must be over soon after the two are in touch.
+func (s *simulation) check(t *testing.T, seed int64, step int) {
+	t.Helper()
+	user := map[string]*simNode{}
+	for _, n := range s.nodes {
+		for _, h := range n.Holds {
+			other := user[h]
+			user[h] = n
+			if other == nil || !n.on || !other.on {
+				continue
+			}
+			if other.Name == "mac" && !s.reaches(n, other) {
+				s.clash[h] = s.now
+				s.accepted++
+				continue
+			}
+			if s.now.Sub(s.clash[h]) > 2*time.Minute {
+				t.Fatalf("run %d, step %d: %s is used on %s and %s", seed, step, h, other.Name, n.Name)
+			}
+		}
+	}
+}

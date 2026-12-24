@@ -1,0 +1,150 @@
+package cluster
+
+import (
+	"cmp"
+	"slices"
+	"time"
+)
+
+// HomeNamed finds a home by its name.
+func HomeNamed(homes []Home, name string) (Home, bool) {
+	for _, h := range homes {
+		if h.Name == name {
+			return h, true
+		}
+	}
+	return Home{}, false
+}
+
+// Holders is the master's work: it brings the list of homes up to date with what the nodes last said. A home
+// nobody knew belongs to the node it is found on. leads is since when this node has been the master.
+func Holders(homes []Home, nodes []Node, leads, now time.Time, w Waits) []Home {
+	out := []Home{}
+	for _, h := range homes {
+		out = append(out, holderOf(h, nodes, leads, now, w))
+	}
+	for _, n := range nodes {
+		for _, name := range n.Holds {
+			if _, known := HomeNamed(out, name); !known {
+				out = append(out, Home{Name: name, Node: n.Name, Changed: now.UnixMilli(), Holder: n.Name, Given: now.UnixMilli()})
+			}
+		}
+	}
+	slices.SortFunc(out, byName)
+	return out
+}
+
+func byName(a, b Home) int { return cmp.Compare(a.Name, b.Name) }
+
+// holderOf says who may work in a home now. The one that does keeps it until it has let go; only then does the
+// node it belongs to get it.
+func holderOf(h Home, nodes []Node, leads, now time.Time, w Waits) Home {
+	for _, n := range nodes {
+		if slices.Contains(n.Holds, h.Name) && !silent(n, now, w.Silence) {
+			return h.givenTo(n.Name, now)
+		}
+	}
+	if holder, known := NodeNamed(nodes, h.Holder); known && !hasLetGo(holder, h, nodes, leads, now, w) {
+		return h
+	}
+	next, known := NodeNamed(nodes, h.Node)
+	if known && !silent(next, now, w.Silence) && (h.Forced || nobodyMissing(nodes, leads, now, w)) {
+		h.Forced = false
+		return h.givenTo(next.Name, now)
+	}
+	return h.givenTo("", now)
+}
+
+func (h Home) givenTo(node string, now time.Time) Home {
+	if h.Holder != node {
+		h.Holder, h.Given = node, now.UnixMilli()
+	}
+	return h
+}
+
+// hasLetGo says whether a node that was given a home, and does not work in it, never will: it knows that the
+// home belongs elsewhere now, or it has been silent for so long that it must have stopped.
+func hasLetGo(n Node, h Home, nodes []Node, leads, now time.Time, w Waits) bool {
+	if silent(n, now, w.Silence) {
+		return h.Forced || released(n, nodes, leads, now, w.Release)
+	}
+	known, ok := HomeNamed(n.Homes, h.Name)
+	return h.Node != n.Name && ok && known.Changed >= h.Changed
+}
+
+// nobodyMissing says whether no silent node could still have been given a home by an earlier master.
+func nobodyMissing(nodes []Node, leads, now time.Time, w Waits) bool {
+	for _, n := range nodes {
+		if silent(n, now, w.Silence) && !released(n, nodes, leads, now, w.Release) {
+			return false
+		}
+	}
+	return true
+}
+
+func silent(n Node, now time.Time, silence time.Duration) bool { return now.Sub(n.Heard) > silence }
+
+// released says whether a silent node must have given its homes up by now: nobody has met it for long enough.
+// A master that has just begun to lead waits as long as the one before it would have.
+func released(n Node, nodes []Node, leads, now time.Time, after time.Duration) bool {
+	last := n.Heard
+	if leads.After(last) {
+		last = leads
+	}
+	for _, o := range nodes {
+		if met := o.Met[n.Name]; met.After(last) {
+			last = met
+		}
+	}
+	return now.Sub(last) > after
+}
+
+// Orders is what a node has to do to match the list.
+type Orders struct {
+	GiveUp []string
+	Take   []string
+}
+
+// OrdersFor compares the homes a node works in with the list. It gives up what belongs elsewhere, and all of
+// them when it has lost the other nodes; it takes what belongs to it once the master has given it to it.
+func OrdersFor(self string, homes []Home, holds []string, lost bool) Orders {
+	var o Orders
+	for _, name := range holds {
+		h, known := HomeNamed(homes, name)
+		if lost || known && h.Node != self {
+			o.GiveUp = append(o.GiveUp, name)
+		}
+	}
+	if lost {
+		return o
+	}
+	for _, h := range homes {
+		if h.Node == self && h.Holder == self && !slices.Contains(holds, h.Name) {
+			o.Take = append(o.Take, h.Name)
+		}
+	}
+	return o
+}
+
+// Merge brings another node's list into this one's. The newest decision counts, whoever made it: the owner's
+// about where a home belongs, and a master's about who may work in it.
+func Merge(mine, theirs []Home) []Home {
+	out := slices.Clone(mine)
+	for _, h := range theirs {
+		i := slices.IndexFunc(out, h.sameName)
+		if i < 0 {
+			out = append(out, h)
+			continue
+		}
+		if h.Changed > out[i].Changed {
+			out[i].Node, out[i].Changed, out[i].Now, out[i].Forced = h.Node, h.Changed, h.Now, h.Forced
+		}
+		if h.Given > out[i].Given {
+			out[i].Holder, out[i].Given = h.Holder, h.Given
+		}
+	}
+	slices.SortFunc(out, byName)
+	return out
+}
+
+func (h Home) sameName(o Home) bool { return h.Name == o.Name }
