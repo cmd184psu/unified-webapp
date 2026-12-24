@@ -1,5 +1,5 @@
 import { test, run, eq } from './testkit';
-import { cardState, columnOf, movedOrder } from './projectspage';
+import { cardState, columnOf, movedOrder, quietProjects } from './projectspage';
 import { agoText, durationText } from './bits';
 import { parseRoute, routeTo } from './route';
 import type { WorkCard } from './workapi';
@@ -17,6 +17,11 @@ test('a card stands in the column that says what happens to it', () => {
   eq(columnOf(card({ phase: 'documents' })), 'needs', 'without requirements');
   eq(columnOf(card({ phase: 'documents', effort: undefined })), 'idle', 'a project with nothing going on needs nobody');
   eq(columnOf(card({ phase: 'building', needs: [{ kind: 'build', message: 'held' }] })), 'needs', 'with a held task');
+});
+
+test('a project without open work can take new requirements', () => {
+  const cards = [card({ project: 'laps', phase: 'done' }), card({ project: 'shelf' }), card({ project: 'shelf', phase: 'done' }), card({ project: 'new', phase: 'documents', effort: undefined })];
+  eq(quietProjects(cards), ['laps', 'new']);
 });
 
 test('a card says how far it is and what it waits for', () => {

@@ -180,7 +180,7 @@ export class RequirementsPage extends Page {
   }
 
   private async chooseFolder(): Promise<void> {
-    const folder = await pickDirectory(this.folder);
+    const folder = await pickDirectory(this.folder || folderOfProjects(await api.projects()));
     if (folder) this.folder = folder;
     this.redraw();
   }
@@ -232,6 +232,13 @@ export class RequirementsPage extends Page {
     this.project = input.slug;
     return true;
   }
+}
+
+/** folderOfProjects is the folder that holds the first project, a likely place for the next one. */
+export function folderOfProjects(projects: ProjectView[]): string {
+  if (projects.length === 0) return '';
+  const path = withoutSlash(projects[0].repo_path);
+  return path.slice(0, path.lastIndexOf('/')) || '/';
 }
 
 /** projectIn is the name of the project whose code lives in a folder, '' when there is none. */

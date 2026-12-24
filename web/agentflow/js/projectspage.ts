@@ -165,7 +165,7 @@ function quietCard(cards: WorkCard[]): HTMLElement {
   let building = 0;
   let planning = 0;
   for (const card of cards) {
-    if (columnOf(card) === 'building') building++;
+    if (card.phase === 'building') building++;
     if (columnOf(card) === 'planning') planning++;
   }
   const text = building + planning === 0 ? 'Nothing is being built.' : `${building} building, ${planning} being planned.`;
@@ -188,11 +188,24 @@ function workColumns(cards: WorkCard[]): HTMLElement {
   return board;
 }
 
-/** idleProjects are the projects with nothing going on. Pressing one adds requirements to it. */
+/** quietProjects are the projects without open work: those that never had any, and those whose work is finished. */
+export function quietProjects(cards: WorkCard[]): string[] {
+  const busy = new Set<string>();
+  const all = new Set<string>();
+  for (const card of cards) {
+    all.add(card.project);
+    if (card.effort && card.phase !== 'done') busy.add(card.project);
+  }
+  const quiet: string[] = [];
+  for (const project of all) if (!busy.has(project)) quiet.push(project);
+  return quiet.sort();
+}
+
+/** idleProjects offers to add requirements to a project with nothing going on. */
 function idleProjects(cards: WorkCard[]): HTMLElement | null {
   const row = h('div', { class: 'button-row' });
-  for (const card of cards) {
-    if (columnOf(card) === 'idle') row.appendChild(symbolButton('add', `Add requirements to ${card.project}`, 'requirements', { word: card.project, data: { project: card.project } }));
+  for (const project of quietProjects(cards)) {
+    row.appendChild(symbolButton('add', `Add requirements to ${project}`, 'requirements', { word: project, data: { project } }));
   }
   if (row.childNodes.length === 0) return null;
   return h('div', { class: 'idle-projects' }, h('h3', { class: 'ui-column-title', text: 'Nothing going on' }), row);

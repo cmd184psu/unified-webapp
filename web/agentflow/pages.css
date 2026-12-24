@@ -34,7 +34,7 @@
 .part { margin-top: var(--space-3); }
 .part > summary { display: flex; align-items: center; gap: var(--space-3); cursor: pointer; }
 .part > summary b { flex: 1; }
-.part .ui-queue-list { margin-top: var(--space-3); }
+.part .ui-queue-list, .ui-status .ui-queue-list { margin-top: var(--space-3); }
 .view .ui-queue-row { align-items: center; gap: var(--space-3); }
 .view .ui-queue-name { flex: 1; font-family: var(--font-mono); font-size: var(--text-sm); overflow-wrap: anywhere; }
 

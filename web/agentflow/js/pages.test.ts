@@ -3,7 +3,8 @@ import { test, run, eq, ok, installFakeDom, FakeEl, asEl, byAttr, button, flush 
 import { BuildPage, headline, sharesOf } from './buildpage';
 import { partState, partsOf } from './buildviews';
 import { changesBody, nextOpen, settledCount } from './questioncard';
-import { RequirementsPage, phaseCard, projectName, titleOf } from './requirementspage';
+import { RequirementsPage, folderOfProjects, phaseCard, projectName, titleOf } from './requirementspage';
+import type { ProjectView } from './api';
 import { ProjectsPage } from './projectspage';
 import { giveUpAndRemove, openWork, unfinishedText } from './removing';
 import { marked } from './bits';
@@ -153,6 +154,8 @@ test('a project is named after its folder and an effort after its document', () 
   eq(projectName('/work/Tool Shelf_2/'), 'tool-shelf-2');
   eq(titleOf({ name: 'frd.md', text: 'x\n# Tool Shelf\n\n## 1. Purpose' }), 'Tool Shelf');
   eq(titleOf({ name: 'my frd.md', text: 'no heading' }), 'my frd');
+  eq(folderOfProjects([{ repo_path: '/work/shelf/' } as ProjectView]), '/work', 'the folder chooser starts where the projects are');
+  eq(folderOfProjects([]), '');
 });
 
 test('reading waits for a document and a folder', async () => {
