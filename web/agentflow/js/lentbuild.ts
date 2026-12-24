@@ -6,8 +6,10 @@ import { Dialog, dialogButtons } from './dialogs.js';
 import { h, type Child } from './dom.js';
 import { workApi, type BuildView, type WorkCard } from './workapi.js';
 
-/** lentButton sends a build to another node or brings it back; null when there is no other node. */
+/** lentButton sends a build to another node or brings it back; null when there is no other node, or when every
+ *  file is finished there and it comes home by itself. */
 export function lentButton(view: BuildView): Child {
+  if (view.node && view.step) return null;
   if (view.node) return symbolButton('retry', `Bring it back from ${view.node}`, 'bring-back', { word: 'Bring it back' });
   if (!view.nodes || view.nodes.length === 0) return null;
   return symbolButton('server', 'Build it on another computer', 'lend');

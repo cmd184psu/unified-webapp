@@ -25,6 +25,7 @@ test('a node that does not answer is said plainly', () => {
 test('a build can only be sent when there is somewhere to send it', () => {
   eq(lentButton(view({ node: undefined })), null);
   eq(lentButton(view({ node: undefined, nodes: [] })), null);
+  eq(lentButton(view({ step: 'box has built it.' })), null);
 });
 
 test('the card says where it is built', () => {
