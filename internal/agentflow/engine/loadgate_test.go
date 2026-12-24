@@ -5,8 +5,12 @@ package engine
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
@@ -87,5 +91,54 @@ func TestLoadGateReadsTheSettings(t *testing.T) {
 	}
 	if h.eng.LoadGateOK(ctx) {
 		t.Fatalf("gate open with a 10000 GiB memory floor: %+v", h.eng.GateMetrics())
+	}
+}
+
+// switchedGate is a start gate that the test opens and closes.
+type switchedGate struct{ open atomic.Bool }
+
+func (g *switchedGate) allows(context.Context) bool { return g.open.Load() }
+
+func (g *switchedGate) install(d *Deps) { d.LoadGate = g.allows }
+
+// While the computer is busy with other things AF starts nothing new, and says so instead of staying silent.
+func TestABusyComputerIsNamedWhileNothingStarts(t *testing.T) {
+	ctx := context.Background()
+	fastPoll(t)
+	gate := &switchedGate{}
+	h := newHarness(t)
+	h.tweak = gate.install
+	h.start()
+	f := seedPlanFix(t, h, bareRepo(t))
+	f.standardPool()
+	f.saveFRD(loanFRD)
+	f.fake.Script(rolePlanner, runner.Step{Reply: loanPlan})
+	f.fake.Script(rolePlanReviewer, runner.Step{Reply: approveReply})
+	f.plan()
+	waitFor(t, "the page to name the busy computer", func() bool {
+		v, err := f.eng.BuildView(ctx, f.slug, f.effort)
+		return err == nil && v.Waiting == busyComputer
+	})
+	gate.open.Store(true)
+	if err := f.eng.AdvancePlans(ctx); err != nil { // what the next tick does
+		t.Fatal(err)
+	}
+	waitFor(t, "the build to start once there is room", func() bool { return f.eng.Runs().State(f.slug) == model.RunRunning })
+}
+
+// A build between two steps says the same, but only while AF is being kept from starting.
+func TestABuildNamesTheBusyComputer(t *testing.T) {
+	now := time.Now()
+	var g gateMemory
+	if g.shutLately(now) {
+		t.Error("a gate that never refused is not shut")
+	}
+	g.note(now, false)
+	if !g.shutLately(now.Add(gateMemoryLasts/2)) || g.shutLately(now.Add(2*gateMemoryLasts)) {
+		t.Error("a refusal counts for a short while only")
+	}
+	g.note(now, true)
+	if g.shutLately(now) {
+		t.Error("the gate opened since")
 	}
 }

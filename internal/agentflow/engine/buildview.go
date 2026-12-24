@@ -113,6 +113,9 @@ func (e *Engine) buildViewOf(ctx context.Context, project string, ef model.Effor
 	}
 	v.LastProgress = newestOutput(v.Files)
 	if v.Phase == PhaseBuilding {
+		if busyFiles(v.Files) == 0 && e.gate.shutLately(e.deps.Clock()) {
+			v.Waiting = busyComputer
+		}
 		err = e.timeLeft(ctx, ef.ID, &v)
 	}
 	return v, err

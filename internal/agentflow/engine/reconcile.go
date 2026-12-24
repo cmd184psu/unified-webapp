@@ -92,8 +92,10 @@ func kindForRole(role string) string {
 // submitAdmission is the load and disk gate every stage passes before it is
 // created. Callers that open state first (an attempt) check it first.
 func (e *Engine) submitAdmission(ctx context.Context) error {
-	if !e.LoadGateOK(ctx) {
-		return fmt.Errorf("load gate closed")
+	open := e.LoadGateOK(ctx)
+	e.gate.note(e.deps.Clock(), open)
+	if !open {
+		return errBusyComputer
 	}
 	return e.checkStageDiskAdmission(ctx)
 }

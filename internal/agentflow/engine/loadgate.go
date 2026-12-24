@@ -5,13 +5,46 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 )
+
+// busyComputer is what the pages say while the start gate is closed.
+const busyComputer = "The computer is busy with other work. AF starts the next step when it is calmer."
+
+// errBusyComputer is a start that the gate refused. Nothing was started, and the next tick tries again.
+var errBusyComputer = errors.New("load gate closed")
+
+// gateMemoryLasts is how long a refused start is shown. AF tries again far more often than that.
+const gateMemoryLasts = time.Minute
+
+// gateMemory remembers when the gate last kept something from starting.
+type gateMemory struct {
+	mu   sync.Mutex
+	shut time.Time
+}
+
+func (g *gateMemory) note(at time.Time, open bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.shut = at
+	if open {
+		g.shut = time.Time{}
+	}
+}
+
+func (g *gateMemory) shutLately(now time.Time) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return !g.shut.IsZero() && now.Sub(g.shut) < gateMemoryLasts
+}
 
 // GateMetrics is what the start gate reads about the machine right now.
 type GateMetrics struct {

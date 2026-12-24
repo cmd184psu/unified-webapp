@@ -48,11 +48,17 @@ func newPlanFix(t *testing.T, widthZero bool) *planFix {
 	h := newHarness(t)
 	h.widthZ = widthZero
 	h.start()
+	return seedPlanFix(t, h, bareRepo(t))
+}
+
+// bareRepo is a folder that passes for a git repository.
+func bareRepo(t *testing.T) string {
+	t.Helper()
 	repo := t.TempDir()
 	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return seedPlanFix(t, h, repo)
+	return repo
 }
 
 // seedPlanFix creates the project over repo and an effort with a saved FRD on
