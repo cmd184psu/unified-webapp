@@ -23,6 +23,7 @@ func TestParsePlan(t *testing.T) {
 		"no tests":                       {planHead + `"tests":[]}`, "tests: needs an entry for every requirement"},
 		"a test with no name or reason":  {planHead + `"tests":[{"requirement":"3.1","task":"T1","shows":"s"}]}`, "requirement 3.1 needs the file and name"},
 		"a reason instead of a test":     {planHead + `"tests":[{"requirement":"3.1","task":"T1","shows":"s","cannot_test":"it is a language choice"}]}`, ""},
+		"a reason and nothing else":      {planHead + `"tests":[{"requirement":"3.1","task":"T1","cannot_test":"it is a language choice"}]}`, ""},
 		"a conflict with no lines":       {`{"questions":[{"kind":"conflict","problem":"p","changes":[{"requirement":"1","text":"t"}]}]}`, "questions[0].lines"},
 		"a question without new wording": {`{"questions":[{"kind":"missing","problem":"p","changes":[]}]}`, "questions[0].changes"},
 		"a command in a task":            {task("t", `,"verify":"go test"`), "verify"},
@@ -37,6 +38,18 @@ func TestParsePlan(t *testing.T) {
 	}
 	if _, err := ParsePlan(json.RawMessage(planHead+planTests+`}`), true); err == nil || !strings.Contains(err.Error(), "premortem") {
 		t.Errorf("a deliberate plan without a pre-mortem = %v", err)
+	}
+}
+
+// The planner gets one chance to correct its answer, so it hears of every fault at once.
+func TestParsePlanNamesEveryFault(t *testing.T) {
+	in := `{"approach":"a","tasks":[{"id":"T1","title":"","prompt":"p","files_touched":["a.go"]},{"id":"T2","title":"t","prompt":"","files_touched":["b.go"]}],` +
+		`"tests":[{"requirement":"3.1","task":"T1","file":"a_test.go","name":"TestA"}]}`
+	_, err := ParsePlan(json.RawMessage(in), false)
+	for _, want := range []string{"tasks[0].title", "tasks[1].prompt", "tests[0].shows"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("the error does not name %s: %v", want, err)
+		}
 	}
 }
 

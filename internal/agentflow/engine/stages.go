@@ -824,15 +824,13 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 	// One corrective follow-up with the same model (SO2): continue the session
 	// when the runner gave one, otherwise re-run with the previous reply.
 	fmt.Fprintf(rc.Log(), "reply rejected, sending corrective follow-up: %v\n", perr)
-	corrective := schema.CorrectiveMessage(perr)
 	retry := req
-	retryPath := filepath.Join(dir, "corrective.md")
-	text := corrective
-	if res.SessionID != "" {
-		retry.SessionID = res.SessionID
-	} else {
-		text = prompt + "\n\n---\n\nYour previous reply:\n\n" + res.Final + "\n\n---\n\n" + corrective
+	retry.SessionID = res.SessionID
+	text, err := e.correctionPrompt(req, prompt, res, perr)
+	if err != nil {
+		return fail(err)
 	}
+	retryPath := filepath.Join(dir, "corrective.md")
 	if err := os.WriteFile(retryPath, []byte(text), 0o600); err != nil {
 		return fail(err)
 	}

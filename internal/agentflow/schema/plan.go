@@ -1,6 +1,7 @@
 package schema
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -58,7 +59,7 @@ type PlanTest struct {
 	Task        string `json:"task"`
 	File        string `json:"file,omitempty"`
 	Name        string `json:"name,omitempty"`
-	Shows       string `json:"shows"`
+	Shows       string `json:"shows,omitempty"`
 	CannotTest  string `json:"cannot_test,omitempty"`
 }
 
@@ -85,22 +86,17 @@ type RewordOut struct {
 // PremortemScenarios is how many failure scenarios a deliberate plan carries (RP5).
 const PremortemScenarios = 3
 
-// Validate checks every question, task and test that is there. ParsePlan also wants the plan complete.
+// Validate checks every question, task and test that is there, and names every fault: the planner gets one
+// chance to correct them. ParsePlan also wants the plan complete.
 func (p *PlanOut) Validate() error {
-	if err := validateQuestions(p.Questions); err != nil {
-		return err
-	}
+	faults := []error{validateQuestions(p.Questions)}
 	for i, t := range p.Tasks {
-		if err := t.validate(fmt.Sprintf("tasks[%d].", i)); err != nil {
-			return err
-		}
+		faults = append(faults, t.validate(fmt.Sprintf("tasks[%d].", i)))
 	}
 	for i, t := range p.Tests {
-		if err := t.validate(fmt.Sprintf("tests[%d].", i)); err != nil {
-			return err
-		}
+		faults = append(faults, t.validate(fmt.Sprintf("tests[%d].", i)))
 	}
-	return nil
+	return errors.Join(faults...)
 }
 
 // complete wants questions, or a plan with an approach, tasks and tests.
@@ -203,13 +199,13 @@ func (t PlanTest) validate(f string) error {
 	if err := nonEmpty(f+"task", t.Task); err != nil {
 		return err
 	}
-	if err := nonEmpty(f+"shows", t.Shows); err != nil {
-		return err
+	if t.CannotTest != "" {
+		return nil
 	}
-	if t.CannotTest == "" && (t.File == "" || t.Name == "") {
+	if t.File == "" || t.Name == "" {
 		return bad(f+"name", "requirement %s needs the file and name of its test, or cannot_test with the reason", t.Requirement)
 	}
-	return nil
+	return nonEmpty(f+"shows", t.Shows)
 }
 
 // Validate checks the issues and questions. The verdict is not asked for: code reads it from them.

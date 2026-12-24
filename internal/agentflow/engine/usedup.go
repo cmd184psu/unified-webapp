@@ -211,4 +211,4 @@ func (e *Engine) cutOffSession(ctx context.Context, st model.Stage, apiType stri
 }
 
 // resumePrompt is what a cut-off review is told when it carries on.
-func resumePrompt() (string, error) { return prompts.Load("resume") }
+func resumePrompt() (string, error) { return prompts.Load(prompts.Resume) }

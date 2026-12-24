@@ -19,6 +19,7 @@ var stateWriters = map[string]string{
 	"api/peer_result.go:importPeerResult": "verified incoming evidence archived with its quarantined result bundle",
 
 	"engine/stages.go:modelCall":                  "prompt.md and corrective.md of a stage",
+	"engine/correction.go:correctionPrompt":      "previous-reply.txt of a stage: the answer a seat has to correct",
 	"engine/job.go:beginJob":                      "prompt.md of a job, in its own directory",
 	"engine/review.go:RunReview":                  "prompt.md of a review",
 	"engine/review.go:reviewPrompt":               "the verify report embedded in the review prompt",
