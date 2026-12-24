@@ -217,6 +217,9 @@ func seatbeltProfile(spec Spec, wt, home, repoGit, wtGit string, binds []string)
 			b.WriteString(" (subpath " + q(wt) + ")")
 		}
 		b.WriteString(")\n")
+		for _, src := range binds {
+			b.WriteString("(allow file-read* (subpath " + q(src) + "))\n")
+		}
 		b.WriteString("(deny file-write* (subpath " + q(repoGit) + ") (subpath " + q(wtGit) + ") (literal " + q(filepath.Join(wt, ".git")) + "))\n")
 	}
 

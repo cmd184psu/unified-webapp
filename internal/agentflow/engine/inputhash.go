@@ -15,9 +15,10 @@ import (
 //
 // The hash covers the task and its transitive dependency definitions. For a
 // stage that only reads the worktree (verify, review, merge), it also covers
-// the attempt's current commit and worktree diff, the rulings/policy header
-// that applies to the task, and, for a reviewer, the exact review prompt
-// (which includes the worker log, verify evidence and dependency files).
+// the attempt's current commit and worktree diff and the rulings/policy header
+// that applies to the task. It does not cover the prompt: that also shows what
+// is going on around the task (which files other tasks own just now, the house
+// rules), and a review must not be lost because another task ended meanwhile.
 // Stages that produce the tree (worker, cleanup, merger) omit the worktree:
 // their own output is not an input, and a worker stage is submitted before its
 // worktree exists.
@@ -64,13 +65,6 @@ func (e *Engine) stageInputHash(ctx context.Context, project string, st model.St
 	}
 	if header := e.rulingHeader(ctx, st, project, task.FilesTouched); header != "" {
 		fmt.Fprintf(h, "policy\x00%s\n", header)
-	}
-	if st.Role == "reviewer" {
-		prompt, err := e.buildPrompt(ctx, st, project)
-		if err != nil {
-			return "", err
-		}
-		fmt.Fprintf(h, "review\x00%s\n", prompt)
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }

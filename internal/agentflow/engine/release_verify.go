@@ -58,7 +58,7 @@ func (e *Engine) verifyRelease(ctx context.Context, st model.Stage, p StagePaylo
 	if err != nil {
 		return StageResult{}, err
 	}
-	spec, err := e.feedbackSpec(proj, work, admin, home, chains)
+	spec, _, err := e.checkSpec(ctx, proj, work, admin, home, chains)
 	if err != nil {
 		return StageResult{}, err
 	}

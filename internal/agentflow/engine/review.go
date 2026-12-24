@@ -235,7 +235,7 @@ func (e *Engine) reviewVerify(ctx context.Context, p store.Project, wt string, i
 		return verify.VerifyReport{}, nil, err
 	}
 	home := filepath.Join(e.deps.DataDir, "reviews", strconv.FormatInt(id, 10), "home")
-	spec, err := e.feedbackSpec(p, wt, admin, home, p.Toolchains)
+	spec, _, err := e.checkSpec(ctx, p, wt, admin, home, p.Toolchains)
 	if err != nil {
 		return verify.VerifyReport{}, nil, err
 	}

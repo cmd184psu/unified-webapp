@@ -207,20 +207,16 @@ func (e *Engine) finalCheckFailed(ctx context.Context, c finalCheck, stages []mo
 	if infraRun(stages) >= acceptanceStrikes {
 		return e.skipFinalCheck(ctx, c.ef.ID, "the check could not run: "+last.Outcome+" on "+last.Backend)
 	}
-	skipped := false
-	err := e.effortInfra(ctx, c.proj, stages, last,
-		func(avoid string) error {
-			if avoid != "" {
-				avoid = avoidTried(stages)
-			}
-			return e.askFinalCheck(ctx, c, avoid)
-		},
-		func(reason string) error {
-			skipped = true
-			_, err := e.skipFinalCheck(ctx, c.ef.ID, "the check could not run: "+reason)
-			return err
-		})
-	return skipped, err
+	step, err := e.effortInfra(ctx, c.proj, stages, last)
+	switch {
+	case err != nil:
+		return false, err
+	case step.Halt != "":
+		return e.skipFinalCheck(ctx, c.ef.ID, "the check could not run: "+step.Halt)
+	case step.Retry:
+		return false, e.askFinalCheck(ctx, c, step.Avoid)
+	}
+	return false, nil
 }
 
 // afterFinalCheck acts on the model's answer: the effort completes, or the gaps become tasks.

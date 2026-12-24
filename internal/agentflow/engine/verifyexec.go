@@ -334,9 +334,14 @@ func (e *Engine) feedback(ctx context.Context, c *chain, rep *verify.VerifyRepor
 	if len(cmds) == 0 && len(c.proj.RequiredFeedbackEnv) == 0 {
 		return nil, nil
 	}
-	spec, err := e.feedbackSpec(c.proj, wt, admin, home, toolchains)
+	spec, fault, err := e.checkSpec(ctx, c.proj, wt, admin, home, toolchains)
 	if err != nil {
 		return nil, err
+	}
+	if fault != "" {
+		rep.Checks = append(rep.Checks, verify.Check{Name: checkGoLibraries, Details: []string{fault}})
+		rep.Finalize()
+		return nil, nil
 	}
 	if err = e.dockerSpec(ctx, c.proj, sandbox.ContainerName(c.proj.Slug, c.eff.ID, c.task.ID, strconv.FormatInt(stage, 10)), &spec); err != nil {
 		return nil, err
@@ -438,7 +443,7 @@ func (e *Engine) ensureBaseline(ctx context.Context, proj store.Project, effort 
 		if hasWebPackageJSON(wt) {
 			cmds = append(cmds, verify.Argv{"npm", "run", "typecheck"}, verify.Argv{"npm", "run", "test:web"})
 		}
-		spec, err := e.feedbackSpec(proj, wt, admin, home, proj.Toolchains)
+		spec, _, err := e.checkSpec(ctx, proj, wt, admin, home, proj.Toolchains)
 		if err != nil {
 			return err
 		}

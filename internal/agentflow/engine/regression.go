@@ -56,7 +56,7 @@ func (e *Engine) runRegression(ctx context.Context, c *chain, stage int64, base 
 		if err != nil {
 			return err
 		}
-		spec, err := e.feedbackSpec(c.proj, wt, admin, home, toolchains)
+		spec, _, err := e.checkSpec(ctx, c.proj, wt, admin, home, toolchains)
 		if err != nil {
 			return err
 		}

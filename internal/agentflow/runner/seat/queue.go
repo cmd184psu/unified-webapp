@@ -66,6 +66,8 @@ type queueState struct {
 	Round string `json:"round,omitempty"`
 	// Marker is the check word of the block written for this round.
 	Marker string `json:"marker,omitempty"`
+	// MarkerAsked is when the seat was sent back for a missing check word.
+	MarkerAsked time.Time `json:"marker_asked"`
 }
 
 // promptRound is a short digest of the prompt a queue stage is run for.
@@ -149,18 +151,6 @@ func writeKeepingMode(file, text string) error {
 // maxSeatBlock is the most a queue seat is handed. A seat's file reader cuts a file off at
 // about 50,000 characters and a model may not ask for the rest.
 const maxSeatBlock = 40 << 10
-
-// checkWord is the word at the end of a block, which the result must repeat.
-func checkWord(round string) string { return "cw-" + round[:8] }
-
-// checkEndMarker refuses a finished result that does not repeat the block's check word. A block
-// written before check words has none, and a question or a blocked report need not carry it.
-func checkEndMarker(want string, rep seatkit.Report) error {
-	if want == "" || rep.Status != seatkit.StatusDone || strings.TrimSpace(rep.EndMarker) == want {
-		return nil
-	}
-	return fmt.Errorf("end_marker is missing or wrong: read the whole task to its last line, then copy the check word given there")
-}
 
 // queueTask is the block written into the queue file: how to report, where to work, and the stage
 // prompt. How to report comes first because a seat's file reader cuts a long block off, and a seat
@@ -442,24 +432,20 @@ func gaveUp(format string, args ...any) (runner.Result, error) {
 	return runner.Result{Incomplete: true}, &runner.Error{Class: runner.ErrCrash, Msg: fmt.Sprintf(format, args...), Cause: ErrGaveUp}
 }
 
-// turnEndWait bounds how long an accepted result waits for the seat to finish its turn. A working seat's screen
+// turnEndWait bounds how long a result waits for the seat to finish its turn. A working seat's screen
 // keeps moving (it counts the seconds), so one that has stood still for turnStillWait is only showing old text.
-const turnEndWait = 5 * time.Minute
-
-var turnStillWait = 10 * time.Second
+var (
+	turnEndWait   = 5 * time.Minute
+	turnStillWait = 10 * time.Second
+)
 
 // awaitTurnEnd waits for the working sign to go: the result file appears while the seat is still printing, and a
 // seat handed back then turns away as busy whatever it is given next, a correction of this very reply included.
 func (a *Adapter) awaitTurnEnd(ctx context.Context, m mux.Multiplexer, session string, prof Profile) {
-	seen, moved, start := "", time.Now(), time.Now()
+	start, turn := time.Now(), turnWatch{}
 	for time.Since(start) < turnEndWait {
 		screen, err := m.Capture(ctx, session, 200)
-		if err != nil || ReadScreenState(prof, screen) != ScreenStateWorking {
-			return
-		}
-		if screen != seen {
-			seen, moved = screen, time.Now()
-		} else if time.Since(moved) >= turnStillWait {
+		if err != nil || !turn.atWork(prof, screen, time.Now()) {
 			return
 		}
 		select {
@@ -582,13 +568,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 		}
 		traceNote(m, "notice "+kind+": "+msg)
 		if kind == runner.SeatBlocked {
-			// Keep what the seat was showing when it was marked blocked, so the cause can be read later.
-			if scr, err := m.Capture(ctx, st.Session, 60); err == nil {
-				_ = os.WriteFile(filepath.Join(req.StageDir, "blocked-screen.txt"), []byte(scr), 0o600)
-				if req.OnEvent != nil {
-					req.OnEvent(runner.Event{Type: "seat.blocked_screen", Text: lastLines(scr, 12)})
-				}
-			}
+			a.keepBlockedScreen(ctx, m, req, st.Session)
 		}
 		board.Set(runner.SeatNotice{Stage: stage, Kind: kind, Message: msg, Since: a.now(), Session: st.Session, Attach: attach})
 	}
@@ -599,10 +579,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 	}
 	lastScreen, lastChange := "", a.now()
 	silent := false
-	// reportedWrongShape remembers that the current wrong-shaped RESULT file has
-	// already been answered, so a file that survives a poll is not answered again;
-	// it is cleared when a later poll reads an accepted (or no) result file.
-	reportedWrongShape := false
+	var turn turnWatch
 	var guarded time.Time
 	for {
 		// A review that changes what it is reviewing is stopped at once; the engine puts the
@@ -619,31 +596,10 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			}
 		}
 		if rep, ok, err := readReport(resDir); err != nil {
-			if rerr := os.Rename(st.Result, filepath.Join(resDir, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano()))); rerr == nil {
-				capRejectedResults(resDir)
-				if rejectedResultCount(resDir) >= 2 {
-					notice(runner.SeatBlocked, fmt.Sprintf("The seat wrote %d rejected RESULT files; attach with `%s`", rejectedResultCount(resDir), attach))
-					a.stopSeat(ctx, m, st.Session, prof)
-					st.Cancelled = true
-					_ = writeQueueState(req.StageDir, st)
-					if a.Board != nil {
-						a.Board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatBlocked, Message: fmt.Sprintf("The seat wrote %d rejected RESULT files; attach with `%s`", rejectedResultCount(resDir), attach), Since: a.now(), Session: st.Session, Attach: attach})
-					}
-					if req.OnEvent != nil {
-						req.OnEvent(runner.Event{Type: "seat.cancelled", Text: fmt.Sprintf("cancelled %s after %d rejected RESULT files; re-picking", st.Session, rejectedResultCount(resDir))})
-					}
-					return gaveUp("seat %s wrote %d results that could not be read", st.Session, rejectedResultCount(resDir))
-				} else {
-					notice(runner.SeatQuestion, fmt.Sprintf("The seat wrote an unreadable %s (%s); it was set aside. Attach with `%s`", st.Result, oneLine(err.Error()), attach))
-				}
-				if !reportedWrongShape {
-					_ = m.SendText(ctx, st.Session, "agentflow could not read RESULT.json ("+oneLine(err.Error())+"); required shape: "+queueSchema(req.Role, st.Marker)+". Write it again as TASK.md describes.")
-					_ = m.SendKeys(ctx, st.Session, "Enter")
-					reportedWrongShape = true
-				}
+			if !a.stillWriting(ctx, m, &turn, st, prof) && a.refuseResult(ctx, m, req, &st, "could not read", err) {
+				return a.loseTask(ctx, m, req, &st, prof, "the seat wrote two results that could not be read")
 			}
 		} else {
-			reportedWrongShape = false
 			if ok {
 				if n, ok := board.Get(stage); ok && n.Kind == runner.SeatBlocked {
 					board.Clear(stage)
@@ -661,28 +617,11 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 						ferr = checkEndMarker(st.Marker, rep)
 					}
 					if ferr != nil {
-						if rerr := os.Rename(st.Result, filepath.Join(resDir, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano()))); rerr == nil {
-							capRejectedResults(resDir)
-							if rejectedResultCount(resDir) >= 2 {
-								notice(runner.SeatBlocked, fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach))
-								a.stopSeat(ctx, m, st.Session, prof)
-								st.Cancelled = true
-								_ = writeQueueState(req.StageDir, st)
-								if a.Board != nil {
-									a.Board.Set(runner.SeatNotice{Stage: stage, Kind: runner.SeatBlocked, Message: fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach), Since: a.now(), Session: st.Session, Attach: attach})
-								}
-								if req.OnEvent != nil {
-									req.OnEvent(runner.Event{Type: "seat.cancelled", Text: fmt.Sprintf("cancelled %s after rejected RESULT.json; re-picking", st.Session)})
-								}
-								return gaveUp("seat %s wrote results AF rejected: %s", st.Session, oneLine(ferr.Error()))
-							} else {
-								notice(runner.SeatQuestion, fmt.Sprintf("agentflow rejected the seat's RESULT.json (%s). Attach with `%s`", oneLine(ferr.Error()), attach))
-							}
-							if !reportedWrongShape {
-								_ = m.SendText(ctx, st.Session, "agentflow rejected RESULT.json: "+oneLine(ferr.Error())+"; required shape: "+queueSchema(req.Role, st.Marker)+". Write it again as TASK.md describes.")
-								_ = m.SendKeys(ctx, st.Session, "Enter")
-								reportedWrongShape = true
-							}
+						switch {
+						case a.stillWriting(ctx, m, &turn, st, prof):
+						case errors.Is(ferr, errNoCheckWord) && a.awaitCheckWord(ctx, m, req, &st, prof):
+						case a.refuseResult(ctx, m, req, &st, "rejected", ferr):
+							return a.loseTask(ctx, m, req, &st, prof, "agentflow rejected the seat's RESULT.json twice: "+oneLine(ferr.Error()))
 						}
 						break
 					}

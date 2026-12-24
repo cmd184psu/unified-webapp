@@ -139,40 +139,43 @@ func (e *Engine) startEffortStageRef(ctx context.Context, p store.Project, effor
 	return err
 }
 
+// infraStep is what to do about an effort's stage that ended in an infrastructure failure. The zero value
+// means wait: the loop is called again when it is time.
+type infraStep struct {
+	Retry bool
+	// Avoid are the models a retry should not go back to while another can do the work.
+	Avoid string
+	// Halt is why no other try is made.
+	Halt string
+}
+
 // effortInfra decides what to do about an effort stage that ended in an
-// infrastructure failure (AT7): a stop, restart or reroute (infra:cancel,
-// lost, rerouted) counts nothing and is repeated at once; any other failure is
-// a strike, repeated after the exponential backoff, and the strike that
-// reaches max_infra_retries halts. stages are the failed stage's run of
-// siblings, oldest first.
-func (e *Engine) effortInfra(ctx context.Context, p store.Project, stages []model.Stage, last model.Stage, retry func(avoid string) error, halt func(reason string) error) error {
-	strikes := 0
-	for i := len(stages) - 1; i >= 0 && IsInfra(stages[i].Outcome); i-- {
-		switch stages[i].Outcome {
-		case OutcomeInfraCancel, OutcomeInfraLost, OutcomeInfraRerouted, OutcomeInfraCredential, OutcomeInfraSeatBusy, OutcomeInfraSeatInUse, OutcomeInfraUsageTapped, OutcomeInfraRateLimit:
-		default:
-			strikes++
-		}
-	}
+// infrastructure failure (AT7): one that only waited counts nothing and is
+// repeated at once; any other failure is a strike, repeated after the
+// exponential backoff, and the strike that reaches max_infra_retries halts.
+// stages are the failed stage's run of siblings, oldest first.
+func (e *Engine) effortInfra(ctx context.Context, p store.Project, stages []model.Stage, last model.Stage) (infraStep, error) {
+	failed := avoidTried(failedRun(stages))
 	switch last.Outcome {
-	case OutcomeInfraCancel, OutcomeInfraLost, OutcomeInfraRerouted, OutcomeInfraCredential, OutcomeInfraUsageTapped, OutcomeInfraRateLimit:
-		return retry("") // a limited model rests (noteRest), so this waits for it or takes another candidate
 	case OutcomeInfraSeatBusy, OutcomeInfraSeatInUse:
 		// No strike, but not the same seat again while another can take it.
-		return retry(avoidKey(last.Backend, last.Model))
+		return infraStep{Retry: true, Avoid: failed}, nil
+	case OutcomeInfraCancel, OutcomeInfraLost, OutcomeInfraRerouted, OutcomeInfraCredential, OutcomeInfraUsageTapped, OutcomeInfraRateLimit:
+		return infraStep{Retry: true}, nil // a limited model rests (noteRest), so this waits for it or takes another candidate
 	}
 	set, err := e.deps.Store.EffectiveSettings(ctx, p.Slug)
 	if err != nil {
-		return err
+		return infraStep{}, err
 	}
+	strikes := infraRun(stages)
 	if limit := set.MaxInfraRetries; limit > 0 && strikes >= limit {
-		return halt(fmt.Sprintf("%d infrastructure failures (limit %d); last: %s on %s: %s",
-			strikes, limit, last.Outcome, last.Backend, clip(last.RawOutput, maxEntryDetail)))
+		return infraStep{Halt: fmt.Sprintf("%d infrastructure failures (limit %d); last: %s on %s: %s",
+			strikes, limit, last.Outcome, last.Backend, clip(last.RawOutput, maxEntryDetail))}, nil
 	}
 	due := time.UnixMilli(last.Finished).Add(infraBackoff(strikes - 1))
 	if wait := due.Sub(e.deps.Clock()); wait > 0 {
 		e.advanceAfter(last.ID, wait)
-		return nil
+		return infraStep{}, nil
 	}
-	return retry(avoidKey(last.Backend, last.Model))
+	return infraStep{Retry: true, Avoid: failed}, nil
 }

@@ -65,7 +65,10 @@ type Deps struct {
 	// Sandbox is the template for feedback commands: extra read-only binds
 	// (a Go module cache), PATH dirs and environment. The engine fills in the
 	// worktree and git dirs; feedback commands never get a writable worktree.
-	Sandbox                        sandbox.Spec
+	Sandbox sandbox.Spec
+	// GoProxy lists the proxies AF fetches Go libraries from that a check needs and the machine does not
+	// have. Empty fetches nothing.
+	GoProxy                        string
 	UnconfinedVerificationProfiles []config.AgentflowVerificationProfile
 	// Containers is the container runtime a docker project needs (AF-12). Nil
 	// makes a docker project fail with a clear error instead of silently

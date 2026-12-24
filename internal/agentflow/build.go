@@ -45,10 +45,6 @@ import (
 	"cmd184psu/unified-webapp/internal/taskmaster/golane"
 )
 
-// goModBind is where the host's Go module cache is mounted read-only inside
-// the feedback sandbox. It sits outside the sandbox HOME, which is reserved.
-const goModBind = "/sandbox/gomod"
-
 // handler is the module's http.Handler. Close stops the engine and closes the
 // database; the dispatcher calls it at shutdown, after the taskmaster engine
 // has already been closed, so it must not depend on the host being alive.
@@ -172,6 +168,7 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		KeyEnv:                         opencode.KeyEnv,
 		Git:                            git,
 		Sandbox:                        feedbackSandbox(),
+		GoProxy:                        goProxy(),
 		UnconfinedVerificationProfiles: cfg.UnconfinedVerificationProfiles,
 		Seats:                          seatCtl,
 		Tracker:                        tracker,
@@ -541,8 +538,8 @@ func gitDirs(git *gitsvc.Service, st *store.Store) opencode.GitDirs {
 func feedbackSandbox() sandbox.Spec {
 	var spec sandbox.Spec
 	if mc := goModCache(); mc != "" {
-		spec.ExtraROBinds = []sandbox.Bind{{Src: mc, Dst: goModBind}}
-		spec.Env = map[string]string{"GOMODCACHE": goModBind, "GOPROXY": "off"}
+		spec.ExtraROBinds = []sandbox.Bind{{Src: mc, Dst: sandbox.GoModules}}
+		spec.Env = map[string]string{"GOMODCACHE": sandbox.GoModules, "GOPROXY": "off"}
 	}
 	if p, err := exec.LookPath("go"); err == nil {
 		if dir := filepath.Dir(p); strings.HasPrefix(dir, "/usr/") {
@@ -551,6 +548,24 @@ func feedbackSandbox() sandbox.Spec {
 	}
 	return spec
 }
+
+// goProxy is the machine's own choice of Go proxies, without "direct": a library a model names is never
+// cloned from an address of its choosing. It is empty when Go is not installed or has no proxy.
+func goProxy() string {
+	out, err := exec.Command("go", "env", "GOPROXY").Output()
+	if err != nil {
+		return ""
+	}
+	var proxies []string
+	for _, p := range strings.FieldsFunc(strings.TrimSpace(string(out)), isProxySeparator) {
+		if p != "direct" && p != "off" {
+			proxies = append(proxies, p)
+		}
+	}
+	return strings.Join(proxies, ",")
+}
+
+func isProxySeparator(r rune) bool { return r == ',' || r == '|' }
 
 // goModCache returns the host's module cache directory, or "" if it has none.
 func goModCache() string {

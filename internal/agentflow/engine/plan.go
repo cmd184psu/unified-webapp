@@ -148,15 +148,16 @@ func (e *Engine) advancePlan(ctx context.Context, p store.Project, ef model.Effo
 
 // retryPlanStage repeats a stage that failed for a reason outside the work, on a model that did not just fail.
 func (e *Engine) retryPlanStage(ctx context.Context, p store.Project, ef model.Effort, sess *planSession, last model.Stage) error {
-	run := sess.sameRun(last)
-	retry := func(avoid string) error {
-		if avoid != "" {
-			avoid = avoidTried(failedRun(run))
-		}
-		return e.startEffortStageRef(ctx, p, ef.ID, last.Role, sess.others(last.Role), avoid, last.PromptRef)
+	step, err := e.effortInfra(ctx, p, sess.sameRun(last), last)
+	switch {
+	case err != nil:
+		return err
+	case step.Halt != "":
+		return e.haltPlan(ctx, ef, last, step.Halt)
+	case step.Retry:
+		return e.startEffortStageRef(ctx, p, ef.ID, last.Role, sess.others(last.Role), step.Avoid, last.PromptRef)
 	}
-	halt := func(reason string) error { return e.haltPlan(ctx, ef, last, reason) }
-	return e.effortInfra(ctx, p, run, last, retry, halt)
+	return nil
 }
 
 func failedRun(run []model.Stage) []model.Stage {

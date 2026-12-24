@@ -104,6 +104,28 @@ func TestQA2_UnrelatedTaskEditKeepsReviewedPass(t *testing.T) {
 	}
 }
 
+// Another task's end shortens the list of files other tasks own, which the review's prompt shows. That is
+// no reason to throw a running review away.
+func TestAnotherTasksEndKeepsARunningReview(t *testing.T) {
+	c := newChainRun(t, nil, []model.TaskDef{
+		{Key: "T1", Phase: "P", Title: "first", Prompt: "do first", Acceptance: []string{"ok"}, FilesTouched: []string{"first.go"}},
+		{Key: "T2", Phase: "P", Title: "second", Prompt: "do second", Acceptance: []string{"ok"}, FilesTouched: []string{"second.go"}},
+	})
+	ctx := context.Background()
+	first := c.reviewedStage(t, 0)
+	second := c.reviewedStage(t, 1)
+	if err := c.st.FinishAttempt(ctx, first.payload.Attempt, model.OutcomePassed, "", "m2"); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := c.eng.stale(ctx, second.payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stale {
+		t.Fatal("the end of T1 threw the review of T2 away")
+	}
+}
+
 func TestQA2_RelevantAndDependencyEditsStillInvalidate(t *testing.T) {
 	c := newChainRun(t, nil, []model.TaskDef{
 		{Key: "T1", Phase: "P", Title: "first", Prompt: "do first", Acceptance: []string{"ok"}},

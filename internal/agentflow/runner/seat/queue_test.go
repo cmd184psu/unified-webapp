@@ -809,9 +809,9 @@ func TestQueueSeatBlockedOnRepeatedRejectedResults(t *testing.T) {
 	get(t, ch)
 }
 
-// A single malformed RESULT file raises one parse-error notice, not a blocked one.
-func TestQueueSeatParseErrorAnnouncedOnce(t *testing.T) {
-	a, _, _ := queueSeat(t, "deaf")
+// The first malformed RESULT file is between AF and the seat: the seat is told, the owner is not called.
+func TestQueueSeatFirstMalformedResultIsNotForTheOwner(t *testing.T) {
+	a, fm, _ := queueSeat(t, "deaf")
 	req := queueReq(t, "worker")
 	ctx, cancel := context.WithCancel(context.Background())
 	ch := runAsync(a, ctx, req)
@@ -823,13 +823,11 @@ func TestQueueSeatParseErrorAnnouncedOnce(t *testing.T) {
 	if err := os.WriteFile(st.Result, []byte("{bad"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the parse-error notice", func() bool {
-		n, ok := a.Board.Get(42)
-		return ok && n.Kind == runner.SeatQuestion && strings.Contains(n.Message, "unreadable")
+	waitFor(t, "the reply to the seat", func() bool {
+		return strings.Contains(strings.Join(fm.TypedInto(ownerSession), "|"), "could not read RESULT.json")
 	})
-	time.Sleep(50 * time.Millisecond)
-	if n, ok := a.Board.Get(42); ok && n.Kind == runner.SeatBlocked {
-		t.Fatalf("a single malformed result raised blocked: %+v", n)
+	if n, ok := a.Board.Get(42); ok && strings.Contains(n.Message, "RESULT") {
+		t.Fatalf("a single malformed result called the owner: %+v", n)
 	}
 	cancel()
 	get(t, ch)

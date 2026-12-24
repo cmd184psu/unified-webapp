@@ -24,6 +24,9 @@ func TestCorrectionShapeMatchesTheRole(t *testing.T) {
 
 // A seat given up for refused reports while it is still working is stopped with Esc.
 func TestQueueSeatGivenUpForBadReportsIsStopped(t *testing.T) {
+	patience := turnEndWait
+	turnEndWait = 100 * time.Millisecond
+	t.Cleanup(func() { turnEndWait = patience })
 	a, fm, queue := queueSeat(t, "badresult")
 	a.Profiles = engagedProfiles(queue)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

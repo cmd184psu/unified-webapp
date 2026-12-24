@@ -19,7 +19,7 @@ var stateWriters = map[string]string{
 	"api/peer_result.go:importPeerResult": "verified incoming evidence archived with its quarantined result bundle",
 
 	"engine/stages.go:modelCall":                  "prompt.md and corrective.md of a stage",
-	"engine/correction.go:correctionPrompt":      "previous-reply.txt of a stage: the answer a seat has to correct",
+	"engine/correction.go:correctionPrompt":       "previous-reply.txt of a stage: the answer a seat has to correct",
 	"engine/job.go:beginJob":                      "prompt.md of a job, in its own directory",
 	"engine/review.go:RunReview":                  "prompt.md of a review",
 	"engine/review.go:reviewPrompt":               "the verify report embedded in the review prompt",
@@ -34,6 +34,9 @@ var stateWriters = map[string]string{
 	"build.go:ensureDataDirModuleBoundary":        "go.mod and .gitignore that keep the data directory out of the host Go module and out of project history",
 	"engine/repair.go:writeBaseCommit":            "<data>/tasks/<id>/base_commit of the recreated worktree",
 	"engine/attempt.go:prepareAttempt":            "<data>/tasks/<id>/base_commit",
+	"engine/effort_prompt.go:writeStageFile":      "earlier-plan.json of a planner's stage: the plan it has to revise",
+	"engine/stageprompt.go:writePrompt":           "prompt.md of a stage",
+	"runner/seat/result.go:keepBlockedScreen":     "blocked-screen.txt in the stage dir: what a seat showed when it was given up",
 	"engine/effort_prompt.go:planJSON":            "the plan so far, inside the planner's prompt",
 	"gitsvc/policy.go:DetectAndRevert":            "restores git's own MERGE_* files in the admin dir",
 	"gitsvc/guard.go:GuardFiles":                  "files-guard.json in the stage dir: the files a review must leave as they are",

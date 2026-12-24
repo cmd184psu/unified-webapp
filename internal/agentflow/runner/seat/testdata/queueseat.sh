@@ -84,6 +84,25 @@ while read -r line; do
     continue
     ;;
   esac
+  # two-steps: the answer is written first and the check word is added a moment later, in the same turn.
+  # forgets: the turn ends without the check word; the seat adds it when it is asked for it.
+  case "$QSEAT_MODE" in two-steps|forgets)
+    case "$line" in
+    *end_marker*)
+      [ -e "$result" ] && printf '{"status":"done","summary":"queue task done","files_changed":["a.go"],"end_marker":"%s"}' "$word" > "$result" ;;
+    *TASK-*)
+      result=$(sed -n 's/.*write the file `\(.*RESULT\.json\)`.*/\1/p' "$task" | head -1)
+      word=$(sed -n 's/.*Check word: `\([^`]*\)`.*/\1/p' "$task" | head -1)
+      echo "agent working..."
+      printf '{"status":"done","summary":"queue task done","files_changed":["a.go"]}' > "$result"
+      if [ "$QSEAT_MODE" = two-steps ]; then
+        sleep 1
+        [ -e "$result" ] && printf '{"status":"done","summary":"queue task done","files_changed":["a.go"],"end_marker":"%s"}' "$word" > "$result"
+      fi
+      printf '\f'; echo "owner seat idle" ;;
+    esac
+    continue ;;
+  esac
   case "$line" in
   "do this task:"*|"can you do this task?"*|"please take a look at"*|"could you work through"*|"have a go at"*|"check your queue"*)
     echo "reading the queue"

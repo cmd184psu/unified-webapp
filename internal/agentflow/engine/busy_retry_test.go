@@ -12,9 +12,7 @@ import (
 func TestBusyPlanningStageIsRetriedAwayFromThatSeat(t *testing.T) {
 	for _, outcome := range []string{OutcomeInfraSeatBusy, OutcomeInfraSeatInUse, OutcomeInfraCancel} {
 		last := model.Stage{Role: "plan_reviewer", Backend: "fb-9a", Model: "m", Outcome: outcome}
-		got := "not retried"
-		err := (&Engine{}).effortInfra(context.Background(), store.Project{}, []model.Stage{last}, last,
-			func(avoid string) error { got = avoid; return nil }, func(string) error { return nil })
+		step, err := (&Engine{}).effortInfra(context.Background(), store.Project{}, []model.Stage{last}, last)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -22,8 +20,8 @@ func TestBusyPlanningStageIsRetriedAwayFromThatSeat(t *testing.T) {
 		if outcome == OutcomeInfraCancel {
 			want = "" // somebody stopped it: nothing was wrong with the seat
 		}
-		if got != want {
-			t.Errorf("%s: retried avoiding %q, want %q", outcome, got, want)
+		if !step.Retry || step.Avoid != want {
+			t.Errorf("%s: step = %+v, want a retry avoiding %q", outcome, step, want)
 		}
 	}
 }
