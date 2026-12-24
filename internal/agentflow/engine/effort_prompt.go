@@ -13,6 +13,7 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/prompts"
 	"cmd184psu/unified-webapp/internal/agentflow/schema"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
+	"cmd184psu/unified-webapp/internal/agentflow/verify"
 )
 
 func compactJSON(raw []byte) string {
@@ -28,7 +29,7 @@ func compactJSON(raw []byte) string {
 func (e *Engine) verifyScopeText(ctx context.Context, project string) string {
 	p, err := e.deps.Store.GetProject(ctx, project)
 	if err != nil || len(p.FeedbackCmds) == 0 {
-		return "(the project sets no feedback commands; the engine detects its checks)"
+		return verify.DetectedChecks
 	}
 	var b strings.Builder
 	for _, c := range p.FeedbackCmds {

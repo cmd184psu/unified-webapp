@@ -340,6 +340,8 @@ type projectBody struct {
 	DefinitionOfDone json.RawMessage `json:"definition_of_done"`
 	// RequiredFeedbackEnv lists feedback variables that must point to readable paths.
 	RequiredFeedbackEnv *[]string `json:"required_feedback_env"`
+	// SetUp, on POST, has AF choose and make the branch for finished work (setUpBranch).
+	SetUp bool `json:"set_up"`
 }
 
 func (b projectBody) apply(p *store.Project) error {
@@ -437,6 +439,12 @@ func (a *API) createProject(w http.ResponseWriter, r *http.Request) {
 	if err := body.apply(&p); err != nil {
 		writeErr(w, err)
 		return
+	}
+	if body.SetUp {
+		if err := a.setUpBranch(r.Context(), &p); err != nil {
+			writeErr(w, err)
+			return
+		}
 	}
 	if err := a.deps.Store.CreateProject(r.Context(), actorOf(r), p); err != nil {
 		writeErr(w, err)

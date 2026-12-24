@@ -220,6 +220,8 @@ export interface ProjectInput {
   slug: string;
   repo_path: string;
   model_scope?: string;
+  /** Has AF choose and make the branch for finished work. */
+  set_up?: boolean;
   feedback_cmds?: string[];
   limits?: Record<string, string | number>;
   cleanup_enabled?: boolean;

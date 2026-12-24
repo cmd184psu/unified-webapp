@@ -200,7 +200,7 @@ export class RequirementsPage extends Page {
   }
 
   private async makeProject(): Promise<boolean> {
-    const input = { slug: projectName(this.folder), repo_path: this.folder, model_scope: 'any' };
+    const input = { slug: projectName(this.folder), repo_path: this.folder, model_scope: 'any', set_up: true };
     try {
       await api.createProject(input, { quiet: true });
     } catch (err) {

@@ -108,7 +108,7 @@ func TestC7_ACAT1_SameVerifyFailureThriceIsStuck(t *testing.T) {
 	if n := len(c.fake.CallsFor("reviewer")); n != 0 {
 		t.Fatalf("reviewer calls = %d, want 0 (V6)", n)
 	}
-	if r := c.task0().WaitingReason; !strings.HasPrefix(r, "Held after 3 tries") || !strings.Contains(r, "changed no files") {
+	if r := c.waitHeld(t); !strings.HasPrefix(r, "Held after 3 tries") || !strings.Contains(r, "changed no files") {
 		t.Fatalf("waiting reason = %q", r)
 	}
 	if err := c.eng.DispatchOnce(context.Background()); err != nil || len(c.attempts(0)) != 3 {

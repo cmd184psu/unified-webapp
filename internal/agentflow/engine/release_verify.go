@@ -9,6 +9,7 @@ import (
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/sandbox"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 	"cmd184psu/unified-webapp/internal/agentflow/verify"
 )
 
@@ -19,9 +20,6 @@ func (e *Engine) verifyRelease(ctx context.Context, st model.Stage, p StagePaylo
 	proj, err := e.deps.Store.GetProject(ctx, p.Project)
 	if err != nil {
 		return StageResult{}, err
-	}
-	if len(proj.FeedbackCmds) == 0 {
-		return releaseVerificationFailure("no project feedback commands configured")
 	}
 	tasks, err := e.deps.Store.ListTasks(ctx, p.Effort)
 	if err != nil {
@@ -34,11 +32,7 @@ func (e *Engine) verifyRelease(ctx context.Context, st model.Stage, p StagePaylo
 	if slices.Contains(chains, model.ToolchainDotnet) {
 		return releaseVerificationFailure("this release requires a qualified host verifier for .NET")
 	}
-	cmds, err := verify.Commands(proj.FeedbackCmds, "")
-	if err != nil {
-		return releaseVerificationFailure(err.Error())
-	}
-	if slices.ContainsFunc(cmds, isHostToolFeedback) {
+	if slices.ContainsFunc(proj.FeedbackCmds, isHostToolCommand) {
 		return releaseVerificationFailure("C# and Godot release checks require a qualified host verifier")
 	}
 	set, err := e.deps.Store.EffectiveSettings(ctx, p.Project)
@@ -48,6 +42,10 @@ func (e *Engine) verifyRelease(ctx context.Context, st model.Stage, p StagePaylo
 	wt, err := e.releaseCandidateWorktree(ctx, st, p.Project)
 	if err != nil {
 		return StageResult{}, err
+	}
+	cmds, reason := releaseCommands(proj, wt)
+	if reason != "" {
+		return releaseVerificationFailure(reason)
 	}
 	admin, err := e.deps.Git.AdminGitDir(ctx, proj.RepoPath, wt)
 	if err != nil {
@@ -85,6 +83,25 @@ func (e *Engine) verifyRelease(ctx context.Context, st model.Stage, p StagePaylo
 		return releaseVerificationFailure(err.Error())
 	}
 	return releaseFeedbackResult(results)
+}
+
+// isHostToolCommand is isHostToolFeedback for a check as the project states it.
+func isHostToolCommand(check string) bool {
+	command, err := verify.ParseArgv(check)
+	return err == nil && isHostToolFeedback(command)
+}
+
+// releaseCommands are the checks a release has to pass: the project's own, else the ones its files call for,
+// which every task was checked with. Without any there is a reason why the release cannot be checked.
+func releaseCommands(proj store.Project, wt string) ([]verify.Argv, string) {
+	cmds, err := verify.Commands(proj.FeedbackCmds, wt)
+	if err != nil {
+		return nil, err.Error()
+	}
+	if len(cmds) == 0 {
+		return nil, "there are no checks to run: the project names none, and AF found no go.mod, pyproject.toml, package.json with a test script or *.test.js"
+	}
+	return cmds, ""
 }
 
 func releaseFeedbackResult(results []verify.CommandResult) (StageResult, error) {

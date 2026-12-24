@@ -139,6 +139,8 @@ type Settings struct {
 	HouseRules string
 	// OpeningLines start a seat's job; the owner edits them on the Seats page (H17).
 	OpeningLines []string
+	// NewProjectBranch takes the finished work of a project that is added on the page.
+	NewProjectBranch string
 	// BrowseRoots are the directories the server-side directory picker may
 	// list; an empty stored value means the server user's home directory.
 	BrowseRoots []string
@@ -503,6 +505,9 @@ func parseSettings(m map[string]string) (Settings, error) {
 		}
 	}
 	if s.BrowseRoots, err = parseBrowseRoots(m["browse_roots"]); err != nil {
+		return s, err
+	}
+	if s.NewProjectBranch, err = parseWorkBranch(m[newProjectBranchKey]); err != nil {
 		return s, err
 	}
 	if s.RoleSources, err = parseRoleSources(m[roleSourcesKey]); err != nil {

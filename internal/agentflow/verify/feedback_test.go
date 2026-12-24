@@ -345,6 +345,9 @@ func TestParseArgvAndDetect(t *testing.T) {
 		{"npm invalid json", map[string]string{"package.json": `{`}, nil},
 		{"go and npm", map[string]string{"go.mod": "module x\n", "package.json": `{"scripts":{"test":"t"}}`},
 			[]Argv{{"go", "build", "-o", "/dev/null", "./..."}, {"go", "vet", "./..."}, {"go", "test", "./..."}, {"npm", "test", "--silent"}}},
+		{"node tests without npm", map[string]string{"static/app.test.js": "x"}, []Argv{{"node", "--test"}}},
+		{"npm runs the node tests", map[string]string{"package.json": `{"scripts":{"test":"t"}}`, "a.test.js": "x"}, []Argv{{"npm", "test", "--silent"}}},
+		{"tests of installed packages", map[string]string{"node_modules/x/a.test.js": "x"}, nil},
 		{"nothing", map[string]string{"README.md": "x"}, nil},
 	}
 	for _, c := range cases {

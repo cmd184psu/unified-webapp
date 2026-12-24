@@ -80,6 +80,7 @@ var fixedSettings = []SettingInfo{
 	{"stage_home_keep_days", groupMac, "Days to keep work folders", "0 deletes them as soon as they are done with.", KindNumber, "1", nil},
 	{logKeepDaysKey, groupMac, "Days to keep logs", "0 keeps them for good.", KindNumber, "30", nil},
 	{stageHomePressureKey, groupMac, "Make room when the disk fills up", "Old work folders go earlier when space is short.", KindSwitch, "on", nil},
+	{newProjectBranchKey, groupMac, "Branch for finished work", "The finished work of a new project goes into this branch. AF makes it when it is missing. Merging it into main stays with you.", KindText, defaultNewProjectBranch, nil},
 	{"cleanup_after_merge", groupMac, "Tidy up after a build", "A finished build's branches, work folders and records are removed once it is merged.", KindSwitch, "on", nil},
 	{debugModeKey, groupMac, "Keep everything, to look for a fault", "Nothing is cleaned up while this is on. Turn it off again afterwards.", KindSwitch, "off", nil},
 	{"browse_roots", groupMac, "Folders AF may browse", "The folder picker shows these and what is in them.", KindFolders, `["/"]`, nil},

@@ -83,6 +83,7 @@ func settingsView(s store.Settings) map[string]any {
 		"context_floor_tokens":  s.ContextFloor,
 		"backend_cooldown":      s.BackendCooldown.String(),
 		"browse_roots":          s.BrowseRoots,
+		"new_project_branch":    s.NewProjectBranch,
 		"opening_lines":         s.OpeningLines,
 		"house_rules":           houseRulesText(s),
 		"seat_mux":              s.SeatMux,

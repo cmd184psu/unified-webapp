@@ -3,18 +3,19 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 	"cmd184psu/unified-webapp/internal/agentflow/verify"
 )
 
-func TestReleaseVerifyRequiresExplicitRunnableChecks(t *testing.T) {
+func TestReleaseVerifyRequiresRunnableChecks(t *testing.T) {
 	for _, tt := range []struct {
 		name, cmd, file, reason string
 	}{
-		{"unconfigured", "", "main.go", "no project feedback commands"},
 		{"direct dotnet", "dotnet test", "main.go", "qualified host verifier"},
 		{"inferred dotnet", "make verify", "src/Game.cs", "qualified host verifier"},
 		{"direct Godot", "godot4 --headless", "scene.tscn", "qualified host verifier"},
@@ -22,11 +23,7 @@ func TestReleaseVerifyRequiresExplicitRunnableChecks(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			defs := chainDefs()
 			defs[0].FilesTouched = []string{tt.file}
-			var commands []string
-			if tt.cmd != "" {
-				commands = []string{tt.cmd}
-			}
-			c := newChainRun(t, commands, defs)
+			c := newChainRun(t, []string{tt.cmd}, defs)
 			got, err := c.eng.verifyRelease(context.Background(), model.Stage{}, StagePayload{Project: c.slug, Effort: c.effort})
 			if err != nil || got.Outcome != OutcomeRepair || !strings.Contains(got.Raw, tt.reason) {
 				t.Fatalf("outcome=%s raw=%q err=%v", got.Outcome, got.Raw, err)
@@ -36,6 +33,34 @@ func TestReleaseVerifyRequiresExplicitRunnableChecks(t *testing.T) {
 				t.Fatalf("release report=%s err=%v", got.Parsed, err)
 			}
 		})
+	}
+}
+
+// A project that names no checks of its own is released on the checks its files call for, the ones every task
+// was checked with.
+func TestReleaseChecksAreFoundFromTheFiles(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "go.mod"), "module x\n")
+	cmds, reason := releaseCommands(store.Project{}, dir)
+	if reason != "" || len(cmds) != 3 || cmds[2].String() != "go test ./..." {
+		t.Fatalf("commands = %v (%s)", cmds, reason)
+	}
+	if cmds, reason = releaseCommands(store.Project{FeedbackCmds: []string{"make check"}}, dir); reason != "" || len(cmds) != 1 {
+		t.Fatalf("a project's own checks come first: %v (%s)", cmds, reason)
+	}
+	if _, reason = releaseCommands(store.Project{}, t.TempDir()); !strings.Contains(reason, "no checks") {
+		t.Fatalf("reason = %q", reason)
+	}
+}
+
+// The planner is told which checks run, also when AF finds them itself.
+func TestThePlannerIsToldTheChecksAFFinds(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	got := c.eng.verifyScopeText(context.Background(), c.slug)
+	for _, want := range []string{"go.mod", "go test ./...", "node --test"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the planner is not told about %s: %q", want, got)
+		}
 	}
 }
 

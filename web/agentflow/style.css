@@ -1395,7 +1395,8 @@ body {
 }
 
 /* Directory picker rows and the repository button. */
-.dir-picker { display: flex; flex-direction: column; gap: var(--space-3); min-width: min(32rem, 80vw); }
+/* As wide as a dialog holds inside its padding. */
+.dir-picker { display: flex; flex-direction: column; gap: var(--space-3); width: min(29rem, calc(100vw - 5rem)); }
 .dir-picker .wizard-list { max-height: 50vh; overflow-y: auto; }
 .dir-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); width: 100%; text-align: left; }
 .repo-pick { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
