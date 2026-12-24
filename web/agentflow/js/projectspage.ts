@@ -86,7 +86,7 @@ export class ProjectsPage extends Page {
       replace(host, pageHead('Projects'), noProjects());
       return;
     }
-    replace(host, pageHead('Projects', add), needs.length > 0 ? needsCard(needs) : quietCard(cards), workColumns(cards), idleProjects(cards));
+    replace(host, pageHead('Projects', add), needs.length > 0 ? needsCard(needs, cards) : quietCard(cards), workColumns(cards), idleProjects(cards));
   }
 
   protected press(action: string, el: HTMLElement): void {
@@ -148,15 +148,27 @@ function noProjects(): HTMLElement {
     symbolButton('add', 'Add a project', 'add', { word: 'Add a project', primary: true }));
 }
 
-function needsCard(needs: Need[]): HTMLElement {
+function needsCard(needs: Need[], cards: WorkCard[]): HTMLElement {
   const list = h('ul', { class: 'need-list' });
-  for (const need of needs) list.appendChild(needRow(need));
+  for (const need of needs) list.appendChild(needRow(need, needOwner(need, cards)));
   return statusCard('needs', needs.length === 1 ? 'One thing needs you.' : `${needs.length} things need you.`, [], list);
 }
 
-function needRow(need: Need): HTMLElement {
+/** needOwner names what a need belongs to: the project, and which of its requirements when it has several open. */
+export function needOwner(need: Need, cards: WorkCard[]): string {
+  let title = '';
+  let open = 0;
+  for (const card of cards) {
+    if (card.project !== need.project || !card.effort || card.phase === 'done') continue;
+    open++;
+    if (card.effort === need.effort) title = card.title;
+  }
+  return open > 1 && title !== '' ? `${need.project}, ${title}` : need.project ?? '';
+}
+
+function needRow(need: Need, owner: string): HTMLElement {
   const button = NEED_BUTTON[need.kind];
-  const whose = need.project ? h('b', { text: `${need.project} ` }) : null;
+  const whose = owner ? h('b', { text: `${owner} ` }) : null;
   return h('li', {}, h('span', {}, whose, need.message),
     symbolButton(button.icon, button.word, button.page, { word: button.word, primary: true, data: { project: need.project ?? '', effort: need.effort ?? 0 } }));
 }

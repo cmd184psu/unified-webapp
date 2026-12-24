@@ -1,8 +1,8 @@
 import { test, run, eq } from './testkit';
-import { cardState, columnOf, movedOrder, quietProjects } from './projectspage';
+import { cardState, columnOf, movedOrder, needOwner, quietProjects } from './projectspage';
 import { agoText, durationText } from './bits';
 import { parseRoute, routeTo } from './route';
-import type { WorkCard } from './workapi';
+import type { Need, WorkCard } from './workapi';
 
 function card(over: Partial<WorkCard>): WorkCard {
   return { project: 'p', effort: 1, title: 't', phase: 'building', percent: 0, minutes_left: 0, busy: 1, needs: [], ...over };
@@ -22,6 +22,15 @@ test('a card stands in the column that says what happens to it', () => {
 test('a project without open work can take new requirements', () => {
   const cards = [card({ project: 'laps', phase: 'done' }), card({ project: 'shelf' }), card({ project: 'shelf', phase: 'done' }), card({ project: 'new', phase: 'documents', effort: undefined })];
   eq(quietProjects(cards), ['laps', 'new']);
+});
+
+test('a need names the requirements when its project has several open', () => {
+  const need: Need = { kind: 'questions', project: 'laps', effort: 2, message: '7 questions' };
+  const old = card({ project: 'laps', effort: 1, title: 'Laps', phase: 'done' });
+  const one = card({ project: 'laps', effort: 2, title: 'One runner only', phase: 'questions' });
+  eq(needOwner(need, [old, one]), 'laps');
+  eq(needOwner(need, [old, one, card({ project: 'laps', effort: 3, title: 'Best lap', phase: 'questions' })]), 'laps, One runner only');
+  eq(needOwner({ kind: 'seat', message: 'signed out' }, [one]), '');
 });
 
 test('a card says how far it is and what it waits for', () => {
