@@ -549,8 +549,11 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 		if req.OnEvent != nil {
 			req.OnEvent(runner.Event{Type: "seat.queued", Text: fmt.Sprintf("task written to %s for session %s", st.TaskFile, st.Session)})
 		}
-	} else if req.OnEvent != nil {
-		req.OnEvent(runner.Event{Type: "seat.adopted", Text: "queue seat " + st.Session + " adopted"})
+	} else {
+		putBackTaken(st)
+		if req.OnEvent != nil {
+			req.OnEvent(runner.Event{Type: "seat.adopted", Text: "queue seat " + st.Session + " adopted"})
+		}
 	}
 	if st.TaskFile != "" {
 		prof.QueueFile = st.TaskFile // what "{queue}" in a nudge names
@@ -627,7 +630,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 						}
 						break
 					}
-					_ = os.Rename(st.Result, filepath.Join(resDir, "RESULT.final.json"))
+					_ = os.Rename(st.Result, filepath.Join(resDir, takenResultFile))
 					a.awaitTurnEnd(ctx, m, st.Session, prof)
 					finish()
 					return runner.Result{Final: final}, nil

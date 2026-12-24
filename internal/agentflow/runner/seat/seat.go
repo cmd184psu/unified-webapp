@@ -1098,7 +1098,7 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 					}
 					screen, _ := m.Capture(ctx, name, 2000)
 					_ = os.WriteFile(filepath.Join(req.StageDir, "seat-screen.txt"), []byte(screen), 0o600)
-					_ = os.Rename(filepath.Join(home, ResultFile), filepath.Join(home, "RESULT.final.json"))
+					_ = os.Rename(filepath.Join(home, ResultFile), filepath.Join(home, takenResultFile))
 					_ = m.Kill(context.WithoutCancel(ctx), name)
 					a.forgetLogin(ctx, st, home)
 					board.Clear(stage)

@@ -14,6 +14,9 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/runner/seatkit"
 )
 
+// takenResultFile is a result AF has read and accepted.
+const takenResultFile = "RESULT.final.json"
+
 // errNoCheckWord refuses a finished result that does not repeat the check word at the end of its task.
 var errNoCheckWord = errors.New("end_marker is missing or wrong: read the whole task to its last line, then copy the check word given there")
 
@@ -27,6 +30,22 @@ func checkEndMarker(want string, rep seatkit.Report) error {
 		return nil
 	}
 	return errNoCheckWord
+}
+
+// putBackTaken makes a result that was taken but not recorded readable again. AF takes a result and then
+// waits for the seat to end its turn; a restart in between left the stage waiting for a result it already had.
+func putBackTaken(st queueState) {
+	taken := filepath.Join(filepath.Dir(st.Result), takenResultFile)
+	if _, err := os.Stat(st.Result); err == nil {
+		return // the seat has written another one since
+	}
+	b, err := os.ReadFile(taken)
+	if err != nil {
+		return
+	}
+	if rep, err := seatkit.ParseReport(b); err == nil && checkEndMarker(st.Marker, rep) == nil {
+		_ = os.Rename(taken, st.Result)
+	}
 }
 
 // turnWatch tells a seat at work from one whose screen only still shows the old words: a working seat's
