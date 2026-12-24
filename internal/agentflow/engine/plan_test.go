@@ -477,14 +477,14 @@ func TestFileProblems(t *testing.T) {
 		"two files":                  {one("loans.go", "store.go"), "writes 2 files"},
 		"a path outside the project": {one("../x.go"), "not a path inside"},
 	} {
-		got := strings.Join(fileProblems(repo, tc.plan), "|")
+		got := strings.Join(fileProblems(repo, tc.plan, 0), "|")
 		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
 		}
 	}
 	rename := one("a.go", "b.go")
 	rename.Tasks[0].Rename = &schema.PlanRename{From: "OldName", To: "NewName"}
-	if got := strings.Join(fileProblems(repo, rename), "|"); !strings.Contains(got, "b.go does not use that name") || strings.Contains(got, "a.go does not") {
+	if got := strings.Join(fileProblems(repo, rename, 0), "|"); !strings.Contains(got, "b.go does not use that name") || strings.Contains(got, "a.go does not") {
 		t.Errorf("rename: %q", got)
 	}
 }

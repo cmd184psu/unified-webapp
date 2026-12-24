@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/prompts"
 )
 
 // Each part of a group is told its own job, once, and a task on its own hears nothing about groups.
@@ -34,6 +35,19 @@ func section(t *testing.T, task model.Task) string {
 		t.Fatalf("%v in %q", err, text)
 	}
 	return text
+}
+
+// Files that use each other's names belong together, and in a new program somebody has to write main.go.
+func TestTheGroupRulesSayWhenAndHow(t *testing.T) {
+	text, err := prompts.Load(prompts.GroupPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"uses names", "go before rules 1 to 4", "`main.go`"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the planner is not told %q", want)
+		}
+	}
 }
 
 // The planner hears about groups, with the owner's limit, unless they are switched off.

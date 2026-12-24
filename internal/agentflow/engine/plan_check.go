@@ -38,7 +38,7 @@ func (e *Engine) planProblems(ctx context.Context, p store.Project, effort int64
 	if err != nil {
 		return nil, err
 	}
-	probs := fileProblems(dir, plan)
+	probs := fileProblems(dir, plan, limit)
 	probs = append(probs, testProblems(f, plan)...)
 	probs = append(probs, model.QueueOrderProblems(defs)...)
 	probs = append(probs, firstBuildProblems(dir, defs)...)
@@ -70,8 +70,8 @@ func firstBuildProblems(repo string, defs []model.TaskDef) []string {
 var setupFiles = []string{"go.mod", "go.sum", "main.go", "package.json"}
 
 // fileProblems finds paths outside the project and tasks that write more than one file and its test. The setup
-// task of a group starts all of its files.
-func fileProblems(repo string, plan schema.PlanOut) []string {
+// task of a group starts all of its files. limit is the most files a group may have, 0 for no groups.
+func fileProblems(repo string, plan schema.PlanOut, limit int) []string {
 	var out []string
 	for _, t := range plan.Tasks {
 		var code []string
@@ -86,10 +86,20 @@ func fileProblems(repo string, plan schema.PlanOut) []string {
 		if t.Rename != nil {
 			out = append(out, renameProblems(repo, t)...)
 		} else if len(code) > 1 && !t.Setup {
-			out = append(out, fmt.Sprintf("Task %s writes %d files (%s). Give each file its own task: one file and its test.", t.ID, len(code), strings.Join(code, ", ")))
+			out = append(out, fmt.Sprintf("Task %s writes %d files (%s). %s", t.ID, len(code), strings.Join(code, ", "), waysToSplit(limit)))
 		}
 	}
 	return out
+}
+
+// waysToSplit tells the planner what to do with a task that writes several files.
+func waysToSplit(limit int) string {
+	alone := "Give each file its own task: one file and its test."
+	if limit == 0 {
+		return alone
+	}
+	return "When these files use names from each other, make them a group: one task with \"setup\": true and one task for each file, " +
+		"all with the same `cluster`. When they do not: " + strings.ToLower(alone[:1]) + alone[1:]
 }
 
 // renameProblems checks that a task that may write many files is a rename: every file is there and uses the name.
