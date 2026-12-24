@@ -17,7 +17,7 @@ import { FormErrors, badge, button, checkbox, type ToggleEl, fieldRow, section, 
 import { ROLES, buildBulkEditor, buildRoleEditor, isPaid, unconsented, type CandRow } from './candidates.js';
 import { ConfigPanel, defaultConfigDeps } from './configfile.js';
 import { FamiliesList, openFamiliesList, type FamiliesDeps } from './familieslist.js';
-import { LIMIT_FIELDS } from './settings.js';
+import { LIMIT_FIELDS } from './limitfields.js';
 import { formatTokens } from './effort-settings.js';
 /** isPrivateHost is true when a backend's host (a URL or host:port) is a loopback or private-network address. */
 export function isPrivateHost(host: string): boolean {

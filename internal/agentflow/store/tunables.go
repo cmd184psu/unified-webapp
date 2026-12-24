@@ -1,11 +1,15 @@
 package store
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // Tunable is a whole-number setting with a built-in default (S5). Adding a row here is all a new one
 // needs: it is read, checked, stored and shown from this table.
 type Tunable struct {
 	Key     string `json:"key"`
+	Group   string `json:"group"`
 	Label   string `json:"label"`
 	Help    string `json:"help"`
 	Default int    `json:"default"`
@@ -22,12 +26,16 @@ const (
 
 // Tunables lists them in the order the settings page shows them.
 var Tunables = []Tunable{
-	{Key: TuneFollowUps, Label: "Missing files per task", Default: 3, Min: 0, Max: 20,
+	{Key: TuneFollowUps, Group: groupWork, Label: "Missing files per task", Default: 3, Min: 0, Max: 20,
 		Help: "How many times a task may ask for a file it does not own and wait for it. After that, asking counts as a failed try."},
-	{Key: TuneJudgments, Label: "Planner's turns per task", Default: 3, Min: 0, Max: 20,
+	{Key: TuneJudgments, Group: groupWork, Label: "Planner's turns per task", Default: 3, Min: 0, Max: 20,
 		Help: "How many times the planner may rewrite, split or overrule for one task that keeps failing. After that the task is held."},
-	{Key: TuneUsageCheck, Label: "Minutes between checks of a used-up account", Default: 15, Min: 1, Max: 1440,
+	{Key: TuneUsageCheck, Group: groupAccounts, Label: "Minutes between checks of a used-up account", Default: 15, Min: 1, Max: 1440,
 		Help: "While an account is used up, AF asks it something tiny this often and carries on as soon as it answers."},
+}
+
+func (t Tunable) info() SettingInfo {
+	return SettingInfo{Key: t.Key, Group: t.Group, Label: t.Label, Help: t.Help, Kind: KindNumber, Default: strconv.Itoa(t.Default)}
 }
 
 func tunable(key string) (Tunable, bool) {

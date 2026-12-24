@@ -1,0 +1,129 @@
+// The "All settings" page: what it shows, what a change sends, and the way back to a default.
+import { test, run, eq, ok, installFakeDom, FakeEl, asEl, byAttr, byField, button, findAll, flush } from './testkit';
+import { SettingsPage } from './settingspage';
+import { PeersPanel, type PeerCalls } from './peerspanel';
+import type { Setting } from './workapi';
+
+installFakeDom();
+(document as unknown as { body: FakeEl }).body = new FakeEl('BODY');
+// What the shared toast needs of an element.
+Object.assign(FakeEl.prototype, { dataset: {}, contains: () => true });
+(FakeEl.prototype as unknown as { querySelector: () => null }).querySelector = () => null;
+(FakeEl.prototype as unknown as { querySelectorAll: typeof byClass }).querySelectorAll = byClass;
+
+function byClass(this: FakeEl, selector: string): FakeEl[] {
+  const name = selector.slice(1);
+  return findAll(this, (el) => el.className.split(' ').includes(name));
+}
+
+const sent: unknown[] = [];
+let refuse = '';
+let settings: Setting[] = [];
+
+function fakeFetch(path: string, init: { method?: string; body?: string }): Promise<unknown> {
+  if (path === '/api/settings/all') return answer(200, { settings });
+  if (init.method !== 'PUT') return answer(200, { peers: [] });
+  if (refuse) return answer(400, { error: refuse });
+  const body = JSON.parse(init.body ?? '{}') as Record<string, unknown>;
+  sent.push(body);
+  for (const s of settings) if (s.key in body) s.value = typeof body[s.key] === 'string' ? String(body[s.key]) : JSON.stringify(body[s.key]);
+  return answer(200, {});
+}
+(globalThis as unknown as { fetch: unknown }).fetch = fakeFetch;
+
+function answer(status: number, body: unknown): Promise<unknown> {
+  return Promise.resolve({ ok: status === 200, status, statusText: '', json: () => Promise.resolve(body) });
+}
+
+function setting(over: Partial<Setting>): Setting {
+  return { key: 'max_attempts', group: 'Work', label: 'Tries per task', help: 'How many.', kind: 'number', default: '5', value: '5', ...over };
+}
+
+async function shown(list: Setting[]): Promise<{ page: SettingsPage; host: FakeEl }> {
+  sent.length = 0;
+  refuse = '';
+  settings = list;
+  const page = new SettingsPage();
+  const host = new FakeEl('DIV');
+  page.mount(asEl(host));
+  await settle();
+  return { page, host };
+}
+
+function hidden(host: FakeEl, key: string): boolean {
+  return (byAttr(host, 'data-setting-row', key)[0] as unknown as { hidden: boolean }).hidden;
+}
+
+async function settle(): Promise<void> {
+  for (let n = 0; n < 8; n++) await flush();
+}
+
+async function change(page: SettingsPage, field: FakeEl, value: string): Promise<void> {
+  field.value = value;
+  for (const type of ['input', 'change']) page.handleEvent({ type, target: field } as unknown as Event);
+  await settle();
+}
+
+test('a setting that was changed shows its default and goes back to it', async () => {
+  const { page, host } = await shown([setting({ value: '9' }), setting({ key: 'stall_minutes', label: 'Minutes of silence', default: '10', value: '10' })]);
+  ok(host.textContent.includes('Default: 5'), 'the default of the changed one');
+  ok(!host.textContent.includes('Default: 10'), 'nothing about the other');
+  page.handleEvent({ type: 'click', target: byAttr(host, 'data-do', 'default')[0] } as unknown as Event);
+  await settle();
+  eq(sent, [{ max_attempts: '5' }]);
+  ok(!host.textContent.includes('Default: 5'), 'it is the default again');
+  page.dispose();
+});
+
+test('leaving a field saves that setting only', async () => {
+  const { page, host } = await shown([setting({}), setting({ key: 'browse_roots', kind: 'folders', label: 'Folders', default: '["/"]', value: '["/opt","/srv"]' })]);
+  await change(page, byAttr(host, 'data-keep', 'max_attempts')[0], '7');
+  eq(sent, [{ max_attempts: '7' }]);
+  page.handleEvent({ type: 'click', target: byAttr(host, 'data-folder', '/srv')[0] } as unknown as Event);
+  await settle();
+  eq(sent[1], { browse_roots: ['/opt'] });
+  page.dispose();
+});
+
+test('a refused value stays in its field with the reason beside it', async () => {
+  const { page, host } = await shown([setting({})]);
+  refuse = 'must be 2 to 50';
+  await change(page, byAttr(host, 'data-keep', 'max_attempts')[0], '99');
+  ok(host.textContent.includes('must be 2 to 50'), 'the reason');
+  eq(byAttr(host, 'data-keep', 'max_attempts')[0].getAttribute('value'), '99');
+  page.dispose();
+});
+
+test('the search leaves the settings that hold the words, and hides empty groups', async () => {
+  const { page, host } = await shown([setting({}), setting({ key: 'stall_minutes', group: 'Time', label: 'Minutes of silence', help: '' })]);
+  const search = byAttr(host, 'data-keep', 'find-setting')[0];
+  search.value = 'silence';
+  page.handleEvent({ type: 'input', target: search } as unknown as Event);
+  eq(hidden(host, 'max_attempts'), true);
+  eq(hidden(host, 'stall_minutes'), false);
+  page.dispose();
+});
+
+test('moving a project to another computer is checked first and confirmed as the same request', async () => {
+  const requests: Array<{ request_id: string; effort?: number; preview: boolean }> = [];
+  const calls = {
+    peers: async () => ({ peers: [{ name: 'builder', base_url: 'https://fixture', host_header: '', protocol: 1, enabled: true }] }),
+    moveWork: async (_peer: string, body: { request_id: string; effort?: number; preview: boolean }) => {
+      requests.push(body);
+      return body.preview ? { compatible: true } : [{ status: 'draining' }];
+    },
+  };
+  const panel = new PeersPanel(calls as unknown as PeerCalls);
+  const host = panel.host as unknown as FakeEl;
+  await panel.load();
+  byField(host, 'transfer_project').value = 'game';
+  button(host, 'Check move').click();
+  await settle();
+  ok(host.textContent.includes('open and future efforts'), 'what would move is said before it is confirmed');
+  button(host, 'Confirm move').click();
+  await settle();
+  eq(requests.map((r) => r.preview), [true, false]);
+  eq(requests[0].request_id, requests[1].request_id);
+});
+
+void run('agentflow-settingspage');

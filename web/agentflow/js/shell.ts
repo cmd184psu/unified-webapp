@@ -16,7 +16,7 @@ import { mountProjectTab } from './projecttab.js';
 import { RequirementsPage } from './requirementspage.js';
 import { mountReviewsPage } from './reviewpage.js';
 import { go, parseRoute, routeTo, type PageName, type Route } from './route.js';
-import { SettingsView, defaultSettingsDeps } from './settings.js';
+import { SettingsPage } from './settingspage.js';
 import { mountStats } from './stats.js';
 import { workApi, type Need } from './workapi.js';
 
@@ -37,26 +37,10 @@ function mountPage(route: Route, host: HTMLElement): void | (() => void) {
     case 'build': return openPage(new BuildPage(route.project, route.effort), host);
     case 'seats': return openPage(new SeatsPage(), host);
     case 'backends': return openPage(new BackendsPage(), host);
-    case 'settings': return mountSettings(host);
+    case 'settings': return openPage(new SettingsPage(), host);
     case 'stats': return mountStats(host);
     case 'reviews': return mountReviewsPage(host);
     case 'tasks': return mountProjectTab(host, route.project);
-  }
-}
-
-function mountSettings(host: HTMLElement): () => void {
-  const list = h('div', {});
-  const search = h('input', { class: 'ui-modal-input settings-search', attrs: { type: 'search', placeholder: 'Find a setting', 'aria-label': 'Find a setting' } }) as HTMLInputElement;
-  search.addEventListener('input', filterSettings.bind(null, search, list));
-  replace(host, h('div', { class: 'page-head' }, h('h1', { text: 'All settings' })), search, list);
-  return new SettingsView(list, defaultSettingsDeps()).mount();
-}
-
-/** filterSettings leaves the settings whose name or explanation holds the words that were typed. */
-function filterSettings(search: HTMLInputElement, list: HTMLElement): void {
-  const words = search.value.trim().toLowerCase();
-  for (const row of list.querySelectorAll<HTMLElement>('.wizard-field')) {
-    row.hidden = words !== '' && !(row.textContent ?? '').toLowerCase().includes(words);
   }
 }
 

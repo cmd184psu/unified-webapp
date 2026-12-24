@@ -803,7 +803,7 @@ func (s *Store) UpdateSettings(ctx context.Context, actor string, patch map[stri
 				return Invalid(k, "set required_feedback_env on the project")
 			}
 			_, known := m[k]
-			if _, isTunable := tunable(k); !known && !isTunable && !slices.Contains(unstoredKeys, k) {
+			if !known && !listedSetting(k) && !slices.Contains(unstoredKeys, k) {
 				return Invalid(k, "unknown setting")
 			}
 			m[k] = strings.TrimSpace(v)
@@ -1268,20 +1268,11 @@ func resolveCleanupValues(globalCAM, projectCAM, effortCAM, globalCM, projectCM 
 
 const houseRulesKey = "house_rules"
 
-// unstoredKeys are settings that have no row in the database until they are changed.
+// unstoredKeys are settings that are not on the "All settings" page and have no row in the database until
+// they are changed.
 var unstoredKeys = []string{
-	"seat_in_use_rest",
-	debugModeKey,
 	homeAccountsKey,
-	jobBuildLimitKey,
-	jobNodeLimitKey,
-	jobPerAccountLimitKey,
-	lintModeKey,
-	logKeepDaysKey,
 	openingLinesKey,
-	reviewRepairLimitKey,
 	roleSourcesKey,
 	saveCriticFindingsKey,
-	stageHomePressureKey,
-	houseRulesKey,
 }

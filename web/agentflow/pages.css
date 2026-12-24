@@ -102,3 +102,19 @@
 .all-providers { margin-top: var(--space-6); }
 .all-providers > summary { cursor: pointer; color: var(--color-text-muted); }
 @media (max-width: 700px) { .job-row { grid-template-columns: 1fr auto; } .job-row .chips { grid-column: 1 / -1; grid-row: 2; } }
+
+.settings-group { margin-bottom: var(--space-4); }
+.settings-group h2, .wizard-list > h2 { margin: 0 0 var(--space-3); font-size: 1.05rem; }
+.setting { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 22rem); gap: var(--space-4); align-items: center; padding: var(--space-3) 0; border-top: 1px solid var(--color-border); }
+.setting[hidden] { display: none; }
+.setting-wide { grid-template-columns: minmax(0, 1fr); }
+.setting-text label { font-weight: 600; }
+.setting-text p { margin: var(--space-1) 0 0; }
+.setting-default { color: var(--color-text-muted); font-size: .85rem; }
+.setting-wrong { color: var(--color-danger); }
+.setting-value { display: flex; gap: var(--space-2); align-items: center; justify-content: flex-end; }
+.setting-wide .setting-value { align-items: flex-start; }
+.setting-value > .ui-modal-input, .setting-value > div { flex: 1; margin: 0; }
+.setting-no-way-back { width: 2.4rem; flex: none; }
+.setting textarea { font-family: var(--font-mono); font-size: .85rem; }
+@media (max-width: 700px) { .setting { grid-template-columns: minmax(0, 1fr); } }

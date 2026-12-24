@@ -110,6 +110,11 @@ export abstract class Page {
     return this.typed.get(key) ?? '';
   }
 
+  /** typedOr is what the owner typed in a field, or the value it has when nothing was typed. */
+  protected typedOr(key: string, value: string): string {
+    return this.typed.get(key) ?? value;
+  }
+
   protected forget(key: string): void {
     this.typed.delete(key);
   }

@@ -14,6 +14,7 @@ import (
 
 func (a *API) registerSettings(mux muxer) {
 	mux.HandleFunc("GET /api/settings", a.getSettings)
+	mux.HandleFunc("GET /api/settings/all", a.getSettingsList)
 	mux.HandleFunc("PUT /api/settings", a.putSettings)
 	mux.HandleFunc("GET /api/opencode/version", a.getOpencodeVersion)
 }
@@ -64,6 +65,9 @@ func settingsView(s store.Settings) map[string]any {
 		"acceptance_rounds":     s.AcceptanceRounds,
 		"review_panel":          s.ReviewPanel,
 		"risky_review_panel":    s.RiskyReviewPanel,
+		"load_cap_tenths":       s.LoadCapTenths,
+		"min_free_mem_gb":       s.MinFreeMemGB,
+		"seat_in_use_rest":      s.SeatInUseRest.String(),
 		"api_read_timeout_ms":   s.APIReadTimeoutMS,
 		"api_slow_log_ms":       s.APISlowLogMS,
 		"worker_timeout":        s.WorkerTimeout.String(),
@@ -102,6 +106,7 @@ func settingsView(s store.Settings) map[string]any {
 		"stage_home_pressure_enabled": onOff(s.StageHomePressureEnabled),
 		// Temporary (owner, 2026-12-21): keep each work review's issues in critic-findings.jsonl.
 		"save_critic_findings":  onOff(s.SaveCriticFindings),
+		"cleanup_after_merge":   onOff(s.CleanupAfterMerge),
 		"debug_mode":            onOff(s.DebugMode),
 		"rulings_file":          s.RulingsFile,
 		"rulings_file_area_map": s.RulingsFileAreaMap,

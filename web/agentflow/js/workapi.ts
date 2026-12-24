@@ -197,7 +197,28 @@ function effortPath(project: string, effort: number): string {
   return `/api/projects/${encodeURIComponent(project)}/efforts/${effort}`;
 }
 
+export type SettingKind = 'number' | 'time' | 'switch' | 'choice' | 'text' | 'long' | 'folders';
+
+/** Setting is one row of the "All settings" page; values are text, the way they are stored. */
+export interface Setting {
+  key: string;
+  group: string;
+  label: string;
+  help: string;
+  kind: SettingKind;
+  default: string;
+  value: string;
+  choices?: string[];
+}
+
 export const workApi = {
+  settings(): Promise<{ settings: Setting[] }> {
+    return apiFetch('/api/settings/all', { quiet: true });
+  },
+  /** saveSetting stores one setting. A list of folders goes as a list, everything else as text. */
+  saveSetting(key: string, value: string): Promise<unknown> {
+    return apiFetch('/api/settings', { method: 'PUT', body: { [key]: key === 'browse_roots' ? JSON.parse(value) as string[] : value }, quiet: true });
+  },
   work(): Promise<WorkBoard> {
     return apiFetch('/api/work', { quiet: true });
   },
