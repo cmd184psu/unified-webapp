@@ -187,7 +187,8 @@ func TestD3_FRDPlanQueueFlow(t *testing.T) {
 		t.Fatalf("second save = revision %d", d.Revision)
 	}
 	f.fake.Script("planner", runner.Step{Reply: questionReply, Events: []runner.Event{{Type: "text", Text: "hello-stream-line"}}}, runner.Step{Reply: planReply})
-	f.fake.Script("plan_reviewer", runner.Step{Reply: approveReply})
+	// It reads the requirements after the planner's question, and reviews the plan later.
+	f.fake.Script("plan_reviewer", runner.Step{Reply: approveReply}, runner.Step{Reply: approveReply})
 	f.noWorkers()
 	f.ok("POST", f.base+"/frd/approve", nil, http.StatusOK) // agreeing starts planning
 	revs := decode[[]DocView](t, f.ok("GET", f.base+"/frd/revisions", nil, http.StatusOK))
