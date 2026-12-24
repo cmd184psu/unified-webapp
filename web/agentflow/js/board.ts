@@ -10,7 +10,7 @@
 import { withPeerVisibility } from './peer-visibility.js';
 import { autosave } from './autosave.js';
 import { confirmDialog, copyText, showToast } from '@shared';
-import { api, ApiError, type Attempt, type EffortView, type GitCommands, type Stage, type TaskDef, type TaskDetail, type TaskView } from './api.js';
+import { api, ApiError, type Attempt, type EffortView, type GitCommands, type Resolution, type Stage, type TaskDef, type TaskDetail, type TaskView } from './api.js';
 import { chooseEffort, effortBar } from './current.js';
 import { budgetBar } from './effort-settings.js';
 import { effortCleanup } from './effort-cleanup.js';

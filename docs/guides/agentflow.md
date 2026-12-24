@@ -298,6 +298,12 @@ when, then carries on by itself. Any stage the model answers clears its rest. A 
 the task's fault, so it costs no infrastructure retry. A model on a host of your own is never
 rested for being slow.
 
+**An account that is used up** ("usage limit reached", "out of credits") rests with all its models.
+AgentFlow asks it something tiny every 15 minutes (`usage_check_minutes`) and carries on as soon as
+it answers, whatever reset it stated. Work that has another candidate goes on; work that has none
+waits, says so, and costs no try. A plan review that was cut off carries on in the same Claude
+session. Each time is noted with what had been used and when the account came back.
+
 The Backends tab shows a resting model with the time it comes back, and **Wake** ends the rest
 now. `GET /api/rests` lists them, and `DELETE /api/rests?backend=&model=` wakes one (204, or 404
 when it is not resting). Rests are kept in the database, so a restart does not forget them.
@@ -542,20 +548,16 @@ YOLO relaxes nothing else. Sandboxing, the git rules, local model scope and paid
 stay on. `GET /api/yolo/invariants` lists them. Turning YOLO off applies at the next gate. A
 restart never starts a run, YOLO or not.
 
-### Budgets
+### Usage
 
-Budgets are optional per effort, set with `PATCH /api/projects/{slug}/efforts/{id}` using
-`budget_tokens` and `budget_seconds` (0 or absent = unlimited, the default for new efforts).
-An unlimited effort is never stopped or auto-raised. At 90% of a configured limit no new task
-attempt starts; at 100% the run is stopped with the reason `budget`. Tokens are as reported by
-the model runner; seconds add up stage runtime across parallel stages.
+AgentFlow counts tokens and time and shows them; they never stop a run or hold a task. An effort
+may carry `budget_tokens` and `budget_seconds` (0 or absent = none) to compare against. Tokens are
+as reported by the model runner; seconds add up stage runtime across parallel stages.
 
 A backend whose tokens cost money can be marked `metered` with `daily_token_cap` and
 `monthly_token_cap` (0 = no cap). Its tokens are summed per UTC day and month; at a cap its
 models rest (reason `budget`) until the window resets and work falls through to the next
-candidate. `GET /api/backends/{name}/usage` and the Backends tab show the spend. Repeated
-identical failures (the circuit breaker) and the stall alert are safety stops, not budgets,
-and still apply to unlimited efforts.
+candidate. `GET /api/backends/{name}/usage` and the Backends tab show the spend. Without a cap nothing is held back.
 
 ### Cleanup
 
@@ -624,8 +626,8 @@ It seeds a temporary store with 40 projects, 40 running efforts, 4000 tasks, 400
 | A hosted backend fails with an auth error | Set the backend's API key in the Backends tab (`api_key`), or export `AGENTFLOW_KEY_<NAME>` for the server process; no restart is needed. Names use `_` for `-`. |
 | Task shows a waiting reason | No eligible candidate: check role candidates, model scope (`local` skips hosted backends), paid opt-in, and whether a second model exists for review. |
 | A backend was marked unreachable | It is skipped for `backend_cooldown` (default 2 minutes). Check the host URL; retire or re-enable it on the Backends tab. |
-| Run won't start | The queue must be approved, and the effort's budget not used up. |
-| Run stopped by itself with reason `budget` | Raise the effort's budgets and start again. |
+| Run won't start | The queue must be approved. |
+| "… is used up" | The account has no usage left. AgentFlow asks it again every 15 minutes and carries on when it answers; nothing is to be done. |
 | Task is `needs_attention` | Infrastructure failures or git policy violations: read the task's History, fix the cause, then Retry. |
 | `409` on retry or override | The task is not halted. |
 | `409` on git commands | The effort is not complete yet. |
@@ -654,7 +656,7 @@ A strip above a project's tabs says what the project is doing, whichever tab is 
 - *Gibberish gets one try.* A reply with no JSON object in it at all ends the stage `infra:unparseable` at once, with no corrective follow-up, and the retry is sent to a different model rather than the same one again (it falls back to the same model only when no other could serve). A reply that is an object with a wrong or missing field still gets its single follow-up.
 - *A repair sees why a test failed.* The verify report carries an `evidence` list: for each new failing test, the lines it printed (its assertion message or panic, capped at 8 lines and 800 bytes). The failure signatures that fingerprints are built from are unchanged, so stuck detection works as before.
 - *Repairs escalate by tier.* After two failed attempts in a row on a task, the next worker must be a stronger tier than the one that failed last (tier 1 stays tier 1). If no stronger model could ever serve, the same tier goes on trying, so the task can still reach stuck.
-- *A task may not take another task's files.* The scope check now fails (not just warns) when a worker changes a file listed in `files_touched` by a task it is not built on, and does not list it itself; the repair report says it "belongs to another task". Dependencies' files are exempt, since they are already in the worker's tree, and a new file nobody owns is still only a warning. The planner names a task's test file in `files_touched`.
+- *Only the files a task names count.* Before the checks run, everything else a worker left in its copy is taken out (kept beside the stage's records), so what is checked is what is committed. The lock file of a named package file (`go.sum`, `package-lock.json`) counts as named. The report lists what was taken out; a worker that needs another file asks for it in `needs_files`, which makes a follow-up task. A task of an imported queue that names no files keeps all it wrote.
 
 **A worker that says it is blocked is checked before you are asked.** (H12) A first claim of being blocked ("the file does not exist", "I need an API key") ends the attempt as an ordinary failure with the fingerprint `blocked`, and the next attempt goes to a different model, with the claim in its prompt and a note that it may be a mistake (a weak model can invent a path or misread the task). Only a second claim, on the very next attempt, halts the task as `needs_input` with the worker's reason. A reviewer's block is not changed.
 
