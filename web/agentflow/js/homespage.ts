@@ -45,8 +45,9 @@ export class SeatsPage extends Page {
 
   private homeCard(home: Home): HTMLElement {
     const data = { home: home.name };
-    const on = home.state !== 'off';
-    const toggle = createToggle({ checked: on, label: on ? 'On' : 'Off', onChange: this.flip.bind(this, home) });
+    const here = home.state !== 'away' && home.state !== 'leaving';
+    const on = here && home.state !== 'off';
+    const toggle = here ? createToggle({ checked: on, label: on ? 'On' : 'Off', onChange: this.flip.bind(this, home) }) : null;
     const card = h('section', { class: 'ui-card home-card', attrs: { 'data-home-card': home.name } },
       h('div', { class: 'home-head' }, h('h3', { text: home.title }), toggle),
       h('div', { class: 'home-account' }, h('span', { text: home.account || 'No account yet', attrs: { title: home.account } }), symbolButton('edit', 'Change the account', 'account', { data })));
@@ -57,7 +58,7 @@ export class SeatsPage extends Page {
     if (otherAccount(home)) {
       card.appendChild(h('div', { class: 'button-row' }, symbolButton('retry', 'Sign in again', 'signin', { word: 'Sign in again', data }), symbolButton('approve', 'Use this account', 'accept', { word: 'Use it anyway', data })));
     }
-    if (on) for (const seat of home.seats) card.appendChild(seatTile(seat));
+    if (on || home.state === 'leaving') for (const seat of home.seats) card.appendChild(seatTile(seat));
     return card;
   }
 
@@ -99,6 +100,7 @@ function isOpen(seat: HomeSeat): boolean {
 export function seatShares(homes: Home[]): Share[] {
   const shares: Share[] = [{ tone: 'busy', label: 'Busy', count: 0 }, { tone: 'good', label: 'Free', count: 0 }, { tone: 'idle', label: 'Not available', count: 0 }];
   for (const home of homes) {
+    if (home.state === 'away') continue; // another node counts it
     const up = seatsUp(home);
     for (const seat of up) shares[seat.job ? 0 : 1].count++;
     shares[2].count += home.seats.length - up.length;
@@ -143,12 +145,14 @@ function clock(at = 0): string {
 }
 
 function otherAccount(home: Home): boolean {
-  return home.state !== 'off' && home.signed_in !== '' && home.account !== home.signed_in;
+  return home.state !== 'off' && home.state !== 'away' && home.signed_in !== '' && home.account !== home.signed_in;
 }
 
 /** homeNote says why a home gets no work, or what is odd about it. */
 export function homeNote(home: Home): string {
   if (home.state === 'off') return `Switched off. Its ${counted(home.seats.length, 'seat')} are not used.`;
+  if (home.state === 'away') return `${home.node} uses it now.`;
+  if (home.state === 'leaving') return `Moves to ${home.node} when its last jobs are done.`;
   if (home.state === 'signed_out') return 'Signed out.';
   if (home.state === 'resting') return `Cooling down until ${clock(home.until)}. Its work went back in the queue.`;
   if (otherAccount(home)) return `Signed in as ${home.signed_in}, not ${home.account}. Two homes on one account share one limit.`;

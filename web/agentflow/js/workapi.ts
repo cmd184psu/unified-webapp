@@ -182,7 +182,7 @@ export interface HomeSeat {
   job?: SeatJob;
 }
 
-export type HomeState = 'ready' | 'off' | 'signed_out' | 'resting';
+export type HomeState = 'ready' | 'off' | 'signed_out' | 'resting' | 'leaving' | 'away';
 
 /** Home is one account with the seats that share it. */
 export interface Home {
@@ -193,7 +193,49 @@ export interface Home {
   state: HomeState;
   until?: number;
   strikes?: number;
+  /** Where a home that is leaving or away belongs. */
+  node?: string;
   seats: HomeSeat[];
+}
+
+/** NodeHost is how busy a computer is, as far as it is known. */
+export interface NodeHost {
+  cores: number;
+  load_1m?: number | null;
+  executing_stages?: number | null;
+  memory_free_bytes?: number | null;
+  memory_total_bytes?: number | null;
+}
+
+/** NodeView is one computer that runs AF. */
+export interface NodeView {
+  name: string;
+  /** It is the one that answers. */
+  here: boolean;
+  leads: boolean;
+  rank: number;
+  silent: boolean;
+  heard: number;
+  issue?: string;
+  draining: boolean;
+  homes: string[];
+  host?: NodeHost;
+}
+
+/** NodeHome is where a home belongs and which node may use it. */
+export interface NodeHome {
+  name: string;
+  title: string;
+  node: string;
+  holder: string;
+  moving: boolean;
+}
+
+export interface NodesView {
+  on: boolean;
+  lost: boolean;
+  nodes: NodeView[];
+  homes: NodeHome[];
 }
 
 export interface HomesView {
@@ -283,6 +325,19 @@ export const workApi = {
   /** clearRole makes a project do as everywhere again. */
   clearRole(project: string, role: string): Promise<RolesView> {
     return apiFetch(`${rolesPath(project)}/${encodeURIComponent(role)}`, { method: 'DELETE' });
+  },
+  nodes(): Promise<NodesView> {
+    return apiFetch('/api/nodes', { quiet: true });
+  },
+  /** moveHome gives a home to a node: now stops its running jobs, force does not wait for a silent node. */
+  moveHome(home: string, node: string, how: { now?: boolean; force?: boolean }): Promise<NodesView> {
+    return apiFetch(`/api/nodes/homes/${encodeURIComponent(home)}`, { method: 'PUT', body: { node, ...how } });
+  },
+  changeNode(node: string, change: { rank?: number; draining?: boolean }): Promise<NodesView> {
+    return apiFetch(`/api/nodes/${encodeURIComponent(node)}`, { method: 'PUT', body: change });
+  },
+  removeNode(node: string): Promise<NodesView> {
+    return apiFetch(`/api/nodes/${encodeURIComponent(node)}`, { method: 'DELETE' });
   },
   homes(): Promise<HomesView> {
     return apiFetch('/api/homes', { quiet: true });

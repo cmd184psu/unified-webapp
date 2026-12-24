@@ -10,6 +10,7 @@ import { h, replace } from './dom.js';
 import { startPoll, subscribe } from './events.js';
 import { SeatsPage } from './homespage.js';
 import { icon, type IconName } from './icons.js';
+import { NodesPage } from './nodespage.js';
 import { actionElement, type Page } from './page.js';
 import { ProjectsPage } from './projectspage.js';
 import { mountProjectTab } from './projecttab.js';
@@ -37,6 +38,7 @@ function mountPage(route: Route, host: HTMLElement): void | (() => void) {
     case 'build': return openPage(new BuildPage(route.project, route.effort), host);
     case 'seats': return openPage(new SeatsPage(), host);
     case 'backends': return openPage(new BackendsPage(), host);
+    case 'nodes': return openPage(new NodesPage(), host);
     case 'settings': return openPage(new SettingsPage(), host);
     case 'stats': return mountStats(host);
     case 'reviews': return mountReviewsPage(host);
@@ -125,6 +127,7 @@ export class Shell {
       { id: 'hold', label: 'Hold everything', icon: 'pause', onSelect: holdService },
       { id: 'restart', label: 'Restart', icon: 'refresh', onSelect: restartService },
       { section: 'More' },
+      { id: 'nodes', label: 'Nodes', href: routeTo('nodes') },
       { id: 'settings', label: 'All settings', href: routeTo('settings') },
       { id: 'stats', label: 'Numbers', href: routeTo('stats') },
       { id: 'reviews', label: 'Reviews', href: routeTo('reviews') },

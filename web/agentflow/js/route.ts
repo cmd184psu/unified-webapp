@@ -1,7 +1,7 @@
 // route.ts — which page is open, kept in the address after the #, so a page can be reloaded, bookmarked and
 // left with the browser's back button.
 
-export type PageName = 'projects' | 'requirements' | 'build' | 'seats' | 'backends' | 'settings' | 'stats' | 'reviews' | 'tasks';
+export type PageName = 'projects' | 'requirements' | 'build' | 'seats' | 'backends' | 'nodes' | 'settings' | 'stats' | 'reviews' | 'tasks';
 
 export interface Route {
   page: PageName;
@@ -9,7 +9,7 @@ export interface Route {
   effort: number;
 }
 
-const PAGES: PageName[] = ['projects', 'requirements', 'build', 'seats', 'backends', 'settings', 'stats', 'reviews', 'tasks'];
+const PAGES: PageName[] = ['projects', 'requirements', 'build', 'seats', 'backends', 'nodes', 'settings', 'stats', 'reviews', 'tasks'];
 
 /** parseRoute reads "#build/tool-shelf/150"; anything it does not know is the Projects page. */
 export function parseRoute(hash: string): Route {

@@ -37,6 +37,12 @@ test('a home signed in with another account says so', () => {
   eq(homeNote(home({ state: 'off' })), 'Switched off. Its 2 seats are not used.');
 });
 
+test('a home on another node says so and is not counted here', () => {
+  eq(homeNote(home({ state: 'away', node: 'box', signed_in: '' })), 'box uses it now.');
+  eq(homeNote(home({ state: 'leaving', node: 'box' })), 'Moves to box when its last jobs are done.');
+  eq(seatShares([home({}), home({ state: 'away', node: 'box' })]).map((s) => s.count), [1, 1, 0]);
+});
+
 test('a dragged line lands where it is dropped', () => {
   eq(movedLine(['a', 'b', 'c'], 2, 0), ['c', 'a', 'b']);
   eq(movedLine(['a', 'b', 'c'], 0, 2), ['b', 'c', 'a']);
