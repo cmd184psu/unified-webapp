@@ -180,6 +180,10 @@ func TestASkippedFinalCheckIsShownAndMadeAfterANewStart(t *testing.T) {
 	if n := acceptStages(c); n != before+1 {
 		t.Fatalf("acceptance checks = %d, want %d", n, before+1)
 	}
+	waitFor(t, "the note about the missing check to go", func() bool {
+		notes, err := c.eng.planWarnings(ctx, c.effort)
+		return err == nil && len(notes) == 0
+	})
 }
 
 // Gaps left at the round limit are taken up again when the limit is raised, and

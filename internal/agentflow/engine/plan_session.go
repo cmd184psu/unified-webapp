@@ -310,9 +310,14 @@ func (e *Engine) planWaitingFor(effort int64, qs []model.FRDQuestion) string {
 	return e.planWaiting[effort]
 }
 
+// planWarnings are the notes about an effort's plan and its build that still hold.
 func (e *Engine) planWarnings(ctx context.Context, effort int64) ([]string, error) {
 	out := []string{}
 	events, err := e.effortEvents(ctx, effort, eventPlanWarn)
+	if err != nil {
+		return out, err
+	}
+	checked, err := e.finalCheckMade(ctx, effort)
 	if err != nil {
 		return out, err
 	}
@@ -320,9 +325,13 @@ func (e *Engine) planWarnings(ctx context.Context, effort int64) ([]string, erro
 		var d struct {
 			Message string `json:"message"`
 		}
-		if json.Unmarshal([]byte(ev.DetailJSON), &d) == nil && d.Message != "" {
-			out = append(out, d.Message)
+		if json.Unmarshal([]byte(ev.DetailJSON), &d) != nil || d.Message == "" {
+			continue
 		}
+		if checked && strings.HasPrefix(d.Message, noFinalCheck) {
+			continue
+		}
+		out = append(out, d.Message)
 	}
 	return out, nil
 }

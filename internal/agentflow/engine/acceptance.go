@@ -208,13 +208,34 @@ func (e *Engine) askFinalCheck(ctx context.Context, c finalCheck, avoid string) 
 	return e.startEffortStageRef(ctx, c.proj, c.ef.ID, role, nil, avoid, acceptanceRef)
 }
 
+// noFinalCheck begins the note that the check was left out.
+const noFinalCheck = "The final check of the finished work was not made: "
+
+// finalCheckMade says whether the check has run since it was last left out.
+func (e *Engine) finalCheckMade(ctx context.Context, effort int64) (bool, error) {
+	skipped, err := e.eventFloor(ctx, effort, eventAcceptanceSkipped)
+	if err != nil {
+		return false, err
+	}
+	stages, err := e.deps.Store.ListEffortStages(ctx, effort)
+	if err != nil {
+		return false, err
+	}
+	for _, st := range stages {
+		if isAcceptance(st) && st.ID > skipped && st.Outcome == OutcomePass {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // skipFinalCheck leaves the check out and tells the owner so. Starting the build again makes it after all.
 func (e *Engine) skipFinalCheck(ctx context.Context, effort int64, reason string) (bool, error) {
 	last, err := e.maxStageID(ctx, effort)
 	if err != nil {
 		return false, err
 	}
-	if err := e.warnOnce(ctx, effort, "The final check of the finished work was not made: "+reason+". Start the build again to have it made."); err != nil {
+	if err := e.warnOnce(ctx, effort, noFinalCheck+reason+". Start the build again to have it made."); err != nil {
 		return false, err
 	}
 	return true, e.noteEffort(ctx, SystemActor, eventAcceptanceSkipped, effort, map[string]any{"reason": reason, "after_stage": last})
