@@ -10,6 +10,7 @@ import { Dialog, logBody, projectBody, requirementsBody, taskBody } from './dial
 import type { AgentflowEvent } from './events.js';
 import { bringBack, builtBy, chooseNode, lentButton, lentLine } from './lentbuild.js';
 import { Page } from './page.js';
+import { ProjectSettings } from './projectsettings.js';
 import { go } from './route.js';
 import { giveUpWork, removeProject } from './removing.js';
 import { watchOutput, watchSeat } from './watch.js';
@@ -192,7 +193,7 @@ export class BuildPage extends Page {
       case 'bring-back': if (this.view && await bringBack(this.view)) await this.refresh(); break;
       case 'start': await api.run(this.project, 'start'); await this.refresh(); break;
       case 'retry': await api.retryTask(this.project, this.effort, el.getAttribute('data-task') ?? '', false); await this.refresh(); break;
-      case 'edit-project': go('tasks', this.project); break;
+      case 'edit-project': void new ProjectSettings(await api.project(this.project)); break;
       case 'give-up': if (await giveUpWork(this.project, this.effort, this.view?.title ?? '')) go('projects'); break;
       case 'remove-project': if (await removeProject(this.project)) go('projects'); break;
     }
