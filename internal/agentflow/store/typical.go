@@ -10,11 +10,14 @@ import (
 
 const typicalRuns = 50
 
-// TypicalStage is the middle duration of the newest stages of a role that ended well, or 0 when there are none.
-func (s *Store) TypicalStage(ctx context.Context, role string) (time.Duration, error) {
+// TypicalStage is the middle duration of the newest stages of a role that ended well, or 0 when there are
+// none. A side job (a stage with a prompt mark, such as wording an answer) is short and is kept apart from
+// the role's main work.
+func (s *Store) TypicalStage(ctx context.Context, role, promptRef string) (time.Duration, error) {
 	return s.middleDuration(ctx, `SELECT finished - started FROM stages
 		WHERE role = ? AND state = 'done' AND outcome = 'pass' AND started > 0 AND finished > started
-		ORDER BY id DESC LIMIT ?`, role, typicalRuns)
+			AND (prompt_path = '') = (? = '')
+		ORDER BY id DESC LIMIT ?`, role, promptRef, typicalRuns)
 }
 
 // TypicalTask is the middle time from a task's first attempt to the end of the one that passed. An effort's

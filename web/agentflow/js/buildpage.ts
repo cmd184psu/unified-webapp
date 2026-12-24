@@ -12,11 +12,11 @@ import { Page } from './page.js';
 import { go } from './route.js';
 import { defaultUnregisterDeps, unregister } from './unregister.js';
 import { watchOutput, watchSeat } from './watch.js';
-import { workApi, type BuildView, type FileState, type Need } from './workapi.js';
+import { workApi, type BuildView, type FileState, type Need, type Phase } from './workapi.js';
 
 const VIEW_KEY = 'agentflow:build-view';
 const ORDER: FileState[] = ['done', 'writing', 'checking', 'held', 'account', 'waiting'];
-const PLANNING = ['documents', 'reading', 'questions', 'planning', 'review'];
+const PLANNING: Phase[] = ['documents', 'reading', 'questions', 'planning', 'review'];
 
 /** sharesOf counts the files in each state, for the bar and its legend. */
 export function sharesOf(view: BuildView): Share[] {
@@ -43,8 +43,24 @@ function timeLeft(view: BuildView): string {
   return view.minutes_left > 0 ? `About ${durationText(view.minutes_left)} left.` : 'No estimate yet.';
 }
 
+const PLAN_HEADS: Partial<Record<Phase, string>> = {
+  reading: 'Reading your requirements.',
+  planning: 'Writing the plan.',
+  review: 'The plan is being reviewed.',
+};
+
+/** planHeadline says how the planning stands, for as long as there is nothing to build. */
+function planHeadline(view: BuildView): Headline {
+  if (view.phase === 'documents') return { kind: 'needs', head: 'AF needs your requirements.', text: ['Open the requirements to add or agree to them.'] };
+  if (view.needs.length > 0) return { kind: 'needs', head: needsHead(view.needs), text: [needsText(view.needs)] };
+  const head = PLAN_HEADS[view.phase] ?? 'Planning.';
+  if (view.waiting) return { kind: 'waits', head, text: [`${view.waiting} `, ...lastProgress(view)] };
+  return { kind: 'fine', head, text: [timeLeft(view), ...lastProgress(view), h('br'), 'Building starts by itself when the plan has passed its review.'] };
+}
+
 /** headline says how the build stands and whether the owner is needed. */
 export function headline(view: BuildView): Headline {
+  if (PLANNING.includes(view.phase)) return planHeadline(view);
   const files = `${doneCount(view.files)} of ${counted(view.files.length, 'file')} finished.`;
   if (view.phase === 'done') return { kind: 'fine', head: 'Finished. The program is built and merged.', text: [finishedText(view)] };
   if (view.needs.length > 0) return { kind: 'needs', head: `${view.percent}% done. ${needsHead(view.needs)}`, text: [needsText(view.needs), ...lastProgress(view)] };
@@ -104,12 +120,14 @@ export class BuildPage extends Page {
     const view = this.view;
     if (!view) return;
     const line = headline(view);
+    const head = pageHead(this.project, symbolButton('doc', 'Requirements and plan', 'documents'), symbolButton('gear', 'This project', 'project'),
+      symbolButton('log', 'Build log', 'log'), this.runButton(view));
+    if (PLANNING.includes(view.phase)) {
+      replace(host, head, statusCard(line.kind, line.head, line.text, this.wizardButton(view)));
+      return;
+    }
     const shares = sharesOf(view);
-    replace(host,
-      pageHead(this.project, symbolButton('doc', 'Requirements and plan', 'documents'), symbolButton('gear', 'This project', 'project'),
-        symbolButton('log', 'Build log', 'log'), this.runButton(view)),
-      statusCard(line.kind, line.head, line.text, bar(shares), legend(shares), this.wizardButton(view)),
-      this.tabs(), this.body(view));
+    replace(host, head, statusCard(line.kind, line.head, line.text, bar(shares), legend(shares), this.wizardButton(view)), this.tabs(), this.body(view));
   }
 
   private runButton(view: BuildView): Child {

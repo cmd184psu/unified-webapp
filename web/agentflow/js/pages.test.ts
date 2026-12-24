@@ -59,6 +59,17 @@ test('the build says how far it is and whether anything needs the owner', () => 
   eq(sharesOf(view({ files: [file({ state: 'done' }), file({ state: 'done' }), file({})] })).map((s) => s.count), [2, 0, 0, 0, 0, 1]);
 });
 
+test('the build screen does not talk of building while there is no plan', () => {
+  const planning = headline(view({ phase: 'planning', percent: 0, minutes_left: 8 }));
+  eq(planning.head, 'Writing the plan.');
+  ok(!planning.text.includes('You can go to bed.'), 'a plan review can still turn up a question');
+  eq(headline(view({ phase: 'review', percent: 0 })).head, 'The plan is being reviewed.');
+  eq(headline(view({ phase: 'reading', percent: 0 })).head, 'Reading your requirements.');
+  eq(headline(view({ phase: 'documents', percent: 0 })).kind, 'needs', 'AF waits for the requirements');
+  eq(headline(view({ phase: 'questions', percent: 0, needs: [{ kind: 'questions', message: '2 questions.' }] })).kind, 'needs');
+  eq(headline(view({ phase: 'planning', percent: 0, waiting: 'Claude is used up until 05:00.' })).kind, 'waits');
+});
+
 test('a part shows what holds it up first', () => {
   const files = [file({ part: 'Store', state: 'done' }), file({ part: 'Store', state: 'writing' }), file({ part: 'Pages', state: 'held' })];
   eq([...partsOf(files).keys()], ['Store', 'Pages']);

@@ -124,7 +124,7 @@ func (e *Engine) planTimes(ctx context.Context, effort int64, v *BuildView) erro
 			continue
 		}
 		v.LastProgress = e.pulse.since(st.ID, st.Started)
-		usual, err := e.deps.Store.TypicalStage(ctx, st.Role)
+		usual, err := e.deps.Store.TypicalStage(ctx, st.Role, st.PromptRef)
 		if err != nil || usual == 0 {
 			return err
 		}
