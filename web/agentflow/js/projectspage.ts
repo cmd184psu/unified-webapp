@@ -2,7 +2,7 @@
 // documents to merged code. Cards that build or wait to build are dragged to say who gets free seats first.
 
 import { showToast } from '@shared';
-import { h, replace, type Child } from './dom.js';
+import { DRAG_EVENTS, h, replace, type Child } from './dom.js';
 import { icon } from './icons.js';
 import { ago, bar, counted, durationText, pageHead, statusCard, symbolButton } from './bits.js';
 import { Page } from './page.js';
@@ -63,15 +63,11 @@ const NEED_BUTTON = {
 export class ProjectsPage extends Page {
   private board: WorkBoard = { needs: [], cards: [] };
   private dragged = 0;
+  protected readonly hears = ['click', 'input', ...DRAG_EVENTS];
 
   protected async load(): Promise<unknown> {
     this.board = await workApi.work();
     return this.board;
-  }
-
-  mount(host: HTMLElement): void {
-    super.mount(host);
-    for (const type of ['dragstart', 'dragover', 'drop']) host.addEventListener(type, this);
   }
 
   handleEvent(ev: Event): void {
@@ -103,13 +99,13 @@ export class ProjectsPage extends Page {
     if (ev.type === 'dragstart' && effort) {
       this.dragged = effort;
       ev.dataTransfer?.setData('text/plain', String(effort));
-    } else if (ev.type === 'dragover' && this.dragged && effort) {
-      ev.preventDefault();
-    } else if (ev.type === 'drop' && this.dragged && effort) {
-      ev.preventDefault();
-      void this.move(this.dragged, effort);
-      this.dragged = 0;
+      return;
     }
+    if (!this.dragged || !effort) return;
+    ev.preventDefault();
+    if (ev.type !== 'drop') return;
+    void this.move(this.dragged, effort);
+    this.dragged = 0;
   }
 
   /** move puts one card in another's place and saves the order. */

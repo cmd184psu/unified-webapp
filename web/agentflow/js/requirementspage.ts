@@ -43,14 +43,10 @@ export class RequirementsPage extends Page {
   private current = 0;
   private beside = false;
   private sending = false;
+  protected readonly hears = ['click', 'input', 'change'];
 
   constructor(private project: string, private effort: number) {
     super();
-  }
-
-  mount(host: HTMLElement): void {
-    super.mount(host);
-    host.addEventListener('change', this);
   }
 
   handleEvent(ev: Event): void {

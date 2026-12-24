@@ -3,7 +3,7 @@
 import { openModal, showToast, type ModalHandle } from '@shared';
 import { api } from './api.js';
 import { symbolButton } from './bits.js';
-import { h, replace } from './dom.js';
+import { DRAG_EVENTS, h, replace } from './dom.js';
 import { icon } from './icons.js';
 import { actionElement } from './page.js';
 
@@ -21,7 +21,7 @@ export class OpeningLines {
       h('p', { class: 'ui-tile-note', text: 'AF starts each job with one of these, picked at random and never the last one again. The path of the task file follows it, or stands where the line says {queue}.' }),
       this.list,
       h('div', { class: 'ui-modal-actions' }, symbolButton('add', 'Add a line', 'add'), symbolButton('remove', 'Cancel', 'close'), symbolButton('save', 'Save', 'save', { word: 'Save', primary: true })));
-    for (const type of ['click', 'input', 'dragstart', 'dragover', 'drop']) body.addEventListener(type, this);
+    for (const type of ['click', 'input', ...DRAG_EVENTS]) body.addEventListener(type, this);
     this.draw();
     this.modal = openModal(body, { title: 'Opening lines', panelClass: 'af-dialog' });
   }

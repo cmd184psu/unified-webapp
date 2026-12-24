@@ -17,6 +17,10 @@ export function esc(s: unknown): string {
   return String(s).replace(/[&<>"']/g, (c) => ESCAPES[c]);
 }
 
+/** What a list that can be dragged listens for. The browser asks on entering a place and on moving over it;
+ *  a list that answers only one of the two loses a quick drop. */
+export const DRAG_EVENTS = ['dragstart', 'dragenter', 'dragover', 'drop'];
+
 export type Child = Node | string | number | null | undefined | false;
 
 export interface Props {

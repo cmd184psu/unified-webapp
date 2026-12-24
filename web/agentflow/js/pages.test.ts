@@ -6,6 +6,8 @@ import { changesBody, nextOpen, settledCount } from './questioncard';
 import { RequirementsPage, folderOfProjects, phaseCard, projectName, titleOf } from './requirementspage';
 import type { ProjectView } from './api';
 import { ProjectsPage } from './projectspage';
+import { BackendsPage } from './backendspage';
+import { SettingsPage } from './settingspage';
 import { giveUpAndRemove, openWork, unfinishedText } from './removing';
 import { marked } from './bits';
 import { h } from './dom';
@@ -239,6 +241,37 @@ test('the projects page puts what needs the owner on top', async () => {
   ok(host.textContent.includes('Needs you (1)'), host.textContent);
   await press(page, button(host, 'Answer'));
   eq(place.hash, '#requirements/shelf/7');
+});
+
+test('a page that was left hears nothing more', async () => {
+  answers = { '/api/work': { needs: [], cards: [] }, '/api/roles': { roles: [], models: [] } };
+  for (const page of [new ProjectsPage(), new BackendsPage(), new RequirementsPage('', 0), new SettingsPage()]) {
+    const host = await shown(page);
+    const left: string[] = [];
+    for (const [type, fns] of host.listeners) if (fns.length > 0) left.push(type);
+    eq(left, [] as string[], 'listeners on the place all pages share');
+  }
+});
+
+/** dragEvent is a drag over el, as the browser tells it. */
+function dragEvent(type: string, el: FakeEl): Event {
+  const ev = { type, target: { closest: () => el }, defaultPrevented: false, preventDefault(): void { this.defaultPrevented = true; } };
+  return ev as unknown as Event;
+}
+
+test('a quick drop counts: the page answers a drag that enters as well as one that moves', async () => {
+  const wait = (effort: number): object => ({ project: 'p', effort, title: 't', phase: 'queued', percent: 0, minutes_left: 0, busy: 0, needs: [] });
+  answers = { '/api/work': { needs: [], cards: [wait(1), wait(2)] } };
+  const page = new ProjectsPage();
+  const host = await shown(page);
+  const heard = new Set(host.listeners.keys());
+  ok(heard.has('dragenter'), 'the page listens for a drag that enters');
+  const cards = byAttr(host, 'draggable', 'true');
+  ok(cards.length === 2, 'both cards can be dragged');
+  page.handleEvent(dragEvent('dragstart', cards[0]));
+  const enters = dragEvent('dragenter', cards[1]);
+  page.handleEvent(enters);
+  ok(enters.defaultPrevented, 'the card it enters takes it');
 });
 
 void run('agentflow-pages');

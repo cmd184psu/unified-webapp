@@ -18,16 +18,7 @@ export class SettingsPage extends Page {
   private readonly peers = new PeersPanel();
   private readonly service = new ServicePanel();
   private readonly wrong = new Map<string, string>();
-
-  mount(host: HTMLElement): void {
-    super.mount(host);
-    host.addEventListener('change', this);
-  }
-
-  dispose(): void {
-    this.host?.removeEventListener('change', this);
-    super.dispose();
-  }
+  protected readonly hears = ['click', 'input', 'change'];
 
   handleEvent(ev: Event): void {
     super.handleEvent(ev);

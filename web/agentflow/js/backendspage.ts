@@ -5,7 +5,7 @@ import { showToast } from '@shared';
 import { mountBackends } from './backends.js';
 import { pageHead, statusCard, symbolButton, type StatusKind } from './bits.js';
 import { Dialog, dialogButtons } from './dialogs.js';
-import { h, replace } from './dom.js';
+import { DRAG_EVENTS, h, replace } from './dom.js';
 import { icon } from './icons.js';
 import { Page } from './page.js';
 import { movedOrder } from './projectspage.js';
@@ -33,11 +33,11 @@ export class BackendsPage extends Page {
   private readonly settings = h('details', { class: 'all-providers' }, h('summary', { text: 'All providers and their settings' }), this.providers);
   private closeProviders: (() => void) | null = null;
   private dragged: { role: string; source: string } | null = null;
+  protected readonly hears = ['click', 'input', ...DRAG_EVENTS];
 
   mount(host: HTMLElement): void {
     super.mount(host);
     this.settings.addEventListener('toggle', this);
-    for (const type of ['dragstart', 'dragover', 'drop']) host.addEventListener(type, this);
   }
 
   dispose(): void {

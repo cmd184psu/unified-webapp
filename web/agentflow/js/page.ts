@@ -11,6 +11,8 @@ export const refreshEvery = { ms: 10_000 };
 
 export abstract class Page {
   protected host: HTMLElement | null = null;
+  /** The events the page hears. All pages stand in the same place, so a page that is left stops hearing them. */
+  protected readonly hears: string[] = ['click', 'input'];
   private typed = new Map<string, string>();
   private busy = false;
   private again = false;
@@ -31,8 +33,7 @@ export abstract class Page {
 
   mount(host: HTMLElement): void {
     this.host = host;
-    host.addEventListener('click', this);
-    host.addEventListener('input', this);
+    for (const type of this.hears) host.addEventListener(type, this);
     this.unsubscribe = subscribe(this.onServerEvent.bind(this));
     this.refreshTimer = setInterval(refreshPage, refreshEvery.ms, this);
     this.ageTimer = setInterval(tickAges, 1000, host);
@@ -44,8 +45,7 @@ export abstract class Page {
     clearInterval(this.refreshTimer);
     clearInterval(this.ageTimer);
     this.unsubscribe?.();
-    this.host?.removeEventListener('click', this);
-    this.host?.removeEventListener('input', this);
+    for (const type of this.hears) this.host?.removeEventListener(type, this);
     this.host = null;
   }
 
