@@ -98,6 +98,27 @@ func (s *Store) ClusterReported(ctx context.Context, peer string) (bool, error) 
 	return at > 0, err
 }
 
+// ClusterNodeName is what a paired node calls itself; until it has reported, the name it has here.
+func (s *Store) ClusterNodeName(ctx context.Context, peer string) (string, error) {
+	var raw string
+	if err := s.db.QueryRowContext(ctx, "SELECT report_json FROM peers WHERE name=?", peer).Scan(&raw); err != nil {
+		return "", err
+	}
+	n := cluster.Node{Name: peer}
+	if raw == "" {
+		return n.Name, nil
+	}
+	err := json.Unmarshal([]byte(raw), &n)
+	return n.Name, err
+}
+
+// LentTo counts the builds that a paired node is working on for this one.
+func (s *Store) LentTo(ctx context.Context, peer string) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM efforts WHERE execution_peer=? AND status NOT IN ('complete','abandoned')", peer).Scan(&n)
+	return n, err
+}
+
 // SeatState is why a seat of a home that belongs on another node is not used here.
 type SeatState string
 

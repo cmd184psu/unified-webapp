@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/cluster"
@@ -32,6 +33,7 @@ type clusterState struct {
 	mu     sync.Mutex // one round at a time
 	self   cluster.Self
 	wake   chan struct{}
+	tell   atomic.Bool // something was decided here that the others should hear now
 	saidMu sync.Mutex
 	issues map[string]string // why a node was not heard, by the name it has here
 }
@@ -61,6 +63,11 @@ func (a *API) localNode(ctx context.Context) (cluster.Node, error) {
 		return n, err
 	}
 	n.Rank = set.NodeRank
+	hold, err := a.deps.Store.ServiceHold(ctx)
+	if err != nil {
+		return n, err
+	}
+	n.Draining = hold.Active
 	if n.Homes, _, err = a.deps.Store.ClusterSelf(ctx); err != nil {
 		return n, err
 	}
@@ -245,7 +252,7 @@ func (a *API) RunCluster(ctx context.Context) {
 	}
 	next := time.Now()
 	for ctx.Err() == nil {
-		tell := !time.Now().Before(next)
+		tell := a.cluster.tell.Swap(false) || !time.Now().Before(next)
 		if tell {
 			next = time.Now().Add(a.clusterInterval(ctx))
 		}

@@ -44,9 +44,7 @@ func (a *API) holdStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, v)
 }
 
-// holdService holds the whole service: no project starts a new stage, a
-// run/start is refused with the reason, and the projects that are running are
-// paused and remembered so lifting the hold starts them again.
+// holdService holds the whole service for the reason the owner gives.
 func (a *API) holdService(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Reason string `json:"reason"`
@@ -63,12 +61,25 @@ func (a *API) holdService(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, errorBody{Error: "a restart is already waiting for the running work to end"})
 		return
 	}
-	ctx, actor := r.Context(), actorOf(r)
-	runs := a.deps.Engine.Runs()
-	list, err := runs.List(ctx)
+	if err := a.holdNow(r.Context(), actorOf(r), reason); err != nil {
+		writeErr(w, err)
+		return
+	}
+	v, err := a.holdView(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+// holdNow holds the whole service: no project starts a new stage, a run/start is refused with the reason, and
+// the projects that are running are paused and remembered so lifting the hold starts them again.
+func (a *API) holdNow(ctx context.Context, actor, reason string) error {
+	runs := a.deps.Engine.Runs()
+	list, err := runs.List(ctx)
+	if err != nil {
+		return err
 	}
 	// The hold is stored before anything is paused, so a dispatcher pass in
 	// between cannot start another stage.
@@ -79,8 +90,7 @@ func (a *API) holdService(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if _, err := a.deps.Store.HoldService(ctx, actor, reason, paused, false); err != nil {
-		writeErr(w, err)
-		return
+		return err
 	}
 	for _, slug := range paused {
 		if err := runs.Pause(ctx, actor, slug); err != nil {
@@ -89,12 +99,7 @@ func (a *API) holdService(w http.ResponseWriter, r *http.Request) {
 			log.Printf("agentflow: service hold: pause %s: %v", slug, err)
 		}
 	}
-	v, err := a.holdView(ctx)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, v)
+	return nil
 }
 
 // liftHoldService lifts the hold and starts again exactly the projects it

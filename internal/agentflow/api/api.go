@@ -192,6 +192,7 @@ func (a *API) Register(m muxer) {
 	a.registerWork(mux)
 	a.registerHomes(mux)
 	a.registerCluster(mux)
+	a.registerNodes(mux)
 	a.registerRoles(mux)
 	a.registerClean(mux)
 	mux.HandleFunc("/api/efforts/{id}/clean", a.cleanEffort)

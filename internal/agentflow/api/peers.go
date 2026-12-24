@@ -644,19 +644,7 @@ func (a *API) peersRevoke(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 		return
 	}
-	// Tell the other side best-effort. Its unpair validates the key we send.
-	if p, err := a.deps.Store.GetPeer(r.Context(), name); err == nil {
-		client := &peerclient.Client{Peer: name, Timeout: 10 * time.Second, InsecureSkipVerify: p.InsecureSkipVerify}
-		url := strings.TrimRight(p.BaseURL, "/") + "/api/peer/unpair"
-		key, _ := a.readPeerKey(name)
-		scheme := "http"
-		if r.TLS != nil {
-			scheme = "https"
-		}
-		body := map[string]any{"base_url": scheme + "://" + r.Host}
-		_ = client.Do(r.Context(), http.MethodPost, url, key, p.HostHeader, body, nil)
-	}
-	if err := a.revokeLocalPeer(r.Context(), name, ""); err != nil {
+	if err := a.unpair(r.Context(), r, name); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "local peer revocation incomplete; retry using peer management"})
 		return
 	}
