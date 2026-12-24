@@ -313,7 +313,7 @@ func (e *Engine) hold(ctx context.Context, j *judgment, why string) error {
 		return err
 	}
 	reason := fmt.Sprintf("Held after %d tries: %s. Last failure: %s", j.last.N, why, what)
-	if err := e.deps.Store.SetWaitingReason(ctx, j.task.ID, reason); err != nil {
+	if held, err := e.deps.Store.HoldTask(ctx, j.task.ID, j.last.ID, reason); err != nil || !held {
 		return err
 	}
 	return e.noteEffort(ctx, SystemActor, eventTaskJudged, j.eff.ID, judgmentEvent{

@@ -59,6 +59,18 @@ func (s *Store) SetWaitingReason(ctx context.Context, taskID int64, reason strin
 	return nil
 }
 
+// HoldTask sets the waiting reason of a task that is held after an attempt. It does nothing and answers false when
+// somebody has had the task tried again since.
+func (s *Store) HoldTask(ctx context.Context, taskID, attemptID int64, reason string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE tasks SET waiting_reason = ? WHERE id = ?
+		AND NOT EXISTS (SELECT 1 FROM task_resets WHERE task = tasks.id AND after_attempt_id >= ?)`, reason, taskID, attemptID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 func requireTask(ctx context.Context, tx *sql.Tx, id int64) error {
 	var n int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks WHERE id = ?`, id).Scan(&n); err != nil {
