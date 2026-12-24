@@ -210,7 +210,7 @@ test("the page loads xterm's stylesheet, so its hidden helper elements stay hidd
   const block = descriptors.slice(start, descriptors.indexOf("\n  },", start));
   ok(/emitsCss:\s*true/.test(block), "the agentflow build emits a stylesheet");
   const html = readFileSync("web/agentflow/index.html", "utf8");
-  ok(/<link[^>]+href="\/js\/bundle\.css"/.test(html), "index.html links the bundle's stylesheet");
+  ok(/<link[^>]+href="\/js\/bundle\.css(\?v=\d+)?"/.test(html), "index.html links the bundle's stylesheet");
 });
 
 // xterm's own stylesheet paints its viewport black, and the viewport covers the terminal's padding,
