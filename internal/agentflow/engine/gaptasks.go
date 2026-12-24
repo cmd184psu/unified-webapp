@@ -23,6 +23,9 @@ func (e *Engine) gapTasks(ctx context.Context, p store.Project, ef model.Effort,
 	if files, err := e.deps.Git.FilesAt(ctx, p.RepoPath, branch); err == nil {
 		addOwnTests(defs, files)
 	}
+	if tasks, err := e.deps.Store.ListTasks(ctx, ef.ID); err == nil {
+		askAgain(defs, tasks)
+	}
 	return e.AutoRiskTasks(ctx, defs)
 }
 

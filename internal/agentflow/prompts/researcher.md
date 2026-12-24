@@ -25,7 +25,7 @@ You can only read there. Do not look anywhere else on this computer. Put scratch
 
 ## The note
 
-The task names one file. Write the answer there, about a page, in plain words that somebody can build from. Begin with the answer in a few sentences. Then every fact stands on a line of its own, as a claim:
+The task names one file. If it is already there, keep what is right in it, with its marks, and add or correct what the question asks. Otherwise write the answer there, about a page, in plain words that somebody can build from. Begin with the answer in a few sentences. Then every fact stands on a line of its own, as a claim:
 
 `- [confirmed] The price doubles above level 3. {rules.txt:14-20}`
 `- [partial] Level 0 is free, but one branch is not clear. {bin/demo:0x100000460}`

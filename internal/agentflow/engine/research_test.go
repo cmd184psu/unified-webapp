@@ -166,3 +166,34 @@ func TestANoteThatRepeatsTheProgramIsSentBack(t *testing.T) {
 		t.Errorf("problems = %q", problems)
 	}
 }
+
+// The final check learns which requirements a note answers. A question it finds unanswered is asked again: its
+// task is research once more, on the same note.
+func TestAnOpenQuestionIsAskedAgain(t *testing.T) {
+	c, folder := newResearchRun(t)
+	c.frd()
+	c.acceptanceRounds("2")
+	judged := `{"line":3,"mark":"confirmed","why":"Yes."},{"line":4,"mark":"confirmed","why":"Yes."}`
+	c.fake.Script("worker", writeNote(priceNote), writeNote(priceNote+"- [guess] Members pay less. {rules.txt:3}\n"))
+	c.fake.Script("reviewer", reviewOf(judged),
+		runner.Step{Reply: `{"verdict":"gaps","summary":"one open question","gaps":[{"requirement":"R1","evidence":"no claim about members","problem":"what members pay is not answered","fix":"find out what members pay","files":["notes/prices.md"]}]}`},
+		reviewOf(judged+`,{"line":5,"mark":"guess","why":"Nothing says so."}`), runner.Step{Reply: acceptOK})
+	c.run()
+	c.waitComplete()
+
+	if note := c.mergedNote(); !strings.Contains(note, "- [guess] Members pay less.") {
+		t.Errorf("note:\n%s", note)
+	}
+	check := c.fake.CallsFor("reviewer")[1].Prompt
+	for _, want := range []string{"- notes/prices.md: How are prices worked out?", "are answers, not gaps"} {
+		if !strings.Contains(check, want) {
+			t.Errorf("the final check is not told %q", want)
+		}
+	}
+	again := c.fake.CallsFor("worker")[1].Prompt
+	for _, want := range []string{"You answer one question", folder, "what members pay", "already there"} {
+		if !strings.Contains(again, want) {
+			t.Errorf("the second worker is not told %q", want)
+		}
+	}
+}

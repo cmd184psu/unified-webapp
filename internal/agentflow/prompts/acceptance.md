@@ -12,7 +12,7 @@ Your working directory is the merged result. Read the files; do not guess.
 
 {{ENGINE_CHECKS}}
 
-## How to check
+{{NOTES}}## How to check
 
 1. Take the requirements one at a time, in order. For each, find the code that meets it and read that code. Do the same for each acceptance criterion.
 2. A requirement that crosses tasks (where the work is done, which calls a page makes, how every error is reported) is the one most likely to be missed. Trace it from end to end: for a page, read what its script actually calls; for an error rule, read every path that can reach it.

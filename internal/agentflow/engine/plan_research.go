@@ -97,6 +97,41 @@ func (e *Engine) researchSection(ctx context.Context, project, role string) (str
 	})
 }
 
+// notesSection tells the final check which questions the effort's notes answer. It is empty without research.
+func (e *Engine) notesSection(ctx context.Context, effort int64) (string, error) {
+	tasks, err := e.deps.Store.ListTasks(ctx, effort)
+	if err != nil {
+		return "", err
+	}
+	var notes []string
+	asked := map[string]bool{}
+	for _, t := range tasks {
+		if t.IsResearch() && !asked[t.FilesTouched[0]] {
+			asked[t.FilesTouched[0]] = true
+			notes = append(notes, t.FilesTouched[0]+": "+t.Title)
+		}
+	}
+	if len(notes) == 0 {
+		return "", nil
+	}
+	text, err := fillPrompt(prompts.ResearchCheck, map[string]string{"{{NOTES}}": listLines(notes)})
+	return text + "\n", err
+}
+
+// askAgain makes a task whose only file is a note a question again, with the places the first one could read.
+func askAgain(defs []model.TaskDef, tasks []model.Task) {
+	for i := range defs {
+		if len(defs[i].FilesTouched) != 1 {
+			continue
+		}
+		for _, t := range tasks {
+			if t.IsResearch() && t.FilesTouched[0] == defs[i].FilesTouched[0] {
+				defs[i].Kind, defs[i].Read = t.Kind, t.Read
+			}
+		}
+	}
+}
+
 // barredSection tells a job which folders it may not read (T29). A Freebuff seat runs outside AF's confinement,
 // so for it this rule is all there is.
 func (e *Engine) barredSection(ctx context.Context, project string) (string, error) {

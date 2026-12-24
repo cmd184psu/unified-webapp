@@ -76,7 +76,12 @@ func (e *Engine) acceptancePrompt(ctx context.Context, st model.Stage) (string, 
 	if err != nil {
 		return "", err
 	}
+	notes, err := e.notesSection(ctx, st.Effort)
+	if err != nil {
+		return "", err
+	}
 	text = strings.ReplaceAll(text, "{{STANDARDS}}", standards)
+	text = strings.ReplaceAll(text, "{{NOTES}}", notes)
 	text = strings.ReplaceAll(text, "{{ENGINE_CHECKS}}", engineChecksSection(rep, ok))
 	return strings.ReplaceAll(text, "{{FRD_JSON}}", frd), nil
 }
