@@ -71,14 +71,15 @@ func (e *Engine) askOwner(ctx context.Context, effort int64, st model.Stage, rev
 	return true, e.deps.Store.AddQuestions(ctx, effort, st.ID, revision, st.Role+":"+st.Model, qs)
 }
 
-// standingLines gives each quoted line its full text from the requirements, whatever the model copied,
-// and leaves out a line that does not exist.
+// standingLines gives each quoted line its full text from the requirements, whatever the model copied. A
+// line is given once, and one that does not exist is left out.
 func standingLines(f model.FRD, quoted []model.QuotedLine) []model.QuotedLine {
 	out := []model.QuotedLine{}
 	for _, q := range quoted {
 		for _, r := range f.Requirements {
-			if r.ID == strings.TrimSpace(q.Requirement) {
-				out = append(out, model.QuotedLine{Requirement: r.ID, Text: r.Description})
+			line := model.QuotedLine{Requirement: r.ID, Text: r.Description}
+			if r.ID == strings.TrimSpace(q.Requirement) && !slices.Contains(out, line) {
+				out = append(out, line)
 			}
 		}
 	}

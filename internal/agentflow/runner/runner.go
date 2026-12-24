@@ -67,6 +67,9 @@ type Request struct {
 	Role    string
 	Backend Backend
 	Model   string
+	// Family is the model family the job was given to. A terminal seat can run several models and is put
+	// on this one before it gets the job; empty leaves the seat as it is.
+	Family string
 	// Workdir is the directory the agent works in (the task worktree).
 	Workdir string
 	// Damaged, set for a stage that may only read, lists the files changed or deleted since it

@@ -530,19 +530,16 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				return runner.Result{Incomplete: true}, &runner.Error{Class: runner.ErrSeatBusy, Msg: fmt.Sprintf("seat %s looks busy (its screen shows a working sign); the stage is re-picked later", prof.TmuxSession)}
 			}
 			if IdleState(prof, screen) && !inUseHalt(prof, screen) {
-				// Before a stage, an idle seat always gets /new (D2/AC2); the
-				// ContextUseLimit gate applies only to between-message resets.
-				if rerr := resetToIdle(ctx, m, prof.TmuxSession, prof, true); rerr != nil {
-					if ctx.Err() != nil {
-						return a.queueStopped(ctx, req.StageDir)
-					}
-				} else {
-					stageResetDone = true
-					if prof.ContextUseLimit > 0 {
-						if use, ok := ContextUse(prof, screen); ok && use > prof.ContextUseLimit {
-							contextResetDone = true
-						}
-					}
+				var cerr error
+				stageResetDone, cerr = claimForJob(ctx, m, prof, req)
+				if ctx.Err() != nil {
+					return a.queueStopped(ctx, req.StageDir)
+				}
+				if stageResetDone && cerr != nil {
+					return failed(runner.ErrCrash, "seat: "+cerr.Error(), cerr)
+				}
+				if use, ok := ContextUse(prof, screen); stageResetDone && ok && prof.ContextUseLimit > 0 && use > prof.ContextUseLimit {
+					contextResetDone = true
 				}
 			}
 		}

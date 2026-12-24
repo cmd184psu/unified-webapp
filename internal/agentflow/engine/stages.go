@@ -654,7 +654,7 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 	lastSeen.Store(d.Clock().UnixNano())
 	defer e.pulse.forget(st.ID)
 	req := runner.Request{
-		Role: st.Role, Backend: be, Model: st.Model,
+		Role: st.Role, Backend: be, Model: st.Model, Family: familyIn(b.Models, st.Model),
 		Workdir: workdir, StageDir: dir, PromptPath: asked.path, Message: promptMessage, Plugins: proj.Plugins, Job: job, SessionID: session,
 		OnEvent: func(ev runner.Event) {
 			lastSeen.Store(d.Clock().UnixNano())

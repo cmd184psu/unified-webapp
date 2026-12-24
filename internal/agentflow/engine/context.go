@@ -152,6 +152,16 @@ func QueueContextProblems(defs []model.TaskDef, windows []int) []string {
 }
 
 // modelOf is the backend's entry for a model, empty when it has none.
+// familyIn is the family of one of a backend's models, or "" when the backend does not list it.
+func familyIn(models []store.BackendModel, name string) string {
+	for _, m := range models {
+		if m.Model == name {
+			return m.Family
+		}
+	}
+	return ""
+}
+
 func modelOf(snap store.Snapshot, backend, name string) store.BackendModel {
 	for _, b := range snap.Backends {
 		if b.Name != backend {
