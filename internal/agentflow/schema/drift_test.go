@@ -29,7 +29,7 @@ func TestPromptContractsMatchGoTypes(t *testing.T) {
 		{"cleanup", func() any { return new(WorkerOut) }},
 		{"drafter", func() any { return new(FRDDraft) }},
 		{"acceptance", func() any { return new(AcceptanceOut) }},
-		{"resolver", func() any { return new(ResolverOut) }},
+		{"judge", func() any { return new(JudgeOut) }},
 		{"merger", func() any { return new(MergerOut) }},
 		{"merger-review", func() any { return new(ReviewOut) }},
 		{"coordinator", func() any { return new(CoordinatorOut) }},

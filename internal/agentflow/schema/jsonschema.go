@@ -43,8 +43,8 @@ func roleType(role string) (reflect.Type, bool) {
 		return reflect.TypeOf(FRDDraft{}), true
 	case "acceptance":
 		return reflect.TypeOf(AcceptanceOut{}), true
-	case "resolver":
-		return reflect.TypeOf(ResolverOut{}), true
+	case "judge":
+		return reflect.TypeOf(JudgeOut{}), true
 	case "merger":
 		return reflect.TypeOf(MergerOut{}), true
 	case "coordinator":
@@ -89,8 +89,12 @@ func requiredOverride(t reflect.Type) map[string]bool {
 		return strSet("verdict")
 	case reflect.TypeOf(MergerOut{}):
 		return strSet("summary")
-	case reflect.TypeOf(ResolverOut{}):
-		return strSet("decision", "reason", "evidence", "clarification")
+	case reflect.TypeOf(JudgeOut{}):
+		return strSet("decision", "reason", "quotes")
+	case reflect.TypeOf(SplitPart{}):
+		return strSet("title", "prompt", "acceptance", "files_touched")
+	case reflect.TypeOf(Quote{}):
+		return strSet("file", "text")
 	case reflect.TypeOf(CoordinatorOut{}):
 		return strSet("summary")
 	case reflect.TypeOf(CoordinatorAction{}):

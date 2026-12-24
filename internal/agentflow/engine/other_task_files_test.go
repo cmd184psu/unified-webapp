@@ -43,7 +43,7 @@ func TestOtherTaskFilesTerminatesWhenAFileIsShared(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan []string, 1)
-	go func() { done <- h.eng.otherTaskFiles(ctx, model.Attempt{}, tasks[0]) }()
+	go func() { done <- h.eng.otherTaskFiles(ctx, tasks[0]) }()
 	select {
 	case got := <-done:
 		for _, f := range got {

@@ -120,7 +120,7 @@ func (e *Engine) WorkerContext(ctx context.Context, project string, attemptID in
 			if json.Unmarshal(st.Parsed, &m) == nil && m.Kind == "conflict" {
 				b.WriteString("\nThe integration branch has been merged into your worktree and the files listed above contain conflict markers. Resolve them, keeping the intent of both sides.\n")
 			}
-		case st.Role == "reviewer" && !isMergeReview(st) && !isAcceptance(st) && !isResolver(st) && len(panel) > 1:
+		case st.Role == "reviewer" && !isMergeReview(st) && !isAcceptance(st) && !isJudge(st) && len(panel) > 1:
 			// A panel's findings go out once, merged and family-labelled (AF-26).
 			if !panelWritten {
 				writePanelFindings(&b, panel)

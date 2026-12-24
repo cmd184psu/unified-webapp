@@ -346,7 +346,6 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("PUT", base+"/tasks/T001", string(edit), 200)
 	ok("PUT", base+"/tasks/T001?approve=true", string(edit), 200) // a draft queue stays a draft
 	ok("POST", base+"/tasks/T001/retry", `{"clean":false}`, 409)  // not halted
-	ok("POST", base+"/tasks/T001/resolution/apply", "", 409)
 	ok("POST", base+"/tasks/T001/allow-files", `{}`, 409)             // not waiting for files
 	ok("POST", base+"/tasks/T001/override", `{"reason":"walk"}`, 409) // not halted
 	ok("POST", base+"/tasks/T001/accept-without-review", ``, 400)

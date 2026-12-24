@@ -422,7 +422,7 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 				}
 			}
 		}
-		resolved, err := e.effortEvents(ctx, ef.ID, eventTaskResolved)
+		judged, err := e.effortEvents(ctx, ef.ID, eventTaskJudged)
 		if err != nil {
 			return nil, err
 		}
@@ -430,27 +430,12 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 			st := status[t.Key]
 			switch {
 			case st.Halted():
-				// Resolver history stays in task details when a retry clears the halt.
-				if rs := readResolved(resolved, t.Key); len(rs) > 0 {
-					r := rs[len(rs)-1]
-					by := "the resolver"
-					if r.Model != "" {
-						by = r.Model + " on " + r.Backend
-					}
-					what := "resolved by"
-					if r.Advised && !r.Applied {
-						what = "has advice waiting to be applied from" // resolver_mode advise
-					}
-					add("task_resolved", t.Key, fmt.Sprintf("%s %q %s %s: %s: %s", t.Key, t.Title, what, by, r.Decision, r.Reason), time.Time{})
-				}
-				if nf, err := e.PendingNeededFiles(ctx, t); err == nil && len(nf) > 0 {
-					add("task_needs_files", t.Key, fmt.Sprintf("%s %q %s", t.Key, t.Title, needsFilesReason(nf)), time.Time{})
-					out[len(out)-1].NeedsFiles = nf
-					continue
+				if stoppedByFailure(st) && !heldNow(judged, t, attsByTask[t.ID]) {
+					continue // the planner has it (T5)
 				}
 				message := fmt.Sprintf("%s %q is %s", t.Key, t.Title, st)
-				if st == model.StatusNeedsAttention && strings.HasPrefix(t.WaitingReason, verify.ErrFeedbackEnvironment.Error()+": ") {
-					message += ": " + t.WaitingReason
+				if t.WaitingReason != "" {
+					message = fmt.Sprintf("%s %q: %s", t.Key, t.Title, t.WaitingReason)
 				}
 				add("task_halted", t.Key, message, time.Time{})
 			case !st.Done() && strings.HasPrefix(t.WaitingReason, "no eligible backend"):

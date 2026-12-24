@@ -25,7 +25,7 @@ import { StreamPanel, defaultStreamDeps, type StreamDeps } from './stream.js';
 export type BoardDeps = Pick<
   typeof api,
   'project' | 'efforts' | 'tasks' | 'task' | 'run' | 'retryTask' | 'editTask' | 'overrideTask' | 'abandonEffort' | 'gitCommands'
-> & Partial<Pick<typeof api, 'applyResolution' | 'reviewDrySpell' | 'reviewDrySpellEffort' | 'drySpell'>> & {
+> & Partial<Pick<typeof api, 'reviewDrySpell' | 'reviewDrySpellEffort' | 'drySpell'>> & {
   confirm(message: string, confirmLabel?: string): Promise<boolean>;
   copy(text: string): void;
   notify(message: string): void;
@@ -38,7 +38,6 @@ export const defaultBoardDeps = (): BoardDeps => ({
   task: api.task,
   run: api.run,
   retryTask: api.retryTask,
-  applyResolution: api.applyResolution,
   editTask: api.editTask,
   overrideTask: api.overrideTask,
   abandonEffort: api.abandonEffort,
@@ -71,6 +70,16 @@ function block(title: string, ...children: Child[]): HTMLElement {
 
 const mono = (text: string): HTMLElement => h('pre', { class: 'detail-mono', text });
 const bullets = (items: string[]): HTMLElement => h('ul', { class: 'plan-review-notes' }, ...items.map((i) => h('li', { text: i })));
+
+const DECISIONS: Record<string, string> = {
+  rewrite: 'The planner rewrote the task', split: 'The planner split the task', overrule: 'The planner overruled a finding', hold: 'Held',
+};
+
+/** decisionText says what was decided about a task that kept failing, and why. */
+export function decisionText(r: Resolution): string {
+  const what = DECISIONS[r.decision] ?? r.decision;
+  return r.finding ? `${what}: ${r.reason} The finding: ${r.finding}` : `${what}: ${r.reason}`;
+}
 
 /** renderVerify shows a VerifyReport. */
 export function renderVerify(parsed: unknown): HTMLElement {
@@ -253,20 +262,6 @@ export class Board {
     }
     this.fresh = true;
     this.deps.notify(`Retrying ${key}`);
-    await this.refresh();
-  }
-
-  private async applyAdvice(key: string): Promise<void> {
-    const ef = this.current;
-    const apply = this.deps.applyResolution;
-    if (!ef || !apply || !(await this.deps.confirm(`Apply the resolver's advice to ${key} and retry it in the same worktree?`, 'Apply'))) return;
-    try {
-      await apply(this.slug, ef.id, key);
-    } catch {
-      return;
-    }
-    this.fresh = true;
-    this.deps.notify(`Applied the resolver's advice to ${key}`);
     await this.refresh();
   }
 
@@ -453,11 +448,7 @@ export class Board {
         d.files_touched?.length ? block('Files touched', mono((d.files_touched ?? []).join('\n'))) : null,
         d.depends_on?.length ? block('Depends on', h('p', { text: (d.depends_on ?? []).join(', ') })) : null,
         block('Attempts', ...(d.attempt_list.length ? d.attempt_list.map((a) => this.attempt(a)) : [h('p', { class: 'field-hint', text: 'No attempts yet.' })])),
-        d.resolutions?.length ? block('Resolver', bullets(d.resolutions.map((r) =>
-          `${r.pending ? 'advised' : 'resolved'} by ${r.model ? `${r.model} on ${r.backend}` : 'the engine'}: ${r.decision}: ${r.reason}${r.pending ? ' (not applied yet)' : ''}`)),
-          d.resolutions.some((r) => r.pending) && this.deps.applyResolution
-            ? h('button', { text: 'Apply the resolver\'s advice and retry', attrs: { type: 'button', 'data-role': 'apply-resolution' }, on: { click: () => void this.applyAdvice(d.key) } })
-            : null) : null,
+        d.resolutions?.length ? block('When it kept failing', bullets(d.resolutions.map(decisionText))) : null,
         d.progress.length ? block('Progress log', bullets(d.progress)) : null));
   }
 

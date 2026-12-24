@@ -316,7 +316,7 @@ func (e *Engine) completeEffort(ctx context.Context, proj store.Project, ef mode
 		return err
 	}
 	if !model.AllDone(status) {
-		return e.resolvePass(ctx, proj, ef, status)
+		return e.judgePass(ctx, proj, ef, status)
 	}
 	if proj.ReleaseBranch != "" {
 		if ok, err := e.releaseAllowed(ctx, proj.Slug); err != nil || !ok {

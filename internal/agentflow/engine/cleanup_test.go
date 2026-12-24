@@ -56,12 +56,41 @@ func (c *chainRun) enableCleanup() {
 
 func (c *chainRun) waitComplete() model.Effort {
 	c.t.Helper()
+	defer c.tellIfFailed()
 	waitFor(c.t, "effort complete", func() bool {
 		ef, err := c.st.GetEffort(context.Background(), c.effort)
 		return err == nil && ef.Status == model.EffortComplete
 	})
 	ef, _ := c.st.GetEffort(context.Background(), c.effort)
 	return ef
+}
+
+// tellIfFailed logs where every task stands when a wait ran out.
+func (c *chainRun) tellIfFailed() {
+	if !c.t.Failed() {
+		return
+	}
+	ctx := context.Background()
+	status, err := c.eng.TaskStatuses(ctx, c.slug, c.effort)
+	if err != nil {
+		c.t.Log(err)
+		return
+	}
+	stages, _ := c.st.ListEffortStages(ctx, c.effort)
+	for _, st := range stages {
+		c.t.Logf("effort stage %s %s %s %s: %s", st.Role, st.PromptRef, st.State, st.Outcome, clip(st.RawOutput, 300))
+	}
+	tasks, _ := c.st.ListTasks(ctx, c.effort)
+	for _, t := range tasks {
+		c.t.Logf("%s is %s, waits on %v: %s", t.Key, status[t.Key], t.DependsOn, t.WaitingReason)
+		atts, _ := c.st.ListAttempts(ctx, t.ID)
+		for _, a := range atts {
+			stages, _ := c.st.ListAttemptStages(ctx, a.ID)
+			for _, st := range stages {
+				c.t.Logf("  try %d %s %s: %s", a.N, st.Role, st.Outcome, clip(st.RawOutput, 200))
+			}
+		}
+	}
 }
 
 func roles(t *testing.T, c *chainRun) string {

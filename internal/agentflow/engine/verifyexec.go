@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/sandbox"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
@@ -69,88 +68,10 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 	if err != nil {
 		return StageResult{}, err
 	}
-	// Refresh a task whose base is behind the effort tip before verify: merge
-	// the effort tip into the task branch and rewrite the base commit. A
-	// conflict on a file the task touches leaves the merge in progress with
-	// markers for the model to resolve by editing files only; the engine
-	// completes the merge on the next verify once no marker remains. A refresh
-	// that only touches files the task does not touch merges cleanly and keeps
-	// the attempt.
-	if e.deps.Git != nil {
-		branch := c.eff.IntegrationBranch
-		if branch == "" {
-			if b, _, err := e.ensureIntegration(ctx, c.proj, p.Effort); err == nil {
-				branch = b
-			}
-		}
-		if branch != "" {
-			if tip, err := e.deps.Git.HeadOfBranch(ctx, c.proj.RepoPath, branch); err == nil && tip != "" {
-				if baseBytes, berr := os.ReadFile(e.baseCommitFile(c.task.ID)); berr == nil {
-					base := strings.TrimSpace(string(baseBytes))
-					if base != "" && base != tip {
-						mb, merr := e.deps.Git.MergeBase(ctx, c.proj.RepoPath, base, tip)
-						if merr == nil && mb == base {
-							if mergeInProgress(admin) {
-								// A previous refresh left a conflicted merge for
-								// the model. Finish it once the markers are gone.
-								if marked := conflictMarkers(c.att.Worktree, c.touchedFiles()); len(marked) > 0 {
-									reason := "task base refresh conflict: " + strings.Join(marked, ", ")
-									if err := e.deps.Store.SetWaitingReason(ctx, c.task.ID, reason); err != nil {
-										return StageResult{}, err
-									}
-									return StageResult{Outcome: OutcomeRepair, Raw: reason}, nil
-								}
-								if res, err := e.completeBaseRefresh(ctx, c, tip); err != nil {
-									return StageResult{}, err
-								} else if res != nil {
-									return *res, nil
-								}
-							} else {
-								// Commit pending worker edits first so the tip
-								// merge does not refuse with "local changes would
-								// be overwritten by merge" (which reports no
-								// conflicted path). Errors (incl. nothing to
-								// commit) are harmless here.
-								_, _ = e.deps.Git.CommitAll(ctx, c.proj.RepoPath, c.att.Worktree, c.task.Key+": pending work before base refresh", gitsvc.Trailers{Task: taskName(c.task), Attempt: c.att.N})
-								conflicts, merr := e.deps.Git.PrepareConflictRepair(ctx, c.proj.RepoPath, c.att.Worktree, branch)
-								if len(conflicts) > 0 {
-									// Leave the merge in progress with markers: the
-									// model edits only these files, and the engine
-									// completes the merge once no marker remains.
-									reason := "task base refresh conflict: " + strings.Join(conflicts, ", ")
-									if err := e.deps.Store.SetWaitingReason(ctx, c.task.ID, reason); err != nil {
-										return StageResult{}, err
-									}
-									return StageResult{Outcome: OutcomeRepair, Raw: reason}, nil
-								}
-								if merr != nil {
-									_ = e.deps.Git.AbortMerge(ctx, c.proj.RepoPath, c.att.Worktree)
-									reason := "task base refresh failed: " + merr.Error()
-									if err := e.deps.Store.SetWaitingReason(ctx, c.task.ID, reason); err != nil {
-										return StageResult{}, err
-									}
-									return StageResult{Outcome: OutcomeRepair, Raw: reason}, nil
-								}
-								if res, err := e.completeBaseRefresh(ctx, c, tip); err != nil {
-									return StageResult{}, err
-								} else if res != nil {
-									return *res, nil
-								}
-							}
-							// The refresh changed the worktree after the stage's input
-							// hash was recorded; record the hash of the tree this
-							// stage actually verifies so the post-stage staleness
-							// check does not discard it.
-							if ih, herr := e.stageInputHash(ctx, p.Project, st); herr == nil {
-								if err := e.deps.Store.SetStageInputHash(ctx, st.ID, ih); err != nil {
-									return StageResult{}, err
-								}
-							}
-						}
-					}
-				}
-			}
-		}
+	if res, err := e.refreshBase(ctx, c, st, p, admin); err != nil {
+		return StageResult{}, err
+	} else if res != nil {
+		return *res, nil
 	}
 	base, err := os.ReadFile(e.baseCommitFile(c.task.ID))
 	if err != nil {
@@ -193,59 +114,6 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 	}
 	rep.Finalize()
 	return e.reportResult(ctx, p, rep, requested, hostOutput)
-}
-
-// mergeInProgress reports whether wt's git dir carries an in-progress merge.
-func mergeInProgress(admin string) bool {
-	_, err := os.Stat(filepath.Join(admin, "MERGE_HEAD"))
-	return err == nil
-}
-
-// abortStaleBaseRefresh ends an engine-owned base-refresh merge left in a
-// halted task's worktree while the task's recorded base is still behind the
-// integration tip. retryClean calls it before rebuilding the worktree; an
-// arbitrary merge marker with no pending base refresh is left alone so
-// retryClean keeps refusing it.
-func (e *Engine) abortStaleBaseRefresh(ctx context.Context, proj store.Project, taskID int64, wt, tip string) error {
-	admin, err := e.deps.Git.AdminGitDir(ctx, proj.RepoPath, wt)
-	if err != nil || !mergeInProgress(admin) {
-		return nil
-	}
-	b, err := os.ReadFile(e.baseCommitFile(taskID))
-	if err != nil {
-		return nil
-	}
-	base := strings.TrimSpace(string(b))
-	if base == "" || base == tip {
-		return nil
-	}
-	mb, err := e.deps.Git.MergeBase(ctx, proj.RepoPath, base, tip)
-	if err != nil || mb != base {
-		return nil
-	}
-	return e.deps.Git.AbortMerge(ctx, proj.RepoPath, wt)
-}
-
-// completeBaseRefresh finishes a prepared merge (clean, or resolved by the
-// model in a previous repair attempt) and refreshes the task's base commit.
-// It returns a stage result to return when the merge could not be completed,
-// and a real error only for a storage failure.
-func (e *Engine) completeBaseRefresh(ctx context.Context, c *chain, tip string) (*StageResult, error) {
-	if err := e.deps.Git.CompleteMerge(ctx, c.proj.RepoPath, c.att.Worktree); err != nil {
-		_ = e.deps.Git.AbortMerge(ctx, c.proj.RepoPath, c.att.Worktree)
-		reason := "task base refresh failed: " + err.Error()
-		if serr := e.deps.Store.SetWaitingReason(ctx, c.task.ID, reason); serr != nil {
-			return nil, serr
-		}
-		res := StageResult{Outcome: OutcomeRepair, Raw: reason}
-		return &res, nil
-	}
-	if err := e.writeBaseCommit(c.task.ID, tip); err != nil {
-		return nil, err
-	}
-	// The conflict (if any) is resolved now; drop any stale waiting reason.
-	_ = e.deps.Store.SetWaitingReason(ctx, c.task.ID, "")
-	return nil, nil
 }
 
 // withTimeout applies verify_timeout; zero means none.

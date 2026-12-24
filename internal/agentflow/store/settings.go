@@ -187,6 +187,8 @@ type Settings struct {
 	// CleanerMode is how cleanup runs when it is on: "script" (write the plan,
 	// delete nothing) or "live" (execute the plan) (D13).
 	CleanerMode string
+	// tuned holds the whole-number settings of tunables.go; read one with Tuned.
+	tuned map[string]int
 }
 
 // Resolver modes.
@@ -238,6 +240,9 @@ var limitKeys = []string{
 }
 
 func isLimitKey(k string) bool {
+	if _, ok := tunable(k); ok {
+		return true
+	}
 	for _, l := range limitKeys {
 		if l == k {
 			return true
@@ -685,7 +690,8 @@ func parseSettings(m map[string]string) (Settings, error) {
 	if s.CleanerMode != "live" {
 		return s, Invalid("cleaner_mode", "must be live (the script mode is gone)")
 	}
-	return s, nil
+	s.tuned, err = parseTunables(m)
+	return s, err
 }
 
 // settingList reads a comma-list setting: a key that is not stored uses def, and
@@ -827,7 +833,8 @@ func (s *Store) UpdateSettings(ctx context.Context, actor string, patch map[stri
 			if strings.HasPrefix(k, requiredFeedbackEnvPrefix) {
 				return Invalid(k, "set required_feedback_env on the project")
 			}
-			if _, known := m[k]; !known && k != stageHomePressureKey && k != saveCriticFindingsKey && k != debugModeKey && k != reviewRepairLimitKey && k != logKeepDaysKey && k != lintModeKey && k != jobPerAccountLimitKey && k != jobNodeLimitKey && k != jobBuildLimitKey && k != "seat_in_use_rest" {
+			_, known := m[k]
+			if _, isTunable := tunable(k); !known && !isTunable && k != stageHomePressureKey && k != saveCriticFindingsKey && k != debugModeKey && k != reviewRepairLimitKey && k != logKeepDaysKey && k != lintModeKey && k != jobPerAccountLimitKey && k != jobNodeLimitKey && k != jobBuildLimitKey && k != "seat_in_use_rest" {
 				return Invalid(k, "unknown setting")
 			}
 			m[k] = strings.TrimSpace(v)

@@ -16,8 +16,8 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
-// newCoordinatorBlocked is a run with one task stopped on needs_files (the worker
-// asked for a file outside its list) and the coordinator role listed after the
+// newCoordinatorBlocked is a run with one task held (the worker twice asked for a
+// file outside its list) and the coordinator role listed after the
 // worker and reviewer: an attention item the coordinator can act on.
 func newCoordinatorBlocked(t *testing.T, coordinators ...string) *chainRun {
 	t.Helper()
@@ -27,17 +27,11 @@ func newCoordinatorBlocked(t *testing.T, coordinators ...string) *chainRun {
 	if len(coordinators) > 0 {
 		c.candidates("global", "", "coordinator", coordinators...)
 	}
-	c.fake.Script("worker", runner.Step{Reply: workerNeedsState, Edit: func(r runner.Request) error {
-		if err := os.MkdirAll(filepath.Join(r.Workdir, "src/rules"), 0o755); err != nil {
-			return err
-		}
-		return os.WriteFile(filepath.Join(r.Workdir, "src/rules/truce.go"), []byte("package rules\n"), 0o644)
-	}})
+	c.setLimits(map[string]string{"follow_up_limit": "0"}) // so asking for a file is a failed try
+	step := runner.Step{Reply: workerNeedsState, Edit: writeAt("src/rules/truce.go", "package rules\n")}
+	c.fake.Script("worker", step, step)
 	c.run()
-	waitFor(t, "the task stops for files", func() bool {
-		as := c.attempts(0)
-		return len(as) == 1 && as[0].Outcome == model.OutcomeBlocked
-	})
+	c.waitHeld(t)
 	// Attention lists a running effort's stopped tasks; the run leaves the effort
 	// as it was, so set it to running here.
 	ctx := context.Background()

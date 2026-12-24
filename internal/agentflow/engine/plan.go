@@ -837,8 +837,8 @@ func (e *Engine) EffortPrompt(ctx context.Context, st model.Stage) (string, erro
 		}
 		return txt, nil
 	}
-	if isResolver(st) {
-		txt, err := e.resolverPrompt(ctx, st)
+	if isJudge(st) {
+		txt, err := e.judgePrompt(ctx, st)
 		if err != nil {
 			return "", err
 		}

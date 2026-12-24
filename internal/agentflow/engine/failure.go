@@ -12,7 +12,6 @@ import (
 
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
-	"cmd184psu/unified-webapp/internal/agentflow/schema"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
@@ -60,21 +59,14 @@ func infraBackoff(strikes int) time.Duration {
 // repair (or a halted status) and the dispatcher takes it from there, honoring
 // the project's run state.
 func (e *Engine) failAttempt(ctx context.Context, c *chain, f Failure) error {
+	if handled, err := e.followUp(ctx, c, f); handled || err != nil {
+		return err
+	}
 	outcome, fp, result := model.OutcomeFailed, "", "failed ("+string(f.Kind)+")"
 	switch f.Kind {
 	case FailBlocked:
-		if nf := neededFiles(f.Stage, c.task); len(nf) > 0 {
-			// A request for files outside the list is the owner's call, not another model's
-			// (AF-13): the task stops as needs_input showing the files and reasons.
-			outcome, result = model.OutcomeBlocked, "needs files outside its list: "+strings.Join(neededPaths(nf), ", ")
-		} else if f.Stage.Role == "worker" && !e.blockedBefore(ctx, c) && !e.resolverOn(ctx, c.proj) {
-			// A first claim of being blocked is often a weak model's mistake (an invented
-			// path, a missing file that exists): another model gets the task before the
-			// owner is asked (H12). It is a failed attempt with its own fingerprint.
-			fp, result = "blocked", "claimed to be blocked; another model will check"
-		} else {
-			outcome, result = model.OutcomeBlocked, "blocked"
-		}
+		// Another model tries first; the same claim twice goes to the planner (T5). Nobody is asked (T1).
+		fp, result = string(FailBlocked), "said it could not go on: "+clip(blockedReason(f.Stage), maxEntryDetail)
 	case FailViolation:
 		outcome, result = model.OutcomePolicyViolation, "broke the git policy (reverted)"
 	default:
@@ -88,59 +80,16 @@ func (e *Engine) failAttempt(ctx context.Context, c *chain, f Failure) error {
 	if err := e.appendProgress(ctx, c, result); err != nil {
 		return err
 	}
-	if outcome == model.OutcomeBlocked {
-		reason := blockedReason(f.Stage)
-		if nf := neededFiles(f.Stage, c.task); len(nf) > 0 {
-			reason = needsFilesReason(nf)
-		}
-		if err := e.deps.Store.SetWaitingReason(ctx, c.task.ID, reason); err != nil {
-			return err
-		}
-	}
 	if err := e.deps.Store.FinishAttempt(ctx, c.att.ID, outcome, fp, c.reviewerModel()); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			return nil
 		}
 		return err
 	}
-	// R4: a needed file whose only unfinished owners depend on this task cannot be done
-	// by them first, so allow it without the owner.
-	if outcome == model.OutcomeBlocked {
-		if nf := neededFiles(f.Stage, c.task); len(nf) > 0 {
-			var allow []string
-			for _, n := range nf {
-				owner, _, dependent, err := e.fileOwnerForAllow(ctx, c.eff, c.task, []schema.NeededFile{n})
-				if err == nil && owner.ID == 0 && dependent {
-					allow = append(allow, n.Path)
-				}
-			}
-			if len(allow) > 0 {
-				allowed, err := e.AllowFiles(ctx, SystemActor, c.task.ID, allow)
-				if err == nil {
-					_ = e.noteEffort(ctx, SystemActor, "auto_allow_files", c.eff.ID, map[string]any{"task": c.task.Key, "files": allowed, "dependent_owner": true})
-					return nil
-				}
-			}
-		}
-	}
-	// AF-17 auto-allow files: if the task stopped on needs_files and every
-	// requested path is safe, allow them and retry in the same worktree.
-	if outcome == model.OutcomeBlocked {
-		if nf := neededFiles(f.Stage, c.task); len(nf) > 0 && e.autoAllowFiles(ctx, c.proj.Slug) && e.safeNeededFiles(ctx, c.eff.ID, c.task, nf) {
-			allowed, err := e.AllowFiles(ctx, SystemActor, c.task.ID, nil)
-			if err == nil {
-				_ = e.noteEffort(ctx, SystemActor, "auto_allow_files", c.eff.ID, map[string]any{"task": c.task.Key, "files": allowed})
-				return nil
-			}
-		}
-	}
 	// AF-17 auto-replan: a blocked task whose reason quotes an FRD constraint it
 	// cannot satisfy becomes one attention item instead of retrying.
-	if outcome == model.OutcomeBlocked && e.autoReplan(ctx, c.proj.Slug) {
+	if f.Kind == FailBlocked && e.blockedBefore(ctx, c) && e.autoReplan(ctx, c.proj.Slug) {
 		reason := blockedReason(f.Stage)
-		if nf := neededFiles(f.Stage, c.task); len(nf) > 0 {
-			reason = needsFilesReason(nf)
-		}
 		if frd, _, err := e.effortFRD(ctx, c.eff.ID); err == nil {
 			if q := contradictionQuote(reason, frd); q != "" {
 				_ = e.noteEffort(ctx, SystemActor, "auto_replan", c.eff.ID, map[string]any{"task": c.task.Key, "quote": q})
@@ -151,11 +100,11 @@ func (e *Engine) failAttempt(ctx context.Context, c *chain, f Failure) error {
 }
 
 // blockedBefore says the attempt before this one already ended with a worker's
-// claim of being blocked, so a second claim goes to the owner.
+// claim of being blocked.
 func (e *Engine) blockedBefore(ctx context.Context, c *chain) bool {
 	atts, err := e.deps.Store.ListAttempts(ctx, c.task.ID)
 	if err != nil {
-		return true // cannot tell: do not hide a block from the owner
+		return false
 	}
 	for _, a := range atts {
 		if a.N == c.att.N-1 {

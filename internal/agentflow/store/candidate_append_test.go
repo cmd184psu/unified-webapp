@@ -112,7 +112,7 @@ func TestAppendRoleCandidateEligibilityAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := s.AppendRoleCandidate(ctx, "t", "", ref, roles, true)
-	if err != nil || !reflect.DeepEqual(got.Skipped, []string{"planner", "architect", "critic", "compiler"}) || !reflect.DeepEqual(got.Added, []string{"worker", "reviewer", "resolver", "merger", "coordinator"}) {
+	if err != nil || !reflect.DeepEqual(got.Skipped, []string{"planner", "architect", "critic", "compiler"}) || !reflect.DeepEqual(got.Added, []string{"worker", "reviewer", "merger", "coordinator"}) {
 		t.Fatalf("roles: %+v, %v", got, err)
 	}
 	if err := s.RetireBackend(ctx, "owner", "provider"); err != nil {

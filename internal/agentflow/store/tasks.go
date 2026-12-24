@@ -600,3 +600,62 @@ func (s *Store) AmendTaskPrompt(ctx context.Context, actor string, task int64, t
 		return err
 	})
 }
+
+// RewriteTaskPrompt replaces what a task says to do (T5). What it must achieve, its files and its place in
+// the queue stay. The old text is kept in the event.
+func (s *Store) RewriteTaskPrompt(ctx context.Context, actor string, task int64, text string) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		var old string
+		if err := tx.QueryRowContext(ctx, `SELECT prompt FROM tasks WHERE id = ?`, task).Scan(&old); errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("task %d: %w", task, ErrNotFound)
+		} else if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET prompt = ? WHERE id = ?`, strings.TrimSpace(text), task); err != nil {
+			return err
+		}
+		_, err := AppendEvent(tx, actor, "task.prompt_rewritten", "task", fmt.Sprint(task), map[string]any{"old": old})
+		return err
+	})
+}
+
+// AddTaskDeps makes a task wait for others of its queue (T2: it needs a file one of them writes). Like
+// AllowTaskFiles it changes the approved queue in place. A wait that would close a circle is ErrConflict.
+func (s *Store) AddTaskDeps(ctx context.Context, actor string, task int64, keys []string) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		var queue int64
+		if err := tx.QueryRowContext(ctx, `SELECT queue FROM tasks WHERE id = ?`, task).Scan(&queue); errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("task %d: %w", task, ErrNotFound)
+		} else if err != nil {
+			return err
+		}
+		for _, key := range keys {
+			if err := addTaskDep(ctx, tx, queue, task, key); err != nil {
+				return err
+			}
+		}
+		_, err := AppendEvent(tx, actor, "task.waits_for", "task", fmt.Sprint(task), map[string]any{"tasks": keys})
+		return err
+	})
+}
+
+func addTaskDep(ctx context.Context, tx *sql.Tx, queue, task int64, key string) error {
+	var dep int64
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM tasks WHERE queue = ? AND task_key = ?`, queue, key).Scan(&dep); errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("task %s: %w", key, ErrNotFound)
+	} else if err != nil {
+		return err
+	}
+	var circle int
+	err := tx.QueryRowContext(ctx, `WITH RECURSIVE above(id) AS (
+		SELECT ? UNION SELECT d.depends_on FROM task_deps d JOIN above a ON d.task = a.id
+	) SELECT COUNT(*) FROM above WHERE id = ?`, dep, task).Scan(&circle)
+	if err != nil {
+		return err
+	}
+	if circle > 0 {
+		return fmt.Errorf("task %d cannot wait for %s, which waits for it: %w", task, key, ErrConflict)
+	}
+	_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO task_deps (task, depends_on) VALUES (?, ?)`, task, dep)
+	return err
+}

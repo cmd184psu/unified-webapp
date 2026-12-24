@@ -34,8 +34,8 @@ func parseFixture(role string, raw json.RawMessage) error {
 	case "acceptance":
 		_, err := Parse[AcceptanceOut](raw)
 		return err
-	case "resolver":
-		_, err := Parse[ResolverOut](raw)
+	case "judge":
+		_, err := Parse[JudgeOut](raw)
 		return err
 	case "merger":
 		_, err := Parse[MergerOut](raw)

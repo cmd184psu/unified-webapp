@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -511,9 +513,9 @@ func (e *Engine) workdir(ctx context.Context, st model.Stage, project string) (s
 			}
 		}
 	}
-	if isResolver(st) {
-		// The resolver reads the task's kept worktree: its last attempt is on disk.
-		if _, after := resolverTarget(st.PromptRef); after > 0 {
+	if isJudge(st) {
+		// The planner reads the failing task's own copy: its last try is on disk.
+		if _, after := judgeTarget(st.PromptRef); after > 0 {
 			if att, err := e.deps.Store.GetAttempt(ctx, after); err == nil && att.Worktree != "" {
 				if fi, err := os.Stat(att.Worktree); err == nil && fi.IsDir() {
 					return att.Worktree, nil
@@ -604,8 +606,8 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 		if isAcceptance(st) || isReleaseReview(st) {
 			return parseAcceptance(final)
 		}
-		if isResolver(st) {
-			return parseResolver(final)
+		if isJudge(st) {
+			return parseJudge(final)
 		}
 		raw, verdict, err := parseFinal(st.Role, final, deliberate)
 		if err == nil && st.Role == "compiler" {
@@ -872,7 +874,7 @@ func (e *Engine) reviewFiles(ctx context.Context, att model.Attempt, task model.
 			break
 		}
 	}
-	owned := e.otherTaskFiles(ctx, att, task)
+	owned := e.otherTaskFiles(ctx, task)
 	if len(owned) > 0 {
 		b.WriteString("\n\n## Owned by other tasks\n")
 		for _, p := range owned {
@@ -955,101 +957,34 @@ func (e *Engine) sizeOutlierFigure(ctx context.Context, att model.Attempt, task 
 	return fmt.Sprintf("\n\n## Size outlier\n\nThis task is a size outlier: it adds %d lines, over 3x the effort median (%d). What could be deleted? what could be deleted?\n", al, median)
 }
 
-// otherTaskFiles lists the files other tasks of this task's effort that have
-// not passed, for the reviewer's prompt. Ownership and status checks live
-// only in unpassedFileOwner (resolver.go); this renders exactly the paths that
-// function returns, dropping only files already in this task's own
-// files_touched (FR4, AC4). Errors just mean less context.
-func (e *Engine) otherTaskFiles(ctx context.Context, att model.Attempt, task model.Task) []string {
-	tk := task
-	if task.ID != 0 {
-		if got, err := e.deps.Store.GetTask(ctx, task.ID); err == nil {
-			tk = got
-		}
-	}
-	// Resolve the effort that owns this task by scanning projects, since a
-	// task only stores its queue id.
-	var ef model.Effort
-	projects, _ := e.deps.Store.ListProjects(ctx)
-	for _, p := range projects {
-		efforts, _ := e.deps.Store.ListEfforts(ctx, p.Slug)
-		for _, e2 := range efforts {
-			tasks, _ := e.deps.Store.ListTasks(ctx, e2.ID)
-			for _, t2 := range tasks {
-				if t2.ID == tk.ID {
-					ef = e2
-					break
-				}
-			}
-			if ef.ID != 0 {
-				break
-			}
-		}
-		if ef.ID != 0 {
-			break
-		}
-	}
-	if ef.ID == 0 {
+// otherTaskFiles lists the files that unfinished tasks of the same effort own, for the work reviewer: a
+// file this task also lists stays in its scope. An error just means less context.
+func (e *Engine) otherTaskFiles(ctx context.Context, task model.Task) []string {
+	_, ef, t, err := e.locateTask(ctx, task.ID)
+	if err != nil {
 		return nil
 	}
-	// Track the owned file for each task in this effort so the shared-path case
-	// keeps each file once even when several tasks list it (FR4, AC4).
 	tasks, err := e.deps.Store.ListTasks(ctx, ef.ID)
 	if err != nil {
 		return nil
 	}
-	ownedBy := map[string]string{}
+	status, err := e.TaskStatuses(ctx, ef.Project, ef.ID)
+	if err != nil {
+		return nil
+	}
+	var out []string
 	for _, o := range tasks {
-		if o.ID == tk.ID {
+		if o.ID == t.ID || status[o.Key] == model.StatusPassed {
 			continue
 		}
 		for _, f := range o.FilesTouched {
-			p := strings.TrimPrefix(strings.TrimSpace(f), "./")
-			if p == "" {
-				continue
-			}
-			if _, seen := ownedBy[p]; !seen {
-				ownedBy[p] = o.Key
+			f = path.Clean(strings.TrimSpace(f))
+			if !listsFile(t, f) && !slices.Contains(out, f) {
+				out = append(out, f)
 			}
 		}
 	}
-	if len(ownedBy) == 0 {
-		return nil
-	}
-	needed := make([]schema.NeededFile, 0, len(ownedBy))
-	for p := range ownedBy {
-		needed = append(needed, schema.NeededFile{Path: p})
-	}
-	var result []string
-	for {
-		owner, file, err := e.unpassedFileOwner(ctx, ef, tk, needed)
-		if err != nil {
-			return nil
-		}
-		if owner.ID == 0 || file == "" {
-			break
-		}
-		// A file in this task's own files_touched stays its review scope even when another
-		// unpassed task also lists it (FR4, AC4): leave it out of the answer.
-		own := false
-		for _, f := range tk.FilesTouched {
-			if strings.TrimPrefix(strings.TrimSpace(f), "./") == file {
-				own = true
-				break
-			}
-		}
-		if !own {
-			result = append(result, file)
-		}
-		var filtered []schema.NeededFile
-		for _, n := range needed {
-			if strings.TrimPrefix(strings.TrimSpace(n.Path), "./") != file {
-				filtered = append(filtered, n)
-			}
-		}
-		needed = filtered
-	}
-	return result
+	return out
 }
 
 // dependencyFiles lists the files the tasks this task depends on touch, for

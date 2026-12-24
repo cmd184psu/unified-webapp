@@ -135,7 +135,7 @@ func TestAcceptanceGapPreservedRetryMergesInheritedEdits(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return statuses[gap.Key] == model.StatusNeedsInput
+		return statuses[gap.Key] == model.StatusStuck
 	})
 	if err := c.eng.Retry(ctx, "test", gap.ID, false); err != nil {
 		t.Fatal(err)

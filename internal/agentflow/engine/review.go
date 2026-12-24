@@ -646,7 +646,7 @@ func reviewPanelSeats(stages []model.Stage) []model.Stage {
 	last := map[string]int{}
 	var order []string
 	for i, st := range stages {
-		if st.Role != "reviewer" || isMergeReview(st) || isAcceptance(st) || isResolver(st) {
+		if st.Role != "reviewer" || isMergeReview(st) || isAcceptance(st) || isJudge(st) {
 			continue
 		}
 		key := st.Model

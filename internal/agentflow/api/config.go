@@ -73,7 +73,7 @@ var portableSettings = []string{"max_attempts", "stuck_threshold", "max_infra_re
 	"job_per_account_limit", "job_node_limit", "job_build_limit"}
 
 // configRoles are the roles that have a global candidate list.
-var configRoles = []string{"planner", "architect", "critic", "compiler", "worker", "reviewer", "resolver", "merger", "coordinator"}
+var configRoles = []string{"planner", "architect", "critic", "compiler", "worker", "reviewer", "merger", "coordinator"}
 
 // exportConfig answers GET /api/config/export with the configuration as a download.
 func (a *API) exportConfig(w http.ResponseWriter, r *http.Request) {

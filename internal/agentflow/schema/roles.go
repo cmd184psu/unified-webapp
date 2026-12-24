@@ -416,52 +416,46 @@ func (m *MergerOut) Validate() error {
 	return nil
 }
 
-// ResolverOut is the resolver's decision on a stuck task (AF-13 3b): one way through, with
-// the evidence (file:line) it rests on.
-type ResolverOut struct {
-	// Decision is clarify, allow_files, override_finding, split or escalate.
-	Decision string   `json:"decision"`
-	Reason   string   `json:"reason"`
-	Evidence []string `json:"evidence"`
-	// Clarification amends the task's prompt (clarify), shown to the worker and the reviewer.
-	Clarification string `json:"clarification,omitempty"`
-	// Files are added to files_touched (allow_files).
-	Files []NeededFile `json:"files,omitempty"`
-	// Finding is the reviewer finding declared out of scope for this task (override_finding).
+// JudgeOut is the planner's answer about a task that keeps failing (T5): one of three, with the lines
+// it relies on. The engine checks the lines and applies the answer.
+type JudgeOut struct {
+	// Decision is rewrite, split or overrule.
+	Decision string  `json:"decision"`
+	Reason   string  `json:"reason"`
+	Quotes   []Quote `json:"quotes"`
+	// Prompt is the task's new text (rewrite).
+	Prompt string `json:"prompt,omitempty"`
+	// Finding is the review finding that does not count for this task (overrule).
 	Finding string `json:"finding,omitempty"`
-	// Tasks are new tasks taking part of this one (split); they run after it.
-	Tasks []CompileTask `json:"tasks,omitempty"`
+	// Tasks are the parts, done one after another before what is left of the task (split).
+	Tasks []SplitPart `json:"tasks,omitempty"`
 }
 
-func (r *ResolverOut) Validate() error {
-	if err := oneOf("decision", r.Decision, "clarify", "allow_files", "override_finding", "split", "escalate"); err != nil {
+// SplitPart is one part of a task that was split.
+type SplitPart struct {
+	Title        string   `json:"title"`
+	Prompt       string   `json:"prompt"`
+	Acceptance   []string `json:"acceptance"`
+	FilesTouched []string `json:"files_touched"`
+}
+
+// Quote is text copied word for word from a file, or from the part of the prompt File names.
+type Quote struct {
+	File string `json:"file"`
+	Text string `json:"text"`
+}
+
+func (j *JudgeOut) Validate() error {
+	if err := oneOf("decision", j.Decision, "rewrite", "split", "overrule"); err != nil {
 		return err
 	}
-	if err := nonEmpty("reason", r.Reason); err != nil {
+	if err := nonEmpty("reason", j.Reason); err != nil {
 		return err
 	}
-	if r.Decision != "escalate" {
-		if err := nonEmptyList("evidence", r.Evidence); err != nil {
-			return err
-		}
+	if len(j.Quotes) == 0 {
+		return bad("quotes", "at least one is needed")
 	}
-	switch r.Decision {
-	case "clarify":
-		return nonEmpty("clarification", r.Clarification)
-	case "allow_files":
-		if len(r.Files) == 0 {
-			return bad("files", "allow_files needs at least one file")
-		}
-		w := WorkerOut{Summary: "x", NeedsFiles: r.Files}
-		return w.Validate()
-	case "override_finding":
-		return nonEmpty("finding", r.Finding)
-	case "split":
-		if len(r.Tasks) == 0 {
-			return bad("tasks", "split needs at least one task")
-		}
-	}
-	return nil
+	return nil // what each decision needs with it is the engine's to check, with the task at hand
 }
 
 // CoordinatorOut is the coordinator's final message for one run (AF-19): what it
