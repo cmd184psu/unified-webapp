@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -138,19 +139,31 @@ func (e *Engine) finalCheckOver(ctx context.Context, c finalCheck) (bool, error)
 			continue
 		}
 		evs, err := e.effortEvents(ctx, c.ef.ID, a)
-		if err != nil || len(evs) > 0 {
-			return err == nil, err
+		if err != nil {
+			return false, err
 		}
+		if len(evs) == 0 {
+			continue
+		}
+		if a == eventAcceptanceSkipped {
+			return e.skipHolds(ctx, evs[len(evs)-1])
+		}
+		return true, nil
 	}
 	return false, nil
 }
 
-// finalCheckStages are the check's stages since the last round that found gaps, oldest first.
+// finalCheckStages are the check's stages since the last round that found gaps or was left out, oldest first.
 func (e *Engine) finalCheckStages(ctx context.Context, effort int64) ([]model.Stage, error) {
 	floor, err := e.eventFloor(ctx, effort, eventAcceptanceFound)
 	if err != nil {
 		return nil, err
 	}
+	skipped, err := e.eventFloor(ctx, effort, eventAcceptanceSkipped)
+	if err != nil {
+		return nil, err
+	}
+	floor = max(floor, skipped)
 	all, err := e.deps.Store.ListEffortStages(ctx, effort)
 	if err != nil {
 		return nil, err
@@ -196,8 +209,26 @@ func (e *Engine) askFinalCheck(ctx context.Context, c finalCheck, avoid string) 
 	return e.startEffortStageRef(ctx, c.proj, c.ef.ID, role, nil, avoid, acceptanceRef)
 }
 
+// skipFinalCheck leaves the check out and tells the owner so. Starting the build again makes it after all.
 func (e *Engine) skipFinalCheck(ctx context.Context, effort int64, reason string) (bool, error) {
-	return true, e.noteEffort(ctx, SystemActor, eventAcceptanceSkipped, effort, map[string]any{"reason": reason})
+	last, err := e.maxStageID(ctx, effort)
+	if err != nil {
+		return false, err
+	}
+	if err := e.warnOnce(ctx, effort, "The final check of the finished work was not made: "+reason+". Start the build again to have it made."); err != nil {
+		return false, err
+	}
+	return true, e.noteEffort(ctx, SystemActor, eventAcceptanceSkipped, effort, map[string]any{"reason": reason, "after_stage": last})
+}
+
+// skipHolds says whether a check that was left out stays left out: until the build is started again.
+func (e *Engine) skipHolds(ctx context.Context, skip store.Event) (bool, error) {
+	effort, err := strconv.ParseInt(skip.SubjectID, 10, 64)
+	if err != nil {
+		return false, err
+	}
+	run, err := e.deps.Store.LatestEffortEvent(ctx, effort, "run.start")
+	return run.ID < skip.ID, err
 }
 
 // finalCheckFailed repeats a check that could not run, and gives the check up after a few such runs. An

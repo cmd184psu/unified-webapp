@@ -285,9 +285,9 @@ type streamOut struct {
 }
 
 // usedUpRe is Claude saying the account's usage is spent until a reset: the five-hour
-// window ("session limit"), the weekly one, a model's own, or paid extra usage. That is not
+// window ("session limit" or "5-hour limit"), the weekly one, a model's own, or paid extra usage. That is not
 // a failed try: the engine rests Claude and asks again later.
-var usedUpRe = regexp.MustCompile(`(?i)(hit|reached) your ((session|weekly|monthly|spend|usage|opus|sonnet|haiku|fable|specified|api|channel's) )*(usage )?limits?\b|out of extra usage|usage limit reached`)
+var usedUpRe = regexp.MustCompile(`(?i)(hit|reached) your ((\d+-hour|session|weekly|monthly|spend|usage|opus|sonnet|haiku|fable|specified|api|channel's) )*(usage )?limits?\b|out of extra usage|usage limit reached`)
 
 // classify is ClassifyMessage with Claude's own wording for a spent account.
 func classify(msg string) runner.ErrClass {

@@ -35,7 +35,7 @@ func roleType(role string) (reflect.Type, bool) {
 		return reflect.TypeOf(ReviewOut{}), true
 	case "planner":
 		return reflect.TypeOf(PlanOut{}), true
-	case "plan_reviewer":
+	case "plan_reviewer", "second_reader":
 		return reflect.TypeOf(PlanReviewOut{}), true
 	case "reword":
 		return reflect.TypeOf(RewordOut{}), true

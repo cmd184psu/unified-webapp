@@ -144,6 +144,43 @@ func TestH31_ACheckThatCannotRunIsSkippedAndTheEffortCompletes(t *testing.T) {
 	}
 }
 
+// The owner sees that the check was left out, and starting the build again makes it after all.
+func TestASkippedFinalCheckIsShownAndMadeAfterANewStart(t *testing.T) {
+	ctx := context.Background()
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.frd()
+	c.script(1, reviewPass, nil)
+	c.fake.Script("reviewer", runner.Step{Reply: reviewBad}, runner.Step{Reply: reviewBad}, runner.Step{Reply: reviewBad}, runner.Step{Reply: reviewBad})
+	c.run()
+	c.waitComplete()
+	ef, err := c.st.GetEffort(ctx, c.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	warned, err := c.eng.effortEvents(ctx, c.effort, eventPlanWarn)
+	if err != nil || len(warned) != 1 || !strings.Contains(warned[0].DetailJSON, "final check") {
+		t.Fatalf("warnings = %+v, %v; want one that says the final check was not made", warned, err)
+	}
+	proj, err := c.st.GetProject(ctx, c.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done, err := c.eng.acceptance(ctx, proj, ef); err != nil || !done {
+		t.Fatalf("acceptance = %v, %v; want it left alone until the build is started again", done, err)
+	}
+	before := acceptStages(c)
+	c.fake.Script("reviewer", runner.Step{Reply: acceptOK})
+	if err := c.eng.noteEffort(ctx, SystemActor, "run.start", c.effort, map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := c.eng.acceptance(ctx, proj, ef); err != nil || done {
+		t.Fatalf("acceptance after a new start = %v, %v; want the check to run", done, err)
+	}
+	if n := acceptStages(c); n != before+1 {
+		t.Fatalf("acceptance checks = %d, want %d", n, before+1)
+	}
+}
+
 // Gaps left at the round limit are taken up again when the limit is raised, and
 // a later round supersedes them at the release gate.
 func TestH31_RaisingTheLimitTakesLeftoverGapsUpAgain(t *testing.T) {

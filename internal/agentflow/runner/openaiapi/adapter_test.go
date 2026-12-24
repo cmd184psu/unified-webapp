@@ -467,7 +467,6 @@ func TestErrorClasses(t *testing.T) {
 		{"forbidden", reply{403, `{"error":{"message":"nope"}}`}, runner.ErrCredentialRejected, ""},
 		{"server", reply{503, `upstream down`}, runner.ErrUnreachable, "upstream down"},
 		{"bad request", reply{400, `{"error":{"message":"unknown model"}}`}, runner.ErrCrash, "unknown model"},
-		{"context", text("partial", "length"), runner.ErrContext, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -487,6 +486,36 @@ func TestErrorClasses(t *testing.T) {
 				t.Error("error carries the key")
 			}
 		})
+	}
+}
+
+// A model that thinks in circles until its reply is cut off is asked once for its answer, in the same
+// session, so that what it has read and checked is not lost.
+func TestACutOffReplyIsAskedForTheAnswerOnce(t *testing.T) {
+	f := newFixture(t, toolCall("c1", "list", `{"path":"."}`), text("Now let's consider", "length"), text(`{"verdict":"pass"}`, "stop"))
+	res, err := f.a.Run(context.Background(), f.req("reviewer", "p"))
+	if err != nil || res.Final != `{"verdict":"pass"}` {
+		t.Fatalf("Final = %q, err = %v, want the answer", res.Final, err)
+	}
+	msgs := f.s.reqs[2]["messages"].([]any)
+	last := msgs[len(msgs)-1].(map[string]any)
+	if last["role"] != "user" || !strings.Contains(last["content"].(string), "cut off") {
+		t.Errorf("the last message = %v, want AF asking for the answer", last)
+	}
+	if got := len(f.toolMessages(2)); got != 1 {
+		t.Errorf("%d tool results in the request, want the one from before the cut", got)
+	}
+}
+
+func TestASecondCutOffReplyEndsTheRun(t *testing.T) {
+	f := newFixture(t, text("partial", "length"), text("partial", "length"), text("never asked for", "stop"))
+	res, err := f.a.Run(context.Background(), f.req("reviewer", "p"))
+	var re *runner.Error
+	if !errors.As(err, &re) || re.Class != runner.ErrContext || res.ErrClass != runner.ErrContext {
+		t.Fatalf("err = %v, class = %q, want %s", err, res.ErrClass, runner.ErrContext)
+	}
+	if len(f.s.reqs) != 2 {
+		t.Errorf("model calls = %d, want 2", len(f.s.reqs))
 	}
 }
 

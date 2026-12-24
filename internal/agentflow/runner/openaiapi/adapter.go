@@ -343,7 +343,11 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	return r.res, nil
 }
 
-// loop calls the model until it answers without tool calls.
+// answerNow is what a model is told when its reply was cut off, which is mostly one that thinks in circles.
+const answerNow = "Your last reply was cut off because it was too long, and nothing of it arrived. Do not check anything again. " +
+	"Go by what you have read and tested so far, and give your final answer now, in exactly the form the task asks for."
+
+// loop calls the model until it answers without tool calls. A reply that was cut off is asked for once more.
 func (r *run) loop(ctx context.Context, msgs *[]message, temp float64) (string, error) {
 	max := r.a.MaxTurns
 	if max <= 0 {
@@ -358,6 +362,7 @@ func (r *run) loop(ctx context.Context, msgs *[]message, temp float64) (string, 
 		url += "/chat/completions"
 	}
 	tools := r.a.toolsFor(r.req.Role)
+	asked := false // whether a cut-off reply has been answered with answerNow
 	for turn := 0; turn < max; turn++ {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -388,6 +393,11 @@ func (r *run) loop(ctx context.Context, msgs *[]message, temp float64) (string, 
 		}
 		r.emit("step_finish", map[string]any{"reason": ch.FinishReason, "tokens": resp.Usage.TotalTokens})
 		r.setState("idle", "between steps")
+		if ch.FinishReason == "length" && !asked {
+			asked = true
+			*msgs = append(*msgs, message{Role: "user", Content: str(answerNow)})
+			continue
+		}
 		if ch.FinishReason == "length" {
 			return "", &runner.Error{Class: runner.ErrContext, Tokens: resp.Usage.TotalTokens,
 				Msg: "the reply was cut off at the length limit (finish reason length)"}
