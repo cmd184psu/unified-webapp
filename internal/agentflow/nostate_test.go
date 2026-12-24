@@ -35,6 +35,8 @@ var stateWriters = map[string]string{
 	"build.go:ensureDataDirModuleBoundary":        "go.mod and .gitignore that keep the data directory out of the host Go module and out of project history",
 	"engine/repair.go:writeBaseCommit":            "<data>/tasks/<id>/base_commit of a task's own copy",
 	"engine/effort_prompt.go:writeStageFile":      "earlier-plan.md of a planner's stage: the plan it has to revise",
+	"engine/research.go:saveForReview":            "note.md and evidence.md of a verify stage: the note as it was checked and what stands at its places",
+	"engine/research.go:markClaims":               "the note in the task's own copy, with the marks its review lowered",
 	"engine/stageprompt.go:writePrompt":           "prompt.md of a stage",
 	"runner/seat/result.go:keepBlockedScreen":     "blocked-screen.txt in the stage dir: what a seat showed when it was given up",
 	"engine/effort_prompt.go:planJSON":            "the plan so far, inside the planner's prompt",
