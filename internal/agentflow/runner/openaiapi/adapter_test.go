@@ -183,6 +183,9 @@ func TestRunReturnsTheModelsAnswer(t *testing.T) {
 	if msgs[0].(map[string]any)["role"] != "system" || !strings.Contains(msgs[0].(map[string]any)["content"].(string), "ROLE PROMPT reviewer") {
 		t.Errorf("first message is not the role prompt: %v", msgs[0])
 	}
+	if !strings.Contains(msgs[0].(map[string]any)["content"].(string), "start in the project's folder") {
+		t.Errorf("the model is not told where it is: %v", msgs[0])
+	}
 	if msgs[1].(map[string]any)["content"] != "judge this" {
 		t.Errorf("second message is not the prompt file: %v", msgs[1])
 	}

@@ -164,6 +164,10 @@ func TestSeatbeltGitReadOnly(t *testing.T) {
 	if out, err := sbRun(t, f.sh("git status --short && git log --oneline -1")); err != nil {
 		t.Errorf("read-only git failed: %v %q", err, out)
 	}
+	// Apple's git keeps a cache outside the sandbox and prints an error on every call when it cannot.
+	if out, err := sbRun(t, f.sh("git --version 2>&1")); err != nil || strings.Contains(out, "cache file") {
+		t.Errorf("git complains in the sandbox: %v %q", err, out)
+	}
 	out, err := sbRun(t, f.sh("echo y > a.txt && git -c user.name=a -c user.email=a@b commit -qam m"))
 	if err == nil {
 		t.Errorf("commit succeeded inside the sandbox: %q", out)

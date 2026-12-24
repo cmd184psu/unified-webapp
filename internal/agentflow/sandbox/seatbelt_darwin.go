@@ -37,6 +37,17 @@ const sandboxExec = "/usr/bin/sandbox-exec"
 // darwinPath is PATH inside a macOS stage: Go, Homebrew and the system dirs.
 const darwinPath = "/usr/local/go/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
+// appleTools is the folder with Apple's real git and make, ready to go in front of PATH. The ones in /usr/bin only
+// start these, and print an error on every call in here because they cannot write their cache.
+func appleTools() string {
+	out, err := exec.Command("/usr/bin/xcode-select", "-p").Output()
+	dir := strings.TrimSpace(string(out))
+	if err != nil || dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "usr", "bin") + ":"
+}
+
 // homeSecrets are paths under the server user's HOME that a stage may never
 // read or write. Exact names; homeSecretRegex covers the key-file families.
 var homeSecrets = []string{
@@ -92,7 +103,7 @@ func hostCommand(ctx context.Context, spec Spec) (*exec.Cmd, error) {
 		binds = append(binds, src)
 	}
 
-	path := darwinPath
+	path := appleTools() + darwinPath
 	for _, d := range spec.PathDirs {
 		path += ":" + rw.apply(d)
 	}

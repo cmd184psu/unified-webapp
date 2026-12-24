@@ -312,7 +312,7 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 		}
 	}
 	if len(msgs) == 0 {
-		msgs = append(msgs, message{Role: "system", Content: str(system)})
+		msgs = append(msgs, message{Role: "system", Content: str(system + whereItIs)})
 	}
 	msgs = append(msgs, message{Role: "user", Content: str(string(prompt))})
 
@@ -342,6 +342,10 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	}
 	return r.res, nil
 }
+
+// whereItIs keeps a model from looking for the project: some start with cd /app and then search the whole disk.
+const whereItIs = "\n\nYour commands and paths already start in the project's folder. Use relative paths. " +
+	"Do not cd anywhere first, and do not search the disk for the project."
 
 // answerNow is what a model is told when its reply was cut off, which is mostly one that thinks in circles.
 const answerNow = "Your last reply was cut off because it was too long, and nothing of it arrived. Do not check anything again. " +
