@@ -5,6 +5,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"log"
 	"sync"
 
@@ -34,9 +35,9 @@ func (e *Engine) logAdvanceError(err error) {
 // blockFailedRelease turns an error from the final step of an effort whose
 // tasks are all done into a visible blocked release with the reason. Before this
 // a failing release step stalled the effort with nothing shown anywhere. The
-// release resumes by itself on the next pass once the cause is gone.
+// release resumes by itself on the next pass once the cause is gone. A busy computer is no failure.
 func (e *Engine) blockFailedRelease(ctx context.Context, p store.Project, ef model.Effort, cause error) {
-	if p.ReleaseBranch == "" {
+	if p.ReleaseBranch == "" || errors.Is(cause, errBusyComputer) {
 		return
 	}
 	set, err := e.deps.Store.EffectiveSettings(ctx, p.Slug)
