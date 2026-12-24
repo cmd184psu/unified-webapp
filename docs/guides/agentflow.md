@@ -1,10 +1,10 @@
 # agentflow
 
 AgentFlow is unified-webapp's orchestrator for coding models. You give it a git repository
-and a requirements document (FRD). Models plan the work, you approve the plan and the task
-queue, and models then implement each task in an isolated git worktree. The engine verifies
-and reviews every change and merges it into an integration branch. You merge that branch
-into your own, on your terms.
+and a requirements document (FRD). Two models read the requirements and ask you about what is
+unclear. Once you agree to them, AgentFlow plans the work, has the plan reviewed, and builds it:
+models write each task in a git worktree of its own, and the engine checks, reviews and merges
+every change. The finished work goes into the branch you choose, or waits for you to merge it.
 
 It is a local, single-user tool.
 
@@ -510,27 +510,33 @@ keeps going. Act on a halted task from the Board:
 
 Retry and override only work on halted tasks.
 
-### 5. Finish: merge it yourself
+### 5. Finish
 
-When every task is done the effort is **complete**. Its integration branch is
-`agentflow/effort-<id>` (task branches are `agentflow-task/<effort>/<task>`). AgentFlow
-never pushes or merges into your branch. The UI and
-`GET /api/projects/{slug}/efforts/{id}/git-commands` give you commands to review and merge,
-roughly:
+When every task is done, AgentFlow checks the finished work against the requirements. Tests the plan
+named that are missing, and gaps the check finds, become new tasks. Then the effort is merged.
 
-```
-cd '/path/to/repo'
-git log --oneline 'main'..'agentflow/effort-1'
-git switch 'main'
-git merge --no-ff 'agentflow/effort-1'
-git push origin 'main'
-```
+**With a release branch.** Set the project's `release_branch`, for example `dev`. `main` and `master`
+are refused: merging there stays yours. AgentFlow then:
 
-The same response carries what is being merged, so you can review it before you run
-anything: `branch` (the integration branch), `base` (the short sha the effort started from),
-`commits` (`[{sha, subject}]` for base..branch, oldest first), `diffstat` (the
-`git diff --stat` text) and `files` (the number of changed files). Tool state (`.omc`,
-`.claude`) is left out of the diffstat. Read the log first. Run the commands yourself.
+1. brings the release branch up to date from `publish_remote`, if one is set;
+2. merges the effort into a copy, runs the project's checks on exactly that result, and has it
+   reviewed by a model that wrote none of it;
+3. moves the release branch forward, and pushes it if `publish_remote` is set (never forced);
+4. deletes the effort's own branches once everything on them is in the release branch.
+   `keep_merged_branches` turns this off. Branches AgentFlow did not make are never deleted.
+
+`publish_remote` is the name of a remote in the repository (`origin`), never an address. A clash with
+the remote, or edited files in a checkout of the release branch, stops the merge with a reason, and it
+goes on by itself once that is solved. An effort with tasks you overrode waits until you accept them:
+`POST /api/projects/{slug}/efforts/{id}/release/accept-overrides` with a reason.
+
+To continue a branch that already exists, call
+`POST /api/projects/{slug}/efforts/{id}/adopt-branch` with `{"branch": "feature/audio", "remote": "origin"}`
+before the effort has started.
+
+**Without a release branch** nothing of yours is touched. The effort's branch is `agentflow/effort-<id>`,
+and `GET /api/projects/{slug}/efforts/{id}/git-commands` gives you the commands to look at it and merge
+it, with the commits, the number of files and the diffstat.
 
 ---
 
@@ -601,9 +607,10 @@ It seeds a temporary store with 40 projects, 40 running efforts, 4000 tasks, 400
 
 ## What agentflow never does
 
-- **Push.** There is no push code path. You get commands as text.
-- **Edit your checked-out branch or main working tree.** All changes happen on `agentflow/`
-  and `agentflow-task/` branches in worktrees under `data_dir`.
+- **Push anything but the release branch**, and that only when you set `publish_remote`. It never
+  forces a push, and it never merges into `main` or `master`.
+- **Edit your files in place.** All changes happen on `agentflow/` and `agentflow-task/` branches in
+  worktrees under `data_dir`. Only a finished effort moves the release branch.
 - **Store state in your repository.** No dotfiles, no JSON, nothing committed except the
   work itself on agentflow branches.
 - **Run model-written commands outside the sandbox.** Models run in bwrap with no SSH
@@ -611,7 +618,6 @@ It seeds a temporary store with 40 projects, 40 running efforts, 4000 tasks, 400
 - **Run unverified feedback commands.** Verification commands come only from your project
   settings or file-based detection. A model can propose nothing executable that the engine
   will run.
-- **Start a run by itself.** Every project is stopped after every restart.
 
 ---
 

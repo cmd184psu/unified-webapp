@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -311,11 +312,17 @@ func followUpTasksKeyed(prefix string, round int, gaps []schema.Gap) []model.Tas
 	return defs
 }
 
-// infraRun counts the infrastructure failures that end the run of stages.
+// waitedOutcomes end a stage that only waited: for an account, a seat, or a restart of AF.
+var waitedOutcomes = []string{
+	OutcomeInfraRateLimit, OutcomeInfraUsageTapped, OutcomeInfraCredential, OutcomeInfraSeatBusy, OutcomeInfraSeatInUse,
+	OutcomeInfraCancel, OutcomeInfraLost, OutcomeInfraRerouted,
+}
+
+// infraRun counts the infrastructure failures that end the run of stages, without the ones that only waited.
 func infraRun(stages []model.Stage) int {
 	n := 0
 	for i := len(stages) - 1; i >= 0 && IsInfra(stages[i].Outcome); i-- {
-		if stages[i].Outcome != OutcomeInfraCredential && stages[i].Outcome != OutcomeInfraUsageTapped {
+		if !slices.Contains(waitedOutcomes, stages[i].Outcome) {
 			n++
 		}
 	}
