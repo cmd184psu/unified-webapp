@@ -2,8 +2,6 @@ package engine
 
 import (
 	"context"
-	"errors"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -53,51 +51,6 @@ func TestTaskNeedMatchesWhatWasMeasured(t *testing.T) {
 	}
 	if p := QueueContextProblems([]model.TaskDef{three}, nil); len(p) != 0 {
 		t.Errorf("with no known window nothing is flagged: %v", p)
-	}
-}
-
-// H15: a compiled task that writes more than the largest worker window can
-// hold is sent back to the compiler with the numbers, and the second queue is
-// taken. The windows here are the floor, because no window is configured.
-func TestH15_QueueWithATaskTooBigForEveryWindowIsRetried(t *testing.T) {
-	f := newPlanFix(t, false)
-	f.standardPool()
-	f.candidates("global", "", "worker", "gpu/m1")
-	f.frdNaming("/api/hello")
-	f.approvedPlan()
-	big := strings.Replace(compileWithPath, `"files_touched":["api.go"]`, `"files_touched":["page.html","style.css"]`, 1)
-	f.fake.Script("compiler", runner.Step{Reply: big}, runner.Step{Reply: compileWithPath})
-	f.startEngine()
-	if err := f.eng.Compile(context.Background(), "alice", f.effort); err != nil {
-		t.Fatal(err)
-	}
-	f.waitStatus(model.EffortQueueDraft)
-	calls := f.fake.CallsFor("compiler")
-	if len(calls) != 2 {
-		t.Fatalf("compiler calls = %d, want the compile and one retry", len(calls))
-	}
-	if !strings.Contains(calls[1].Prompt, "Fix these") || !strings.Contains(calls[1].Prompt, "task T001 needs about") || !strings.Contains(calls[1].Prompt, "split it") {
-		t.Fatalf("retry prompt does not ask for a split:\n%s", calls[1].Prompt)
-	}
-}
-
-// H15: a window the owner set, or a larger one, takes the same queue as is.
-func TestH15_ALargerWindowTakesTheSameQueue(t *testing.T) {
-	f := newPlanFix(t, false)
-	f.standardPool()
-	f.candidates("global", "", "worker", "gpu/m1")
-	f.frdNaming("/api/hello")
-	f.approvedPlan()
-	f.setWindows(65536)
-	big := strings.Replace(compileWithPath, `"files_touched":["api.go"]`, `"files_touched":["page.html","style.css"]`, 1)
-	f.fake.Script("compiler", runner.Step{Reply: big})
-	f.startEngine()
-	if err := f.eng.Compile(context.Background(), "alice", f.effort); err != nil {
-		t.Fatal(err)
-	}
-	f.waitStatus(model.EffortQueueDraft)
-	if n := len(f.fake.CallsFor("compiler")); n != 1 {
-		t.Fatalf("compiler calls = %d, want 1", n)
 	}
 }
 
@@ -190,71 +143,6 @@ func TestH15_DispatchPassesOverAWindowTooSmall(t *testing.T) {
 	}
 }
 
-// A retry after a failure never goes back to the model that just failed while
-// another is eligible. Before this, a retry avoided the backend, and a backend
-// serving five models (opencode's free ones) had nothing else to try, so the
-// same model crashed five times and planning halted.
-func TestRetryGoesToAnotherModelOnTheSameBackend(t *testing.T) {
-	f := newPlanFix(t, false)
-	f.addBackend("free", 2, false, false, "m1", "m2", "m3")
-	f.candidates("global", "", "planner", "free/m1", "free/m2", "free/m3")
-	f.candidates("global", "", "architect", "free/m2", "free/m3")
-	f.candidates("global", "", "critic", "free/m3")
-	f.candidates("global", "", "compiler", "free/m1", "free/m2", "free/m3")
-	f.approvedPlan()
-	f.fake.Script("compiler",
-		runner.Step{ErrClass: runner.ErrCrash, Err: errors.New("Unexpected server error")},
-		runner.Step{Reply: compileClean})
-	f.startEngine()
-	if err := f.eng.Compile(context.Background(), "alice", f.effort); err != nil {
-		t.Fatal(err)
-	}
-	f.waitStatus(model.EffortQueueDraft)
-	calls := f.fake.CallsFor("compiler")
-	if len(calls) != 2 {
-		t.Fatalf("compiler calls = %d, want the crash and one retry", len(calls))
-	}
-	if a, b := calls[0].Request.Model, calls[1].Request.Model; a == b {
-		t.Fatalf("the retry used the model that crashed (%s)", a)
-	}
-}
-
-// A queue that fails the requirement check is recompiled by another model, and
-// a third try is allowed.
-func TestQueueProblemRetryUsesAnotherModelAndAThirdTry(t *testing.T) {
-	f := newPlanFix(t, false)
-	f.addBackend("free", 2, false, false, "m1", "m2", "m3")
-	f.candidates("global", "", "planner", "free/m1")
-	f.candidates("global", "", "architect", "free/m2")
-	f.candidates("global", "", "critic", "free/m3")
-	f.candidates("global", "", "compiler", "free/m1", "free/m2", "free/m3")
-	f.candidates("global", "", "worker", "free/m1")
-	f.frdNaming("/api/hello")
-	f.approvedPlan()
-	f.fake.Script("compiler",
-		runner.Step{Reply: compileClean}, runner.Step{Reply: compileClean}, runner.Step{Reply: compileWithPath})
-	f.startEngine()
-	if err := f.eng.Compile(context.Background(), "alice", f.effort); err != nil {
-		t.Fatal(err)
-	}
-	f.waitStatus(model.EffortQueueDraft)
-	calls := f.fake.CallsFor("compiler")
-	if len(calls) != 3 {
-		t.Fatalf("compiler calls = %d, want 3", len(calls))
-	}
-	if calls[0].Request.Model == calls[1].Request.Model || calls[1].Request.Model == calls[2].Request.Model {
-		t.Fatalf("a retry reused the previous model: %s, %s, %s", calls[0].Request.Model, calls[1].Request.Model, calls[2].Request.Model)
-	}
-	// The retry is handed the queue it must fix, not only the list of faults.
-	raw, err := os.ReadFile(calls[1].Request.PromptPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(raw), "The queue so far") || !strings.Contains(string(raw), "/api/hello") {
-		t.Fatalf("the retry prompt lacks the earlier queue and the missing string:\n%s", raw)
-	}
-}
-
 // H15e: a model Extend windows marked as too big for its host's memory budget
 // is passed over while another can take the task.
 func TestH15e_DispatchPassesOverAModelTooBigForItsHost(t *testing.T) {
@@ -269,40 +157,6 @@ func TestH15e_DispatchPassesOverAModelTooBigForItsHost(t *testing.T) {
 	h.startRun("alpha")
 	if got := h.workerModelDispatched(); got != "ok" {
 		t.Fatalf("the worker was %q, want ok: huge does not fit its host", got)
-	}
-}
-
-// A crash or timeout on a retry does not use up one of the tries meant for wrong
-// answers, and the retry after it keeps away from every model already tried.
-// Before this, a timeout on the second model sent the compile back to the first
-// (which had already failed) as the last try, and the effort halted.
-func TestCompileRetryAfterACrashKeepsAwayFromEveryTriedModel(t *testing.T) {
-	f := newPlanFix(t, false)
-	f.addBackend("free", 2, false, false, "m1", "m2", "m3")
-	f.candidates("global", "", "planner", "free/m1")
-	f.candidates("global", "", "architect", "free/m2")
-	f.candidates("global", "", "critic", "free/m3")
-	f.candidates("global", "", "compiler", "free/m1", "free/m2", "free/m3")
-	f.candidates("global", "", "worker", "free/m1")
-	f.frdNaming("/api/hello")
-	f.approvedPlan()
-	f.fake.Script("compiler",
-		runner.Step{Reply: compileClean},
-		runner.Step{ErrClass: runner.ErrCrash, Err: errors.New("Unexpected server error")},
-		runner.Step{Reply: compileClean},
-		runner.Step{Reply: compileWithPath})
-	f.startEngine()
-	if err := f.eng.Compile(context.Background(), "alice", f.effort); err != nil {
-		t.Fatal(err)
-	}
-	f.waitStatus(model.EffortQueueDraft)
-	calls := f.fake.CallsFor("compiler")
-	if len(calls) != 4 {
-		t.Fatalf("compiler calls = %d, want 4", len(calls))
-	}
-	m := func(i int) string { return calls[i].Request.Model }
-	if m(0) == m(1) || m(1) == m(2) || m(0) == m(2) {
-		t.Fatalf("a retry went back to a model already tried: %s, %s, %s", m(0), m(1), m(2))
 	}
 }
 

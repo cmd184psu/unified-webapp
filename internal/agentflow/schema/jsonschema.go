@@ -35,10 +35,10 @@ func roleType(role string) (reflect.Type, bool) {
 		return reflect.TypeOf(ReviewOut{}), true
 	case "planner":
 		return reflect.TypeOf(PlanOut{}), true
-	case "architect", "critic":
+	case "plan_reviewer":
 		return reflect.TypeOf(PlanReviewOut{}), true
-	case "compiler":
-		return reflect.TypeOf(CompileOut{}), true
+	case "reword":
+		return reflect.TypeOf(RewordOut{}), true
 	case "drafter":
 		return reflect.TypeOf(FRDDraft{}), true
 	case "acceptance":
@@ -63,24 +63,28 @@ func requiredOverride(t reflect.Type) map[string]bool {
 		return strSet("summary", "verdict")
 	case reflect.TypeOf(Issue{}):
 		return strSet("description", "severity")
-	case reflect.TypeOf(PlanOption{}):
-		return strSet("name", "description")
-	case reflect.TypeOf(PlanPhase{}):
-		return strSet("id", "name", "tasks_description")
-	case reflect.TypeOf(ADR{}):
-		return strSet("decision", "drivers", "alternatives", "why", "consequences", "followups")
 	case reflect.TypeOf(NeededFile{}):
 		return strSet("path", "reason")
 	case reflect.TypeOf(Gap{}):
 		return strSet("requirement", "evidence", "problem", "fix")
 	case reflect.TypeOf(PlanOut{}):
-		return strSet("principles", "drivers", "options", "phases", "adr")
+		return strSet()
+	case reflect.TypeOf(PlanQuestion{}):
+		return strSet("kind", "problem", "changes")
+	case reflect.TypeOf(model.QuotedLine{}), reflect.TypeOf(model.LineChange{}):
+		return strSet("requirement", "text")
+	case reflect.TypeOf(PlanTask{}):
+		return strSet("id", "title", "prompt", "files_touched")
+	case reflect.TypeOf(PlanRename{}):
+		return strSet()
+	case reflect.TypeOf(PlanTest{}):
+		return strSet("requirement", "task", "shows")
 	case reflect.TypeOf(PlanReviewOut{}):
-		return strSet("verdict")
-	case reflect.TypeOf(CompileOut{}):
-		return strSet("tasks")
-	case reflect.TypeOf(CompileTask{}):
-		return strSet("id", "phase", "title", "prompt", "acceptance", "files_touched")
+		return strSet()
+	case reflect.TypeOf(PlanIssue{}):
+		return strSet("requirement", "quote", "problem")
+	case reflect.TypeOf(RewordOut{}):
+		return strSet("changes")
 	case reflect.TypeOf(FRDDraft{}):
 		return strSet()
 	case reflect.TypeOf(FRDSplit{}):

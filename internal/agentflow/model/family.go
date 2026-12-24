@@ -58,7 +58,7 @@ func (f Families) ReviewIndependence(workerBackend, workerModel, reviewerBackend
 // IsPlanningRole is a role whose output every later stage builds on.
 func IsPlanningRole(role string) bool {
 	switch role {
-	case "planner", "architect", "critic", "compiler":
+	case "planner", "plan_reviewer":
 		return true
 	}
 	return false

@@ -15,13 +15,10 @@ import (
 // approvals and lands in draft.
 func TestAF15_ParkBacklogAndBundleRoundTrip(t *testing.T) {
 	f := newFlow(t, envOpt{})
-	f.planAndCompile()
-	f.ok("POST", f.base+"/frd/approve", map[string]any{"revision": 1}, http.StatusOK)
+	f.planned()
 	for _, slug := range []string{"p2", "p3"} {
 		f.ok("POST", "/api/projects", map[string]any{"slug": slug, "repo_path": repo(t)}, http.StatusCreated)
 	}
-	q := decode[struct{ Hash string }](t, f.ok("GET", f.base+"/queue", nil, http.StatusOK))
-	f.ok("POST", f.base+"/queue/approve", map[string]any{"hash": q.Hash}, http.StatusOK)
 
 	ev := decode[EffortView](t, f.ok("POST", f.base+"/park", map[string]any{"priority": 7, "start_condition": "branch main contains HEAD"}, http.StatusOK))
 	if ev.Status != model.EffortReady || ev.Priority != 7 || ev.StartCondition == "" {

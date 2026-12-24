@@ -21,18 +21,6 @@ func TestLoadWithNoFilesOnDisk(t *testing.T) {
 	}
 }
 
-func TestCompilerPromptHasNoVerifyField(t *testing.T) {
-	s, _ := Load("compiler")
-	if strings.Contains(strings.ToLower(s), "verify") {
-		t.Fatal("compiler prompt must not mention a verify field")
-	}
-	for _, pitfall := range []string{"grep", "curl", "pytest", "&&", "||"} {
-		if strings.Contains(s, pitfall) {
-			t.Fatalf("compiler prompt still carries shell-pitfall text %q", pitfall)
-		}
-	}
-}
-
 func TestEmbeddedMatchesDirectory(t *testing.T) {
 	ents, err := os.ReadDir(".")
 	if err != nil {
@@ -88,26 +76,6 @@ func TestParityRulesArePresent(t *testing.T) {
 	}
 }
 
-// The compiler must not chain every task: independent tasks run side by side.
-func TestCompilerDoesNotChainEverything(t *testing.T) {
-	s, err := Load("compiler")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(s, "side by side") || strings.Contains(s, "Use sequential dependencies") {
-		t.Fatal("the compiler prompt must ask for dependencies only where needed, not a chain")
-	}
-}
-
-func TestPlanReviewersDoNotFileMissingBehaviorAsADefect(t *testing.T) {
-	for _, role := range []string{"critic", "architect"} {
-		s, err := Load(role)
-		if err != nil || !strings.Contains(s, "Never file an issue because the current code lacks the behavior") {
-			t.Fatalf("%s prompt must say that missing behavior is the work, not a defect: %v", role, err)
-		}
-	}
-}
-
 // standards.md carries the twenty rules of D0; it must exist and contain all of them.
 // A missing or incomplete standards document fails this test.
 func TestStandardsDocumentHasTwentyRules(t *testing.T) {
@@ -129,25 +97,26 @@ func TestStandardsDocumentHasTwentyRules(t *testing.T) {
 // The regression qualifier is only for real bug fixes, and red/green proof
 // wording belongs in the engine, not in an FRD.
 func TestRegressionQualifierIsReservedForBugFixes(t *testing.T) {
-	for _, role := range []string{"compiler", "planner", "worker"} {
+	for role, phrase := range map[string]string{
+		"planner": "For a mistake in existing Go code that must be fixed",
+		"worker":  "real bug fix",
+	} {
 		s, err := Load(role)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(s, "real bug fix") {
+		if !strings.Contains(s, phrase) {
 			t.Fatalf("%s prompt must reserve [regression:go] for a real bug fix", role)
 		}
 	}
-	for _, role := range []string{"compiler", "planner", "drafter"} {
-		s, err := Load(role)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(strings.ToLower(s), "red/green") || !strings.Contains(s, "FRD") {
-			t.Fatalf("%s prompt must keep red/green wording out of FRDs", role)
-		}
+	s, err := Load("drafter")
+	if err != nil {
+		t.Fatal(err)
 	}
-	s, err := Load("worker")
+	if !strings.Contains(strings.ToLower(s), "red/green") || !strings.Contains(s, "FRD") {
+		t.Fatal("the drafter prompt must keep red/green wording out of FRDs")
+	}
+	s, err = Load("worker")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,25 +134,5 @@ func TestNoSynonymsRulePresent(t *testing.T) {
 		if !strings.Contains(s, "Never add a second name for something that already exists") {
 			t.Fatalf("%s prompt lacks the no-synonyms rule", role)
 		}
-	}
-}
-
-func TestCompilerHasRenameRule(t *testing.T) {
-	s, err := Load("compiler")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(s, "A rename or a signature change goes in ONE task together with every file that uses it") {
-		t.Fatal("the compiler prompt lacks the rename and signature change rule")
-	}
-}
-
-func TestCompilerNamesTheTestsInAcceptance(t *testing.T) {
-	s, err := Load("compiler")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(s, "name the tests the runner will run for the task, by file and test function") {
-		t.Fatal("the compiler prompt does not ask for acceptance criteria that name the tests the runner runs")
 	}
 }

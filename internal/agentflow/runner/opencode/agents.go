@@ -29,7 +29,7 @@ import (
 var agentFS embed.FS
 
 // Roles are the agent roles agentflow ships definitions for (OA1).
-var Roles = []string{"worker", "reviewer", "planner", "architect", "critic", "compiler", "cleanup", "merger", "coordinator"}
+var Roles = []string{"worker", "reviewer", "planner", "plan_reviewer", "cleanup", "merger", "coordinator"}
 
 // AgentName is the opencode agent name for a role. The adapter selects it with
 // --agent in B7.
@@ -201,10 +201,10 @@ type agentDef struct {
 
 // temperatureFor is the sampling temperature of a role: the stages that must
 // reproduce the request's exact strings or follow a schema run coolest, the
-// planners a little warmer so a revision can differ from the plan it revises.
+// planner a little warmer so a revision can differ from the plan it revises.
 func temperatureFor(role string) float64 {
 	switch role {
-	case "planner", "architect":
+	case "planner":
 		return 0.4
 	}
 	return 0.2

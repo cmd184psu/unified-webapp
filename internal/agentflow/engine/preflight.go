@@ -30,7 +30,7 @@ type PreflightView struct {
 }
 
 // preflightRoles are the roles a run needs, in pipeline order.
-var preflightRoles = []string{"planner", "architect", "critic", "compiler", "worker", "reviewer"}
+var preflightRoles = []string{"planner", "plan_reviewer", "worker", "reviewer"}
 
 // preflightFresh is how recent a passed check must be to count as checked.
 const preflightFresh = 24 * time.Hour

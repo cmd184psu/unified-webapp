@@ -67,11 +67,10 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 
 	fake := runner.NewFake()
 	// The planner role also serves the FRD drafter: draft, polish and split come
-	// first, then the plan.
-	fake.Script("planner", runner.Step{Reply: walkDraft}, runner.Step{Reply: walkDraft}, runner.Step{Reply: walkSplit}, runner.Step{Reply: e2ePlan})
-	fake.Script("architect", runner.Step{Reply: e2eApprove})
-	fake.Script("critic", runner.Step{Reply: e2eApprove})
-	fake.Script("compiler", runner.Step{Reply: e2eCompile}, runner.Step{Reply: e2eCompile}) // approve compiles, then a recompile
+	// first, then a question about the requirements, then the plan.
+	fake.Script("planner", runner.Step{Reply: walkDraft}, runner.Step{Reply: walkDraft}, runner.Step{Reply: walkSplit})
+	scriptQuestions(fake, 1)
+	fake.Script("planner", runner.Step{Reply: e2ePlan})
 	for i := 0; i < 3; i++ {
 		fake.Script("worker", runner.Step{Reply: e2eWorker, Edit: func(r runner.Request) error {
 			name := filepath.Base(r.Workdir)
@@ -81,6 +80,7 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	}
 	cfg := config.AgentflowConfig{StaticDir: t.TempDir(), DataDir: filepath.Join(t.TempDir(), "af"), SSEMaxSubscribers: 8}
 	e := newE2E(t, cfg, fake)
+	fake.Script("plan_reviewer", runner.Step{Reply: e2eApprove})
 	srv := httptest.NewServer(e.api)
 	t.Cleanup(srv.Close)
 
@@ -165,11 +165,11 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	if out := ok("POST", "/api/candidates/append", appendWorker, 200); !strings.Contains(string(out), `"added":["worker"]`) {
 		t.Fatalf("append global worker: %s", out)
 	}
-	for role, m := range map[string]string{"planner": "m1", "architect": "m2", "critic": "m3", "compiler": "m1", "worker": "m1", "reviewer": "m2"} {
+	for role, m := range map[string]string{"planner": "m1", "plan_reviewer": "m3", "worker": "m1", "reviewer": "m2"} {
 		ok("PUT", "/api/candidates/"+role, `{"candidates":[{"backend":"gpu","model":"`+m+`"}]}`, 200)
 	}
 	ok("GET", "/api/candidates", "", 200)
-	ok("POST", "/api/candidates/append", `{"backend":"gpu","model":"m1","roles":["critic","worker"]}`, 200)
+	ok("POST", "/api/candidates/append", `{"backend":"gpu","model":"m1","roles":["plan_reviewer","worker"]}`, 200)
 	ok("GET", "/api/stats/models", "", 200)
 	ok("POST", "/api/strikes/clear", `{"backend":"gpu","model":"m1","role":"worker"}`, 204)
 	ok("GET", "/api/strikes", "", 200)
@@ -268,6 +268,7 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("POST", "/api/efforts/"+id+"/review-dry-spell", `{"action":"hold"}`, 200)
 	ok("POST", base+"/review-dry-spell", `{"action":"bogus"}`, 400)
 	ok("PATCH", base, `{"deliberate":false}`, 200)
+	ok("PUT", base+"/frd/text", `{"text":"# Walk\n\n## 1. Files\n\n1. Every file holds its task name.\n"}`, 200)
 	ok("PUT", base+"/frd", `{"id":"FRD-W","title":"walk","objective":"o","requirements":[{"id":"R1","description":"d"}],"acceptance_criteria":[{"id":"AC1","criterion":"c"}]}`, 200)
 	ok("GET", base+"/frd", "", 200)
 	// FRD automation: draft, polish, split into two parts, size.
@@ -298,33 +299,32 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 		t.Fatalf("parts: %s", out)
 	}
 	ok("POST", base+"/frd/parts/2/start", ``, 409) // this effort is still active
+	// The work goes to a backend that is switched off, so that the build starts and writes nothing yet.
+	ok("PUT", "/api/candidates/worker", `{"candidates":[{"backend":"spare","model":"m1"}]}`, 200)
+	ok("POST", "/api/backends/spare/retire", ``, 200)
 	ok("POST", base+"/frd/approve", ``, 200)
 	ok("GET", base+"/frd/revisions", "", 200)
 	ok("GET", base+"/frd/revisions/1", "", 200)
 	ok("GET", "/api/efforts/"+id+"/frd/export", "", 200)
-	ok("POST", base+"/plan/generate", ``, 202)
-	e.waitEffort("demo", ef.ID, model.EffortPlanReady)
+	question := strconv.FormatInt(e.openQuestion(base, 1), 10)
+	ok("GET", base+"/questions", "", 200)
+	ok("POST", base+"/questions/"+question+"/answer", `{}`, 400)
+	ok("POST", base+"/questions/"+question+"/answer", `{"accept":true}`, 200)
+	e.waitRunning("demo")
+	ok("POST", "/api/projects/demo/run/stop", ``, 200)
+	ok("PUT", "/api/candidates/worker", `{"candidates":[{"backend":"gpu","model":"m1"}]}`, 200)
+	ok("POST", "/api/backends/spare/enable", ``, 200)
+	ok("POST", base+"/plan/generate", ``, 409) // it is planned
 	ok("GET", base+"/plan", "", 200)
-	ok("GET", base+"/plan/rounds", "", 200)
 	ok("GET", base+"/plan/revisions", "", 200)
 	ok("GET", base+"/plan/revisions/1", "", 200)
 	ok("GET", "/api/efforts/"+id+"/plan/export", "", 200)
-	var pl json.RawMessage
-	var planDoc struct {
-		Plan json.RawMessage `json:"plan"`
-	}
-	if err := json.Unmarshal(ok("GET", base+"/plan", "", 200), &planDoc); err == nil && len(planDoc.Plan) > 0 {
-		pl = planDoc.Plan
-	}
-	if pl != nil {
-		ok("PUT", base+"/plan", string(pl), 0)
-	} else {
-		ok("PUT", base+"/plan", e2ePlan, 0)
-	}
-	ok("POST", base+"/plan/approve", ``, 0)
-	e.waitEffort("demo", ef.ID, model.EffortQueueDraft) // approval started the compile
-	ok("POST", base+"/compile", ``, 202)                // recompile
-	e.waitEffort("demo", ef.ID, model.EffortQueueDraft)
+	// Service hold (AF-10): nothing new starts while it is on, and a run/start is refused.
+	ok("POST", "/api/service/hold", `{"reason":"walking the API"}`, 200)
+	ok("POST", "/api/service/hold", `{}`, 400) // a reason is required
+	ok("GET", "/api/service/hold", "", 200)
+	ok("POST", "/api/projects/demo/run/start", ``, 409) // the hold refuses it
+	ok("DELETE", "/api/service/hold", "", 200)
 	ok("GET", base+"/tasks", "", 200)
 	var tk struct {
 		ID           int64    `json:"id"`
@@ -344,8 +344,8 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	edit, _ := json.Marshal(map[string]any{"key": tk.Key, "phase": tk.Phase, "title": tk.Title, "prompt": tk.Prompt,
 		"acceptance": tk.Acceptance, "files_touched": tk.FilesTouched, "depends_on": tk.DependsOn})
 	ok("PUT", base+"/tasks/T001", string(edit), 200)
-	ok("PUT", base+"/tasks/T001?approve=true", string(edit), 200) // a draft queue stays a draft
-	ok("POST", base+"/tasks/T001/retry", `{"clean":false}`, 409)  // not halted
+	ok("PUT", base+"/tasks/T001?approve=true", string(edit), 200)     // a draft queue stays a draft
+	ok("POST", base+"/tasks/T001/retry", `{"clean":false}`, 409)      // not halted
 	ok("POST", base+"/tasks/T001/allow-files", `{}`, 409)             // not waiting for files
 	ok("POST", base+"/tasks/T001/override", `{"reason":"walk"}`, 409) // not halted
 	ok("POST", base+"/tasks/T001/accept-without-review", ``, 400)
@@ -377,14 +377,6 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 		cancel()
 	}
 
-	// Service hold (AF-10): nothing new starts while it is set, a run/start is
-	// refused, and lifting it starts again the projects it paused.
-	ok("POST", "/api/service/hold", `{"reason":"walking the API"}`, 200)
-	ok("POST", "/api/projects/demo/run/start", ``, 409) // the hold refuses it
-	ok("POST", "/api/service/hold", `{}`, 400)          // a reason is required
-	ok("GET", "/api/service/hold", "", 200)
-	ok("DELETE", "/api/service/hold", "", 200)
-
 	// Service restart: nothing is running, so the restart ends the process at once
 	// (here a counter); a second request is refused and the pending one can be cancelled.
 	ok("GET", "/api/service/restart", "", 200)
@@ -396,6 +388,13 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	}
 	ok("POST", "/api/service/restart", ``, 409)
 	ok("DELETE", "/api/service/restart", "", 200)
+
+	// Run controls.
+	ok("POST", "/api/projects/demo/run/pause", ``, 409) // not running
+	ok("POST", "/api/projects/demo/run/stop", ``, 0)
+	ok("POST", "/api/projects/demo/run/start", ``, 200)
+	e.waitEffort("demo", ef.ID, model.EffortComplete)
+	ok("POST", "/api/projects/demo/run/run-one", ``, 409) // nothing left to run
 
 	// Review API (AF-14): one branch reviewed through verify and one reviewer.
 	fake.Script("reviewer", runner.Step{Reply: e2eReview})
@@ -412,13 +411,6 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("GET", "/api/reviews", "", 200)
 	ok("GET", "/api/reviews/"+strconv.FormatInt(rv.ID, 10), "", 200)
 
-	// Run controls.
-	ok("POST", "/api/projects/demo/run/pause", ``, 409) // not running
-	ok("POST", "/api/projects/demo/run/stop", ``, 0)
-	ok("POST", "/api/projects/demo/run/start", ``, 200)
-	e.waitEffort("demo", ef.ID, model.EffortComplete)
-	ok("POST", "/api/projects/demo/run/run-one", ``, 409) // nothing left to run
-	ok("POST", base+"/plan/reopen", ``, 409)              // a complete effort cannot reopen its plan
 	// Jobs: one model job the fake worker finishes, one queued job cancelled.
 	fake.Script("worker", runner.Step{Reply: e2eWorker}, runner.Step{Reply: e2eWorker})
 	var job struct{ ID string }
@@ -472,7 +464,7 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 		t.Errorf("DELETE project body = %+v (%v), want deleted=other and empty (non-null) branches and commands", gone, err)
 	}
 	ok("GET", "/api/projects/other", "", 404)
-	// The check uses the critic's fake script, so it runs after planning is done.
+	// The check uses the plan reviewer's fake script, so it runs after planning is done.
 	ok("GET", "/api/backends/gpu/check", "", 200)
 	ok("GET", "/api/backends/gpu/usage", "", 200)
 	ok("PUT", "/api/backends/gpu/unconfined-verification", `{"enabled":true}`, 403)
@@ -565,4 +557,15 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	if len(missing) > 0 {
 		t.Errorf("%d route(s) were never exercised by the API walk:\n  %s", len(missing), strings.Join(missing, "\n  "))
 	}
+}
+
+// waitRunning waits until AgentFlow has started a project's build.
+func (e *e2e) waitRunning(project string) {
+	e.t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+		if strings.Contains(string(e.must("GET", "/api/projects/"+project, "", 200)), `"run_state":"running"`) {
+			return
+		}
+	}
+	e.t.Fatalf("the build of %s never started", project)
 }

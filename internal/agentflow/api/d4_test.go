@@ -131,7 +131,13 @@ func TestD4_MarkdownEscapesInput(t *testing.T) {
 	}
 	base := "/api/projects/p1/efforts/" + itoa(ef.ID)
 	e.ok("PUT", base+"/frd", frd, http.StatusOK)
-	e.ok("PUT", base+"/plan", map[string]any{"principles": []string{evil}, "phases": []map[string]any{{"id": "P1", "name": evil}}, evil: evil}, http.StatusOK)
+	plan, err := json.Marshal(map[string]any{"approach": evil, "tasks": []map[string]any{{"id": "T1", "title": evil}}, evil: evil})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.SaveDoc(t.Context(), "t", ef.ID, model.DocPlan, plan); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, path := range []string{"/frd/export", "/plan/export", "/export"} {
 		body := e.ok("GET", "/api/efforts/"+itoa(ef.ID)+path+"?format=md", nil, http.StatusOK)
@@ -158,7 +164,7 @@ func TestD4_MarkdownEscapesInput(t *testing.T) {
 // task statuses, as JSON and as markdown.
 func TestD4_EffortExportHasQueueAndStatuses(t *testing.T) {
 	f := newFlow(t, envOpt{})
-	f.planAndCompile()
+	f.planned()
 	var ex EffortExport
 	if err := json.Unmarshal(f.ok("GET", "/api/efforts/"+itoa(f.effort)+"/export", nil, http.StatusOK), &ex); err != nil {
 		t.Fatal(err)

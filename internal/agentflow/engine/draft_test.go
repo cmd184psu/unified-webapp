@@ -314,15 +314,15 @@ func TestN4_SizeEstimateAndBudgetRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := f.size()
-	if v.FRDTokens < 1000 || v.FRDTokens > 1100 || v.PlanTokens != 0 || len(v.Models) != 3 {
+	if v.FRDTokens < 1000 || v.FRDTokens > 1100 || v.PlanTokens != 0 || len(v.Models) != 2 {
 		t.Fatalf("size = %+v (small FRD was %d)", v, wantFRD)
 	}
 	if v.ContextTokensMin != 0 || v.BudgetTokens != 0 || v.Over || !strings.Contains(v.Advice, "context") {
 		t.Fatalf("unknown contexts: %+v", v)
 	}
 
-	f.setContext("gpu", "m1", 8000) // planner and compiler
-	f.setContext("gpu", "m2", 4000) // architect
+	f.setContext("gpu", "m1", 8000) // planner
+	f.setContext("gpu", "m2", 4000) // plan reviewer
 	v = f.size()
 	if v.ContextTokensMin != 4000 || v.BudgetTokens != 2000 || v.Over {
 		t.Fatalf("known contexts: %+v", v)
@@ -331,10 +331,10 @@ func TestN4_SizeEstimateAndBudgetRule(t *testing.T) {
 		t.Fatalf("advice = %q", v.Advice)
 	}
 
-	// The project's own critic list wins over the global one.
+	// The project's own plan reviewer list wins over the global one.
 	f.addBackend("small", 1, false, false, "tiny")
 	f.setContext("small", "tiny", 1500)
-	f.candidates("project", f.slug, "critic", "small/tiny")
+	f.candidates("project", f.slug, "plan_reviewer", "small/tiny")
 	v = f.size()
 	if v.ContextTokensMin != 1500 || v.BudgetTokens != 750 || !v.Over || !strings.Contains(v.Advice, "split") {
 		t.Fatalf("project override: %+v", v)
@@ -355,7 +355,7 @@ func TestN4_SizeEstimateAndBudgetRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	v = f.size()
-	if v.PlanTokens < 10000 || v.BudgetTokens != 2000 || !v.Over || !strings.Contains(v.Advice, "plan") {
+	if v.PlanTokens < 10000 || v.BudgetTokens != 4000 || !v.Over || !strings.Contains(v.Advice, "plan") {
 		t.Fatalf("big plan: %+v", v)
 	}
 }
@@ -527,12 +527,12 @@ func TestB4_FilterNeverEmptiesTheCriteria(t *testing.T) {
 func TestB5_SizeListsUnknownModels(t *testing.T) {
 	f := newPlanFix(t, true)
 	f.standardPool()
-	f.setContext("gpu", "m1", 1000) // planner and compiler known; architect and critic unknown
+	f.setContext("gpu", "m1", 1000) // planner known, plan reviewer unknown
 	v := f.size()
-	if len(v.UnknownModels) != 2 || v.UnknownModels[0].Model != "m2" || v.UnknownModels[1].Model != "m3" || v.ContextTokensMin != 1000 {
+	if len(v.UnknownModels) != 1 || v.UnknownModels[0].Model != "m2" || v.ContextTokensMin != 1000 {
 		t.Fatalf("size = %+v", v)
 	}
-	if !strings.Contains(v.Advice, "unknown for gpu/m2, gpu/m3") {
+	if !strings.Contains(v.Advice, "unknown for gpu/m2") {
 		t.Fatalf("advice = %q", v.Advice)
 	}
 }

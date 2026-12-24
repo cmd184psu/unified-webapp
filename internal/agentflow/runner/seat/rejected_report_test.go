@@ -12,7 +12,7 @@ import (
 // The shape a seat is shown after a refused report is the one its role is read with, and it
 // carries the task's check word.
 func TestCorrectionShapeMatchesTheRole(t *testing.T) {
-	for _, role := range []string{"critic", "planner"} {
+	for _, role := range []string{"plan_reviewer", "planner"} {
 		if s := queueSchema(role, "cw-1"); !strings.Contains(s, `"output"`) || !strings.Contains(s, `"end_marker":"cw-1"`) {
 			t.Fatalf("%s shape = %s", role, s)
 		}

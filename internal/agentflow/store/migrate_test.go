@@ -67,13 +67,13 @@ func TestMigration85RebuildsRoleAndStageCheckConstraints(t *testing.T) {
 	e := newEffort(t, s1, "p")
 	s1.Close()
 
-	s2, err := Open(path)
+	s2, err := openWith(path, migrations[:85])
 	if err != nil {
 		t.Fatalf("upgrade: %v", err)
 	}
 	defer s2.Close()
 
-	if v := schemaVersion(t, s2.db); v != len(migrations) {
+	if v := schemaVersion(t, s2.db); v != 85 {
 		t.Fatal(migration85Assertion)
 	}
 

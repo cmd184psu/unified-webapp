@@ -211,7 +211,7 @@ func TestCredentialCooldownSurvivesServiceRestart(t *testing.T) {
 		t.Fatalf("restored deadline %s (%s)", until, reason)
 	}
 	_, err = h.eng.runBackend(ctx, runner.Request{Backend: runner.Backend{Name: "alpha", Host: "http://127.0.0.1:11434", APIType: "ollama"}, Role: "worker"})
-	if classifyRun(ctx, "worker", err) != OutcomeInfraCredential || len(h.fake.CallsFor("worker")) != 0 || len(h.fake.CallsFor("critic")) != 0 {
+	if classifyRun(ctx, "worker", err) != OutcomeInfraCredential || len(h.fake.CallsFor("worker")) != 0 || len(h.fake.CallsFor("plan_reviewer")) != 0 {
 		t.Fatal("restarted work or automatic check reached the rejected provider")
 	}
 	project := store.Project{Slug: "p", ModelScope: "any"}

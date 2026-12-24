@@ -18,8 +18,8 @@ import (
 func TestH27_CheckModelsRecordsEachModelAndFailedOnesAreSkipped(t *testing.T) {
 	f := newPlanFix(t, false)
 	f.addBackend("gpu", 2, false, false, "m1", "m2", "m3")
-	f.candidates("global", "", "critic", "gpu/m1", "gpu/m2", "gpu/m3")
-	f.fake.Script("critic",
+	f.candidates("global", "", "plan_reviewer", "gpu/m1", "gpu/m2", "gpu/m3")
+	f.fake.Script("plan_reviewer",
 		runner.Step{Reply: "ok"},
 		runner.Step{ErrClass: runner.ErrCrash, Err: os.ErrInvalid},
 		runner.Step{ErrClass: runner.ErrRateLimit, Err: os.ErrInvalid})
@@ -52,13 +52,13 @@ func TestH27_CheckModelsRecordsEachModelAndFailedOnesAreSkipped(t *testing.T) {
 		t.Fatal(err)
 	}
 	var why []string
-	for _, c := range vw.snap.CandidatesFor("critic", f.slug) {
+	for _, c := range vw.snap.CandidatesFor("plan_reviewer", f.slug) {
 		why = append(why, c.Model+": "+skipReason(vw, p, c, false))
 	}
 	if why[0] != "m1: " || !strings.Contains(why[1], "failed its check (failing)") || !strings.Contains(why[2], "(rate_limited)") {
 		t.Fatalf("skip reasons = %q", why)
 	}
-	f.fake.Script("critic", runner.Step{Reply: "ok"}, runner.Step{Reply: "ok"}, runner.Step{Reply: "ok"})
+	f.fake.Script("plan_reviewer", runner.Step{Reply: "ok"}, runner.Step{Reply: "ok"}, runner.Step{Reply: "ok"})
 	if err := f.eng.CheckModels(ctx, "alice", "gpu"); err != nil {
 		t.Fatal(err)
 	}
@@ -111,9 +111,7 @@ func TestH29_PreflightNamesRolesWithNoModelAndWorkersWithNoReviewer(t *testing.T
 	f := newPlanFix(t, true)
 	f.addBackend("gpu", 2, false, false, "m1", "m2")
 	f.candidates("global", "", "planner", "gpu/m1")
-	f.candidates("global", "", "architect", "gpu/m2")
-	f.candidates("global", "", "critic", "gpu/m2")
-	f.candidates("global", "", "compiler", "gpu/m1")
+	f.candidates("global", "", "plan_reviewer", "gpu/m2")
 	f.candidates("global", "", "worker", "gpu/m1")
 	f.candidates("global", "", "reviewer", "gpu/m1") // the worker's own model: no one else can review
 	ctx := context.Background()
@@ -127,13 +125,13 @@ func TestH29_PreflightNamesRolesWithNoModelAndWorkersWithNoReviewer(t *testing.T
 	}
 	f.candidates("global", "", "reviewer", "gpu/m2")
 	v, err = f.eng.Preflight(ctx, f.slug)
-	if err != nil || !v.OK || len(v.Roles) != 6 {
+	if err != nil || !v.OK || len(v.Roles) != 4 {
 		t.Fatalf("with a second model to review: %+v (%v)", v, err)
 	}
 	if err := f.st.SaveModelCheck(ctx, store.ModelCheck{Backend: "gpu", Model: "m2", Class: "failing", Message: "gone", Checked: time.Now().UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
-	if v, _ = f.eng.Preflight(ctx, f.slug); v.OK || !strings.Contains(strings.Join(v.Problems, "\n"), "no model can serve critic") {
+	if v, _ = f.eng.Preflight(ctx, f.slug); v.OK || !strings.Contains(strings.Join(v.Problems, "\n"), "no model can serve plan_reviewer") {
 		t.Fatalf("a role with no candidates: %+v", v)
 	}
 }
@@ -142,7 +140,7 @@ func TestH29_PreflightNamesRolesWithNoModelAndWorkersWithNoReviewer(t *testing.T
 func TestAF1_RecheckFailingBackendsAtStartup(t *testing.T) {
 	f := newPlanFix(t, false)
 	f.addBackend("gpu", 1, false, false, "m1")
-	f.fake.Script("critic", runner.Step{Reply: "ok"})
+	f.fake.Script("plan_reviewer", runner.Step{Reply: "ok"})
 	ctx := context.Background()
 	// store a failing last result for the model
 	if err := f.st.SaveModelCheck(ctx, store.ModelCheck{Backend: "gpu", Model: "m1", OK: false, Class: "failing", Checked: f.eng.deps.Clock().UnixMilli()}); err != nil {

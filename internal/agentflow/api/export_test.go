@@ -25,7 +25,7 @@ func TestExportImportedFRDAutoStartOn(t *testing.T) {
 // applyEffortExport (bundle import) leaves auto_start off.
 func TestExportApplyEffortExportAutoStartOff(t *testing.T) {
 	f := newFlow(t, envOpt{})
-	f.planAndCompile()
+	f.planned()
 
 	var ex EffortExport
 	if err := json.Unmarshal(f.ok("GET", "/api/efforts/"+itoa(f.effort)+"/export", nil, http.StatusOK), &ex); err != nil {

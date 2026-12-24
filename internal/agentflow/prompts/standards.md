@@ -1,4 +1,4 @@
-Engineering standards, shown to every worker, reviewer, critic and acceptance stage:
+Engineering standards, shown to every planner, worker and reviewer:
 1. Reuse before you write. Find the existing code that does a similar job and follow it; name what you reused.
 2. One name per thing: one button per action, one input per field, one function per job, one route per operation. Never add a second name, alias, synonym or variant of something that exists.
 3. The smallest code that meets the requirement. Delete before you add. Add no behaviour the task did not ask for.

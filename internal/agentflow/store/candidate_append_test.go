@@ -29,13 +29,13 @@ func TestAppendRoleCandidateInheritance(t *testing.T) {
 	old := CandidateRef{"old", "free-model"}
 	set("global", "", "worker", old, local)
 	set("global", "", "planner", ref)
-	set("global", "", "critic", old)
-	set("project", "p", "critic", local)
+	set("global", "", "plan_reviewer", old)
+	set("project", "p", "plan_reviewer", local)
 	if err := s.RetireBackend(ctx, "owner", "old"); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.AppendRoleCandidate(ctx, "owner", "p", ref, []string{"worker", "planner", "critic", "reviewer"}, false)
-	if err != nil || !slices.Equal(got.Added, []string{"worker", "critic", "reviewer"}) || !slices.Equal(got.Present, []string{"planner"}) {
+	got, err := s.AppendRoleCandidate(ctx, "owner", "p", ref, []string{"worker", "planner", "plan_reviewer", "reviewer"}, false)
+	if err != nil || !slices.Equal(got.Added, []string{"worker", "plan_reviewer", "reviewer"}) || !slices.Equal(got.Present, []string{"planner"}) {
 		t.Fatalf("result %+v, %v", got, err)
 	}
 	snap, err := s.Snapshot(ctx)
@@ -57,7 +57,7 @@ func TestAppendRoleCandidateInheritance(t *testing.T) {
 	}{
 		{"project", "worker", []CandidateRef{old, local, ref}},
 		{"project", "planner", nil},
-		{"project", "critic", []CandidateRef{local, ref}},
+		{"project", "plan_reviewer", []CandidateRef{local, ref}},
 		{"project", "reviewer", []CandidateRef{ref}},
 		{"global", "worker", []CandidateRef{old, local}},
 	} {
@@ -66,7 +66,7 @@ func TestAppendRoleCandidateInheritance(t *testing.T) {
 		}
 	}
 	events := countRows(t, s, "events")
-	again, err := s.AppendRoleCandidate(ctx, "owner", "p", ref, []string{"worker", "planner", "critic", "reviewer"}, false)
+	again, err := s.AppendRoleCandidate(ctx, "owner", "p", ref, []string{"worker", "planner", "plan_reviewer", "reviewer"}, false)
 	if err != nil || len(again.Present) != 4 || len(again.Added) != 0 || countRows(t, s, "events") != events {
 		t.Fatalf("retry %+v, %v", again, err)
 	}
@@ -112,7 +112,7 @@ func TestAppendRoleCandidateEligibilityAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := s.AppendRoleCandidate(ctx, "t", "", ref, roles, true)
-	if err != nil || !reflect.DeepEqual(got.Skipped, []string{"planner", "architect", "critic", "compiler"}) || !reflect.DeepEqual(got.Added, []string{"worker", "reviewer", "merger", "coordinator"}) {
+	if err != nil || !reflect.DeepEqual(got.Skipped, []string{"planner", "plan_reviewer"}) || !reflect.DeepEqual(got.Added, []string{"worker", "reviewer", "merger", "coordinator"}) {
 		t.Fatalf("roles: %+v, %v", got, err)
 	}
 	if err := s.RetireBackend(ctx, "owner", "provider"); err != nil {

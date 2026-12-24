@@ -81,7 +81,6 @@ func startConsolidation(t *testing.T, mutate func(*store.Project), adopt func(re
 		t.Fatal(err)
 	}
 	f.fake.Script("planner", runner.Step{Reply: planReply})
-	f.fake.Script("compiler", runner.Step{Reply: compileOne})
 	f.fake.Script("worker", runner.Step{Reply: workerOK, Edit: func(r runner.Request) error {
 		return os.WriteFile(filepath.Join(r.Workdir, "a.txt"), []byte("from effort\n"), 0o644)
 	}})

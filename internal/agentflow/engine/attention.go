@@ -376,12 +376,12 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 			add("plan_halted", "", "Planning halted: "+reasonOf(last[eventPlanHalted]), last[eventPlanHalted].TS)
 		}
 	case model.EffortPlanning:
-		if later(eventPlanHalted, eventPlanStart) {
-			add("plan_halted", "", "Planning halted: "+reasonOf(last[eventPlanHalted]), last[eventPlanHalted].TS)
+		open, since, err := e.openQuestions(ctx, ef.ID)
+		if err != nil {
+			return nil, err
 		}
-	case model.EffortPlanApproved, model.EffortCompiling, model.EffortQueueDraft:
-		if later(eventCompileHalted, eventCompileStart) {
-			add("compile_halted", "", "Compiling the task queue halted: "+reasonOf(last[eventCompileHalted]), last[eventCompileHalted].TS)
+		if open > 0 {
+			add("questions", "", questionsWait(open), since)
 		}
 	case model.EffortRunning, model.EffortPaused:
 		status, err = e.deps.Store.TaskStatuses(ctx, ef.ID, lim)

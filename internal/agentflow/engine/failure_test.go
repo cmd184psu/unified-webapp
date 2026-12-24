@@ -108,7 +108,7 @@ func TestC7_ACAT1_SameVerifyFailureThriceIsStuck(t *testing.T) {
 	if n := len(c.fake.CallsFor("reviewer")); n != 0 {
 		t.Fatalf("reviewer calls = %d, want 0 (V6)", n)
 	}
-	if r := c.task0().WaitingReason; !strings.HasPrefix(r, "stuck") {
+	if r := c.task0().WaitingReason; !strings.HasPrefix(r, "Held after 3 tries") || !strings.Contains(r, "changed no files") {
 		t.Fatalf("waiting reason = %q", r)
 	}
 	if err := c.eng.DispatchOnce(context.Background()); err != nil || len(c.attempts(0)) != 3 {
@@ -132,21 +132,21 @@ func TestC7_AT5_MaxAttemptsExhausts(t *testing.T) {
 	}
 }
 
-// AT6 (H12): a worker that is blocked twice in a row halts the task as
-// needs_input with the worker's reason; the first claim goes to another model.
-func TestC7_AT6_BlockedWorkerNeedsInput(t *testing.T) {
+// AT6 (H12, T1): the first claim of being blocked goes to another model. The second goes to the planner,
+// never to the owner; with no planner to ask, the task is held and its reason says what the worker said.
+func TestC7_AT6_BlockedTwiceIsHeldWithoutAPlanner(t *testing.T) {
 	c := newChainRun(t, nil, chainDefs()[:1])
 	blocked := runner.Step{Reply: `{"summary":"stopped","files_changed":[],"learnings":[],"blocked":"need the staging API key"}`}
 	c.fake.Script("worker", blocked, blocked)
 	got := c.runAttempts(2)
-	if got[0] != model.StatusRepair || got[1] != model.StatusNeedsInput {
-		t.Fatalf("statuses = %v, want repair then needs_input", got)
+	if got[0] != model.StatusRepair || got[1] != model.StatusStuck {
+		t.Fatalf("statuses = %v, want repair then stuck", got)
 	}
-	if r := c.task0().WaitingReason; r != "need the staging API key" {
+	if r := c.task0().WaitingReason; !strings.HasPrefix(r, "Held after 2 tries") || !strings.Contains(r, "need the staging API key") {
 		t.Fatalf("waiting reason = %q", r)
 	}
 	as := c.attempts(0)
-	if as[0].Outcome != model.OutcomeFailed || as[0].Fingerprint != "blocked" || as[1].Outcome != model.OutcomeBlocked {
+	if as[0].Outcome != model.OutcomeFailed || as[0].Fingerprint != "blocked" || as[1].Fingerprint != "blocked" {
 		t.Fatalf("attempts = %+v", as)
 	}
 }
@@ -1362,7 +1362,7 @@ func TestH30_QueuedStagePastStallMinutesClearsOnChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sg, err := h.st.CreateStage(ctx, store.StageSpec{Effort: ef.ID, Role: "critic", Backend: "b", Model: "m1"})
+	sg, err := h.st.CreateStage(ctx, store.StageSpec{Effort: ef.ID, Role: "plan_reviewer", Backend: "b", Model: "m1"})
 	if err != nil {
 		t.Fatal(err)
 	}

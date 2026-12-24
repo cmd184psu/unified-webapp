@@ -161,7 +161,7 @@ states, leaving out any model that does not answer),
 running stages) and `POST /api/backends/{name}/enable`, and `DELETE /api/backends/{name}`: a backend is deleted only after it is disabled and no candidate list, global or project, still names it (otherwise 409 with the reason); its models and model checks go with it and stage history keeps the name.
 
 A **role candidate list** names the backend and model to try, in order, for each role:
-`worker`, `reviewer`, `planner`, `architect`, `critic`, `compiler`. Set the global lists with
+`worker`, `reviewer` (reviews a task's work), `planner`, `plan_reviewer`, `merger`, `coordinator`. Set the global lists with
 `PUT /api/candidates/{role}` and override them for one project with
 `PUT /api/projects/{slug}/candidates/{role}`.
 
@@ -174,8 +174,8 @@ Rules the dispatcher applies:
 - **Minor findings never block.** A review that asks for repair but lists only minor issues
   counts as a pass; the notes stay in the stored review.
 - **Reviewer differs from worker.** A task is not started unless a reviewer on a different
-  model is available. Planner, architect and critic also prefer different models; where that
-  is impossible the plan shows a warning.
+  model is available. The plan reviewer is of another model family than the planner; where
+  that is impossible the plan shows a warning.
 - **Unreachable backends are skipped** for `backend_cooldown` (default 2 minutes).
 - If nothing is eligible, the task shows a *waiting* reason instead of failing.
 
@@ -284,8 +284,7 @@ the variable. Restore the file or correct the project setting, then open the hal
 select **Retry** with **Clean worktree on retry** unchecked. The equivalent API action is
 `POST /api/projects/{slug}/efforts/{id}/tasks/{key}/retry` with body `{"clean":false}`.
 This resets the halt and runs preflight again. Project edits and external file changes leave the
-halt in place until this action because dispatch excludes halted tasks. The resolver handles task
-verdicts, while an unavailable verifier input is an environment failure. Existing projects opt in
+halt in place until this action because dispatch excludes halted tasks. Existing projects opt in
 by adding a declaration.
 
 ### Resting models
@@ -320,7 +319,7 @@ A backend of api type `agy` runs stages through Google's `agy` in print mode on 
 With the **BotChat address** and **BotChat key file** settings both filled in (the settings menu, BotChat section; empty means off, and a change applies at once), agentflow posts what happens into a BotChat service. There is one room per effort, `agentflow-effort-<id>`, made on first use, and events with no effort go to `global`. Agentflow's own code does all the posting, so no model holds the key; the key file is read on every post.
 
 - **Stages** speak under their own callsign, `af-<effort>-<role>[-<task>]` (for example `af-23-worker-T004`): one message when each stage is handed to its model ("T004 attempt 2 · assigned to worker big-pickle (opencode-free)") and one when it ends, with the attempt, model and backend, outcome, minutes and tokens. The ending message carries what the stage said: a reviewer's verdict, summary and issues (severity, text, file), a worker's summary or the reason it is blocked, and the words of a verify or merge stage.
-- **The coordinator** (`af-coord`) posts the events worth telling: effort created, run started, paused, stopped or complete, queue approved, a task edited, compile or planning halted, stalled, acceptance passed, effort abandoned.
+- **The coordinator** (`af-coord`) posts the events worth telling: effort created, run started, paused, stopped or complete, queue approved, a task edited, planning stopped, stalled, acceptance passed, effort abandoned.
 
 - **The task board.** When a queue is approved the coordinator makes a BotChat plan for the effort and a task per agentflow task (title, prompt as objective, acceptance criteria, files as exclusions, dependencies), assigned to `af-<effort>-worker-<task>` and promoted to ready. Tasks then move in step with the engine: claimed and started when their worker stage is handed to a model, done when an attempt passes verify and review, then accepted and closed by the coordinator; blocked on the coordinator when an attempt reports it is blocked; the plan is closed when the run completes. Agentflow stays the source of truth: a move BotChat refuses (the task is already there, or someone moved it by hand) is ignored, and a failed move is logged without stopping the chat messages.
 
@@ -338,7 +337,7 @@ Global settings are at `GET/PUT /api/settings`; a project overrides most of them
 | `max_attempts` | 5 | Counting attempts per task before it is `exhausted`. |
 | `stuck_threshold` | 3 | Consecutive failures with the same fingerprint before `stuck`. Must be at most `max_attempts`. |
 | `max_infra_retries` | 5 | Infrastructure failures before `needs_attention`. 0 means unlimited. |
-| `plan_max_rounds` | 5 | Planner, architect, critic rounds. |
+| `plan_max_rounds` | 5 | Times a plan goes from the planner to its review. |
 | `review_panel` | 1 | Different reviewer models that must each pass a task before it merges, 1 to 3. The first dissent sends the task back. A panel is best effort: when no further reviewer model could serve, the reviews that passed stand. |
 | `api_read_timeout_ms` | 5000 | Deadline for a read (GET) API handler; past it the request answers 503 `{"error":"timed out","route":...}` with `X-AF-Timeout: 1`. 0 turns it off. Event and stage-log streams are exempt. |
 | `api_slow_log_ms` | 2000 | A request slower than this is logged once as `slow request: METHOD PATH took Ns`. 0 turns it off. |
@@ -372,8 +371,10 @@ effort at a time. Create one in the **Project** tab or with
 `POST /api/projects/{slug}/efforts`.
 
 ```
-FRD -> plan -> approve plan -> compile -> approve queue -> run controls -> complete
+FRD -> questions about it, if any -> plan and its review -> build -> complete
 ```
+
+Agreeing to the FRD is your last step unless AgentFlow finds something in it that only you can settle.
 
 ### 1. FRD
 
@@ -381,7 +382,10 @@ Write the requirements in the **FRD** sub-tab (`PUT /api/projects/{slug}/efforts
 or import an existing one with `POST /api/projects/{slug}/efforts/import` (the body is FRD
 JSON; it is strictly validated). Every save is a numbered revision
 (`GET /api/projects/{slug}/efforts/{id}/frd/revisions`). Approve it with
-`POST /api/projects/{slug}/efforts/{id}/frd/approve`. **You always approve the FRD yourself.**
+`POST /api/projects/{slug}/efforts/{id}/frd/approve`. **You always agree to the FRD yourself.** Doing so starts planning.
+
+A document in plain Markdown works too: `PUT .../frd/text` with `{"text": "..."}`. AgentFlow numbers the
+requirements by section (`3.1`, `3.2`, ...) without changing a word of them.
 
 You do not have to type the structure. The ids (`R1`, `AC1`, ...), the links from criteria to
 requirements (a criterion with none covers every requirement), the status (`draft`), the created date and
@@ -406,7 +410,7 @@ request while one runs, or a request after the plan has started, is 409.
 A model with a short context cannot plan a large FRD, and a long context costs a lot on a paid model.
 `GET /api/projects/{slug}/efforts/{id}/size` estimates the FRD and the plan in tokens (a quarter of
 their JSON length) and sets them against a budget: half of the smallest known `context_tokens`
-among the models the planner, architect, critic and compiler roles may use for the project (global
+among the models the planner and plan reviewer roles may use for the project (global
 lists, or the project's own). It answers `{"frd_tokens", "plan_tokens", "budget_tokens",
 "context_tokens_min", "over", "models": [{"backend", "model", "context_tokens"}],
 "unknown_models": [{"backend", "model"}], "advice"}`; `over` is only ever true when a context size is known and
@@ -420,39 +424,39 @@ parts 2 and up are stored (a later split keeps the parts already stored, started
 new effort from part n, the way an import does. That is a 409 while the project has an active effort,
 so finish or abandon this one first, and for a part that was started already.
 
-### 2. Plan
+### 2. Questions about the FRD
 
-`POST /api/projects/{slug}/efforts/{id}/plan/generate` starts the planning loop: a planner
-drafts, an architect and a critic review (the critic never sees the architect's review), and
-the planner revises, for up to `plan_max_rounds`. Read the rounds with
-`GET /api/projects/{slug}/efforts/{id}/plan/rounds`. When the loop ends the effort is
-**plan_ready**. If the reviewers did not both approve, the plan is flagged and you decide
-whether to edit it (`PUT .../plan`), regenerate it, or approve it anyway.
+The planner reads the requirements first. Where two of them contradict each other, one can be read in more than
+one way, or something needed is missing, it asks you before it plans, with new wording to accept:
+`GET /api/projects/{slug}/efforts/{id}/questions`. The plan reviewer, a different kind of model, can ask too.
+Answer with `POST .../questions/{q}/answer`:
 
-Approve with `POST /api/projects/{slug}/efforts/{id}/plan/approve`.
+- `{"accept": true}` puts the proposed wording into the FRD.
+- `{"keep": true, "text": "why"}` leaves the lines as they are. The point is not raised again.
+- `{"text": "what it should say"}` has the planner put your words into the requirements. You see the new wording
+  before it counts.
 
-### 3. Compile and approve the queue
+When every question is answered, planning goes on from the new FRD. Nothing is built before that, and no question
+is asked after it.
 
-Approving the plan starts the compile by itself: the effort goes plan approved, compiling,
-queue draft without a second click. If no compiler candidate is available the approval still
-stands and the effort waits with a reason (shown in the Plan tab) until one is. A compile that
-never started (for example across a restart) is started by the next tick; one that ran and halted
-is not retried, so the effort stays at plan approved with the reason and **Compile**
-(`POST /api/projects/{slug}/efforts/{id}/compile`) starts it again; it also recompiles. The compiler turns the plan into tasks with
-dependencies, acceptance criteria and touched files. Review them in the **Queue** sub-tab
-(`GET /api/projects/{slug}/efforts/{id}/queue`).
+### 3. Plan
 
-Tasks that do not depend on each other, directly or through others, run at the same time (up to the
-backends' free slots); a task waits only for the tasks it depends on. Two tasks that list the same
-file must be ordered by a dependency, and the compiler's reply is rejected when they are not, so
-tasks that run side by side never touch the same file and their merges do not conflict. Each task
-still works in its own worktree.
+The plan is a list of small tasks and a list of tests, one or more for every numbered requirement. Each task
+writes one file and its test; only a rename and project setup files are exceptions. Code checks the plan before a
+model reviews it: every requirement has a test, tasks stay inside the project, and tasks that write the same file
+are put in order. Then the plan reviewer judges it once per round. What it finds counts only when it quotes the
+words of the requirement it rests on, and proven findings go back to the planner, for up to `plan_max_rounds`.
+Findings still open after the last round are shown as warnings and the plan is built.
 
-The queue has a hash. Approving pins that hash:
-`POST /api/projects/{slug}/efforts/{id}/queue/approve` with `{"hash": "<hash>"}`. If the queue
-changed since you looked, the approval is refused. Editing any task
-(`PUT /api/projects/{slug}/efforts/{id}/tasks/{key}`) returns the queue to draft for another
-approval. After approval, no stage runs against a different queue.
+`GET .../plan` shows the plan, its reviews and why it waits, if it does. A plan that passes becomes the task queue
+and the build starts at once. A planner that keeps breaking the rules stops planning with the reason;
+`POST .../plan/generate` starts it again.
+
+Tasks that do not depend on each other run at the same time, up to the backends' free slots, each in its own
+worktree. The queue (`GET .../queue`) has a hash, and no stage runs against a different queue than the approved
+one. Editing a task (`PUT .../tasks/{key}`) stops the build and returns the queue to draft;
+`POST .../queue/approve` with `{"hash": "<hash>"}` approves it again, and is refused if the queue changed since
+you looked.
 
 ### 4. Run controls
 
@@ -569,7 +573,7 @@ configuration is ever loaded.
 ### Deliberate mode
 
 Create an effort with `"deliberate": true` (or `PATCH` it) for risky work. The planner must
-add three pre-mortem scenarios and a test plan, and the critic checks them. The UI suggests it
+name three ways the plan could fail, and the plan reviewer checks that a task or a test covers each. The UI suggests it
 when the FRD text mentions things like auth, migration or PII.
 
 ### Export and import
@@ -646,11 +650,11 @@ A strip above a project's tabs says what the project is doing, whichever tab is 
 
 **Unreadable replies, repair evidence, escalation and scope.** (H11)
 - *A full context window is the host's fault.* When a model's last step ends with finish reason `length`, the host's context window filled up and cut it off mid-task. The stage ends `infra:context_full`, naming the window size (for example 16384 tokens), with no strike. The same attempt goes to another model at once, without spending the infrastructure retries, at most twice; after that the normal infrastructure budget applies. The fix is on the host: raise Ollama's context length (`OLLAMA_CONTEXT_LENGTH`, for example 32768), keeping the memory it costs in mind.
-- *Context windows.* A model is served with a context window that is often far smaller than the maximum it supports (Ollama commonly serves 16384). Each backend model has a **window** (Backends tab; blank = not known): your own value, or the size agentflow learned when a run was cut off (shown as "window 16.4k (learned)"). Where it is not known the **Context floor** setting applies (default 16384). Before a queue is approved, each task's context need is estimated (the prompt, the files it writes, repair attempts carrying the previous diff) and compared with the largest worker window; a task that cannot fit is sent back to the compiler to be split. At run time a worker whose window is too small for a task is passed over. The model maximum (`max 262.1k`) is shown for information only. To raise windows, give an Ollama backend a **Memory budget** (GB one loaded model may use, weights plus context) and optionally a **Window cap**, then press **Extend windows** on its card: for each model agentflow computes the largest window that fits the budget and re-creates the model on the host with that context size (same name, weights shared). Without a budget nothing is extended.
+- *Context windows.* A model is served with a context window that is often far smaller than the maximum it supports (Ollama commonly serves 16384). Each backend model has a **window** (Backends tab; blank = not known): your own value, or the size agentflow learned when a run was cut off (shown as "window 16.4k (learned)"). Where it is not known the **Context floor** setting applies (default 16384). Before a plan is reviewed, each task's context need is estimated (the prompt, the files it writes, repair attempts carrying the previous diff) and compared with the largest worker window; a task that cannot fit is sent back to the planner to be split. At run time a worker whose window is too small for a task is passed over. The model maximum (`max 262.1k`) is shown for information only. To raise windows, give an Ollama backend a **Memory budget** (GB one loaded model may use, weights plus context) and optionally a **Window cap**, then press **Extend windows** on its card: for each model agentflow computes the largest window that fits the budget and re-creates the model on the host with that context size (same name, weights shared). Without a budget nothing is extended.
 - *Gibberish gets one try.* A reply with no JSON object in it at all ends the stage `infra:unparseable` at once, with no corrective follow-up, and the retry is sent to a different model rather than the same one again (it falls back to the same model only when no other could serve). A reply that is an object with a wrong or missing field still gets its single follow-up.
 - *A repair sees why a test failed.* The verify report carries an `evidence` list: for each new failing test, the lines it printed (its assertion message or panic, capped at 8 lines and 800 bytes). The failure signatures that fingerprints are built from are unchanged, so stuck detection works as before.
 - *Repairs escalate by tier.* After two failed attempts in a row on a task, the next worker must be a stronger tier than the one that failed last (tier 1 stays tier 1). If no stronger model could ever serve, the same tier goes on trying, so the task can still reach stuck.
-- *A task may not take another task's files.* The scope check now fails (not just warns) when a worker changes a file listed in `files_touched` by a task it is not built on, and does not list it itself; the repair report says it "belongs to another task". Dependencies' files are exempt, since they are already in the worker's tree, and a new file nobody owns is still only a warning. The compiler is told to name a task's test files in `files_touched` and to keep tests independent of one another.
+- *A task may not take another task's files.* The scope check now fails (not just warns) when a worker changes a file listed in `files_touched` by a task it is not built on, and does not list it itself; the repair report says it "belongs to another task". Dependencies' files are exempt, since they are already in the worker's tree, and a new file nobody owns is still only a warning. The planner names a task's test file in `files_touched`.
 
 **A worker that says it is blocked is checked before you are asked.** (H12) A first claim of being blocked ("the file does not exist", "I need an API key") ends the attempt as an ordinary failure with the fingerprint `blocked`, and the next attempt goes to a different model, with the claim in its prompt and a note that it may be a mistake (a weak model can invent a path or misread the task). Only a second claim, on the very next attempt, halts the task as `needs_input` with the worker's reason. A reviewer's block is not changed.
 

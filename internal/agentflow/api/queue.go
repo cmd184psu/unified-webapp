@@ -9,7 +9,6 @@ import (
 
 func (a *API) registerQueue(mux muxer) {
 	const e = "/api/projects/{slug}/efforts/{id}"
-	mux.HandleFunc("POST "+e+"/compile", a.compile)
 	mux.HandleFunc("GET "+e+"/queue", a.getQueue)
 	mux.HandleFunc("POST "+e+"/queue/approve", a.approveQueue)
 	mux.HandleFunc("POST "+e+"/queue/seed", a.seedQueue)
@@ -52,21 +51,6 @@ func (a *API) seedQueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, v)
-}
-
-// compile starts compiling the approved plan into a task queue. It returns at
-// once; the compiler stage runs on its backend.
-func (a *API) compile(w http.ResponseWriter, r *http.Request) {
-	ef, ok := a.loadEffort(w, r)
-	if !ok {
-		return
-	}
-	if err := a.deps.Engine.Compile(r.Context(), actorOf(r), ef.ID); err != nil {
-		writeErr(w, err)
-		return
-	}
-	a.emit("effort.update", map[string]any{"project": ef.Project, "effort": ef.ID})
-	a.respondEffort(w, r, ef.ID, http.StatusAccepted)
 }
 
 // getQueue is the approval view (QA3): every task with its prompt,

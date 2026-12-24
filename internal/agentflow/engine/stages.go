@@ -609,13 +609,10 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 		if isJudge(st) {
 			return parseJudge(final)
 		}
-		raw, verdict, err := parseFinal(st.Role, final, deliberate)
-		if err == nil && st.Role == "compiler" {
-			if err = e.checkCompileProofCoverage(ctx, st.Effort, raw); err == nil {
-				err = e.checkCompileTaskSize(ctx, st.Effort, raw)
-			}
+		if rewordOf(st) != 0 {
+			return parseReword(final)
 		}
-		return raw, verdict, err
+		return parseFinal(st.Role, final, deliberate)
 	}
 	dir := e.StageDir(st.ID)
 	if err := os.MkdirAll(dir, 0o700); err != nil {

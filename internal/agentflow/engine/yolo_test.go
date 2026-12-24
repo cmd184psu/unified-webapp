@@ -22,8 +22,6 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
-const compileOne = `{"tasks":[{"id":"T001","phase":"P1","title":"first","prompt":"create a.txt","acceptance":["R1: a.txt exists"],"files_touched":["a.txt"]}]}`
-
 // sandboxRunner runs worker stages the way the real adapter does: through
 // sandbox.Command, in bwrap, with no credentials reachable. The script it
 // runs fails if a credential path is visible or the host home is mounted, and
@@ -144,7 +142,6 @@ func TestC12_YOLOEffortRunsFromTheSavedFRDToASandboxedWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.fake.Script("planner", runner.Step{Reply: planReply})
-	f.fake.Script("compiler", runner.Step{Reply: compileOne})
 	f.startEngine()
 
 	if err := f.eng.SetYOLO(ctx, "alice", f.effort, true, false); !errors.Is(err, store.ErrInvalid) {
@@ -177,10 +174,8 @@ func TestC12_YOLOEffortRunsFromTheSavedFRDToASandboxedWorker(t *testing.T) {
 		return err == nil && st[ts[0].Key] == model.StatusStuck
 	})
 
-	for _, action := range []string{"doc.approve", "compile.start", "queue.approve", "run.start", "task.reset"} {
-		if got := actorsOf(t, f.st, action); len(got) != 1 || got[0] != yoloActor {
-			t.Fatalf("%s actors = %v, want exactly [yolo]", action, got)
-		}
+	if got := actorsOf(t, f.st, "task.reset"); len(got) != 1 || got[0] != yoloActor {
+		t.Fatalf("task.reset actors = %v, want exactly [yolo]", got)
 	}
 	if ef, _ := f.st.GetEffort(ctx, f.effort); ef.Status != model.EffortRunning || !ef.YOLO {
 		t.Fatalf("effort = %+v, want running with YOLO still on", ef)
@@ -210,63 +205,9 @@ func TestC12_YOLOEffortRunsFromTheSavedFRDToASandboxedWorker(t *testing.T) {
 	}
 }
 
-// YO1, YO4, YO5, RC1: turning YOLO off while the compiler runs makes the queue
-// gate wait for a human, while the plan approval already made stands. Enabling
-// it again changes nothing for a queue that is already approved: the run does
-// not start by itself.
-func TestC12_YOLOOffMidRunMakesTheNextGateWait(t *testing.T) {
-	f := newPlanFix(t, false)
-	f.standardPool()
-	ctx := context.Background()
-	f.fake.Script("planner", runner.Step{Reply: planReply})
-	f.fake.Script("compiler", runner.Step{Reply: compileClean, Edit: func(runner.Request) error {
-		return f.eng.SetYOLO(ctx, "alice", f.effort, false, false)
-	}})
-	f.startEngine()
-	if err := f.eng.SetYOLO(ctx, "alice", f.effort, true, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.eng.GeneratePlan(ctx, "alice", f.effort); err != nil {
-		t.Fatal(err)
-	}
-	f.waitStatus(model.EffortQueueDraft)
-	if err := f.eng.AdvancePlans(ctx); err != nil { // waits for the pass that just saved the draft
-		t.Fatal(err)
-	}
-	a, err := f.st.ApprovedRevision(ctx, f.effort, model.DocPlan)
-	if err != nil || a.ApprovedBy != yoloActor {
-		t.Fatalf("plan approval = %+v (%v), want the earlier gate approved by yolo", a, err)
-	}
-	if q, err := f.st.GetQueue(ctx, f.effort); err != nil || q.Status != model.QueueDraft {
-		t.Fatalf("queue = %+v (%v), want a draft waiting for a human", q, err)
-	}
-	if got := actorsOf(t, f.st, "queue.approve"); len(got) != 0 {
-		t.Fatalf("queue approved by %v after YOLO was turned off", got)
-	}
-	if got := actorsOf(t, f.st, "yolo.disable"); !slices.Equal(got, []string{"alice"}) {
-		t.Fatalf("yolo.disable actors = %v", got)
-	}
-	q, _ := f.st.GetQueue(ctx, f.effort)
-	if _, err := f.eng.ApproveQueue(ctx, "alice", f.effort, q.Hash); err != nil {
-		t.Fatal(err)
-	}
-	if st := f.eng.Runs().State(f.slug); st != model.RunStopped {
-		t.Fatalf("run state = %s: approving by hand with YOLO off must not start the run", st)
-	}
-	if err := f.eng.SetYOLO(ctx, "alice", f.effort, true, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.eng.AdvancePlans(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if st := f.eng.Runs().State(f.slug); st != model.RunStopped {
-		t.Fatalf("run state = %s: YOLO must not start a project on its own (RC1)", st)
-	}
-}
-
 // YO3: the YOLO code path calls nothing of the sandbox, no git push or
 // instruction function, and none of the functions that change model scope,
-// backends, candidates or limits. yolo.go, plan.go and compile.go hold every
+// backends, candidates or limits. yolo.go, plan.go and queue.go hold every
 // auto-approval; they must not import sandbox or gitsvc, name no such
 // function, and not reach the engine's Git or Sandbox dependencies.
 func TestYOLOCallsNoSandboxGitPushOrScopeOverride(t *testing.T) {
@@ -276,7 +217,7 @@ func TestYOLOCallsNoSandboxGitPushOrScopeOverride(t *testing.T) {
 		"EnableBackend", "RetireBackend", "UpdateSettings", "Git", "Sandbox",
 	}
 	fset := token.NewFileSet()
-	for _, name := range []string{"yolo.go", "plan.go", "compile.go"} {
+	for _, name := range []string{"yolo.go", "plan.go", "queue.go"} {
 		file, err := parser.ParseFile(fset, name, nil, 0)
 		if err != nil {
 			t.Fatal(err)

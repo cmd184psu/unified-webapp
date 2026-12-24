@@ -506,7 +506,7 @@ func TestRoleTimeouts(t *testing.T) {
 	set := store.Settings{WorkerTimeout: 1 * time.Minute, ReviewTimeout: 2 * time.Minute, PlanTimeout: 3 * time.Minute, VerifyTimeout: 4 * time.Minute}
 	for role, want := range map[string]time.Duration{
 		"worker": time.Minute, "reviewer": 2 * time.Minute, "verify": 4 * time.Minute,
-		"planner": 3 * time.Minute, "architect": 3 * time.Minute, "critic": 3 * time.Minute, "compiler": 3 * time.Minute,
+		"planner": 3 * time.Minute, "plan_reviewer": 3 * time.Minute,
 	} {
 		if got := roleTimeout(set, role); got != want {
 			t.Errorf("%s timeout = %v, want %v", role, got, want)

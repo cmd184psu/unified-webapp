@@ -31,7 +31,7 @@ func TestAttentionRunningStageWithFreshOutputIsNotStalled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sg, err := h.st.CreateStage(ctx, store.StageSpec{Effort: ef.ID, Role: "critic", Backend: "b", Model: "m1"})
+	sg, err := h.st.CreateStage(ctx, store.StageSpec{Effort: ef.ID, Role: "plan_reviewer", Backend: "b", Model: "m1"})
 	if err != nil {
 		t.Fatal(err)
 	}

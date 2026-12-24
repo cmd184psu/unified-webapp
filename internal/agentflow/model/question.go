@@ -1,0 +1,118 @@
+package model
+
+import (
+	"fmt"
+	"strings"
+)
+
+// FRDQuestion is one point about the requirements to settle with the owner before building (F3, F4).
+type FRDQuestion struct {
+	ID     int64 `json:"id"`
+	Effort int64 `json:"effort"`
+	Stage  int64 `json:"stage,omitempty"`
+	// FRDRevision is the revision its wording was written against.
+	FRDRevision int `json:"frd_revision,omitempty"`
+	// RewordAfter is the newest stage when the owner last answered in their own words.
+	RewordAfter int64  `json:"-"`
+	Source      string `json:"source"` // the role that asked
+	// Kind is conflict, unclear or missing.
+	Kind    string `json:"kind"`
+	Problem string `json:"problem"`
+	// Lines are the requirement lines it is about, word for word.
+	Lines []QuotedLine `json:"lines"`
+	// Changes are the wording proposed to settle it.
+	Changes    []LineChange `json:"changes"`
+	State      string       `json:"state"`
+	Answer     string       `json:"answer,omitempty"`
+	AnsweredBy string       `json:"answered_by,omitempty"`
+	Created    int64        `json:"created"`
+	Answered   int64        `json:"answered,omitempty"`
+}
+
+// QuotedLine is text copied from a requirement.
+type QuotedLine struct {
+	Requirement string `json:"requirement"`
+	Text        string `json:"text"`
+}
+
+// LineChange is new wording for one requirement. An id the requirements do not have adds a line; empty
+// text takes the line out.
+type LineChange struct {
+	Requirement string `json:"requirement"`
+	Text        string `json:"text"`
+}
+
+// ChangeFRD puts agreed wording into the requirements.
+func ChangeFRD(f FRD, changes []LineChange) (FRD, error) {
+	reqs := append([]FRDRequirement(nil), f.Requirements...)
+	for _, c := range changes {
+		id, text := strings.TrimSpace(c.Requirement), strings.TrimSpace(c.Text)
+		if id == "" {
+			return f, fmt.Errorf("a change names no requirement")
+		}
+		reqs = changeLine(reqs, id, text)
+	}
+	if len(reqs) == 0 {
+		return f, fmt.Errorf("the changes leave no requirement")
+	}
+	f.Requirements = reqs
+	return f, nil
+}
+
+func changeLine(reqs []FRDRequirement, id, text string) []FRDRequirement {
+	at := requirementIndex(reqs, id)
+	switch {
+	case at < 0 && text == "":
+		return reqs
+	case at < 0:
+		return insertLine(reqs, FRDRequirement{ID: id, Group: groupOf(id), Description: text})
+	case text == "":
+		return append(reqs[:at:at], reqs[at+1:]...)
+	}
+	reqs[at].Description = text
+	return reqs
+}
+
+func requirementIndex(reqs []FRDRequirement, id string) int {
+	for i, r := range reqs {
+		if r.ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// insertLine puts a new line after the last one of its group, or at the end.
+func insertLine(reqs []FRDRequirement, line FRDRequirement) []FRDRequirement {
+	at := len(reqs)
+	for i, r := range reqs {
+		if line.Group != "" && r.Group == line.Group {
+			at = i + 1
+		}
+	}
+	out := append([]FRDRequirement(nil), reqs[:at]...)
+	return append(append(out, line), reqs[at:]...)
+}
+
+// groupOf is the section of a line id: "3" for "3.2".
+func groupOf(id string) string {
+	if i := strings.LastIndexByte(id, '.'); i > 0 {
+		return id[:i]
+	}
+	return ""
+}
+
+// QuoteStands says whether a quoted line is really in the requirements.
+func QuoteStands(f FRD, q QuotedLine) bool {
+	want := squeeze(q.Text)
+	at := requirementIndex(f.Requirements, strings.TrimSpace(q.Requirement))
+	return want != "" && at >= 0 && strings.Contains(squeeze(f.Requirements[at].Description), want)
+}
+
+// markup is what a model drops or changes when it copies a line, though the words are the same.
+var markup = strings.NewReplacer("*", "", "`", "", "_", "", "\"", "", "“", "", "”", "", "'", "", "‘", "", "’", "")
+
+// squeeze keeps only the words of a text, so a copied line is recognised.
+func squeeze(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(markup.Replace(s)), " "))
+}

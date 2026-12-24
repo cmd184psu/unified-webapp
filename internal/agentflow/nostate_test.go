@@ -33,7 +33,7 @@ var stateWriters = map[string]string{
 	"build.go:ensureDataDirModuleBoundary":        "go.mod and .gitignore that keep the data directory out of the host Go module and out of project history",
 	"engine/repair.go:writeBaseCommit":            "<data>/tasks/<id>/base_commit of the recreated worktree",
 	"engine/attempt.go:prepareAttempt":            "<data>/tasks/<id>/base_commit",
-	"engine/attempt.go:prepareConflictRepair":     "conflict_prepared_<attempt> marker",
+	"engine/effort_prompt.go:planJSON":            "the plan so far, inside the planner's prompt",
 	"gitsvc/policy.go:DetectAndRevert":            "restores git's own MERGE_* files in the admin dir",
 	"gitsvc/guard.go:GuardFiles":                  "files-guard.json in the stage dir: the files a review must leave as they are",
 	"gitsvc/guard.go:writeKept":                   "puts back a file of the task worktree that a review changed or deleted",

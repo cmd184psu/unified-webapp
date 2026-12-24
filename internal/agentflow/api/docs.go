@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -11,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
@@ -20,18 +18,17 @@ func (a *API) registerDocs(mux muxer) {
 	const e = "/api/projects/{slug}/efforts/{id}"
 	mux.HandleFunc("GET "+e+"/frd", a.getDoc(model.DocFRD, false))
 	mux.HandleFunc("PUT "+e+"/frd", a.putFRD)
+	mux.HandleFunc("PUT "+e+"/frd/text", a.putFRDText)
+	mux.HandleFunc("GET "+e+"/questions", a.listQuestions)
+	mux.HandleFunc("POST "+e+"/questions/{q}/answer", a.answerQuestion)
 	mux.HandleFunc("GET "+e+"/frd/revisions", a.listRevisions(model.DocFRD))
 	mux.HandleFunc("GET "+e+"/frd/revisions/{n}", a.getDoc(model.DocFRD, true))
 	mux.HandleFunc("POST "+e+"/frd/approve", a.approveFRD)
 
 	mux.HandleFunc("POST "+e+"/plan/generate", a.generatePlan)
 	mux.HandleFunc("GET "+e+"/plan", a.getPlan)
-	mux.HandleFunc("PUT "+e+"/plan", a.putPlan)
-	mux.HandleFunc("GET "+e+"/plan/rounds", a.getRounds)
 	mux.HandleFunc("GET "+e+"/plan/revisions", a.listRevisions(model.DocPlan))
 	mux.HandleFunc("GET "+e+"/plan/revisions/{n}", a.getDoc(model.DocPlan, true))
-	mux.HandleFunc("POST "+e+"/plan/approve", a.approvePlan)
-	mux.HandleFunc("POST "+e+"/plan/reopen", a.reopenPlan)
 }
 
 // DocView is one revision of an effort's FRD or plan. Approved marks the
@@ -187,22 +184,30 @@ func (a *API) putFRD(w http.ResponseWriter, r *http.Request) {
 	a.saveDoc(w, r, ef, model.DocFRD, raw)
 }
 
-// putPlan saves the body, a JSON object, as the next plan revision.
-func (a *API) putPlan(w http.ResponseWriter, r *http.Request) {
+// putFRDText saves a requirements document written in Markdown as the next FRD revision. Code gives
+// each requirement its number (model.FRDFromMarkdown); no model reads it here.
+func (a *API) putFRDText(w http.ResponseWriter, r *http.Request) {
 	ef, ok := a.loadEffort(w, r)
 	if !ok {
 		return
 	}
-	var plan map[string]json.RawMessage
-	if !decodeBody(w, r, &plan, false) {
+	var body struct {
+		Text string `json:"text"`
+	}
+	if !decodeBody(w, r, &body, false) {
 		return
 	}
-	raw, err := json.Marshal(plan)
+	f, err := model.FRDFromMarkdown(body.Text)
 	if err != nil {
-		badRequest(w, "body", err.Error())
+		badRequest(w, "text", err.Error())
 		return
 	}
-	a.saveDoc(w, r, ef, model.DocPlan, raw)
+	raw, err := json.Marshal(f)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	a.saveDoc(w, r, ef, model.DocFRD, raw)
 }
 
 func (a *API) saveDoc(w http.ResponseWriter, r *http.Request, ef model.Effort, kind string, raw []byte) {
@@ -220,8 +225,9 @@ func (a *API) saveDoc(w http.ResponseWriter, r *http.Request, ef model.Effort, k
 	writeJSON(w, http.StatusOK, v)
 }
 
-// approveFRD records approval of an FRD revision (the latest when the body
-// names none).
+// approveFRD records that the owner agrees to an FRD revision (the latest when the body names none) and
+// starts planning from it. From here AF runs by itself, apart from what it must ask about the
+// requirements (P1).
 func (a *API) approveFRD(w http.ResponseWriter, r *http.Request) {
 	ef, ok := a.loadEffort(w, r)
 	if !ok {
@@ -245,19 +251,18 @@ func (a *API) approveFRD(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if set, err := a.deps.Store.EffectiveSettings(r.Context(), ef.Project); err == nil && set.AutoApprove && a.deps.Engine != nil {
-		_ = a.deps.Engine.GeneratePlan(r.Context(), "auto_approve", ef.ID)
-		_ = a.deps.Store.WithTx(r.Context(), func(tx *sql.Tx) error {
-			_, err := store.AppendEvent(tx, "auto_approve", "auto_approve", "effort", strconv.FormatInt(ef.ID, 10), map[string]any{"stage": "frd"})
-			return err
-		})
+	if ef.Status == model.EffortDraft && a.deps.Engine != nil {
+		if err := a.deps.Engine.GeneratePlan(r.Context(), actorOf(r), ef.ID); err != nil {
+			writeErr(w, err)
+			return
+		}
 	}
 	a.emit("effort.update", map[string]any{"project": ef.Project, "effort": ef.ID})
 	a.respondEffort(w, r, ef.ID, http.StatusOK)
 }
 
-// generatePlan starts the ralplan loop; it returns at once and the loop runs
-// on stage completions (RP1).
+// generatePlan starts planning again after it stopped. It returns at once and
+// the loop runs on stage completions.
 func (a *API) generatePlan(w http.ResponseWriter, r *http.Request) {
 	ef, ok := a.loadEffort(w, r)
 	if !ok {
@@ -282,64 +287,4 @@ func (a *API) getPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, v)
-}
-
-// Round is one planning round: the reviews of the plan it produced.
-type Round struct {
-	Round   int                 `json:"round"`
-	Reviews []engine.PlanReview `json:"reviews"`
-}
-
-// getRounds groups the planning loop's reviews by round (RP2).
-func (a *API) getRounds(w http.ResponseWriter, r *http.Request) {
-	ef, ok := a.loadEffort(w, r)
-	if !ok {
-		return
-	}
-	v, err := a.deps.Engine.PlanView(r.Context(), ef.ID)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	rounds := []Round{}
-	for _, rv := range v.Reviews {
-		if n := len(rounds); n == 0 || rounds[n-1].Round != rv.Round {
-			rounds = append(rounds, Round{Round: rv.Round, Reviews: []engine.PlanReview{}})
-		}
-		rounds[len(rounds)-1].Reviews = append(rounds[len(rounds)-1].Reviews, rv)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"rounds": rounds, "revision": v.Revision, "not_critic_approved": v.NotCriticApproved,
-		"warnings": v.Warnings, "waiting": v.Waiting,
-	})
-}
-
-// approvePlan records the human approval of the presented plan (RP3). The
-// compile is a separate call, except under YOLO.
-func (a *API) approvePlan(w http.ResponseWriter, r *http.Request) {
-	ef, ok := a.loadEffort(w, r)
-	if !ok {
-		return
-	}
-	if err := a.deps.Engine.ApprovePlan(r.Context(), actorOf(r), ef.ID); err != nil {
-		writeErr(w, err)
-		return
-	}
-	a.emit("effort.update", map[string]any{"project": ef.Project, "effort": ef.ID})
-	a.respondEffort(w, r, ef.ID, http.StatusOK)
-}
-
-// reopenPlan returns an effort to plan_ready so its plan can be edited and
-// regenerated. The engine decides which prior states may reopen.
-func (a *API) reopenPlan(w http.ResponseWriter, r *http.Request) {
-	ef, ok := a.loadEffort(w, r)
-	if !ok {
-		return
-	}
-	if err := a.deps.Engine.ReopenPlan(r.Context(), actorOf(r), ef.ID); err != nil {
-		writeErr(w, err)
-		return
-	}
-	a.emit("effort.update", map[string]any{"project": ef.Project, "effort": ef.ID})
-	a.respondEffort(w, r, ef.ID, http.StatusOK)
 }

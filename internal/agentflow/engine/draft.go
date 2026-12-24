@@ -474,7 +474,7 @@ type SizeView struct {
 }
 
 // sizeRoles are the roles whose prompts carry the FRD or the plan.
-var sizeRoles = []string{"planner", "architect", "critic", "compiler"}
+var sizeRoles = []string{"planner", "plan_reviewer"}
 
 // FRDSize estimates the FRD and plan of an effort in tokens (a quarter of
 // their JSON length) and sets them against half the smallest known context

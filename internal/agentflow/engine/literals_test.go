@@ -87,58 +87,6 @@ const (
 	compileWithPath = `{"tasks":[{"id":"T001","phase":"P1","title":"api","prompt":"create GET /api/hello in api.go","acceptance":["R1: GET /api/hello returns hello","AC1: it answers"],"files_touched":["api.go"]}]}`
 )
 
-func (f *planFix) frdNaming(path string) {
-	f.t.Helper()
-	raw := `{"title":"Greeter","objective":"Greet.","requirements":[{"id":"R1","description":"GET ` + path + ` returns hello","priority":"must"}],"acceptance_criteria":[{"id":"AC1","requirements":["R1"],"criterion":"it answers"}]}`
-	if _, err := f.st.SaveDoc(context.Background(), "t", f.effort, model.DocFRD, []byte(raw)); err != nil {
-		f.t.Fatal(err)
-	}
-}
-
-// H1: a compiled queue must carry every exact string of the FRD; one that does
-// not gets one more try, whose prompt names the strings.
-func TestH1_CompiledQueueThatDropsAPathIsRetried(t *testing.T) {
-	f := newPlanFix(t, false)
-	f.standardPool()
-	f.frdNaming("/api/hello")
-	f.approvedPlan()
-	f.fake.Script("compiler", runner.Step{Reply: compileNoPath}, runner.Step{Reply: compileWithPath})
-	f.startEngine()
-	if err := f.eng.Compile(context.Background(), "alice", f.effort); err != nil {
-		t.Fatal(err)
-	}
-	f.waitStatus(model.EffortQueueDraft)
-	calls := f.fake.CallsFor("compiler")
-	if len(calls) != 2 {
-		t.Fatalf("compiler calls = %d, want the compile and one retry", len(calls))
-	}
-	for i, c := range calls {
-		if !strings.Contains(c.Prompt, "`/api/hello`") {
-			t.Fatalf("call %d does not name the path:\n%s", i, c.Prompt)
-		}
-	}
-}
-
-func TestH1_CompiledQueueThatKeepsDroppingAPathHaltsNamingIt(t *testing.T) {
-	f := newPlanFix(t, false)
-	f.standardPool()
-	f.frdNaming("/api/hello")
-	f.approvedPlan()
-	f.fake.Script("compiler", runner.Step{Reply: compileNoPath}, runner.Step{Reply: compileNoPath}, runner.Step{Reply: compileNoPath})
-	f.startEngine()
-	if err := f.eng.Compile(context.Background(), "alice", f.effort); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "compile halted", func() bool {
-		st := f.effortStages("compiler")
-		return len(st) == 3 && st[2].State == model.StageDone && f.status() == model.EffortPlanApproved
-	})
-	evs, err := f.eng.effortEvents(context.Background(), f.effort, eventCompileHalted)
-	if err != nil || len(evs) != 1 || !strings.Contains(evs[0].DetailJSON, "/api/hello") {
-		t.Fatalf("halt events = %+v, %v", evs, err)
-	}
-}
-
 // H1: the worker and the reviewer see the approved requirement behind a
 // criterion word for word, so a paraphrase cannot hide a path or a port.
 func TestH1_WorkerAndReviewerPromptsCarryTheApprovedRequirementText(t *testing.T) {
@@ -216,78 +164,6 @@ func TestH1_TaskWithoutRequirementReferencesGetsNoSection(t *testing.T) {
 	}
 }
 
-// H14: a queue that leaves an FRD requirement or acceptance criterion uncited,
-// or cites an id the FRD does not have, gets one more try whose prompt lists the
-// ids and says what was wrong; a second such queue halts the compile.
-func TestH14_QueueThatCitesNoAcceptanceCriterionIsRetried(t *testing.T) {
-	f := newPlanFix(t, false)
-	f.standardPool()
-	f.frdNaming("/api/hello")
-	f.approvedPlan()
-	uncited := strings.Replace(compileWithPath, `"R1: GET /api/hello returns hello","AC1: it answers"`, `"it answers"`, 1)
-	f.fake.Script("compiler", runner.Step{Reply: uncited}, runner.Step{Reply: compileWithPath})
-	f.startEngine()
-	if err := f.eng.Compile(context.Background(), "alice", f.effort); err != nil {
-		t.Fatal(err)
-	}
-	f.waitStatus(model.EffortQueueDraft)
-	calls := f.fake.CallsFor("compiler")
-	if len(calls) != 2 {
-		t.Fatalf("compiler calls = %d, want the compile and one retry", len(calls))
-	}
-	if !strings.Contains(calls[0].Prompt, "## FRD ids") || strings.Contains(calls[0].Prompt, "Fix these") {
-		t.Fatalf("first prompt should list the ids and no problems:\n%s", calls[0].Prompt)
-	}
-	if !strings.Contains(calls[1].Prompt, "Fix these") || !strings.Contains(calls[1].Prompt, "no task cites R1") {
-		t.Fatalf("retry prompt does not say what was wrong:\n%s", calls[1].Prompt)
-	}
-}
-
-// H33: a criterion no task cites, whose requirement a task does cite, is added
-// to that task with the FRD's own wording, instead of costing a retry.
-func TestH33_AnUncitedCriterionIsAddedToTheTaskThatBuildsItsRequirement(t *testing.T) {
-	f := newPlanFix(t, false)
-	f.standardPool()
-	f.frdNaming("/api/hello")
-	f.approvedPlan()
-	uncited := strings.Replace(compileWithPath, `,"AC1: it answers"`, "", 1)
-	f.fake.Script("compiler", runner.Step{Reply: uncited})
-	f.startEngine()
-	if err := f.eng.Compile(context.Background(), "alice", f.effort); err != nil {
-		t.Fatal(err)
-	}
-	f.waitStatus(model.EffortQueueDraft)
-	if n := len(f.fake.CallsFor("compiler")); n != 1 {
-		t.Fatalf("compiler calls = %d, want 1", n)
-	}
-	tasks, _ := f.st.ListTasks(context.Background(), f.effort)
-	if len(tasks) != 1 || tasks[0].Acceptance[len(tasks[0].Acceptance)-1] != "AC1: it answers" {
-		t.Fatalf("tasks = %+v", tasks)
-	}
-	if evs, _ := f.eng.effortEvents(context.Background(), f.effort, "compile.repaired"); len(evs) != 1 {
-		t.Fatalf("repair events = %d", len(evs))
-	}
-}
-
-func TestH14_QueueThatKeepsLeavingARequirementUncitedHalts(t *testing.T) {
-	f := newPlanFix(t, false)
-	f.standardPool()
-	f.frdNaming("/api/hello")
-	f.approvedPlan()
-	foreign := strings.Replace(compileWithPath, `"AC1: it answers"`, `"R18: my own step"`, 1)
-	f.fake.Script("compiler", runner.Step{Reply: foreign}, runner.Step{Reply: foreign}, runner.Step{Reply: foreign})
-	f.startEngine()
-	if err := f.eng.Compile(context.Background(), "alice", f.effort); err != nil {
-		t.Fatal(err)
-	}
-	f.waitStatus(model.EffortPlanApproved)
-	// The same uncovered requirement twice in a row halts the compile (effort
-	// 113 T005): the compile and one retry, not a third identical try.
-	if n := len(f.fake.CallsFor("compiler")); n != 2 {
-		t.Fatalf("compiler calls = %d, want 2 (the compile and one retry)", n)
-	}
-}
-
 // A draft that gave up is listed for the owner, and the list clears when the
 // owner starts the draft again.
 func TestAttentionListsAFailedDraft(t *testing.T) {
@@ -318,15 +194,14 @@ func TestAttentionListsAFailedDraft(t *testing.T) {
 	}
 }
 
-// H26: a critic that crashes is not handed back to the model that crashed
+// H26: a plan reviewer that crashes is not handed back to the model that crashed
 // before it, and when planning gives up the owner is told (the effort is back
 // at draft by then, which the attention list used to skip).
 func TestH26_PlanCrashesMoveToOtherModelsAndAreListedWhenPlanningHalts(t *testing.T) {
 	f := newPlanFix(t, false)
 	f.addBackend("gpu", 2, false, false, "m1", "m2", "m3", "m4", "m5", "m6")
 	f.candidates("global", "", "planner", "gpu/m1")
-	f.candidates("global", "", "architect", "gpu/m2")
-	f.candidates("global", "", "critic", "gpu/m3", "gpu/m4", "gpu/m5", "gpu/m6")
+	f.candidates("global", "", "plan_reviewer", "gpu/m3", "gpu/m4", "gpu/m5", "gpu/m6")
 	ctx := context.Background()
 	if err := f.st.UpdateSettings(ctx, "t", map[string]string{"max_infra_retries": "3"}); err != nil {
 		t.Fatal(err)
@@ -334,8 +209,7 @@ func TestH26_PlanCrashesMoveToOtherModelsAndAreListedWhenPlanningHalts(t *testin
 	f.eng.deps.Clock = func() time.Time { return time.Now().Add(time.Hour) }
 	crash := runner.Step{ErrClass: runner.ErrCrash, Err: os.ErrInvalid}
 	f.fake.Script("planner", runner.Step{Reply: planReply})
-	f.fake.Script("architect", runner.Step{Reply: approveReply})
-	f.fake.Script("critic", crash, crash, crash)
+	f.fake.Script("plan_reviewer", crash, crash, crash)
 	f.startEngine()
 	if err := f.eng.GeneratePlan(ctx, "alice", f.effort); err != nil {
 		t.Fatal(err)
@@ -345,9 +219,9 @@ func TestH26_PlanCrashesMoveToOtherModelsAndAreListedWhenPlanningHalts(t *testin
 		return len(items) == 1 && items[0].Kind == "plan_halted"
 	})
 	seen := map[string]bool{}
-	for _, st := range f.effortStages("critic") {
+	for _, st := range f.effortStages("plan_reviewer") {
 		if seen[st.Model] {
-			t.Fatalf("critic crashed on %s and was handed to it again: %+v", st.Model, f.effortStages("critic"))
+			t.Fatalf("the plan reviewer crashed on %s and was handed to it again: %+v", st.Model, f.effortStages("plan_reviewer"))
 		}
 		seen[st.Model] = true
 	}

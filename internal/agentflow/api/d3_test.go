@@ -19,13 +19,13 @@ import (
 
 const (
 	frdBody = `{"id":"FRD-T","title":"t","objective":"o","requirements":[{"id":"R1","description":"d"}],"acceptance_criteria":[{"id":"AC1","requirements":["R1"],"criterion":"c"}]}`
-	// The replies the planning loop, compiler and worker expect.
-	planReply    = `{"principles":["p"],"drivers":["d"],"options":[{"name":"A","description":"a"},{"name":"B","description":"b"}],"phases":[{"id":"P1","name":"n","tasks_description":"t"}],"adr":{"decision":"d","drivers":["x"],"alternatives":["y"],"why":"w","consequences":["c"],"followups":["f"]}}`
-	approveReply = `{"verdict":"approve","issues":[]}`
-	compileReply = `{"tasks":[` +
-		`{"id":"T001","phase":"P1","title":"first","prompt":"create a.txt","acceptance":["R1: a.txt exists"],"files_touched":["a.txt"]},` +
-		`{"id":"T002","phase":"P1","title":"second","prompt":"create b.txt","acceptance":["R1: b.txt exists","AC1: it exists"],"files_touched":["b.txt"],"depends_on":["T001"]}]}`
-	workerReply = `{"summary":"did it","files_changed":["a.go"],"learnings":[]}`
+	// The replies planning and the worker expect.
+	planReply = `{"approach":"Two files.","tasks":[{"id":"T001","title":"first","prompt":"create a.txt","files_touched":["a.txt"]},` +
+		`{"id":"T002","title":"second","prompt":"create b.txt","files_touched":["b.txt"],"depends_on":["T001"]}],` +
+		`"tests":[{"requirement":"R1","task":"T001","shows":"a.txt exists","cannot_test":"it is plain text"}]}`
+	questionReply = `{"questions":[{"kind":"unclear","problem":"p","lines":[{"requirement":"R1","text":"d"}],"changes":[{"requirement":"R1","text":"a.txt is there"}]}]}`
+	approveReply  = `{"summary":"fine","issues":[],"questions":[]}`
+	workerReply   = `{"summary":"did it","files_changed":["a.go"],"learnings":[]}`
 )
 
 // sse is one open /api/events connection; frames arrive decoded on events.
@@ -104,7 +104,7 @@ func newFlow(t *testing.T, opt envOpt) *flow {
 	b := backendReq("gpu")
 	b["models"] = []map[string]any{{"model": "m1"}, {"model": "m2"}, {"model": "m3"}}
 	e.ok("POST", "/api/backends", b, http.StatusCreated)
-	for role, m := range map[string]string{"planner": "m1", "architect": "m2", "critic": "m3", "compiler": "m1", "worker": "m1", "reviewer": "m2"} {
+	for role, m := range map[string]string{"planner": "m1", "plan_reviewer": "m3", "worker": "m1", "reviewer": "m2"} {
 		e.ok("PUT", "/api/candidates/"+role, map[string]any{"candidates": []map[string]string{{"backend": "gpu", "model": m}}}, http.StatusOK)
 	}
 	e.ok("POST", "/api/projects", map[string]any{"slug": "p1", "repo_path": repo(t)}, http.StatusCreated)
@@ -124,24 +124,52 @@ func (f *flow) waitStatus(want string) {
 	waitFor(f.t, "effort status "+want, func() bool { return f.effortStatus() == want })
 }
 
-// planAndCompile runs the planning loop, approves the plan and compiles it,
-// leaving the effort at queue_draft.
-func (f *flow) planAndCompile() {
+// noWorkers gives the work to a backend that is switched off, so that a build that starts writes nothing.
+func (f *flow) noWorkers() {
 	f.t.Helper()
-	f.fake.Script("planner", runner.Step{Reply: planReply, Events: []runner.Event{{Type: "text", Text: "hello-stream-line"}}})
-	f.fake.Script("architect", runner.Step{Reply: approveReply})
-	f.fake.Script("critic", runner.Step{Reply: approveReply})
-	f.fake.Script("compiler", runner.Step{Reply: compileReply})
-	f.ok("PUT", f.base+"/frd", frdBody, http.StatusOK)
-	f.ok("POST", f.base+"/plan/generate", nil, http.StatusAccepted)
-	f.waitStatus(model.EffortPlanReady)
-	f.ok("POST", f.base+"/plan/approve", nil, http.StatusOK) // approval starts the compile
-	f.waitStatus(model.EffortQueueDraft)
+	f.ok("POST", "/api/backends", backendReq("off"), http.StatusCreated)
+	model := backendReq("off")["models"].([]map[string]any)[0]["model"].(string)
+	f.ok("PUT", "/api/candidates/worker", map[string]any{"candidates": []map[string]string{{"backend": "off", "model": model}}}, http.StatusOK)
+	f.ok("POST", "/api/backends/off/retire", nil, http.StatusOK)
 }
 
-// The whole planning path over HTTP: FRD revisions, the ralplan loop, plan
-// approval, DBS3/DBS4 revisions, the stage stream, compile and the draft
-// queue (AC-DBS3 HTTP, AC-QA1).
+// stopBuild waits until AgentFlow has started the planned build, and stops it.
+func (f *flow) stopBuild() {
+	f.t.Helper()
+	waitFor(f.t, "the build to start", func() bool { return f.eng.Runs().State("p1") == model.RunRunning })
+	f.ok("POST", "/api/projects/p1/run/stop", nil, http.StatusOK)
+}
+
+// planned agrees to the requirements and leaves the effort with its approved queue and the build stopped.
+func (f *flow) planned() {
+	f.t.Helper()
+	f.noWorkers()
+	f.fake.Script("planner", runner.Step{Reply: planReply})
+	f.fake.Script("plan_reviewer", runner.Step{Reply: approveReply})
+	f.ok("PUT", f.base+"/frd", frdBody, http.StatusOK)
+	f.ok("POST", f.base+"/frd/approve", nil, http.StatusOK)
+	f.stopBuild()
+}
+
+// ownQueue gives the effort a queue that a person made and approved, which starts only when they say so.
+func (f *flow) ownQueue() {
+	f.t.Helper()
+	draft := model.EffortQueueDraft
+	if _, err := f.st.UpdateEffort(f.t.Context(), "alice", f.effort, store.EffortPatch{Status: &draft}); err != nil {
+		f.t.Fatal(err)
+	}
+	q, err := f.st.SaveQueue(f.t.Context(), "alice", f.effort, []model.TaskDef{
+		{Key: "T001", Title: "first", Prompt: "create a.txt", Acceptance: []string{"a.txt exists"}, FilesTouched: []string{"a.txt"}},
+		{Key: "T002", Title: "second", Prompt: "create b.txt", Acceptance: []string{"b.txt exists"}, FilesTouched: []string{"b.txt"}, DependsOn: []string{"T001"}},
+	})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.ok("POST", f.base+"/queue/approve", map[string]any{"hash": q.Hash}, http.StatusOK)
+}
+
+// The whole planning path over HTTP: FRD revisions, a question about the requirements, the plan, its
+// review, the stage stream and the queue it becomes (AC-DBS3 HTTP, AC-QA1).
 func TestD3_FRDPlanQueueFlow(t *testing.T) {
 	f := newFlow(t, envOpt{})
 	f.ok("GET", f.base+"/frd", nil, http.StatusNotFound)
@@ -158,37 +186,46 @@ func TestD3_FRDPlanQueueFlow(t *testing.T) {
 	if d.Revision != 2 {
 		t.Fatalf("second save = revision %d", d.Revision)
 	}
-	f.ok("POST", f.base+"/frd/approve", map[string]any{"revision": 1}, http.StatusOK)
+	f.fake.Script("planner", runner.Step{Reply: questionReply, Events: []runner.Event{{Type: "text", Text: "hello-stream-line"}}}, runner.Step{Reply: planReply})
+	f.fake.Script("plan_reviewer", runner.Step{Reply: approveReply})
+	f.noWorkers()
+	f.ok("POST", f.base+"/frd/approve", nil, http.StatusOK) // agreeing starts planning
 	revs := decode[[]DocView](t, f.ok("GET", f.base+"/frd/revisions", nil, http.StatusOK))
-	if len(revs) != 2 || !revs[0].Approved || revs[1].Approved || revs[0].JSON != nil {
+	if len(revs) != 2 || revs[0].Approved || !revs[1].Approved || revs[0].JSON != nil {
 		t.Fatalf("frd revisions = %+v", revs)
 	}
-	f.ok("GET", f.base+"/frd/revisions/3", nil, http.StatusNotFound)
+	f.ok("GET", f.base+"/frd/revisions/9", nil, http.StatusNotFound)
 
-	f.fake.Script("planner", runner.Step{Reply: planReply, Events: []runner.Event{{Type: "text", Text: "hello-stream-line"}}})
-	f.fake.Script("architect", runner.Step{Reply: approveReply})
-	f.fake.Script("critic", runner.Step{Reply: approveReply})
-	f.fake.Script("compiler", runner.Step{Reply: compileReply}, runner.Step{Reply: compileReply}) // approval compiles, then a recompile
-	f.ok("POST", f.base+"/plan/generate", nil, http.StatusAccepted)
-	f.waitStatus(model.EffortPlanReady)
+	// The planner's question waits for the owner; the accepted wording is in the next revision.
+	var qs []model.FRDQuestion
+	waitFor(t, "a question", func() bool {
+		qs = decode[[]model.FRDQuestion](t, f.ok("GET", f.base+"/questions", nil, http.StatusOK))
+		return len(qs) == 1
+	})
+	answer := f.base + "/questions/" + itoa(qs[0].ID) + "/answer"
+	f.ok("POST", answer, map[string]any{}, http.StatusBadRequest)
+	f.ok("POST", f.base+"/questions/x/answer", map[string]any{"accept": true}, http.StatusBadRequest)
+	f.ok("POST", f.base+"/questions/999/answer", map[string]any{"accept": true}, http.StatusNotFound)
+	f.ok("POST", answer, map[string]any{"accept": true}, http.StatusOK)
+	f.ok("POST", answer, map[string]any{"accept": true}, http.StatusConflict)
+	f.stopBuild()
+	if frd := string(f.ok("GET", f.base+"/frd", nil, http.StatusOK)); !strings.Contains(frd, "a.txt is there") {
+		t.Fatalf("requirements after the answer = %s", frd)
+	}
 
 	pv := decode[struct {
-		Revision          int  `json:"revision"`
-		Rounds            int  `json:"rounds"`
-		NotCriticApproved bool `json:"not_critic_approved"`
+		Revision int              `json:"revision"`
+		Rounds   int              `json:"rounds"`
+		Reviews  []map[string]any `json:"reviews"`
 	}](t, f.ok("GET", f.base+"/plan", nil, http.StatusOK))
-	if pv.Revision < 1 || pv.Rounds != 1 || pv.NotCriticApproved {
+	if pv.Revision != 1 || pv.Rounds != 1 || len(pv.Reviews) != 1 {
 		t.Fatalf("plan view = %+v", pv)
-	}
-	rounds := decode[struct{ Rounds []Round }](t, f.ok("GET", f.base+"/plan/rounds", nil, http.StatusOK))
-	if len(rounds.Rounds) != 1 || len(rounds.Rounds[0].Reviews) != 2 {
-		t.Fatalf("rounds = %+v", rounds)
 	}
 
 	// The planner stage ran on a lane: its output streams back through the API.
 	var planner int64
 	for _, st := range mustStages(t, f) {
-		if st.Role == "planner" {
+		if st.Role == "planner" && planner == 0 {
 			planner = st.ID
 		}
 	}
@@ -203,40 +240,21 @@ func TestD3_FRDPlanQueueFlow(t *testing.T) {
 	}
 	f.ok("GET", "/api/stages/99999/stream", nil, http.StatusNotFound)
 
-	// AC-DBS3 (HTTP): approve, then edit.
-	f.ok("POST", f.base+"/plan/approve", nil, http.StatusOK)
-	f.waitStatus(model.EffortQueueDraft) // approval started the compile by itself
-	ev := decode[EffortView](t, f.ok("GET", f.base, nil, http.StatusOK))
-	n := pv.Revision
-	if ev.Plan.Approved != n {
-		t.Fatalf("after approve: %+v", ev)
+	if ev := decode[EffortView](t, f.ok("GET", f.base, nil, http.StatusOK)); ev.Plan.Approved != pv.Revision {
+		t.Fatalf("effort = %+v, want its plan approved", ev)
 	}
-	before := f.ok("GET", f.base+"/plan/revisions/"+itoa(int64(n)), nil, http.StatusOK)
-	edited := decode[DocView](t, f.ok("PUT", f.base+"/plan", map[string]any{"principles": []string{"edited"}}, http.StatusOK))
-	if edited.Revision != n+1 || edited.Approved {
-		t.Fatalf("edit = %+v, want revision %d unapproved", edited, n+1)
-	}
-	if after := f.ok("GET", f.base+"/plan/revisions/"+itoa(int64(n)), nil, http.StatusOK); string(after) != string(before) {
-		t.Fatalf("approved revision changed:\n%s\n%s", before, after)
-	}
-	if !decode[DocView](t, before).Approved {
-		t.Fatal("revision n lost its approval")
-	}
+	f.ok("GET", f.base+"/plan/revisions/1", nil, http.StatusOK)
 	f.ok("GET", f.base+"/plan/revisions/0", nil, http.StatusBadRequest)
 
-	// Compile, then the draft queue; AC-QA1.
-	f.ok("POST", f.base+"/compile", nil, http.StatusAccepted)
-	f.waitStatus(model.EffortQueueDraft)
+	// The plan is the approved queue; AC-QA1.
 	q := decode[struct {
 		Hash   string
 		Status string
 		Tasks  []model.Task
 	}](t, f.ok("GET", f.base+"/queue", nil, http.StatusOK))
-	if q.Status != "draft" || len(q.Tasks) != 2 || q.Tasks[0].Prompt == "" || q.Tasks[1].DependsOn[0] != "T001" {
+	if q.Status != "approved" || len(q.Tasks) != 2 || q.Tasks[0].Prompt == "" || q.Tasks[1].DependsOn[0] != "T001" {
 		t.Fatalf("queue = %+v", q)
 	}
-	f.ok("POST", "/api/projects/p1/run/start", nil, http.StatusConflict)
-	f.ok("POST", "/api/projects/p1/run/run-one", nil, http.StatusConflict)
 	f.ok("POST", "/api/projects/p1/run/fly", nil, http.StatusNotFound)
 	f.ok("POST", "/api/projects/ghost/run/start", nil, http.StatusNotFound)
 	f.field("POST", f.base+"/queue/approve", map[string]any{}, "hash")
@@ -255,6 +273,8 @@ func TestD3_FRDPlanQueueFlow(t *testing.T) {
 	if nq.Hash == "" || nq.Hash == q.Hash {
 		t.Fatalf("hash after edit = %q (before %q)", nq.Hash, q.Hash)
 	}
+	f.ok("POST", "/api/projects/p1/run/start", nil, http.StatusConflict)
+	f.ok("POST", "/api/projects/p1/run/run-one", nil, http.StatusConflict)
 	f.ok("POST", f.base+"/queue/approve", map[string]any{"hash": q.Hash}, http.StatusConflict)
 	f.ok("POST", f.base+"/queue/approve", map[string]any{"hash": nq.Hash}, http.StatusOK)
 	if s := f.effortStatus(); s != model.EffortQueueAppr {
@@ -300,10 +320,8 @@ func mustStages(t *testing.T, f *flow) []model.Stage {
 // drained the event stream delivers project.run_state=paused.
 func TestRC3_RunOneOverHTTPDeliversPaused(t *testing.T) {
 	f := newFlow(t, envOpt{})
-	f.planAndCompile()
+	f.ownQueue()
 	f.fake.Script("worker", runner.Step{Reply: workerReply})
-	q := decode[struct{ Hash string }](t, f.ok("GET", f.base+"/queue", nil, http.StatusOK))
-	f.ok("POST", f.base+"/queue/approve", map[string]any{"hash": q.Hash}, http.StatusOK)
 
 	code, c := dialSSE(t, f.srv.URL+"/api/events")
 	if code != http.StatusOK {
@@ -404,48 +422,4 @@ func TestDropAllProjects(t *testing.T) {
 		t.Fatalf("backends = %d, want %d kept", n, backends)
 	}
 	f.ok("POST", "/api/projects/_all_", map[string]any{"confirm": true}, http.StatusOK) // nothing left is not an error
-}
-
-// FR3: reopening a plan_approved effort returns 200 with the effort in plan_ready.
-func TestD3_PlanReopenFromPlanApprovedReturns200(t *testing.T) {
-	f := newFlow(t, envOpt{})
-	f.fake.Script("planner", runner.Step{Reply: planReply})
-	f.fake.Script("architect", runner.Step{Reply: approveReply})
-	f.fake.Script("critic", runner.Step{Reply: approveReply})
-	f.ok("PUT", f.base+"/frd", frdBody, http.StatusOK)
-	f.ok("POST", f.base+"/plan/generate", nil, http.StatusAccepted)
-	f.waitStatus(model.EffortPlanReady)
-
-	pv := decode[struct {
-		Revision int `json:"revision"`
-	}](t, f.ok("GET", f.base+"/plan", nil, http.StatusOK))
-	if _, err := f.st.ApproveDoc(t.Context(), "alice", f.effort, model.DocPlan, pv.Revision); err != nil {
-		t.Fatal(err)
-	}
-	approved := model.EffortPlanApproved
-	if _, err := f.st.UpdateEffort(t.Context(), "alice", f.effort, store.EffortPatch{Status: &approved}); err != nil {
-		t.Fatal(err)
-	}
-	if s := f.effortStatus(); s != model.EffortPlanApproved {
-		t.Fatalf("status = %s, want %s", s, model.EffortPlanApproved)
-	}
-
-	raw := f.ok("POST", f.base+"/plan/reopen", nil, http.StatusOK)
-	ev := decode[EffortView](t, raw)
-	if ev.Status != model.EffortPlanReady {
-		t.Fatalf("status = %s, want %s", ev.Status, model.EffortPlanReady)
-	}
-	if s := f.effortStatus(); s != model.EffortPlanReady {
-		t.Fatalf("status = %s, want %s", s, model.EffortPlanReady)
-	}
-}
-
-// FR3: reopening a queue_draft effort that never halted a compile returns 409.
-func TestD3_PlanReopenQueueDraftNoHaltReturns409(t *testing.T) {
-	f := newFlow(t, envOpt{})
-	f.planAndCompile()
-	f.ok("POST", f.base+"/plan/reopen", nil, http.StatusConflict)
-	if s := f.effortStatus(); s != model.EffortQueueDraft {
-		t.Fatalf("status = %s, want %s", s, model.EffortQueueDraft)
-	}
 }

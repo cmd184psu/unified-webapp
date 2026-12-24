@@ -121,7 +121,7 @@ func TestParseRepairNeedsRepairPrompt(t *testing.T) {
 }
 
 func TestParseIssueSeverityEnum(t *testing.T) {
-	_, err := Parse[PlanReviewOut](json.RawMessage(`{"verdict":"revise","issues":[{"description":"d","severity":"huge"}]}`))
+	_, err := Parse[ReviewOut](json.RawMessage(`{"verdict":"repair","summary":"s","repair_prompt":"r","issues":[{"description":"d","severity":"huge"}]}`))
 	if err == nil || !strings.Contains(err.Error(), "issues[0].severity") {
 		t.Fatalf("got %v", err)
 	}
@@ -134,140 +134,6 @@ func TestWorkerOut(t *testing.T) {
 	}
 	if _, err := Parse[WorkerOut](json.RawMessage(`{"files_changed":[]}`)); err == nil {
 		t.Fatal("summary is required")
-	}
-}
-
-func TestPlanReviewVerdicts(t *testing.T) {
-	for _, v := range []string{"approve", "revise", "reject"} {
-		if _, err := Parse[PlanReviewOut](json.RawMessage(`{"verdict":"` + v + `","issues":[]}`)); err != nil {
-			t.Fatalf("%s: %v", v, err)
-		}
-	}
-	if _, err := Parse[PlanReviewOut](json.RawMessage(`{"verdict":"pass","issues":[]}`)); err == nil {
-		t.Fatal("pass is not a plan verdict")
-	}
-}
-
-func planJSON(t *testing.T, mut func(m map[string]any)) json.RawMessage {
-	t.Helper()
-	m := map[string]any{
-		"principles": []string{"p"},
-		"drivers":    []string{"d"},
-		"options": []any{
-			map[string]any{"name": "A", "description": "a"},
-			map[string]any{"name": "B", "description": "b"},
-		},
-		"phases": []any{map[string]any{"id": "P1", "name": "n", "tasks_description": "t"}},
-		"adr": map[string]any{
-			"decision": "A", "drivers": []string{"d"}, "alternatives": []string{"B"},
-			"why": "w", "consequences": []string{"c"}, "followups": []string{"f"},
-		},
-	}
-	if mut != nil {
-		mut(m)
-	}
-	b, err := json.Marshal(m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
-}
-
-func TestPlanOutValid(t *testing.T) {
-	if _, err := Parse[PlanOut](planJSON(t, nil)); err != nil {
-		t.Fatal(err)
-	}
-	// RP5 fields are optional but accepted.
-	p, err := Parse[PlanOut](planJSON(t, func(m map[string]any) {
-		m["premortem"] = []string{"a", "b", "c"}
-		m["test_plan"] = []string{"unit"}
-	}))
-	if err != nil || len(p.Premortem) != 3 {
-		t.Fatalf("%+v %v", p, err)
-	}
-}
-
-func TestPlanOutRequiresTwoOptions(t *testing.T) {
-	_, err := Parse[PlanOut](planJSON(t, func(m map[string]any) {
-		m["options"] = []any{map[string]any{"name": "A", "description": "a"}}
-	}))
-	if err == nil || !strings.Contains(err.Error(), "options") {
-		t.Fatalf("got %v", err)
-	}
-}
-
-func TestPlanOutRequiresEveryADRField(t *testing.T) {
-	for _, f := range []string{"decision", "drivers", "alternatives", "why", "consequences", "followups"} {
-		t.Run(f, func(t *testing.T) {
-			_, err := Parse[PlanOut](planJSON(t, func(m map[string]any) {
-				delete(m["adr"].(map[string]any), f)
-			}))
-			if err == nil || !strings.Contains(err.Error(), "adr."+f) {
-				t.Fatalf("want error naming adr.%s, got %v", f, err)
-			}
-		})
-	}
-}
-
-func TestCompileOutRejectsVerifyField(t *testing.T) {
-	in := `{"tasks":[{"id":"T001","phase":"P1","title":"t","prompt":"p","acceptance":["R1: x"],"files_touched":["a.go"],"verify":"go test"}]}`
-	_, err := Parse[CompileOut](json.RawMessage(in))
-	if err == nil || !strings.Contains(err.Error(), "verify") {
-		t.Fatalf("want unknown verify field error, got %v", err)
-	}
-	ok := `{"tasks":[{"id":"T001","phase":"P1","title":"t","prompt":"p","acceptance":["R1: x"],"files_touched":["a.go"]}]}`
-	if _, err := Parse[CompileOut](json.RawMessage(ok)); err != nil {
-		t.Fatal(err)
-	}
-	empty := `{"tasks":[{"id":"T001","phase":"P1","title":"t","prompt":"p","acceptance":[],"files_touched":["a.go"]}]}`
-	if _, err := Parse[CompileOut](json.RawMessage(empty)); err == nil {
-		t.Fatal("acceptance is required")
-	}
-}
-
-// AF-6b: a task and a plan phase may name a host toolchain, and only a known
-// one.
-func TestTasksAndPhasesCarryKnownToolchains(t *testing.T) {
-	ok := `{"tasks":[{"id":"T001","phase":"P1","title":"t","prompt":"p","acceptance":["R1: x"],"files_touched":["a.cs"],"toolchains":["dotnet"]}]}`
-	out, err := Parse[CompileOut](json.RawMessage(ok))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(out.Tasks) != 1 || len(out.Tasks[0].Toolchains) != 1 || out.Tasks[0].Toolchains[0] != "dotnet" {
-		t.Fatalf("toolchains = %v", out.Tasks)
-	}
-	bad := `{"tasks":[{"id":"T001","phase":"P1","title":"t","prompt":"p","acceptance":["R1: x"],"files_touched":["a.cs"],"toolchains":["gcc"]}]}`
-	if _, err := Parse[CompileOut](json.RawMessage(bad)); err == nil || !strings.Contains(err.Error(), "unknown toolchain") {
-		t.Fatalf("want unknown toolchain error, got %v", err)
-	}
-	dup := `{"tasks":[{"id":"T001","phase":"P1","title":"t","prompt":"p","acceptance":["R1: x"],"files_touched":["a.cs"],"toolchains":["dotnet","dotnet"]}]}`
-	if _, err := Parse[CompileOut](json.RawMessage(dup)); err == nil || !strings.Contains(err.Error(), "twice") {
-		t.Fatalf("want duplicate toolchain error, got %v", err)
-	}
-	phase := `{"principles":["p"],"drivers":["d"],"options":[{"name":"A","description":"a"},{"name":"B","description":"b"}],"phases":[{"id":"P1","name":"n","tasks_description":"t","toolchains":["dotnet"]}],"adr":{"decision":"d","drivers":["d"],"alternatives":["a"],"why":"w","consequences":["c"],"followups":["f"]}}`
-	p, err := Parse[PlanOut](json.RawMessage(phase))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(p.Phases[0].Toolchains) != 1 || p.Phases[0].Toolchains[0] != "dotnet" {
-		t.Fatalf("phase toolchains = %v", p.Phases[0].Toolchains)
-	}
-}
-
-func TestCompileOutRejectsVerificationOnlyTasks(t *testing.T) {
-	task := func(title string) string {
-		return `{"tasks":[{"id":"T003","phase":"P1","title":"` + title + `","prompt":"p","acceptance":["R1: x"],"files_touched":["a.go"]}]}`
-	}
-	for _, title := range []string{"Verify all tests pass", "Run the build", "check tests", "Make sure all tests pass", "Run the Go test suite", "Ensure the build succeeds"} {
-		_, err := Parse[CompileOut](json.RawMessage(task(title)))
-		if err == nil || !strings.Contains(err.Error(), "T003") || !strings.Contains(err.Error(), "automatic") {
-			t.Errorf("%q: want a verification-only error naming T003, got %v", title, err)
-		}
-	}
-	for _, title := range []string{"Add parser tests", "Run migrations on startup", "Implement build tag handling", "Validate input and add unit tests for the parser", "Check for nil in Build() and add a guard", "Run migration to add tests table", "Ensure the login form builds the redirect URL", "Validate request body and add lint rule for it"} {
-		if _, err := Parse[CompileOut](json.RawMessage(task(title))); err != nil {
-			t.Errorf("%q: %v", title, err)
-		}
 	}
 }
 
@@ -288,35 +154,6 @@ func TestRawAndParsedReturnedTogether(t *testing.T) {
 	r, err := Parse[ReviewOut](raw)
 	if err != nil || string(raw) != goodReview || r.Verdict != "pass" {
 		t.Fatalf("%s %+v %v", raw, r, err)
-	}
-}
-
-// AC-RP5: in deliberate mode a plan needs exactly three pre-mortem scenarios;
-// outside it the pre-mortem stays optional.
-func TestRP5_DeliberatePlanNeedsThreePremortemScenarios(t *testing.T) {
-	plan := func(premortem string) json.RawMessage {
-		return json.RawMessage(`{"principles":["p"],"drivers":["d"],"options":[{"name":"A","description":"a"},{"name":"B","description":"b"}],` +
-			`"phases":[{"id":"P1","name":"n","tasks_description":"t"}],"adr":{"decision":"d","drivers":["x"],"alternatives":["y"],"why":"w","consequences":["c"],"followups":["f"]}` + premortem + `}`)
-	}
-	three := `,"premortem":["a: cause, effect, fix","b: cause, effect, fix","c: cause, effect, fix"],"test_plan":["unit","e2e"]`
-	if _, err := ParsePlan(plan(three), true); err != nil {
-		t.Fatalf("three scenarios rejected: %v", err)
-	}
-	for name, pm := range map[string]string{
-		"none":  "",
-		"two":   `,"premortem":["a","b"]`,
-		"four":  `,"premortem":["a","b","c","d"]`,
-		"blank": `,"premortem":["a","  ","c"]`,
-		"empty": `,"premortem":[]`,
-	} {
-		_, err := ParsePlan(plan(pm), true)
-		var ve *ValidationError
-		if !errors.As(err, &ve) || !strings.HasPrefix(ve.Field, "premortem") {
-			t.Errorf("%s: err = %v, want a premortem validation error", name, err)
-		}
-		if _, err := ParsePlan(plan(pm), false); err != nil {
-			t.Errorf("%s: a plain plan must not need a pre-mortem: %v", name, err)
-		}
 	}
 }
 

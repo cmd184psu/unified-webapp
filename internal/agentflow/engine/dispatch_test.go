@@ -592,7 +592,7 @@ func TestH3_LightModelsAreSkippedForPlanningRoles(t *testing.T) {
 	ctx := context.Background()
 	h := newDispHarness(t)
 	h.tiered("gpu", 5, map[string]int{"big": 1, "small": 3, "plain": 0})
-	for _, role := range []string{"planner", "architect", "critic", "compiler"} {
+	for _, role := range []string{"planner", "plan_reviewer"} {
 		h.candidates("global", "", role, "gpu/small")
 		_, _, why, err := h.eng.pickEffortStage(ctx, store.Project{Slug: "x", ModelScope: "any"}, role, nil, "")
 		if err != nil || !strings.Contains(why, "tier 3") {

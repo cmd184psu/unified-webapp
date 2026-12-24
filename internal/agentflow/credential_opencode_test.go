@@ -19,7 +19,7 @@ func TestOpenCodeCredentialFailoverByProviderEvidence(t *testing.T) {
 		name, diagnostic, wantStatus, wantReason string
 		wantReserveCalls                         int
 	}{
-		{"typed-401", `echo '{"type":"error","error":{"status":401,"message":{"detail":"opaque-fixture-detail"}}}'`, model.EffortPlanReady, "credential_rejected", 1},
+		{"typed-401", `echo '{"type":"error","error":{"status":401,"message":{"detail":"opaque-fixture-detail"}}}'`, model.EffortPlanning, "credential_rejected", 1},
 		{"quoted-command", `echo "command failed: grep 'incorrect api key' opaque-fixture-detail" >&2`, model.EffortDraft, "", 0},
 		{"truncated", "echo 'Invalid api key: " + strings.Repeat(" ", 8192) + "opaque-fixture-detail' >&2", model.EffortDraft, "", 0},
 	} {
@@ -34,15 +34,17 @@ exit 1
 				t.Fatal(err)
 			}
 			reserve := runner.NewFake()
-			scriptPlanRounds(reserve, 1)
+			scriptQuestions(reserve, 1)
 			mux := &runner.Mux{Default: reserve, ByType: map[string]runner.Runner{"ollama": &opencode.Adapter{Path: bin, ParentEnv: []string{"PATH=/usr/bin:/bin"}}}}
 			e, base, id, _ := liveProject(t, mux, gpuBackend)
 			e.must("POST", "/api/backends", `{"name":"reserve","api_type":"openai_compatible","host":"http://reserve.invalid","slots":1,"models":[{"model":"m1"},{"model":"m2"},{"model":"m3"}]}`, 201)
 			e.must("PUT", "/api/candidates/planner", `{"candidates":[{"backend":"gpu","model":"m1"},{"backend":"reserve","model":"m1"}]}`, 200)
-			e.must("PUT", "/api/candidates/architect", `{"candidates":[{"backend":"reserve","model":"m2"}]}`, 200)
-			e.must("PUT", "/api/candidates/critic", `{"candidates":[{"backend":"reserve","model":"m3"}]}`, 200)
+			e.must("PUT", "/api/candidates/plan_reviewer", `{"candidates":[{"backend":"reserve","model":"m3"}]}`, 200)
 			e.must("PUT", "/api/settings", `{"max_infra_retries":"1"}`, 200)
 			e.must("POST", base+"/plan/generate", "", 202)
+			if tc.wantStatus == model.EffortPlanning {
+				e.openQuestion(base, 1) // the other planner answered
+			}
 			e.waitEffort("demo", id, tc.wantStatus)
 			if calls := reserve.CallsFor("planner"); len(calls) != tc.wantReserveCalls {
 				t.Fatalf("alternate planner calls=%d, want %d", len(calls), tc.wantReserveCalls)

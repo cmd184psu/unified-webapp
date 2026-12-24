@@ -182,7 +182,7 @@ func (e *Engine) checkOne(ctx context.Context, b store.Backend, mdl string, prob
 			return finish(false, "failing", "freeze runner config: "+err.Error())
 		}
 	}
-	req := runner.Request{Role: "critic", Backend: be, Model: mdl, Workdir: work, StageDir: dir, PromptPath: promptPath, Message: promptMessage}
+	req := runner.Request{Role: rolePlanReviewer, Backend: be, Model: mdl, Workdir: work, StageDir: dir, PromptPath: promptPath, Message: promptMessage}
 
 	cctx, cancel := context.WithTimeout(ctx, modelCheckTimeout)
 	defer cancel()

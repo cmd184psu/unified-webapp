@@ -101,15 +101,17 @@ func Parse[T any](raw json.RawMessage) (T, error) {
 	return v, nil
 }
 
-// ParsePlan is Parse[PlanOut] with the deliberate-mode check (RP5) when
-// deliberate is set; its error goes to the same corrective follow-up as any
-// other invalid reply.
+// ParsePlan reads a planner's reply: questions, or a complete plan, with its pre-mortem when deliberate
+// is set (RP5). Its error goes to the same corrective follow-up as any other invalid reply.
 func ParsePlan(raw json.RawMessage, deliberate bool) (PlanOut, error) {
 	p, err := Parse[PlanOut](raw)
-	if err != nil || !deliberate {
+	if err != nil {
 		return p, err
 	}
-	return p, p.ValidateDeliberate()
+	if err := p.complete(); err != nil || !deliberate {
+		return p, err
+	}
+	return p, p.deliberate()
 }
 
 // CorrectiveMessage builds the single follow-up sent to the same model after

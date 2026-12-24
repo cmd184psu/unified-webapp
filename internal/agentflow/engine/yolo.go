@@ -12,7 +12,7 @@ import (
 
 // YOLO mode (YO1 to YO5) auto-approves the human gates of one effort. It only
 // stands in for a human click: it adds no capability. Sandbox, git, MB5 and
-// PP1 code never consult it, and yolo.go, plan.go and compile.go are checked
+// PP1 code never consult it, and yolo.go, plan.go and queue.go are checked
 // not to call them (TestYOLOCallsNoSandboxGitPushOrScopeOverride).
 
 // yoloActor is recorded on every auto-approval (YO5).

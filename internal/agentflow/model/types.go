@@ -15,13 +15,10 @@ import (
 // Effort statuses (state_model.effort_statuses). An effort in complete or
 // abandoned is finished; every other status is active (PJ4).
 const (
-	EffortDraft        = "draft"
-	EffortPlanning     = "planning"
-	EffortPlanReady    = "plan_ready"
-	EffortPlanApproved = "plan_approved"
-	EffortCompiling    = "compiling"
-	EffortQueueDraft   = "queue_draft"
-	EffortQueueAppr    = "queue_approved"
+	EffortDraft      = "draft"
+	EffortPlanning   = "planning"
+	EffortQueueDraft = "queue_draft"
+	EffortQueueAppr  = "queue_approved"
 	// EffortReady is a prepared effort parked in the backlog: its FRD, plan and
 	// compiled queue are approved, but it is not running yet (AF-15).
 	EffortReady     = "ready"
@@ -33,7 +30,7 @@ const (
 
 // EffortStatuses lists every effort status in lifecycle order.
 var EffortStatuses = []string{
-	EffortDraft, EffortPlanning, EffortPlanReady, EffortPlanApproved, EffortCompiling,
+	EffortDraft, EffortPlanning,
 	EffortQueueDraft, EffortQueueAppr, EffortReady, EffortRunning, EffortPaused, EffortComplete, EffortAbandoned,
 }
 
@@ -90,8 +87,9 @@ const (
 	StageDone    = "done"
 )
 
-// StageRoles lists the roles a stage can have.
-var StageRoles = []string{"worker", "reviewer", "planner", "architect", "critic", "compiler", "verify", "merge", "cleanup", "merger", "coordinator"}
+// StageRoles lists the roles a new stage can have. The database also holds stages of roles from before
+// v0.1 (architect, critic, compiler, critique), which stay readable.
+var StageRoles = []string{"worker", "reviewer", "planner", "plan_reviewer", "verify", "merge", "cleanup", "merger", "coordinator"}
 
 // Effort is one unit of work on a project: FRD, plan, queue and run.
 type Effort struct {

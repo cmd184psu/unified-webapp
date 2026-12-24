@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
@@ -26,15 +27,15 @@ import (
 )
 
 const (
-	e2ePlan    = `{"principles":["p"],"drivers":["d"],"options":[{"name":"A","description":"a"},{"name":"B","description":"b"}],"phases":[{"id":"P1","name":"n","tasks_description":"t"}],"adr":{"decision":"d","drivers":["x"],"alternatives":["y"],"why":"w","consequences":["c"],"followups":["f"]}}`
-	e2eApprove = `{"verdict":"approve","issues":[]}`
-	e2eRevise  = `{"verdict":"revise","summary":"needs a verification phase","issues":[{"description":"no phase verifies R1","severity":"major"}]}`
-	e2eCompile = `{"tasks":[` +
-		`{"id":"T001","phase":"P1","title":"first","prompt":"create T001.txt","acceptance":["R1: T001.txt exists"],"files_touched":["T001.txt"]},` +
-		`{"id":"T002","phase":"P1","title":"second","prompt":"create T002.txt","acceptance":["R1: T002.txt exists"],"files_touched":["T002.txt"],"depends_on":["T001"]},` +
-		`{"id":"T003","phase":"P1","title":"third","prompt":"create T003.txt","acceptance":["R1: T003.txt exists","AC1: it exists"],"files_touched":["T003.txt"]}]}`
-	e2eWorker = `{"summary":"did it","files_changed":[],"learnings":[]}`
-	e2eReview = `{"verdict":"pass","summary":"fine","issues":[],"repair_prompt":""}`
+	e2ePlan = `{"approach":"Three files.","tasks":[` +
+		`{"id":"T001","title":"first","prompt":"create T001.txt","files_touched":["T001.txt"]},` +
+		`{"id":"T002","title":"second","prompt":"create T002.txt","files_touched":["T002.txt"],"depends_on":["T001"]},` +
+		`{"id":"T003","title":"third","prompt":"create T003.txt","files_touched":["T003.txt"]}],` +
+		`"tests":[{"requirement":"R1","task":"T001","shows":"T001.txt exists","cannot_test":"it is plain text"}]}`
+	e2eApprove = `{"summary":"fine","issues":[],"questions":[]}`
+	e2eRevise  = `{"summary":"","issues":[{"requirement":"R1","quote":"holds its task name","problem":"T001 leaves the file empty.","fix":"Write the name."}],"questions":[]}`
+	e2eWorker  = `{"summary":"did it","files_changed":[],"learnings":[]}`
+	e2eReview  = `{"verdict":"pass","summary":"fine","issues":[],"repair_prompt":""}`
 	// e2eXSS is an FRD title that must stay literal text everywhere.
 	e2eXSS = `<img src=x onerror=alert(1)>`
 )
@@ -212,9 +213,7 @@ func TestE2E_FullJourneyOverHTTP(t *testing.T) {
 
 	fake := runner.NewFake()
 	fake.Script("planner", runner.Step{Reply: e2ePlan}, runner.Step{Reply: e2ePlan})
-	fake.Script("architect", runner.Step{Reply: e2eApprove}, runner.Step{Reply: e2eApprove})
-	fake.Script("critic", runner.Step{Reply: e2eRevise}, runner.Step{Reply: e2eApprove})
-	fake.Script("compiler", runner.Step{Reply: e2eCompile})
+	fake.Script("plan_reviewer", runner.Step{Reply: e2eRevise}, runner.Step{Reply: e2eApprove})
 	for i := 0; i < 3; i++ {
 		fake.Script("worker", runner.Step{Reply: e2eWorker, Edit: func(r runner.Request) error {
 			name := filepath.Base(r.Workdir)
@@ -233,7 +232,7 @@ func TestE2E_FullJourneyOverHTTP(t *testing.T) {
 
 	// Backend, candidates, settings.
 	e.must("POST", "/api/backends", `{"name":"gpu","host":"http://127.0.0.1:11434","api_type":"ollama","slots":2,"models":[{"model":"m1"},{"model":"m2"},{"model":"m3"}]}`, 201)
-	for role, m := range map[string]string{"planner": "m1", "architect": "m2", "critic": "m3", "compiler": "m1", "worker": "m1", "reviewer": "m2"} {
+	for role, m := range map[string]string{"planner": "m1", "plan_reviewer": "m3", "worker": "m1", "reviewer": "m2"} {
 		e.must("PUT", "/api/candidates/"+role, `{"candidates":[{"backend":"gpu","model":"`+m+`"}]}`, 200)
 	}
 	e.must("PUT", "/api/settings", `{"max_attempts":3,"plan_max_rounds":3}`, 200)
@@ -245,7 +244,7 @@ func TestE2E_FullJourneyOverHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := "/api/projects/demo/efforts/" + strconv.FormatInt(ef.ID, 10)
-	frd := `{"id":"FRD-E2E","title":` + strconv.Quote(e2eXSS) + `,"objective":"o","requirements":[{"id":"R1","description":"d"}]}`
+	frd := `{"id":"FRD-E2E","title":` + strconv.Quote(e2eXSS) + `,"objective":"o","requirements":[{"id":"R1","description":"every file holds its task name"}]}`
 	e.must("PUT", base+"/frd", frd, 200)
 	// UI1 at the API level: the payload is data in a JSON response, never HTML.
 	rec := httptest.NewRecorder()
@@ -253,45 +252,17 @@ func TestE2E_FullJourneyOverHTTP(t *testing.T) {
 	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") || !strings.Contains(rec.Body.String(), `"\u003cimg src=x onerror=alert(1)\u003e"`) {
 		t.Errorf("FRD response: content-type %q, body %s", ct, rec.Body)
 	}
-	e.must("POST", base+"/frd/approve", ``, 200)
-
-	// Plan: the critic revises once, then approves; a human approves.
-	e.must("POST", base+"/plan/generate", ``, 202)
-	e.waitEffort("demo", ef.ID, model.EffortPlanReady)
-	if n := len(fake.CallsFor("planner")); n != 2 {
-		t.Errorf("planner calls = %d, want 2 (one revision round)", n)
-	}
 	if code, _ := e.call("GET", base+"/git-commands", ""); code != http.StatusConflict {
 		t.Errorf("git-commands before completion = %d, want 409", code)
 	}
-	e.must("POST", base+"/plan/approve", ``, 200)
 
-	// Plan approval starts the compile by itself; approve the queue by hash.
-	e.waitEffort("demo", ef.ID, model.EffortQueueDraft)
-	var q struct {
-		Hash  string
-		Tasks []struct {
-			Key       string
-			DependsOn []string `json:"depends_on"`
-		}
-	}
-	if err := json.Unmarshal(e.must("GET", base+"/queue", "", 200), &q); err != nil || len(q.Tasks) != 3 || q.Hash == "" {
-		t.Fatalf("queue = %+v (%v)", q, err)
-	}
-	e.must("POST", base+"/queue/approve", `{"hash":`+strconv.Quote(q.Hash)+`}`, 200)
-	var pj struct {
-		RunState string `json:"run_state"`
-	}
-	if err := json.Unmarshal(e.must("GET", "/api/projects/demo", "", 200), &pj); err != nil || pj.RunState != model.RunStopped {
-		t.Fatalf("project after approval = %s (%v): nothing may run until started (RC1)", pj.RunState, err)
-	}
-	if n := len(fake.CallsFor("worker")); n != 0 {
-		t.Fatalf("%d worker stages ran before run/start", n)
-	}
-
-	// Run to completion.
-	e.must("POST", "/api/projects/demo/run/start", ``, 200)
+	// Agreeing to the requirements is the owner's last step: the plan goes back once, passes its review
+	// and is built to the end.
+	e.must("POST", base+"/frd/approve", ``, 200)
 	e.waitEffort("demo", ef.ID, model.EffortComplete)
+	if n := len(fake.CallsFor("planner")); n != 2 {
+		t.Errorf("planner calls = %d, want 2 (one round of repairs)", n)
+	}
 
 	// AC-PX1 and AC-ST2: the user's branch, tree, index and stash are untouched.
 	if after := userTree(t, repo); after != before {
@@ -392,12 +363,15 @@ func TestE2E_FullJourneyOverHTTP(t *testing.T) {
 	for _, ev := range evs {
 		actors[ev.Action] = actors[ev.Action] + "," + ev.Actor
 	}
-	for _, action := range []string{"backend.create", "candidates.set", "settings.update", "project.create", "effort.create", "doc.approve", "plan.start", "compile.start", "queue.approve", "run.start"} {
+	for _, action := range []string{"backend.create", "candidates.set", "settings.update", "project.create", "effort.create", "doc.approve", "plan.start"} {
 		if !strings.Contains(actors[action], "alice") {
 			t.Errorf("audit action %q actors = %q, want alice (actions seen: %v)", action, actors[action], actors)
 		}
 	}
 
+	var pj struct {
+		RunState string `json:"run_state"`
+	}
 	// AC-RC1/AC-DBS2: a rebuild on the same data_dir boots the project stopped
 	// and dispatches nothing.
 	fake2 := runner.NewFake()
@@ -469,8 +443,8 @@ func waitUntil(t *testing.T, what string, cond func() bool) {
 }
 
 // AC-YO1 (HTTP): with YOLO on, one plan/generate call takes an effort from the
-// saved FRD to a completed run with no further request. Every gate is audited
-// with the actor yolo, and the effort branch holds all three tasks.
+// saved FRD to a completed run with no further request, and the effort branch
+// holds all three tasks.
 func TestE2E_YOLOJourneyNeedsNoGateClicks(t *testing.T) {
 	worker.SetPollIntervalForTest(20 * time.Millisecond)
 	t.Cleanup(func() { worker.SetPollIntervalForTest(5 * time.Second) })
@@ -483,9 +457,7 @@ func TestE2E_YOLOJourneyNeedsNoGateClicks(t *testing.T) {
 
 	fake := runner.NewFake()
 	fake.Script("planner", runner.Step{Reply: e2ePlan})
-	fake.Script("architect", runner.Step{Reply: e2eApprove})
-	fake.Script("critic", runner.Step{Reply: e2eApprove})
-	fake.Script("compiler", runner.Step{Reply: e2eCompile})
+	fake.Script("plan_reviewer", runner.Step{Reply: e2eApprove})
 	for i := 0; i < 3; i++ {
 		fake.Script("worker", runner.Step{Reply: e2eWorker, Edit: func(r runner.Request) error {
 			name := filepath.Base(r.Workdir)
@@ -498,7 +470,7 @@ func TestE2E_YOLOJourneyNeedsNoGateClicks(t *testing.T) {
 	e.must("PUT", "/api/settings", `{"acceptance_rounds":0}`, 200) // the scripted reviewers have no acceptance check to answer
 
 	e.must("POST", "/api/backends", `{"name":"gpu","host":"http://127.0.0.1:11434","api_type":"ollama","slots":2,"models":[{"model":"m1"},{"model":"m2"},{"model":"m3"}]}`, 201)
-	for role, m := range map[string]string{"planner": "m1", "architect": "m2", "critic": "m3", "compiler": "m1", "worker": "m1", "reviewer": "m2"} {
+	for role, m := range map[string]string{"planner": "m1", "plan_reviewer": "m3", "worker": "m1", "reviewer": "m2"} {
 		e.must("PUT", "/api/candidates/"+role, `{"candidates":[{"backend":"gpu","model":"`+m+`"}]}`, 200)
 	}
 	e.must("POST", "/api/projects", `{"slug":"demo","repo_path":`+strconv.Quote(repo)+`}`, 201)
@@ -507,7 +479,7 @@ func TestE2E_YOLOJourneyNeedsNoGateClicks(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := "/api/projects/demo/efforts/" + strconv.FormatInt(ef.ID, 10)
-	e.must("PUT", base+"/frd", `{"id":"FRD-Y","title":"t","objective":"o","requirements":[{"id":"R1","description":"d"}]}`, 200)
+	e.must("PUT", base+"/frd", `{"id":"FRD-Y","title":"t","objective":"o","requirements":[{"id":"R1","description":"every file holds its task name"}]}`, 200)
 	e.must("POST", base+"/yolo", `{"on":true}`, 400) // enabling needs confirmation
 	e.must("POST", base+"/yolo", `{"on":true,"confirm":true}`, 200)
 
@@ -534,9 +506,9 @@ func TestE2E_YOLOJourneyNeedsNoGateClicks(t *testing.T) {
 	for _, ev := range evs {
 		actors[ev.Action] = append(actors[ev.Action], ev.Actor)
 	}
-	for _, action := range []string{"compile.start", "queue.approve", "run.start"} {
-		if got := actors[action]; len(got) != 1 || got[0] != "yolo" {
-			t.Errorf("%s actors = %v, want exactly [yolo]", action, got)
+	for _, action := range []string{"queue.approve", "run.start"} {
+		if got := actors[action]; len(got) != 1 || got[0] != engine.SystemActor {
+			t.Errorf("%s actors = %v, want AgentFlow alone", action, got)
 		}
 	}
 	if got := actors["yolo.enable"]; len(got) != 1 || got[0] != "alice" {

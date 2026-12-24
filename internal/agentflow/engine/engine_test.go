@@ -46,7 +46,7 @@ func newHarness(t *testing.T) *harness {
 			StaticDir: static, DBPath: filepath.Join(t.TempDir(), "taskmaster.db"), ProgressIntervalMs: 50,
 		},
 		afPath: filepath.Join(t.TempDir(), "agentflow.db"),
-		fake:   runner.NewFake().Fallback(runner.Step{Reply: `{"verdict":"approve","issues":[]}`}),
+		fake:   runner.NewFake().Fallback(runner.Step{Reply: `{"summary":"fine","issues":[],"questions":[]}`}),
 	}
 	st, err := store.Open(h.afPath)
 	if err != nil {
@@ -163,7 +163,7 @@ func (h *harness) stageFor(backend string) StagePayload {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	sg, err := h.st.CreateStage(ctx, store.StageSpec{Effort: ef.ID, Role: "critic", Backend: backend, Model: "m1"})
+	sg, err := h.st.CreateStage(ctx, store.StageSpec{Effort: ef.ID, Role: "plan_reviewer", Backend: backend, Model: "m1"})
 	if err != nil {
 		h.t.Fatal(err)
 	}

@@ -155,7 +155,7 @@ func parseFinal(role, final string, deliberate bool) (json.RawMessage, string, e
 		}
 	case "planner":
 		_, err = schema.ParsePlan(raw, deliberate)
-	case "architect", "critic":
+	case rolePlanReviewer:
 		_, err = schema.Parse[schema.PlanReviewOut](raw)
 	case "merger":
 		_, err = schema.Parse[schema.MergerOut](raw)
@@ -163,14 +163,6 @@ func parseFinal(role, final string, deliberate bool) (json.RawMessage, string, e
 		// The coordinator's run declared its changes; a reply naming no action
 		// at all is still a valid run (it found nothing to do).
 		_, err = schema.Parse[schema.CoordinatorOut](raw)
-	case "compiler":
-		// A reply the queue would reject (a verify field, a cycle, a
-		// dangling dependency, an absolute path) gets the corrective
-		// follow-up like any malformed reply (SO2, V1).
-		var out schema.CompileOut
-		if out, err = schema.Parse[schema.CompileOut](raw); err == nil {
-			_, err = compiledTasks(out)
-		}
 	default:
 		err = fmt.Errorf("role %q produces no structured output", role)
 	}

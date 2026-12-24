@@ -249,7 +249,7 @@ func (a *API) visibilityProject(ctx context.Context, slug string) (peerclient.Vi
 			}
 		}
 		switch ef.Status {
-		case model.EffortDraft, model.EffortPlanReady, model.EffortQueueDraft, model.EffortPaused:
+		case model.EffortDraft, model.EffortQueueDraft, model.EffortPaused:
 			data.Blockers = append(data.Blockers, peerclient.VisibilityBlock{Kind: ef.Status})
 		}
 		result, err := a.deps.Store.EffortPeerResult(ctx, ef.ID)

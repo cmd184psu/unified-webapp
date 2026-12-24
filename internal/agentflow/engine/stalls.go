@@ -65,7 +65,7 @@ func (e *Engine) IdleStall(ctx context.Context, project string, ef model.Effort,
 		return time.Time{}, nil, nil
 	}
 
-	planning := ef.Status == model.EffortPlanning || ef.Status == model.EffortCompiling
+	planning := ef.Status == model.EffortPlanning
 	if !planning && ef.RunState != model.RunRunning {
 		return time.Time{}, nil, nil
 	}
