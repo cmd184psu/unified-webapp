@@ -49,6 +49,14 @@ export interface ModalHandle {
   setClosable: (closable: boolean) => void;
 }
 
+/** How to close each open modal, oldest first. */
+const openModals: Array<() => void> = [];
+
+/** Closes every open modal, the newest first. An app calls it when it leaves the page they belong to. */
+export function closeAllModals(): void {
+  while (openModals.length > 0) openModals[openModals.length - 1]();
+}
+
 /**
  * Opens a generic modal around an arbitrary content element. Traps focus
  * within the panel while open and restores focus to the previously focused
@@ -122,6 +130,7 @@ export function openModal(contentEl: HTMLElement, opts: ModalOptions = {}): Moda
   function close(): void {
     if (closed) return;
     closed = true;
+    openModals.splice(openModals.indexOf(close), 1);
     document.removeEventListener("keydown", onKeydown, true);
     overlay.removeEventListener("mousedown", onOverlayClick);
     overlay.remove();
@@ -131,6 +140,7 @@ export function openModal(contentEl: HTMLElement, opts: ModalOptions = {}): Moda
     opts.onClose?.();
   }
 
+  openModals.push(close);
   document.addEventListener("keydown", onKeydown, true);
   overlay.addEventListener("mousedown", onOverlayClick);
 

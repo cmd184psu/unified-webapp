@@ -5,7 +5,7 @@
 // calls to run under `npm run test:web`'s esbuild-cjs/node18 pipeline.
 // There is no browser here; a non-zero exit is the whole report.
 
-import { openModal, confirmDialog, alertDialog, promptDialog } from "./modal";
+import { closeAllModals, openModal, confirmDialog, alertDialog, promptDialog } from "./modal";
 import * as barrel from "./index";
 
 // --- a hand-rolled element stub, no jsdom ------------------------------------
@@ -280,6 +280,16 @@ check("barrel exposes confirmDialog", typeof barrel.confirmDialog === "function"
 check("barrel exposes alertDialog", typeof barrel.alertDialog === "function", "");
 check("barrel exposes promptDialog", typeof barrel.promptDialog === "function", "");
 check("barrel exposes setTheme", typeof barrel.setTheme === "function", "");
+{
+  const closed: string[] = [];
+  openModal(new FakeElement("div") as unknown as HTMLElement, { onClose: () => closed.push("first") });
+  openModal(new FakeElement("div") as unknown as HTMLElement, { onClose: () => closed.push("second") });
+  closeAllModals();
+  check("leaving a page closes every dialog on it, the newest first", closed.join() === "second,first", closed.join());
+  closeAllModals();
+  check("a closed dialog is not closed again", closed.length === 2, closed.join());
+}
+
 check(
   "barrel exposes THEMES as the canonical 8-name array",
   Array.isArray(barrel.THEMES) && barrel.THEMES.length === 8,

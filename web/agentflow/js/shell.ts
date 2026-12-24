@@ -1,7 +1,7 @@
 // shell.ts — the frame around every page: the three page buttons with their marks, the menu, the save mark
 // and the page that the address names.
 
-import { HamburgerMenu, ThemeManager, confirmDialog, showToast, type MenuItem } from '@shared';
+import { closeAllModals, HamburgerMenu, ThemeManager, confirmDialog, showToast, type MenuItem } from '@shared';
 import { api, type ServiceHoldView } from './api.js';
 import { mountSaveMark } from './autosave.js';
 import { BackendsPage } from './backendspage.js';
@@ -76,6 +76,7 @@ export class Shell {
   /** show takes down the page that is open and opens the one the address names. */
   private show(): void {
     this.dispose?.();
+    closeAllModals();
     const route = parseRoute(window.location.hash);
     this.page = route.page;
     const host = h('div', { class: 'page' });

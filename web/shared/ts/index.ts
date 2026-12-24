@@ -5,7 +5,7 @@
 // consumer, and a symbol present here but forgotten is caught by
 // scripts/check-shared-barrel.mjs's allowlist.
 
-export { openModal, confirmDialog, alertDialog, promptDialog } from "./modal.js";
+export { closeAllModals, openModal, confirmDialog, alertDialog, promptDialog } from "./modal.js";
 export type { ModalOptions, ModalHandle, DialogOptions, PromptOptions } from "./modal.js";
 export { THEMES, setTheme, ThemeManager } from "./theme.js";
 export type { ThemeManagerOptions } from "./theme.js";
