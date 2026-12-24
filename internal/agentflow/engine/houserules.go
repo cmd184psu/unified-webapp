@@ -96,12 +96,12 @@ func (e *Engine) stageRules(ctx context.Context, st model.Stage) (string, error)
 }
 
 var (
-	concurrentCode = regexp.MustCompile(`\bgo func\b|\bgo [\w.]+\(|\bchan\b|\bsync\.|\batomic\.`)
-	concurrentWord = regexp.MustCompile(`(?i)goroutine|mutex|semaphore|in parallel|concurren`)
+	concurrentCode = regexp.MustCompile(`\bgo func\b|\bgo [\w.]+\(|\bchan\b|\bsync\.|\batomic\.|"net/http"|"database/sql"`)
+	concurrentWord = regexp.MustCompile(`(?i)goroutine|mutex|semaphore|in parallel|concurren|\bhttp\b|\bserver\b|\bdatabase\b|sqlite`)
 )
 
 // concurrentGo says whether a task's Go code runs things at the same time (T18): its files do already, or
-// its description asks for it.
+// its description asks for it. A server and a database count: both serve many callers at once.
 func concurrentGo(worktree string, task model.Task) bool {
 	if concurrentWord.MatchString(task.Prompt) {
 		return true

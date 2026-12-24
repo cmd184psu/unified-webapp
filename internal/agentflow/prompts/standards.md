@@ -33,3 +33,4 @@ Engineering standards, shown to every planner, worker and reviewer:
 23. Say in a comment what each lock protects. Hold it briefly and never while calling out. A value that is used atomically is always used that way.
 24. Every goroutine has a way to stop and someone who waits for it. Limit how many run at once.
 25. Tests run the work in parallel, so the race detector has something to see.
+26. Two requests can arrive at the same moment. A check and the write that depends on it are one transaction or stand under one lock, and a test sends several at once and counts how many got through.
