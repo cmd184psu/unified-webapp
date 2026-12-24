@@ -10,6 +10,7 @@ import { pickDirectory } from './dirpicker.js';
 import type { AgentflowEvent } from './events.js';
 import { Page } from './page.js';
 import { changesBody, documentPane, nextOpen, openQuestions, ownWordsKey, questionCard, questionList, settledCount } from './questioncard.js';
+import { giveUpWork } from './removing.js';
 import { go } from './route.js';
 import { workApi, type Answer, type BuildView, type FrdDocument, type Phase, type Question } from './workapi.js';
 
@@ -90,7 +91,8 @@ export class RequirementsPage extends Page {
     const asking = this.view?.phase === 'questions';
     host.classList?.toggle('wide-page', asking && this.beside);
     const show = asking ? symbolButton('doc', this.beside ? 'Hide the document' : 'Show the document', 'beside', { pressed: this.beside }) : null;
-    replace(host, pageHead(this.project || 'New project', show), this.steps(), ...this.body());
+    const drop = this.effort ? symbolButton('trash', 'Give up these requirements', 'give-up') : null;
+    replace(host, pageHead(this.project || 'New project', show, drop), this.steps(), ...this.body());
   }
 
   private steps(): HTMLElement {
@@ -152,6 +154,7 @@ export class RequirementsPage extends Page {
       case 'own-words': await this.sendOwnWords(); break;
       case 'changes': new Dialog('What changed', h('div', {}, changesBody(this.questions), dialogButtons())); break;
       case 'plan-again': await api.generatePlan(this.project, this.effort); await this.refresh(); break;
+      case 'give-up': if (await giveUpWork(this.project, this.effort, this.view?.title ?? '')) go('projects'); break;
       case 'watch-build': go('build', this.project, this.effort); break;
     }
   }

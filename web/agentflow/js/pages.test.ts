@@ -5,9 +5,10 @@ import { partState, partsOf } from './buildviews';
 import { changesBody, nextOpen, settledCount } from './questioncard';
 import { RequirementsPage, phaseCard, projectName, titleOf } from './requirementspage';
 import { ProjectsPage } from './projectspage';
+import { giveUpAndRemove, openWork, unfinishedText } from './removing';
 import { marked } from './bits';
 import { h } from './dom';
-import type { BuildFile, BuildView, Question, WorkBoard } from './workapi';
+import type { BuildFile, BuildView, Need, Question, WorkBoard } from './workapi';
 
 installFakeDom();
 (globalThis as unknown as { localStorage: unknown }).localStorage = { getItem: () => null, setItem: () => {} };
@@ -195,6 +196,26 @@ test('the build opens in the view of the settings until another one is picked', 
   };
   const host = await shown(new BuildPage('shelf', 9));
   eq(byAttr(host, 'aria-selected', 'true')[0].textContent, 'Seats');
+});
+
+test('several needs of a build read as sentences', () => {
+  const needs: Need[] = [{ kind: 'build', message: 'T002 is held' }, { kind: 'questions', message: '8 questions wait for you' }];
+  eq(headline(view({ needs })).text[0], 'T002 is held. 8 questions wait for you.');
+});
+
+test('removing a project gives up its open work first, the waiting work before the build', async () => {
+  answers = {
+    '/api/projects/shelf/efforts': [{ id: 7, title: 'Tool Shelf', status: 'running' }, { id: 5, title: 'Old', status: 'complete' }, { id: 9, title: 'More tools', status: 'ready' }],
+    '/api/projects/shelf/efforts/7/abandon': {},
+    '/api/projects/shelf/efforts/9/abandon': {},
+    '/api/projects/shelf': { deleted: 'shelf' },
+  };
+  const open = await openWork('shelf');
+  eq(unfinishedText(open), '“More tools” and “Tool Shelf” are not finished and will be given up. ');
+  eq(unfinishedText([]), '');
+  sent.length = 0;
+  await giveUpAndRemove('shelf', open);
+  eq(sent.map(pathOf), ['/api/projects/shelf/efforts/9/abandon', '/api/projects/shelf/efforts/7/abandon', '/api/projects/shelf']);
 });
 
 test('a page that cannot be loaded says so', async () => {

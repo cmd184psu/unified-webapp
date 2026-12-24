@@ -10,7 +10,7 @@ import { Dialog, logBody, projectBody, requirementsBody, taskBody } from './dial
 import type { AgentflowEvent } from './events.js';
 import { Page } from './page.js';
 import { go } from './route.js';
-import { defaultUnregisterDeps, unregister } from './unregister.js';
+import { giveUpWork, removeProject } from './removing.js';
 import { watchOutput, watchSeat } from './watch.js';
 import { workApi, type BuildView, type FileState, type Need, type Phase } from './workapi.js';
 
@@ -85,8 +85,12 @@ function needsHead(needs: Need[]): string {
 
 function needsText(needs: Need[]): string {
   const texts: string[] = [];
-  for (const need of needs) texts.push(need.message);
+  for (const need of needs) texts.push(asSentence(need.message));
   return texts.join(' ');
+}
+
+function asSentence(text: string): string {
+  return /[.!?]$/.test(text) ? text : `${text}.`;
 }
 
 function finishedText(view: BuildView): string {
@@ -183,7 +187,8 @@ export class BuildPage extends Page {
       case 'start': await api.run(this.project, 'start'); await this.refresh(); break;
       case 'retry': await api.retryTask(this.project, this.effort, el.getAttribute('data-task') ?? '', false); await this.refresh(); break;
       case 'edit-project': go('tasks', this.project); break;
-      case 'remove-project': if (await unregister(defaultUnregisterDeps(), this.project)) go('projects'); break;
+      case 'give-up': if (await giveUpWork(this.project, this.effort, this.view?.title ?? '')) go('projects'); break;
+      case 'remove-project': if (await removeProject(this.project)) go('projects'); break;
     }
   }
 
@@ -212,7 +217,7 @@ export class BuildPage extends Page {
   }
 
   private async showProject(): Promise<void> {
-    new Dialog(this.project, projectBody(await api.project(this.project)), this.press.bind(this));
+    new Dialog(this.project, projectBody(await api.project(this.project), this.view?.phase !== 'done'), this.press.bind(this));
   }
 }
 

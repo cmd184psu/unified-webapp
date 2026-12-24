@@ -523,9 +523,8 @@ func (e *Engine) AbandonEffort(ctx context.Context, actor string, effort int64) 
 	if err != nil {
 		return err
 	}
-	// Stop dispatch and cancel what is in flight while the effort is still
-	// the project's active one.
-	if err := e.runs.Stop(ctx, actor, proj.Slug); err != nil {
+	// Stop dispatch and cancel what is in flight while the effort is still open.
+	if err := e.stopWork(ctx, actor, ef); err != nil {
 		return err
 	}
 	tasks, err := s.ListTasks(ctx, effort)
@@ -554,6 +553,15 @@ func (e *Engine) AbandonEffort(ctx context.Context, actor string, effort int64) 
 	}
 	e.runs.kick()
 	return nil
+}
+
+// stopWork ends what runs for an effort that is given up. Requirements that wait their turn are only read,
+// so the build in front of them goes on.
+func (e *Engine) stopWork(ctx context.Context, actor string, ef model.Effort) error {
+	if ef.Status == model.EffortReady {
+		return e.runs.cancelInFlight(ctx, ef.ID)
+	}
+	return e.runs.Stop(ctx, actor, ef.Project)
 }
 
 // CleanAbandonedEffort removes the local leftovers (worktrees, branches, baselines) of an effort

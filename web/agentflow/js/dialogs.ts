@@ -75,10 +75,12 @@ export function requirementsBody(frd: FrdDocument, plan: PlanView): HTMLElement 
     dialogButtons());
 }
 
-export function projectBody(project: ProjectView): HTMLElement {
+export function projectBody(project: ProjectView, open: boolean): HTMLElement {
   return h('div', {},
     h('p', {}, 'Code goes in ', h('code', { text: project.repo_path })),
     h('p', {}, 'Finished work is merged into ', h('code', { text: project.release_branch || project.base_branch || 'the current branch' })),
     h('p', {}, 'Checks: ', h('code', { text: project.feedback_cmds.join('; ') || 'none' })),
-    dialogButtons(symbolButton('edit', 'Change these settings', 'edit-project'), symbolButton('trash', 'Remove this project', 'remove-project', { word: 'Remove project' })));
+    dialogButtons(symbolButton('edit', 'Change these settings', 'edit-project'),
+      open ? symbolButton('trash', 'Give up this build and keep the project', 'give-up', { word: 'Give up this build' }) : null,
+      symbolButton('trash', 'Remove this project', 'remove-project', { word: 'Remove project' })));
 }

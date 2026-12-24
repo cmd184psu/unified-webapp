@@ -151,3 +151,28 @@ func TestTheBacklogDoesNotStartAnEffortWithoutTasks(t *testing.T) {
 }
 
 func anHourAhead() time.Time { return time.Now().Add(time.Hour) }
+
+// Giving up requirements that wait must not touch the build in front of them.
+func TestGivingUpWaitingRequirementsLeavesTheBuildAlone(t *testing.T) {
+	ctx := context.Background()
+	f := newPlanFix(t, false)
+	f.standardPool()
+	first := f.effort
+	f.fake.Script(rolePlanner, runner.Step{Reply: planReply})
+	f.fake.Script(rolePlanReviewer, runner.Step{Reply: approveReply})
+	f.plan()
+	waitFor(t, "the build to start", func() bool { return f.eng.Runs().State(f.slug) == model.RunRunning })
+	waiting, err := f.st.CreateEffortInTurn(ctx, "t", f.slug, "later", false)
+	if err != nil || waiting.Status != model.EffortReady {
+		t.Fatalf("effort = %+v, %v; want one that waits", waiting, err)
+	}
+	if err := f.eng.AbandonEffort(ctx, "t", waiting.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.eng.Runs().State(f.slug); got != model.RunRunning {
+		t.Errorf("the build in front is %s, want it still running", got)
+	}
+	if ef, err := f.st.GetEffort(ctx, first); err != nil || ef.RunState != model.RunRunning {
+		t.Errorf("effort in front = %+v, %v", ef, err)
+	}
+}

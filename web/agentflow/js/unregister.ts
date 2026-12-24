@@ -21,7 +21,7 @@ export const defaultUnregisterDeps = (): UnregisterDeps => ({
   deleteProject: api.deleteProject,
   confirm: (m, label = 'Confirm') => confirmDialog(m, { confirmLabel: label }),
   notify: (m) => void showToast(m, 'success'),
-  showCommands: (slug, commands) => showBranchCommands(slug, commands, (t) => void copyText(t)),
+  showCommands: showBranchCommands,
 });
 
 /** unregisterBlock is why the project cannot be unregistered now, or '' when it can. */
@@ -54,8 +54,13 @@ export function branchCommands(slug: string, commands: string[], copy: (text: st
       h('button', { class: 'icon-btn', attrs: { type: 'button', title: 'Copy this command', 'aria-label': 'Copy this command', 'data-action': 'copy-command' }, on: { click: () => copy(c) } }, icon('copy')))));
 }
 
-function showBranchCommands(slug: string, commands: string[], copy: (text: string) => void): void {
-  openModal(branchCommands(slug, commands, copy), { title: 'Branches left behind' });
+/** showBranchCommands shows how to delete the branches a removed project leaves behind. */
+export function showBranchCommands(slug: string, commands: string[]): void {
+  openModal(branchCommands(slug, commands, copyCommand), { title: 'Branches left behind' });
+}
+
+function copyCommand(text: string): void {
+  void copyText(text);
 }
 
 export interface DropAllDeps {
