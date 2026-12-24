@@ -260,7 +260,7 @@ func reviewTaskJSON(task model.Task, repair bool) string {
 }
 
 func writeTaskRequirements(b *strings.Builder, task model.Task) {
-	fmt.Fprintf(b, "\n\n## Task: %s\n\n%s\n", task.Title, task.Prompt)
+	fmt.Fprintf(b, "\n\n## Task: %s\n\n%s\n", task.Title, shortLines(task.Prompt))
 	if task.Reference != "" {
 		b.WriteString(fmt.Sprintf("\n## Reference\n\n%s\n", task.Reference))
 	}

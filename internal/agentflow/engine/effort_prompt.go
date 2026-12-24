@@ -199,10 +199,10 @@ func (e *Engine) revisionContext(sess *planSession, stage int64, opensFiles bool
 	}
 	if opensFiles {
 		file := filepath.Join(e.StageDir(stage), earlierPlanFile)
-		if err := writeStageFile(file, planJSON(prev.PlanOut)); err != nil {
+		if err := writeStageFile(file, planToRead(prev.PlanOut)); err != nil {
 			return "", err
 		}
-		b.WriteString("\nIt is in the file " + file + ". Open it first.\n")
+		b.WriteString("\nIt is in the file " + file + ". Open it first. Long task texts stand below the plan there; in your reply, put each one back into its task's `prompt`, in full.\n")
 	} else {
 		b.WriteString("\n```json\n" + planJSON(prev.PlanOut) + "\n```\n")
 	}
@@ -219,7 +219,7 @@ func (e *Engine) revisionContext(sess *planSession, stage int64, opensFiles bool
 }
 
 // earlierPlanFile is the plan a seat starts from, beside the prompt that names it.
-const earlierPlanFile = "earlier-plan.json"
+const earlierPlanFile = "earlier-plan.md"
 
 func writeStageFile(path, text string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

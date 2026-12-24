@@ -39,7 +39,7 @@ When nothing is left to ask, reply with the plan.
 2. Every file that has to exist belongs to a task, tests included. Two tasks may list the same file only when one of them depends on the other.
 3. Put a test beside the code it tests: `loans.go` with `loans_test.go`, `app.js` with `app.test.js`.
 4. A task depends on another only when it uses a file or a name the other makes, or writes a file the other writes. Tasks with no such link leave `depends_on` out, so they can run at the same time. Do not chain tasks.
-5. `prompt` tells the worker what to build in plain words. The worker sees its own task and the requirement lines listed for it, and nothing else of the plan. So name each function, type, address and field that another task uses or provides, with its exact spelling and shape, in both tasks.
+5. `prompt` tells the worker what to build in plain words. Write it as short lines or a list, not as one long block. The worker sees its own task and the requirement lines listed for it, and nothing else of the plan. So name each function, type, address and field that another task uses or provides, with its exact spelling and shape, in both tasks.
 6. The project must build after every task. In a new Go program, the first task that writes code in the top folder also writes `main.go` with a small `main` function; the task that finishes `main.go` later depends on it. When `main.go` exists already, leave it to the task that changes it.
 7. A task that is only wired in later (a page, a handler) is tested on its own, without the part that comes later.
 8. If a test needs a helper that does not exist, an earlier task builds the helper with its own test.

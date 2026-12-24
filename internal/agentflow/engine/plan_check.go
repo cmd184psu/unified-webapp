@@ -74,6 +74,9 @@ var setupFiles = []string{"go.mod", "go.sum", "main.go", "package.json"}
 func fileProblems(repo string, plan schema.PlanOut, limit int) []string {
 	var out []string
 	for _, t := range plan.Tasks {
+		if t.Prompt == promptBelow(t.ID) {
+			out = append(out, fmt.Sprintf("Task %s has no text of its own: give its `prompt` in full.", t.ID))
+		}
 		var code []string
 		for _, f := range t.FilesTouched {
 			if path.IsAbs(f) || strings.HasPrefix(path.Clean(f), "..") {
