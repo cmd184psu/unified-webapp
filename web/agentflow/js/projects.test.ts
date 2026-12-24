@@ -22,7 +22,7 @@ function harness(over: Partial<ProjectDeps> = {}, mode: { project?: ProjectView 
   const log: string[] = [];
   const chosen: { path: string | null } = { path: null };
   const bodies: Record<string, unknown> = {};
-  let cands: Candidate[] = [cand('global', 'worker', 0), cand('project', 'critic', 0, 'p1')];
+  let cands: Candidate[] = [cand('global', 'worker', 0), cand('project', 'plan_reviewer', 0, 'p1')];
   const deps: ProjectDeps = {
     createProject: async (p: ProjectInput) => { log.push('create:' + p.slug); bodies.create = p; return view(p.slug); },
     patchProject: async (slug, p) => { log.push('patch:' + slug); bodies.patch = p; return view(slug); },
@@ -202,11 +202,11 @@ test('role preferences: a project override is saved per role and can be cleared 
   await flush();
   eq(t.log.filter((l) => l.startsWith('put:')), ['put:p1:reviewer']);
   eq(t.bodies.put, [{ backend: 'b1', model: 'm1' }]);
-  const critic = byAttr(t.host, 'data-role-editor', 'critic')[0];
-  ok(critic.textContent.includes('1. b1 / m1'), 'existing override shown');
-  button(critic, 'Use global list').click();
+  const planReviewer = byAttr(t.host, 'data-role-editor', 'plan_reviewer')[0];
+  ok(planReviewer.textContent.includes('1. b1 / m1'), 'existing override shown');
+  button(planReviewer, 'Use global list').click();
   await flush();
-  eq(t.log.filter((l) => l.startsWith('clear:')), ['clear:p1:critic']);
+  eq(t.log.filter((l) => l.startsWith('clear:')), ['clear:p1:plan_reviewer']);
 });
 
 test('unregister asks first, deletes, and shows the branch commands', async () => {
@@ -394,7 +394,7 @@ test('project bulk append issues one scoped request for all roles and updates on
     return { added: ['reviewer'], present: ['worker'], skipped: [] };
   } }, { project: view('p1') });
   await t.form.mount();
-  const other = byAttr(t.host, 'data-role-editor', 'critic')[0];
+  const other = byAttr(t.host, 'data-role-editor', 'plan_reviewer')[0];
   const changed = byAttr(t.host, 'data-role-editor', 'reviewer')[0];
   const pick = byField(t.host, 'bulk-model');
   pick.value = '0';
@@ -402,7 +402,7 @@ test('project bulk append issues one scoped request for all roles and updates on
   byAttr(t.host, 'data-action', 'bulk-add')[0].click();
   await flush();
   eq(calls, [['p1', { backend: 'b1', model: 'm1', roles: ROLES, paid_opt_in: false }]]);
-  ok(other === byAttr(t.host, 'data-role-editor', 'critic')[0], 'untouched role stays mounted');
+  ok(other === byAttr(t.host, 'data-role-editor', 'plan_reviewer')[0], 'untouched role stays mounted');
   ok(changed !== byAttr(t.host, 'data-role-editor', 'reviewer')[0], 'changed project role redrawn');
   ok(pick === byField(t.host, 'bulk-model'), 'selection stays mounted');
 });
