@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -478,4 +480,24 @@ func TestEvidenceCarriesWhatAFailingTestSaid(t *testing.T) {
 	if got := evidenceText(long); len(got) > 810 || strings.Count(got, "\n") > 7 {
 		t.Fatalf("evidence not capped: %d bytes", len(got))
 	}
+}
+
+// A check that leaves a program running must not leave it to the next one: it may hold a port or a file.
+func TestACheckEndsWhatItLeftRunning(t *testing.T) {
+	f := newFB(t)
+	cfg := f.worktree(t, time.Minute)
+	res, err := runOne(context.Background(), cfg.Spec, Argv{"/bin/sh", "-c", "sleep 47 >/dev/null 2>&1 & echo $!"}, time.Minute, false)
+	if err != nil || res.Failed() {
+		t.Fatalf("result %+v, err %v", res, err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(res.Output))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			return
+		}
+	}
+	t.Fatalf("program %d still runs after the check that started it has ended", pid)
 }

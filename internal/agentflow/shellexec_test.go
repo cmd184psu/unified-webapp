@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -68,5 +70,32 @@ func TestShellExecReturnsWhenAChildHoldsThePipe(t *testing.T) {
 	}
 	if time.Since(start) > 10*time.Second {
 		t.Fatalf("took %s: the command waited for the child", time.Since(start))
+	}
+}
+
+// gone reports whether the program has ended, waiting up to three seconds for it.
+func gone(pid int) bool {
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			return true
+		}
+	}
+	return false
+}
+
+// A reviewer started the finished program in the background to try it, and it was still running and
+// holding its port after the review: what a command starts ends with the command.
+func TestShellExecEndsWhatTheCommandLeftRunning(t *testing.T) {
+	run, _ := shellFixture(t, "reviewer")
+	out, code, err := run("sleep 47 >/dev/null 2>&1 & echo $!")
+	if err != nil || code != 0 {
+		t.Fatalf("out=%q code=%d err=%v", out, code, err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gone(pid) {
+		t.Fatalf("program %d still runs after the command that started it has ended", pid)
 	}
 }

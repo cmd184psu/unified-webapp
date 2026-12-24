@@ -75,7 +75,7 @@ func (a *Adapter) toolsFor(role string) []toolDef {
 				map[string]any{"path": prop("string", "file path"), "old": prop("string", "exact text to replace"), "new": prop("string", "replacement text")}, "path", "old", "new"))
 	}
 	if a.Exec != nil {
-		ts = append(ts, def("bash", "Run a shell command in the working directory inside the sandbox.",
+		ts = append(ts, def("bash", "Run a shell command in the working directory inside the sandbox. Programs it starts in the background end with the command.",
 			map[string]any{"command": prop("string", "shell command")}, "command"))
 	}
 	return ts

@@ -147,6 +147,7 @@ func runOne(ctx context.Context, spec sandbox.Spec, argv Argv, timeout time.Dura
 	out := &limitedBuffer{max: maxOutputBytes}
 	cmd.Stdout, cmd.Stderr = out, out
 	err = cmd.Run()
+	sandbox.EndLeftovers(cmd)
 	res.Output, res.Truncated = out.String(), out.truncated
 	var exit *exec.ExitError
 	switch {
