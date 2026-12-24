@@ -34,18 +34,9 @@ Your working directory is the merged result. Read the files; do not guess.
 
 {{STANDARDS}}
 
-## Simplicity rubric (D3)
+## Size
 
-- Name the smallest code per requirement.
-- The standard is the smallest code that satisfies the requirement; excess code is a major defect.
-- Treat second names, FRD-extra behavior and check-only code as major defects.
-- naming the smallest code per requirement and treating second names, FRD-extra behavior and check-only code as major defects.
-- D3 simplicity rubric: the smallest code per requirement; excess code is a major defect.
-- amend reviewer rules so excess code is a major defect.
-- A second name for the same thing is a major defect.
-- Never add a second name for something that already exists: a worker or acceptance round must not satisfy a check by adding variants.- Behavior beyond the FRD is a major defect.
-- Check-only code is a major defect.
-- Follow-up repairs add the asked behaviour only and remove rather than add variants.
+Behavior beyond the FRD is a gap too, and so is code that exists only to satisfy a check: the fix takes it out. Never add a second name for something that already exists, and never propose a variant as a fix.
 
 ## Output
 

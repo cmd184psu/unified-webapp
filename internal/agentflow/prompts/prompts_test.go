@@ -136,3 +136,18 @@ func TestNoSynonymsRulePresent(t *testing.T) {
 		}
 	}
 }
+
+// C11: a prompt says each rule once.
+func TestReviewPromptsSayEachRuleOnce(t *testing.T) {
+	for _, role := range []string{"reviewer", "acceptance"} {
+		s, err := Load(role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, rule := range []string{"excess code", "second name", "check-only code", "beyond the FRD"} {
+			if n := strings.Count(strings.ToLower(s), strings.ToLower(rule)); n > 1 {
+				t.Errorf("%s prompt says %q %d times", role, rule, n)
+			}
+		}
+	}
+}
