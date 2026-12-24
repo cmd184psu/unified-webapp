@@ -36,10 +36,9 @@ const (
 	acceptanceStrikes = 2
 )
 
-// isAcceptance reports whether st is an acceptance check: a reviewer-role
-// stage of an effort, not of an attempt.
+// isAcceptance reports whether st is an acceptance check: a stage of an effort, not of an attempt.
 func isAcceptance(st model.Stage) bool {
-	return st.Role == "reviewer" && st.PromptRef == acceptanceRef
+	return st.Attempt == 0 && st.PromptRef == acceptanceRef
 }
 
 // parseAcceptance is parseFinal for an acceptance check.
@@ -83,7 +82,8 @@ func (e *Engine) acceptancePrompt(ctx context.Context, st model.Stage) (string, 
 
 // acceptance runs the check for an effort whose tasks are all done. It reports
 // whether the effort may complete now; false means a check is running or
-// follow-up tasks were added.
+// follow-up tasks were added. Code looks first for planned tests that are missing;
+// only then is a model asked.
 func (e *Engine) acceptance(ctx context.Context, proj store.Project, ef model.Effort) (bool, error) {
 	set, err := e.deps.Store.EffectiveSettings(ctx, proj.Slug)
 	if err != nil {
@@ -99,27 +99,60 @@ func (e *Engine) acceptance(ctx context.Context, proj store.Project, ef model.Ef
 	if err != nil {
 		return false, err
 	}
+	check := finalCheck{proj: proj, ef: ef, round: len(found), limit: set.AcceptanceRounds}
+	if over, err := e.finalCheckOver(ctx, check); err != nil || over {
+		return over, err
+	}
+	stages, err := e.finalCheckStages(ctx, ef.ID)
+	if err != nil {
+		return false, err
+	}
+	if len(stages) == 0 {
+		return false, e.startFinalCheck(ctx, check)
+	}
+	last := stages[len(stages)-1]
+	switch {
+	case last.State != model.StageDone:
+		return false, nil // in flight
+	case IsInfra(last.Outcome):
+		return e.finalCheckFailed(ctx, check, stages)
+	case last.Outcome != OutcomePass:
+		return e.skipFinalCheck(ctx, ef.ID, "the check ended "+last.Outcome)
+	}
+	return e.afterFinalCheck(ctx, check, last)
+}
+
+// finalCheck is one effort's check of the finished work: how many rounds found gaps, and how many may.
+type finalCheck struct {
+	proj         store.Project
+	ef           model.Effort
+	round, limit int
+}
+
+// finalCheckOver says whether the check has already ended, one way or another.
+func (e *Engine) finalCheckOver(ctx context.Context, c finalCheck) (bool, error) {
 	for _, a := range []string{eventAcceptancePassed, eventAcceptanceLeft, eventAcceptanceSkipped} {
-		evs, err := e.effortEvents(ctx, ef.ID, a)
-		if err != nil {
-			return false, err
-		}
 		// Gaps left when the limit was reached are open again once the limit is raised.
-		if a == eventAcceptanceLeft && len(found) < set.AcceptanceRounds {
+		if a == eventAcceptanceLeft && c.round < c.limit {
 			continue
 		}
-		if len(evs) > 0 {
-			return true, nil
+		evs, err := e.effortEvents(ctx, c.ef.ID, a)
+		if err != nil || len(evs) > 0 {
+			return err == nil, err
 		}
 	}
-	round := len(found)
-	floor, err := e.eventFloor(ctx, ef.ID, eventAcceptanceFound)
+	return false, nil
+}
+
+// finalCheckStages are the check's stages since the last round that found gaps, oldest first.
+func (e *Engine) finalCheckStages(ctx context.Context, effort int64) ([]model.Stage, error) {
+	floor, err := e.eventFloor(ctx, effort, eventAcceptanceFound)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	all, err := e.deps.Store.ListEffortStages(ctx, ef.ID)
+	all, err := e.deps.Store.ListEffortStages(ctx, effort)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	var stages []model.Stage
 	for _, st := range all {
@@ -127,81 +160,112 @@ func (e *Engine) acceptance(ctx context.Context, proj store.Project, ef model.Ef
 			stages = append(stages, st)
 		}
 	}
-	for _, st := range stages {
-		if st.State != model.StageDone {
-			return false, nil // in flight
+	return stages, nil
+}
+
+// startFinalCheck turns planned tests that are missing into tasks, and asks a model when there are none.
+func (e *Engine) startFinalCheck(ctx context.Context, c finalCheck) error {
+	if c.round < c.limit {
+		gaps, err := e.missingTestGaps(ctx, c.proj, c.ef.ID)
+		if err != nil {
+			return err
 		}
-	}
-	skip := func(reason string) (bool, error) {
-		return true, e.noteEffort(ctx, SystemActor, eventAcceptanceSkipped, ef.ID, map[string]any{"reason": reason})
-	}
-	if len(stages) == 0 {
-		return false, e.startEffortStageRef(ctx, proj, ef.ID, "reviewer", nil, "", acceptanceRef)
-	}
-	last := stages[len(stages)-1]
-	if IsInfra(last.Outcome) {
-		if infraRun(stages) >= acceptanceStrikes {
-			return skip("the check could not run: " + last.Outcome + " on " + last.Backend)
-		}
-		skipped := false
-		err := e.effortInfra(ctx, proj, stages, last,
-			func(avoid string) error {
-				if avoid != "" {
-					avoid = avoidTried(stages)
-				}
-				return e.startEffortStageRef(ctx, proj, ef.ID, "reviewer", nil, avoid, acceptanceRef)
-			},
-			func(reason string) error {
-				skipped = true
-				_, err := skip("the check could not run: " + reason)
+		if len(gaps) > 0 {
+			after, err := e.eventFloor(ctx, c.ef.ID, eventAcceptanceFound)
+			if err != nil {
 				return err
-			})
-		return skipped, err
+			}
+			return e.addGapTasks(ctx, c, gaps, map[string]any{"after_stage": after, "by": "code"})
+		}
 	}
-	if last.Outcome != OutcomePass {
-		return skip("the check ended " + last.Outcome)
+	return e.askFinalCheck(ctx, c, "")
+}
+
+// askFinalCheck starts the model's part. It is the plan reviewer's job until code can do it (F12); a
+// project without a plan reviewer leaves it to its work reviewer.
+func (e *Engine) askFinalCheck(ctx context.Context, c finalCheck, avoid string) error {
+	v, err := e.newView(ctx)
+	if err != nil {
+		return err
 	}
+	role := "reviewer"
+	if len(v.candidates(rolePlanReviewer, c.proj.Slug)) > 0 {
+		role = rolePlanReviewer
+	}
+	return e.startEffortStageRef(ctx, c.proj, c.ef.ID, role, nil, avoid, acceptanceRef)
+}
+
+func (e *Engine) skipFinalCheck(ctx context.Context, effort int64, reason string) (bool, error) {
+	return true, e.noteEffort(ctx, SystemActor, eventAcceptanceSkipped, effort, map[string]any{"reason": reason})
+}
+
+// finalCheckFailed repeats a check that could not run, and gives the check up after a few such runs. An
+// account that is used up is waited for.
+func (e *Engine) finalCheckFailed(ctx context.Context, c finalCheck, stages []model.Stage) (bool, error) {
+	last := stages[len(stages)-1]
+	if infraRun(stages) >= acceptanceStrikes {
+		return e.skipFinalCheck(ctx, c.ef.ID, "the check could not run: "+last.Outcome+" on "+last.Backend)
+	}
+	skipped := false
+	err := e.effortInfra(ctx, c.proj, stages, last,
+		func(avoid string) error {
+			if avoid != "" {
+				avoid = avoidTried(stages)
+			}
+			return e.askFinalCheck(ctx, c, avoid)
+		},
+		func(reason string) error {
+			skipped = true
+			_, err := e.skipFinalCheck(ctx, c.ef.ID, "the check could not run: "+reason)
+			return err
+		})
+	return skipped, err
+}
+
+// afterFinalCheck acts on the model's answer: the effort completes, or the gaps become tasks.
+func (e *Engine) afterFinalCheck(ctx context.Context, c finalCheck, last model.Stage) (bool, error) {
 	out, err := schema.Parse[schema.AcceptanceOut](last.Parsed)
 	if err != nil {
-		return skip(err.Error())
+		return e.skipFinalCheck(ctx, c.ef.ID, err.Error())
 	}
 	gaps := out.Gaps
-	var covered []schema.Gap
+	detail := map[string]any{"round": c.round + 1, "stage": last.ID}
 	if out.Verdict != "pass" && len(gaps) > 0 {
-		rep, ok, err := e.mergedHeadReport(ctx, ef.ID)
+		rep, ok, err := e.mergedHeadReport(ctx, c.ef.ID)
 		if err != nil {
 			return false, err
 		}
-		gaps, covered = dropCoveredGaps(gaps, rep, ok)
-	}
-	if out.Verdict == "pass" || len(gaps) == 0 {
-		detail := map[string]any{"round": round + 1, "stage": last.ID, "summary": out.Summary}
-		if len(covered) > 0 {
+		var covered []schema.Gap
+		if gaps, covered = dropCoveredGaps(gaps, rep, ok); len(covered) > 0 {
 			detail["covered_by_verify"] = covered
 		}
-		return true, e.noteEffort(ctx, SystemActor, eventAcceptancePassed, ef.ID, detail)
 	}
-	if len(gaps) > maxAcceptanceGaps {
-		gaps = gaps[:maxAcceptanceGaps]
+	if out.Verdict == "pass" || len(gaps) == 0 {
+		detail["summary"] = out.Summary
+		return true, e.noteEffort(ctx, SystemActor, eventAcceptancePassed, c.ef.ID, detail)
 	}
-	if round >= set.AcceptanceRounds {
-		msg := fmt.Sprintf("the finished work still has %d gap(s) against the FRD after %d round(s) of the acceptance check: %s", len(gaps), round, gapSummary(gaps))
-		if err := e.warnOnce(ctx, ef.ID, msg); err != nil {
+	gaps = gaps[:min(len(gaps), maxAcceptanceGaps)]
+	if c.round >= c.limit {
+		msg := fmt.Sprintf("the finished work still has %d gap(s) against the FRD after %d round(s) of the acceptance check: %s", len(gaps), c.round, gapSummary(gaps))
+		if err := e.warnOnce(ctx, c.ef.ID, msg); err != nil {
 			return false, err
 		}
-		return true, e.noteEffort(ctx, SystemActor, eventAcceptanceLeft, ef.ID, map[string]any{"round": round + 1, "stage": last.ID, "gaps": gaps})
+		detail["gaps"] = gaps
+		return true, e.noteEffort(ctx, SystemActor, eventAcceptanceLeft, c.ef.ID, detail)
 	}
-	defs := followUpTasks(round+1, gaps)
-	detail := map[string]any{"round": round + 1, "after_stage": last.ID, "stage": last.ID, "gaps": gaps}
-	if len(covered) > 0 {
-		detail["covered_by_verify"] = covered
-	}
-	err = e.deps.Store.AddTasks(ctx, SystemActor, ef.ID, e.AutoRiskTasks(ctx, defs), eventAcceptanceFound, detail)
-	if err != nil {
-		return false, err
+	detail["after_stage"] = last.ID
+	return false, e.addGapTasks(ctx, c, gaps, detail)
+}
+
+// addGapTasks adds one task for each gap to the effort's queue.
+func (e *Engine) addGapTasks(ctx context.Context, c finalCheck, gaps []schema.Gap, detail map[string]any) error {
+	detail["round"], detail["gaps"] = c.round+1, gaps
+	defs := followUpTasks(c.round+1, gaps)
+	if err := e.deps.Store.AddTasks(ctx, SystemActor, c.ef.ID, e.AutoRiskTasks(ctx, defs), eventAcceptanceFound, detail); err != nil {
+		return err
 	}
 	e.changed()
-	return false, nil
+	return nil
 }
 
 func gapSummary(gaps []schema.Gap) string {

@@ -117,6 +117,11 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 			return StageResult{}, err
 		}
 	}
+	if rep.Pass {
+		if err := e.addPlannedTestsCheck(ctx, c, &rep); err != nil {
+			return StageResult{}, err
+		}
+	}
 	if rep.Pass && model.RequiresGoRegression(c.task.Prompt, c.task.Acceptance, c.task.FilesTouched) {
 		check := e.regressionCheck(ctx, c, st.ID, strings.TrimSpace(string(base)), unchanged, set, toolchains)
 		rep.Checks = append(rep.Checks, check)

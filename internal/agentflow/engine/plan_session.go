@@ -107,6 +107,9 @@ func (e *Engine) loadPlanSession(ctx context.Context, effort int64) (*planSessio
 
 // isPlanStage is a stage of the planning loop: a plan, a review of one, or new wording for a requirement.
 func isPlanStage(st model.Stage) bool {
+	if isAcceptance(st) {
+		return false
+	}
 	return st.Role == rolePlanReviewer || st.Role == rolePlanner && (st.PromptRef == "" || rewordOf(st) != 0)
 }
 

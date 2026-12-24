@@ -200,7 +200,7 @@ func (e *Engine) cutOffSession(ctx context.Context, st model.Stage, apiType stri
 			before = s
 		}
 	}
-	if before.Role != st.Role || before.Outcome != OutcomeInfraUsageTapped || before.Backend != st.Backend || before.Model != st.Model {
+	if before.Role != st.Role || before.PromptRef != st.PromptRef || before.Outcome != OutcomeInfraUsageTapped || before.Backend != st.Backend || before.Model != st.Model {
 		return ""
 	}
 	session, err := e.deps.Store.StageSession(ctx, before.ID)

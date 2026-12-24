@@ -941,12 +941,12 @@ func TestReleaseReviewRetriesPastTwoInfraFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.fake.Script("planner", runner.Step{Reply: planReply})
+	f.fake.Script(rolePlanReviewer, runner.Step{Reply: approveReply}, runner.Step{Reply: acceptOK})
 	f.fake.Script("worker", runner.Step{Reply: workerOK, Edit: func(r runner.Request) error {
 		return os.WriteFile(filepath.Join(r.Workdir, "a.txt"), []byte("from effort\n"), 0o644)
 	}})
 	f.fake.Script("reviewer",
 		runner.Step{Reply: reviewPass},
-		runner.Step{Reply: acceptOK},
 		runner.Step{ErrClass: runner.ErrContext, Err: errors.New("context full")},
 		runner.Step{ErrClass: runner.ErrRateLimit, Err: errors.New("rate limit")},
 		runner.Step{Reply: acceptOK},
@@ -961,10 +961,10 @@ func TestReleaseReviewRetriesPastTwoInfraFailures(t *testing.T) {
 	}
 	f.waitStatus(model.EffortComplete)
 	calls := f.fake.CallsFor("reviewer")
-	if got := len(calls); got != 5 {
-		t.Fatalf("reviewer calls = %d, want 5 (task review, acceptance, 3 release reviews)", got)
+	if got := len(calls); got != 4 {
+		t.Fatalf("reviewer calls = %d, want 4 (task review, 3 release reviews)", got)
 	}
-	if calls[4].Request.Model != "m1" {
+	if calls[3].Request.Model != "m1" {
 		t.Fatalf("third release review ran on %s, want m1", calls[4].Request.Model)
 	}
 	r, _ := f.eng.ReleaseStatus(ctx, f.effort)
@@ -1014,12 +1014,12 @@ func TestReleaseBlocksWhenNoReviewerLeftAfterInfraFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.fake.Script("planner", runner.Step{Reply: planReply})
+	f.fake.Script(rolePlanReviewer, runner.Step{Reply: approveReply}, runner.Step{Reply: acceptOK})
 	f.fake.Script("worker", runner.Step{Reply: workerOK, Edit: func(r runner.Request) error {
 		return os.WriteFile(filepath.Join(r.Workdir, "a.txt"), []byte("from effort\n"), 0o644)
 	}})
 	f.fake.Script("reviewer",
 		runner.Step{Reply: reviewPass},
-		runner.Step{Reply: acceptOK},
 		runner.Step{ErrClass: runner.ErrContext, Err: errors.New("context full")},
 		runner.Step{ErrClass: runner.ErrRateLimit, Err: errors.New("rate limit")},
 		runner.Step{ErrClass: runner.ErrContext, Err: errors.New("context full")},

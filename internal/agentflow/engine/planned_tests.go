@@ -1,0 +1,109 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"cmd184psu/unified-webapp/internal/agentflow/schema"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
+	"cmd184psu/unified-webapp/internal/agentflow/verify"
+)
+
+// Every numbered requirement got a test when the plan was made (F12). The project's checks run the tests
+// that are there; this file sees that the planned ones are there at all.
+
+const checkPlannedTests = "planned_tests"
+
+// plannedTests are the tests of an effort's newest plan, without the points no test can show.
+func (e *Engine) plannedTests(ctx context.Context, effort int64) ([]schema.PlanTest, error) {
+	plans, err := e.effortPlans(ctx, effort)
+	if err != nil || len(plans) == 0 {
+		return nil, err
+	}
+	var out []schema.PlanTest
+	for _, t := range plans[len(plans)-1].Tests {
+		if t.CannotTest == "" && t.File != "" && t.Name != "" {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
+
+// missingTests are the tests that are not in their file under dir.
+func missingTests(dir string, tests []schema.PlanTest) ([]schema.PlanTest, error) {
+	var out []schema.PlanTest
+	for _, t := range tests {
+		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(t.File)))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		// A case inside a test function is written Function/case, and only the function has to be found.
+		name, _, _ := strings.Cut(t.Name, "/")
+		if !strings.Contains(string(b), strings.TrimSpace(name)) {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
+
+// addPlannedTestsCheck fails the report when a test the plan gives this task is not in the task's files.
+func (e *Engine) addPlannedTestsCheck(ctx context.Context, c *chain, rep *verify.VerifyReport) error {
+	all, err := e.plannedTests(ctx, c.eff.ID)
+	if err != nil {
+		return err
+	}
+	var mine []schema.PlanTest
+	for _, t := range all {
+		if t.Task == c.task.Key && slices.Contains(c.task.FilesTouched, t.File) {
+			mine = append(mine, t)
+		}
+	}
+	if len(mine) == 0 {
+		return nil
+	}
+	missing, err := missingTests(c.att.Worktree, mine)
+	if err != nil {
+		return err
+	}
+	check := verify.Check{Name: checkPlannedTests, Pass: len(missing) == 0}
+	for _, t := range missing {
+		check.Details = append(check.Details, fmt.Sprintf("the test %q for requirement %s is not in %s", t.Name, t.Requirement, t.File))
+	}
+	rep.Checks = append(rep.Checks, check)
+	rep.Finalize()
+	return nil
+}
+
+// missingTestGaps are the planned tests the finished work still lacks, one gap for each file.
+func (e *Engine) missingTestGaps(ctx context.Context, proj store.Project, effort int64) ([]schema.Gap, error) {
+	tests, err := e.plannedTests(ctx, effort)
+	if err != nil || len(tests) == 0 {
+		return nil, err
+	}
+	_, merged, err := e.ensureIntegration(ctx, proj, effort)
+	if err != nil {
+		return nil, err
+	}
+	missing, err := missingTests(merged, tests)
+	if err != nil {
+		return nil, err
+	}
+	var gaps []schema.Gap
+	at := map[string]int{}
+	for _, t := range missing {
+		i, ok := at[t.File]
+		if !ok {
+			i = len(gaps)
+			at[t.File] = i
+			gaps = append(gaps, schema.Gap{Requirement: t.Requirement, Files: []string{t.File},
+				Problem: "tests the plan names are missing from " + t.File, Evidence: "AF looked for each test by its name.", Fix: "Write these tests in " + t.File + ":"})
+		}
+		gaps[i].Fix += fmt.Sprintf("\n- %s (requirement %s): %s", t.Name, t.Requirement, t.Shows)
+	}
+	return gaps, nil
+}
