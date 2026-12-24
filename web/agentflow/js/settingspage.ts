@@ -167,7 +167,7 @@ function foldersOf(s: Setting): string[] {
 function folderList(s: Setting): HTMLElement {
   const list = h('ul', { class: 'ui-queue-list' });
   for (const folder of foldersOf(s)) {
-    list.appendChild(h('li', { class: 'ui-queue-row' }, h('code', { text: folder }), symbolButton('trash', 'Take this folder off', 'drop-folder', { data: { setting: s.key, folder } })));
+    list.appendChild(h('li', { class: 'ui-queue-row' }, h('code', { class: 'ui-queue-name', text: folder }), symbolButton('trash', 'Take this folder off', 'drop-folder', { data: { setting: s.key, folder } })));
   }
   return h('div', {}, list, symbolButton('add', 'Add a folder', 'add-folder', { data: { setting: s.key } }));
 }

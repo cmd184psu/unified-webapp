@@ -141,6 +141,8 @@ type Settings struct {
 	OpeningLines []string
 	// NewProjectBranch takes the finished work of a project that is added on the page.
 	NewProjectBranch string
+	// BuildView is the view in which the build screen opens (U12).
+	BuildView string
 	// BrowseRoots are the directories the server-side directory picker may
 	// list; an empty stored value means the server user's home directory.
 	BrowseRoots []string
@@ -508,6 +510,9 @@ func parseSettings(m map[string]string) (Settings, error) {
 		return s, err
 	}
 	if s.NewProjectBranch, err = parseWorkBranch(m[newProjectBranchKey]); err != nil {
+		return s, err
+	}
+	if s.BuildView, err = parseBuildView(m[buildViewKey]); err != nil {
 		return s, err
 	}
 	if s.RoleSources, err = parseRoleSources(m[roleSourcesKey]); err != nil {

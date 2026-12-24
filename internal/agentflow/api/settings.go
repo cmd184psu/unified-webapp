@@ -84,6 +84,7 @@ func settingsView(s store.Settings) map[string]any {
 		"backend_cooldown":      s.BackendCooldown.String(),
 		"browse_roots":          s.BrowseRoots,
 		"new_project_branch":    s.NewProjectBranch,
+		"build_view":            s.BuildView,
 		"opening_lines":         s.OpeningLines,
 		"house_rules":           houseRulesText(s),
 		"seat_mux":              s.SeatMux,

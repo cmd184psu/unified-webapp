@@ -35,6 +35,7 @@ const (
 	groupAccounts = "Accounts and models"
 	groupMac      = "This computer"
 	groupSlices   = "Slices"
+	groupPages    = "Pages"
 	groupMessages = "Messages"
 	groupHelper   = "Built-in coordinator"
 )
@@ -90,6 +91,8 @@ var fixedSettings = []SettingInfo{
 	{jobNodeLimitKey, groupSlices, "Slices at once", "", KindNumber, "4", nil},
 	{jobPerAccountLimitKey, groupSlices, "Slices at once on one account", "", KindNumber, "4", nil},
 	{jobBuildLimitKey, groupSlices, "Checks of slices at once", "", KindNumber, "2", nil},
+
+	{buildViewKey, groupPages, "First view of a build", "A browser keeps the view you last picked. This is what it shows before that.", KindChoice, buildViews[0], buildViews},
 
 	{"notify_macos", groupMessages, "Show a message on this Mac", "When something needs you.", KindSwitch, "on", nil},
 	{"notify_command", groupMessages, "Run a command", "It gets the message as its only argument. Empty: none.", KindText, "", nil},

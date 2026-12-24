@@ -188,6 +188,15 @@ function pathOf(call: Sent): string {
   return call.path;
 }
 
+test('the build opens in the view of the settings until another one is picked', async () => {
+  answers = {
+    '/api/settings': { build_view: 'seats' },
+    '/api/projects/shelf/efforts/9/build': view({ percent: 10 }),
+  };
+  const host = await shown(new BuildPage('shelf', 9));
+  eq(byAttr(host, 'aria-selected', 'true')[0].textContent, 'Seats');
+});
+
 test('a page that cannot be loaded says so', async () => {
   answers = {};
   const host = await shown(new ProjectsPage());

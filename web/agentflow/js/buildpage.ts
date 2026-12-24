@@ -95,14 +95,25 @@ function finishedText(view: BuildView): string {
   return `${all} Finished at ${new Date(view.finished).toLocaleString()}, after ${durationText(Math.round((view.finished - view.started) / 60_000))}.`;
 }
 
-function rememberedView(): ViewName {
-  const saved = localStorage.getItem(VIEW_KEY);
-  return saved === 'checklist' || saved === 'seats' ? saved : 'board';
+/** viewNamed is the view of a name, the board when there is none of it. */
+function viewNamed(name: unknown): ViewName {
+  return name === 'checklist' || name === 'seats' ? name : 'board';
+}
+
+/** firstView is the view this browser showed last, or else the one of the settings. */
+async function firstView(): Promise<ViewName> {
+  const last = localStorage.getItem(VIEW_KEY);
+  if (last) return viewNamed(last);
+  try {
+    return viewNamed(await workApi.firstView());
+  } catch {
+    return 'board'; // the build is shown even when the settings cannot be read
+  }
 }
 
 export class BuildPage extends Page {
   private view: BuildView | null = null;
-  private shown: ViewName = rememberedView();
+  private shown: ViewName | null = null;
 
   constructor(private readonly project: string, private effort: number) {
     super();
@@ -114,6 +125,7 @@ export class BuildPage extends Page {
 
   protected async load(): Promise<unknown> {
     if (!this.effort) this.effort = await newestEffort(this.project);
+    if (!this.shown) this.shown = await firstView();
     this.view = await workApi.build(this.project, this.effort);
     return this.view;
   }

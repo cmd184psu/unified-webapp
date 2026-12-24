@@ -250,6 +250,11 @@ export interface Setting {
 }
 
 export const workApi = {
+  /** firstView is the view of the build screen that the settings name. */
+  async firstView(): Promise<string> {
+    return (await apiFetch<{ build_view: string }>('/api/settings', { quiet: true })).build_view;
+  },
+
   settings(): Promise<{ settings: Setting[] }> {
     return apiFetch('/api/settings/all', { quiet: true });
   },
