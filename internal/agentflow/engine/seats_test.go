@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -256,6 +257,11 @@ func TestSeatStageSurvivesARestart(t *testing.T) {
 	if st.ID == 0 {
 		t.Fatal("no open seat stage")
 	}
+	// The version that comes back may word its prompts differently; the seat works from the one it has.
+	given := filepath.Join(c.eng.StageDir(st.ID), "prompt.md")
+	if err := os.WriteFile(given, []byte("the prompt of the version before"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	c.eng.Close()
 	c.restart()
 	if err := c.eng.Start(context.Background()); err != nil {
@@ -265,6 +271,9 @@ func TestSeatStageSurvivesARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitUntil(t, "the adopted call", func() bool { return seats.callCount() == 2 })
+	if text, _ := os.ReadFile(seats.lastCall().PromptPath); string(text) != "the prompt of the version before" {
+		t.Errorf("the adopted seat got another prompt: %.80q", text)
+	}
 	if got := seats.lastCall().Job.Stage; got != st.ID {
 		t.Fatalf("adopted stage %d, want %d", got, st.ID)
 	}
@@ -280,6 +289,35 @@ func TestSeatStageSurvivesARestart(t *testing.T) {
 	if _, ok := c.event("stage", st.ID, "stage.seat_adopted"); !ok {
 		t.Error("no stage.seat_adopted event")
 	}
+}
+
+// A restart in the middle of a correction goes on with the correction, and does not start a second one.
+func TestASeatsCorrectionSurvivesARestart(t *testing.T) {
+	seats := newFakeSeats()
+	c := newSeatChain(t, seats, nil)
+	c.run()
+	waitUntil(t, "the seat call", func() bool { return seats.callCount() == 1 })
+	st := c.openSeatStage()
+	seats.ch(st.ID) <- `{"summary": 5}`
+	waitUntil(t, "the correction", func() bool { return seats.callCount() == 2 })
+	asked := seats.lastCall().PromptPath
+	c.eng.Close()
+	c.restart()
+	if err := c.eng.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.eng.Runs().Start(context.Background(), "t", c.slug); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the adopted call", func() bool { return seats.callCount() == 3 })
+	if got := seats.lastCall().PromptPath; got != asked {
+		t.Errorf("adopted with %s, want the correction %s", got, asked)
+	}
+	seats.ch(st.ID) <- `{"summary": 5}`
+	waitUntil(t, "the end of the stage", func() bool {
+		cur, _ := c.st.GetStage(context.Background(), st.ID)
+		return cur.State == model.StageDone && cur.Outcome == OutcomeInfraUnparseable
+	})
 }
 
 // After a crash restart every project boots stopped while an adopted seat keeps working. A

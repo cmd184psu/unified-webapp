@@ -618,18 +618,15 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fail(err)
 	}
-	promptPath := filepath.Join(dir, "prompt.md")
-	if err := os.WriteFile(promptPath, []byte(prompt), 0o600); err != nil {
-		return fail(err)
-	}
 	session := e.cutOffSession(ctx, st, b.APIType)
 	if session != "" {
 		if prompt, err = resumePrompt(); err != nil {
 			return fail(err)
 		}
-		if err := os.WriteFile(promptPath, []byte(prompt), 0o600); err != nil {
-			return fail(err)
-		}
+	}
+	asked, err := promptFor(dir, prompt, e.isSeatAPI(b.APIType))
+	if err != nil {
+		return fail(err)
 	}
 	be := runner.Backend{Name: b.Name, Host: b.Host, APIType: b.APIType, CLIPath: b.CLIPath, Slots: b.Slots}
 	// A seat keeps its own clock: no deadline and no stall watch on the call, the role's
@@ -658,7 +655,7 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 	defer e.pulse.forget(st.ID)
 	req := runner.Request{
 		Role: st.Role, Backend: be, Model: st.Model,
-		Workdir: workdir, StageDir: dir, PromptPath: promptPath, Message: promptMessage, Plugins: proj.Plugins, Job: job, SessionID: session,
+		Workdir: workdir, StageDir: dir, PromptPath: asked.path, Message: promptMessage, Plugins: proj.Plugins, Job: job, SessionID: session,
 		OnEvent: func(ev runner.Event) {
 			lastSeen.Store(d.Clock().UnixNano())
 			e.pulse.beat(st.ID, d.Clock())
@@ -821,20 +818,23 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 		return failed(res, OutcomeInfraUnparseable, perr)
 	}
 
+	if asked.corrects {
+		return failed(res, OutcomeInfraUnparseable, perr)
+	}
 	// One corrective follow-up with the same model (SO2): continue the session
 	// when the runner gave one, otherwise re-run with the previous reply.
 	fmt.Fprintf(rc.Log(), "reply rejected, sending corrective follow-up: %v\n", perr)
 	retry := req
 	retry.SessionID = res.SessionID
-	text, err := e.correctionPrompt(req, prompt, res, perr)
+	text, err := e.correctionPrompt(req, asked.text, res, perr)
 	if err != nil {
 		return fail(err)
 	}
-	retryPath := filepath.Join(dir, "corrective.md")
-	if err := os.WriteFile(retryPath, []byte(text), 0o600); err != nil {
+	correction, err := writePrompt(dir, correctionFile, text)
+	if err != nil {
 		return fail(err)
 	}
-	retry.PromptPath = retryPath
+	retry.PromptPath = correction.path
 	res2, outcome, err := call(retry)
 	if outcome != "" {
 		return failed(res2, outcome, err)
