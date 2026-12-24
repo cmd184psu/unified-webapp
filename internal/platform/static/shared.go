@@ -88,6 +88,7 @@ func (h *sharedHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	askAgain(w)
 	http.ServeContent(w, r, rel, fi.ModTime(), f)
 }
 

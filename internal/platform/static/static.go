@@ -20,7 +20,12 @@ func NewHandler(dir string) *Handler {
 	return &Handler{dir: dir}
 }
 
+// askAgain makes the browser ask whether its copy of a file is still right, so that a deploy shows at once.
+// An unchanged file costs a 304 without a body.
+func askAgain(w http.ResponseWriter) { w.Header().Set("Cache-Control", "no-cache") }
+
 func (sh *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	askAgain(w)
 	path := filepath.Join(sh.dir, filepath.Clean("/"+r.URL.Path))
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		http.ServeFile(w, r, filepath.Join(sh.dir, "index.html"))
