@@ -86,6 +86,7 @@ type API struct {
 	pulls map[int64]context.CancelFunc
 	// restart is the restart waiting for running work to end, if any.
 	restart      restartState
+	cluster      clusterState
 	resultCursor [2]string
 	resultPollMu sync.Mutex
 
@@ -107,6 +108,7 @@ const probeTimeout = 10 * time.Second
 // New builds the API and probes opencode once (OC1).
 func New(d Deps) *API {
 	a := &API{deps: d, bus: broker.NewBroker(0)}
+	a.cluster.wake = make(chan struct{}, 1)
 	if d.Store != nil && d.Coord != nil && d.Coord.Watch != nil && d.Coord.Watch.Store == nil {
 		d.Coord.Watch.Store = d.Store
 	}
@@ -189,6 +191,7 @@ func (a *API) Register(m muxer) {
 	a.registerEfforts(mux)
 	a.registerWork(mux)
 	a.registerHomes(mux)
+	a.registerCluster(mux)
 	a.registerRoles(mux)
 	a.registerClean(mux)
 	mux.HandleFunc("/api/efforts/{id}/clean", a.cleanEffort)

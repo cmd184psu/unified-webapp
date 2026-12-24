@@ -47,23 +47,50 @@ func TestTheClusterIsRememberedAcrossARestart(t *testing.T) {
 	}
 }
 
-func TestSeatsOfAHomeThatIsAway(t *testing.T) {
+func TestASeatWhoseHomeIsAwayStaysOffAndComesBackAsItWas(t *testing.T) {
 	s, _ := openTemp(t)
 	defer s.Close()
-	if err := s.SetSeatAway(ctx, "fb-2a", SeatLeaving); err != nil {
+	for _, name := range []string{"on", "off"} {
+		if err := s.CreateBackend(ctx, "t", Backend{Name: name, APIType: "freebuff_seat", Slots: 1, Models: []BackendModel{{Model: name}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.RetireBackend(ctx, "t", "off"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetSeatAway(ctx, "fb-2a", SeatAway); err != nil {
+	for _, name := range []string{"on", "off"} {
+		if err := s.SeatLeaves(ctx, name); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RetireBackend(ctx, "t", name); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SeatLeaves(ctx, name); err != nil { // asked twice, it still knows what it was
+			t.Fatal(err)
+		}
+		if err := s.EnableBackend(ctx, "t", name); err == nil {
+			t.Errorf("%s was switched on while its home is away", name)
+		}
+	}
+	if err := s.SeatIsAway(ctx, "on"); err != nil {
 		t.Fatal(err)
 	}
 	away, err := s.SeatsAway(ctx)
-	if err != nil || len(away) != 1 || away["fb-2a"] != SeatAway {
+	if err != nil || away["on"] != SeatAway || away["off"] != SeatLeaving {
 		t.Fatalf("%v %v", away, err)
 	}
-	if err := s.SeatIsBack(ctx, "fb-2a"); err != nil {
-		t.Fatal(err)
+	for name, off := range map[string]bool{"on": false, "off": true} {
+		if err := s.SeatReturns(ctx, name); err != nil {
+			t.Fatal(err)
+		}
+		if b, err := s.GetBackend(ctx, name); err != nil || b.Retired != off {
+			t.Errorf("%s came back switched off: %v %v", name, b.Retired, err)
+		}
 	}
 	if away, err = s.SeatsAway(ctx); err != nil || len(away) != 0 {
 		t.Fatalf("%v %v", away, err)
+	}
+	if err := s.EnableBackend(ctx, "t", "off"); err != nil {
+		t.Error(err)
 	}
 }

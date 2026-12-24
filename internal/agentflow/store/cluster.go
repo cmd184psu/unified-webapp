@@ -64,9 +64,10 @@ func (s *Store) SaveClusterReport(ctx context.Context, peer string, said cluster
 	return err
 }
 
-// ClusterNodes are the paired nodes as last heard. One that has not reported yet was heard when it was paired.
+// ClusterNodes are the paired nodes as last heard, those the owner has switched off included. One that has not
+// reported yet was heard when it was paired, and works in no home.
 func (s *Store) ClusterNodes(ctx context.Context) ([]cluster.Node, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT name,paired_at,report_json,reported FROM peers WHERE enabled=1 ORDER BY name")
+	rows, err := s.db.QueryContext(ctx, "SELECT name,paired_at,report_json,reported FROM peers ORDER BY name")
 	if err != nil {
 		return nil, err
 	}
@@ -90,6 +91,13 @@ func (s *Store) ClusterNodes(ctx context.Context) ([]cluster.Node, error) {
 	return out, rows.Err()
 }
 
+// ClusterReported says whether a paired node has ever reported.
+func (s *Store) ClusterReported(ctx context.Context, peer string) (bool, error) {
+	var at int64
+	err := s.db.QueryRowContext(ctx, "SELECT reported FROM peers WHERE name=?", peer).Scan(&at)
+	return at > 0, err
+}
+
 // SeatState is why a seat of a home that belongs on another node is not used here.
 type SeatState string
 
@@ -98,17 +106,30 @@ const (
 	SeatAway    SeatState = "away"    // it is closed
 )
 
-// SetSeatAway marks a seat as leaving or closed because its home belongs on another node. A seat that the
-// owner has switched off is not marked, and so stays off when the home comes back.
-func (s *Store) SetSeatAway(ctx context.Context, backend string, state SeatState) error {
-	_, err := s.db.ExecContext(ctx, "INSERT INTO cluster_away(backend,state) VALUES(?,?) ON CONFLICT(backend) DO UPDATE SET state=excluded.state", backend, state)
+// SeatLeaves marks a seat whose home belongs on another node, and remembers whether it was switched on.
+// A seat that is marked already keeps its mark.
+func (s *Store) SeatLeaves(ctx context.Context, backend string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO cluster_away(backend,state,was_on)
+		SELECT name,'leaving',1-retired FROM backends WHERE name=? ON CONFLICT(backend) DO NOTHING`, backend)
 	return err
 }
 
-// SeatIsBack takes the mark away.
-func (s *Store) SeatIsBack(ctx context.Context, backend string) error {
-	_, err := s.db.ExecContext(ctx, "DELETE FROM cluster_away WHERE backend=?", backend)
+// SeatIsAway says that a leaving seat is closed.
+func (s *Store) SeatIsAway(ctx context.Context, backend string) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE cluster_away SET state='away' WHERE backend=?", backend)
 	return err
+}
+
+// SeatReturns takes the mark away and switches the seat on again if it was on when it left.
+func (s *Store) SeatReturns(ctx context.Context, backend string) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE backends SET retired=0, updated=?
+			WHERE name IN (SELECT backend FROM cluster_away WHERE backend=? AND was_on=1)`, time.Now().UnixMilli(), backend); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "DELETE FROM cluster_away WHERE backend=?", backend)
+		return err
+	})
 }
 
 // SeatsAway are the marked seats by backend.
@@ -128,4 +149,16 @@ func (s *Store) SeatsAway(ctx context.Context) (map[string]SeatState, error) {
 		out[backend] = state
 	}
 	return out, rows.Err()
+}
+
+// refuseAway keeps a seat switched off while its home belongs on another node.
+func refuseAway(ctx context.Context, q querier, backend string) error {
+	var n int
+	if err := q.QueryRowContext(ctx, "SELECT count(*) FROM cluster_away WHERE backend=?", backend).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return Invalid("retired", backend+" cannot be switched on here: its home is on another node")
+	}
+	return nil
 }

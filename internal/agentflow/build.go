@@ -197,6 +197,10 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 	// Projects boot stopped (RC1): Start reconciles, lifts the lane hold and
 	// runs the engine's one tick goroutine, but dispatches nothing until a
 	// project is started through the API.
+	if err := api.CloseHomesAfterLongStop(context.Background(), st, time.Now()); err != nil {
+		st.Close()
+		return nil, fmt.Errorf("agentflow: %w", err)
+	}
 	if err := eng.Start(context.Background()); err != nil {
 		eng.Close()
 		st.Close()
@@ -255,7 +259,6 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 	capCtx, stopCaps := context.WithCancel(context.Background())
 	go a.RefreshCapabilities(capCtx)
 	go containers.Run(capCtx)
-	go a.RunPeerPoller(capCtx)
 	coordSvc.Start(capCtx)
 
 	// What happens in agentflow is posted to BotChat when the botchat settings name a service
@@ -276,6 +279,11 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 	go func() {
 		defer close(peerDone)
 		a.RunPeerPoller(capCtx)
+	}()
+	clusterDone := make(chan struct{})
+	go func() {
+		defer close(clusterDone)
+		a.RunCluster(capCtx)
 	}()
 	// Managed seats: keep desired-running sessions alive (restart killed ones).
 	reconcileDone := make(chan struct{})
@@ -300,6 +308,7 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		<-relayDone
 		<-notifyDone
 		<-peerDone
+		<-clusterDone
 		<-reconcileDone
 		if dispatcher != nil {
 			dispatcher.Close()

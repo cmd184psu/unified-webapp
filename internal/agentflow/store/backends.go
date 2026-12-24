@@ -424,6 +424,9 @@ func (s *Store) DeleteBackend(ctx context.Context, actor, name string) error {
 // no-op.
 func (s *Store) EnableBackend(ctx context.Context, actor, name string) error {
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		if err := refuseAway(ctx, tx, name); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx, `UPDATE backends SET retired = 0, updated = ? WHERE name = ?`,
 			time.Now().UnixMilli(), name)
 		if err != nil {

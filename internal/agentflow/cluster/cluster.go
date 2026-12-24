@@ -13,6 +13,7 @@ type Node struct {
 	Heard    time.Time            // when it last reported, at first when it was paired; for the node itself, now
 	Holds    []string             // the homes it works in
 	Homes    []Home               // the list of homes as it knows it
+	Seats    map[string][]string  // the seats of each home it knows
 	Met      map[string]time.Time // when each other node last reported to it
 	Draining bool                 // it takes no new work
 }

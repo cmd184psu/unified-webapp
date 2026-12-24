@@ -3,12 +3,12 @@ package agentflow
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -56,8 +56,8 @@ func TestShellExecWorkerWritesAndReaderCannot(t *testing.T) {
 	}
 }
 
-// A command that leaves a background child holding its output pipe returns what it printed, with
-// exec.ErrWaitDelay, instead of waiting for the child (UNIFIED-200, R6).
+// A command that leaves a background child holding its output pipe returns what it printed instead of waiting
+// for the child (UNIFIED-200, R6): on a Mac with exec.ErrWaitDelay; on Linux the sandbox has ended the child.
 func TestShellExecReturnsWhenAChildHoldsThePipe(t *testing.T) {
 	old := shellWaitDelay
 	shellWaitDelay = 200 * time.Millisecond
@@ -65,37 +65,33 @@ func TestShellExecReturnsWhenAChildHoldsThePipe(t *testing.T) {
 	run, _ := shellFixture(t, "worker")
 	start := time.Now()
 	out, code, err := run("sleep 20 & echo started")
-	if !errors.Is(err, exec.ErrWaitDelay) || code != 0 || !strings.Contains(out, "started") {
-		t.Fatalf("out=%q code=%d err=%v, want the output and exec.ErrWaitDelay", out, code, err)
+	if (err != nil && !errors.Is(err, exec.ErrWaitDelay)) || code != 0 || !strings.Contains(out, "started") {
+		t.Fatalf("out=%q code=%d err=%v, want the output and at most exec.ErrWaitDelay", out, code, err)
 	}
 	if time.Since(start) > 10*time.Second {
 		t.Fatalf("took %s: the command waited for the child", time.Since(start))
 	}
 }
 
-// gone reports whether the program has ended, waiting up to three seconds for it.
-func gone(pid int) bool {
-	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
-		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
-			return true
-		}
-	}
-	return false
+// running lists the programs with this command line. A process id would not do: on Linux the command sees other
+// ids than the rest of the computer.
+func running(commandLine string) string {
+	out, _ := exec.Command("pgrep", "-f", commandLine).Output()
+	return strings.TrimSpace(string(out))
 }
 
 // A reviewer started the finished program in the background to try it, and it was still running and
 // holding its port after the review: what a command starts ends with the command.
 func TestShellExecEndsWhatTheCommandLeftRunning(t *testing.T) {
 	run, _ := shellFixture(t, "reviewer")
-	out, code, err := run("sleep 47 >/dev/null 2>&1 & echo $!")
-	if err != nil || code != 0 {
+	left := fmt.Sprintf("sleep 47%06d", rand.Intn(1000000))
+	out, code, err := run(left + " >/dev/null 2>&1 & kill -0 $! && echo started")
+	if err != nil || code != 0 || !strings.Contains(out, "started") {
 		t.Fatalf("out=%q code=%d err=%v", out, code, err)
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(out))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !gone(pid) {
-		t.Fatalf("program %d still runs after the command that started it has ended", pid)
+	for end := time.Now().Add(3 * time.Second); running(left) != ""; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("program %s still runs after the command that started it has ended", running(left))
+		}
 	}
 }

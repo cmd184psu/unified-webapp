@@ -839,6 +839,9 @@ func (m *SeatManager) startSession(ctx context.Context, s store.Seat, mx mux.Mul
 	if mx == nil || strings.TrimSpace(s.Session) == "" {
 		return fmt.Errorf("missing session")
 	}
+	if m.homeIsAway(ctx, s) {
+		return fmt.Errorf("%s: its home is on another node", s.Callsign)
+	}
 	if ok, _ := mx.Has(ctx, s.Session); ok {
 		return nil
 	}
@@ -971,6 +974,10 @@ func (m *SeatManager) Reconcile(ctx context.Context, args ...interface{}) error 
 	if err != nil {
 		return err
 	}
+	away, err := m.Store.SeatsAway(ctx)
+	if err != nil {
+		return err
+	}
 	mx, err := m.mux(ctx)
 	if err != nil {
 		return err
@@ -979,7 +986,7 @@ func (m *SeatManager) Reconcile(ctx context.Context, args ...interface{}) error 
 		if node != "" && s.Node != "" && s.Node != node {
 			continue
 		}
-		if strings.TrimSpace(s.DesiredState) != "running" {
+		if strings.TrimSpace(s.DesiredState) != "running" || away[s.Backend] != "" {
 			continue
 		}
 		session := strings.TrimSpace(s.Session)

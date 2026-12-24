@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/cluster"
 	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
@@ -25,6 +26,8 @@ const (
 	HomeOff       HomeState = "off"
 	HomeSignedOut HomeState = "signed_out"
 	HomeResting   HomeState = "resting"
+	HomeLeaving   HomeState = "leaving" // it belongs on another node, and its last jobs run here
+	HomeAway      HomeState = "away"    // another node uses it
 )
 
 // Home is one account with its seats.
@@ -36,6 +39,7 @@ type Home struct {
 	State    HomeState  `json:"state"`
 	Until    int64      `json:"until,omitempty"` // when a resting home comes back, Unix ms
 	Strikes  int        `json:"strikes,omitempty"`
+	Node     string     `json:"node,omitempty"` // where a home that is leaving or away belongs
 	Seats    []HomeSeat `json:"seats"`
 }
 
@@ -45,6 +49,7 @@ type HomeSeat struct {
 	Open     bool            `json:"open"` // its terminal exists
 	Job      *engine.SeatJob `json:"job,omitempty"`
 	backend  string
+	away     store.SeatState
 }
 
 // HomesView is everything the Seats page shows.
@@ -79,6 +84,9 @@ func (a *API) putHome(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	home, err := a.homeNamed(r.Context(), r.PathValue("name"))
+	if err == nil && body.On != nil && home.Node != "" {
+		err = store.Invalid("on", home.Title+" belongs on "+home.Node+" now; move it back first")
+	}
 	if err == nil && body.On != nil {
 		err = a.switchHome(r.Context(), actorOf(r), home, *body.On)
 	}
@@ -155,9 +163,13 @@ func (a *API) homes(ctx context.Context) (HomesView, error) {
 	if err != nil {
 		return view, err
 	}
+	away, err := a.deps.Store.SeatsAway(ctx)
+	if err != nil {
+		return view, err
+	}
 	byName := map[string]*Home{}
 	for _, s := range seats {
-		seat := HomeSeat{Callsign: s.Callsign, Open: s.State == "running", backend: s.Backend}
+		seat := HomeSeat{Callsign: s.Callsign, Open: s.State == "running", backend: s.Backend, away: away[s.Backend]}
 		if job, ok := jobs[s.Backend]; ok {
 			seat.Job = &job
 		}
@@ -191,6 +203,9 @@ func homeTitle(name string) string {
 
 // homeState finds out whether a home is on, signed in and rested.
 func (a *API) homeState(ctx context.Context, h *Home) error {
+	if gone, err := a.homeGone(ctx, h); gone || err != nil {
+		return err
+	}
 	h.State = HomeOff
 	for _, seat := range h.Seats {
 		b, err := a.deps.Store.GetBackend(ctx, seat.backend)
@@ -209,6 +224,24 @@ func (a *API) homeState(ctx context.Context, h *Home) error {
 		return nil
 	}
 	return a.homeRest(ctx, h)
+}
+
+// homeGone marks a home that belongs on another node.
+func (a *API) homeGone(ctx context.Context, h *Home) (bool, error) {
+	for _, seat := range h.Seats {
+		if seat.away == store.SeatLeaving {
+			h.State = HomeLeaving
+		} else if seat.away == store.SeatAway && h.State == "" {
+			h.State = HomeAway
+		}
+	}
+	if h.State == "" {
+		return false, nil
+	}
+	homes, _, err := a.deps.Store.ClusterSelf(ctx)
+	known, _ := cluster.HomeNamed(homes, h.Name)
+	h.Node = known.Node
+	return true, err
 }
 
 // homeRest marks a home that was refused work: one seat's refusal counts for the whole account.
