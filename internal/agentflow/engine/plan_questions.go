@@ -264,7 +264,7 @@ func (e *Engine) acceptWording(ctx context.Context, actor string, q model.FRDQue
 	if err != nil {
 		return err
 	}
-	if moved := movedLines(asked, now, q.Changes); len(moved) > 0 {
+	if moved := clashingLines(asked, now, q.Changes); len(moved) > 0 {
 		return e.rewordQuestion(ctx, actor, q, "Yes to the wording you proposed. Another answer has changed "+
 			strings.Join(moved, ", ")+" since. Bring the two together and lose neither.")
 	}
@@ -279,18 +279,44 @@ func (e *Engine) acceptWording(ctx context.Context, actor string, q model.FRDQue
 	if _, err := e.deps.Store.SaveDoc(ctx, actor, q.Effort, model.DocFRD, raw); err != nil {
 		return err
 	}
-	return e.deps.Store.AnswerQuestion(ctx, actor, q.ID, store.QuestionAgreed, "", 0)
+	if err := e.deps.Store.AnswerQuestion(ctx, actor, q.ID, store.QuestionAgreed, "", 0); err != nil {
+		return err
+	}
+	return e.quoteLinesAgain(ctx, q.Effort, changed)
 }
 
-// movedLines are the lines of a change that read differently now than when it was proposed.
-func movedLines(asked, now model.FRD, changes []model.LineChange) []string {
+// clashingLines are the lines of a change that another answer has changed since it was proposed, and whose
+// new wording does not hold what that answer put there.
+func clashingLines(asked, now model.FRD, changes []model.LineChange) []string {
 	var out []string
 	for _, c := range changes {
-		if lineText(asked, c.Requirement) != lineText(now, c.Requirement) {
+		text := lineText(now, c.Requirement)
+		if lineText(asked, c.Requirement) != text && !model.KeepsWording(text, c.Text) {
 			out = append(out, c.Requirement)
 		}
 	}
 	return out
+}
+
+// quoteLinesAgain has the questions that are not settled yet quote their lines as they read now.
+func (e *Engine) quoteLinesAgain(ctx context.Context, effort int64, f model.FRD) error {
+	qs, err := e.deps.Store.ListQuestions(ctx, effort)
+	if err != nil {
+		return err
+	}
+	for _, q := range qs {
+		if q.State != store.QuestionOpen && q.State != store.QuestionRewording {
+			continue
+		}
+		lines := standingLines(f, q.Lines)
+		if slices.Equal(lines, q.Lines) {
+			continue
+		}
+		if err := e.deps.Store.SetQuestionLines(ctx, q.ID, lines); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func lineText(f model.FRD, id string) string {

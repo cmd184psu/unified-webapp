@@ -122,3 +122,14 @@ func (s *Store) ReproposeQuestion(ctx context.Context, id int64, revision int, c
 		QuestionOpen, string(b), revision, id, QuestionRewording)
 	return err
 }
+
+// SetQuestionLines gives a question that is not settled yet its lines as the requirements read now.
+func (s *Store) SetQuestionLines(ctx context.Context, id int64, lines []model.QuotedLine) error {
+	b, err := json.Marshal(lines)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE frd_questions SET lines_json = ? WHERE id = ? AND state IN (?, ?)`,
+		string(b), id, QuestionOpen, QuestionRewording)
+	return err
+}

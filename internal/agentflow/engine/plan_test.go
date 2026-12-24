@@ -276,6 +276,36 @@ func TestTwoAnswersOnOneLineAreBroughtTogether(t *testing.T) {
 	}
 }
 
+// The second reader builds on the wording that was proposed before it, so two answers about one line go in
+// without another turn of the planner, and the owner is shown the line as it reads by then.
+func TestAWordingBuiltOnTheEarlierOneGoesStraightIn(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	f.saveFRD(loanFRD)
+	first := `{"questions":[{"kind":"unclear","problem":"p1","lines":[{"requirement":"3.1","text":"x"}],"changes":[{"requirement":"3.1","text":"A loan lasts 7 days, Sundays included."}]}]}`
+	second := `{"summary":"","issues":[],"questions":[{"kind":"missing","problem":"p2","lines":[{"requirement":"3.1","text":"x"}],"changes":[{"requirement":"3.1","text":"A loan lasts 7 days, Sundays included, and can be extended once."}]}]}`
+	f.fake.Script(rolePlanner, runner.Step{Reply: first}, runner.Step{Reply: loanPlan})
+	f.fake.Script(rolePlanReviewer, runner.Step{Reply: second}, runner.Step{Reply: approveReply})
+	f.plan()
+	qs := f.openQuestions(2)
+	if p := f.fake.CallsFor(rolePlanReviewer)[0].Prompt; !strings.Contains(p, "A loan lasts 7 days, Sundays included.") {
+		t.Error("the second reader was not shown the wording proposed before")
+	}
+	f.answer(qs[0], QuestionAnswer{Accept: true})
+	left := f.openQuestions(1)[0]
+	if left.Lines[0].Text != "A loan lasts 7 days, Sundays included." {
+		t.Errorf("the owner is shown %q as the line, which is not what it says now", left.Lines[0].Text)
+	}
+	f.answer(left, QuestionAnswer{Accept: true})
+	waitFor(t, "the run to start", func() bool { return f.eng.Runs().State(f.slug) == model.RunRunning })
+	if n := len(f.fake.CallsFor(rolePlanner)); n != 2 {
+		t.Errorf("planner calls = %d, want the reading and the plan", n)
+	}
+	if got := f.line("3.1"); !strings.Contains(got, "extended once") {
+		t.Errorf("3.1 = %q", got)
+	}
+}
+
 // F5: the plan reviewer comes from another family than the planner when there is one, and AF says so
 // when there is not.
 func TestPlanReviewerIsAnotherFamily(t *testing.T) {

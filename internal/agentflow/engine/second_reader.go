@@ -90,11 +90,24 @@ func (e *Engine) readingPrompt(ctx context.Context, st model.Stage) (string, err
 	}
 	var points []string
 	for _, q := range asked {
-		points = append(points, strings.TrimSpace(q.Problem))
+		points = append(points, askedPoint(q))
 	}
 	return fillPrompt(readingRef, map[string]string{
 		"{{FRD}}": model.RequirementLines(f), "{{SETTLED}}": settled, "{{ASKED}}": joinLines(points),
 	})
+}
+
+// askedPoint is a question already asked, with the wording proposed for it.
+func askedPoint(q schema.PlanQuestion) string {
+	lines := []string{strings.TrimSpace(q.Problem)}
+	for _, c := range q.Changes {
+		if c.Text == "" {
+			lines = append(lines, "  Proposed: "+c.Requirement+" is taken out.")
+			continue
+		}
+		lines = append(lines, "  Proposed: "+c.Requirement+" "+c.Text)
+	}
+	return strings.Join(lines, "\n")
 }
 
 const (

@@ -9,7 +9,9 @@ You read the requirements of a piece of software before it is planned. Another m
 {{SETTLED}}
 ## Already asked
 
-The other model has asked the owner about these points. Do not ask about them again.
+The other model has asked the owner about these points and proposed the wording shown. Do not ask about them again.
+
+When a line of yours is one of the proposed lines, start from the proposed wording: keep all its words and add yours. A new line takes a number that is not used here yet.
 
 {{ASKED}}
 

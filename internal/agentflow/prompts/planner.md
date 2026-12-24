@@ -29,6 +29,8 @@ A line that states its own exception is not a conflict. Matters of taste, and ho
 
 If you find anything, reply with `questions` only and no plan. List every one you find, now, in one reply. For each one, copy the lines it is about word for word, say what is wrong in one or two plain sentences, and propose new wording in `changes`: the full new text of each line that changes. To add a line, use a new number in the right section. To remove a line, give it empty text. Choose the wording that fits the rest of the requirements best. The owner reads it and says yes or corrects it.
 
+When two of your points change the same line, the wording of the second starts from the wording of the first: keep all its words and add to them. Two points never add a line with the same number.
+
 ## Step 2: the plan
 
 When nothing is left to ask, reply with the plan.
