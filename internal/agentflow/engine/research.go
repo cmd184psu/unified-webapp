@@ -54,10 +54,15 @@ func (e *Engine) verifyNote(ctx context.Context, c *chain, st model.Stage, set s
 	rep.Checks = append(rep.Checks,
 		verify.Check{Name: checkClaims, Pass: len(problems) == 0, Details: problems},
 		verify.Check{Name: checkCopied, Pass: len(copied) == 0, Details: copied})
-	if err := os.WriteFile(filepath.Join(e.StageDir(st.ID), reviewedNote), note, 0o600); err != nil {
+	return saveForReview(e.StageDir(st.ID), note, evidence.Text)
+}
+
+// saveForReview keeps the note as it was checked and the evidence its reviewer gets.
+func saveForReview(stageDir string, note []byte, evidence string) error {
+	if err := os.WriteFile(filepath.Join(stageDir, reviewedNote), note, 0o600); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(e.StageDir(st.ID), evidenceFile), []byte(evidence.Text), 0o600)
+	return os.WriteFile(filepath.Join(stageDir, evidenceFile), []byte(evidence), 0o600)
 }
 
 // notePath is the note of a research task in its own copy of the project.
