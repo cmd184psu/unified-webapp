@@ -35,3 +35,5 @@ export type {
   QueueActionKind,
   QueueProgress,
 } from "./queuepanel.js";
+export { icon } from "./icons.js";
+export type { IconName } from "./icons.js";

@@ -42,8 +42,9 @@ const BARREL = "web/shared/ts/index.ts";
 // The shared file and directory pickers (openFilePicker, openDirPicker, fmtBytes)
 // came out of multissh so every module can use one canonical picker: 3 values and
 // 2 types (FilePickerOptions, DirPickerOptions) — 20 -> 23 values, 22 -> 24 types.
-const ALLOWED_VALUES = ["openModal", "confirmDialog", "alertDialog", "promptDialog", "THEMES", "setTheme", "ThemeManager", "showToast", "HamburgerMenu", "copyText", "createCopyButton", "FileTree", "openTreePicker", "QueuePanel", "patchList", "statusSymbol", "effectiveStatus", "openOutputModal", "createToggle", "watchSecrets", "openFilePicker", "openDirPicker", "fmtBytes"];
-const ALLOWED_TYPES = ["ModalOptions", "ModalHandle", "DialogOptions", "PromptOptions", "ThemeManagerOptions", "ToastTone", "ToastHandle", "HamburgerMenuOptions", "MenuItem", "CopyButtonOptions", "TreeEntry", "TreeSort", "FileTreeOptions", "TreePickerOptions", "QueuePanelAdapter", "QueuePanelOptions", "QueueSection", "QueueActionKind", "QueueProgress", "PatchListOptions", "ExecStatus", "ToggleOptions", "FilePickerOptions", "DirPickerOptions"];
+// The symbols came out of agentflow (icon and IconName) — 23 -> 24 values, 24 -> 25 types.
+const ALLOWED_VALUES = ["openModal", "confirmDialog", "alertDialog", "promptDialog", "THEMES", "setTheme", "ThemeManager", "showToast", "HamburgerMenu", "copyText", "createCopyButton", "FileTree", "openTreePicker", "QueuePanel", "patchList", "statusSymbol", "effectiveStatus", "openOutputModal", "createToggle", "watchSecrets", "openFilePicker", "openDirPicker", "fmtBytes", "icon"];
+const ALLOWED_TYPES = ["ModalOptions", "ModalHandle", "DialogOptions", "PromptOptions", "ThemeManagerOptions", "ToastTone", "ToastHandle", "HamburgerMenuOptions", "MenuItem", "CopyButtonOptions", "TreeEntry", "TreeSort", "FileTreeOptions", "TreePickerOptions", "QueuePanelAdapter", "QueuePanelOptions", "QueueSection", "QueueActionKind", "QueueProgress", "PatchListOptions", "ExecStatus", "ToggleOptions", "FilePickerOptions", "DirPickerOptions", "IconName"];
 
 function fail(message) {
   process.stderr.write(`check-shared-barrel: FAIL ${message}\n`);
