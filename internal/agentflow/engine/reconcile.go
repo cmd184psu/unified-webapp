@@ -235,8 +235,9 @@ func (e *Engine) reconcile(ctx context.Context, fromPrevious bool) (ReconcileRep
 // stage ended infra:cancel or infra:lost and has nothing left in flight: the
 // operator or a restart interrupted it, and the task becomes eligible again.
 // At start (orphans) it also closes every open attempt with nothing in flight,
-// stage-less ones included: every project boots stopped (RC1), so such an
-// attempt was left by the previous process and must not resume by itself.
+// stage-less ones included, of an effort that stays stopped (RC1): such an
+// attempt was left by the previous process and must not resume by itself. An
+// effort that goes on keeps its attempts between two steps.
 func (e *Engine) abandonInterrupted(ctx context.Context, orphans bool) ([]int64, error) {
 	s := e.deps.Store
 	projects, err := s.ListProjects(ctx)
@@ -272,11 +273,11 @@ func (e *Engine) abandonInterrupted(ctx context.Context, orphans bool) ([]int64,
 				if err != nil {
 					return out, err
 				}
-				if orphans {
+				if orphans && !goesOnAfterRestart(ef) {
 					if !allDone(stages) {
 						continue
 					}
-				} else if len(stages) == 0 || !interrupted(stages) {
+				} else if len(stages) == 0 && !orphans || len(stages) > 0 && !interrupted(stages) {
 					continue
 				}
 				if err := s.FinishAttempt(ctx, a.ID, model.OutcomeAbandoned, "", ""); err != nil {
@@ -301,12 +302,23 @@ func allDone(stages []model.Stage) bool {
 	return true
 }
 
+// interrupted says the newest stage was cut off and its attempt cannot go on: it was cancelled, or it was
+// changing the files when the process ended. A check or a review that was lost is simply repeated.
 func interrupted(stages []model.Stage) bool {
 	if !allDone(stages) {
 		return false
 	}
-	last := stages[len(stages)-1].Outcome
-	return last == OutcomeInfraCancel || last == OutcomeInfraLost
+	last := stages[len(stages)-1]
+	return last.Outcome == OutcomeInfraCancel || last.Outcome == OutcomeInfraLost && !repeatable(last.Role)
+}
+
+// repeatable says a stage of this role leaves the attempt's files as they are, so it can be repeated.
+func repeatable(role string) bool { return role == "verify" || role == "reviewer" }
+
+// goesOnAfterRestart says the effort was running when AF ended. The status decides only for old rows without
+// a run state. A deliberate stop writes the run state stopped and survives a restart.
+func goesOnAfterRestart(ef model.Effort) bool {
+	return ef.RunState == model.RunRunning || ef.RunState == "" && ef.Status == model.EffortRunning
 }
 
 type tickerState struct {
@@ -349,10 +361,7 @@ func (e *Engine) Start(ctx context.Context) error {
 				}
 				continue
 			}
-			// Restore on the persisted run state; the Status fallback is only
-			// for legacy rows whose run_state is empty. A deliberate stop
-			// writes run_state stopped and must survive the restart.
-			if ef.RunState != model.RunRunning && !(ef.RunState == "" && ef.Status == model.EffortRunning) {
+			if !goesOnAfterRestart(ef) {
 				continue
 			}
 			if err := e.runs.Start(ctx, SystemActor, p.Slug); err != nil {

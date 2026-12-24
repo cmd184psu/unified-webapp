@@ -80,7 +80,7 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	}
 	cfg := config.AgentflowConfig{StaticDir: t.TempDir(), DataDir: filepath.Join(t.TempDir(), "af"), SSEMaxSubscribers: 8}
 	e := newE2E(t, cfg, fake)
-	fake.Script("plan_reviewer", runner.Step{Reply: e2eApprove})
+	fake.Script("plan_reviewer", runner.Step{Reply: e2eApprove}, runner.Step{Reply: e2eApprove}) // the second reading, then the plan
 	srv := httptest.NewServer(e.api)
 	t.Cleanup(srv.Close)
 

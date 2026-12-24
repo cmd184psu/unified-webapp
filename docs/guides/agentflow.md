@@ -534,7 +534,7 @@ To continue a branch that already exists, call
 `POST /api/projects/{slug}/efforts/{id}/adopt-branch` with `{"branch": "feature/audio", "remote": "origin"}`
 before the effort has started.
 
-**Without a release branch** nothing of yours is touched. The effort's branch is `agentflow/effort-<id>`,
+**Without a release branch** nothing of yours is touched. The effort's branch is `af/effort-<id>`,
 and `GET /api/projects/{slug}/efforts/{id}/git-commands` gives you the commands to look at it and merge
 it, with the commits, the number of files and the diffstat.
 
@@ -609,7 +609,7 @@ It seeds a temporary store with 40 projects, 40 running efforts, 4000 tasks, 400
 
 - **Push anything but the release branch**, and that only when you set `publish_remote`. It never
   forces a push, and it never merges into `main` or `master`.
-- **Edit your files in place.** All changes happen on `agentflow/` and `agentflow-task/` branches in
+- **Edit your files in place.** All changes happen on `af/` and `af-task/` branches in
   worktrees under `data_dir`. Only a finished effort moves the release branch.
 - **Store state in your repository.** No dotfiles, no JSON, nothing committed except the
   work itself on agentflow branches.

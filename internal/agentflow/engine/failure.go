@@ -173,6 +173,9 @@ func (e *Engine) handleInfra(ctx context.Context, c *chain, last model.Stage) (b
 	if !e.autoRetry(ctx, c.proj.Slug) {
 		return true, e.haltInfra(ctx, c, last, 0, 0)
 	}
+	if last.Outcome == OutcomeInfraLost && repeatable(last.Role) {
+		return true, e.resubmit(ctx, c, last) // a restart cut it off: no strike and no backoff
+	}
 	if last.Outcome == OutcomeInfraCancel || last.Outcome == OutcomeInfraLost {
 		return false, nil
 	}
