@@ -104,3 +104,12 @@ func TestABuildOnANodeNobodyKnowsAnyMoreIsStillShown(t *testing.T) {
 	}
 	mac.ok("GET", "/api/work", nil, http.StatusOK)
 }
+
+func TestTheBoardIsAListEvenWhenNothingNeedsTheOwner(t *testing.T) {
+	alone := newClusterNode(t, "mac", "9")
+	for _, page := range []string{"/api/work", "/api/nodes", "/api/homes"} {
+		if body := string(alone.ok("GET", page, nil, http.StatusOK)); strings.Contains(body, ":null") {
+			t.Errorf("%s: %s", page, body)
+		}
+	}
+}

@@ -44,7 +44,8 @@ func (a *API) getWork(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	board.Needs = slices.Concat(board.Needs, lent, homes, nodes)
+	// Appending keeps an empty list a list; the page cannot read a missing one.
+	board.Needs = append(board.Needs, slices.Concat(lent, homes, nodes)...)
 	writeJSON(w, http.StatusOK, board)
 }
 
