@@ -81,10 +81,8 @@ func (s *Store) SetRoleCandidates(ctx context.Context, actor, scope, projectID, 
 				return Invalid(fmt.Sprintf("candidates[%d]", firstRetired), fmt.Sprintf("backend %q is retired", refs[firstRetired].Backend))
 			}
 		}
-		if scope == "global" {
-			if err := dropRoleSources(ctx, tx, role); err != nil {
-				return err
-			}
+		if err := dropRoleSources(ctx, tx, scope, projectID, role); err != nil {
+			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM role_candidates WHERE scope = ? AND project_id = ? AND role = ?`,
 			scope, projectID, role); err != nil {
@@ -139,6 +137,9 @@ func (s *Store) ClearProjectRoleCandidates(ctx context.Context, actor, projectID
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM role_candidates WHERE scope = 'project' AND project_id = ? AND role = ?`,
 			projectID, role); err != nil {
+			return err
+		}
+		if err := dropRoleSources(ctx, tx, "project", projectID, role); err != nil {
 			return err
 		}
 		_, err := AppendEvent(tx, actor, "candidates.clear", "role_candidates", "project:"+projectID+":"+role, nil)

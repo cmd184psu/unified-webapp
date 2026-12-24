@@ -1,8 +1,7 @@
 import { timing } from './autosave';
 import { test, run, eq, ok, installFakeDom, FakeEl, asEl, byField, byAttr, button, flush, findAll, modalStub } from './testkit';
 import type { InstallDeps } from './installs';
-import { BackendsView, isPaid, isPrivateHost, lastForRoles, setCheckPollMs, unconsented, type BackendsDeps } from './backends';
-import { ROLES, moveItem, dropIndex } from './candidates';
+import { BackendsView, isPrivateHost, onlyChoiceFor, setCheckPollMs, type BackendsDeps } from './backends';
 import { dispatch } from './events';
 import { ApiError, type Backend, type ModelRest, type BackendInput, type BackendResult, type Candidate, type Family, type ProjectView } from './api';
 installFakeDom();
@@ -63,13 +62,6 @@ function harness(init: Partial<State> = {}, over: Partial<BackendsDeps> = {}) {
     checkReviewers: async (name) => { log.push('reviewers:' + name); return { state: 'idle', done: 0, total: 0, summary: [], rows: [], cases: [] }; },
     evalStatus: async () => ({ state: 'idle', done: 0, total: 0, summary: [], rows: [], cases: [] }),
     extendWindows: async (name) => { log.push('extend:' + name); return [{ model: 'm1', previous: 0, window: 57344, applied: true, note: 'set to 57344 tokens' }]; },
-    appendCandidates: async () => ({ added: [], present: [], skipped: [] }),
-    putCandidates: async (role, list) => {
-      log.push('cands:' + role);
-      bodies.cands = list;
-      st.candidates = [...st.candidates.filter((c) => c.role !== role), ...list.map((c, i) => cand(role, i, c.backend, c.model))];
-      return st.candidates;
-    },
     notify: (m) => { log.push('notify:' + m); },
     ...over,
   };
@@ -250,7 +242,7 @@ test('SV3: retiring the last backend shows the warning up front and the server w
   button(t.host, 'Disable').click();
   const panel = byAttr(t.host, 'data-panel', 'retire')[0];
   ok(panel.textContent.includes('only active backend'), 'last-backend warning');
-  ok(panel.textContent.includes('only backend listed for: worker'), 'role named');
+  ok(panel.textContent.includes('only choice for: global worker'), 'role named');
   (field(panel, 'cancel_running') as FakeEl).checked = true;
   button(panel, 'Disable').click();
   await flush();
@@ -295,40 +287,6 @@ test('a retired backend can be enabled again', async () => {
   eq(t.log.filter((l) => l.startsWith('enable:')), ['enable:b1']);
   stop();
 });
-test('MB5: a paid candidate shows the paid badge and cannot be saved without opt-in', async () => {
-  const t = harness({ backends: [be('b1')], candidates: [cand('worker', 0, 'b1', 'm1')] });
-  const stop = t.view.mount();
-  await flush();
-  const worker = byAttr(t.host, 'data-role-editor', 'worker')[0];
-  field(worker, 'model').value = 'm2-paid';
-  button(worker, 'Add candidate').click();
-  const w = byAttr(t.host, 'data-role-editor', 'worker')[0];
-  ok(findAll(w, (e) => e.className.startsWith('badge badge-paid')).length === 1, 'paid badge on the new row');
-  await wait(60);
-  await flush();
-  eq(t.log.filter((l) => l.startsWith('cands:')), []);
-  ok(byAttr(t.host, 'data-role-editor', 'worker')[0].textContent.includes('Tick the paid opt-in for: b1/m2-paid'), 'blocked with a reason');
-  const optIn = field(byAttr(t.host, 'data-role-editor', 'worker')[0], 'opt_in');
-  optIn.checked = true;
-  optIn.fire('change');
-  await wait(60);
-  await flush();
-  eq(t.bodies.cands, [{ backend: 'b1', model: 'm1' }, { backend: 'b1', model: 'm2-paid' }]);
-  stop();
-});
-test('F5: an empty list saves nothing by itself; Add candidate adds the picked pair and it saves after the pause', async () => {
-  const t = harness({ backends: [be('b1')] });
-  const stop = t.view.mount();
-  await flush();
-  const worker = (): FakeEl => byAttr(t.host, 'data-role-editor', 'worker')[0];
-  await wait(60);
-  eq(t.log.filter((l) => l.startsWith('cands:')), []);
-  button(worker(), 'Add candidate').click();
-  await wait(60);
-  await flush();
-  eq(t.bodies.cands, [{ backend: 'b1', model: 'm1' }]);
-  stop();
-});
 test('F4: a backend flagged hosted on a private or loopback host gets a warning badge', async () => {
   const t = harness({ backends: [
     be('ollama-m5', { hosted: true, host: 'http://192.168.1.20:11434' }),
@@ -348,58 +306,8 @@ test('F4: isPrivateHost recognises loopback and private ranges only', () => {
   eq(yes.filter((h) => !isPrivateHost(h)), []);
   eq(no.filter((h) => isPrivateHost(h)), []);
 });
-test('candidates reorder and remove locally before saving', async () => {
-  const t = harness({ backends: [be('b1'), be('b2')], candidates: [cand('plan_reviewer', 0, 'b1', 'm1'), cand('plan_reviewer', 1, 'b2', 'm1')] });
-  const stop = t.view.mount();
-  await flush();
-  const ed = (): FakeEl => byAttr(t.host, 'data-role-editor', 'plan_reviewer')[0];
-  const row = (i: number): FakeEl => byAttr(ed(), 'data-candidate', 'plan_reviewer:' + i)[0];
-  const handle = (i: number): FakeEl => byAttr(row(i), 'data-action', 'reorder')[0];
-  handle(1).fire('keydown', { key: 'ArrowUp' });
-  ok(row(0).textContent.includes('b2 / m1'), 'moved up');
-  button(row(1), 'Remove').click();
-  await wait(60);
-  await flush();
-  eq(t.bodies.cands, [{ backend: 'b2', model: 'm1' }]);
-  stop();
-});
-test('H4: the reorder handle is a focusable labelled control; arrow keys move a candidate and the ends are no-ops', async () => {
-  const t = harness({ backends: [be('b1'), be('b2'), be('b3')], candidates: [cand('plan_reviewer', 0, 'b1', 'm1'), cand('plan_reviewer', 1, 'b2', 'm1'), cand('plan_reviewer', 2, 'b3', 'm1')] });
-  const stop = t.view.mount();
-  await flush();
-  const ed = (): FakeEl => byAttr(t.host, 'data-role-editor', 'plan_reviewer')[0];
-  const row = (i: number): FakeEl => byAttr(ed(), 'data-candidate', 'plan_reviewer:' + i)[0];
-  const handle = (i: number): FakeEl => byAttr(row(i), 'data-action', 'reorder')[0];
-  eq(handle(0).getAttribute('tabindex'), '0');
-  ok(handle(0).getAttribute('aria-label')?.includes('b1 / m1'), 'labelled with the candidate');
-  eq(findAll(ed(), (e) => e.tagName === 'BUTTON' && (e.textContent === 'Up' || e.textContent === 'Down')).length, 0);
-  handle(0).fire('keydown', { key: 'ArrowUp' });
-  ok(row(0).textContent.includes('b1 / m1'), 'first row cannot move up');
-  handle(0).fire('keydown', { key: 'ArrowDown' });
-  handle(1).fire('keydown', { key: 'ArrowDown' });
-  handle(2).fire('keydown', { key: 'a' });
-  eq([0, 1, 2].map((i) => /b\d/.exec(row(i).textContent)?.[0]), ['b2', 'b3', 'b1']);
-  await wait(60);
-  await flush();
-  eq(t.bodies.cands, [{ backend: 'b2', model: 'm1' }, { backend: 'b3', model: 'm1' }, { backend: 'b1', model: 'm1' }]);
-  stop();
-});
-test('H4: moveItem and dropIndex place a dragged row by the pointer', () => {
-  eq(moveItem(['a', 'b', 'c'], 0, 2), ['b', 'c', 'a']);
-  eq(moveItem(['a', 'b', 'c'], 2, 0), ['c', 'a', 'b']);
-  eq(moveItem(['a', 'b', 'c'], 1, 9), ['a', 'c', 'b']);
-  eq(moveItem(['a', 'b'], 5, 0), ['a', 'b']);
-  const mids = [10, 30, 50];
-  eq(dropIndex(mids, 0, 40), 1);
-  eq(dropIndex(mids, 0, 60), 2);
-  eq(dropIndex(mids, 2, 0), 0);
-  eq(dropIndex(mids, 1, 31), 1);
-});
-test('isPaid, unconsented and lastForRoles', () => {
-  const bs = [be('b1'), be('b2', { paid: true })];
-  ok(isPaid(bs, 'b1', 'm2-paid') && !isPaid(bs, 'b1', 'm1') && isPaid(bs, 'b2', 'm1'), 'paid by model or backend');
-  eq(unconsented(bs, [{ backend: 'b2', model: 'm1', optIn: false }, { backend: 'b1', model: 'm1', optIn: false }]).length, 1);
-  eq(lastForRoles([cand('worker', 0, 'b1', 'm1'), cand('plan_reviewer', 0, 'b1', 'm1'), cand('plan_reviewer', 1, 'b2', 'm1')], 'b1'), ['worker']);
+test('onlyChoiceFor names the jobs only this backend can do', () => {
+  eq(onlyChoiceFor([cand('worker', 0, 'b1', 'm1'), cand('plan_reviewer', 0, 'b1', 'm1'), cand('plan_reviewer', 1, 'b2', 'm1')], 'b1'), ['global worker']);
 });
 test('CF2: project limits show blank as inherit and send blanks for the unset ones', async () => {
   const t = harness({ backends: [be('b1')], projects: [project('p1')] });
@@ -428,12 +336,10 @@ test('a limits 400 names the limit field', async () => {
   eq(errorOf(t.host, 'worker_timeout'), 'must be a duration such as 30m');
   stop();
 });
-test('backend changes preserve an unsaved role and another backend form', async () => {
+test('backend changes preserve another backend form', async () => {
   const t = harness({ backends: [be('b1')], candidates: [cand('worker', 0, 'b1', 'm1')] });
   const stop = t.view.mount();
   await flush();
-  const role = byAttr(t.host, 'data-role-editor', 'worker')[0];
-  button(role, 'Remove').click();
   button(byAttr(t.host, 'data-backend', 'b1')[0], 'Edit').click();
   const name = field(t.host, 'host');
   name.value = 'http://unsaved';
@@ -441,12 +347,10 @@ test('backend changes preserve an unsaved role and another backend form', async 
   dispatch(JSON.stringify({ type: 'backend.update', backend: 'b2' }));
   await flush();
   ok(byAttr(t.host, 'data-backend', 'b2').length === 1, 'the changed backend appears during an edit');
-  ok(role === byAttr(t.host, 'data-role-editor', 'worker')[0], 'role survives');
   ok(name === field(t.host, 'host') && name.value === 'http://unsaved', 'original input survives');
-  ok(byAttr(role, 'data-candidate', 'worker:0').length === 0, 'unsaved removal survives');
   stop();
 });
-test('unrelated state events and candidate updates keep pending selections and limit inputs', async () => {
+test('unrelated state events and changed jobs keep limit inputs', async () => {
   let catalogs = 0;
   let limits = 0;
   const t = harness({ projects: [project('p')] }, {
@@ -455,19 +359,13 @@ test('unrelated state events and candidate updates keep pending selections and l
   });
   const stop = t.view.mount();
   await flush();
-  const role = byAttr(t.host, 'data-role-editor', 'worker')[0];
-  const pick = field(role, 'backend');
-  pick.value = 'b2';
-  pick.fire('change');
   const limit = field(t.host, 'worker_timeout');
   limit.value = '20m';
   t.st.candidates = [cand('reviewer', 0, 'b2', 'm1')];
   dispatch(JSON.stringify({ type: 'candidates.update', role: 'reviewer' }));
   dispatch(JSON.stringify({ type: 'state.changed' }));
   await flush();
-  ok(pick === field(byAttr(t.host, 'data-role-editor', 'worker')[0], 'backend') && pick.value === 'b2', 'picker survives');
   ok(limit === field(t.host, 'worker_timeout') && limit.value === '20m', 'limits survive');
-  ok(byAttr(t.host, 'data-candidate', 'reviewer:0').length === 1, 'updated role rendered');
   eq(catalogs, 1, 'no backend configuration reload');
   eq(limits, 1, 'no project limits reload');
   stop();
@@ -615,34 +513,6 @@ test('AF-14b: Kilo is a hostless backend with its own CLI path and full model id
   const body = t.bodies.create as BackendInput;
   eq([body.host, body.api_type, body.cli_path, body.models[0].model], ['', 'kilo', '/opt/homebrew/bin/kilo', 'kilo/liquid/lfm-3-1.7b:free']);
   stop();
-});
-test('bulk append explicitly opts a paid model into the selected roles and retains the picker', async () => {
-  const calls: unknown[] = [];
-  const t = harness({ backends: [be('reflection')] }, { appendCandidates: async (body) => {
-    calls.push(body);
-    return { added: ['worker'], present: ['reviewer'], skipped: ['planner'] };
-  } });
-  await t.view.load();
-  const pick = byField(t.host, 'bulk-model');
-  pick.value = '1';
-  pick.fire('change');
-  const add = byAttr(t.host, 'data-action', 'bulk-add')[0];
-  add.click();
-  eq(calls.length, 0, 'unconsented paid choice');
-  const pay = byField(t.host, 'bulk-paid');
-  pay.checked = true;
-  pay.fire('change');
-  const planReviewer = byField(t.host, 'bulk-plan_reviewer');
-  planReviewer.checked = false;
-  planReviewer.fire('change');
-  add.click();
-  await flush();
-  eq(calls, [{ backend: 'reflection', model: 'm2-paid', roles: ROLES.filter(r => r !== 'plan_reviewer'), paid_opt_in: true }]);
-  ok(t.host.textContent.includes('Added to worker. Already listed for reviewer. Ineligible for planner.'), 'per-role result');
-  ok(byField(t.host, 'bulk-model') === pick, 'saved bulk picker retains identity');
-  pick.value = '0';
-  pick.fire('change');
-  eq(pay.checked, false, 'switching models clears consent');
 });
 test('FR5: every model row has a family dropdown fed by the families list, with an empty choice and the chosen family in the payload', async () => {
   const t = harness({}, { listFamilies: async () => [{ name: 'fake-a' }, { name: 'fake-b' }] as Family[] });
@@ -815,7 +685,7 @@ test('H32: Check reviewers runs the seeded-defect cases and badges each model wi
 });
 
 const trash = (host: FakeEl, name: string): FakeEl => button(byAttr(host, 'data-backend', name)[0], 'Delete');
-test('BD1: the trash icon is greyed out, with the reason as its tooltip, while the backend is enabled or on a candidate list', async () => {
+test('BD1: the trash icon is greyed out, with the reason as its tooltip, while the backend is enabled or a job has no other choice', async () => {
   const t = harness({
     backends: [be('on'), be('listed', { retired: true }), be('free', { retired: true })],
     candidates: [cand('worker', 0, 'listed', 'm1'), { scope: 'project', project: 'p1', role: 'reviewer', position: 0, backend: 'listed', model: 'm1', paid: false }],
@@ -824,10 +694,10 @@ test('BD1: the trash icon is greyed out, with the reason as its tooltip, while t
   await flush();
   const on = trash(t.host, 'on'), listed = trash(t.host, 'listed'), free = trash(t.host, 'free');
   ok(on.getAttribute('disabled') !== null && on.getAttribute('title')!.toLowerCase().includes('disable'), `enabled: ${on.getAttribute('title')}`);
-  ok(listed.getAttribute('disabled') !== null, 'a listed backend is greyed out');
+  ok(listed.getAttribute('disabled') !== null, 'the only choice for a job is greyed out');
   const why = listed.getAttribute('title')!;
-  ok(why.includes('global worker') && why.includes('project p1 reviewer'), `the tooltip names both lists: ${why}`);
-  eq(free.getAttribute('disabled'), null, 'a disabled backend on no list can be deleted');
+  ok(why.includes('global worker') && why.includes('project p1 reviewer'), `the tooltip names both jobs: ${why}`);
+  eq(free.getAttribute('disabled'), null, 'a disabled backend nobody depends on can be deleted');
   stop();
 });
 test('BD2: delete asks "Are you sure?" first, then deletes and the card goes', async () => {

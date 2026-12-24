@@ -38,12 +38,17 @@ func rolePools(t *testing.T) *Store {
 
 func candidateNames(t *testing.T, s *Store, role string) string {
 	t.Helper()
+	return projectCandidateNames(t, s, role, "")
+}
+
+func projectCandidateNames(t *testing.T, s *Store, role, slug string) string {
+	t.Helper()
 	snap, err := s.Snapshot(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	var names []string
-	for _, c := range snap.CandidatesFor(role, "") {
+	for _, c := range snap.CandidatesFor(role, slug) {
 		names = append(names, c.Backend)
 	}
 	return strings.Join(names, " ")
@@ -114,4 +119,92 @@ func TestAnOldListIsReadAsSources(t *testing.T) {
 	if got := candidateNames(t, s, "reviewer"); got != "key2 key1 1a 1b" {
 		t.Errorf("reviewer = %q, want the list as it was", got)
 	}
+}
+
+// A project may choose for itself, in the same words: models and the pool, never one seat.
+func TestAProjectChoosesModelsAndThePoolToo(t *testing.T) {
+	s := rolePools(t)
+	ctx := context.Background()
+	for _, slug := range []string{"own", "other"} {
+		if err := s.CreateProject(ctx, "t", Project{Slug: slug, RepoPath: mkRepo(t), ModelScope: "any"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SetRoleSources(ctx, "t", "worker", []string{SeatPool}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRoleCandidates(ctx, "t", "project", "own", "worker", []CandidateRef{{"1a", "1a"}}); err != nil {
+		t.Fatal(err)
+	}
+	wantSources(t, s, "own", "worker", SeatPool, true)
+	if err := s.SetProjectRoleSources(ctx, "t", "own", "worker", []string{"beam", SeatPool}); err != nil {
+		t.Fatal(err)
+	}
+	wantSources(t, s, "own", "worker", "beam "+SeatPool, true)
+	wantSources(t, s, "other", "worker", SeatPool, false)
+	if got := projectCandidateNames(t, s, "worker", "own"); got != "key1 key2 1a 2a 1b 2b" {
+		t.Errorf("own = %q", got)
+	}
+	if err := s.SetProjectRoleSources(ctx, "t", "own", "worker", nil); err != nil {
+		t.Fatal(err)
+	}
+	wantSources(t, s, "own", "worker", SeatPool, false)
+	if err := s.SetProjectRoleSources(ctx, "t", "own", "worker", []string{"1a"}); err == nil {
+		t.Error("a single seat was accepted")
+	}
+	if err := s.SetProjectRoleSources(ctx, "t", "nobody", "worker", []string{"beam"}); err == nil {
+		t.Error("an unknown project was accepted")
+	}
+}
+
+// A project that is added again under the name of one that was removed starts without its choices.
+func TestARemovedProjectLeavesNoChoiceBehind(t *testing.T) {
+	s := rolePools(t)
+	ctx := context.Background()
+	again := Project{Slug: "own", RepoPath: mkRepo(t), ModelScope: "any"}
+	if err := s.CreateProject(ctx, "t", again); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetProjectRoleSources(ctx, "t", "own", "worker", []string{"beam"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteProject(ctx, "t", "own"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateProject(ctx, "t", again); err != nil {
+		t.Fatal(err)
+	}
+	if snap, err := s.Snapshot(ctx); err != nil || snap.HasOwnSources("worker", "own") {
+		t.Errorf("the old choice is still there (%v)", err)
+	}
+}
+
+func wantSources(t *testing.T, s *Store, slug, role, want string, own bool) {
+	t.Helper()
+	snap, err := s.Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(snap.ProjectSources(role, slug), " "); got != want {
+		t.Errorf("%s: %s is given to %q, want %q", slug, role, got, want)
+	}
+	if got := snap.HasOwnSources(role, slug); got != own {
+		t.Errorf("%s: own choice for %s = %v, want %v", slug, role, got, own)
+	}
+}
+
+// A paid provider is a choice of its own: the model's plain name never leads to it (R18).
+func TestAPaidModelIsUsedOnlyWhenItIsNamedAsPaid(t *testing.T) {
+	s := rolePools(t)
+	ctx := context.Background()
+	if err := s.SetRoleSources(ctx, "t", "worker", []string{"beam", "beam" + PaidSuffix}); err != nil {
+		t.Fatal(err)
+	}
+	if got := candidateNames(t, s, "worker"); got != "key1 key2 paid" {
+		t.Errorf("worker = %q", got)
+	}
+	if err := s.SetRoleCandidates(ctx, "t", "global", "", "worker", []CandidateRef{{"paid", "beam"}}); err != nil {
+		t.Fatal(err)
+	}
+	wantSources(t, s, "", "worker", "beam"+PaidSuffix, false)
 }

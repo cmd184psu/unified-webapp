@@ -16,9 +16,15 @@ import (
 // SeatPool stands for every seat AF may use.
 const SeatPool = "seat pool"
 
+// PaidSuffix marks a model that costs money. It is a choice of its own: a model's plain name never leads to a
+// provider that has to be paid (R18).
+const PaidSuffix = " (paid)"
+
 const (
 	roleSourcesKey = "role_sources"
-	seatAPIType    = "freebuff_seat"
+	// projectSourcesPrefix and a project's name is the key of what that project chose for itself.
+	projectSourcesPrefix = "project_role_sources:"
+	seatAPIType          = "freebuff_seat"
 )
 
 // parseRoleSources reads what each role was given to, first choice first.
@@ -35,9 +41,6 @@ func parseRoleSources(v string) (map[string][]string, error) {
 
 // SetRoleSources gives a role to the models named, or to SeatPool, first choice first.
 func (s *Store) SetRoleSources(ctx context.Context, actor, role string, sources []string) error {
-	if !validRole(role) {
-		return Invalid("role", "unknown role")
-	}
 	if len(sources) == 0 {
 		return Invalid("sources", "must not be empty")
 	}
@@ -45,13 +48,8 @@ func (s *Store) SetRoleSources(ctx context.Context, actor, role string, sources 
 	if err != nil {
 		return err
 	}
-	for i, source := range sources {
-		if slices.Contains(sources[:i], source) {
-			return Invalid("sources", fmt.Sprintf("%s is listed twice", source))
-		}
-		if len(snap.Serving(source)) == 0 {
-			return Invalid("sources", fmt.Sprintf("no provider that is switched on serves %s", source))
-		}
+	if err := snap.checkSources(role, sources); err != nil {
+		return err
 	}
 	next := map[string][]string{role: sources}
 	for other, list := range snap.Settings.RoleSources {
@@ -66,35 +64,120 @@ func (s *Store) SetRoleSources(ctx context.Context, actor, role string, sources 
 	return s.UpdateSettings(ctx, actor, map[string]string{roleSourcesKey: string(raw)})
 }
 
-// dropRoleSources lets a list of backends that was set by hand stand.
-func dropRoleSources(ctx context.Context, tx *sql.Tx, role string) error {
-	m, err := readKV(ctx, tx, `SELECT key, value FROM settings`)
+// checkSources refuses a list that names something twice, or that no provider serves.
+func (sn Snapshot) checkSources(role string, sources []string) error {
+	if !validRole(role) {
+		return Invalid("role", "unknown role")
+	}
+	for i, source := range sources {
+		if slices.Contains(sources[:i], source) {
+			return Invalid("sources", fmt.Sprintf("%s is listed twice", source))
+		}
+		if len(sn.Serving(source)) == 0 {
+			return Invalid("sources", fmt.Sprintf("no provider that is switched on serves %s", source))
+		}
+	}
+	return nil
+}
+
+// SetProjectRoleSources gives a role to other models in one project. Without sources the project goes back to
+// the general choice.
+func (s *Store) SetProjectRoleSources(ctx context.Context, actor, slug, role string, sources []string) error {
+	snap, err := s.Snapshot(ctx)
 	if err != nil {
 		return err
 	}
-	all, err := parseRoleSources(m[roleSourcesKey])
-	if err != nil || all[role] == nil {
+	if err := snap.checkSources(role, sources); err != nil {
 		return err
 	}
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		if err := requireProject(ctx, tx, slug); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM role_candidates WHERE scope = 'project' AND project_id = ? AND role = ?`, slug, role); err != nil {
+			return err
+		}
+		if err := writeSources(ctx, tx, projectSourcesPrefix+slug, role, sources); err != nil {
+			return err
+		}
+		_, err := AppendEvent(tx, actor, "role_sources.set", "project", slug, map[string]any{"role": role, "sources": sources})
+		return err
+	})
+}
+
+// dropRoleSources lets a list of backends that was set by hand stand.
+func dropRoleSources(ctx context.Context, tx *sql.Tx, scope, slug, role string) error {
+	key := roleSourcesKey
+	if scope == "project" {
+		key = projectSourcesPrefix + slug
+	}
+	return writeSources(ctx, tx, key, role, nil)
+}
+
+// writeSources changes what one role is given to in the setting key; without sources the role is taken out.
+func writeSources(ctx context.Context, tx *sql.Tx, key, role string, sources []string) error {
+	m, err := readKV(ctx, tx, `SELECT key, value FROM settings WHERE key = ?`, key)
+	if err != nil {
+		return err
+	}
+	all, err := parseRoleSources(m[key])
+	if err != nil {
+		return err
+	}
+	if len(sources) == 0 && all[role] == nil {
+		return nil
+	}
 	delete(all, role)
+	if len(sources) > 0 {
+		all[role] = sources
+	}
 	raw, err := json.Marshal(all)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE settings SET value = ? WHERE key = ?`, string(raw), roleSourcesKey)
+	_, err = tx.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, string(raw))
 	return err
 }
 
-// RoleSources is what a role is given to. For a role that still has a list of backends it is read from that.
-func (sn Snapshot) RoleSources(role string) []string {
-	if sources := sn.Settings.RoleSources[role]; len(sources) > 0 {
+// loadOwnSources reads what each project chose for itself, by project and role.
+func loadOwnSources(ctx context.Context, q querier) (map[string]map[string][]string, error) {
+	m, err := readKV(ctx, q, `SELECT key, value FROM settings WHERE substr(key, 1, ?) = ?`, len(projectSourcesPrefix), projectSourcesPrefix)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]map[string][]string{}
+	for key, value := range m {
+		if out[strings.TrimPrefix(key, projectSourcesPrefix)], err = parseRoleSources(value); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// RoleSources is what a role is given to where a project does not choose for itself.
+func (sn Snapshot) RoleSources(role string) []string { return sn.ProjectSources(role, "") }
+
+// HasOwnSources says whether a project chose for itself who does a role.
+func (sn Snapshot) HasOwnSources(role, slug string) bool {
+	return len(sn.ownSources[slug][role]) > 0 || slices.ContainsFunc(sn.Candidates, listOf{"project", slug, role}.matches)
+}
+
+// ProjectSources is what a role is given to in a project ("" is the general choice). For a role that still has
+// a list of backends it is read from that.
+func (sn Snapshot) ProjectSources(role, slug string) []string {
+	if sources := sn.ownSources[slug][role]; len(sources) > 0 {
+		return sources
+	}
+	if sources := sn.Settings.RoleSources[role]; len(sources) > 0 && !sn.HasOwnSources(role, slug) {
 		return sources
 	}
 	var out []string
-	for _, c := range sn.CandidatesFor(role, "") {
+	for _, c := range sn.CandidatesFor(role, slug) {
 		source := c.Model
 		if sn.IsSeat(c.Backend) {
 			source = SeatPool
+		} else if c.Paid {
+			source += PaidSuffix
 		}
 		if !slices.Contains(out, source) {
 			out = append(out, source)
@@ -113,24 +196,31 @@ func (sn Snapshot) IsSeat(backend string) bool {
 	return false
 }
 
-// Serving lists the backends that can do work for a source, in the order AF asks them. A paid one is never
-// chosen this way (R18).
+// Serving lists the backends that can do work for a source, in the order AF asks them.
 func (sn Snapshot) Serving(source string) []CandidateRef {
 	if source == SeatPool {
 		return sn.poolSeats()
 	}
 	var out []CandidateRef
 	for _, b := range sn.Backends {
-		if b.Retired || b.Paid || b.APIType == seatAPIType {
+		if b.Retired || b.APIType == seatAPIType {
 			continue
 		}
 		for _, m := range b.Models {
-			if m.Model == source && !m.Paid && m.Tools != "no" {
+			if SourceName(b, m) == source && m.Tools != "no" {
 				out = append(out, CandidateRef{Backend: b.Name, Model: m.Model})
 			}
 		}
 	}
 	return out
+}
+
+// SourceName is what a role is given to when a provider's model does its work.
+func SourceName(b Backend, m BackendModel) string {
+	if b.Paid || m.Paid {
+		return m.Model + PaidSuffix
+	}
+	return m.Model
 }
 
 // poolSeats are the running seats of the homes that are switched on: the first seat of every home, then the
@@ -196,18 +286,30 @@ func seatHomes(profiles string) map[string]string {
 // applyRoleSources puts the backends that serve a role's sources in place of its stored list.
 func (sn *Snapshot) applyRoleSources() {
 	for role, sources := range sn.Settings.RoleSources {
-		sn.Candidates = slices.DeleteFunc(sn.Candidates, globalFor(role).matches)
-		position := 0
-		for _, source := range sources {
-			for _, ref := range sn.Serving(source) {
-				sn.Candidates = append(sn.Candidates, Candidate{Scope: "global", Role: role, Position: position, Backend: ref.Backend, Model: ref.Model})
-				position++
-			}
+		sn.serveFrom(listOf{"global", "", role}, sources)
+	}
+	for slug, own := range sn.ownSources {
+		for role, sources := range own {
+			sn.serveFrom(listOf{"project", slug, role}, sources)
 		}
 	}
 }
 
-// globalFor names a role, to find its entries that hold for every project.
-type globalFor string
+// serveFrom fills one list with the backends that serve sources now.
+func (sn *Snapshot) serveFrom(list listOf, sources []string) {
+	sn.Candidates = slices.DeleteFunc(sn.Candidates, list.matches)
+	position := 0
+	for _, source := range sources {
+		for _, ref := range sn.Serving(source) {
+			sn.Candidates = append(sn.Candidates, Candidate{Scope: list.scope, ProjectID: list.slug, Role: list.role, Position: position, Backend: ref.Backend, Model: ref.Model, Paid: strings.HasSuffix(source, PaidSuffix)})
+			position++
+		}
+	}
+}
 
-func (r globalFor) matches(c Candidate) bool { return c.Scope == "global" && c.Role == string(r) }
+// listOf names the list of one role: the general one, or a project's own.
+type listOf struct{ scope, slug, role string }
+
+func (l listOf) matches(c Candidate) bool {
+	return c.Scope == l.scope && c.ProjectID == l.slug && c.Role == l.role
+}

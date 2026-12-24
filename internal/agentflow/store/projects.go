@@ -721,7 +721,7 @@ func (s *Store) DeleteProject(ctx context.Context, actor, slug string) error {
 		if open {
 			return fmt.Errorf("project %q has open efforts: %w", slug, ErrConflict)
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, requiredFeedbackEnvPrefix+slug); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key IN (?, ?)`, requiredFeedbackEnvPrefix+slug, projectSourcesPrefix+slug); err != nil {
 			return err
 		}
 		for _, q := range []string{

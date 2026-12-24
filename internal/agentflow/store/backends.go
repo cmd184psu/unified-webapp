@@ -329,16 +329,29 @@ func (s *Store) RetireBackend(ctx context.Context, actor, name string) error {
 	})
 }
 
-// BackendUses names every candidate list that still lists the backend, as
-// "global worker" or "project p reviewer", so a refusal can say what to change.
+// BackendUses names every job that only this backend can do, as "global worker" or "project p reviewer", so a
+// refusal can say what to change.
 func (s *Store) BackendUses(ctx context.Context, name string) ([]string, error) {
 	return backendUses(ctx, s.db, name)
 }
 
+// backendUses leaves out the jobs that are given to models and to the pool: their old lists count no more.
 func backendUses(ctx context.Context, q querier, name string) ([]string, error) {
+	general, err := readKV(ctx, q, `SELECT key, value FROM settings WHERE key = ?`, roleSourcesKey)
+	if err != nil {
+		return nil, err
+	}
+	sources, err := parseRoleSources(general[roleSourcesKey])
+	if err != nil {
+		return nil, err
+	}
+	own, err := loadOwnSources(ctx, q)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := q.QueryContext(ctx, `
-		SELECT DISTINCT scope, project_id, role FROM role_candidates
-		WHERE backend = ? ORDER BY scope, project_id, role`, name)
+		SELECT scope, project_id, role FROM role_candidates
+		GROUP BY scope, project_id, role HAVING SUM(backend <> ?) = 0 ORDER BY scope, project_id, role`, name)
 	if err != nil {
 		return nil, err
 	}
@@ -349,9 +362,9 @@ func backendUses(ctx context.Context, q querier, name string) ([]string, error) 
 		if err := rows.Scan(&scope, &project, &role); err != nil {
 			return nil, err
 		}
-		if scope == "project" {
+		if scope == "project" && own[project][role] == nil {
 			out = append(out, fmt.Sprintf("project %s %s", project, role))
-		} else {
+		} else if scope == "global" && sources[role] == nil {
 			out = append(out, "global "+role)
 		}
 	}
@@ -360,8 +373,8 @@ func backendUses(ctx context.Context, q querier, name string) ([]string, error) 
 
 // DeleteBackend removes a backend, its models and its model checks and
 // installs. It is refused (ErrConflict) while the backend is enabled, so its
-// lane has already been paused and emptied, and while any global or project
-// candidate list still names it. Stage rows keep the name as plain text, so
+// lane has already been paused and emptied, and while a job has no other choice.
+// Lists that name others too lose it. Stage rows keep the name as plain text, so
 // history is untouched. It returns ErrNotFound for an unknown name.
 func (s *Store) DeleteBackend(ctx context.Context, actor, name string) error {
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
@@ -381,9 +394,10 @@ func (s *Store) DeleteBackend(ctx context.Context, actor, name string) error {
 			return err
 		}
 		if len(uses) > 0 {
-			return fmt.Errorf("backend %q is still on the candidate lists %s: remove it from them first: %w", name, strings.Join(uses, ", "), ErrConflict)
+			return fmt.Errorf("backend %q is the only choice for %s: choose something else there first: %w", name, strings.Join(uses, ", "), ErrConflict)
 		}
 		for _, q := range []string{
+			`DELETE FROM role_candidates WHERE backend = ?`,
 			`DELETE FROM backend_models WHERE backend = ?`,
 			`DELETE FROM model_checks WHERE backend = ?`,
 			`DELETE FROM model_rest WHERE backend = ?`,

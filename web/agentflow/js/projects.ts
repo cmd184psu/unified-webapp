@@ -1,6 +1,6 @@
 // projects.ts — project create and edit (PJ1): slug, absolute repo_path with
-// the git-init offer, model scope, the feedback commands as argv rows and the
-// per-role candidate override (role preferences). A command is a program and
+// the git-init offer, model scope, the feedback commands as argv rows and who
+// does which job in this project. A command is a program and
 // its arguments, split on whitespace and run as a fixed argv, never through a
 // shell, so the editor shows the argv and warns when a shell operator would
 // only be passed as a plain argument.
@@ -8,32 +8,36 @@
 import { autosave, type Autosave } from './autosave.js';
 import { confirmDialog, showToast } from '@shared';
 import { defaultUnregisterDeps, unregister, unregisterBlock, type UnregisterDeps } from './unregister.js';
-import { api, ApiError, type Backend, type Candidate, type PluginPin, type ProjectInput, type ProjectView } from './api.js';
-import { ROLES, buildBulkEditor, buildRoleEditor, type CandRow } from './candidates.js';
+import { api, ApiError, type PluginPin, type ProjectInput, type ProjectView } from './api.js';
 import { h, replace } from './dom.js';
 import { pickDirectory } from './dirpicker.js';
+import { RoleList } from './rolelist.js';
 import { FormErrors, RowsEditor, button, checkbox, type ToggleEl, fieldRow, section, selectInput, textInput } from './forms.js';
 
 export type ProjectDeps = Pick<
   typeof api,
-  'createProject' | 'patchProject' | 'gitInit' | 'deleteProject' | 'backends' | 'candidates' | 'putProjectCandidates' | 'appendProjectCandidates' | 'clearProjectCandidates' | 'definitionOfDone'
+  'createProject' | 'patchProject' | 'gitInit' | 'deleteProject' | 'definitionOfDone'
 > & Partial<Pick<UnregisterDeps, 'showCommands'>> & {
   confirm(message: string, confirmLabel?: string): Promise<boolean>;
   /** Opens the directory picker at start; the chosen path, or null when cancelled. */
   pickDir(start: string): Promise<string | null>;
   notify(message: string): void;
+  /** The control that says who does which job in a project. */
+  roles(slug: string): HTMLElement;
 };
+
+function projectRoles(slug: string): HTMLElement {
+  const list = new RoleList(slug);
+  void list.load();
+  return list.host;
+}
 
 export const defaultProjectDeps = (): ProjectDeps => ({
   createProject: api.createProject,
   patchProject: api.patchProject,
   gitInit: api.gitInit,
   deleteProject: api.deleteProject,
-  backends: api.backends,
-  candidates: api.candidates,
-  putProjectCandidates: api.putProjectCandidates,
-  appendProjectCandidates: api.appendProjectCandidates,
-  clearProjectCandidates: api.clearProjectCandidates,
+  roles: projectRoles,
   definitionOfDone: api.definitionOfDone,
   confirm: (m, label = 'Confirm') => confirmDialog(m, { confirmLabel: label }),
   pickDir: (start) => pickDirectory(start),
@@ -95,11 +99,6 @@ export class ProjectForm {
   private env: RowsEditor<EnvRow>;
   private verifyInCopy: ToggleEl;
   private sameFamilyReview: ToggleEl;
-  private backends: Backend[] = [];
-  private cands: Candidate[] = [];
-  private drafts = new Map<string, CandRow[]>();
-  private rolesHost = h('div');
-  private roleCards = new Map<string, HTMLElement>();
   /** Definition of done: the detected list, and the override rows once the project has or starts one. */
   private dodDetected: string[] = [];
   private dodRows: RowsEditor<string> | null = null;
@@ -147,8 +146,8 @@ export class ProjectForm {
       return { el: h('div', { class: 'wizard-field' }, input, preview, warn), read: () => joinArgv(splitArgv(input.value)) };
     }, p?.feedback_cmds ?? [], () => '', 'Add command', () => this.bump());
     this.env = new RowsEditor<EnvRow>((row) => {
-      const key = textInput('feedback_env_key', row.key, { placeholder: 'CIV3_PATH' });
-      const value = textInput('feedback_env_value', row.value, { placeholder: '/path/to/civ3' });
+      const key = textInput('feedback_env_key', row.key, { placeholder: 'DATA_FOLDER' });
+      const value = textInput('feedback_env_value', row.value, { placeholder: '/path/to/data' });
       return { el: h('div', { class: 'row-actions' }, key, value), read: () => ({ key: key.value.trim(), value: value.value }) };
     }, Object.entries(p?.feedback_env ?? {}).map(([key, value]) => ({ key, value })), () => ({ key: '', value: '' }), 'Add variable', () => this.bump());
     this.plugins = new RowsEditor<PluginPin>((pl) => {
@@ -173,11 +172,6 @@ export class ProjectForm {
 
   async mount(): Promise<void> {
     if (this.mode.project) {
-      try {
-        [this.backends, this.cands] = await Promise.all([this.deps.backends(), this.deps.candidates()]);
-      } catch {
-        // apiFetch already told the user; the role section stays empty.
-      }
       try {
         const dod = await this.deps.definitionOfDone(this.mode.project.slug, { quiet: true });
         if (dod.source === 'project') this.startDod(dod.items);
@@ -287,59 +281,6 @@ export class ProjectForm {
           button('Override for this project', () => { this.startDod(this.dodDetected); this.drawDod(); }, { field: 'override-dod', icon: 'edit' })));
   }
 
-  // ─── Role preferences: a per-project candidate list overriding the global one ───
-
-  private projectRows(role: string): CandRow[] {
-    const slug = this.mode.project?.slug;
-    return this.cands
-      .filter((c) => c.scope === 'project' && c.project === slug && c.role === role)
-      .sort((a, b) => a.position - b.position)
-      .map((c) => ({ backend: c.backend, model: c.model, optIn: true }));
-  }
-
-  private drawRoles(roles: string[] = ROLES): void {
-    const p = this.mode.project;
-    if (!p) return;
-    for (const role of roles) {
-      const overridden = this.projectRows(role).length > 0;
-      const global = this.cands.filter((c) => c.scope === 'global' && c.role === role).sort((a, b) => a.position - b.position);
-      let card = this.roleCards.get(role);
-      if (!card) {
-        card = h('div');
-        this.rolesHost.appendChild(card);
-        this.roleCards.set(role, card);
-      }
-      replace(card, buildRoleEditor({
-          role,
-          backends: this.backends,
-          rows: () => this.drafts.get(role) ?? this.projectRows(role),
-          hasDraft: () => this.drafts.has(role),
-          setDraft: (rows) => { if (rows) this.drafts.set(role, rows); else this.drafts.delete(role); },
-          save: async (body) => {
-            this.cands = await this.deps.putProjectCandidates(p.slug, role, body, { quiet: true });
-            this.deps.notify(`Saved ${role} override for ${p.slug}`);
-          },
-          emptyNote: global.length
-            ? `Uses the global list: ${global.map((c) => `${c.backend}/${c.model}`).join(', ')}`
-            : 'Uses the global list, which is empty.',
-          extra: overridden ? [button('Use global list', () => void this.clearRole(role), { field: 'clear-override', icon: 'retry', word: true })] : [],
-        }));
-    }
-  }
-
-  private async clearRole(role: string): Promise<void> {
-    const p = this.mode.project;
-    if (!p) return;
-    try {
-      await this.deps.clearProjectCandidates(p.slug, role);
-      this.cands = await this.deps.candidates();
-    } catch {
-      return;
-    }
-    this.drafts.delete(role);
-    this.drawRoles([role]);
-  }
-
   private unregisterButton(p: ProjectView): HTMLElement {
     const why = unregisterBlock(p);
     const b = button('Unregister', () => void this.remove(), { field: 'delete-project', icon: 'trash', word: true });
@@ -362,7 +303,6 @@ export class ProjectForm {
   render(): void {
     const p = this.mode.project;
     const e = this.errors;
-    this.drawRoles();
     this.drawDod();
     this.auto?.stop();
     this.auto = p ? autosave({ snapshot: () => JSON.stringify([this.body(), this.dodPatch()]), save: () => this.autoSave() }) : null;
@@ -398,25 +338,7 @@ export class ProjectForm {
             p
               ? button('Done', () => void (this.auto?.flush() ?? Promise.resolve()).then(() => this.done(p.slug)), { primary: true, field: 'close', icon: 'approve' })
               : button('Create project', () => void this.save(), { primary: true, field: 'save-project', icon: 'approve' }))),
-        p ? section('Role preferences',
-          h('p', { class: 'field-hint', text: 'Override the global candidate list for one role in this project; a role without an override uses the global list.' }),
-          buildBulkEditor({
-            backends: this.backends,
-            project: p.slug,
-            editors: this.rolesHost,
-            hasDraft: (role) => this.drafts.has(role),
-            append: (body) => this.deps.appendProjectCandidates(p.slug, body, { quiet: true }),
-            refresh: async (roles) => {
-              const next = await this.deps.candidates();
-              const lists = (rows: Candidate[], role: string) => rows.filter(c =>
-                c.role === role && (c.scope === 'global' || c.project === p.slug));
-              const changed = roles.filter(role =>
-                JSON.stringify(lists(this.cands, role)) !== JSON.stringify(lists(next, role)));
-              this.cands = next;
-              this.drawRoles(changed);
-            },
-          }),
-          this.rolesHost) : h('p', { class: 'field-hint', text: 'Role preferences can be set once the project exists.' }));
+        p ? section('Who does what', this.deps.roles(p.slug)) : h('p', { class: 'field-hint', text: 'A project does as everywhere until you change that here, once it exists.' }));
     replace(this.host, root);
     this.auto?.watch(root);
   }

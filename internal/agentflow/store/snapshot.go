@@ -18,6 +18,8 @@ type Snapshot struct {
 	Seats      []Seat
 	// Effective is each project's settings with its overrides applied, by slug.
 	Effective map[string]Settings
+	// ownSources is what each project chose for itself, by project and role. See rolesources.go.
+	ownSources map[string]map[string][]string
 }
 
 // Snapshot reads the whole configuration in a single read transaction.
@@ -41,6 +43,9 @@ func (s *Store) Snapshot(ctx context.Context) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	if snap.Seats, err = loadSeats(ctx, tx); err != nil {
+		return Snapshot{}, err
+	}
+	if snap.ownSources, err = loadOwnSources(ctx, tx); err != nil {
 		return Snapshot{}, err
 	}
 	snap.applyRoleSources()

@@ -211,6 +211,8 @@ export interface SignIn {
 export interface RoleSource {
   name: string;
   pool?: boolean;
+  /** It costs money each time. */
+  paid?: boolean;
   family: string;
   backends: string[];
   /** How many of the backends can take work now. */
@@ -224,11 +226,17 @@ export interface RoleSource {
 export interface RoleView {
   role: string;
   sources: RoleSource[];
+  /** The project this was asked for chose these itself. */
+  own?: boolean;
 }
 
 export interface RolesView {
   roles: RoleView[];
   models: RoleSource[];
+}
+
+function rolesPath(project: string): string {
+  return project ? `/api/projects/${encodeURIComponent(project)}/roles` : '/api/roles';
 }
 
 function effortPath(project: string, effort: number): string {
@@ -265,11 +273,16 @@ export const workApi = {
   work(): Promise<WorkBoard> {
     return apiFetch('/api/work', { quiet: true });
   },
-  roles(): Promise<RolesView> {
-    return apiFetch('/api/roles', { quiet: true });
+  /** roles is who does what, in a project or, without one, everywhere. */
+  roles(project = ''): Promise<RolesView> {
+    return apiFetch(rolesPath(project), { quiet: true });
   },
-  setRole(role: string, sources: string[]): Promise<RolesView> {
-    return apiFetch(`/api/roles/${encodeURIComponent(role)}`, { method: 'PUT', body: { sources } });
+  setRole(role: string, sources: string[], project = ''): Promise<RolesView> {
+    return apiFetch(`${rolesPath(project)}/${encodeURIComponent(role)}`, { method: 'PUT', body: { sources } });
+  },
+  /** clearRole makes a project do as everywhere again. */
+  clearRole(project: string, role: string): Promise<RolesView> {
+    return apiFetch(`${rolesPath(project)}/${encodeURIComponent(role)}`, { method: 'DELETE' });
   },
   homes(): Promise<HomesView> {
     return apiFetch('/api/homes', { quiet: true });

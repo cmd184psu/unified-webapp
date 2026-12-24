@@ -96,6 +96,7 @@
 .chip { display: flex; align-items: center; gap: var(--space-2); width: auto; margin: 0; cursor: default; }
 .chip[draggable="true"] { cursor: grab; }
 .chip .ui-symbol-btn { padding: 2px var(--space-1); }
+.chip [data-do="forward"] { border-color: transparent; background: none; color: var(--color-text-muted); cursor: grab; }
 .chip-waits { opacity: .65; }
 .model-row { align-items: center; gap: var(--space-3); }
 .model-row .ui-queue-name { flex: 1; }
@@ -119,3 +120,4 @@
 .setting-no-way-back { width: 2.4rem; flex: none; }
 .setting textarea { font-family: var(--font-mono); font-size: .85rem; }
 @media (max-width: 700px) { .setting { grid-template-columns: minmax(0, 1fr); } }
+.job-buttons { display: flex; gap: var(--space-1); }

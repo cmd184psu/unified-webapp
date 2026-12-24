@@ -1,9 +1,8 @@
-import { ROLES } from './candidates';
 import { timing } from './autosave';
 import { test, run, eq, ok, installFakeDom, FakeEl, asEl, byField, byAttr, allByField, button, flush, findAll } from './testkit';
 import { DirPicker } from './dirpicker';
 import { ProjectForm, splitArgv, joinArgv, shellOperators, isNotARepo, type ProjectDeps } from './projects';
-import { ApiError, type FsDirs, type Backend, type Candidate, type ProjectInput, type ProjectView } from './api';
+import { ApiError, type FsDirs, type ProjectInput, type ProjectView } from './api';
 
 installFakeDom();
 timing.delay = 10;
@@ -13,26 +12,18 @@ const view = (slug: string, over: Partial<ProjectView> = {}): ProjectView => ({
   slug, repo_path: '/r/' + slug, model_scope: 'local', feedback_cmds: ['go vet ./...'], limits: {}, created: 0, updated: 0,
   run_state: 'stopped', remembered_run_state: 'stopped', effort: null, progress: {}, current: [], ...over,
 });
-const backend: Backend = { name: 'b1', host: 'http://h', api_type: 'ollama', hosted: false, paid: false, slots: 1, retired: false, models: [{ model: 'm1', paid: false, max_concurrent: 0 }] };
-const cand = (scope: string, role: string, position: number, project?: string): Candidate =>
-  ({ scope, project, role, position, backend: 'b1', model: 'm1', paid: false });
 
 function harness(over: Partial<ProjectDeps> = {}, mode: { project?: ProjectView } = {}) {
   const host = new FakeEl('DIV');
   const log: string[] = [];
   const chosen: { path: string | null } = { path: null };
   const bodies: Record<string, unknown> = {};
-  let cands: Candidate[] = [cand('global', 'worker', 0), cand('project', 'plan_reviewer', 0, 'p1')];
   const deps: ProjectDeps = {
     createProject: async (p: ProjectInput) => { log.push('create:' + p.slug); bodies.create = p; return view(p.slug); },
     patchProject: async (slug, p) => { log.push('patch:' + slug); bodies.patch = p; return view(slug); },
     gitInit: async (path) => { log.push('git-init:' + path); return { repo_path: path }; },
     deleteProject: async (slug) => { log.push('delete:' + slug); return { deleted: slug, branches: [], commands: [] }; },
-    backends: async () => [backend],
-    candidates: async () => cands,
-    appendProjectCandidates: async () => ({ added: [], present: [], skipped: [] }),
-    putProjectCandidates: async (slug, role, list) => { log.push(`put:${slug}:${role}`); bodies.put = list; cands = [...cands.filter((c) => c.role !== role), ...list.map((c, i) => cand('project', role, i, slug))]; return cands; },
-    clearProjectCandidates: async (slug, role) => { log.push(`clear:${slug}:${role}`); cands = cands.filter((c) => !(c.scope === 'project' && c.role === role)); },
+    roles: (slug) => { log.push('roles:' + slug); return asEl(new FakeEl('DIV')); },
     definitionOfDone: async () => ({ items: ['go test passes'], source: 'detected' }),
     confirm: async (m) => { log.push('confirm:' + m); return true; },
     pickDir: async (start) => { log.push('pick:' + start); return chosen.path; },
@@ -174,7 +165,7 @@ test('a bad feedback row error lands beside the feedback commands, a slug error 
   eq(errorsOf(labelRow('Slug')), ['must not be blank']);
 });
 
-test('edit: the slug is fixed, the save patches, and the role editor shows the global fallback', async () => {
+test('edit: the slug is fixed, the save patches, and the project says who does what', async () => {
   const t = harness({}, { project: view('p1', { release_branch: 'release/old' }) });
   await t.form.mount();
   eq(byField(t.host, 'release_branch').value, 'release/old');
@@ -182,8 +173,7 @@ test('edit: the slug is fixed, the save patches, and the role editor shows the g
   byField(t.host, 'release_branch').fire('input');
   eq(byField(t.host, 'slug').getAttribute('readonly'), '');
   eq(allByField(t.host, 'feedback_cmd')[0].value, 'go vet ./...');
-  const worker = byAttr(t.host, 'data-role-editor', 'worker')[0];
-  ok(worker.textContent.includes('Uses the global list: b1/m1'), 'fallback note: ' + worker.textContent);
+  ok(t.log.includes('roles:p1'), 'the project says who does which job');
   await pick(t, '/r/moved');
   await settle();
   eq(t.bodies.patch, { repo_path: '/r/moved', model_scope: 'local', base_branch: '', release_branch: '', max_running_efforts: 1, feedback_cmds: ['go vet ./...'], cleanup_enabled: false, plugins: [], toolchains: [], feedback_env: {}, verify_in_copy: false, allow_same_family_review: false });
@@ -191,22 +181,6 @@ test('edit: the slug is fixed, the save patches, and the role editor shows the g
   button(t.host, 'Done').click();
   await flush();
   eq(t.done, ['p1']);
-});
-
-test('role preferences: a project override is saved per role and can be cleared back to the global list', async () => {
-  const t = harness({}, { project: view('p1') });
-  await t.form.mount();
-  const reviewer = (): FakeEl => byAttr(t.host, 'data-role-editor', 'reviewer')[0];
-  button(reviewer(), 'Add candidate').click();
-  await new Promise((r) => setTimeout(r, 60));
-  await flush();
-  eq(t.log.filter((l) => l.startsWith('put:')), ['put:p1:reviewer']);
-  eq(t.bodies.put, [{ backend: 'b1', model: 'm1' }]);
-  const planReviewer = byAttr(t.host, 'data-role-editor', 'plan_reviewer')[0];
-  ok(planReviewer.textContent.includes('1. b1 / m1'), 'existing override shown');
-  button(planReviewer, 'Use global list').click();
-  await flush();
-  eq(t.log.filter((l) => l.startsWith('clear:')), ['clear:p1:plan_reviewer']);
 });
 
 test('unregister asks first, deletes, and shows the branch commands', async () => {
@@ -242,11 +216,11 @@ test('unregister is disabled with a reason while the run is not stopped or an ef
   }
 });
 
-test('a created form offers no role editor yet', async () => {
+test('a new project has no jobs to give out yet', async () => {
   const c = harness();
   await c.form.mount();
-  ok(c.host.textContent.includes('Role preferences can be set once the project exists'), 'create form note');
-  eq(byAttr(c.host, 'data-role-editor', 'worker').length, 0);
+  ok(c.host.textContent.includes('does as everywhere'), 'create form note');
+  ok(!c.log.join().includes('roles:'), 'nothing is asked');
 });
 
 test('OA3: plugins are sent as pinned name and version rows; a rejected version shows beside the field', async () => {
@@ -383,28 +357,6 @@ test('U2: the definition of done is overridden as a list, saved, and reset to de
   button(o.host, 'Reset to detected').click();
   await settle();
   eq((o.bodies.patch as { definition_of_done?: string[] | null }).definition_of_done, null);
-});
-
-test('project bulk append issues one scoped request for all roles and updates only added roles', async () => {
-  const calls: unknown[] = [];
-  const saved = [cand('global', 'worker', 0)];
-  const t = harness({ candidates: async () => saved.slice(), appendProjectCandidates: async (slug, body) => {
-    calls.push([slug, body]);
-    saved.push(cand('project', 'reviewer', 0, slug));
-    return { added: ['reviewer'], present: ['worker'], skipped: [] };
-  } }, { project: view('p1') });
-  await t.form.mount();
-  const other = byAttr(t.host, 'data-role-editor', 'plan_reviewer')[0];
-  const changed = byAttr(t.host, 'data-role-editor', 'reviewer')[0];
-  const pick = byField(t.host, 'bulk-model');
-  pick.value = '0';
-  pick.fire('change');
-  byAttr(t.host, 'data-action', 'bulk-add')[0].click();
-  await flush();
-  eq(calls, [['p1', { backend: 'b1', model: 'm1', roles: ROLES, paid_opt_in: false }]]);
-  ok(other === byAttr(t.host, 'data-role-editor', 'plan_reviewer')[0], 'untouched role stays mounted');
-  ok(changed !== byAttr(t.host, 'data-role-editor', 'reviewer')[0], 'changed project role redrawn');
-  ok(pick === byField(t.host, 'bulk-model'), 'selection stays mounted');
 });
 
 void run('agentflow-projects');

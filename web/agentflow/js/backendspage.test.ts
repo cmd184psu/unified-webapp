@@ -1,5 +1,5 @@
 import { test, run, eq } from './testkit';
-import { choices, rolesHeadline, sourceNote } from './backendspage';
+import { choices, rolesHeadline, sourceNote } from './rolelist';
 import type { RoleSource, RolesView } from './workapi';
 
 function source(over: Partial<RoleSource>): RoleSource {

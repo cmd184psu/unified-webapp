@@ -812,6 +812,9 @@ func (s *Store) UpdateSettings(ctx context.Context, actor string, patch map[stri
 			if strings.HasPrefix(k, requiredFeedbackEnvPrefix) {
 				return Invalid(k, "set required_feedback_env on the project")
 			}
+			if strings.HasPrefix(k, projectSourcesPrefix) {
+				return Invalid(k, "set the roles of the project")
+			}
 			_, known := m[k]
 			if !known && !listedSetting(k) && !slices.Contains(unstoredKeys, k) {
 				return Invalid(k, "unknown setting")

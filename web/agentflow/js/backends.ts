@@ -1,6 +1,5 @@
 // backends.ts — the Backends tab: add, edit, retire and re-enable backends at
-// runtime (BK1), the ordered model candidates per role with the paid badge and
-// explicit opt-in (MB4, MB5), per-project limit overrides where blank means
+// runtime (BK1), per-project limit overrides where blank means
 // inherit (CF2) and the per-model pass rates (MB8). With no backend the tab
 // prompts to add one (CI1). A 400 shows next to the field it names, and the
 // warnings a retire returns are shown in full (SV3). Every server- or
@@ -14,7 +13,6 @@ import { h, replace } from './dom.js';
 import { subscribe, type AgentflowEvent } from './events.js';
 import { defaultInstallDeps, InstallPanel, type InstallDeps } from './installs.js';
 import { FormErrors, badge, button, checkbox, type ToggleEl, fieldRow, section, selectInput, textInput } from './forms.js';
-import { ROLES, buildBulkEditor, buildRoleEditor, isPaid, unconsented, type CandRow } from './candidates.js';
 import { ConfigPanel, defaultConfigDeps } from './configfile.js';
 import { FamiliesList, openFamiliesList, type FamiliesDeps } from './familieslist.js';
 import { LIMIT_FIELDS } from './limitfields.js';
@@ -29,8 +27,6 @@ export function isPrivateHost(host: string): boolean {
   const [a, b] = [Number(ip[1]), Number(ip[2])];
   return a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
 }
-export { ROLES, isPaid, unconsented };
-export type { CandRow };
 export /** TIERS are the ratings a model can have; unrated models count as tier 2 where it matters. */
 const TIERS: Array<[string, string]> = [['0', 'not rated'], ['1', '1 strong'], ['2', '2 capable'], ['3', '3 light']];
 const API_TYPES: Array<[string, string]> = [
@@ -54,7 +50,7 @@ export let checkPollMs = 3000;
 export const setCheckPollMs = (ms: number): void => { checkPollMs = ms; };
 export type BackendsDeps = Pick<
   typeof api,
-  'backends' | 'backendUsage' | 'createBackend' | 'probeBackend' | 'patchBackend' | 'retireBackend' | 'enableBackend' | 'deleteBackend' | 'rests' | 'wakeModel' | 'holds' | 'setHold' | 'checkModels' | 'checkStatus' | 'checkReviewers' | 'evalStatus' | 'extendWindows' | 'candidates' | 'appendCandidates' | 'putCandidates' |
+  'backends' | 'backendUsage' | 'createBackend' | 'probeBackend' | 'patchBackend' | 'retireBackend' | 'enableBackend' | 'deleteBackend' | 'rests' | 'wakeModel' | 'holds' | 'setHold' | 'checkModels' | 'checkStatus' | 'checkReviewers' | 'evalStatus' | 'extendWindows' | 'candidates' |
    'projects' | 'limits' | 'putLimits' | 'settings' | 'listFamilies' | 'addFamily' | 'renameFamily' | 'deleteFamily'
 > & { peers?: typeof api.peers; syncBackends?: typeof api.syncBackends; notify(message: string): void; confirm(message: string, confirmLabel?: string): Promise<boolean> };
 export const defaultBackendsDeps = (): BackendsDeps => ({
@@ -76,8 +72,6 @@ export const defaultBackendsDeps = (): BackendsDeps => ({
   evalStatus: api.evalStatus,
   extendWindows: api.extendWindows,
   candidates: api.candidates,
-  putCandidates: api.putCandidates,
-  appendCandidates: api.appendCandidates,
   projects: api.projects,
   limits: api.limits,
   putLimits: api.putLimits,
@@ -91,21 +85,16 @@ export const defaultBackendsDeps = (): BackendsDeps => ({
   notify: (m) => void showToast(m, 'success'),
   confirm: (m, label = 'Confirm') => confirmDialog(m, { confirmLabel: label }),
 });
-/** usedBy names the candidate lists that still hold the backend, as "global worker" or "project p reviewer". */
-export function usedBy(cands: Candidate[], name: string): string[] {
-  const out = new Set<string>();
+/** onlyChoiceFor names the jobs that nobody but this backend can do, as "global worker" or "project p reviewer". */
+export function onlyChoiceFor(cands: Candidate[], name: string): string[] {
+  const alone = new Map<string, boolean>();
   for (const c of cands) {
-    if (c.backend !== name) continue;
-    out.add(c.scope === 'project' ? `project ${c.project ?? '?'} ${c.role}` : `global ${c.role}`);
+    const job = c.scope === 'project' ? `project ${c.project ?? '?'} ${c.role}` : `global ${c.role}`;
+    alone.set(job, (alone.get(job) ?? true) && c.backend === name);
   }
-  return [...out];
-}
-/** lastForRoles lists the roles whose only candidates are on the named backend. */
-export function lastForRoles(cands: Candidate[], name: string): string[] {
-  return ROLES.filter((role) => {
-    const mine = cands.filter((c) => c.scope === 'global' && c.role === role);
-    return mine.length > 0 && mine.every((c) => c.backend === name);
-  });
+  const jobs: string[] = [];
+  for (const [job, only] of alone) if (only) jobs.push(job);
+  return jobs;
 }
 export class BackendsView {
   backends: Backend[] = [];
@@ -131,7 +120,6 @@ export class BackendsView {
   /** Metered token usage by backend (AF-20), refreshed with the list. */
   private usage = new Map<string, BackendUsage>();
   /** role -> rows being edited; present only while the role has unsaved edits. */
-  private drafts = new Map<string, CandRow[]>();
   private limitsSlug = '';
   private limitsHost = h('div');
   private off: (() => void) | null = null;
@@ -153,7 +141,7 @@ export class BackendsView {
     this.off = subscribe((ev: AgentflowEvent) => {
       switch (ev.type) {
         case 'backend.update': void this.refresh('backends', 'runtime', 'holds', 'checks:' + (ev.backend || '*')); break;
-        case 'candidates.update': void this.refreshCandidates(); break;
+        case 'candidates.update': void this.refresh('candidates'); break;
         case 'state.changed':
         case 'strikes.update':
           // The engine broadcasts unscoped kicks. Coalesce them and fetch only data
@@ -183,9 +171,6 @@ export class BackendsView {
   }
   async load(): Promise<void> {
     await this.refresh('backends', 'runtime', 'holds', 'checks:*', 'candidates', 'projects', 'settings', 'families', 'peers');
-  }
-  private refreshCandidates(): Promise<void> {
-    return this.refresh('candidates');
   }
   // Combine overlapping notifications, then drain serially so stale responses
   // cannot overwrite newer data. Only the requested resources are fetched.
@@ -508,11 +493,11 @@ export class BackendsView {
   }
   private retirePanel(b: Backend): HTMLElement {
     const cancel = checkbox('cancel_running', true);
-    const last = lastForRoles(this.candidates, b.name);
+    const last = onlyChoiceFor(this.candidates, b.name);
     const onlyActive = this.backends.filter((x) => !x.retired && x.name !== b.name).length === 0;
     const notes = [
       ...(onlyActive ? ['This is the only active backend: while it is disabled nothing can be dispatched until you add one or enable one.'] : []),
-      ...(last.length ? [`It is the only backend listed for: ${last.join(', ')}. Those roles will wait with no eligible backend.`] : []),
+      ...(last.length ? [`It is the only choice for: ${last.join(', ')}. That work will wait.`] : []),
     ];
     const run = async (): Promise<void> => {
       let res: BackendResult;
@@ -691,8 +676,8 @@ export class BackendsView {
   /** Why a backend cannot be deleted yet, or '' when it can. The server enforces the same two rules. */
   private whyNotDelete(b: Backend): string {
     if (!b.retired) return 'Disable this backend first; only a disabled backend can be deleted.';
-    const lists = usedBy(this.candidates, b.name);
-    return lists.length > 0 ? `Still on these candidate lists: ${lists.join(', ')}. Remove it from them to delete it.` : '';
+    const jobs = onlyChoiceFor(this.candidates, b.name);
+    return jobs.length > 0 ? `It is the only choice for: ${jobs.join(', ')}. Choose something else there first.` : '';
   }
   /** restParts shows a resting model with the time it comes back and a way to wake it now. */
   private restParts(backend: string, model: string): (HTMLElement | null)[] {
@@ -761,38 +746,6 @@ export class BackendsView {
         h('div', { class: 'profile-header' }, h('strong', { text: u.backend }), u.at_cap ? badge(`at cap until ${new Date(u.cap_resets ?? 0).toLocaleString()} (${u.cap_window})`, 'warn') : badge('under cap', 'ok')),
         h('p', { text: `Today ${formatTokens(u.day_tokens)}${u.daily_token_cap ? ` of ${formatTokens(u.daily_token_cap)}` : ' (no cap)'} · this month ${formatTokens(u.month_tokens)}${u.monthly_token_cap ? ` of ${formatTokens(u.monthly_token_cap)}` : ' (no cap)'}` })))));
   }
-  // ─── Role candidates ─────────────────────────────────────────────────────
-  private bulkEditor(): HTMLElement {
-    return buildBulkEditor({
-      backends: this.backends,
-      editors: this.rolesHost,
-      onCatalogUpdate: (update) => { this.bulkUpdate = update; },
-      hasDraft: (role) => this.drafts.has(role),
-      append: (body) => this.deps.appendCandidates(body, { quiet: true }),
-      refresh: () => this.refreshCandidates(),
-    });
-  }
-  private serverRows(role: string): CandRow[] {
-    return this.candidates
-      .filter((c) => c.scope === 'global' && c.role === role)
-      .sort((a, b) => a.position - b.position)
-      .map((c) => ({ backend: c.backend, model: c.model, optIn: true }));
-  }
-  private roleEditor(role: string): HTMLElement {
-    return buildRoleEditor({
-      role,
-      onRefresh: (fn) => this.roleUpdates.set(role, fn),
-      backends: this.backends,
-      rows: () => this.drafts.get(role) ?? this.serverRows(role),
-      hasDraft: () => this.drafts.has(role),
-      setDraft: (rows) => { if (rows) this.drafts.set(role, rows); else this.drafts.delete(role); },
-      save: async (body) => {
-        this.candidates = await this.deps.putCandidates(role, body, { quiet: true });
-        this.deps.notify(`Saved ${role} candidates`);
-      },
-      emptyNote: 'No candidates: this role has no eligible backend and its stages wait.',
-    });
-  }
   // ─── Per-project limits ──────────────────────────────────────────────────
   private limitsAuto: Autosave | null = null;
   private async drawLimits(): Promise<void> {
@@ -857,11 +810,7 @@ export class BackendsView {
   private readonly addHost = h('div');
   private readonly cardsHost = h('div', { class: 'profile-list profile-grid' });
   private readonly usageHost = h('div');
-  private bulkUpdate?: (backends: Backend[]) => void;
-  private readonly bulkHost = h('div');
-  private readonly rolesHost = h('div', { class: 'profile-list' });
   private readonly projectPicker = selectInput('project', [], '');
-  private readonly roleUpdates = new Map<string, (backends: Backend[], catalogChanged: boolean) => void>();
   private readonly deferredCards = new WeakSet<Element>();
   private readonly cards = new Map<string, HTMLElement>();
   private readonly signatures = new Map<string, string>();
@@ -926,9 +875,6 @@ export class BackendsView {
         this.warningsHost,
         section('Backends', this.backendHeader, this.addHost, this.cardsHost),
         this.usageHost,
-        section('Role candidates',
-          h('p', { class: 'field-hint', text: 'Tried in order; a paid model is used only when you list it here and opt in.' }),
-          this.bulkHost, this.rolesHost),
         section('Project limits', fieldRow('Project', this.projectPicker).el, this.limitsHost),
         this.configSection()));
       this.shellReady = true;
@@ -953,18 +899,6 @@ export class BackendsView {
       this.adding ? this.backendForm(null, () => { this.adding = false; void this.refresh('backends', 'runtime', 'checks:*'); }) : null);
     this.drawCards();
     if (this.changed('usage', [...this.usage.values()])) replace(this.usageHost, this.meteredUsageSection());
-    const catalogChanged = this.changed('choices', this.backends.map((b) =>
-      [b.name, b.retired, b.paid, b.models.map((m) => [m.model, m.paid, m.tier, m.tools, m.too_big])]));
-    if (catalogChanged) {
-      if (this.bulkUpdate) this.bulkUpdate(this.backends);
-      else replace(this.bulkHost, this.bulkEditor());
-    }
-    for (const role of ROLES) {
-      const rowsChanged = this.changed('role:' + role, this.serverRows(role));
-      const update = this.roleUpdates.get(role);
-      if (!update) this.rolesHost.appendChild(this.roleEditor(role));
-      else if (rowsChanged || catalogChanged) update(this.backends, catalogChanged);
-    }
     const slugs = this.projects.map((p) => p.slug);
     if (this.changed('projects', slugs)) {
       replace(this.projectPicker, ...slugs.map((slug) => h('option', { text: slug, attrs: { value: slug } })));
