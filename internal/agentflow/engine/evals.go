@@ -6,17 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/prompts"
-	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/schema"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
@@ -434,67 +429,4 @@ func evalTouched(c evalCase, files []evalFile) []evalFile {
 		}
 	}
 	return out
-}
-
-// evalCall runs the reviewer role on a model over a scratch repository holding
-// files and returns its final message.
-func (e *Engine) evalCall(ctx context.Context, b store.Backend, mdl string, files []evalFile, prompt string) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	d := e.deps
-	dir := filepath.Join(d.DataDir, "evals", b.Name, strings.NewReplacer("/", "_", ":", "_").Replace(mdl))
-	_, _ = removeCleanPath(dir, nil)
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	work := filepath.Join(dir, "work")
-	if err := os.MkdirAll(work, 0o700); err != nil {
-		return "", err
-	}
-	for _, f := range files {
-		if err := os.WriteFile(filepath.Join(work, f.Path), []byte(f.Content), 0o600); err != nil {
-			return "", err
-		}
-	}
-	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=agentflow", "-c", "user.email=agentflow@localhost", "commit", "-q", "-m", "case"}} {
-		if out, err := exec.CommandContext(ctx, "git", append([]string{"-C", work}, args...)...).CombinedOutput(); err != nil {
-			return "", fmt.Errorf("git %s: %s", args[0], strings.TrimSpace(string(out)))
-		}
-	}
-	promptPath := filepath.Join(dir, "prompt.md")
-	if err := os.WriteFile(promptPath, []byte(prompt), 0o600); err != nil {
-		return "", err
-	}
-	be := runner.Backend{Name: b.Name, Host: b.Host, APIType: b.APIType, CLIPath: b.CLIPath}
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	if d.FreezeConfig != nil {
-		fb := FrozenBackend{Backend: be}
-		for _, m := range b.Models {
-			fb.Models = append(fb.Models, m.Model)
-		}
-		if _, err := d.FreezeConfig(fb, dir); err != nil {
-			return "", fmt.Errorf("freeze runner config: %w", err)
-		}
-	}
-	req := runner.Request{Role: "reviewer", Backend: be, Model: mdl, Workdir: work, StageDir: dir, PromptPath: promptPath, Message: promptMessage}
-
-	set, err := d.Store.GetSettings(ctx)
-	if err != nil {
-		return "", err
-	}
-	// A model that goes silent is cut off as a stage's would be (H30), so one
-	// hung call does not hold up the rest of the run.
-	var lastSeen atomic.Int64
-	lastSeen.Store(d.Clock().UnixNano())
-	req.OnEvent = func(runner.Event) { lastSeen.Store(d.Clock().UnixNano()) }
-	cctx, cancel := context.WithTimeout(ctx, set.ReviewTimeout)
-	defer cancel()
-	res, err := e.runWatched(cctx, req, set.StallMinutes, &lastSeen)
-	if err != nil {
-		return "", err
-	}
-	return res.Final, nil
 }

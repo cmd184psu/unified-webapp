@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 )
@@ -178,4 +179,60 @@ func TestH32_TaskLayerReadsTheVerdict(t *testing.T) {
 	if got["power-not-finite/fixed"] != evalClean || got["fractional-count/defect"] != evalUnparseable {
 		t.Fatalf("rows = %v", got)
 	}
+}
+
+// A seat takes a job only under a stage number, and the seat sweep ends whatever has a number it
+// does not know. An audition has to bring one, a new one for each call.
+func TestAuditionBringsAStageNumberASeatAccepts(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	if err := c.eng.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	c.fake.Script("reviewer", runner.Step{Reply: reviewBad, Delay: 300 * time.Millisecond}, runner.Step{Reply: reviewPass})
+	opt := EvalOptions{Models: []string{"m2"}, Layers: []string{LayerTask}, Cases: []string{"power-not-finite"}}
+	if err := c.eng.CheckReviewers(context.Background(), "t", "gpu", opt); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the first call counts as open", func() bool { return len(c.eng.openJobStages()) == 1 })
+	first := c.eng.openJobStages()[0]
+	waitFor(t, "the audition ends", func() bool { return len(auditionRows(t, c)) == 2 })
+	calls := c.fake.CallsFor("reviewer")
+	if len(calls) != 2 || calls[0].Request.Job.Stage != first || first < jobStageBase {
+		t.Fatalf("calls = %+v, want the first under stage %d", calls, first)
+	}
+	if calls[1].Request.Job.Stage == first {
+		t.Fatal("both calls had the same stage number")
+	}
+	if left := c.eng.openJobStages(); len(left) != 0 {
+		t.Fatalf("a finished audition still counts as open: %v", left)
+	}
+}
+
+// A seat busy with a project's work is waited for; it is not a failed audition.
+func TestAuditionWaitsForABusySeat(t *testing.T) {
+	was := jobRetryEvery
+	jobRetryEvery = 20 * time.Millisecond
+	t.Cleanup(func() { jobRetryEvery = was })
+	c := newChainRun(t, nil, chainDefs()[:1])
+	if err := c.eng.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	busy := runner.Step{Err: &runner.Error{Class: runner.ErrSeatBusy, Msg: "busy"}}
+	c.fake.Script("reviewer", busy, busy, runner.Step{Reply: reviewPass}, runner.Step{Reply: reviewPass})
+	v := evalRun(t, c, EvalOptions{Models: []string{"m2"}, Layers: []string{LayerTask}, Cases: []string{"power-not-finite"}})
+	if s := v.Summary[0]; s.Unread != 0 || s.Defects != 1 || s.Fixed != 1 {
+		t.Fatalf("summary = %+v", s)
+	}
+}
+
+func auditionRows(t *testing.T, c *chainRun) []EvalRow {
+	t.Helper()
+	v, err := c.eng.EvalStatus(context.Background(), "gpu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.State != "idle" {
+		return nil
+	}
+	return v.Rows
 }

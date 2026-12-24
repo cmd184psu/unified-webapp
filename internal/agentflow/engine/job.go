@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
@@ -372,14 +371,11 @@ func (e *Engine) beginJob(ctx context.Context, id string, p store.Project, sp Jo
 		e.jobs.live = map[string]chan struct{}{}
 	}
 	e.jobs.live[id] = done
-	if e.jobs.stage == nil {
-		e.jobs.stage = map[string]int64{}
-	}
 	if e.jobs.cancel == nil {
 		e.jobs.cancel, e.jobs.apiType, e.jobs.cancelled = map[string]context.CancelFunc{}, map[string]string{}, map[string]bool{}
 	}
-	e.jobs.stage[id] = jobStageBase + now.UnixMilli()*16 + e.jobs.serial.Load()%16
 	e.jobs.mu.Unlock()
+	e.openCallNumber(id)
 	go func() {
 		defer func() {
 			e.jobs.mu.Lock()
@@ -679,8 +675,7 @@ func (e *Engine) runJob(ctx context.Context, p store.Project, st JobStatus, sp J
 				finish(st, errors.New("cancelled"))
 				return
 			}
-			var re *runner.Error
-			if errors.As(err, &re) && (re.Class == runner.ErrSeatBusy || re.Class == runner.ErrSeatInUse) {
+			if seatTaken(err) {
 				e.releaseJobLease(st.ID)
 				busy++
 				continue
