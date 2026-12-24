@@ -4,7 +4,7 @@
 import { confirmDialog } from '@shared';
 import { api } from './api.js';
 import { h, replace, type Child } from './dom.js';
-import { ago, bar, counted, durationText, legend, pageHead, statusCard, symbolButton, type Share } from './bits.js';
+import { ago, bar, counted, durationText, legend, workHead, statusCard, symbolButton, type Share } from './bits.js';
 import { VIEWS, STATE_TONE, STATE_WORD, boardView, checklistView, doneCount, seatsView, type ViewName } from './buildviews.js';
 import { Dialog, logBody, projectBody, requirementsBody, taskBody } from './dialogs.js';
 import type { AgentflowEvent } from './events.js';
@@ -138,7 +138,7 @@ export class BuildPage extends Page {
     const view = this.view;
     if (!view) return;
     const line = headline(view);
-    const head = pageHead(this.project, symbolButton('doc', 'Requirements and plan', 'documents'), symbolButton('gear', 'This project', 'project'),
+    const head = workHead(this.project, view.title, symbolButton('doc', 'Requirements and plan', 'documents'), symbolButton('gear', 'This project', 'project'),
       symbolButton('log', 'Build log', 'log'), this.runButton(view));
     if (PLANNING.includes(view.phase)) {
       replace(host, head, statusCard(line.kind, line.head, line.text, this.wizardButton(view)));

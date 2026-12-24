@@ -99,6 +99,14 @@ test('a part shows what holds it up first', () => {
   eq(partState(files.slice(0, 1)), 'done');
 });
 
+test('the heading says which requirements a page is about, unless that is the name of the project', async () => {
+  answers = { '/api/projects/laps/efforts/8/build': view({ project: 'laps', effort: 8, title: 'One runner only' }), '/api/projects/tool-shelf/efforts/7/build': view({}) };
+  const several = await shown(new BuildPage('laps', 8));
+  eq(byTag(several.childNodes[0] as FakeEl, 'H1'), ['laps One runner only']);
+  const same = await shown(new BuildPage('tool-shelf', 7));
+  eq(byTag(same.childNodes[0] as FakeEl, 'H1'), ['tool-shelf']);
+});
+
 test('the build screen shows each file and opens its worker', async () => {
   answers = { '/api/projects/shelf/efforts/7/build': view({ files: [file({ state: 'writing', stage: 12, backend: 'fb-2b', seat: true, last_output: Date.now() }), file({ name: 'main.go', state: 'done' })] }) };
   const page = new BuildPage('shelf', 7);

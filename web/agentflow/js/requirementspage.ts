@@ -4,7 +4,7 @@
 import { confirmDialog, showToast } from '@shared';
 import { api, ApiError, type ProjectView } from './api.js';
 import { h, replace, type Child } from './dom.js';
-import { ago, bar, counted, durationText, pageHead, statusCard, symbolButton } from './bits.js';
+import { ago, bar, counted, durationText, workHead, statusCard, symbolButton } from './bits.js';
 import { Dialog, dialogButtons } from './dialogs.js';
 import { pickDirectory } from './dirpicker.js';
 import type { AgentflowEvent } from './events.js';
@@ -88,7 +88,7 @@ export class RequirementsPage extends Page {
     host.classList?.toggle('wide-page', asking && this.beside);
     const show = asking ? symbolButton('doc', this.beside ? 'Hide the document' : 'Show the document', 'beside', { pressed: this.beside }) : null;
     const drop = this.effort ? symbolButton('trash', 'Give up these requirements', 'give-up') : null;
-    replace(host, pageHead(this.project || 'New project', show, drop), this.steps(), ...this.body());
+    replace(host, workHead(this.project || 'New project', this.view?.title ?? '', show, drop), this.steps(), ...this.body());
   }
 
   private steps(): HTMLElement {

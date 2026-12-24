@@ -112,3 +112,14 @@ export function counted(n: number, one: string, many = `${one}s`): string {
 export function pageHead(title: string, ...buttons: Child[]): HTMLElement {
   return h('div', { class: 'page-head' }, h('h1', { text: title }), ...buttons);
 }
+
+/** workHead is the title of a page about one set of requirements: the project, and which requirements. */
+export function workHead(project: string, title: string, ...buttons: Child[]): HTMLElement {
+  if (lettersOf(title) === '' || lettersOf(title) === lettersOf(project)) return pageHead(project, ...buttons);
+  return h('div', { class: 'page-head' }, h('h1', { text: `${project} ` }, h('small', { text: title })), ...buttons);
+}
+
+/** lettersOf is a name without its spaces, dashes and capitals: "Tool Shelf" and "tool-shelf" are one name. */
+function lettersOf(name: string): string {
+  return name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+}
