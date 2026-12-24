@@ -19,6 +19,7 @@ const (
 	NeedBuild   = "build"     // the build screen: work that cannot go on by itself
 	NeedSeat    = "seat"      // the Seats page
 	NeedBackend = "backend"   // the Backends page
+	NeedNode    = "node"      // the Nodes page
 	NeedService = "service"   // the menu
 )
 

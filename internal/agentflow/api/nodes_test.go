@@ -163,3 +163,49 @@ func TestANodeWithOthersJoinsNobody(t *testing.T) {
 	a.ok("POST", "/api/peers/accept", map[string]string{"a_url": c.web.URL, "code": c.invites("a"), "name": "c", "b_url": a.web.URL}, http.StatusConflict)
 	wantText(t, "what a knows", a.names(), "a b")
 }
+
+// needs are what a node announces to the owner about its nodes.
+func (n *clusterNode) needs() []string {
+	n.t.Helper()
+	needs, err := n.api.nodeNeeds(n.t.Context())
+	moveMust(n.t, err)
+	out := []string{}
+	for _, need := range needs {
+		out = append(out, need.Message)
+	}
+	return out
+}
+
+func TestANodeThatStaysAwayIsAnnounced(t *testing.T) {
+	freebuffStandIn(t)
+	mac, box := newClusterNode(t, "mac", "9", "home-1"), newClusterNode(t, "box", "1")
+	pairNodes(t, mac, box)
+	step(mac, box, mac, box)
+	if needs := mac.needs(); len(needs) != 0 {
+		t.Fatalf("with all nodes there: %v", needs)
+	}
+	box.cutOff.Store(true)
+	time.Sleep(350 * time.Millisecond) // longer than node_silence
+	step(mac)
+	if needs := mac.needs(); len(needs) != 0 {
+		t.Errorf("a silent node that has nothing is announced: %v", needs)
+	}
+	box.cutOff.Store(false)
+	mac.ok("PUT", "/api/nodes/homes/home-1", map[string]any{"node": "box"}, http.StatusOK)
+	box.until("home-1", mac, box)
+	box.cutOff.Store(true)
+	time.Sleep(350 * time.Millisecond)
+	step(mac)
+	if needs := mac.needs(); len(needs) != 1 || !strings.Contains(needs[0], "box has not answered since") || !strings.Contains(needs[0], "Home 1") {
+		t.Errorf("announced: %v", needs)
+	}
+}
+
+func TestANodeKeepsItsNameWhileItHasOthers(t *testing.T) {
+	mac, box := newClusterNode(t, "mac", "9"), newClusterNode(t, "box", "1")
+	mac.ok("PUT", "/api/settings", map[string]string{"node_name": "studio"}, http.StatusOK)
+	mac.ok("PUT", "/api/settings", map[string]string{"node_name": "mac"}, http.StatusOK)
+	pairNodes(t, mac, box)
+	mac.ok("PUT", "/api/settings", map[string]string{"node_name": "studio"}, http.StatusBadRequest)
+	mac.ok("PUT", "/api/settings", map[string]string{"node_name": "mac"}, http.StatusOK)
+}

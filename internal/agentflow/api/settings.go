@@ -138,6 +138,10 @@ func (a *API) putSettings(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if name, ok := patch["node_name"]; ok && name != a.nodeName() && a.clusterOn(r.Context()) {
+		badRequest(w, "node_name", "the other nodes know this one by its name: remove it there first")
+		return
+	}
 	before, _ := a.deps.Store.GetSettings(r.Context())
 	if err := a.deps.Store.UpdateSettings(r.Context(), actorOf(r), patch); err != nil {
 		writeErr(w, err)

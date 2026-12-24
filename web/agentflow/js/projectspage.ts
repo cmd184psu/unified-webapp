@@ -57,6 +57,7 @@ const NEED_BUTTON = {
   build: { icon: 'view', word: 'Look', page: 'build' },
   seat: { icon: 'terminal', word: 'Seats', page: 'seats' },
   backend: { icon: 'server', word: 'Backends', page: 'backends' },
+  node: { icon: 'server', word: 'Nodes', page: 'nodes' },
   service: { icon: 'gear', word: 'Settings', page: 'settings' },
 } as const;
 

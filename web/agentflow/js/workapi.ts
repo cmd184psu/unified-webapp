@@ -3,7 +3,7 @@
 import { apiFetch } from './api.js';
 
 export type Phase = 'documents' | 'reading' | 'questions' | 'planning' | 'review' | 'queued' | 'building' | 'paused' | 'stopped' | 'done';
-export type NeedKind = 'questions' | 'build' | 'seat' | 'backend' | 'service';
+export type NeedKind = 'questions' | 'build' | 'seat' | 'backend' | 'node' | 'service';
 
 /** Need is one thing that only the owner can settle. */
 export interface Need {

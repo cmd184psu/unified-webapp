@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/cluster"
+	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/peerclient"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
@@ -326,4 +327,42 @@ func (a *API) clusterDecided() {
 
 func byNodeRank(x, y NodeView) int {
 	return cmp.Or(cmp.Compare(y.Rank, x.Rank), cmp.Compare(x.Name, y.Name))
+}
+
+// nodeNeeds are the nodes that only the owner can bring back (U14). A silent node that has nothing is no matter.
+func (a *API) nodeNeeds(ctx context.Context) ([]engine.Need, error) {
+	if !a.clusterOn(ctx) {
+		return nil, nil
+	}
+	view, err := a.nodesView(ctx)
+	if err != nil {
+		return nil, err
+	}
+	peers, err := a.peersByNode(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []engine.Need
+	if view.Lost {
+		out = append(out, engine.Need{Kind: engine.NeedNode, Message: "This node has lost the others and has closed its homes."})
+	}
+	for _, n := range view.Nodes {
+		message := ""
+		switch {
+		case n.Silent:
+			left, err := a.leftOnNode(ctx, n.Name, peers[n.Name])
+			if err != nil {
+				return nil, err
+			}
+			if left != "" {
+				message = fmt.Sprintf("%s has not answered since %s. It has %s.", n.Name, time.UnixMilli(n.Heard).Format("Jan 2, 15:04"), left)
+			}
+		case n.Issue != "":
+			message = n.Name + ": " + n.Issue
+		}
+		if message != "" {
+			out = append(out, engine.Need{Kind: engine.NeedNode, Message: message, Since: n.Heard})
+		}
+	}
+	return out, nil
 }
