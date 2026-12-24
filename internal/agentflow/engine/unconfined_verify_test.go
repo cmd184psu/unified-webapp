@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -37,6 +38,10 @@ func TestUnconfinedVerificationRecordsAuthorizedRun(t *testing.T) {
 	}
 	binary, err := os.ReadFile(executable)
 	if err != nil {
+		t.Fatal(err)
+	}
+	executable = filepath.Join(t.TempDir(), "fixture.test") // the test's own program may be writable for its group
+	if err := errors.Join(os.WriteFile(executable, binary, 0o755), os.Chmod(executable, 0o755)); err != nil {
 		t.Fatal(err)
 	}
 	profile := config.AgentflowVerificationProfile{

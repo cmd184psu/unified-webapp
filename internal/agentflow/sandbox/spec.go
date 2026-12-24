@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -55,6 +56,10 @@ type Spec struct {
 	// HideDirs are host directories the stage may not read (a seat: ~/.config). On Linux the
 	// host home is hidden already, so they only matter on macOS.
 	HideDirs []string
+	// ReadDirs are host folders the stage may read at their own paths. On macOS every folder can be read that is
+	// not hidden; on Linux only these are there, without what HideDirs, AF's data folder and the user's keys are
+	// in them.
+	ReadDirs []string
 	// ReadFiles are single host files the stage may read even inside HideDirs (a seat
 	// program's own large read-only files). On Linux each is bound read-only at its own path.
 	// A credential path is never re-opened by this list.
@@ -131,10 +136,13 @@ func (s Spec) validate() error {
 	if len(s.Argv) == 0 {
 		return errors.New("sandbox: empty Argv")
 	}
-	for _, p := range append(append([]string{}, s.HideDirs...), s.ReadFiles...) {
+	for _, p := range slices.Concat(s.HideDirs, s.ReadDirs, s.ReadFiles) {
 		if !filepath.IsAbs(p) || filepath.Clean(p) != p {
-			return fmt.Errorf("sandbox: HideDirs and ReadFiles need absolute, clean paths, got %q", p)
+			return fmt.Errorf("sandbox: HideDirs, ReadDirs and ReadFiles need absolute, clean paths, got %q", p)
 		}
+	}
+	if slices.Contains(s.ReadDirs, "/") {
+		return errors.New("sandbox: ReadDirs may not open the whole computer")
 	}
 	return nil
 }

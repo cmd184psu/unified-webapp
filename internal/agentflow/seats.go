@@ -158,6 +158,7 @@ func seatSandbox(dirs func(runner.Request) (string, string, error)) seat.Sandbox
 			Env:              env,
 			Argv:             argv,
 			HideDirs:         slices.Concat(o.HideDirs, req.Barred),
+			ReadDirs:         req.Read,
 			ReadFiles:        o.ReadFiles,
 		}
 		if runtime.GOOS == "linux" && len(argv) > 0 && filepath.IsAbs(argv[0]) {

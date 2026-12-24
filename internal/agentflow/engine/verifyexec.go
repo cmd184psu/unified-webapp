@@ -239,6 +239,7 @@ func (e *Engine) feedbackSpec(p store.Project, wt, admin, home string, toolchain
 	s.PathDirs = slices.Clone(s.PathDirs)
 	s.ExtraROBinds = slices.Clone(s.ExtraROBinds)
 	s.HideDirs = slices.Concat(s.HideDirs, p.Research.Barred)
+	s.ReadDirs = p.Research.Read
 	s.Worktree, s.ReadOnlyWorktree = wt, true
 	s.WorktreeGitDir = admin
 	s.Unsandboxed = p.Unsandboxed

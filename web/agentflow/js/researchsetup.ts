@@ -54,7 +54,7 @@ export class ResearchSetupEditor {
       errors.add('research.tools', fieldRow('Research tools', this.tools.el,
         'Programs a research task may run, such as Ghidra. The last box is the command AgentFlow uses to look up a cited address itself; leave it empty when the tool has none')).el,
       errors.add('research.read', fieldRow('Folders to read', this.folders.el,
-        'Folders outside the project that its tasks may read, never write')).el,
+        'Folders outside the project that its tasks may read, never write. On Linux also the folder of a tool itself')).el,
       errors.add('research.barred', fieldRow('Barred folders', this.barred.el,
         'Folders that no task of this project may read')).el);
   }

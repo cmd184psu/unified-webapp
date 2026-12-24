@@ -202,7 +202,7 @@ func (e *Engine) runReviewModelAs(ctx context.Context, role string, stage int64,
 	}
 	req := runner.Request{
 		Role: role, Backend: be, Model: reviewer, Workdir: worktree, StageDir: dir,
-		PromptPath: promptPath, Message: promptMessage, Plugins: p.Plugins, Barred: p.Research.Barred,
+		PromptPath: promptPath, Message: promptMessage, Plugins: p.Plugins, Barred: p.Research.Barred, Read: p.Research.Read,
 		Job: runner.Job{Project: p.Slug, Task: task, Stage: stage},
 	}
 

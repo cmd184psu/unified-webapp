@@ -77,6 +77,7 @@ func hostCommand(ctx context.Context, spec Spec) (*exec.Cmd, error) {
 		}
 	}
 	args = append(args, "--tmpfs", "/home", "--tmpfs", "/run", "--tmpfs", "/tmp")
+	args = append(args, readDirArgs(spec)...) // before the worktree, which may lie in one of them
 	// Writable binds first, read-only protections after them, so a later rw
 	// bind can never re-expose a protected path.
 	wtBind := "--bind"

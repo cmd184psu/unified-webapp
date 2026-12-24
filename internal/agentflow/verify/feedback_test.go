@@ -3,6 +3,7 @@ package verify
 import (
 	"context"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -11,9 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -486,18 +485,15 @@ func TestEvidenceCarriesWhatAFailingTestSaid(t *testing.T) {
 func TestACheckEndsWhatItLeftRunning(t *testing.T) {
 	f := newFB(t)
 	cfg := f.worktree(t, time.Minute)
-	res, err := runOne(context.Background(), cfg.Spec, Argv{"/bin/sh", "-c", "sleep 47 >/dev/null 2>&1 & echo $!"}, time.Minute, false)
+	nap := fmt.Sprintf("47.%09d", time.Now().Nanosecond()) // to find it by: on Linux it has another number inside
+	res, err := runOne(context.Background(), cfg.Spec, Argv{"/bin/sh", "-c", "sleep " + nap + " >/dev/null 2>&1 & echo started"}, time.Minute, false)
 	if err != nil || res.Failed() {
 		t.Fatalf("result %+v, err %v", res, err)
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(res.Output))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
-		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if exec.Command("pgrep", "-f", "sleep "+nap).Run() != nil {
 			return
 		}
 	}
-	t.Fatalf("program %d still runs after the check that started it has ended", pid)
+	t.Fatal("a program still runs after the check that started it has ended")
 }

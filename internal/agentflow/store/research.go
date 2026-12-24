@@ -36,6 +36,9 @@ func validateResearch(r model.ResearchSetup) error {
 		return err
 	}
 	for i, folder := range r.Read {
+		if folder == "/" {
+			return Invalid(fmt.Sprintf("research.read[%d]", i), "must be a folder, not the whole computer")
+		}
 		if slices.Contains(r.Barred, folder) {
 			return Invalid(fmt.Sprintf("research.read[%d]", i), folder+" is also on the list of folders no task may read")
 		}

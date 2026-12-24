@@ -3,6 +3,8 @@ package engine
 import (
 	"archive/zip"
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,7 +18,7 @@ import (
 
 const greetMod = "module example.com/greet\n\ngo 1.21\n"
 
-// greetProxy is a folder that serves one small library, example.com/greet v1.0.0, the way a proxy does.
+// greetProxy serves one small library, example.com/greet v1.0.0, the way a proxy does.
 func greetProxy(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
@@ -42,7 +44,9 @@ func greetProxy(t *testing.T) string {
 	if err := z.Close(); err != nil {
 		t.Fatal(err)
 	}
-	return "file://" + root
+	server := httptest.NewServer(http.FileServer(http.Dir(root)))
+	t.Cleanup(server.Close)
+	return server.URL
 }
 
 // greetTree is a git worktree whose program uses example.com/greet; the machine has never seen that library.
