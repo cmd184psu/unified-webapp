@@ -386,18 +386,26 @@ func TestMergeExecutorDroppedLinesEngine(t *testing.T) {
 	c.run()
 	ctx := context.Background()
 	defer c.tellIfFailed()
-	waitFor(t, "task needs attention", func() bool {
+	merged := false
+	waitFor(t, "a task that needs attention, or both merged", func() bool {
 		statuses, err := c.eng.TaskStatuses(ctx, c.slug, c.effort)
 		if err != nil {
 			return false
 		}
-		for _, st := range statuses {
-			if st == model.StatusNeedsAttention {
-				return true
-			}
-		}
-		return false
+		merged = statuses["T1"] == model.StatusPassed && statuses["T2"] == model.StatusPassed
+		return merged || statuses["T1"] == model.StatusNeedsAttention || statuses["T2"] == model.StatusNeedsAttention
 	})
+	if merged {
+		// The rename went in first, and git carried T1's line into the renamed file: nothing is lost.
+		ef, err := c.st.GetEffort(ctx, c.effort)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := gitT(t, repo, "show", ef.IntegrationBranch+":b.txt"); !strings.Contains(got, "devline") || !strings.Contains(got, "renamed") {
+			t.Fatalf("a line was lost: %q", got)
+		}
+		return
+	}
 
 	statuses, err := c.eng.TaskStatuses(ctx, c.slug, c.effort)
 	if err != nil {

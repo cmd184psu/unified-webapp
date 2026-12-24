@@ -37,13 +37,18 @@ func (e *Engine) effortEvents(ctx context.Context, effort int64, action string) 
 	if err != nil {
 		return nil, err
 	}
+	return eventsOf(evs, action), nil
+}
+
+// eventsOf picks the events of one kind.
+func eventsOf(evs []store.Event, action string) []store.Event {
 	var out []store.Event
 	for _, ev := range evs {
 		if ev.Action == action {
 			out = append(out, ev)
 		}
 	}
-	return out, nil
+	return out
 }
 
 // noteEffort writes an audit event about an effort.

@@ -379,10 +379,7 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 				}
 			}
 		}
-		judged, err := e.effortEvents(ctx, ef.ID, eventTaskJudged)
-		if err != nil {
-			return nil, err
-		}
+		judged := eventsOf(evs, eventTaskJudged)
 		for _, t := range tasks {
 			st := status[t.Key]
 			switch {
@@ -524,7 +521,7 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 				add("stalled", "", msg, time.Time{})
 			}
 		}
-		outliers := e.sizeOutliers(ctx, project, ef.ID, tasks)
+		outliers := e.sizeOutliers(ctx, project, ef.ID, tasks, attsByTask)
 		for _, t := range tasks {
 			if message := outliers[t.Key]; message != "" {
 				add("size_outlier", t.Key, message, time.Time{})

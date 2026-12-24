@@ -36,8 +36,9 @@ type taskSizes struct {
 }
 
 // addedLines is how many lines a task has added, measured again only when it may have changed.
-func (e *Engine) addedLines(ctx context.Context, project string, effort int64, t model.Task) int {
-	last := e.lastAttempt(ctx, t.ID)
+// atts are the task's attempts, oldest first.
+func (e *Engine) addedLines(ctx context.Context, project string, effort int64, t model.Task, atts []model.Attempt) int {
+	last := newestAttempt(atts)
 	now := e.deps.Clock()
 	e.sizes.mu.Lock()
 	known, ok := e.sizes.known[t.ID]
@@ -55,10 +56,9 @@ func (e *Engine) addedLines(ctx context.Context, project string, effort int64, t
 	return size.lines
 }
 
-// lastAttempt is a task's newest attempt, the zero value when it has none.
-func (e *Engine) lastAttempt(ctx context.Context, task int64) model.Attempt {
-	atts, err := e.deps.Store.ListAttempts(ctx, task)
-	if err != nil || len(atts) == 0 {
+// newestAttempt is the last of a task's attempts, the zero value when it has none.
+func newestAttempt(atts []model.Attempt) model.Attempt {
+	if len(atts) == 0 {
 		return model.Attempt{}
 	}
 	return atts[len(atts)-1]
@@ -111,10 +111,10 @@ func (e *Engine) taskBase(ctx context.Context, effort, task int64) string {
 }
 
 // middleSize is the middle number of lines the effort's tasks added.
-func (e *Engine) middleSize(ctx context.Context, project string, effort int64, tasks []model.Task) int {
+func (e *Engine) middleSize(ctx context.Context, project string, effort int64, tasks []model.Task, atts map[int64][]model.Attempt) int {
 	var sizes []int
 	for _, t := range tasks {
-		sizes = append(sizes, e.addedLines(ctx, project, effort, t))
+		sizes = append(sizes, e.addedLines(ctx, project, effort, t, atts[t.ID]))
 	}
 	if len(sizes) == 0 {
 		return 0
@@ -129,11 +129,11 @@ func isOutlier(lines, middle int) bool {
 }
 
 // sizeOutliers names the tasks of an effort that are outliers, each with what the owner is told about it.
-func (e *Engine) sizeOutliers(ctx context.Context, project string, effort int64, tasks []model.Task) map[string]string {
-	middle := e.middleSize(ctx, project, effort, tasks)
+func (e *Engine) sizeOutliers(ctx context.Context, project string, effort int64, tasks []model.Task, atts map[int64][]model.Attempt) map[string]string {
+	middle := e.middleSize(ctx, project, effort, tasks, atts)
 	out := map[string]string{}
 	for _, t := range tasks {
-		if lines := e.addedLines(ctx, project, effort, t); isOutlier(lines, middle) {
+		if lines := e.addedLines(ctx, project, effort, t, atts[t.ID]); isOutlier(lines, middle) {
 			out[t.Key] = fmt.Sprintf("%s %q is %d added lines, over 3x the median (%d)", t.Key, t.Title, lines, middle)
 		}
 	}
@@ -150,8 +150,12 @@ func (e *Engine) sizeOutlierFigure(ctx context.Context, task model.Task) string 
 	if err != nil {
 		return ""
 	}
-	middle := e.middleSize(ctx, p.Slug, ef.ID, tasks)
-	lines := e.taskAddedDiffLines(ctx, p.Slug, ef.ID, task, e.lastAttempt(ctx, task.ID))
+	atts, err := e.deps.Store.EffortAttempts(ctx, ef.ID)
+	if err != nil {
+		return ""
+	}
+	middle := e.middleSize(ctx, p.Slug, ef.ID, tasks, atts)
+	lines := e.taskAddedDiffLines(ctx, p.Slug, ef.ID, task, newestAttempt(atts[task.ID]))
 	if !isOutlier(lines, middle) {
 		return ""
 	}
