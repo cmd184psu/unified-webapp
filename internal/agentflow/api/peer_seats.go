@@ -607,36 +607,14 @@ func (a *API) peerSeatAuth(w http.ResponseWriter, r *http.Request) (string, bool
 	return peer, true
 }
 
+// peerSeatManagerAuth lets every paired node that is switched on control the seats of this one (M8).
 func (a *API) peerSeatManagerAuth(w http.ResponseWriter, r *http.Request) (string, bool) {
 	peer, ok := a.peerSeatAuth(w, r)
 	if !ok {
 		return "", false
 	}
-	deny := func() {
-		writeJSON(w, http.StatusForbidden, errorBody{Error: "seat-management access"})
-	}
-	// A disabled pairing stays forbidden.
-	if a.deps.Store != nil {
-		if p, err := a.deps.Store.GetPeer(r.Context(), peer); err == nil && !p.Enabled {
-			deny()
-			return "", false
-		}
-	}
-	inboundHash, err := a.deps.Store.InboundKeyHash(r.Context(), peer)
-	if err != nil {
-		deny()
-		return "", false
-	}
-	granted := false
-	if a.deps.Coord != nil && a.deps.Coord.Cfg != nil {
-		if a.deps.Coord.Cfg.PeerSeatManagers != nil {
-			if a.deps.Coord.Cfg.PeerSeatManagers[peer] == seatPairingID(inboundHash) {
-				granted = true
-			}
-		}
-	}
-	if !granted {
-		deny()
+	if p, err := a.deps.Store.GetPeer(r.Context(), peer); err != nil || !p.Enabled {
+		writeJSON(w, http.StatusForbidden, errorBody{Error: "this node is switched off here"})
 		return "", false
 	}
 	return peer, true

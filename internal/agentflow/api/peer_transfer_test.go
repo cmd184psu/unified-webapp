@@ -351,14 +351,6 @@ func TestTransferPlacementConflictCancellationAndDenial(t *testing.T) {
 	if fenced, err := s.TransferFenced(ctx, e.ID); err != nil || fenced {
 		t.Fatal("unsent effort still fenced")
 	}
-	moveMust(t, s.SetPeerTransferAccess(ctx, "fixture", "builder", "game", false))
-	allowed, err := s.PeerProjectAllowed(ctx, "builder", "game")
-	moveMust(t, err)
-	if !allowed {
-		t.Fatal("visibility grant was lost")
-	}
+	switchPeer(t, s, "builder", false)
 	a.call("builder", moveScope{Request: strings.Repeat("3", 32), Project: "game", Effort: e.ID}, 403)
-	moveMust(t, s.SetPeerTransferAccess(ctx, "fixture", "builder", "game", true))
-	moveMust(t, s.SetPeerProjectAccess(ctx, "fixture", "builder", "game", false))
-	a.call("builder", moveScope{Request: strings.Repeat("2", 32), Project: "game", Effort: e.ID}, 403)
 }

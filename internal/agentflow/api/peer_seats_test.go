@@ -371,9 +371,9 @@ func TestPeerSafeTextRemovesTerminalAccess(t *testing.T) {
 	}
 }
 
-func TestPeerSeatManagementRequiresExplicitAccess(t *testing.T) {
+func TestANodeThatIsSwitchedOffControlsNoSeat(t *testing.T) {
 	f := newPeerSeatFixture(t)
-	f.eb.api.deps.Coord.Cfg.PeerSeatManagers = nil
+	switchPeer(t, f.eb.st, "laptop", false)
 	for _, op := range []struct {
 		method, path string
 		body         any
@@ -390,6 +390,19 @@ func TestPeerSeatManagementRequiresExplicitAccess(t *testing.T) {
 	seat, found, err := f.eb.api.deps.Coord.Seat("builder-seat")
 	if err != nil || !found || seat.Where != "builder-seat" || seat.Policy.Paused || len(f.fake.TypedInto(f.session)) != 0 {
 		t.Fatal("denied operations changed the fake seat")
+	}
+}
+
+// switchPeer turns a paired node on or off.
+func switchPeer(t *testing.T, s *store.Store, name string, on bool) {
+	t.Helper()
+	peer, err := s.GetPeer(t.Context(), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer.Enabled = on
+	if err := s.UpsertPeer(t.Context(), peer); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -411,10 +424,9 @@ func (f *recordingSeatControl) Cancel(_ context.Context, _ string, id int64, _ s
 	return nil
 }
 
-func TestPeerSeatStagesConfinedToGrantedProject(t *testing.T) {
+func TestPeerSeatStagesOfAPairedNode(t *testing.T) {
 	ctl := &recordingSeatControl{}
-	_, e, srvA, _, keyAtoB, _ := pairPeersWithReceiver(t, envOpt{seats: ctl})
-	e.api.deps.Coord = &coord.Service{Cfg: &coord.Config{PeerSeatManagers: map[string]string{"laptop": seatPairingID(sha256Hex(keyAtoB))}}}
+	_, e, srvA, _, _, _ := pairPeersWithReceiver(t, envOpt{seats: ctl})
 	ctx := t.Context()
 	if err := e.st.CreateBackend(ctx, "fixture", store.Backend{Name: "fixture-seat", APIType: "freebuff_seat", Slots: 1}); err != nil {
 		t.Fatal(err)
@@ -444,17 +456,11 @@ func TestPeerSeatStagesConfinedToGrantedProject(t *testing.T) {
 		}
 		return st.ID
 	}
-	shared := stage("shared")
-	private := stage("private")
-	grant := func(allow bool) {
-		if err := e.st.SetPeerProjectAccess(ctx, "fixture", "laptop", "shared", allow); err != nil {
-			t.Fatal(err)
-		}
-	}
+	first, second := stage("shared"), stage("other")
 	list := func(want int) {
 		code, body := peerSeatRequest(t, srvA, "GET", "/api/peers/builder/seat-stages", "", nil)
 		var out struct{ Stages []peerSeatStageView }
-		if code != 200 || json.Unmarshal(body, &out) != nil || len(out.Stages) != want || want == 1 && out.Stages[0].Stage != shared {
+		if code != 200 || json.Unmarshal(body, &out) != nil || len(out.Stages) != want {
 			t.Fatalf("stage list %d %s", code, body)
 		}
 	}
@@ -465,25 +471,19 @@ func TestPeerSeatStagesConfinedToGrantedProject(t *testing.T) {
 			t.Fatalf("%s = %d %s", path, code, body)
 		}
 	}
+	list(2)
+	act(99999, "answer", 404)
+	switchPeer(t, e.st, "laptop", false)
 	list(0)
-	grant(true)
-	list(1)
-	for _, id := range []int64{private, 99999} {
-		act(id, "answer", 404)
-		act(id, "cancel", 404)
-	}
+	act(first, "answer", 404)
+	act(second, "cancel", 404)
 	if len(ctl.answers)+len(ctl.cancellations) != 0 {
-		t.Fatal("denied request reached a seat")
+		t.Fatal("a refused request reached a seat")
 	}
-	e.api.deps.Coord.Cfg.PeerSeatManagers = nil
-	act(shared, "answer", 200)
-	grant(false)
-	list(0)
-	act(shared, "cancel", 404)
-	grant(true)
-	act(shared, "cancel", 200)
-	list(0)
-	if len(ctl.answers) != 1 || ctl.answers[0] != shared || len(ctl.cancellations) != 1 || ctl.cancellations[0] != shared {
+	switchPeer(t, e.st, "laptop", true)
+	act(first, "answer", 200)
+	act(second, "cancel", 200)
+	if len(ctl.answers) != 1 || ctl.answers[0] != first || len(ctl.cancellations) != 1 || ctl.cancellations[0] != second {
 		t.Fatal("unexpected fake seat actions")
 	}
 }
@@ -539,7 +539,7 @@ func TestPeerSeatQueueReadFailsClosedWithoutAQueueDir(t *testing.T) {
 	}
 }
 
-func TestPeerSeatGrantDoesNotFollowReusedName(t *testing.T) {
+func TestANewPairingUnderAnOldNameHasItsOwnKey(t *testing.T) {
 	f := newPeerSeatFixture(t)
 	ctx := t.Context()
 	original := f.eb.api.deps.Coord.Cfg.PeerSeatManagers["laptop"]
@@ -580,8 +580,11 @@ func TestPeerSeatGrantDoesNotFollowReusedName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	access(key, 403)
 	access(f.keyAtoB, 401)
+	if len(f.fake.TypedInto(f.session)) != 0 {
+		t.Fatal("the old key delivered seat input")
+	}
+	access(key, 200)
 	code, b = peerSeatRequest(t, f.srvB, "GET", "/api/peers", "", nil)
 	var ls struct {
 		Peers []struct {
@@ -590,9 +593,6 @@ func TestPeerSeatGrantDoesNotFollowReusedName(t *testing.T) {
 	}
 	if code != 200 || json.Unmarshal(b, &ls) != nil || len(ls.Peers) != 1 || ls.Peers[0].ID == "" || ls.Peers[0].ID == original {
 		t.Fatal("replacement pairing needs its own public identifier")
-	}
-	if len(f.fake.TypedInto(f.session)) != 0 {
-		t.Fatal("an unauthorized pairing delivered seat input")
 	}
 }
 

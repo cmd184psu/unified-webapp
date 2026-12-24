@@ -16,20 +16,20 @@ CREATE TABLE peer_project_access (
 );
 `
 
-// PeerProjectAllowed is the local grant for an exact peer and project.
+// The nodes of a cluster are all the owner's: one that is paired and switched on may see and take every project
+// (M1, M8). It needs no grant for each.
+const pairedWithProject = `SELECT EXISTS (SELECT 1 FROM peers p, projects q WHERE p.name = ? AND p.enabled = 1 AND q.slug = ?)`
+
+// PeerProjectAllowed says whether a paired node may see a project and work on it.
 func (s *Store) PeerProjectAllowed(ctx context.Context, peer, project string) (bool, error) {
 	var allowed bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM peer_project_access a JOIN peers p ON p.name = a.peer
-		WHERE a.peer = ? AND a.project = ? AND p.enabled = 1
-	)`, peer, project).Scan(&allowed)
+	err := s.db.QueryRowContext(ctx, pairedWithProject, peer, project).Scan(&allowed)
 	return allowed, err
 }
 
 func (s *Store) PeerProjects(ctx context.Context, peer string) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT a.project FROM peer_project_access a
-		JOIN peers p ON p.name = a.peer WHERE a.peer = ? AND p.enabled = 1
-		ORDER BY a.project`, peer)
+	rows, err := s.db.QueryContext(ctx, `SELECT q.slug FROM peers p, projects q
+		WHERE p.name = ? AND p.enabled = 1 ORDER BY q.slug`, peer)
 	if err != nil {
 		return nil, err
 	}

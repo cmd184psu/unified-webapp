@@ -1,63 +1,35 @@
 package store
 
-import (
-	"path/filepath"
-	"testing"
-)
+import "testing"
 
-func TestPeerProjectGrantSurvivesUpgradeAndReopen(t *testing.T) {
+// A paired node may see every project for as long as it is switched on.
+func TestAPairedNodeMaySeeEveryProject(t *testing.T) {
 	ctx := t.Context()
-	dbPath := filepath.Join(t.TempDir(), "agentflow.db")
-	prev, err := openWith(dbPath, migrations[:56])
-	if err != nil {
+	st, _ := openTemp(t)
+	if err := st.CreateProject(ctx, "t", Project{Slug: "shared", RepoPath: mkRepo(t), ModelScope: "local"}); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = prev.Close() }()
-	// Seed with the schema under test. Current project writes use newer columns.
-	if _, err := prev.db.ExecContext(ctx, `INSERT INTO projects(slug,repo_path,model_scope,created,updated) VALUES('shared',?,'local',1,1)`, mkRepo(t)); err != nil {
-		t.Fatal(err)
-	}
-	if err := prev.UpsertPeer(ctx, Peer{Name: "builder", Enabled: true}); err != nil {
-		t.Fatal(err)
-	}
-	if err := prev.Close(); err != nil {
-		t.Fatal(err)
-	}
-	st, err := Open(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = st.Close() }()
-	assertAllowed := func(want bool) {
+	may := func(when, project string, want bool) {
 		t.Helper()
-		got, err := st.PeerProjectAllowed(ctx, "builder", "shared")
-		if err != nil || got != want {
-			t.Fatalf("grant = %v, %v; want %v", got, err, want)
+		seen, err := st.PeerProjectAllowed(ctx, "builder", project)
+		taken, err2 := st.PeerTransferAllowed(ctx, "builder", project)
+		all, err3 := st.PeerProjects(ctx, "builder")
+		if err != nil || err2 != nil || err3 != nil || seen != want || taken != want || want != (len(all) == 1) && project == "shared" {
+			t.Errorf("%s: sees %s %v, takes it %v, list %v; want %v (%v %v %v)", when, project, seen, taken, all, want, err, err2, err3)
 		}
 	}
-	assertAllowed(false)
-	for range 2 {
-		if err := st.SetPeerProjectAccess(ctx, "operator", "builder", "shared", true); err != nil {
-			t.Fatal(err)
-		}
-	}
-	events, err := st.ListEvents(ctx, "peer", "builder", 10)
-	if err != nil || len(events) != 1 || events[0].Action != "peer.project_access" {
-		t.Fatalf("grant audit: %v, %v", events, err)
-	}
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
-	st, err = Open(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertAllowed(true)
-	if err := st.DeletePeer(ctx, "builder"); err != nil {
-		t.Fatal(err)
-	}
+	may("not paired", "shared", false)
 	if err := st.UpsertPeer(ctx, Peer{Name: "builder", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	assertAllowed(false)
+	may("paired", "shared", true)
+	may("paired", "no-such-project", false)
+	if err := st.UpsertPeer(ctx, Peer{Name: "builder"}); err != nil {
+		t.Fatal(err)
+	}
+	may("switched off", "shared", false)
+	if err := st.DeletePeer(ctx, "builder"); err != nil {
+		t.Fatal(err)
+	}
+	may("removed", "shared", false)
 }

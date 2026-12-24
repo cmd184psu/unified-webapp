@@ -339,9 +339,7 @@ func (s *Store) KeepDrainingEffort(ctx context.Context, peer, project, request s
 }
 
 func (s *Store) PeerTransferAllowed(ctx context.Context, peer, project string) (bool, error) {
-	var ok bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM peer_transfer_access a JOIN peers p ON p.name=a.peer WHERE p.enabled=1 AND a.peer=? AND a.project=?)`, peer, project).Scan(&ok)
-	return ok, err
+	return s.PeerProjectAllowed(ctx, peer, project)
 }
 func (s *Store) SetPeerTransferAccess(ctx context.Context, actor, peer, project string, allow bool) error {
 	return s.WithTx(ctx, func(tx *sql.Tx) error {

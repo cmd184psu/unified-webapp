@@ -522,11 +522,11 @@ func TestPeerResultTwoNodeNativeReplay(t *testing.T) {
 				t.Fatalf("unauthenticated request returned %d", denied.Code)
 			}
 			req.Header.Set("Authorization", "Bearer fixture-outbound-result-key")
-			fixturePeerGrant(t, remote, "mac", ownerServer.URL, "game", false)
+			peerTestMust(t, remote.st.UpsertPeer(ctx, store.Peer{Name: "mac", BaseURL: ownerServer.URL}))
 			rec := httptest.NewRecorder()
 			remote.mux.ServeHTTP(rec, req)
 			if rec.Code != http.StatusNotFound {
-				t.Fatalf("revoked project grant returned %d", rec.Code)
+				t.Fatalf("a node that is switched off got %d", rec.Code)
 			}
 		})
 	}

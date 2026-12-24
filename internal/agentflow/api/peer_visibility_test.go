@@ -96,7 +96,6 @@ func TestPeerVisibilityTwoNode(t *testing.T) {
 	visibilityNodeName(t, builder, "Builder")
 	seedVisibilityProject(t, mac, "shared", "Mac effort")
 	effort := seedVisibilityProject(t, builder, "shared", "Builder effort")
-	seedVisibilityProject(t, builder, "private-project", "Private effort")
 	tasks, err := builder.st.ListTasks(t.Context(), effort)
 	if err != nil || len(tasks) != 1 {
 		t.Fatalf("fixture tasks: %v, %v", tasks, err)
@@ -110,7 +109,7 @@ func TestPeerVisibilityTwoNode(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("peer status %d", resp.StatusCode)
 		}
-		for _, secret := range []string{macKey, builderKey, "private-project", "Private effort", "Fixture prompt", "repo_path", "fixture.go", "fixture-internal-reason"} {
+		for _, secret := range []string{macKey, builderKey, "Fixture prompt", "repo_path", "fixture.go", "fixture-internal-reason"} {
 			if bytes.Contains(body, []byte(secret)) {
 				t.Fatalf("status contains a field outside the projection")
 			}
@@ -132,12 +131,6 @@ func TestPeerVisibilityTwoNode(t *testing.T) {
 	if local := readVisibilityBoard(t, builderServer).Local.Visibility.Host; local.SampledAt != host.SampledAt {
 		t.Fatalf("local and remote routes resampled a single node: %d vs %d", local.SampledAt, host.SampledAt)
 	}
-	if initial.Visibility == nil || len(initial.Visibility.Projects) != 0 || len(initial.Projects) != 0 || len(initial.Delegable) != 0 {
-		t.Fatal("pairing alone disclosed a project")
-	}
-	mac.ok(http.MethodPut, "/api/peers/builder/projects/shared", map[string]bool{"allowed": true}, http.StatusNoContent)
-	builder.ok(http.MethodPut, "/api/peers/laptop/projects/shared", map[string]bool{"allowed": true}, http.StatusNoContent)
-	builder.ok(http.MethodGet, "/api/peers/laptop/projects", nil, http.StatusOK)
 	scoped := getStatus(builderServer, macKey)
 	if b := scoped.Visibility.Projects[0].Efforts[0].Blockers; len(b) != 1 || b[0].Kind != "waiting" || b[0].Task != "T001" {
 		t.Fatalf("waiting reason was not projected as a safe blocker: %v", b)
@@ -173,8 +166,8 @@ func TestPeerVisibilityTwoNode(t *testing.T) {
 	if err := builder.st.StoreInboundKey(t.Context(), "second", sha256Hex(secondKey)); err != nil {
 		t.Fatal(err)
 	}
-	if other := getStatus(builderServer, secondKey); len(other.Visibility.Projects) != 0 {
-		t.Fatal("second peer inherited the first peer's grant")
+	if other := getStatus(builderServer, secondKey); len(other.Visibility.Projects) != 1 {
+		t.Fatal("a second paired node does not see the project")
 	}
 
 	mac.api.PollPeersOnce(t.Context())
@@ -198,13 +191,6 @@ func TestPeerVisibilityTwoNode(t *testing.T) {
 		t.Fatalf("Builder task completion did not converge on Mac")
 	}
 
-	builder.ok(http.MethodPut, "/api/peers/laptop/projects/shared", map[string]bool{"allowed": false}, http.StatusNoContent)
-	mac.api.PollPeersOnce(t.Context())
-	if len(readVisibilityBoard(t, macServer).Peers[0].Visibility.Projects) != 0 {
-		t.Fatal("revoked project remains visible")
-	}
-	builder.ok(http.MethodPut, "/api/peers/laptop/projects/shared", map[string]bool{"allowed": true}, http.StatusNoContent)
-	mac.api.PollPeersOnce(t.Context())
 	if err := builder.st.DeleteInboundKey(t.Context(), "laptop"); err != nil {
 		t.Fatal(err)
 	}
