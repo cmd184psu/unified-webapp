@@ -123,6 +123,10 @@ func hostCommand(ctx context.Context, spec Spec) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
+// noDialogs closes the service that shows the system's dialogs: nobody is there to answer one, and Chrome asks for a
+// keychain.
+const noDialogs = "(deny mach-lookup (global-name \"com.apple.authd\"))\n"
+
 // rewriter maps sandbox paths to host paths: a value equal to a sandbox path,
 // or starting with it plus "/", is rewritten.
 type rewriter [][2]string
@@ -179,9 +183,7 @@ func seatbeltProfile(spec Spec, wt, home, repoGit, wtGit string, binds []string)
 		}
 		return s
 	}
-	b.WriteString("(version 1)\n(allow default)\n")
-	// The service that shows the system's dialogs: nobody is there to answer one, and Chrome asks for a keychain.
-	b.WriteString("(deny mach-lookup (global-name \"com.apple.authd\"))\n")
+	b.WriteString("(version 1)\n(allow default)\n" + noDialogs)
 
 	// Writes: nowhere, then the stage home (HOME and TMPDIR), the worktree for
 	// a worker, and the device nodes every tool writes to.

@@ -29,6 +29,9 @@ type SeatManager struct {
 	// seat is usable without a restart (UNIFIED-136). Nil skips it.
 	SyncLanes func(ctx context.Context) error
 
+	// DataDir is AF's data folder. A seat's program reaches only its tasks in it. Empty starts seats without a fence.
+	DataDir string
+
 	// QueueDir holds the queue files of new seats. Empty keeps the old empty-profile behaviour.
 	QueueDir string
 
@@ -814,13 +817,17 @@ func (m *SeatManager) startSession(ctx context.Context, s store.Seat, mx mux.Mul
 	if len(s.Command) == 0 {
 		return fmt.Errorf("no launch command")
 	}
-	env := m.allowlistedEnv()
+	home := m.homeFor(ctx, s.Callsign)
+	argv, err := m.fenced(ctx, s.Command, home)
+	if err != nil {
+		return err
+	}
 	return mx.Create(ctx, mux.Spec{
 		Name: s.Session,
 		Dir:  s.Workdir,
-		Argv: s.Command,
-		Env:  env,
-		Home: m.homeFor(ctx, s.Callsign),
+		Argv: argv,
+		Env:  m.allowlistedEnv(),
+		Home: home,
 	})
 }
 

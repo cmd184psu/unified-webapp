@@ -4,10 +4,8 @@ package sandbox
 
 import (
 	"cmp"
-	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 )
 
@@ -70,20 +68,8 @@ func closedPaths(spec Spec) []string {
 	if data := dataDirOf(spec.StageHome); data != "" {
 		out = append(out, resolved(data))
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return out
-	}
-	home = resolved(home)
-	for _, name := range homeSecrets {
-		out = append(out, filepath.Join(home, name))
-	}
-	keyFile := regexp.MustCompile(fmt.Sprintf(homeSecretRegex, regexp.QuoteMeta(home)))
-	entries, _ := os.ReadDir(home) // one that cannot be read has nothing to hide from a stage either
-	for _, entry := range entries {
-		if path := filepath.Join(home, entry.Name()); keyFile.MatchString(path) {
-			out = append(out, path)
-		}
+	if home, err := os.UserHomeDir(); err == nil {
+		out = append(out, userSecrets(home)...)
 	}
 	return out
 }

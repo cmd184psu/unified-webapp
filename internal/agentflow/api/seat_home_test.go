@@ -4,9 +4,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
+	"cmd184psu/unified-webapp/internal/agentflow/sandbox"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
@@ -103,4 +105,22 @@ func (m *SeatManager) seatHomesRootForTest(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return root
+}
+
+// A seat's program sees its tasks and its own home, and nothing else of AF's or of the other seats'.
+func TestASeatStartsInsideAFence(t *testing.T) {
+	sm, fake := seatHomeTestManager(t, `{"p1":{"home":"home-1"}}`)
+	root := sm.seatHomesRootForTest(t)
+	sm.DataDir = t.TempDir()
+	createRunningSeat(t, sm, "fb-1", "p1", "sess-1")
+	want, err := sandbox.Fence{
+		Closed: []string{sm.DataDir, root},
+		Open:   []string{filepath.Join(sm.DataDir, "stages"), filepath.Join(sm.DataDir, "worktrees"), filepath.Join(root, "homes", "home-1")},
+	}.Wrap([]string{"/bin/sleep", "30"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.Created["sess-1"].Argv; !slices.Equal(got, want) {
+		t.Fatalf("started as %q, want %q", got, want)
+	}
 }

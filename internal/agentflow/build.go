@@ -218,6 +218,7 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		Backoff:   seatBackoff,
 		Actor:     "system",
 		SyncLanes: eng.SyncLanes,
+		DataDir:   dataDir,
 		QueueDir:  filepath.Join(dataDir, "seat-queues"),
 		// Wire the outbound peer key reader so the duplicate-account guard can
 		// query paired peers in production (R8). Mirrors api.readPeerKey.
