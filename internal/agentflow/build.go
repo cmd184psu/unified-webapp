@@ -268,11 +268,11 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		defer close(relayDone)
 		relay.Run(capCtx)
 	}()
-	// The owner hears "Agentflow needs attention" when the attention list gains an item.
+	// The owner hears "Agentflow needs attention" when the Projects page lists something new that needs them.
 	notifyDone := make(chan struct{})
 	go func() {
 		defer close(notifyDone)
-		attentionWatcher(eng, st).Run(capCtx)
+		needWatcher(a, st).Run(capCtx)
 	}()
 	// Paired nodes keep each other current: live status is polled here.
 	peerDone := make(chan struct{})

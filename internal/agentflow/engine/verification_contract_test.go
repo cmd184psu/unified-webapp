@@ -219,7 +219,8 @@ func goTestHere(ctx context.Context, cfg verify.FeedbackConfig, args []verify.Ar
 
 // A test that passes without the fix proves nothing. The worker is told what does, and may add a new test file for it.
 func TestAFixMayProveItselfInANewTestFile(t *testing.T) {
-	c := newChainRun(t, nil, []model.TaskDef{{
+	// Its own check is trivial: the usual one compiles the standard library anew in every sandbox.
+	c := newChainRun(t, []string{"true"}, []model.TaskDef{{
 		Key: "T001", Phase: "P1", Title: "Fix beakers", Prompt: "Fix beakers in `commerce.go`. Change nothing else.",
 		Acceptance: []string{"R7 [regression:go] entering disorder reduces beakers"}, FilesTouched: []string{"commerce.go", "commerce_test.go"},
 	}})

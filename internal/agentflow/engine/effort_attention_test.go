@@ -2,17 +2,16 @@ package engine
 
 import "testing"
 
-// UNIFIED-180: an effort whose task is halted still read "running" and said nothing itself. Its record
-// now carries the attention items about it.
-func TestNeedsOwnerSaysWhichKindsAreAdvice(t *testing.T) {
-	for _, k := range []string{"task_halted", "stalled", "seat_question", "task_resolved", "plan_halted", "compile_halted", "budget_cap", "task_needs_files", "seat_in_use"} {
-		if !NeedsOwner(k) {
-			t.Errorf("%s should need the owner", k)
+// One table says which kinds need the owner: the pages, the notifications and an effort's record all follow it.
+func TestNeedsOwnerIsWhatThePagesList(t *testing.T) {
+	for kind := range ownerNeeds {
+		if !NeedsOwner(kind) {
+			t.Errorf("%s is listed for the owner and does not count as such", kind)
 		}
 	}
-	for _, k := range []string{"conflicting_guidance", "conflicting_guidance_summary", "started_from_backlog"} {
-		if NeedsOwner(k) {
-			t.Errorf("%s is advice for the agents, not a call for the owner", k)
+	for _, kind := range []string{"conflicting_guidance", "started_from_backlog", "orphan_worktrees", "peer_unreachable", "awaiting_peer_result", "metered_cap"} {
+		if NeedsOwner(kind) {
+			t.Errorf("%s calls the owner, and no page lists it", kind)
 		}
 	}
 }

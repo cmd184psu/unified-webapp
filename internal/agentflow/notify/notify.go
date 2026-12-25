@@ -1,5 +1,5 @@
-// Package notify tells the owner that agentflow needs attention. It watches the attention
-// list and, when an item appears that was not there before, sends exactly Text: no project,
+// Package notify tells the owner that agentflow needs attention. It watches what needs
+// the owner and, when an item appears that was not there before, sends exactly Text: no project,
 // task or reason ever leaves the machine through a notification. Sends are debounced: at most
 // one per Gap while items persist, and an item that appears inside the gap is announced when
 // the gap ends if something still needs attention.
@@ -33,9 +33,9 @@ type Config struct {
 	URL     string
 }
 
-// Watcher compares the attention list over time and sends when it gains an item.
+// Watcher compares the list of what needs the owner over time and sends when it gains an item.
 type Watcher struct {
-	// Keys returns the identity of every current attention item.
+	// Keys returns the identity of everything that needs the owner now.
 	Keys func(ctx context.Context) ([]string, error)
 	// Config returns where to send.
 	Config func(ctx context.Context) Config
@@ -66,7 +66,7 @@ func (w *Watcher) gap() time.Duration {
 	return DefaultGap
 }
 
-// Check reads the attention list once and sends when it should; it reports whether it sent.
+// Check reads the list once and sends when it should; it reports whether it sent.
 // The first check only learns what is already there, so a restart does not announce old items.
 func (w *Watcher) Check(ctx context.Context) (bool, error) {
 	keys, err := w.Keys(ctx)

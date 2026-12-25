@@ -674,14 +674,10 @@ func (e *Engine) AttentionComputations() int {
 	return c.computations
 }
 
-// NeedsOwner is false for the advisory attention kinds that are advice for the agents and never call
-// for the owner: a same-task conflicting-guidance note, and a task started from the backlog.
+// NeedsOwner says whether only the owner can settle an attention kind. All others are news.
 func NeedsOwner(kind string) bool {
-	switch kind {
-	case "conflicting_guidance", "conflicting_guidance_summary", "started_from_backlog":
-		return false
-	}
-	return true
+	_, needed := ownerNeeds[kind]
+	return needed
 }
 
 // EffortAttention picks the attention items about one effort that need the owner, in the order they

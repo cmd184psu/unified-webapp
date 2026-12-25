@@ -1,10 +1,12 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"slices"
 
 	"cmd184psu/unified-webapp/internal/agentflow/botchat"
+	"cmd184psu/unified-webapp/internal/agentflow/engine"
 )
 
 // logLines is how much of the build log a page shows.
@@ -26,22 +28,7 @@ func (a *API) registerWork(mux muxer) {
 
 // getWork is the Projects page: what needs the owner, and a card for each set of requirements.
 func (a *API) getWork(w http.ResponseWriter, r *http.Request) {
-	board, err := a.deps.Engine.WorkBoard(r.Context())
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	lent, err := a.lentCards(r.Context(), board.Cards)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	homes, err := a.homeNeeds(r.Context())
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	nodes, err := a.nodeNeeds(r.Context())
+	board, err := a.workBoard(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -51,9 +38,36 @@ func (a *API) getWork(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	writeJSON(w, http.StatusOK, WorkPage{WorkBoard: board, Elsewhere: elsewhere})
+}
+
+// workBoard is this node's part of the Projects page.
+func (a *API) workBoard(ctx context.Context) (engine.WorkBoard, error) {
+	board, err := a.deps.Engine.WorkBoard(ctx)
+	if err != nil {
+		return board, err
+	}
+	lent, err := a.lentCards(ctx, board.Cards)
+	if err != nil {
+		return board, err
+	}
+	homes, err := a.homeNeeds(ctx)
+	if err != nil {
+		return board, err
+	}
+	nodes, err := a.nodeNeeds(ctx)
+	if err != nil {
+		return board, err
+	}
 	// Appending keeps an empty list a list; the page cannot read a missing one.
 	board.Needs = append(board.Needs, slices.Concat(lent, homes, nodes)...)
-	writeJSON(w, http.StatusOK, WorkPage{WorkBoard: board, Elsewhere: elsewhere})
+	return board, nil
+}
+
+// Needs is everything the Projects page lists as waiting for the owner.
+func (a *API) Needs(ctx context.Context) ([]engine.Need, error) {
+	board, err := a.workBoard(ctx)
+	return board.Needs, err
 }
 
 // putWorkOrder saves the owner's Up next order (U13).

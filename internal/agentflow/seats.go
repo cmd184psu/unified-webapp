@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/api"
 	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/notify"
@@ -230,27 +230,21 @@ func (s *seats) Sweep(ctx context.Context, open func(int64) bool) error {
 
 func (s *seats) Notices() []runner.SeatNotice { return s.board.List() }
 
-// notifiableKind is false for advisory attention kinds that never need the owner: a same-task
-// conflicting-guidance note is advice for the agents and, capped to a top ten, it moves in and out of the
-// list and used to re-fire the same notification over and over (owner 11-24).
-func notifiableKind(kind string) bool { return engine.NeedsOwner(kind) }
+// needKeys names each need, so that the watcher sees which are new.
+func needKeys(needs []engine.Need) []string {
+	keys := make([]string, 0, len(needs))
+	for _, n := range needs {
+		keys = append(keys, notify.Key(n.Kind, n.Project, n.Effort, n.Task, n.Backend, n.Message))
+	}
+	return keys
+}
 
-// attentionWatcher sends the one notification text when the attention list gains an item.
-func attentionWatcher(eng *engine.Engine, st *store.Store) *notify.Watcher {
+// needWatcher sends the one notification text when the Projects page lists something new that needs the owner.
+func needWatcher(a *api.API, st *store.Store) *notify.Watcher {
 	return &notify.Watcher{
 		Keys: func(ctx context.Context) ([]string, error) {
-			items, err := eng.Attention(ctx)
-			if err != nil {
-				return nil, err
-			}
-			keys := make([]string, 0, len(items))
-			for _, it := range items {
-				if !notifiableKind(it.Kind) {
-					continue
-				}
-				keys = append(keys, notify.Key(it.Kind, it.Project, strconv.FormatInt(it.Effort, 10), it.Task, strconv.FormatInt(it.Stage, 10)))
-			}
-			return keys, nil
+			needs, err := a.Needs(ctx)
+			return needKeys(needs), err
 		},
 		Config: func(ctx context.Context) notify.Config {
 			set, err := st.GetSettings(ctx)
