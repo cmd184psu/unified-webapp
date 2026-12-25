@@ -187,9 +187,13 @@ func (e *Engine) stageWhere(ctx context.Context, st model.Stage) (project string
 		if att, err := s.GetAttempt(ctx, st.Attempt); err == nil {
 			if t, err := s.GetTask(ctx, att.Task); err == nil {
 				task = t.Key
+				if effort == 0 {
+					effort, _ = s.QueueEffort(ctx, t.Queue)
+				}
 			}
 		}
 	}
+	// The jobs of all lanes are read one by one for this, which takes long, so it comes last.
 	if effort == 0 {
 		if job, ok := e.jobPayload(st.ID); ok {
 			effort = job.Effort
