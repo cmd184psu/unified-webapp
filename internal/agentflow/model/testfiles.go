@@ -6,9 +6,9 @@ import (
 )
 
 // IsTestFile reports whether p (a repository-relative path) is a test file that sits next to the
-// code it tests: Go's *_test.go, *.test.* and *.spec.* for JavaScript and TypeScript, Python's
-// test_*.py and *_test.py, and C# test files (*Tests.cs, *Test.cs, or any .cs file in a
-// directory whose name ends in Tests).
+// code it tests: Go's *_test.go, *.test.*, *.spec.* and the other names Node runs as tests (test-*,
+// *-test, *_test) for JavaScript and TypeScript, Python's test_*.py and *_test.py, and C# test files
+// (*Tests.cs, *Test.cs, or any .cs file in a directory whose name ends in Tests).
 //
 // Such a file is shared, not owned (AF-13): many tasks add tests to the same package's test
 // file, and they are ordered by the merge stage, not by depends_on. The scope check and the
@@ -22,7 +22,7 @@ func IsTestFile(p string) bool {
 	case ".go":
 		return strings.HasSuffix(stem, "_test")
 	case ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".mts":
-		return strings.HasSuffix(stem, ".test") || strings.HasSuffix(stem, ".spec")
+		return strings.HasPrefix(stem, "test-") || hasAnySuffix(stem, ".test", ".spec", "-test", "_test")
 	case ".py":
 		return strings.HasPrefix(stem, "test_") || strings.HasSuffix(stem, "_test")
 	case ".cs":
@@ -33,6 +33,15 @@ func IsTestFile(p string) bool {
 			if strings.HasSuffix(dir, "Tests") {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+func hasAnySuffix(s string, suffixes ...string) bool {
+	for _, suffix := range suffixes {
+		if strings.HasSuffix(s, suffix) {
+			return true
 		}
 	}
 	return false
@@ -55,8 +64,8 @@ func testedName(p string) string {
 	if !IsTestFile(p) {
 		return name
 	}
-	for _, mark := range []string{"_test", ".test", ".spec", "Tests", "Test"} {
+	for _, mark := range []string{"_test", "-test", ".test", ".spec", "Tests", "Test"} {
 		name = strings.TrimSuffix(name, mark)
 	}
-	return strings.TrimPrefix(name, "test_")
+	return strings.TrimPrefix(strings.TrimPrefix(name, "test_"), "test-")
 }
