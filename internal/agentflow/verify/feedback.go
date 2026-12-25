@@ -65,7 +65,9 @@ type CommandResult struct {
 	Failures  []Failure `json:"failures"`
 	// Unsteady are failures that did not come back when the check ran again.
 	Unsteady []Failure `json:"unsteady,omitempty"`
-	again    bool      // it ran again and passed
+	// Node is the other node that ran the command, empty for this one.
+	Node  string `json:"node,omitempty"`
+	again bool   // it ran again and passed
 }
 
 // Failed reports whether the command did not succeed.

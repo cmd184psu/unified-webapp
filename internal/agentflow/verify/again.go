@@ -48,6 +48,11 @@ func failedChecks(results []CommandResult, base Baseline) ([]Argv, []int) {
 	return cmds, places
 }
 
+// Accepts says whether a check passed, apart from failures that were there before.
+func (b Baseline) Accepts(r CommandResult) bool {
+	return !r.TimedOut && len(b.newFailures(r)) == 0
+}
+
 // newFailures are the failures of a check that were not there before.
 func (b Baseline) newFailures(r CommandResult) []Failure {
 	var out []Failure

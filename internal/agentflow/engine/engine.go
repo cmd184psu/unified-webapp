@@ -86,7 +86,10 @@ type Deps struct {
 	// goroutine, started by Start and stopped by Close, waits on it (DBS5).
 	// Reachable reports whether the host of a suspended backend answers (H8);
 	// nil does an HTTP GET with a short timeout, tests replace it.
-	Reachable      func(ctx context.Context, host string) bool
+	Reachable func(ctx context.Context, host string) bool
+	// CheckAway runs checks on another node that has room and gives a result for each command, an empty one for what
+	// that node cannot run. Nil, or an error, keeps the checks here.
+	CheckAway      func(ctx context.Context, order AwayCheck) ([]verify.CommandResult, error)
 	Tick           <-chan time.Time
 	ReconcileEvery time.Duration
 	// DispatchTick, when set, replaces the dispatcher's safety ticker (tests);

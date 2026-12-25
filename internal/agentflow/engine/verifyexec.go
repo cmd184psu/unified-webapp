@@ -338,6 +338,7 @@ func (e *Engine) probeFeedbackView(ctx context.Context, p store.Project, root st
 // the effort's baseline into rep (V5). It returns the raw results so a merge
 // can refresh the baseline from them.
 func (e *Engine) feedback(ctx context.Context, c *chain, rep *verify.VerifyReport, wt, admin, home string, stage int64, set store.Settings, touched []string, toolchains []string, loopback bool) ([]verify.CommandResult, error) {
+	tree := wt
 	wt, writable, err := verifyWorktree(c.proj, wt, home, loopback)
 	if err != nil {
 		return nil, err
@@ -380,11 +381,11 @@ func (e *Engine) feedback(ctx context.Context, c *chain, rep *verify.VerifyRepor
 	if len(cmds) == 0 {
 		return nil, nil
 	}
-	results, err := verify.RunFeedback(ctx, cfg, cmds)
+	base, err := e.baselineFor(ctx, c, cmds, toolchains)
 	if err != nil {
 		return nil, err
 	}
-	base, err := e.baselineFor(ctx, c, cmds, toolchains)
+	results, err := e.runChecks(ctx, c, cfg, tree, cmds, base, toolchains)
 	if err != nil {
 		return nil, err
 	}
