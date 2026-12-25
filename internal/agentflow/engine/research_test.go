@@ -153,6 +153,32 @@ func TestAPlaceThatDoesNotExistGoesBackToTheWorker(t *testing.T) {
 	}
 }
 
+// A seat's session can end after an hour of reading. What stands in the note by then is kept for the next writer.
+func TestTheNextWriterGoesOnFromAHalfWrittenNote(t *testing.T) {
+	c, _ := newResearchRun(t)
+	cutOff := writeNote("- [confirmed] Level 0 is free. {rules.txt:2}\n")
+	cutOff.Reply, cutOff.ErrClass = "", runner.ErrCrash
+	c.fake.Script("worker", cutOff, runner.Step{Reply: writeNote("").Reply, Edit: goOn})
+	c.fake.Script("reviewer", reviewOf(`{"line":1,"mark":"confirmed","why":"Yes."},{"line":2,"mark":"confirmed","why":"Yes."}`))
+	c.run()
+	c.waitComplete()
+	if !strings.Contains(c.mergedNote(), "Level 0 is free") || !strings.Contains(c.mergedNote(), "Level 4 costs double") {
+		t.Errorf("the note does not hold both parts: %s", c.mergedNote())
+	}
+	if !strings.Contains(c.fake.CallsFor("worker")[0].Prompt, "as soon as you have it") {
+		t.Error("the writer is not told to write down what it finds as it goes")
+	}
+}
+
+// goOn adds a claim to the note that is there.
+func goOn(r runner.Request) error {
+	note, err := os.ReadFile(filepath.Join(r.Workdir, "notes", "prices.md"))
+	if err != nil {
+		return err
+	}
+	return noteWriter(string(note) + "- [confirmed] Level 4 costs double. {rules.txt:3}\n").write(r)
+}
+
 // Files that the project links into every copy are its own, so a note may quote them.
 func TestANoteMayQuoteALinkedFile(t *testing.T) {
 	c, _ := newResearchRun(t)
