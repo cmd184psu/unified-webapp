@@ -135,7 +135,7 @@ func (a *API) issueOf(peer string) nodeIssue {
 	a.cluster.saidMu.Lock()
 	defer a.cluster.saidMu.Unlock()
 	if peer == "" {
-		return nodeIssue{text: a.cluster.ownIssue}
+		return a.cluster.ownIssue
 	}
 	return a.cluster.issues[peer]
 }

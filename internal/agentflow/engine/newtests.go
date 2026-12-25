@@ -31,7 +31,12 @@ func (e *Engine) adoptNewTests(ctx context.Context, c *chain) error {
 	if err != nil {
 		return err
 	}
-	own, _ := splitOwn(c.task, owners, tests, nil)
+	var own []string
+	for _, f := range tests {
+		if !willBeWritten(owners, f.Path) {
+			own = append(own, f.Path)
+		}
+	}
 	if len(own) == 0 {
 		return nil
 	}

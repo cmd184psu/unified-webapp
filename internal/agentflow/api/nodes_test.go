@@ -176,6 +176,19 @@ func (n *clusterNode) needs() []string {
 	return out
 }
 
+// A node that is starting again answers 503 for some seconds. That is no trouble of the node that asked it.
+func TestANodeThatIsStartingIsNotAnnounced(t *testing.T) {
+	a, b := newClusterNode(t, "a", "3", "home-1"), newClusterNode(t, "b", "2")
+	pairNodes(t, a, b)
+	for status, want := range map[int]int{http.StatusServiceUnavailable: 0, http.StatusForbidden: 1} {
+		err := &peerclient.HTTPError{StatusCode: status}
+		a.api.cluster.ownIssue = nodeIssue{text: err.Error(), away: notThere(err)}
+		if got := a.needs(); len(got) != want {
+			t.Errorf("after an answer %d: %q, want %d", status, got, want)
+		}
+	}
+}
+
 // home finds a home on a node's Seats page.
 func (n *clusterNode) home(name string) Home {
 	n.t.Helper()

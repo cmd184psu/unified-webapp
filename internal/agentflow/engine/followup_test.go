@@ -101,7 +101,7 @@ func TestAWorkerGetsTheTestOfItsOwnFile(t *testing.T) {
 	}
 }
 
-// T4: a test that another unfinished task will write is waited for, like any other file.
+// T4: a test that another unfinished task will write is the asker's too, but only after that task.
 func TestATestAnotherTaskOwnsIsWaitedFor(t *testing.T) {
 	ctx := context.Background()
 	owner := model.TaskDef{Key: "T006", Phase: "P", Title: "truce tests", Prompt: "Write them.", Acceptance: []string{"ok"}, FilesTouched: []string{"src/rules/truce_test.go"}}
@@ -110,8 +110,21 @@ func TestATestAnotherTaskOwnsIsWaitedFor(t *testing.T) {
 		t.Fatal(err)
 	}
 	tasks, _ := c.st.ListTasks(ctx, c.effort)
-	if len(tasks) != 2 || strings.Join(tasks[0].DependsOn, ",") != "T006" || len(tasks[0].FilesTouched) != 1 {
+	if len(tasks) != 2 || strings.Join(tasks[0].DependsOn, ",") != "T006" || strings.Join(tasks[0].FilesTouched, ",") != "src/rules/truce.go,src/rules/truce_test.go" {
 		t.Fatalf("tasks = %+v", tasks)
+	}
+}
+
+// T33: an old test that expects what the task changes passes only together with the task's code, wherever it is.
+func TestATestOfAnotherFolderBecomesTheAskersOwn(t *testing.T) {
+	ctx := context.Background()
+	c := newChainRun(t, nil, []model.TaskDef{truceTask()})
+	if err := c.eng.waitForFile(ctx, c.askerChain(t), []schema.NeededFile{{Path: "src/session/techs_test.go", Reason: "it expects the old rule"}}); err != nil {
+		t.Fatal(err)
+	}
+	tasks, _ := c.st.ListTasks(ctx, c.effort)
+	if len(tasks) != 1 || len(tasks[0].DependsOn) != 0 || !strings.Contains(strings.Join(tasks[0].FilesTouched, ","), "src/session/techs_test.go") {
+		t.Fatalf("tasks = %+v, want the test in the task that asked", tasks)
 	}
 }
 
@@ -229,6 +242,23 @@ func TestAWorkerGetsTheListOfItsNewFile(t *testing.T) {
 	tasks, err := c.st.ListTasks(context.Background(), c.effort)
 	if err != nil || len(tasks) != 1 || strings.Join(tasks[0].FilesTouched, ",") != "src/rules/truce.go,FILES.md" {
 		t.Errorf("tasks = %+v (%v), want one that owns both files", tasks, err)
+	}
+}
+
+// T39: only the task itself can add the line about its new file, also when another task changes the list now.
+func TestAListAnotherTaskChangesIsWrittenAfterIt(t *testing.T) {
+	asker := model.Task{TaskDef: truceTask()}
+	other := model.Task{TaskDef: model.TaskDef{Key: "T006", FilesTouched: []string{"src/rules/moods.go", "FILES.md"}}}
+	files := []schema.NeededFile{{Path: "FILES.md", Reason: "the audit wants a row for src/rules/truce.go"}, {Path: "src/game/state.go", Reason: "needs TruceTurns"}}
+	own, others := splitOwn(asker, files, []string{"src/rules/moods.go", "src/game/state.go", "FILES.md"})
+	if strings.Join(own, ",") != "FILES.md" || strings.Join(neededPaths(others), ",") != "src/game/state.go" {
+		t.Errorf("own %v, others %v", own, others)
+	}
+	for dependent, want := range map[bool]string{false: "T006", true: ""} {
+		owners := []fileOwner{{task: other, file: "FILES.md", dependent: dependent}}
+		if got := strings.Join(earlierWriters(asker, owners, own), ","); got != want {
+			t.Errorf("waits for %q, want %q", got, want)
+		}
 	}
 }
 

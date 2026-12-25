@@ -15,8 +15,8 @@ import (
 )
 
 // A worker writes only the files its task names (T2). When it needs another one it says so in its
-// result, and the engine arranges it without asking anyone: the test of a file it owns becomes its own too, and so
-// does the file that lists a new one; for any other file the task that owns it goes first, or the file becomes a small task of its own. The task
+// result, and the engine arranges it without asking anyone: a test becomes its own too, because it passes only
+// together with the code, and so does the file that lists a new one; for any other file the task that owns it goes first, or the file becomes a small task of its own. The task
 // that asked waits, then carries on in the same copy.
 
 // eventTaskFollowUp records one request (detail: followUpEvent) on the effort.
@@ -26,7 +26,7 @@ type followUpEvent struct {
 	Task  string              `json:"task"`
 	Waits []string            `json:"waits_for"`
 	Files []schema.NeededFile `json:"files"`
-	Own   []string            `json:"own_tests,omitempty"` // tests of the task's own files, given to it
+	Own   []string            `json:"own_tests,omitempty"` // tests and lists, given to the task itself
 }
 
 // followUp handles an attempt that ended because the worker needs files its task does not own. It
@@ -114,8 +114,8 @@ func (e *Engine) followUpsOf(ctx context.Context, effort int64, key string) (int
 	return n, nil
 }
 
-// waitForFile arranges the files a task asked for: the tests of its own files become its own, and for the
-// others it waits for whoever will write them.
+// waitForFile arranges the files a task asked for: tests and lists become its own, and for the others it waits for
+// whoever will write them.
 func (e *Engine) waitForFile(ctx context.Context, c *chain, files []schema.NeededFile) error {
 	owners, err := e.unpassedFileOwners(ctx, c.eff, c.task, files)
 	if err != nil {
@@ -125,11 +125,14 @@ func (e *Engine) waitForFile(ctx context.Context, c *chain, files []schema.Neede
 	if err != nil {
 		return err
 	}
-	own, others := splitOwn(c.task, owners, files, before)
-	waits, err := e.fileWriters(ctx, c, owners, others)
+	own, others := splitOwn(c.task, files, before)
+	writers, err := e.fileWriters(ctx, c, owners, others)
 	if err != nil {
 		return err
 	}
+	waits := append(earlierWriters(c.task, owners, own), writers...)
+	slices.Sort(waits)
+	waits = slices.Compact(waits)
 	s := e.deps.Store
 	if len(own) > 0 {
 		if err := s.AllowTaskFiles(ctx, SystemActor, c.task.ID, own); err != nil {
@@ -144,16 +147,14 @@ func (e *Engine) waitForFile(ctx context.Context, c *chain, files []schema.Neede
 	if err := e.noteEffort(ctx, SystemActor, eventTaskFollowUp, c.eff.ID, followUpEvent{Task: c.task.Key, Waits: waits, Files: files, Own: own}); err != nil {
 		return err
 	}
-	return s.AppendProgress(ctx, c.task.ID, c.att.ID, followUpNote(own, neededPaths(others), waits))
+	return s.AppendProgress(ctx, c.task.ID, c.att.ID, followUpNote(own, neededPaths(others), writers))
 }
 
-// splitOwn takes the tests of the task's own files (T3), the new tests beside them (T36) and the files that list a new
-// file of the task (T39) out of the files it asked for. A file that another task will write is left with the others: no two tasks change one file at the
-// same time (T4). before are the files that were there when the task started.
-func splitOwn(t model.Task, owners []fileOwner, files []schema.NeededFile, before []string) (own []string, others []schema.NeededFile) {
+// splitOwn takes the tests (T33), and the files that list a new file of the task (T39), out of the files it asked for.
+// before are the files that were there when the task started.
+func splitOwn(t model.Task, files []schema.NeededFile, before []string) (own []string, others []schema.NeededFile) {
 	for _, f := range files {
-		mine := testsAFileOf(t.TaskDef, f.Path) || besideAFileOf(t.TaskDef, f.Path) && !slices.Contains(before, f.Path) || isAboutNewFile(t.TaskDef, f.Reason, before)
-		if mine && !willBeWritten(owners, f.Path) {
+		if !isCodeFile(f.Path) || isAboutNewFile(t.TaskDef, f.Reason, before) {
 			own = append(own, f.Path)
 		} else {
 			others = append(others, f)
@@ -180,6 +181,18 @@ func testsAFileOf(t model.TaskDef, test string) bool {
 		}
 	}
 	return false
+}
+
+// earlierWriters are the tasks that will change one of the asker's files before it does: no two tasks change one file at
+// the same time (T4).
+func earlierWriters(asker model.Task, owners []fileOwner, own []string) []string {
+	var keys []string
+	for _, o := range owners {
+		if !o.dependent && listsAny(o.task, own) {
+			keys = append(keys, doneWith(asker, o.task, owners))
+		}
+	}
+	return keys
 }
 
 // willBeWritten says whether a task that does not wait on the asker still has to write the file.
@@ -250,6 +263,15 @@ func doneWith(asker, writer model.Task, owners []fileOwner) string {
 		}
 	}
 	return writer.Cluster
+}
+
+func listsAny(t model.Task, files []string) bool {
+	for _, f := range files {
+		if listsFile(t, f) {
+			return true
+		}
+	}
+	return false
 }
 
 func listsFile(t model.Task, file string) bool {

@@ -41,7 +41,7 @@ type clusterState struct {
 	marks  map[string]store.SharedMark
 
 	sharedMu sync.Mutex // one look at the shared settings at a time
-	ownIssue string     // what this node could not do as the others do
+	ownIssue nodeIssue  // what this node could not do as the others do
 
 	checks atomic.Int64 // how many checks the others take, as last heard
 }
@@ -358,14 +358,14 @@ func (a *API) fitChecks(ctx context.Context) {
 
 // keepUp takes over newer settings and gets to know new nodes. A failure is logged once and shown on the page.
 func (a *API) keepUp(ctx context.Context) {
-	issue := ""
+	var issue nodeIssue
 	if err := errors.Join(a.takeShared(ctx), a.keepAcquainted(ctx)); err != nil && ctx.Err() == nil {
-		issue = err.Error()
+		issue = nodeIssue{text: err.Error(), away: notThere(err)}
 	}
 	a.cluster.saidMu.Lock()
 	defer a.cluster.saidMu.Unlock()
-	if issue != "" && issue != a.cluster.ownIssue {
-		log.Printf("agentflow: cluster: %s", issue)
+	if issue.text != "" && issue != a.cluster.ownIssue {
+		log.Printf("agentflow: cluster: %s", issue.text)
 	}
 	a.cluster.ownIssue = issue
 }
