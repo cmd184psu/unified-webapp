@@ -380,6 +380,7 @@ func (e *Engine) feedback(ctx context.Context, c *chain, rep *verify.VerifyRepor
 	if len(cmds) == 0 {
 		return nil, nil
 	}
+	e.startWithBuildCache(ctx, c.proj.Slug, home)
 	base, err := e.baselineFor(ctx, c, cmds, toolchains)
 	if err != nil {
 		return nil, err

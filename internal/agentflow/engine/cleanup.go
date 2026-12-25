@@ -73,6 +73,11 @@ func (e *Engine) afterReview(ctx context.Context, c *chain, last model.Stage) (b
 // by the review repair limit): commit and merge, or the cleanup pass first.
 func (e *Engine) proceedAfterReview(ctx context.Context, c *chain, last model.Stage) (bool, error) {
 	if c.task.IsResearch() {
+		if again, err := e.noteNeedsCorrection(ctx, c); err != nil {
+			return false, err
+		} else if again {
+			return true, e.fail(ctx, c, Failure{Kind: FailReview, Stage: last})
+		}
 		if err := e.markClaims(c); err != nil {
 			return false, err
 		}

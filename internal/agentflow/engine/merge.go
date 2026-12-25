@@ -137,6 +137,7 @@ func (m *merging) check(ctx context.Context, merged string) (StageResult, error)
 				return StageResult{}, err
 			}
 		}
+		m.e.keepBuildCache(ctx, m.c.proj, filepath.Join(m.e.StageDir(m.stage), "home"))
 		return mergeResult(OutcomePass, "merged "+merged, mergeReport{Kind: "merged", Commit: merged, Report: &rep})
 	}
 	if rerr := m.undo(ctx); rerr != nil {

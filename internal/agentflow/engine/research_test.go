@@ -9,6 +9,7 @@ import (
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 // The tool of the tests knows one address of any program.
@@ -70,11 +71,14 @@ func reviewOf(claims string) runner.Step {
 }
 
 // A question goes from the worker's note to the merge. The reviewer sees what stands at each place, and a
-// claim it does not believe is marked down in the note, not sent back.
+// claim it still does not believe after the note was corrected is marked down.
 func TestAQuestionEndsInANoteWithHonestMarks(t *testing.T) {
 	c, folder := newResearchRun(t)
 	c.fake.Script("worker", writeNote(priceNote))
 	c.fake.Script("reviewer", reviewOf(`{"line":3,"mark":"partial","why":"Only the first branch is shown."},{"line":4,"mark":"confirmed","why":"It says so."}`))
+	if err := c.st.UpdateSettings(t.Context(), "t", map[string]string{store.TuneNoteCorrections: "0"}); err != nil {
+		t.Fatal(err)
+	}
 	c.run()
 	c.waitComplete()
 
@@ -191,6 +195,33 @@ func TestALongAnswerLosesNoAddress(t *testing.T) {
 		if !strings.Contains(asked, part) {
 			t.Errorf("the reviewer does not see %q", part)
 		}
+	}
+}
+
+// A note with a claim the reviewer doubts goes back to its writer once, with the reason, so that the note itself gets
+// better and holds no remarks about itself.
+func TestADoubtedClaimIsCorrectedByItsWriter(t *testing.T) {
+	c, _ := newResearchRun(t)
+	better := strings.Replace(priceNote, "[confirmed] The price doubles above level 3.", "[partial] The price doubles above level 3; other levels are open.", 1)
+	c.fake.Script("worker", writeNote(priceNote), writeNote(better))
+	doubt := reviewOf(`{"line":3,"mark":"partial","why":"Only the first branch is shown."},{"line":4,"mark":"confirmed","why":"It says so."}`)
+	c.fake.Script("reviewer", doubt, doubt)
+	c.run()
+	c.waitComplete()
+	if note := c.mergedNote(); note != strings.TrimSpace(better) {
+		t.Errorf("note:\n%s", note)
+	}
+	told := c.fake.CallsFor("worker")
+	if len(told) != 2 {
+		t.Fatalf("%d workers were asked", len(told))
+	}
+	for _, want := range []string{"The price doubles above level 3.", "partial: Only the first branch is shown."} {
+		if !strings.Contains(told[1].Prompt, want) {
+			t.Errorf("the writer is not told %q", want)
+		}
+	}
+	if _, doubts, _ := strings.Cut(told[1].Prompt, doubtedHeading); strings.Contains(doubts, "- [confirmed] Level 0 is free.\n  ") {
+		t.Error("the writer is asked to correct a claim that holds")
 	}
 }
 

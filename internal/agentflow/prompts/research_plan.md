@@ -4,7 +4,8 @@ Some requirements ask to find something out, not to build something: how an exis
 
 For a research task, these rules go before rules 1 to 4:
 
-- `files_touched` is one file that ends in `.md`, such as `notes/prices.md`. It has no test.
+- `files_touched` is one file that ends in `.md`, such as `notes/prices.md`. It has no test, and no other task gets a test that reads the text of a note.
+- When the project already has a note on the subject, or a requirement asks to correct a note, that note is the file. Correcting it is research too: its worker looks the places up again. Two questions about the same note are two tasks, one after the other.
 - `prompt` asks one question that a careful reader can answer in a page. Split a wide question into several tasks. Say where to start looking, when a requirement tells.
 - `read` lists the folders or files outside the project that the task needs, with their full path. Any other task may also have `read`, when it needs to see something there.
 - In `tests`, leave out `file` and `name` for its requirement, and say in `cannot_test` that a note answers it.

@@ -1,0 +1,102 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+
+	"cmd184psu/unified-webapp/internal/agentflow/store"
+)
+
+// The checks of a project build the same things again and again. AF keeps what the last merged version built, and
+// every check starts with a copy of that. The copy shares its space on the disk with the original. Where a disk cannot
+// do that, a check starts with nothing. Only merged code adds to it: no task can put something into another's check.
+
+// buildCachesDir holds one build cache for each project, under the data directory.
+const buildCachesDir = "build-caches"
+
+// homeBuildCache is where Go keeps what it built, in the home folder of a check.
+var homeBuildCache = filepath.Join(".cache", "go-build")
+
+func (e *Engine) buildCache(project string) string {
+	return filepath.Join(e.deps.DataDir, buildCachesDir, project)
+}
+
+// startWithBuildCache gives the home folder of a check what the project's last merged version built.
+func (e *Engine) startWithBuildCache(ctx context.Context, project, home string) {
+	to := filepath.Join(home, homeBuildCache)
+	if isDir(to) {
+		return
+	}
+	e.buildCacheMu.Lock()
+	defer e.buildCacheMu.Unlock()
+	from := e.buildCache(project)
+	if !isDir(from) || os.MkdirAll(filepath.Dir(to), 0o700) != nil {
+		return
+	}
+	err := copySharing(ctx, from, to)
+	if err == nil {
+		err = forgetTestResults(to, e.deps.Clock().UnixNano())
+	}
+	if err != nil {
+		_, _ = removeCleanPath(to, nil)
+	}
+}
+
+// forgetTestResults has Go run every test again, as "go clean -testcache" does.
+func forgetTestResults(cache string, now int64) error {
+	return os.WriteFile(filepath.Join(cache, "testexpire.txt"), fmt.Appendf(nil, "%d\n", now), 0o600)
+}
+
+// keepBuildCache keeps what the checks of a merged version built. It is a help only, so a failure stops nothing.
+func (e *Engine) keepBuildCache(ctx context.Context, p store.Project, home string) {
+	from, to := filepath.Join(home, homeBuildCache), e.buildCache(p.Slug)
+	if !isDir(from) {
+		return
+	}
+	e.buildCacheMu.Lock()
+	defer e.buildCacheMu.Unlock()
+	if err := replaceSharing(ctx, from, to); err != nil {
+		log.Printf("agentflow: build cache of %s not kept: %v", p.Slug, err)
+	}
+}
+
+func replaceSharing(ctx context.Context, from, to string) error {
+	next := to + ".next"
+	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
+		return err
+	}
+	if _, err := removeCleanPath(next, nil); err != nil {
+		return err
+	}
+	if err := copySharing(ctx, from, next); err != nil {
+		_, _ = removeCleanPath(next, nil)
+		return err
+	}
+	if _, err := removeCleanPath(to, nil); err != nil {
+		return err
+	}
+	return os.Rename(next, to)
+}
+
+// copySharing copies a folder so that both share their space on the disk until one of them changes.
+func copySharing(ctx context.Context, from, to string) error {
+	args := []string{"-a", "--reflink=always", from, to}
+	if runtime.GOOS == "darwin" {
+		args = []string{"-Rcp", from, to}
+	}
+	out, err := exec.CommandContext(ctx, "cp", args...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("cp: %w: %s", err, clip(string(out), 200))
+	}
+	return nil
+}
+
+func isDir(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && fi.IsDir()
+}

@@ -27,13 +27,15 @@ const (
 	TuneLinesAround = "research_lines_around"
 	TuneLinesShown  = "research_lines_shown"
 	TuneOtherClaims = "research_other_claims"
-	TuneReaderRun   = "reviewer_command_minutes"
-	TuneCheckAgain  = "check_again"
-	TuneStepBack    = "check_step_back"
-	TuneTakeChecks  = "take_checks"
-	TuneProcessors  = "processors_most"
-	TuneMemoryFree  = "min_free_mem_gb"
-	TuneDiskBusy    = "disk_busy_most"
+	// TuneNoteCorrections is how often a note goes back to its writer because of claims its reviewer doubts.
+	TuneNoteCorrections = "research_corrections"
+	TuneReaderRun       = "reviewer_command_minutes"
+	TuneCheckAgain      = "check_again"
+	TuneStepBack        = "check_step_back"
+	TuneTakeChecks      = "take_checks"
+	TuneProcessors      = "processors_most"
+	TuneMemoryFree      = "min_free_mem_gb"
+	TuneDiskBusy        = "disk_busy_most"
 )
 
 // Tunables lists them in the order the settings page shows them.
@@ -52,6 +54,8 @@ var Tunables = []Tunable{
 		Help: "The most lines the work reviewer sees of one cited place, in a file or in a program. The rest is left out."},
 	{Key: TuneOtherClaims, Group: groupWork, Label: "Research: claims of other notes", Default: 60, Min: 0, Max: 1000,
 		Help: "The work reviewer of a note also sees what the notes beside it say about the same source, so that two notes do not contradict each other. This many claims at most."},
+	{Key: TuneNoteCorrections, Group: groupWork, Label: "Research: corrections of a note", Default: 1, Min: 0, Max: 5,
+		Help: "How many times a note goes back to its writer when the work reviewer doubts some of its claims. What is still doubted after that is marked as less sure, with the reason."},
 	{Key: TuneReaderRun, Group: groupWork, Label: "Minutes for one command of a work reviewer", Default: 3, Min: 1, Max: 60,
 		Help: "AF runs the project's checks before a review. A work reviewer that runs them all again only loses time, so its commands are stopped after this long. A single test fits in."},
 	{Key: TuneProcessors, Group: groupMac, Label: "Processors", Default: 75, Min: 5, Max: 100, Unit: "%",
