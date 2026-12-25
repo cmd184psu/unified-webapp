@@ -25,11 +25,11 @@ class ToolRow implements RowCtl<ResearchTool> {
 }
 
 /** PathRow edits one folder of a list. */
-class PathRow implements RowCtl<string> {
+export class PathRow implements RowCtl<string> {
   readonly el: HTMLInputElement;
 
-  constructor(field: string, path: string) {
-    this.el = textInput(field, path, { placeholder: '/full/path' });
+  constructor(field: string, path: string, example = '/full/path') {
+    this.el = textInput(field, path, { placeholder: example });
   }
 
   read(): string {
@@ -81,7 +81,7 @@ function noTool(): ResearchTool {
   return { name: '', use: '', show: '' };
 }
 
-function noPath(): string {
+export function noPath(): string {
   return '';
 }
 

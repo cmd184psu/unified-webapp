@@ -229,7 +229,7 @@ func (e *Engine) dockerSpec(ctx context.Context, p store.Project, name string, s
 // template plus this worktree, its trusted git dirs, and the project's
 // toolchains and feedback environment (AF-6). The worktree is read-only unless
 // the caller runs in a copy; caches go to the stage home.
-func (e *Engine) feedbackSpec(p store.Project, wt, admin, home string, toolchains []string) (sandbox.Spec, error) {
+func (e *Engine) feedbackSpec(ctx context.Context, p store.Project, wt, admin, home string, toolchains []string) (sandbox.Spec, error) {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return sandbox.Spec{}, err
 	}
@@ -238,7 +238,11 @@ func (e *Engine) feedbackSpec(p store.Project, wt, admin, home string, toolchain
 	s.PathDirs = slices.Clone(s.PathDirs)
 	s.ExtraROBinds = slices.Clone(s.ExtraROBinds)
 	s.HideDirs = slices.Concat(s.HideDirs, p.Research.Barred)
-	s.ReadDirs = p.Research.Read
+	places, err := e.localFiles(ctx, p, wt)
+	if err != nil {
+		return sandbox.Spec{}, err
+	}
+	s.ReadDirs = slices.Concat(p.Research.Read, places)
 	s.Worktree, s.ReadOnlyWorktree = wt, true
 	s.WorktreeGitDir = admin
 	s.Unsandboxed = p.Unsandboxed
@@ -309,7 +313,7 @@ func (e *Engine) probeFeedbackView(ctx context.Context, p store.Project, root st
 	if err != nil {
 		return err
 	}
-	spec, err := e.feedbackSpec(p, wt, admin, home, toolchains)
+	spec, err := e.feedbackSpec(ctx, p, wt, admin, home, toolchains)
 	if err != nil {
 		return err
 	}

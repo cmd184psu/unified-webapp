@@ -115,6 +115,8 @@ type ProjectView struct {
 	MaxRunningEfforts int `json:"max_running_efforts"`
 	// Research is what the project's research tasks may use (N11).
 	Research model.ResearchSetup `json:"research"`
+	// LocalFiles are files that are not in git and that every working copy gets a link to.
+	LocalFiles []string `json:"local_files"`
 	// ReviewDrySpell is the active effort's dry-spell warning, empty when there is none (FR7/D10).
 	ReviewDrySpell string               `json:"review_dry_spell,omitempty"`
 	Created        int64                `json:"created"`
@@ -143,14 +145,17 @@ func (a *API) projectView(ctx context.Context, p store.Project, attention []engi
 		Toolchains: p.Toolchains, FeedbackEnv: p.FeedbackEnv, RequiredFeedbackEnv: p.RequiredFeedbackEnv, WorkerEnv: p.WorkerEnv, VerifyInCopy: p.VerifyInCopy,
 		Sandbox: p.Sandbox, DockerImage: p.DockerImage, DockerNetwork: p.DockerNetwork, DockerMounts: p.DockerMounts, DockerSELinux: p.DockerSELinux,
 		BaseBranch: p.BaseBranch, ReleaseBranch: p.ReleaseBranch, PublishRemote: p.PublishRemote, KeepMergedBranches: p.KeepMergedBranches, Unsandboxed: p.Unsandboxed, AllowSameFamilyReview: p.AllowSameFamilyReview, MaxRunningEfforts: p.MaxRunningEfforts,
-		Research: p.Research,
-		Created:  p.Created.UnixMilli(), Updated: p.Updated.UnixMilli(),
+		Research: p.Research, LocalFiles: p.LocalFiles,
+		Created: p.Created.UnixMilli(), Updated: p.Updated.UnixMilli(),
 		RunState: a.deps.Engine.Runs().State(p.Slug), Remembered: model.RunStopped,
 		StopReason: a.deps.Engine.Runs().StopReason(p.Slug),
 		Progress:   map[string]int{}, Current: []WorkItem{},
 	}
 	if v.FeedbackCmds == nil {
 		v.FeedbackCmds = []string{}
+	}
+	if v.LocalFiles == nil {
+		v.LocalFiles = []string{}
 	}
 	if v.Limits == nil {
 		v.Limits = map[string]string{}
@@ -350,6 +355,7 @@ type projectBody struct {
 	AllowSameFamilyReview *bool                `json:"allow_same_family_review"`
 	MaxRunning            *int                 `json:"max_running_efforts"`
 	Research              *model.ResearchSetup `json:"research"`
+	LocalFiles            *[]string            `json:"local_files"`
 	// DefinitionOfDone is a list, or null to go back to the derived one.
 	DefinitionOfDone json.RawMessage `json:"definition_of_done"`
 	// RequiredFeedbackEnv lists feedback variables that must point to readable paths.
@@ -424,6 +430,9 @@ func (b projectBody) apply(p *store.Project) error {
 	}
 	if b.AllowSameFamilyReview != nil {
 		p.AllowSameFamilyReview = *b.AllowSameFamilyReview
+	}
+	if b.LocalFiles != nil {
+		p.LocalFiles = *b.LocalFiles
 	}
 	if b.Research != nil {
 		p.Research = *b.Research

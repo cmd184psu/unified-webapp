@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -57,7 +58,7 @@ func TestFeedbackSpecAppliesProjectSettings(t *testing.T) {
 	e := &Engine{deps: Deps{Sandbox: sandbox.Spec{Env: map[string]string{"GOPROXY": "off"}}}}
 	admin := filepath.Join(t.TempDir(), "repo", ".git", "worktrees", "w")
 	p := store.Project{Toolchains: []string{"dotnet"}, FeedbackEnv: map[string]string{"CIV3_PATH": "/civ3"}}
-	spec, err := e.feedbackSpec(p, t.TempDir(), admin, t.TempDir(), p.Toolchains)
+	spec, err := e.feedbackSpec(context.Background(), p, t.TempDir(), admin, t.TempDir(), p.Toolchains)
 	if err != nil {
 		t.Fatal(err)
 	}

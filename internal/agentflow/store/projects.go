@@ -81,6 +81,9 @@ type Project struct {
 	AllowSameFamilyReview bool
 	// Research is what the project lets its research tasks use, and the folders its tasks may not read.
 	Research model.ResearchSetup
+	// LocalFiles are files and folders in the project's folder that are not in git, such as large data. Every working
+	// copy gets a link to them, and no task can change them.
+	LocalFiles []string
 	// MaxRunningEfforts caps how many efforts of this project may run at once
 	// (AF-15); at least 1.
 	MaxRunningEfforts int
@@ -179,6 +182,9 @@ func (s *Store) validateProject(p Project) (resolved string, err error) {
 		return "", err
 	}
 	if err := validateResearch(p.Research); err != nil {
+		return "", err
+	}
+	if err := validateLocalFiles(p); err != nil {
 		return "", err
 	}
 	for k := range p.Limits {
@@ -366,6 +372,9 @@ func writeProjectBody(ctx context.Context, tx *sql.Tx, p Project) error {
 		return err
 	}
 	if err := writeResearch(ctx, tx, p); err != nil {
+		return err
+	}
+	if err := writeLocalFiles(ctx, tx, p); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM project_limits WHERE project = ?`, p.Slug); err != nil {
@@ -651,6 +660,9 @@ func loadProjects(ctx context.Context, q querier, slug string) ([]Project, error
 		}
 		out[i].Limits = lim
 		if out[i].Research, err = readResearch(ctx, q, out[i].Slug); err != nil {
+			return nil, err
+		}
+		if out[i].LocalFiles, err = readLocalFiles(ctx, q, out[i].Slug); err != nil {
 			return nil, err
 		}
 		prows, err := q.QueryContext(ctx, `SELECT name, version FROM project_plugins WHERE project = ? ORDER BY name`, out[i].Slug)

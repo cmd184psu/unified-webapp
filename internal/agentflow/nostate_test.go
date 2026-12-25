@@ -42,6 +42,7 @@ var stateWriters = map[string]string{
 	"engine/effort_prompt.go:planJSON":            "the plan so far, inside the planner's prompt",
 	"gitsvc/policy.go:DetectAndRevert":            "restores git's own MERGE_* files in the admin dir",
 	"gitsvc/guard.go:GuardFiles":                  "files-guard.json in the stage dir: the files a review must leave as they are",
+	"gitsvc/localfiles.go:ignoreLocally":          "git's own list of files that this clone ignores, in its admin dir",
 	"gitsvc/guard.go:writeKept":                   "puts back a file of the task worktree that a review changed or deleted",
 	"runner/opencode/run.go:installSandboxConfig": "copy of the frozen runner config in the stage home",
 	"runner/openaiapi/adapter.go:Run":             "session.json in the stage dir: the conversation a corrective follow-up continues",

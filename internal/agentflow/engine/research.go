@@ -164,7 +164,7 @@ func (r *toolReader) show(ctx context.Context, tool model.ResearchTool, file str
 
 // run starts one tool in the sandbox of a check: it can read, and write only to its own scratch folder.
 func (r *toolReader) run(ctx context.Context, tool model.ResearchTool, file, addresses string) (verify.CommandResult, error) {
-	spec, err := r.engine.feedbackSpec(r.chain.proj, r.chain.att.Worktree, r.admin, r.home, nil)
+	spec, err := r.engine.feedbackSpec(ctx, r.chain.proj, r.chain.att.Worktree, r.admin, r.home, nil)
 	if err != nil {
 		return verify.CommandResult{}, err
 	}

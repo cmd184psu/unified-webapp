@@ -176,11 +176,22 @@ test('edit: the slug is fixed, the save patches, and the project says who does w
   ok(t.log.includes('roles:p1'), 'the project says who does which job');
   await pick(t, '/r/moved');
   await settle();
-  eq(t.bodies.patch, { repo_path: '/r/moved', model_scope: 'local', base_branch: '', release_branch: '', max_running_efforts: 1, feedback_cmds: ['go vet ./...'], cleanup_enabled: false, plugins: [], toolchains: [], feedback_env: {}, verify_in_copy: false, allow_same_family_review: false, research: { tools: [], read: [], barred: [] } });
+  eq(t.bodies.patch, { repo_path: '/r/moved', model_scope: 'local', base_branch: '', release_branch: '', max_running_efforts: 1, feedback_cmds: ['go vet ./...'], cleanup_enabled: false, plugins: [], toolchains: [], feedback_env: {}, verify_in_copy: false, allow_same_family_review: false, research: { tools: [], read: [], barred: [] }, local_files: [] });
   eq(t.done, []);
   button(t.host, 'Done').click();
   await flush();
   eq(t.done, ['p1']);
+});
+
+test('edit: files that are not in git are listed, added and saved', async () => {
+  const t = harness({}, { project: view('p1', { local_files: ['assets'] }) });
+  await t.form.mount();
+  eq(byField(t.host, 'local_file').value, 'assets');
+  button(t.host, 'Add file or folder').click();
+  allByField(t.host, 'local_file')[1].value = ' data/big ';
+  button(t.host, 'Add file or folder').click();
+  await settle();
+  eq((t.bodies.patch as { local_files: string[] }).local_files, ['assets', 'data/big']);
 });
 
 test('unregister asks first, deletes, and shows the branch commands', async () => {

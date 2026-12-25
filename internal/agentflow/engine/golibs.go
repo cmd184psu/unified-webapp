@@ -29,7 +29,7 @@ var noConnectionTexts = []string{"dial tcp", "no such host", "connection refused
 // checkSpec is the sandbox for checks on the tree wt, with the Go libraries it names in reach. The text is
 // not empty when one of them cannot be had, which is a fault of the tree.
 func (e *Engine) checkSpec(ctx context.Context, p store.Project, wt, admin, home string, toolchains []string) (sandbox.Spec, string, error) {
-	spec, err := e.feedbackSpec(p, wt, admin, home, toolchains)
+	spec, err := e.feedbackSpec(ctx, p, wt, admin, home, toolchains)
 	if err != nil || p.Sandbox == "docker" || !e.fetchesGoLibraries(spec) {
 		return spec, "", err
 	}

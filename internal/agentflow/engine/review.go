@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -200,9 +201,13 @@ func (e *Engine) runReviewModelAs(ctx context.Context, role string, stage int64,
 			return runner.Result{}, fmt.Errorf("review runner config: %w", err)
 		}
 	}
+	places, err := e.localFiles(ctx, p, worktree)
+	if err != nil {
+		return runner.Result{}, err
+	}
 	req := runner.Request{
 		Role: role, Backend: be, Model: reviewer, Workdir: worktree, StageDir: dir,
-		PromptPath: promptPath, Message: promptMessage, Plugins: p.Plugins, Barred: p.Research.Barred, Read: p.Research.Read,
+		PromptPath: promptPath, Message: promptMessage, Plugins: p.Plugins, Barred: p.Research.Barred, Read: slices.Concat(p.Research.Read, places),
 		Job: runner.Job{Project: p.Slug, Task: task, Stage: stage},
 	}
 

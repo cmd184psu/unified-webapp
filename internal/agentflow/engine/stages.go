@@ -419,10 +419,14 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 	var lastSeen atomic.Int64 // when the model last said anything (H30)
 	lastSeen.Store(d.Clock().UnixNano())
 	defer e.pulse.forget(st.ID)
+	places, err := e.localFiles(ctx, proj, workdir)
+	if err != nil {
+		return fail(err)
+	}
 	req := runner.Request{
 		Role: st.Role, Backend: be, Model: st.Model, Family: familyIn(b.Models, st.Model),
 		Workdir: workdir, StageDir: dir, PromptPath: asked.path, Message: promptMessage, Plugins: proj.Plugins, Job: job, SessionID: session,
-		Barred: proj.Research.Barred, Read: proj.Research.Read,
+		Barred: proj.Research.Barred, Read: slices.Concat(proj.Research.Read, places),
 		OnEvent: func(ev runner.Event) {
 			lastSeen.Store(d.Clock().UnixNano())
 			e.pulse.beat(st.ID, d.Clock())

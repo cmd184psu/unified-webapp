@@ -11,7 +11,7 @@ import { defaultUnregisterDeps, unregister, unregisterBlock, type UnregisterDeps
 import { api, ApiError, type PluginPin, type ProjectInput, type ProjectPatch, type ProjectView } from './api.js';
 import { h, replace } from './dom.js';
 import { pickDirectory } from './dirpicker.js';
-import { ResearchSetupEditor } from './researchsetup.js';
+import { PathRow, ResearchSetupEditor, noPath } from './researchsetup.js';
 import { RoleList } from './rolelist.js';
 import { FormErrors, RowsEditor, button, checkbox, type ToggleEl, fieldRow, section, selectInput, textInput } from './forms.js';
 
@@ -100,6 +100,7 @@ export class ProjectForm {
   private env: RowsEditor<EnvRow>;
   private verifyInCopy: ToggleEl;
   private research: ResearchSetupEditor;
+  private localFiles: RowsEditor<string>;
   private sameFamilyReview: ToggleEl;
   /** Definition of done: the detected list, and the override rows once the project has or starts one. */
   private dodDetected: string[] = [];
@@ -132,6 +133,7 @@ export class ProjectForm {
     this.verifyInCopy = checkbox('verify_in_copy', p?.verify_in_copy ?? false);
     this.sameFamilyReview = checkbox('allow_same_family_review', p?.allow_same_family_review ?? false);
     this.research = new ResearchSetupEditor(p?.research, this.bump);
+    this.localFiles = new RowsEditor(localFileRow, p?.local_files ?? [], noPath, 'Add file or folder', this.bump);
     this.cmds = new RowsEditor<string>((c) => {
       const input = textInput('feedback_cmd', c, { placeholder: 'go test ./...' });
       const preview = h('code', { class: 'field-hint', attrs: { 'data-role': 'argv' } });
@@ -207,7 +209,7 @@ export class ProjectForm {
   /** patch is what an edit of an existing project sends. */
   private patch(): ProjectPatch {
     const { slug: _slug, ...fields } = this.body();
-    return { ...fields, ...this.dodPatch(), research: this.research.read() };
+    return { ...fields, ...this.dodPatch(), research: this.research.read(), local_files: this.localFiles.read().filter(Boolean) };
   }
 
   /** save creates or updates the project; a repo path that is not yet a repository offers git init (PJ1). */
@@ -336,6 +338,8 @@ export class ProjectForm {
           e.add('feedback_cmds', fieldRow('Feedback commands', this.cmds.el,
             'Run in the sandbox to verify each task, as a program and arguments, never through a shell. Blank: detected from go.mod, pyproject.toml or package.json')).el,
           p ? e.add('definition_of_done', fieldRow('Definition of done', this.dodHost, 'Applies to every task; need not be written as acceptance criteria')).el : null,
+          p ? e.add('local_files', fieldRow('Files that are not in git', this.localFiles.el,
+            'Files and folders of the project that git ignores but its programs need, such as large data. Every working copy gets a link to them; no task can change them')).el : null,
           p ? this.research.render(e) : null,
           e.add('plugins', fieldRow('Runner plugins', this.plugins.el,
             'Opt-in only: none are loaded unless listed here. Each is pinned to an exact version such as 1.2.3 (no latest, no ranges); listed plugins are fetched by the runner when a stage starts')).el,
@@ -356,4 +360,8 @@ export class ProjectForm {
 /** showProjectForm mounts the form into host. */
 export function showProjectForm(host: HTMLElement, mode: ProjectMode, done: (slug: string) => void): void {
   void new ProjectForm(host, defaultProjectDeps(), mode, done).mount();
+}
+
+function localFileRow(name: string): PathRow {
+  return new PathRow('local_file', name, 'assets');
 }

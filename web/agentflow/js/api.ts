@@ -186,6 +186,8 @@ export interface ProjectView {
   max_running_efforts?: number;
   /** What the project's research tasks may use (N11). */
   research?: ResearchSetup;
+  /** Files and folders of the project that are not in git; every working copy gets a link to them. */
+  local_files?: string[];
   created: number;
   updated: number;
   run_state: string;
@@ -251,6 +253,7 @@ export interface ProjectInput {
   release_branch?: string;
   max_running_efforts?: number;
   research?: ResearchSetup;
+  local_files?: string[];
 }
 
 /** ProjectPatch: definition_of_done replaces the detected list; null clears the override. */
