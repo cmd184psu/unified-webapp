@@ -177,3 +177,22 @@ func TestAProjectTakesItsOwnRolesAlong(t *testing.T) {
 		t.Error("the copy's own roles did not follow")
 	}
 }
+
+// A folder that research reads may be on one computer only. Work that needs no research goes elsewhere all the same.
+func TestABuildWithoutResearchGoesWhereItsSourcesAreNot(t *testing.T) {
+	a, b, _ := lenderAndHelper(t)
+	a.sql(`UPDATE projects SET research_json='{"read":["/only/on/the/mac"]}' WHERE slug='game'`)
+	a.lend("first", "1", b)
+	if read := b.project("game").Research.Read; len(read) != 0 {
+		t.Errorf("the copy names folders that are not there: %v", read)
+	}
+
+	b.sql("UPDATE efforts SET status='complete' WHERE title='first'")
+	e, err := a.api.deps.Store.CreateEffort(t.Context(), "t", "game", "second", false)
+	moveMust(t, err)
+	unplanned, _, err := a.api.transferRequirements(t.Context(), e)
+	moveMust(t, err)
+	if why := b.api.disposition(t.Context(), unplanned).Blocker; !strings.Contains(why, "/only/on/the/mac") {
+		t.Errorf("a build that may still need research: %q", why)
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,6 +48,7 @@ type moveRequirements struct {
 	Project, Base string
 	NeedsActive   bool
 	MacGUI        bool
+	Sources       []string `json:",omitempty"` // what its research reads outside the project
 }
 type moveDisposition struct {
 	Blocker    string `json:"blocker,omitempty"`
@@ -98,6 +100,7 @@ func macGUI(text string) bool {
 const (
 	blockNoProject = "register the paired project"
 	blockNoCommit  = "sync the pinned project base on the destination"
+	blockNoSource  = "the project's research reads a folder that is not there: "
 )
 
 var errProjectMissing = errors.New("the project is not there yet")
@@ -116,6 +119,9 @@ func (a *API) disposition(ctx context.Context, req moveRequirements) moveDisposi
 	}
 	if req.MacGUI && !a.macMoveHost() {
 		return moveDisposition{Blocker: "Mac-only verification requires a Mac execution host"}
+	}
+	if i := slices.IndexFunc(req.Sources, isMissing); i >= 0 {
+		return moveDisposition{Blocker: blockNoSource + req.Sources[i]}
 	}
 	if req.Base != "" {
 		if !objectID.MatchString(req.Base) {
@@ -161,6 +167,10 @@ func (a *API) transferRequirements(ctx context.Context, e model.Effort) (moveReq
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return need, "", err
 	}
+	// A build that is not planned yet may turn out to need research.
+	if len(q.Tasks) == 0 || slices.ContainsFunc(q.Tasks, model.TaskDef.IsResearch) {
+		need.Sources = p.Research.Read
+	}
 	for _, task := range q.Tasks {
 		b, _ := json.Marshal(task)
 		need.MacGUI = need.MacGUI || macGUI(string(b))
@@ -177,6 +187,9 @@ func (a *API) checkDestination(ctx context.Context, peer string, need moveRequir
 		case blockNoProject, blockNoCommit:
 			return errProjectMissing
 		case "finish or park the destination active effort", "Mac-only verification requires a Mac execution host":
+			return errors.New(out.Blocker)
+		}
+		if strings.HasPrefix(out.Blocker, blockNoSource) {
 			return errors.New(out.Blocker)
 		}
 		return errors.New("destination incompatible")

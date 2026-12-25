@@ -217,7 +217,8 @@ func (a *API) saveCopy(ctx context.Context, repo string, in projectCopy) error {
 	p := in.Project
 	p.RepoPath, p.BaseBranch, p.ReleaseBranch, p.PublishRemote = repo, in.Branch, "", "" // it is released at home
 	p.Research.Barred = slices.DeleteFunc(p.Research.Barred, isMissing)
-	p.LocalFiles = nil // they are not in git, so a copy does not have them
+	p.Research.Read = slices.DeleteFunc(p.Research.Read, isMissing) // a build that needs them does not come here
+	p.LocalFiles = nil                                              // they are not in git, so a copy does not have them
 	_, err := a.deps.Store.GetProject(ctx, p.Slug)
 	if errors.Is(err, store.ErrNotFound) {
 		err = a.deps.Store.CreateProject(ctx, "system", p)
