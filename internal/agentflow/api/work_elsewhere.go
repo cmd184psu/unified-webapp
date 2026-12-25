@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"cmd184psu/unified-webapp/internal/agentflow/engine"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 // WorkPage is everything the Projects page shows.
@@ -23,28 +24,47 @@ type WorkElsewhere struct {
 // workElsewhere asks the other nodes what they have under way. One that does not answer adds nothing.
 func (a *API) workElsewhere(ctx context.Context) ([]WorkElsewhere, error) {
 	out := []WorkElsewhere{}
+	nodes, err := a.nodesToAsk(ctx)
+	if err != nil {
+		return out, err
+	}
+	for _, n := range nodes {
+		if cards := a.askWork(ctx, n.peer.Name); len(cards) > 0 {
+			out = append(out, WorkElsewhere{Node: n.name, URL: n.peer.BaseURL, Cards: cards})
+		}
+	}
+	return out, nil
+}
+
+// askedNode is a node that a page asks what it is doing.
+type askedNode struct {
+	name string
+	peer store.Peer
+}
+
+// nodesToAsk are the other nodes, without the silent ones: a page would only wait for those.
+func (a *API) nodesToAsk(ctx context.Context) ([]askedNode, error) {
 	if !a.clusterOn(ctx) {
-		return out, nil
+		return nil, nil
 	}
 	view, err := a.nodesView(ctx)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
 	names, err := a.peersByNode(ctx)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
+	var out []askedNode
 	for _, n := range view.Nodes {
 		if n.Here || n.Silent || names[n.Name] == "" {
 			continue
 		}
 		peer, err := a.deps.Store.GetPeer(ctx, names[n.Name])
 		if err != nil {
-			return out, err
+			return nil, err
 		}
-		if cards := a.askWork(ctx, peer.Name); len(cards) > 0 {
-			out = append(out, WorkElsewhere{Node: n.Name, URL: peer.BaseURL, Cards: cards})
-		}
+		out = append(out, askedNode{name: n.Name, peer: peer})
 	}
 	return out, nil
 }

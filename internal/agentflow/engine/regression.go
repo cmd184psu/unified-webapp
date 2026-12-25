@@ -24,6 +24,9 @@ const goRegressionCheck = "go_regression"
 
 func (e *Engine) regressionCheck(ctx context.Context, c *chain, stage int64, base string, unchanged bool, set store.Settings, toolchains []string) verify.Check {
 	w, ok := c.workerOut()
+	if unchanged && w.Regression == nil {
+		return verify.Check{Name: goRegressionCheck, Pass: true, Details: []string{"nothing was changed, so there is nothing to prove; the work reviewer judges whether the task is met"}}
+	}
 	if !ok || w.Regression == nil {
 		return verify.Check{Name: goRegressionCheck, Details: []string{"runner-owned red/base and green/head proof requires a named Go test; worker supplied no regression selector"}}
 	}

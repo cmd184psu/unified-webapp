@@ -70,6 +70,8 @@ func TestVerificationContractLegacyHandoffProvesBaseAndHead(t *testing.T) {
 			OutcomePass, "failed on", false, 2},
 		{"already correct", `{"summary":"already correct","files_changed":[],"no_changes_reason":"the implementation and named test are already present","regression":{"file":"commerce_test.go","test":"TestDisorderBeakers"}}`,
 			OutcomePass, "passed on the unchanged tree (red/base inapplicable)", true, 1},
+		{"already correct, no test named", `{"summary":"already correct","files_changed":[],"no_changes_reason":"another task already wrote this change and its test"}`,
+			OutcomePass, "nothing was changed, so there is nothing to prove", true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
