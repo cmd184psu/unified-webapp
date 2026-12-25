@@ -230,7 +230,8 @@ var (
 		"internal/platform/config/",
 		"deploy/",
 	}
-	DefaultRiskyWords = []string{"migration", "promote", "auth", "key", "credential"}
+	// A bare "key" is not among them: almost every program has keys of maps and keys to press.
+	DefaultRiskyWords = []string{"migration", "promote", "auth", "credential", "credentials", "password", "API key", "API keys", "secret key", "private key"}
 )
 
 // limitKeys are the settings a project may override.

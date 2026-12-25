@@ -114,7 +114,7 @@ func TestAutoRiskSettingsDefaults(t *testing.T) {
 	if len(set.RiskyPaths) == 0 || set.RiskyPaths[0] != "internal/agentflow/store/migrate.go" {
 		t.Fatalf("risky_paths default = %v", set.RiskyPaths)
 	}
-	if len(set.RiskyWords) != 5 || set.RiskyWords[0] != "migration" {
+	if len(set.RiskyWords) != len(DefaultRiskyWords) || set.RiskyWords[0] != "migration" {
 		t.Fatalf("risky_words default = %v", set.RiskyWords)
 	}
 
@@ -125,7 +125,7 @@ func TestAutoRiskSettingsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if set.AutoRisk || len(set.RiskyPaths) != 0 || len(set.RiskyWords) != 5 {
+	if set.AutoRisk || len(set.RiskyPaths) != 0 || len(set.RiskyWords) != len(DefaultRiskyWords) {
 		t.Fatalf("saved settings = %+v", set)
 	}
 	if err := s.UpdateSettings(ctx, "tester", map[string]string{"auto_risk": "sometimes"}); err == nil {

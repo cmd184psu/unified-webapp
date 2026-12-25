@@ -60,6 +60,9 @@ func TestAutoRiskTitleWord(t *testing.T) {
 	if risky, reason := AutoRisk(model.TaskDef{Prompt: "Store the API key in settings"}, "", riskSettings()); !risky || !strings.Contains(reason, "key") {
 		t.Fatalf("a prompt naming a key must be risky, got %v %q", risky, reason)
 	}
+	if risky, reason := AutoRisk(model.TaskDef{Prompt: "Add `func find(st *State, key string)`, which finds a city by its key"}, "", riskSettings()); risky {
+		t.Fatalf("the key of a map is nothing risky, got %q", reason)
+	}
 }
 
 func TestAutoRiskOff(t *testing.T) {
