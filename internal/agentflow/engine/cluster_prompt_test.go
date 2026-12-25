@@ -50,6 +50,19 @@ func TestTheGroupRulesSayWhenAndHow(t *testing.T) {
 	}
 }
 
+// Emptying a function that is already there breaks what works, so everybody who has a say in the names is told not to.
+func TestTheGroupRulesKeepWhatIsAlreadyThere(t *testing.T) {
+	for _, name := range []string{prompts.GroupPlan, prompts.GroupSetup, prompts.GroupReview} {
+		text, err := prompts.Load(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(text, "already there keeps its body") {
+			t.Errorf("%s does not say what happens to a function that is already there", name)
+		}
+	}
+}
+
 // The planner hears about groups, with the owner's limit, unless they are switched off.
 func TestThePlannerIsToldAboutGroups(t *testing.T) {
 	f := newPlanFix(t, false)

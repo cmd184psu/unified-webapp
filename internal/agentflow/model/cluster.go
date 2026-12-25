@@ -7,9 +7,9 @@ import (
 )
 
 // A cluster is a group of files that only make sense together (C2). One task sets it up: it writes the group's
-// tests and, in every file, the agreed names with empty bodies (C6). The files are then written at the same time,
-// each by a task of its own, and their work is gathered on the cluster's own branch (C8). A last task closes the
-// group: the tests and one review of the whole, and one merge into the effort's branch (C9).
+// tests and, in every file, the agreed names, new ones with empty bodies (C6). The files are then written at the same
+// time, each by a task of its own, and their work is gathered on the cluster's own branch (C8). A last task closes
+// the group: the tests and one review of the whole, and one merge into the effort's branch (C9).
 
 // The parts a task can have in its cluster.
 const (
