@@ -13,8 +13,8 @@ import (
 )
 
 // A task that adds far more lines than the others of its effort is pointed out, to the work reviewer and on
-// the attention list. Its size comes from a git diff, which is too slow to repeat for every task each time
-// a page asks, so a size is remembered: for good once the attempt has ended, for a minute while it runs.
+// the attention list. Its size comes from a git diff, which is too slow for a page to wait for. So the engine
+// measures between its rounds (measureSizes), and a page shows what is known by then.
 
 const (
 	outlierLines   = 150 // a smaller task is never an outlier
@@ -116,10 +116,14 @@ func (e *Engine) middleSize(ctx context.Context, project string, effort int64, t
 	for _, t := range tasks {
 		sizes = append(sizes, e.addedLines(ctx, project, effort, t, atts[t.ID]))
 	}
+	return middleOf(sizes)
+}
+
+func middleOf(sizes []int) int {
 	if len(sizes) == 0 {
 		return 0
 	}
-	slices.Sort(sizes)
+	sizes = slices.Sorted(slices.Values(sizes))
 	n := len(sizes)
 	return (sizes[(n-1)/2] + sizes[n/2]) / 2
 }
@@ -128,16 +132,46 @@ func isOutlier(lines, middle int) bool {
 	return middle > 0 && lines >= outlierLines && lines > outlierTimes*middle
 }
 
-// sizeOutliers names the tasks of an effort that are outliers, each with what the owner is told about it.
-func (e *Engine) sizeOutliers(ctx context.Context, project string, effort int64, tasks []model.Task, atts map[int64][]model.Attempt) map[string]string {
-	middle := e.middleSize(ctx, project, effort, tasks, atts)
+// sizeOutliers names the tasks of an effort that are outliers, each with what the owner is told about it. It goes
+// by the sizes that are known and says nothing while one is missing.
+func (e *Engine) sizeOutliers(tasks []model.Task) map[string]string {
+	e.sizes.mu.Lock()
+	defer e.sizes.mu.Unlock()
+	var sizes []int
+	for _, t := range tasks {
+		known, ok := e.sizes.known[t.ID]
+		if !ok {
+			return nil
+		}
+		sizes = append(sizes, known.lines)
+	}
+	middle := middleOf(sizes)
 	out := map[string]string{}
 	for _, t := range tasks {
-		if lines := e.addedLines(ctx, project, effort, t, atts[t.ID]); isOutlier(lines, middle) {
+		if lines := e.sizes.known[t.ID].lines; isOutlier(lines, middle) {
 			out[t.Key] = fmt.Sprintf("%s %q is %d added lines, over 3x the median (%d)", t.Key, t.Title, lines, middle)
 		}
 	}
 	return out
+}
+
+// measureSizes brings the sizes of the tasks under way up to date.
+func (e *Engine) measureSizes(ctx context.Context) {
+	efforts, err := e.deps.Store.ListRunningEfforts(ctx)
+	if err != nil {
+		return
+	}
+	for _, ef := range efforts {
+		tasks, err := e.deps.Store.ListTasks(ctx, ef.ID)
+		if err != nil {
+			continue
+		}
+		atts, err := e.deps.Store.EffortAttempts(ctx, ef.ID)
+		if err != nil {
+			continue
+		}
+		e.middleSize(ctx, ef.Project, ef.ID, tasks, atts)
+	}
 }
 
 // sizeOutlierFigure tells the work reviewer that the task is an outlier and asks what could go; "" when it is none.

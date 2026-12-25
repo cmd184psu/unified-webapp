@@ -440,7 +440,7 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 		for _, message := range sharedFailures(tasks, status, attsByTask, stsByAttempt) {
 			add("stalled", "", message, time.Time{})
 		}
-		outliers := e.sizeOutliers(ctx, project, ef.ID, tasks, attsByTask)
+		outliers := e.sizeOutliers(tasks)
 		for _, t := range tasks {
 			if message := outliers[t.Key]; message != "" {
 				add("size_outlier", t.Key, message, time.Time{})

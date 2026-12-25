@@ -239,7 +239,7 @@ func New(d Deps) (*Engine, error) {
 	}
 	e := &Engine{deps: d, feedbackInputCheck: verify.CheckFeedbackInputs, handles: map[string]golane.Lane{}, holding: true, retryTimers: map[int64]*time.Timer{}, planWaiting: map[int64]string{}, look: make(chan struct{}, 1)}
 	e.room.e = e
-	e.tickHooks = append(e.tickHooks, e.maintainStageHomePressure)
+	e.tickHooks = append(e.tickHooks, e.maintainStageHomePressure, e.measureSizes)
 	e.runs = newRunControl(e)
 	e.tickHooks = append(e.tickHooks, func(ctx context.Context) { _ = e.AutoStartBacklog(ctx) })
 	e.disp = newDispatcher(e)

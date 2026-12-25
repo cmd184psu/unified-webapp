@@ -295,6 +295,15 @@ func TestAttentionSizeOutlier(t *testing.T) {
 
 	set, _ := st.EffectiveSettings(ctx, "proj")
 	lim := h.eng.limitsFor(set)
+	// A page never waits for a size to be measured.
+	if items, err := h.eng.effortAttention(ctx, "proj", ef, lim); err != nil || len(h.eng.sizes.known) != 0 {
+		t.Fatalf("a page measured the sizes: %v, %v, %v", h.eng.sizes.known, items, err)
+	}
+	atts, err := st.EffortAttempts(ctx, ef.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.eng.middleSize(ctx, "proj", ef.ID, tasks, atts)
 	items, err := h.eng.effortAttention(ctx, "proj", ef, lim)
 	if err != nil {
 		t.Fatal(err)
@@ -315,7 +324,7 @@ func TestAttentionSizeOutlier(t *testing.T) {
 		t.Fatalf("size_outlier attention item missing: %+v", items)
 	}
 
-	// Pages ask for the list all the time, so a size is not measured again until a minute has passed.
+	// A size is not measured again until a minute has passed.
 	sizedAttempts, err := h.st.ListAttempts(ctx, tasks[2].ID)
 	if err != nil {
 		t.Fatal(err)
