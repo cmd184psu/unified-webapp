@@ -80,12 +80,22 @@ func writeTestFile(t *testing.T, path, text string) {
 	}
 }
 
+// emptyStore is a new database in the folder data.
+func emptyStore(t *testing.T, data string) *store.Store {
+	t.Helper()
+	st, err := store.Open(filepath.Join(data, "agentflow.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return st
+}
+
 // libraryEngine has an empty library folder of the machine's and a data folder of its own.
 func libraryEngine(t *testing.T, proxy string) *Engine {
 	t.Helper()
 	data := t.TempDir()
-	writeTestFile(t, filepath.Join(data, "agentflow.db"), "")
-	return &Engine{deps: Deps{DataDir: data, GoProxy: proxy, Sandbox: sandbox.Spec{
+	return &Engine{deps: Deps{Store: emptyStore(t, data), DataDir: data, GoProxy: proxy, Sandbox: sandbox.Spec{
 		ExtraROBinds: []sandbox.Bind{{Src: t.TempDir(), Dst: sandbox.GoModules}},
 		Env:          map[string]string{"GOMODCACHE": sandbox.GoModules, "GOPROXY": "off"},
 	}}}

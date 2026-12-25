@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"cmd184psu/unified-webapp/internal/agentflow/model"
 )
 
 // CheckFeedbackPrefix starts the name of each feedback command's check.
@@ -108,7 +110,7 @@ func parseGo(kind, output, module string) []Failure {
 				fs = append(fs, Failure{Sig: kind + "|" + m[1] + "|FAIL", Dir: dir})
 			}
 			for _, t := range tests {
-				fs = append(fs, Failure{Sig: kind + "|" + m[1] + "|" + t, Dir: dir, Text: evidenceText(said[t])})
+				fs = append(fs, Failure{Sig: kind + "|" + m[1] + "|" + t, Dir: dir, File: testFileOf(dir, said[t]), Text: evidenceText(said[t])})
 			}
 			tests, cur = nil, ""
 			said = map[string][]string{}
@@ -118,6 +120,19 @@ func parseGo(kind, output, module string) []Failure {
 		}
 	}
 	return fs
+}
+
+// reTestLine is the place a failing test names itself: "loans_test.go:12: got 0".
+var reTestLine = regexp.MustCompile(`^(\S+_test\.go):\d+: `)
+
+// testFileOf is the file of a test that failed, empty when what it said names none.
+func testFileOf(dir string, said []string) string {
+	for _, line := range said {
+		if m := reTestLine.FindStringSubmatch(line); m != nil {
+			return path.Join(dir, path.Base(m[1]))
+		}
+	}
+	return ""
 }
 
 // evidenceText joins the lines a failing test printed, capped so one noisy test
@@ -172,16 +187,16 @@ func genericFailure(name string, r CommandResult) Failure {
 
 // touches reports whether the failure points at one of the touched files. An
 // entry covers itself and, as a directory, everything beneath it; "." covers
-// everything.
+// everything. A test also belongs to the file it tests. Its folder counts only while its file is not known.
 func (f Failure) touches(touched []string) bool {
 	for _, t := range touched {
 		t = path.Clean(filepath.ToSlash(t))
 		switch {
 		case t == ".":
 			return true
-		case f.File != "" && (f.File == t || strings.HasPrefix(f.File, t+"/")):
+		case f.File != "" && (f.File == t || strings.HasPrefix(f.File, t+"/") || model.IsOwnTest(f.File, t)):
 			return true
-		case f.Dir != "" && (path.Dir(t) == f.Dir || f.Dir == t || strings.HasPrefix(f.Dir, t+"/")):
+		case f.File == "" && f.Dir != "" && (path.Dir(t) == f.Dir || f.Dir == t || strings.HasPrefix(f.Dir, t+"/")):
 			return true
 		case f.File == "" && f.Dir == "" && f.Text != "" && strings.Contains(f.Text, t):
 			return true

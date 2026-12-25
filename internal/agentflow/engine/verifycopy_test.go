@@ -55,7 +55,7 @@ func TestFeedbackSpecAppliesProjectSettings(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".dotnet", "dotnet"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	e := &Engine{deps: Deps{Sandbox: sandbox.Spec{Env: map[string]string{"GOPROXY": "off"}}}}
+	e := &Engine{deps: Deps{Store: emptyStore(t, t.TempDir()), Sandbox: sandbox.Spec{Env: map[string]string{"GOPROXY": "off"}}}}
 	admin := filepath.Join(t.TempDir(), "repo", ".git", "worktrees", "w")
 	p := store.Project{Toolchains: []string{"dotnet"}, FeedbackEnv: map[string]string{"CIV3_PATH": "/civ3"}}
 	spec, err := e.feedbackSpec(context.Background(), p, t.TempDir(), admin, t.TempDir(), p.Toolchains)

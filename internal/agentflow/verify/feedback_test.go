@@ -535,3 +535,19 @@ func TestACheckEndsWhatItLeftRunning(t *testing.T) {
 	}
 	t.Fatal("a program still runs after the check that started it has ended")
 }
+
+// A test that failed before is the task's business when the task touches the test or the file it tests, not when
+// both only share a folder: such a task could not mend it.
+func TestAnOldFailureBelongsToItsFile(t *testing.T) {
+	out := "--- FAIL: TestScript (0.00s)\n    script_test.go:189: open script.txt: operation not permitted\nFAIL\nFAIL\texample.com/m/advisor\t0.1s\n"
+	res := CommandResult{Argv: Argv{"./check.sh", "test"}, ExitCode: 1, Output: out}
+	res.Failures = fingerprint(res, "example.com/m")
+	base := Baseline{Failures: res.Failures}
+	for file, mine := range map[string]bool{"advisor/science.go": false, "advisor/science_test.go": false, "advisor/script.go": true, "advisor/script_test.go": true, "advisor": true} {
+		var rep VerifyReport
+		Compare(&rep, []CommandResult{res}, base, []string{file})
+		if rep.Pass == mine {
+			t.Errorf("a task that touches %s: pass %v, %+v", file, rep.Pass, rep.Checks)
+		}
+	}
+}
