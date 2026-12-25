@@ -99,7 +99,7 @@ func (a *API) receiveIntroduce(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req nodeRequest
-	if !decodeBody(w, r, &req, false) {
+	if !decodeNode(w, r, &req) {
 		return
 	}
 	p, err := a.introduce(r.Context(), asking, req.Node)
@@ -140,7 +140,7 @@ func (a *API) receiveInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req nodeRequest
-	if !decodeBody(w, r, &req, false) {
+	if !decodeNode(w, r, &req) {
 		return
 	}
 	set, err := a.deps.Store.GetSettings(r.Context())

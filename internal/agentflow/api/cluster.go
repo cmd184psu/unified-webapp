@@ -142,7 +142,7 @@ func (a *API) receiveCluster(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var said clusterMessage
-	if !decodeBody(w, r, &said, false) {
+	if !decodeNode(w, r, &said) {
 		return
 	}
 	answer, err := a.clusterMessage(r.Context())

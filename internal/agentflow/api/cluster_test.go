@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -302,4 +303,17 @@ func TestALongStopClosesTheHomesUntilTheOthersWereHeard(t *testing.T) {
 		t.Fatalf("after a long stop box uses %q", got)
 	}
 	box.until("home-2", box, mac)
+}
+
+// While the nodes are updated one after the other, a newer one may say something an older one does not know.
+func TestANewerNodeIsUnderstood(t *testing.T) {
+	a, b := newClusterNode(t, "mac", "10"), newClusterNode(t, "box", "5")
+	pairNodes(t, a, b)
+	said, err := a.api.clusterMessage(t.Context())
+	moveMust(t, err)
+	raw, err := json.Marshal(said)
+	moveMust(t, err)
+	newer := strings.Replace(string(raw), "{", `{"something_new":1,`, 1)
+	var answer map[string]any
+	moveMust(t, a.api.moveCall(t.Context(), "box", "cluster", json.RawMessage(newer), &answer))
 }

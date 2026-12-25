@@ -115,7 +115,7 @@ func (a *API) receiveCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var order engine.AwayCheck
-	if !decodeBody(w, r, &order, false) {
+	if !decodeNode(w, r, &order) {
 		return
 	}
 	if !objectID.MatchString(order.Commit) {
@@ -154,7 +154,7 @@ func (a *API) sendCheckResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var ask checkAnswer
-	if !decodeBody(w, r, &ask, false) {
+	if !decodeNode(w, r, &ask) {
 		return
 	}
 	writeJSON(w, http.StatusOK, a.checks.ask(ask.ID, peer))

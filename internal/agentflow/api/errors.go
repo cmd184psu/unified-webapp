@@ -45,6 +45,16 @@ func badRequest(w http.ResponseWriter, field, msg string) {
 func decodeBody(w http.ResponseWriter, r *http.Request, v any, optional bool) bool {
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
+	return decodeOne(w, dec, v, optional)
+}
+
+// decodeNode reads what another node says. It may be a newer version that says more than this one knows, so unknown
+// fields are passed over.
+func decodeNode(w http.ResponseWriter, r *http.Request, v any) bool {
+	return decodeOne(w, json.NewDecoder(r.Body), v, false)
+}
+
+func decodeOne(w http.ResponseWriter, dec *json.Decoder, v any, optional bool) bool {
 	err := dec.Decode(v)
 	if err == nil {
 		if _, more := dec.Token(); more != io.EOF {

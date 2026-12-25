@@ -104,7 +104,7 @@ func (a *API) receiveProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in projectCopy
-	if !decodeBody(w, r, &in, false) {
+	if !decodeNode(w, r, &in) {
 		return
 	}
 	if !objectID.MatchString(in.Commit) {
