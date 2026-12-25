@@ -58,6 +58,8 @@ func (a *API) registerCluster(mux muxer) {
 	mux.HandleFunc("POST /api/peer/shared", a.receiveShared)
 	mux.HandleFunc("POST /api/peer/project", a.receiveProject)
 	mux.HandleFunc("GET /api/peer/projects/{slug}/history", a.sendHistory)
+	mux.HandleFunc("POST /api/peer/checks", a.receiveCheck)
+	mux.HandleFunc("POST /api/peer/checks/result", a.sendCheckResult)
 	a.registerAcquaint(mux)
 }
 

@@ -16,7 +16,6 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/api"
@@ -158,7 +157,7 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 
 	// The engine exists before the API, so the event hooks reach it through a
 	// pointer set once the API is built (D3). A notice before then is dropped.
-	var events atomic.Pointer[api.API]
+	var later laterAPI
 	eng, err := engine.New(engine.Deps{
 		Store:                          st,
 		Host:                           host,
@@ -174,16 +173,9 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		Tracker:                        tracker,
 		Containers:                     containers,
 		DockerProxy:                    os.Getenv("AGENTFLOW_DOCKER_PROXY"),
-		PublishRun: func(ev engine.RunEvent) {
-			if a := events.Load(); a != nil {
-				a.PublishRun(ev)
-			}
-		},
-		Kick: func() {
-			if a := events.Load(); a != nil {
-				a.Notify()
-			}
-		},
+		PublishRun:                     later.publishRun,
+		Kick:                           later.notify,
+		CheckAway:                      later.checkAway,
 		// Prompt, Verify and Merge stay nil: the engine's defaults already
 		// delegate effort stages to EffortPrompt, append the worker context
 		// and the reviewer's evidence, and run the built-in verify and merge
@@ -251,7 +243,7 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		SeatManager:                 seatMgr,
 	})
 	a.Register(mux)
-	events.Store(a)
+	later.Store(a)
 	a.ResumeAfterRestart(context.Background())
 	mux.Handle("/", static.NewHandler(cfg.StaticDir))
 
