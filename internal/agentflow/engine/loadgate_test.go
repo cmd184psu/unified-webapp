@@ -26,9 +26,9 @@ func TestTheOwnersLimits(t *testing.T) {
 		{"calm", func(*computer.Use) {}, 100, ""},
 		{"processors at the limit", func(u *computer.Use) { u.Processors = 75 }, 100, ""},
 		{"processors", func(u *computer.Use) { u.Processors = 82.4 }, 100, "82% of the processors are in use, and the limit is 75%."},
-		{"memory", func(u *computer.Use) { u.MemoryFree = 3*gib - 1 }, 100, "3.0 GB of memory are free, and 3 GB stay free."},
+		{"memory", func(u *computer.Use) { u.MemoryFree = 3*gib - 1 }, 100, "3.0 GB of memory are free. AF starts nothing new below 3 GB."},
 		{"disk", func(u *computer.Use) { u.Disk = 90 }, 100, "The disks are busy 90% of the time, and the limit is 60%."},
-		{"disk space", func(*computer.Use) {}, 19, "19 GB of disk space are free, and 20 GB stay free."},
+		{"disk space", func(*computer.Use) {}, 19.6, "19.6 GB of disk space are free. AF starts nothing new below 20 GB."},
 		{"nothing could be measured", func(u *computer.Use) { *u = (*computer.Meter)(nil).Now() }, 100, ""},
 	}
 	for _, c := range cases {

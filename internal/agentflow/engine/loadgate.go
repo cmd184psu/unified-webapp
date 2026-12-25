@@ -58,13 +58,13 @@ func whyBusy(set store.Settings, use computer.Use, freeDiskGB float64) string {
 		return fmt.Sprintf("%.0f%% of the processors are in use, and the limit is %d%%.", use.Processors, most)
 	}
 	if shortOfMemory(set, use, 0) {
-		return fmt.Sprintf("%.1f GB of memory are free, and %d GB stay free.", float64(use.MemoryFree)/gib, set.Tuned(store.TuneMemoryFree))
+		return fmt.Sprintf("%.1f GB of memory are free. AF starts nothing new below %d GB.", float64(use.MemoryFree)/gib, set.Tuned(store.TuneMemoryFree))
 	}
 	if most := set.Tuned(store.TuneDiskBusy); use.Disk > float64(most) {
 		return fmt.Sprintf("The disks are busy %.0f%% of the time, and the limit is %d%%.", use.Disk, most)
 	}
 	if freeDiskGB < float64(set.MinFreeSpaceGB) {
-		return fmt.Sprintf("%.0f GB of disk space are free, and %d GB stay free.", freeDiskGB, set.MinFreeSpaceGB)
+		return fmt.Sprintf("%.1f GB of disk space are free. AF starts nothing new below %d GB.", freeDiskGB, set.MinFreeSpaceGB)
 	}
 	return ""
 }
