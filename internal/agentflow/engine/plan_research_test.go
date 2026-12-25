@@ -139,3 +139,23 @@ func TestWorkOnAnAnswerFollowsTheNote(t *testing.T) {
 		}
 	}
 }
+
+// A task that the final check makes builds on the plan's answers like any other. Only the correction of a note itself
+// does not wait for that note.
+func TestAGapTaskBuildsOnTheNotes(t *testing.T) {
+	ok := []string{"it is done"}
+	c := newChainRun(t, nil, []model.TaskDef{
+		{Key: "Q1", Phase: "P", Title: "How are prices worked out?", Prompt: "p", Acceptance: ok, FilesTouched: []string{"notes/prices.md"}, Kind: model.KindResearch},
+		{Key: "T1", Phase: "P", Title: "Set up", Prompt: "p", Acceptance: ok, FilesTouched: []string{"a.txt"}}})
+	ch := c.askerChain(t)
+	defs := c.eng.gapTasks(t.Context(), ch.proj, ch.eff, "A", 1, []schema.Gap{
+		{Requirement: "R1", Problem: "p", Fix: "f", Files: []string{"a.txt"}},
+		{Requirement: "R2", Problem: "p", Fix: "f", Files: []string{"b.txt"}},
+		{Requirement: "R3", Problem: "p", Fix: "f", Files: []string{"notes/prices.md"}},
+	})
+	for i, want := range []string{"Q1", "A1-1,Q1", "A1-2"} {
+		if got := strings.Join(defs[i].DependsOn, ","); got != want {
+			t.Errorf("%s waits for %q, want %q", defs[i].Key, got, want)
+		}
+	}
+}

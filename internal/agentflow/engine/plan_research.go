@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -176,6 +177,18 @@ func askAgain(defs []model.TaskDef, tasks []model.Task) {
 		for _, t := range tasks {
 			if t.IsResearch() && t.FilesTouched[0] == defs[i].FilesTouched[0] {
 				defs[i].Kind, defs[i].Read = t.Kind, t.Read
+			}
+		}
+	}
+}
+
+// buildOnAnswers makes tasks that come after the plan wait for its questions, so that they are told about the notes
+// (N39). A task that corrects a note does not wait for it.
+func buildOnAnswers(defs []model.TaskDef, tasks []model.Task) {
+	for i := range defs {
+		for _, t := range tasks {
+			if t.IsResearch() && !slices.Contains(defs[i].FilesTouched, t.FilesTouched[0]) {
+				defs[i].DependsOn = append(defs[i].DependsOn, t.Key)
 			}
 		}
 	}

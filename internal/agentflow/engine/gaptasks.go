@@ -25,6 +25,7 @@ func (e *Engine) gapTasks(ctx context.Context, p store.Project, ef model.Effort,
 	}
 	if tasks, err := e.deps.Store.ListTasks(ctx, ef.ID); err == nil {
 		askAgain(defs, tasks)
+		buildOnAnswers(defs, tasks)
 	}
 	return e.AutoRiskTasks(ctx, defs)
 }
