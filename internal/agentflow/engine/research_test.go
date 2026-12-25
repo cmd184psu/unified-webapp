@@ -104,6 +104,33 @@ func TestAQuestionEndsInANoteWithHonestMarks(t *testing.T) {
 	}
 }
 
+// The reviewer also sees what the notes beside this one say about the same source, so that two notes do not
+// contradict each other.
+func TestTheReviewerSeesWhatOtherNotesSayAboutTheSource(t *testing.T) {
+	c, _ := newResearchRun(t)
+	if err := os.Mkdir(filepath.Join(c.repo, "notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(c.repo, "notes", "fees.md"), "# Fees\n\nAn introduction.\n\n- [CONFIRMED] The price triples above level 3. {/somewhere/demo:0x20}\n")
+	writeFile(t, filepath.Join(c.repo, "notes", "weather.md"), "- [confirmed] It rains on Sundays. {weather.txt:1}\n")
+	gitT(t, c.repo, "add", "notes")
+	gitT(t, c.repo, "commit", "-q", "-m", "two notes")
+	c.fake.Script("worker", writeNote(priceNote))
+	c.fake.Script("reviewer", reviewOf(`{"line":3,"mark":"confirmed","why":"Yes."},{"line":4,"mark":"confirmed","why":"Yes."}`))
+	c.run()
+	c.waitComplete()
+	asked := c.fake.CallsFor("reviewer")[0].Prompt
+	_, others, _ := strings.Cut(asked, "## Other notes")
+	if !strings.Contains(others, "### fees.md") || !strings.Contains(others, "- [confirmed] The price triples above level 3.") {
+		t.Errorf("the reviewer does not see the other note: %q", others)
+	}
+	for _, not := range []string{"rains", "An introduction", "doubles"} {
+		if strings.Contains(others, not) {
+			t.Errorf("the reviewer gets %q, which does not help", not)
+		}
+	}
+}
+
 // A place that does not exist goes back to the worker, before any reviewer reads the note.
 func TestAPlaceThatDoesNotExistGoesBackToTheWorker(t *testing.T) {
 	c, _ := newResearchRun(t)

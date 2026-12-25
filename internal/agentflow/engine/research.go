@@ -225,6 +225,15 @@ func (e *Engine) addNoteParts(ctx context.Context, p *taskPrompt) error {
 		return err
 	}
 	fmt.Fprintf(p, "\n## The note (%s)\n\n%s\n\n## Evidence\n\n%s", p.task.FilesTouched[0], numbered(string(note)), evidence)
+	set, err := e.deps.Store.GetSettings(ctx)
+	if err != nil {
+		return err
+	}
+	others, err := otherNotes(filepath.Join(p.att.Worktree, filepath.FromSlash(p.task.FilesTouched[0])), string(note), set.Tuned(store.TuneOtherClaims))
+	if err != nil || others == "" {
+		return err
+	}
+	fmt.Fprintf(p, "\n\n## Other notes\n%s", others)
 	return nil
 }
 

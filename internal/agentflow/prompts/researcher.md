@@ -21,7 +21,8 @@ You can only read there. Do not look anywhere else on this computer. Put scratch
 1. Start with the place the question names. Read the source itself; do not answer from memory or from what is usual.
 2. Follow only what the question needs. Stop when it is answered.
 3. Read each place yourself before you cite it. AF opens every place you cite, and a reviewer compares it with your claim.
-4. If something cannot be found, say so and say what you tried. That is a good answer; a guess that sounds sure is not.
+4. Look at the other notes in the folder of your note, if there are any. Use the same words for the same things. Where your finding and such a note cannot both be true, read the places of both again, write what the source shows, and name the wrong statement in your summary.
+5. If something cannot be found, say so and say what you tried. That is a good answer; a guess that sounds sure is not.
 
 ## The note
 

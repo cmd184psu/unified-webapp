@@ -4,6 +4,7 @@ package research
 
 import (
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -144,4 +145,22 @@ func Lower(note string, line int, mark, why string) (string, bool) {
 	lines[line-1] = lines[line-1][:start+1] + mark + lines[line-1][end:]
 	reason := indent + "  - Review: " + strings.Join(strings.Fields(why), " ")
 	return strings.Join(slices.Insert(lines, line, reason), "\n"), true
+}
+
+// SameSource reports whether two notes cite a place in the same file or program.
+func SameSource(a, b []Claim) bool {
+	sources := map[string]bool{}
+	for _, claim := range a {
+		for _, place := range claim.Places {
+			sources[path.Base(place.Source)] = true
+		}
+	}
+	for _, claim := range b {
+		for _, place := range claim.Places {
+			if sources[path.Base(place.Source)] {
+				return true
+			}
+		}
+	}
+	return false
 }

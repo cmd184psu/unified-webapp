@@ -25,6 +25,7 @@ const (
 	TuneGroupFiles  = "group_files"
 	TuneLinesAround = "research_lines_around"
 	TuneLinesShown  = "research_lines_shown"
+	TuneOtherClaims = "research_other_claims"
 )
 
 // Tunables lists them in the order the settings page shows them.
@@ -39,6 +40,8 @@ var Tunables = []Tunable{
 		Help: "A research note says for each claim which lines of a file it was read in. The work reviewer sees those lines and this many before and after them."},
 	{Key: TuneLinesShown, Group: groupWork, Label: "Research: most lines of one place", Default: 80, Min: 5, Max: 1000,
 		Help: "The most lines the work reviewer sees of one cited place, in a file or in a program. The rest is left out."},
+	{Key: TuneOtherClaims, Group: groupWork, Label: "Research: claims of other notes", Default: 60, Min: 0, Max: 1000,
+		Help: "The work reviewer of a note also sees what the notes beside it say about the same source, so that two notes do not contradict each other. This many claims at most."},
 	{Key: TuneUsageCheck, Group: groupAccounts, Label: "Minutes between checks of a used-up account", Default: 15, Min: 1, Max: 1440,
 		Help: "While an account is used up, AF asks it something tiny this often and carries on as soon as it answers."},
 }

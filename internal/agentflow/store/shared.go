@@ -34,7 +34,7 @@ var sharedSettings = []string{
 	"context_floor_tokens", newProjectBranchKey, "cleanup_after_merge", buildViewKey, "notify_url", "botchat_url",
 	"botchat_mode", jobPerAccountLimitKey, homeAccountsKey, openingLinesKey, roleSourcesKey, RemovedNodesKey, saveCriticFindingsKey,
 	"peer_poll_seconds", "node_silence", "home_grace", "home_release", "delegation_timeout_minutes",
-	TuneFollowUps, TuneJudgments, TuneUsageCheck, TuneGroupFiles, TuneLinesAround, TuneLinesShown,
+	TuneFollowUps, TuneJudgments, TuneUsageCheck, TuneGroupFiles, TuneLinesAround, TuneLinesShown, TuneOtherClaims,
 	"coordinator_check_minutes", "coordinator_runs_per_day", "coordinator_timeout", "coordinator_actions_per_run",
 }
 

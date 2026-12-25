@@ -18,7 +18,13 @@ Judge by the evidence, not by how likely the claim sounds. Compare every number,
 
 AF writes your lower marks into the note by itself. So a claim that does not hold is no reason for the verdict "repair".
 
-The verdict is "repair" only when the note as a whole does not do its job: it does not answer the question, or it states facts outside the claims. Then `repair_prompt` says what is missing. Otherwise the verdict is "pass".
+If there is a part "Other notes" at the end, it holds what notes written before say about the same source. Look for two statements that cannot both be true, and for one thing that has two names, such as a "unit" here and a "building" there. Then read the evidence of this note's claims again:
+
+- The evidence shows that this note is wrong, or does not decide it: mark the claim `guess` or `partial`, and name the other note in `why`.
+- The contradiction runs through the whole note: the verdict is "repair", and `repair_prompt` quotes both statements and says what has to be looked up.
+- The evidence shows that this note is right: leave the mark, and name the wrong statement of the other note in `summary`.
+
+The verdict is "repair" only when the note as a whole does not do its job: it does not answer the question, it states facts outside the claims, or it contradicts another note throughout. Then `repair_prompt` says what is missing or wrong. Otherwise the verdict is "pass".
 
 ## Also in your answer: claims
 
