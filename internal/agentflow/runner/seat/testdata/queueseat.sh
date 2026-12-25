@@ -106,6 +106,8 @@ while read -r line; do
   case "$line" in
   "do this task:"*|"can you do this task?"*|"please take a look at"*|"could you work through"*|"have a go at"*|"check your queue"*)
     echo "reading the queue"
+    # A real seat shows its working sign from the start, so it stands there before the result does.
+    case "$QSEAT_MODE" in wrapping|checks) echo "agent working..." ;; esac
     result=$(sed -n 's/.*write the file `\(.*RESULT\.json\)`.*/\1/p' "$task" | head -1)
     word=$(sed -n 's/.*Check word: `\([^`]*\)`.*/\1/p' "$task" | head -1)
     if [ "$QSEAT_MODE" = question ]; then
@@ -120,11 +122,11 @@ while read -r line; do
     fi
     if [ "$QSEAT_MODE" = wrapping ]; then
       # The result is written but the turn is not over: the working sign stays up for a moment.
-      echo "agent working..."; sleep 1; printf '\f'; echo "owner seat idle"
+      sleep 1; printf '\f'; echo "owner seat idle"
     fi
     if [ "$QSEAT_MODE" = checks ]; then
       # The seat reads its result once more in the same turn, and corrects it.
-      echo "agent working..."; sleep 1
+      sleep 1
       if [ -e "$result" ]; then printf '{"status":"done","summary":"looked over once more","files_changed":["a.go"],"end_marker":"%s"}' "$word" > "$result"
       else touch "$result.searched-for"; fi
       printf '\f'; echo "owner seat idle"
