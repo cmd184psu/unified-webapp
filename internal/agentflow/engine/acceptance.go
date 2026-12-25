@@ -181,13 +181,19 @@ func (e *Engine) finalCheckStages(ctx context.Context, effort int64) ([]model.St
 	return stages, nil
 }
 
-// startFinalCheck turns planned tests that are missing into tasks, and asks a model when there are none.
+// startFinalCheck turns what code finds missing into tasks, and asks a model when there is nothing: tests the plan
+// names, and tests the documents name.
 func (e *Engine) startFinalCheck(ctx context.Context, c finalCheck) error {
 	if c.round < c.limit {
 		gaps, err := e.missingTestGaps(ctx, c.proj, c.ef.ID)
 		if err != nil {
 			return err
 		}
+		cited, err := e.citedTestGaps(ctx, c)
+		if err != nil {
+			return err
+		}
+		gaps = append(gaps, cited...)
 		if len(gaps) > 0 {
 			after, err := e.eventFloor(ctx, c.ef.ID, eventAcceptanceFound)
 			if err != nil {
