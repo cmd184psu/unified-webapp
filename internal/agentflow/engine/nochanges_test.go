@@ -1,11 +1,13 @@
 package engine
 
 import (
+	"context"
 	"strings"
 	"testing"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
+	"cmd184psu/unified-webapp/internal/agentflow/verify"
 )
 
 const workerNoChanges = `{"summary":"already done","files_changed":[],"learnings":[],"no_changes_reason":"T1 helper F in lib.go already has the tests"}`
@@ -110,5 +112,32 @@ func TestNoChanges_ReasonWithChangesIsNormal(t *testing.T) {
 	}
 	if _, ok := c.event("attempt", c.attempts(0)[0].ID, "attempt.no_changes"); ok {
 		t.Fatal("no_changes event recorded for an attempt that changed files")
+	}
+}
+
+// The project's checks do not run again on code that did not change, unless they found a fault in the task's files before.
+func TestNoChanges_ChecksAreNotRepeated(t *testing.T) {
+	c := newChainRun(t, []string{"sh check.sh"}, noChangesDefs())
+	c.fake.Script("worker", runner.Step{Reply: workerNoChanges}, runner.Step{Reply: workerOK, Edit: writeWork})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass}, runner.Step{Reply: reviewPass})
+	c.run()
+	c.waitComplete()
+	for i, want := range []bool{false, true} {
+		stages, err := c.st.ListAttemptStages(context.Background(), c.attempts(i)[0].ID)
+		if err != nil || len(stages) < 2 || stages[1].Role != "verify" {
+			t.Fatalf("stages = %+v (%v)", stages, err)
+		}
+		if got := strings.Contains(string(stages[1].Parsed), verify.CheckFeedbackPrefix); got != want {
+			t.Errorf("task %d: the checks ran = %v, want %v: %s", i+1, got, want, stages[1].Parsed)
+		}
+	}
+
+	ch := &chain{eff: model.Effort{ID: c.effort}, task: model.Task{TaskDef: model.TaskDef{FilesTouched: []string{"web/page.js"}}}}
+	faulty := verify.Baseline{Commit: "abc", Failures: []verify.Failure{{Sig: "check|FAIL web/page.js", Text: "FAIL web/page.js"}}}
+	if err := c.eng.saveBaseline(context.Background(), c.effort, faulty); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := c.eng.checkedBefore(context.Background(), ch, true); err != nil || done {
+		t.Errorf("a fault that was there before is taken for settled (%v)", err)
 	}
 }

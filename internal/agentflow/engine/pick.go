@@ -56,19 +56,16 @@ func pickWorker(v *view, p store.Project, cands []store.Candidate, avoid map[str
 		}
 		return Pick{Backend: c.Backend, Model: c.Model}, ""
 	}
-	if len(avoid) > 0 || maxTier > 0 {
-		ever := false
-		for _, c := range cands {
-			if avoid[c.Model] == 0 && tierOK(c) && skipReason(v, p, c, false) == "" && skipExecution(c) == "" {
-				ever = true
-			}
+	for _, c := range cands {
+		if avoid[c.Model] == 0 && tierOK(c) && skipReason(v, p, c, false) == "" && skipExecution(c) == "" {
+			return Pick{}, noneFree("worker", reasons)
 		}
-		if !ever { // nothing better could ever serve: relax the escalation first, then the avoidance
-			if maxTier > 0 {
-				return pickWorker(v, p, cands, avoid, 0, required)
-			}
-			return pickWorker(v, p, cands, nil, 0, required)
-		}
+	}
+	switch { // nothing better could ever serve: relax the escalation first, then the avoidance
+	case maxTier > 0:
+		return pickWorker(v, p, cands, avoid, 0, required)
+	case len(avoid) > 0:
+		return pickWorker(v, p, cands, nil, 0, required)
 	}
 	return Pick{}, noEligible("worker", reasons)
 }
@@ -136,14 +133,18 @@ func (e *Engine) pickBackend(ctx context.Context, role string, t model.Task, p s
 		return Pick{}, "", err
 	}
 	var reasons []string
+	word := noEligible
 	for _, c := range v.candidates(role, p.Slug) {
 		why := skipReason(v, p, c, true)
 		if why == "" {
 			return Pick{Backend: c.Backend, Model: c.Model}, "", nil
 		}
+		if skipReason(v, p, c, false) == "" {
+			word = noneFree
+		}
 		reasons = append(reasons, why)
 	}
-	reason := noEligible(role, reasons)
+	reason := word(role, reasons)
 	return Pick{}, reason, e.setWaiting(ctx, t, reason)
 }
 
@@ -202,7 +203,7 @@ func skipReason(v *view, p store.Project, c store.Candidate, needSlot bool) stri
 	case needSlot && !v.resting[c.Backend].IsZero():
 		return fmt.Sprintf("backend %s is resting under its duty cap until %s", c.Backend, v.resting[c.Backend].Format("15:04"))
 	case needSlot && v.free[c.Backend] <= 0:
-		return "no free slot on " + c.Backend
+		return noFreeSlot + c.Backend
 	case needSlot && modelFull(v, c):
 		return "model " + c.Model + " is at its concurrency limit on " + c.Backend
 	}
@@ -314,11 +315,33 @@ func modelFull(v *view, c store.Candidate) bool {
 	return limited && free <= 0
 }
 
+// What a waiting task says: that no candidate can ever serve, which the owner has to settle, or that those who can are
+// busy or resting, which passes by itself.
+const (
+	noOneCan   = "no eligible backend for role "
+	noOneFree  = "no free backend for role "
+	noFreeSlot = "no free slot on "
+)
+
+// noneFree words the wait for a candidate that is busy or resting now.
+func noneFree(role string, reasons []string) string {
+	var why []string
+	for _, r := range reasons {
+		if strings.HasPrefix(r, noFreeSlot) {
+			r = "busy"
+		}
+		if !slices.Contains(why, r) {
+			why = append(why, r)
+		}
+	}
+	return noOneFree + role + " now: " + strings.Join(why, "; ")
+}
+
 // noEligible words the reason a role has no usable candidate; when every
 // candidate was skipped for the same reason it says so.
 func noEligible(role string, reasons []string) string {
 	if len(reasons) == 0 {
-		return "no eligible backend for role " + role + ": no candidates configured"
+		return noOneCan + role + ": no candidates configured"
 	}
 	uniq := reasons[:0:0]
 	for _, r := range reasons {
@@ -327,7 +350,7 @@ func noEligible(role string, reasons []string) string {
 		}
 	}
 	if len(uniq) == 1 && len(reasons) > 1 {
-		return fmt.Sprintf("no eligible backend for role %s: all candidates %s", role, strings.TrimPrefix(uniq[0], "no "))
+		return noOneCan + role + ": all candidates " + strings.TrimPrefix(uniq[0], "no ")
 	}
-	return fmt.Sprintf("no eligible backend for role %s: %s", role, strings.Join(uniq, "; "))
+	return noOneCan + role + ": " + strings.Join(uniq, "; ")
 }

@@ -340,6 +340,45 @@ func TestPP1_LocalScopeSkipsHosted(t *testing.T) {
 	}
 }
 
+// A task that waits for a busy seat passes by itself and is not announced. One that nobody can ever do is.
+func TestAWaitForABusySeatIsNotAnnounced(t *testing.T) {
+	h := newDispHarness(t)
+	h.addBackend("gpu", 1, false, false, "m1", "m2")
+	h.addBackend("hosted", 5, true, false, "w1")
+	h.candidates("global", "", "worker", "gpu/m1")
+	h.candidates("global", "", "reviewer", "gpu/m2")
+	f := h.dispProject("busy", "local", indep(2))
+	h.startRun("busy")
+	h.pass()
+	ctx := context.Background()
+	if _, err := h.st.DB().ExecContext(ctx, `UPDATE efforts SET status = ? WHERE id = ?`, model.EffortRunning, f.effort); err != nil {
+		t.Fatal(err)
+	}
+	unassignable := func() int {
+		items, err := h.eng.computeAttention(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, it := range items {
+			if it.Kind == "task_unassignable" {
+				n++
+			}
+		}
+		return n
+	}
+	tk, _ := h.st.GetTask(ctx, f.tasks[1].ID)
+	if len(h.openStages()) != 1 || tk.WaitingReason != noOneFree+"worker now: busy" || unassignable() != 0 {
+		t.Errorf("open %d, reason %q, announced %d", len(h.openStages()), tk.WaitingReason, unassignable())
+	}
+	h.candidates("global", "", "worker", "hosted/w1")
+	h.pass()
+	if unassignable() != 1 {
+		tk, _ = h.st.GetTask(ctx, f.tasks[1].ID)
+		t.Errorf("reason %q, announced %d", tk.WaitingReason, unassignable())
+	}
+}
+
 // SV3 / AC-SV1 engine half: no backends and empty candidate lists neither
 // panic nor fail; the task waits with a reason, and the reason clears once a
 // stage is dispatched.

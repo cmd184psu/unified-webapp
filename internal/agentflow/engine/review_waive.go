@@ -21,7 +21,7 @@ func (e *Engine) AcceptWithoutReview(ctx context.Context, actor string, task int
 	if err != nil {
 		return err
 	}
-	if !strings.HasPrefix(t.WaitingReason, "no eligible backend for role reviewer") {
+	if !strings.HasPrefix(t.WaitingReason, noOneCan+"reviewer") && !strings.HasPrefix(t.WaitingReason, noOneFree+"reviewer") {
 		return fmt.Errorf("task %d is not waiting for a reviewer: %w", task, store.ErrConflict)
 	}
 	atts, err := e.deps.Store.ListAttempts(ctx, task)

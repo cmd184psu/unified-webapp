@@ -5,15 +5,10 @@ import "testing"
 func TestDiskPressureThresholds(t *testing.T) {
 	const gib int64 = 1024 * 1024 * 1024
 
-	t.Run("enabled defaults", func(t *testing.T) {
-		p := DiskPressureThresholds(20, true)
+	t.Run("enabled", func(t *testing.T) {
+		p := DiskPressureThresholds(25, true)
 		if !p.Enabled || p.Prune != 35*gib || p.Warn != 30*gib || p.Admit != 25*gib {
 			t.Fatalf("thresholds = %+v", p)
-		}
-		// A configured minimum of exactly 25 GiB does not raise the lines.
-		same := DiskPressureThresholds(25, true)
-		if same.Prune != p.Prune || same.Warn != p.Warn || same.Admit != p.Admit {
-			t.Fatalf("minimum of 25 raised thresholds: %+v", same)
 		}
 		checkBands(t, p, []diskBand{
 			{35*gib - 1, true, false, false},
@@ -37,7 +32,6 @@ func TestDiskPressureThresholds(t *testing.T) {
 			{20*gib + 1, false, false, false},
 			{20 * gib, false, false, false},
 			{20*gib - 1, false, false, true},
-			// The enabled 25/30/35 lines do not apply.
 			{25 * gib, false, false, false},
 			{0, false, false, true},
 		})
@@ -53,8 +47,7 @@ func TestDiskPressureThresholds(t *testing.T) {
 		})
 	})
 
-	t.Run("higher legacy minimum", func(t *testing.T) {
-		// 26 GiB is one above 25, so every line moves up by 1 GiB.
+	t.Run("the owner's line moves the others", func(t *testing.T) {
 		p := DiskPressureThresholds(26, true)
 		if !p.Enabled || p.Prune != 36*gib || p.Warn != 31*gib || p.Admit != 26*gib {
 			t.Fatalf("raised thresholds = %+v", p)

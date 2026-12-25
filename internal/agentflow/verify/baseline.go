@@ -211,6 +211,16 @@ func (f Failure) touches(touched []string) bool {
 	return false
 }
 
+// Touches says whether something failed in one of the files before the work.
+func (b Baseline) Touches(files []string) bool {
+	for _, f := range b.Failures {
+		if f.touches(files) {
+			return true
+		}
+	}
+	return false
+}
+
 // Baseline is the set of feedback failures present on the base commit, before
 // any attempt touched anything (V5).
 type Baseline struct {

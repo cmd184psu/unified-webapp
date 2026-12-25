@@ -119,7 +119,11 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 		rep.Pass = check.Pass
 		hostOutput = output
 	}
-	if rep.Pass {
+	settled, err := e.checkedBefore(ctx, c, unchanged)
+	if err != nil {
+		return StageResult{}, err
+	}
+	if rep.Pass && !settled {
 		if err := e.commitForChecks(ctx, c, st); err != nil {
 			return StageResult{}, err
 		}
@@ -139,6 +143,16 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 	}
 	rep.Finalize()
 	return e.reportResult(ctx, p, rep, requested, hostOutput)
+}
+
+// checkedBefore says whether the project's checks can find nothing new: the task changed nothing, and they found no
+// fault in its files before the work.
+func (e *Engine) checkedBefore(ctx context.Context, c *chain, unchanged bool) (bool, error) {
+	if !unchanged {
+		return false, nil
+	}
+	base, err := e.loadBaseline(ctx, c.eff.ID)
+	return err == nil && base.Commit != "" && !base.Touches(c.touchedFiles()), err
 }
 
 // withTimeout applies verify_timeout; zero means none.

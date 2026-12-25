@@ -85,7 +85,7 @@ func TestAcceptWithoutReviewMergesTheAttempt(t *testing.T) {
 
 	waitFor(t, "reviewer wait", func() bool {
 		tk, err := h.st.GetTask(ctx, taskID)
-		return err == nil && strings.Contains(tk.WaitingReason, "no eligible backend for role reviewer")
+		return err == nil && strings.Contains(tk.WaitingReason, noOneFree+"reviewer")
 	})
 	t.Logf("DEBUG reviewer wait at %v", time.Now())
 

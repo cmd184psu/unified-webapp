@@ -17,7 +17,7 @@ func TestDiskPressureScheduledTick(t *testing.T) {
 	h := newHarness(t)
 	h.widthZ = true
 	var free atomic.Int64
-	free.Store(36 * giB)
+	free.Store(31 * giB)
 	ticks := make(chan time.Time, 1)
 	now := time.Unix(6000, 0)
 	h.tweak = func(d *Deps) {
@@ -32,9 +32,9 @@ func TestDiskPressureScheduledTick(t *testing.T) {
 	open := stageHomeFixture(t, h, f.tasks[1].ID, model.StageDone, OutcomePass, "", 1100)
 	marker := seedStageHome(t, h, closed)
 	protected := seedStageHome(t, h, open)
-	free.Store(35 * giB)
+	free.Store(30 * giB)
 	ticks <- now
-	waitUntil(t, "scheduled retirement at the inclusive 35 GiB line", func() bool {
+	waitUntil(t, "scheduled retirement at the line where AF makes room", func() bool {
 		ctx := context.Background()
 		events, err := h.st.ListEvents(ctx, "service", "disk", 8)
 		if err != nil {

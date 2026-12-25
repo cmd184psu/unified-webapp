@@ -114,6 +114,9 @@ func (r reviewChoice) pick() (Pick, string) {
 		}
 		reasons = append(reasons, why)
 	}
+	if best < noReviewer {
+		return Pick{}, noneFree("reviewer", reasons)
+	}
 	return Pick{}, noEligible("reviewer", reasons)
 }
 

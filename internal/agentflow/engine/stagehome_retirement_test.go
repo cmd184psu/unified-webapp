@@ -110,7 +110,7 @@ func TestStageHomeRetirementRecoversAfterProcessExit(t *testing.T) {
 			quarantine := filepath.Join(h.eng.StageDir(stage), stageHomeQuarantine(claim))
 			h.tweak = func(d *Deps) {
 				d.DataDir = root
-				d.StageHomeFreeSpace = func() (int64, error) { return 35*giB + 1, nil }
+				d.StageHomeFreeSpace = func() (int64, error) { return 30*giB + 1, nil }
 			}
 			h.restart()
 			h.startEngine()

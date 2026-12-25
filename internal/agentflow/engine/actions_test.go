@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -276,35 +277,6 @@ func TestC9_OverrideDeliversVerifiedWork(t *testing.T) {
 	if len(got) < 2 || got[1] != model.StatusExhausted {
 		t.Fatalf("statuses = %v, want exhausted", got)
 	}
-	// Make the last attempt's tree a clean, already verified commit: commit the
-	// verified work out of band so HEAD moves and the tree is clean.
-	lastAtt := c.attempts(0)[len(c.attempts(0))-1]
-	wt := lastAtt.Worktree
-	gitT(t, wt, "add", "-A")
-	gitT(t, wt, "commit", "-q", "-m", "verified work")
-	// Recompute and persist the verify stage's input hash for the committed tree.
-	stages, err := c.st.ListAttemptStages(ctx, lastAtt.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lastVerifyIdx := -1
-	for i, st := range stages {
-		if st.Role == "verify" {
-			lastVerifyIdx = i
-		}
-	}
-	if lastVerifyIdx < 0 {
-		t.Fatal("no verify stage")
-	}
-	vs := stages[lastVerifyIdx]
-	cur, err := c.eng.stageInputHash(ctx, c.slug, vs)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.st.DB().ExecContext(ctx, `UPDATE stages SET input_hash = ? WHERE id = ?`, cur, vs.ID); err != nil {
-		t.Fatal(err)
-	}
-
 	// Stop the project before delivering: the delivery merge must still finish
 	// and unblock the dependent even on a stopped run.
 	if err := c.eng.Runs().Stop(ctx, "t", c.slug); err != nil {
@@ -373,6 +345,8 @@ func TestC9_OverrideDeliverRefusals(t *testing.T) {
 		if len(got) < 2 || got[1] != model.StatusExhausted {
 			t.Fatalf("statuses = %v, want exhausted", got)
 		}
+		tries := c.attempts(0)
+		writeFile(t, filepath.Join(tries[len(tries)-1].Worktree, "T1.txt"), "changed after the check\n")
 		err := c.eng.Override(ctx, "alice", c.tasks[0].ID, "manual", "deliver")
 		if !errors.Is(err, store.ErrConflict) || !strings.Contains(err.Error(), "delivery requires a clean worktree") {
 			t.Fatalf("dirty deliver = %v, want ErrConflict naming a clean worktree", err)
@@ -389,6 +363,7 @@ func TestC9_OverrideDeliverRefusals(t *testing.T) {
 		}
 		lastAtt := c.attempts(0)[len(c.attempts(0))-1]
 		wt := lastAtt.Worktree
+		writeFile(t, filepath.Join(wt, "T1.txt"), "changed after the check\n")
 		gitT(t, wt, "add", "-A")
 		gitT(t, wt, "commit", "-q", "-m", "verified work")
 		err := c.eng.Override(ctx, "alice", c.tasks[0].ID, "manual", "deliver")

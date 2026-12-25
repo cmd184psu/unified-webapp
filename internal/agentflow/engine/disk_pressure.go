@@ -3,16 +3,16 @@
 
 package engine
 
-// giB is 1024^3. min_free_space_gb and the pressure thresholds use this unit.
+// The owner sets how much of the disk stays free (min_free_space_gb). At that line AF starts nothing new. A little
+// above it AF warns, and above that it makes room.
+
+// giB is 1024^3.
 const giB int64 = 1024 * 1024 * 1024
 
+// How far above the owner's line AF warns and makes room, in GiB.
 const (
-	// Pressure pruning starts at or below this much free space.
-	diskPressurePruneGiB = 35
-	// Warning starts at or below this much free space.
-	diskPressureWarnGiB = 30
-	// Admission stops at or below this much free space while pruning is enabled.
-	diskPressureAdmitGiB = 25
+	diskWarnAbove  = 5
+	diskPruneAbove = 10
 )
 
 // gbToBytes converts a gibibyte count the way MinFreeSpaceBytes does.
@@ -21,9 +21,7 @@ func gbToBytes(gb int) int64 { return int64(gb) * giB }
 // DiskThresholds is the free-space policy for one settings snapshot.
 // Prune, Warn, and Admit are inclusive when Enabled: a free-byte count equal
 // to the boundary is already inside that band. When Enabled is false, Prune
-// and Warn are zero and Admit is the configured legacy minimum; admission
-// then pauses only while free bytes are strictly below Admit, which is the
-// existing dispatch guard.
+// and Warn are zero, and admission pauses only while free bytes are strictly below Admit.
 type DiskThresholds struct {
 	Enabled bool
 	Prune   int64
@@ -31,28 +29,16 @@ type DiskThresholds struct {
 	Admit   int64
 }
 
-// DiskPressureThresholds computes the pressure policy from the configured
-// legacy minimum, in GiB, and whether pressure pruning is enabled.
-// A minimum above 25 GiB becomes the admission stop, and the warning and
-// prune lines rise by the same number of GiB so the 5 GiB gaps stay.
+// DiskPressureThresholds computes the policy from what stays free, in GiB, and whether AF makes room itself.
 func DiskPressureThresholds(minFreeGB int, enabled bool) DiskThresholds {
 	if !enabled {
 		return DiskThresholds{Admit: gbToBytes(minFreeGB)}
 	}
-	pruneGB := diskPressurePruneGiB
-	warnGB := diskPressureWarnGiB
-	admitGB := diskPressureAdmitGiB
-	if minFreeGB > diskPressureAdmitGiB {
-		margin := minFreeGB - diskPressureAdmitGiB
-		pruneGB += margin
-		warnGB += margin
-		admitGB += margin
-	}
 	return DiskThresholds{
 		Enabled: true,
-		Prune:   gbToBytes(pruneGB),
-		Warn:    gbToBytes(warnGB),
-		Admit:   gbToBytes(admitGB),
+		Prune:   gbToBytes(minFreeGB + diskPruneAbove),
+		Warn:    gbToBytes(minFreeGB + diskWarnAbove),
+		Admit:   gbToBytes(minFreeGB),
 	}
 }
 
@@ -67,8 +53,6 @@ func (t DiskThresholds) Warning(free int64) bool {
 }
 
 // AdmissionPaused reports whether a new stage must wait.
-// Enabled policy is inclusive. The disabled policy is the legacy guard:
-// free space strictly below the configured minimum.
 func (t DiskThresholds) AdmissionPaused(free int64) bool {
 	if !t.Enabled {
 		return free < t.Admit

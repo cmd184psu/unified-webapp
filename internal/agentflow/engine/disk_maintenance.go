@@ -43,10 +43,8 @@ func (e *Engine) checkStageDiskAdmission(ctx context.Context) error {
 	return nil
 }
 
+// maintainStageHomePressure looks how full the disk is, for the owner to know, and makes room. In debug mode it only looks.
 func (e *Engine) maintainStageHomePressure(ctx context.Context) {
-	if e.debugMode(ctx) {
-		return
-	}
 	ctx, cancel := context.WithTimeout(ctx, stageHomePassBudget)
 	defer cancel()
 	e.mu.Lock()
@@ -74,7 +72,7 @@ func (e *Engine) maintainStageHomePressure(ctx context.Context) {
 		return policy.Reclaiming(free), nil
 	}
 	needed, _ := probe()
-	if needed {
+	if needed && !e.debugMode(ctx) {
 		before := s.free
 		s.lastBatch, s.batchRelevant = 0, true
 		for needed && ctx.Err() == nil {
@@ -131,18 +129,18 @@ func (e *Engine) diskLowAttention() []AttentionItem {
 	if !s.warning && s.problem == "" {
 		return nil
 	}
-	message := "Disk pressure"
+	message := "The disk is almost full"
 	if s.hasSample {
-		message += fmt.Sprintf(" with %.1f GiB free", float64(s.free)/float64(giB))
+		message = fmt.Sprintf("The disk is almost full: %.1f GB are free", float64(s.free)/float64(giB))
 	}
 	if s.paused {
-		message += ". New stage admission paused"
+		message += ". AF starts nothing new until there is room"
 	}
 	if s.batchRelevant {
-		message += fmt.Sprintf(". Last pass reclaimed %d homes", s.lastBatch)
+		message += fmt.Sprintf(". AF has removed %d old work folders", s.lastBatch)
 	}
 	if s.problem != "" {
-		message += ". Maintenance error: " + s.problem
+		message += ". AF could not look or make room: " + s.problem
 	}
 	return []AttentionItem{{Kind: "disk_low", Message: message, Since: s.since}}
 }

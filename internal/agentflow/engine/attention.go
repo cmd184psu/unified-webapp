@@ -378,7 +378,7 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 					message = fmt.Sprintf("%s %q: %s", t.Key, t.Title, t.WaitingReason)
 				}
 				add("task_halted", t.Key, message, time.Time{})
-			case !st.Done() && strings.HasPrefix(t.WaitingReason, "no eligible backend"):
+			case !st.Done() && strings.HasPrefix(t.WaitingReason, "no eligible backend"): // "no free backend" passes by itself
 				add("task_unassignable", t.Key, fmt.Sprintf("%s %q is waiting: %s", t.Key, t.Title, t.WaitingReason), time.Time{})
 			}
 		}

@@ -25,7 +25,7 @@ func TestDiskPressureReplay(t *testing.T) {
 		markers = append(markers, seedStageHome(t, h, id))
 	}
 	calls := 0
-	samples := []int64{36 * giB, 35 * giB, 30 * giB, 36 * giB}
+	samples := []int64{31 * giB, 30 * giB, 25 * giB, 31 * giB}
 	h.eng.deps.StageHomeFreeSpace = func() (int64, error) {
 		value := samples[calls]
 		calls++
@@ -54,7 +54,7 @@ func TestDiskPressureReplay(t *testing.T) {
 	}
 	events, err := h.st.ListEvents(ctx, "service", "disk", 8)
 	if err != nil || len(events) != 1 || events[0].DetailJSON !=
-		`{"free_after":38654705664,"free_before":37580963840,"homes_removed":2,"problem":""}` {
+		`{"free_after":33285996544,"free_before":32212254720,"homes_removed":2,"problem":""}` {
 		t.Fatalf("pressure batch = %+v, %v", events, err)
 	}
 
@@ -64,9 +64,9 @@ func TestDiskPressureReplay(t *testing.T) {
 		free            int64
 		warning, paused bool
 	}{
-		{30*giB + 1, false, false}, {30 * giB, true, false},
-		{25*giB + 1, true, false}, {25 * giB, true, true},
-		{19 * giB, true, true}, {14 * giB, true, true}, {36 * giB, false, false},
+		{25*giB + 1, false, false}, {25 * giB, true, false},
+		{20*giB + 1, true, false}, {20 * giB, true, true},
+		{19 * giB, true, true}, {14 * giB, true, true}, {31 * giB, false, false},
 	} {
 		free = tc.free
 		h.eng.maintainStageHomePressure(ctx)
@@ -74,7 +74,7 @@ func TestDiskPressureReplay(t *testing.T) {
 		if (len(items) == 1) != tc.warning || h.eng.DiskLow(ctx) != tc.paused {
 			t.Fatalf("free %d: attention=%v paused=%v", free, items, h.eng.DiskLow(ctx))
 		}
-		if tc.warning && !strings.Contains(items[0].Message, "GiB free") {
+		if tc.warning && !strings.Contains(items[0].Message, "GB are free") {
 			t.Fatalf("missing measured free space in %q", items[0].Message)
 		}
 	}
@@ -84,12 +84,12 @@ func TestDiskPressureAdmissionAndDisabledLegacyFloor(t *testing.T) {
 	h := newStageHomeHarness(t)
 	ctx := context.Background()
 	f := h.dispProject("diskadmission", "any", indep(1))
-	var free int64 = 25 * giB
+	var free int64 = 20 * giB
 	h.eng.deps.StageHomeFreeSpace = func() (int64, error) { return free, nil }
 	spec := store.StageSpec{Effort: f.effort, Role: "verify", Backend: verifyBackend}
 	payload := StagePayload{Project: f.slug, Effort: f.effort}
 	if _, _, err := h.eng.Submit(ctx, VerifyLane, spec, payload); !errors.Is(err, errDiskPressureAdmission) {
-		t.Fatalf("shared submit at inclusive 25 GiB: %v", err)
+		t.Fatalf("shared submit at the owner's line: %v", err)
 	}
 	stages, err := h.st.ListEffortStages(ctx, f.effort)
 	if err != nil || len(stages) != 0 {
@@ -131,7 +131,7 @@ func TestDiskPressureCachedAttention(t *testing.T) {
 	now := time.Unix(6000, 0)
 	h.eng.deps.Clock = func() time.Time { return now }
 	probes := 0
-	h.eng.deps.StageHomeFreeSpace = func() (int64, error) { probes++; return 30 * giB, nil }
+	h.eng.deps.StageHomeFreeSpace = func() (int64, error) { probes++; return 25 * giB, nil }
 	h.eng.maintainStageHomePressure(ctx)
 	first := h.eng.diskLowAttention()
 	now = now.Add(time.Minute)
@@ -143,7 +143,7 @@ func TestDiskPressureCachedAttention(t *testing.T) {
 	h.eng.deps.StageHomeFreeSpace = func() (int64, error) { return 0, errors.New("fixture probe failure") }
 	h.eng.maintainStageHomePressure(ctx)
 	got := h.eng.diskLowAttention()
-	if len(got) != 1 || !strings.Contains(got[0].Message, "fixture probe failure") || strings.Contains(got[0].Message, "0.0 GiB") {
+	if len(got) != 1 || !strings.Contains(got[0].Message, "fixture probe failure") || strings.Contains(got[0].Message, "0.0 GB") {
 		t.Fatalf("bad failed-sample attention: %v", got)
 	}
 }
@@ -159,12 +159,32 @@ func TestDiskPressureContinuesPastMissingHomes(t *testing.T) {
 			marker = seedStageHome(t, h, id)
 		}
 	}
-	h.eng.deps.StageHomeFreeSpace = func() (int64, error) { return 35 * giB, nil }
+	h.eng.deps.StageHomeFreeSpace = func() (int64, error) { return 30 * giB, nil }
 	h.eng.maintainStageHomePressure(ctx)
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("first batch's missing homes blocked a real candidate: %v", err)
 	}
 	if h.eng.diskPressure.lastBatch != 1 {
 		t.Fatalf("reclamation credit = %d, want 1", h.eng.diskPressure.lastBatch)
+	}
+}
+
+// Debug mode keeps every work folder, and still says that the disk is full.
+func TestDebugModeStillAnnouncesAFullDisk(t *testing.T) {
+	h := newStageHomeHarness(t)
+	ctx := context.Background()
+	f := h.dispProject("diskdebug", "any", indep(1))
+	id := stageHomeFixture(t, h, f.tasks[0].ID, model.StageDone, OutcomePass, model.OutcomePassed, 1000)
+	kept := seedStageHome(t, h, id)
+	if err := h.st.UpdateSettings(ctx, "t", map[string]string{"debug_mode": "on"}); err != nil {
+		t.Fatal(err)
+	}
+	h.eng.deps.StageHomeFreeSpace = func() (int64, error) { return 19 * giB, nil }
+	h.eng.maintainStageHomePressure(ctx)
+	if items := h.eng.diskLowAttention(); len(items) != 1 || !strings.Contains(items[0].Message, "starts nothing new") {
+		t.Errorf("attention = %+v", items)
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Errorf("debug mode removed a work folder: %v", err)
 	}
 }

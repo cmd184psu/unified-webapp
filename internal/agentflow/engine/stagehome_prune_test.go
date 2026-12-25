@@ -267,9 +267,9 @@ func TestStageHomePrunePressureStopsAfterRecovery(t *testing.T) {
 	probe := func() (int64, error) {
 		calls++
 		if calls == 1 {
-			return 35 * giB, nil
+			return 30 * giB, nil
 		}
-		return 35*giB + 1, nil
+		return 30*giB + 1, nil
 	}
 	h.eng.deps.StageHomeFreeSpace = probe
 	n, err := h.eng.PruneStageHomesNow(ctx)
@@ -357,7 +357,7 @@ func TestStageHomePruneRejectsDifferentPathOwners(t *testing.T) {
 func newStageHomeHarness(t *testing.T) *harness {
 	t.Helper()
 	h := newDispHarness(t)
-	h.eng.deps.StageHomeFreeSpace = func() (int64, error) { return 35*giB + 1, nil }
+	h.eng.deps.StageHomeFreeSpace = func() (int64, error) { return 30*giB + 1, nil }
 	return h
 }
 
