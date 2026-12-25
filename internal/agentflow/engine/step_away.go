@@ -79,10 +79,10 @@ func (v *view) shutHere() {
 }
 
 // writers are the candidates to write a task: the role's own, then the free seats of other nodes when the role uses
-// the seat pool. Research stays here, where its sources are.
+// the seat pool. Research stays here, where its sources are, and so does a project that needs files of this computer.
 func (v *view) writers(p store.Project, t model.Task) []store.Candidate {
 	out := v.candidates("worker", p.Slug)
-	if t.IsResearch() || !slices.Contains(v.snap.ProjectSources("worker", p.Slug), store.SeatPool) {
+	if t.IsResearch() || needsThisComputer(p) || !slices.Contains(v.snap.ProjectSources("worker", p.Slug), store.SeatPool) {
 		return out
 	}
 	for _, b := range v.snap.Backends {
@@ -91,6 +91,11 @@ func (v *view) writers(p store.Project, t model.Task) []store.Candidate {
 		}
 	}
 	return out
+}
+
+// needsThisComputer says that a project's work uses files outside its repository, which other nodes do not have.
+func needsThisComputer(p store.Project) bool {
+	return len(p.LocalFiles) > 0 || len(p.Research.Read) > 0
 }
 
 // SeatsToLend are the seats here that could write a task for another node now.

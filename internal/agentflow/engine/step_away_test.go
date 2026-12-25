@@ -89,6 +89,39 @@ func TestATaskIsWrittenOnAnotherNode(t *testing.T) {
 	}
 }
 
+// Files that only this computer has are not on the other node, so what needs them is written here.
+func TestWorkThatNeedsFilesOfThisComputerStaysHere(t *testing.T) {
+	run, _ := withFarSeat(t)
+	v, err := run.eng.newView(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := store.Project{Slug: run.slug}
+	reads.Research.Read = []string{"/data/originals"}
+	for _, tc := range []struct {
+		name string
+		proj store.Project
+		want bool
+	}{
+		{"plain", store.Project{Slug: run.slug}, true},
+		{"local files", store.Project{Slug: run.slug, LocalFiles: []string{"assets"}}, false},
+		{"folders outside", reads, false},
+	} {
+		if got := namesBackend(v.writers(tc.proj, run.tasks[0]), "far"); got != tc.want {
+			t.Errorf("%s: may be written on the other node: %v", tc.name, got)
+		}
+	}
+}
+
+func namesBackend(cands []store.Candidate, name string) bool {
+	for _, c := range cands {
+		if c.Backend == name {
+			return true
+		}
+	}
+	return false
+}
+
 // While this computer is busy, its own seats start nothing, but a seat of another node costs it nothing.
 func TestABusyComputerStillGivesWorkToOtherNodes(t *testing.T) {
 	run, far := withFarSeat(t)
