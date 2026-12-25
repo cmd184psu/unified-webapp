@@ -1471,3 +1471,21 @@ func TestSeatInUseResubmitsAtOnceWithoutAStrike(t *testing.T) {
 		t.Fatalf("a seat in use spent infra retries %v (%v)", ins[0].InfraIDs, err)
 	}
 }
+
+// When every worker is a seat, a text too long for one is too long for all. The task must not wait for ever: the try
+// ends and the next one gets a newly written text.
+func TestATextTooLongForEverySeatEndsTheTry(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	if _, err := c.st.DB().ExecContext(t.Context(), "UPDATE backends SET api_type=? WHERE name='gpu'", seatType); err != nil {
+		t.Fatal(err)
+	}
+	c.fake.Script("worker",
+		runner.Step{ErrClass: runner.ErrContext, Err: errors.New("the task is 92 KiB")},
+		runner.Step{Reply: workerOK, Edit: writeWork})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	c.run()
+	waitFor(t, "task passed", func() bool { return c.taskStatus() == model.StatusPassed })
+	if as := c.attempts(0); len(as) != 2 || as[0].Fingerprint != string(FailTooLong) || as[1].Outcome != model.OutcomePassed {
+		t.Fatalf("attempts = %+v", as)
+	}
+}

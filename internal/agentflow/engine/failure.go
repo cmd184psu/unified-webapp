@@ -67,6 +67,8 @@ func (e *Engine) failAttempt(ctx context.Context, c *chain, f Failure) error {
 	case FailBlocked:
 		// Another model tries first; the same claim twice goes to the planner (T5). Nobody is asked (T1).
 		fp, result = string(FailBlocked), "said it could not go on: "+clip(blockedReason(f.Stage), maxEntryDetail)
+	case FailTooLong:
+		fp, result = string(FailTooLong), "was not begun: "+clip(f.Stage.RawOutput, maxEntryDetail)
 	case FailViolation:
 		outcome, result = model.OutcomePolicyViolation, "broke the git policy (reverted)"
 	default:
@@ -337,10 +339,33 @@ func (e *Engine) resubmit(ctx context.Context, c *chain, last model.Stage) error
 	return err
 }
 
+// seatType is the kind of backend that is a terminal seat. All of them read a task the same way.
+const seatType = "freebuff_seat"
+
+// onlySeatsWrite says that the seat which found a task's text too long has no worker of another kind beside it.
+func (e *Engine) onlySeatsWrite(ctx context.Context, c *chain, failed string) (bool, error) {
+	v, err := e.newView(ctx)
+	if err != nil {
+		return false, err
+	}
+	kind := map[string]string{}
+	for _, b := range v.snap.Backends {
+		kind[b.Name] = b.APIType
+	}
+	if kind[failed] != seatType {
+		return false, nil
+	}
+	for _, w := range v.candidates("worker", c.proj.Slug) {
+		if kind[w.Backend] != seatType && skipReason(v, c.proj, w, false) == "" {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // skipQueueSeats takes every terminal seat out of the pick when one of them was the backend that
 // found the task too big: they all read a task the same way, so another one is no help.
 func skipQueueSeats(v *view, failed string) {
-	const seatType = "freebuff_seat"
 	wasSeat := false
 	for _, b := range v.snap.Backends {
 		wasSeat = wasSeat || b.Name == failed && b.APIType == seatType

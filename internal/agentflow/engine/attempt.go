@@ -148,6 +148,9 @@ const (
 	// fault, so the attempt fails (and the model is passed over), and the
 	// infrastructure budget is left for real infrastructure failures (H14).
 	FailUnparseable FailureKind = "unparseable"
+	// FailTooLong: the task's text is longer than any worker reads in one go. The next try gets a newly written
+	// text, and after the last one the planner splits the task or writes it anew.
+	FailTooLong FailureKind = "text_too_long"
 )
 
 // Failure is a non-passing end of an attempt's chain.
@@ -274,6 +277,15 @@ func (e *Engine) advanceAttempt(ctx context.Context, c *chain) (bool, error) {
 	}
 	if last.Outcome == OutcomeInfraUnparseable && (last.Role == "worker" || last.Role == "cleanup") {
 		return true, e.fail(ctx, c, Failure{Kind: FailUnparseable, Stage: last})
+	}
+	if last.Outcome == OutcomeInfraContext && last.Role == "worker" {
+		alone, err := e.onlySeatsWrite(ctx, c, last.Backend)
+		if err != nil {
+			return false, err
+		}
+		if alone {
+			return true, e.fail(ctx, c, Failure{Kind: FailTooLong, Stage: last})
+		}
 	}
 	// A risky task's reviewer that ended without a verdict does not get its
 	// stage retried as if nothing happened: the panel has not agreed, so the
