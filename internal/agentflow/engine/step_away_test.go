@@ -5,7 +5,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -17,14 +19,31 @@ import (
 type farSeat struct {
 	run   *chainRun
 	fault error
+	hold  chan struct{} // when set, the seat works until it is closed
+	mu    sync.Mutex
 	steps []AwayStep
+}
+
+func (f *farSeat) asked() []AwayStep {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.steps)
 }
 
 func (f *farSeat) free(context.Context) map[string]string { return map[string]string{"far": "box"} }
 
 func (f *farSeat) write(ctx context.Context, step AwayStep, heard func()) (AwayWork, error) {
+	f.mu.Lock()
 	f.steps = append(f.steps, step)
+	f.mu.Unlock()
 	heard()
+	if f.hold != nil {
+		select {
+		case <-f.hold:
+		case <-ctx.Done():
+			return AwayWork{}, &runner.Error{Class: runner.ErrDetached, Msg: "left alone"}
+		}
+	}
 	if f.fault != nil {
 		return AwayWork{}, f.fault
 	}
@@ -120,6 +139,35 @@ func namesBackend(cands []store.Candidate, name string) bool {
 		}
 	}
 	return false
+}
+
+// AF here starts again while a seat of another node writes. The seat goes on, and the new AF asks for the same step.
+func TestAStepOnAnotherNodeOutlivesARestart(t *testing.T) {
+	run, far := withFarSeat(t)
+	ctx := t.Context()
+	far.hold = make(chan struct{})
+	run.eng.lent.take("fb", SeatJob{For: "box"})
+	run.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	run.run()
+	waitUntil(t, "the other node to be asked", func() bool { return len(far.asked()) == 1 })
+
+	run.restart()
+	run.eng.deps.SeatsElsewhere, run.eng.deps.StepAway = far.free, far.write
+	if err := run.eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the other node to be asked again", func() bool { return len(far.asked()) == 2 })
+	close(far.hold)
+	waitUntil(t, "the task to be merged", func() bool {
+		ef, err := run.st.GetEffort(ctx, run.effort)
+		return err == nil && ef.Status == model.EffortComplete
+	})
+	if steps := far.asked(); len(steps) != 2 || steps[0].ID != steps[1].ID {
+		t.Errorf("the other node was asked for %d steps, first %s, last %s", len(steps), steps[0].ID, steps[len(steps)-1].ID)
+	}
+	if n := len(run.attempts(0)); n != 1 {
+		t.Errorf("the restart cost a try: %d", n)
+	}
 }
 
 // While this computer is busy, its own seats start nothing, but a seat of another node costs it nothing.
