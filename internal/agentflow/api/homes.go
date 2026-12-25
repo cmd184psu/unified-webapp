@@ -60,6 +60,8 @@ type HomeSeat struct {
 // HomesView is everything the Seats page shows.
 type HomesView struct {
 	Homes []Home `json:"homes"`
+	// Providers are the accounts that work without terminals.
+	Providers []Provider `json:"providers"`
 	// Terminals are the owner's own, which AF gives no work.
 	Terminals []HomeSeat `json:"terminals"`
 	// Checks are what the computers test now, those of the other nodes included.
@@ -85,6 +87,9 @@ func (a *API) getHomes(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		err = a.markFastHomes(r.Context(), &view)
+	}
+	if err == nil {
+		view.Providers, err = a.providers(r.Context())
 	}
 	if err != nil {
 		writeErr(w, err)

@@ -29,15 +29,33 @@ func (e *Engine) SeatJobs(ctx context.Context) (map[string]SeatJob, error) {
 		return nil, err
 	}
 	for _, st := range open {
-		if _, seat := e.seatType(ctx, st); !seat || st.Started == 0 {
-			continue
+		if _, seat := e.seatType(ctx, st); seat && st.Started != 0 {
+			out[st.Backend] = e.jobOf(ctx, st)
 		}
-		job := SeatJob{Stage: st.ID, Role: st.Role, LastOutput: e.pulse.since(st.ID, st.Started)}
-		job.Project, job.Effort, job.Task = e.stageWhere(ctx, st)
-		job.Name = e.stageFile(ctx, st)
-		out[st.Backend] = job
 	}
 	return out, nil
+}
+
+// ProviderJobs is the running work of every provider without terminals, by backend. Such a provider can do several jobs at once.
+func (e *Engine) ProviderJobs(ctx context.Context) (map[string][]SeatJob, error) {
+	open, err := e.deps.Store.OpenStages(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]SeatJob{}
+	for _, st := range open {
+		if _, seat := e.seatType(ctx, st); !seat && st.Started != 0 {
+			out[st.Backend] = append(out[st.Backend], e.jobOf(ctx, st))
+		}
+	}
+	return out, nil
+}
+
+// jobOf says what a running stage works on.
+func (e *Engine) jobOf(ctx context.Context, st model.Stage) SeatJob {
+	job := SeatJob{Stage: st.ID, Role: st.Role, Name: e.stageFile(ctx, st), LastOutput: e.pulse.since(st.ID, st.Started)}
+	job.Project, job.Effort, job.Task = e.stageWhere(ctx, st)
+	return job
 }
 
 // stageFile is the first file the stage's task names, empty for work that is not a task's.

@@ -8,8 +8,8 @@ import { icon } from './icons.js';
 import { OpeningLines } from './openinglines.js';
 import { Page } from './page.js';
 import { SignInDialog } from './signin.js';
-import { watchSeat } from './watch.js';
-import { workApi, type Home, type HomeSeat, type HomesView, type NodeCheck } from './workapi.js';
+import { openWorker } from './watch.js';
+import { workApi, type Home, type HomeSeat, type HomesView, type NodeCheck, type Provider, type SeatJob } from './workapi.js';
 
 const ROLE_WORD: Record<string, string> = { worker: 'Writing', planner: 'Planning', plan_reviewer: 'Reviewing the plan', reviewer: 'Checking', merger: 'Merging' };
 
@@ -22,17 +22,18 @@ export class SeatsPage extends Page {
   }
 
   protected draw(host: HTMLElement): void {
-    const { homes, terminals, checks } = this.view;
+    const { homes, terminals, checks, providers = [] } = this.view;
     const columns = h('div', { class: 'ui-columns homes' });
     for (const home of homes) columns.appendChild(this.homeCard(home));
+    for (const provider of providers) columns.appendChild(providerCard(provider));
     replace(host, pageHead('Seats', symbolButton('edit', 'The lines AF starts a job with', 'lines', { word: 'Opening lines' })),
-      statusOf(homes), columns, checks.length > 0 ? checksNow(checks) : null, terminals.length > 0 ? ownTerminals(terminals) : null);
+      statusOf(homes, providers), columns, checks.length > 0 ? checksNow(checks) : null, terminals.length > 0 ? ownTerminals(terminals) : null);
   }
 
   protected press(action: string, el: HTMLElement): void | Promise<void> {
     const home = this.homeNamed(el.getAttribute('data-home') ?? '');
     if (action === 'lines') void new OpeningLines().open();
-    else if (action === 'watch') watchSeat(el.getAttribute('data-seat') ?? '', el.getAttribute('data-peer') ?? '');
+    else if (action === 'watch' || action === 'output') openWorker(el);
     else if (home && action === 'signin') this.signIn(home);
     else if (home && action === 'account') return this.changeAccount(home);
     else if (home && action === 'pace') return this.setPace(home, el.getAttribute('data-fast') === 'true');
@@ -130,12 +131,18 @@ function outOfHours(seat: HomeSeat): boolean {
   return !seat.job && !!seat.until;
 }
 
-export function seatShares(homes: Home[]): Share[] {
+/** seatShares counts the seats of the homes, and of the providers that a role is given to. */
+export function seatShares(homes: Home[], providers: Provider[] = []): Share[] {
   const shares: Share[] = [{ tone: 'busy', label: 'Busy', count: 0 }, { tone: 'good', label: 'Free', count: 0 }, { tone: 'idle', label: 'Not available', count: 0 }];
   for (const home of homes) {
     const up = seatsUp(home);
     for (const seat of up) shares[seat.job ? 0 : 1].count++;
     shares[2].count += home.seats.length - up.length;
+  }
+  for (const provider of providers) {
+    const free = freeSeats(provider);
+    shares[0].count += provider.jobs.length;
+    shares[provider.until ? 2 : 1].count += provider.models.length > 0 ? free : 0;
   }
   return shares;
 }
@@ -147,8 +154,8 @@ function homesIn(homes: Home[], state: Home['state']): Home[] {
 }
 
 /** seatsHeadline says how the seats stand and whether the owner has something to do. */
-export function seatsHeadline(homes: Home[]): { kind: StatusKind; head: string; text: string } {
-  const [busy, free] = seatShares(homes);
+export function seatsHeadline(homes: Home[], providers: Provider[] = []): { kind: StatusKind; head: string; text: string } {
+  const [busy, free] = seatShares(homes, providers);
   const up = busy.count + free.count;
   const out = homesIn(homes, 'signed_out')[0];
   const resting = homesIn(homes, 'resting')[0];
@@ -166,9 +173,9 @@ function offNames(homes: Home[]): string {
   return ` ${names.join(', ')} ${names.length === 1 ? 'is' : 'are'} switched off.`;
 }
 
-function statusOf(homes: Home[]): HTMLElement {
-  const { kind, head, text } = seatsHeadline(homes);
-  const shares = seatShares(homes);
+function statusOf(homes: Home[], providers: Provider[]): HTMLElement {
+  const { kind, head, text } = seatsHeadline(homes, providers);
+  const shares = seatShares(homes, providers);
   return homes.length === 0 ? statusCard(kind, head, [text]) : statusCard(kind, head, [text], bar(shares), legend(shares));
 }
 
@@ -216,10 +223,39 @@ export function seatWord(home: Home, seat: HomeSeat): string {
 /** seatTile shows what a seat is doing, or how it stands. Pressing it opens the seat's terminal (U4). */
 function seatTile(seat: HomeSeat, standing: string): HTMLElement {
   const job = seat.job;
-  const what = job ? `${ROLE_WORD[job.role] ?? 'Working on'} ${job.name ?? job.project}` : standing;
+  const what = job ? jobWord(job) : standing;
   const note = job ? h('small', {}, `${seat.callsign} · ${job.project}${job.for ? ` for ${job.for}` : ''} · `, ago(job.last_output)) : h('small', { text: seat.callsign });
   return h('button', { class: outOfHours(seat) ? 'ui-tile seat-tile spent' : 'ui-tile seat-tile', attrs: { type: 'button', 'data-do': 'watch', 'data-seat': seat.callsign, 'data-peer': seat.peer ?? '', title: `Open the terminal of ${seat.callsign}`, disabled: !seat.open } },
     h('span', {}, what, h('br', {}), note), icon('terminal'));
+}
+
+function jobWord(job: SeatJob): string {
+  return `${ROLE_WORD[job.role] ?? 'Working on'} ${job.name ?? job.project}`;
+}
+
+function freeSeats(provider: Provider): number {
+  return Math.max(0, provider.seats - provider.jobs.length);
+}
+
+/** providerCard shows an account without terminals like a home: one tile for each job it can do at once (R20). */
+function providerCard(provider: Provider): HTMLElement {
+  const models = provider.models.join(', ') || 'No role is given to it';
+  const card = h('section', { class: 'ui-card home-card', attrs: { 'data-provider-card': provider.name } },
+    h('div', { class: 'home-head' }, h('h3', { text: provider.name })),
+    h('div', { class: 'home-account' }, h('span', { text: models, attrs: { title: models } })));
+  for (const job of provider.jobs) card.appendChild(outputTile(provider, job));
+  if (provider.models.length === 0) return card;
+  const standing = provider.until ? `Used up. Asked again at ${clock(provider.until)}` : 'Free';
+  for (let i = 0; i < freeSeats(provider); i++) {
+    card.appendChild(h('div', { class: provider.until ? 'ui-tile seat-tile spent' : 'ui-tile seat-tile' }, h('span', { text: standing })));
+  }
+  return card;
+}
+
+/** outputTile shows a job of a provider without terminals. Pressing it opens what the job has written so far (U4). */
+function outputTile(provider: Provider, job: SeatJob): HTMLElement {
+  const attrs = { type: 'button', title: 'Show its output', 'data-do': 'output', 'data-stage': job.stage, 'data-seat': provider.name, 'data-task': job.task ?? '' };
+  return h('button', { class: 'ui-tile seat-tile', attrs }, h('span', {}, jobWord(job), h('br', {}), h('small', {}, `${job.project} · `, ago(job.last_output))), icon('log'));
 }
 
 export function checkNote(c: NodeCheck): string {

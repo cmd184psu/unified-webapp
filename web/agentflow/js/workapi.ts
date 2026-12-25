@@ -285,8 +285,21 @@ export interface NodeCheck {
   since: number;
 }
 
+/** Provider is an account that works without terminals: a key, or a program that AF starts for each job. */
+export interface Provider {
+  name: string;
+  /** What it works with; empty while no role is given to it. */
+  models: string[];
+  /** How many jobs it does at once. */
+  seats: number;
+  /** When a used-up one is asked again. */
+  until?: number;
+  jobs: SeatJob[];
+}
+
 export interface HomesView {
   homes: Home[];
+  providers?: Provider[];
   terminals: HomeSeat[];
   checks: NodeCheck[];
 }

@@ -338,4 +338,18 @@ test('a home shows Efficient and Fast, marks the one it uses, and a press on the
   restore();
 });
 
+test('a provider without terminals has a card with its jobs and its free seats', async () => {
+  const job = { stage: 41, project: 'game', effort: 7, task: 'T3', name: 'src/a.go', role: 'worker', last_output: Date.now() };
+  const providers = [{ name: 'opencode', models: ['deepseek'], seats: 2, jobs: [job] }, { name: 'beam', models: ['beam'], seats: 1, until: Date.now(), jobs: [] },
+    { name: 'other', models: [], seats: 1, jobs: [] }];
+  answers = { '/api/homes': { homes: [], terminals: [], checks: [], providers } };
+  const host = await shown(new SeatsPage());
+  const words = (name: string): string => byAttr(host, 'data-provider-card', name)[0].textContent;
+  const button = byAttr(host, 'data-do', 'output')[0];
+  eq([button.getAttribute('data-stage'), button.getAttribute('data-task')], ['41', 'T3']);
+  ok(words('opencode').includes('Writing src/a.go') && words('opencode').includes('Free'), words('opencode'));
+  ok(words('beam').includes('Used up. Asked again at '), words('beam'));
+  ok(words('other').includes('No role is given to it') && !words('other').includes('Free'), words('other'));
+});
+
 void run('agentflow-pages');

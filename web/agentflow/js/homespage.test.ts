@@ -1,7 +1,7 @@
 import { test, run, eq } from './testkit';
 import { checkNote, homeNote, seatsHeadline, seatShares, seatWord } from './homespage';
 import { movedLine } from './openinglines';
-import type { Home, HomeSeat } from './workapi';
+import type { Home, HomeSeat, Provider } from './workapi';
 
 function seat(callsign: string, busy = false): HomeSeat {
   return { callsign, open: true, job: busy ? { stage: 1, project: 'p', effort: 1, name: 'a.go', role: 'worker', last_output: 0 } : undefined };
@@ -37,6 +37,15 @@ test('a seat without hours says when it is back and is not counted as free', () 
   eq(seatWord(ready, spent).startsWith('No hours left until '), true);
   eq(seatShares([ready]).map((s) => s.count), [0, 1, 1]);
   eq(seatShares([home({ seats: [{ ...seat('fb-1a', true), until: 1 }] })]).map((s) => s.count), [1, 0, 0]);
+});
+
+test('the seats of a provider without terminals count like those of a home', () => {
+  const job = { stage: 1, project: 'p', effort: 1, role: 'worker', last_output: 0 };
+  const works: Provider = { name: 'opencode', models: ['m'], seats: 2, jobs: [job] };
+  const spent: Provider = { name: 'beam', models: ['m'], seats: 2, until: 1, jobs: [] };
+  const unused: Provider = { name: 'other', models: [], seats: 3, jobs: [] };
+  eq(seatShares([home({})], [works, spent, unused]).map((s) => s.count), [2, 2, 2]);
+  eq(seatsHeadline([home({})], [works]).head, '2 of 4 seats are busy.');
 });
 
 test('a signed-out home needs the owner, a resting one does not', () => {
