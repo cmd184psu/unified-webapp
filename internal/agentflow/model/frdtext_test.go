@@ -155,18 +155,21 @@ func TestQuoteStands(t *testing.T) {
 }
 
 // A model that wants to change a sentence outside the numbered lines names it in words. The new wording becomes a line
-// with the next free number, so that a plan and its tests can name it.
+// with the next free number, so that a plan and its tests can name it. The words stay in front of the text: they can be
+// half of the sentence.
 func TestChangeFRDNumbersALineThatIsNamedInWords(t *testing.T) {
 	letters := FRD{Requirements: []FRDRequirement{{ID: "R1", Description: "a"}, {ID: "R9", Description: "b"}, {ID: "R10", Description: "c"}}}
 	sections := FRD{Requirements: []FRDRequirement{{ID: "3.1", Group: "3", Description: "a"}, {ID: "3.2", Group: "3", Description: "b"}}}
 	for want, f := range map[string]FRD{"R11": letters, "3.3": sections} {
-		got, err := ChangeFRD(f, []LineChange{{"Requirements (preamble)", "Each claim names its place."}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		last := got.Requirements[len(got.Requirements)-1]
-		if last.ID != want || last.Description != "Each claim names its place." {
-			t.Errorf("the new line = %+v, want the name %s", last, want)
+		for _, text := range []string{"stability.go and its tests.", "Do not touch: stability.go and its tests."} {
+			got, err := ChangeFRD(f, []LineChange{{"Do not touch", text}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			last := got.Requirements[len(got.Requirements)-1]
+			if last.ID != want || last.Description != "Do not touch: stability.go and its tests." {
+				t.Errorf("the new line = %+v, want the name %s and the whole sentence", last, want)
+			}
 		}
 	}
 	got, err := ChangeFRD(letters, []LineChange{{"the text around the lines", ""}})

@@ -124,7 +124,7 @@ func changeLine(reqs []FRDRequirement, id, text string) []FRDRequirement {
 	case at < 0 && text == "":
 		return reqs
 	case at < 0 && strings.Contains(id, " "):
-		return changeLine(reqs, nextLineName(reqs), text)
+		return changeLine(reqs, nextLineName(reqs), id+": "+text)
 	case at < 0:
 		return insertLine(reqs, FRDRequirement{ID: id, Group: groupOf(id), Description: text})
 	case text == "":
@@ -135,7 +135,8 @@ func changeLine(reqs []FRDRequirement, id, text string) []FRDRequirement {
 }
 
 // nextLineName is the next free number after the last line: "R11" after "R10", "3.3" after "3.2". A model that wants to
-// change a sentence outside the numbered lines names it in words, and no plan can name a line like that.
+// change a sentence outside the numbered lines names it in words, and no plan can name a line like that. The words stay
+// in front of the text, because they can be half of the sentence ("Do not touch").
 func nextLineName(reqs []FRDRequirement) string {
 	if len(reqs) == 0 {
 		return "1"
