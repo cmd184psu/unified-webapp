@@ -239,6 +239,26 @@ func TestANodeThatStaysAwayIsAnnounced(t *testing.T) {
 	}
 }
 
+// A node that starts again is away for seconds. That is no matter for the owner, but a node that refuses is.
+func TestAShortAbsenceIsNotAnnounced(t *testing.T) {
+	freebuffStandIn(t)
+	mac, box := newClusterNode(t, "mac", "9", "home-1"), newClusterNode(t, "box", "1", "home-2")
+	pairNodes(t, mac, box)
+	step(mac, box, mac, box)
+	mac.set("home_release", "90s", "home_grace", "80s", "node_silence", "60s")
+	mac.api.clusterIssue("box", &peerclient.HTTPError{StatusCode: http.StatusServiceUnavailable, Code: "peer_unavailable"})
+	if needs := mac.needs(); len(needs) != 0 {
+		t.Errorf("announced at once: %v", needs)
+	}
+	if got := mac.api.issueOf("box").text; !strings.Contains(got, "503") {
+		t.Errorf("the Nodes page says %q", got)
+	}
+	mac.api.clusterIssue("box", &peerclient.HTTPError{StatusCode: http.StatusUnauthorized, Code: "unauthorized"})
+	if needs := mac.needs(); len(needs) != 1 || !strings.Contains(needs[0], "401") {
+		t.Errorf("a refusal: %v", needs)
+	}
+}
+
 func TestANodeKeepsItsNameWhileItHasOthers(t *testing.T) {
 	mac, box := newClusterNode(t, "mac", "9"), newClusterNode(t, "box", "1")
 	mac.ok("PUT", "/api/settings", map[string]string{"node_name": "studio"}, http.StatusOK)

@@ -31,6 +31,8 @@ type NodeView struct {
 	Draining bool                     `json:"draining"`
 	Homes    []string                 `json:"homes"` // that it works in
 	Host     *peerclient.HostCapacity `json:"host,omitempty"`
+
+	away bool // the issue is that it is not there
 }
 
 // NodeHome is where a home belongs and who uses it.
@@ -99,7 +101,7 @@ func (a *API) nodesView(ctx context.Context) (NodesView, error) {
 	view.Lost = view.On && cluster.Lost(me.Name, all, now, set.ClusterWaits.Grace)
 	for _, n := range all {
 		view.Nodes = append(view.Nodes, NodeView{Name: n.Name, Here: n.Name == me.Name, Leads: view.On && n.Name == leader, Rank: n.Rank,
-			Silent: now.Sub(n.Heard) > set.ClusterWaits.Silence, Heard: n.Heard.UnixMilli(), Issue: a.issueOf(peers[n.Name]),
+			Silent: now.Sub(n.Heard) > set.ClusterWaits.Silence, Heard: n.Heard.UnixMilli(), Issue: a.issueOf(peers[n.Name]).text, away: a.issueOf(peers[n.Name]).away,
 			Draining: n.Draining, Homes: append([]string{}, n.Holds...), Host: a.hostOf(ctx, n.Name == me.Name, peers[n.Name])})
 	}
 	slices.SortFunc(view.Nodes, byNodeRank)
@@ -129,11 +131,11 @@ func (a *API) peersByNode(ctx context.Context) (map[string]string, error) {
 }
 
 // issueOf is what went wrong last with a node, or with this one when no name is given.
-func (a *API) issueOf(peer string) string {
+func (a *API) issueOf(peer string) nodeIssue {
 	a.cluster.saidMu.Lock()
 	defer a.cluster.saidMu.Unlock()
 	if peer == "" {
-		return a.cluster.ownIssue
+		return nodeIssue{text: a.cluster.ownIssue}
 	}
 	return a.cluster.issues[peer]
 }
@@ -357,7 +359,7 @@ func (a *API) nodeNeeds(ctx context.Context) ([]engine.Need, error) {
 			if left != "" {
 				message = fmt.Sprintf("%s has not answered since %s. It has %s.", n.Name, time.UnixMilli(n.Heard).Format("Jan 2, 15:04"), left)
 			}
-		case n.Issue != "":
+		case n.Issue != "" && !n.away:
 			message = n.Name + ": " + n.Issue
 		}
 		if message != "" {

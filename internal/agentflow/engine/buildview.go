@@ -60,6 +60,15 @@ type BuildFile struct {
 	after []string
 }
 
+// StepWorker is who does the step that belongs to no file: the plan, its review, a check of the finished program.
+type StepWorker struct {
+	Stage   int64  `json:"stage"`
+	Role    string `json:"role"`
+	Backend string `json:"backend"`
+	Model   string `json:"model,omitempty"`
+	Seat    bool   `json:"seat,omitempty"` // it runs in a terminal that can be watched
+}
+
 // BuildView is everything the build screen shows about one effort.
 type BuildView struct {
 	Project string      `json:"project"`
@@ -76,9 +85,11 @@ type BuildView struct {
 	// Waiting says why nothing goes on although nothing needs the owner.
 	Waiting string `json:"waiting,omitempty"`
 	// Step says what is still done to a program whose files are all finished.
-	Step     string `json:"step,omitempty"`
-	Started  int64  `json:"started,omitempty"`
-	Finished int64  `json:"finished,omitempty"`
+	Step string `json:"step,omitempty"`
+	// Worker does the step that runs now, nil while none does or while it works on a file.
+	Worker   *StepWorker `json:"worker,omitempty"`
+	Started  int64       `json:"started,omitempty"`
+	Finished int64       `json:"finished,omitempty"`
 	// Node is the node that does the build when this one has lent it out, and Silent says that it does not answer.
 	Node   string `json:"node,omitempty"`
 	Silent bool   `json:"silent,omitempty"`

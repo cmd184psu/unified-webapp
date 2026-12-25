@@ -66,6 +66,15 @@ export interface BuildFile {
   last_output?: number;
 }
 
+/** StepWorker does the step that belongs to no file: the plan, its review, a check of the finished program. */
+export interface StepWorker {
+  stage: number;
+  role: string;
+  backend: string;
+  model?: string;
+  seat?: boolean;
+}
+
 export interface BuildView {
   project: string;
   effort: number;
@@ -79,6 +88,7 @@ export interface BuildView {
   waiting?: string;
   /** What is still done when every file is finished. */
   step?: string;
+  worker?: StepWorker;
   started?: number;
   finished?: number;
   /** The other node that builds it, and whether that one does not answer. */

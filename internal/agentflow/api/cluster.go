@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/cluster"
+	"cmd184psu/unified-webapp/internal/agentflow/peerclient"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
@@ -36,11 +37,17 @@ type clusterState struct {
 	wake   chan struct{}
 	tell   atomic.Bool // something was decided here that the others should hear now
 	saidMu sync.Mutex
-	issues map[string]string // why a node was not heard, by the name it has here
+	issues map[string]nodeIssue // why a node was not heard, by the name it has here
 	marks  map[string]store.SharedMark
 
 	sharedMu sync.Mutex // one look at the shared settings at a time
 	ownIssue string     // what this node could not do as the others do
+}
+
+// nodeIssue is why a node was not heard. One that is away is announced only when it stays away (M23).
+type nodeIssue struct {
+	text string
+	away bool
 }
 
 // clusterRepeats ends a run of rounds that never settles; the next one follows soon enough.
@@ -215,12 +222,22 @@ func (a *API) clusterIssue(peer string, err error) {
 	a.cluster.saidMu.Lock()
 	defer a.cluster.saidMu.Unlock()
 	if a.cluster.issues == nil {
-		a.cluster.issues = map[string]string{}
+		a.cluster.issues = map[string]nodeIssue{}
 	}
 	delete(a.cluster.issues, peer)
 	if err != nil {
-		a.cluster.issues[peer] = err.Error()
+		a.cluster.issues[peer] = nodeIssue{text: err.Error(), away: notThere(err)}
 	}
+}
+
+// notThere says whether a node could not be reached, or was not ready, rather than that it refused.
+func notThere(err error) bool {
+	var refused *store.FieldError
+	if errors.As(err, &refused) {
+		return false
+	}
+	var answer *peerclient.HTTPError
+	return !errors.As(err, &answer) || answer.StatusCode >= http.StatusInternalServerError
 }
 
 // clusterRound decides once and acts on it. It says whether anything changed that the others should hear.

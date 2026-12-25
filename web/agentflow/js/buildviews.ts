@@ -2,7 +2,7 @@
 
 import { h, type Child } from './dom.js';
 import { ago, symbolButton, type Tone } from './bits.js';
-import type { BuildFile, FileState } from './workapi.js';
+import type { BuildFile, BuildView, FileState } from './workapi.js';
 
 export type ViewName = 'board' | 'checklist' | 'seats';
 
@@ -49,6 +49,14 @@ function openAction(file: BuildFile): Record<string, string | number> {
 function tileEdge(file: BuildFile): string {
   if (file.state === 'held') return ' ui-tile-bad';
   return file.stage ? ' ui-tile-busy' : '';
+}
+
+/** workerButton opens the one who does the step a page talks about; null while nobody does. */
+export function workerButton(view: BuildView): Child {
+  const worker = view.worker;
+  if (!worker) return null;
+  return symbolButton('view', worker.seat ? 'Open its terminal' : 'Show its output', worker.seat ? 'watch' : 'output',
+    { word: `Watch ${worker.backend}`, data: { stage: worker.stage, seat: worker.backend } });
 }
 
 /** fileTile is one file. Pressing it opens the worker's terminal or output, or the task when nobody works on it. */

@@ -91,6 +91,22 @@ test('the build screen does not talk of building while there is no plan', () => 
   eq(headline(view({ phase: 'planning', percent: 0, waiting: 'Claude is used up until 05:00.' })).kind, 'waits');
 });
 
+function seatOf(el: FakeEl): string | null {
+  return el.getAttribute('data-seat');
+}
+
+test('the line about the plan opens the one who works on it, and nobody else', async () => {
+  const seat = { stage: 31, role: 'planner', backend: 'fb-1a', seat: true };
+  const build = '/api/projects/shelf/efforts/7/build';
+  answers = { [build]: view({ phase: 'planning', percent: 0, files: [], worker: seat }) };
+  const page = await shown(new BuildPage('shelf', 7));
+  eq(byAttr(page, 'data-do', 'watch').map(seatOf), ['fb-1a']);
+  ok(page.textContent.includes('Watch fb-1a'), page.textContent);
+  const card = phaseCard(view({ phase: 'review', worker: { stage: 32, role: 'plan_reviewer', backend: 'claude' } }), []) as unknown as FakeEl;
+  eq(byAttr(card, 'data-do', 'output')[0].getAttribute('data-stage'), '32', 'one without a terminal shows its output');
+  eq(byAttr(phaseCard(view({ phase: 'planning' }), []) as unknown as FakeEl, 'data-do', 'watch').length, 0, 'nobody works on it');
+});
+
 test('a part shows what holds it up first', () => {
   const files = [file({ part: 'Store', state: 'done' }), file({ part: 'Store', state: 'writing' }), file({ part: 'Pages', state: 'held' })];
   eq([...partsOf(files).keys()], ['Store', 'Pages']);

@@ -10,8 +10,10 @@ import { pickDirectory } from './dirpicker.js';
 import type { AgentflowEvent } from './events.js';
 import { Page } from './page.js';
 import { changesBody, documentPane, nextOpen, openQuestions, ownWordsKey, questionCard, questionList, settledCount } from './questioncard.js';
+import { workerButton } from './buildviews.js';
 import { giveUpWork } from './removing.js';
 import { go } from './route.js';
+import { openWorker } from './watch.js';
 import { workApi, type Answer, type BuildView, type FrdDocument, type Phase, type Question } from './workapi.js';
 
 const STEPS = ['Documents', 'Questions', 'Plan', 'Plan review', 'Build'];
@@ -151,6 +153,8 @@ export class RequirementsPage extends Page {
       case 'changes': new Dialog('What changed', h('div', {}, changesBody(this.questions), dialogButtons())); break;
       case 'plan-again': await api.generatePlan(this.project, this.effort); await this.refresh(); break;
       case 'give-up': if (await giveUpWork(this.project, this.effort, this.view?.title ?? '')) go('projects'); break;
+      case 'watch':
+      case 'output': openWorker(el); break;
       case 'watch-build': go('build', this.project, this.effort); break;
     }
   }
@@ -273,7 +277,7 @@ function stepOf(view: BuildView | null): number {
 /** phaseCard says what AF is doing while the owner has nothing to answer. */
 export function phaseCard(view: BuildView, questions: Question[]): HTMLElement {
   const changes = questions.length > 0 ? symbolButton('log', 'Show what changed', 'changes', { word: 'What changed' }) : null;
-  const buttons = h('div', { class: 'button-row' }, changes);
+  const buttons = h('div', { class: 'button-row' }, workerButton(view), changes);
   if (view.phase === 'reading') {
     if (settledCount(questions) < questions.length) return statusCard('fine', 'Writing it the way you said.', lastProgress(view), buttons);
     return statusCard('fine', 'Reading your requirements.', [...lastProgress(view), h('br'), 'You can leave: the Projects page says when there are questions.'], buttons);

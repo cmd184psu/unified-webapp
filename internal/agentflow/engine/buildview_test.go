@@ -9,6 +9,7 @@ import (
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 func viewFiles(states ...string) []BuildFile {
@@ -101,6 +102,28 @@ func TestBuildViewBeforeThereIsAPlan(t *testing.T) {
 	}
 	if v.Phase != PhaseDocuments || len(v.Files) != 0 {
 		t.Errorf("view = %+v, want the documents phase and no files", v)
+	}
+}
+
+// While there are no files yet, the page names the one who works on the plan, so that it can be watched (U4).
+func TestThePlanNamesWhoWorksOnIt(t *testing.T) {
+	c := newChainRun(t, nil, []model.TaskDef{{Key: "T1", Phase: "Pages", Title: "first", Prompt: "create a.txt", FilesTouched: []string{"a.txt"}, Acceptance: []string{"a.txt exists"}}})
+	ctx := context.Background()
+	st, err := c.st.CreateStage(ctx, store.StageSpec{Effort: c.effort, Role: rolePlanner, Backend: "gpu", Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := BuildView{}
+	st.State = model.StageRunning
+	if err := c.eng.stageTimes(ctx, []model.Stage{{State: model.StageDone, Role: rolePlanReviewer}, st}, &v); err != nil {
+		t.Fatal(err)
+	}
+	if v.Worker == nil || *v.Worker != (StepWorker{Stage: st.ID, Role: rolePlanner, Backend: "gpu", Model: "m"}) {
+		t.Errorf("worker = %+v", v.Worker)
+	}
+	v = BuildView{}
+	if err := c.eng.stageTimes(ctx, []model.Stage{{State: model.StageDone, Role: rolePlanner}}, &v); err != nil || v.Worker != nil {
+		t.Errorf("between two stages = %+v, %v", v.Worker, err)
 	}
 }
 

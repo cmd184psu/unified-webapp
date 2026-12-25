@@ -128,12 +128,17 @@ func (e *Engine) planTimes(ctx context.Context, effort int64, v *BuildView) erro
 	return e.stageTimes(ctx, stages, v)
 }
 
-// stageTimes fills in the time left and the last sign of life from the stage that runs now.
+// stageTimes fills in who works, the time left and the last sign of life from the stage that runs now.
 func (e *Engine) stageTimes(ctx context.Context, stages []model.Stage, v *BuildView) error {
 	st, ok := runningStage(stages)
 	if !ok {
 		return nil
 	}
+	seats, err := e.terminalBackends(ctx)
+	if err != nil {
+		return err
+	}
+	v.Worker = &StepWorker{Stage: st.ID, Role: st.Role, Backend: st.Backend, Model: st.Model, Seat: seats[st.Backend]}
 	v.LastProgress = e.pulse.since(st.ID, st.Started)
 	usual, err := e.deps.Store.TypicalStage(ctx, st.Role, st.PromptRef)
 	if err != nil || usual == 0 {

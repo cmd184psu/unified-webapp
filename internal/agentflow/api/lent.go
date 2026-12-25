@@ -80,7 +80,7 @@ func (a *API) lentView(ctx context.Context, view engine.BuildView) (engine.Build
 // on the Seats page, and what it needs the owner for is named with the node.
 func asLent(here, there engine.BuildView) engine.BuildView {
 	there.Project, there.Effort, there.Title, there.Started, there.Node = here.Project, here.Effort, here.Title, here.Started, here.Node
-	there.Nodes = nil
+	there.Nodes, there.Worker = nil, nil
 	if there.Phase == engine.PhaseDone {
 		there.Phase, there.Finished = engine.PhaseBuilding, 0
 		there.Step = here.Node + " has built it. The result is fetched and checked here."

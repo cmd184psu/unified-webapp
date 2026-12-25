@@ -35,6 +35,17 @@ export function watchSeat(seat: string, node = ''): void {
   new SeatWindow(seat, node || HERE);
 }
 
+/** openWorker opens what a button of a worker points at: its terminal, or its output when it has none. */
+export function openWorker(el: HTMLElement): void {
+  const seat = el.getAttribute('data-seat') ?? '';
+  if (el.getAttribute('data-do') === 'watch') {
+    watchSeat(seat);
+    return;
+  }
+  const task = el.getAttribute('data-task');
+  watchOutput(Number(el.getAttribute('data-stage')), task ? `${task}: ${seat}` : seat);
+}
+
 /** watchOutput shows what a worker without a terminal has produced so far, and goes on as more comes. */
 export function watchOutput(stage: number, title: string): void {
   openOutputModal(new EventSource(stageStreamURL(stage)), title);

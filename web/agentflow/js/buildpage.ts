@@ -5,7 +5,7 @@ import { confirmDialog } from '@shared';
 import { api } from './api.js';
 import { h, replace, type Child } from './dom.js';
 import { ago, bar, counted, durationText, legend, workHead, statusCard, symbolButton, type Share } from './bits.js';
-import { VIEWS, STATE_TONE, STATE_WORD, boardView, checklistView, doneCount, seatsView, type ViewName } from './buildviews.js';
+import { VIEWS, STATE_TONE, STATE_WORD, boardView, checklistView, doneCount, seatsView, workerButton, type ViewName } from './buildviews.js';
 import { Dialog, logBody, projectBody, requirementsBody, taskBody } from './dialogs.js';
 import type { AgentflowEvent } from './events.js';
 import { bringBack, builtBy, chooseNode, lentButton, lentLine } from './lentbuild.js';
@@ -13,7 +13,7 @@ import { Page } from './page.js';
 import { ProjectSettings } from './projectsettings.js';
 import { go } from './route.js';
 import { giveUpWork, removeProject } from './removing.js';
-import { watchOutput, watchSeat } from './watch.js';
+import { openWorker } from './watch.js';
 import { workApi, type BuildView, type FileState, type Need, type Phase } from './workapi.js';
 
 const VIEW_KEY = 'agentflow:build-view';
@@ -145,11 +145,11 @@ export class BuildPage extends Page {
     const head = workHead(this.project, view.title, symbolButton('doc', 'Requirements and plan', 'documents'), symbolButton('gear', 'This project', 'project'),
       symbolButton('log', 'Build log', 'log'), lentButton(view), this.runButton(view));
     if (PLANNING.includes(view.phase)) {
-      replace(host, head, statusCard(line.kind, line.head, line.text, this.wizardButton(view)));
+      replace(host, head, statusCard(line.kind, line.head, line.text, h('div', { class: 'button-row' }, workerButton(view), this.wizardButton(view))));
       return;
     }
     const shares = sharesOf(view);
-    replace(host, head, statusCard(line.kind, line.head, line.text, bar(shares), legend(shares), this.wizardButton(view), checkButton(view)), this.tabs(), this.body(view));
+    replace(host, head, statusCard(line.kind, line.head, line.text, bar(shares), legend(shares), workerButton(view), this.wizardButton(view), checkButton(view)), this.tabs(), this.body(view));
   }
 
   private runButton(view: BuildView): Child {
@@ -181,8 +181,8 @@ export class BuildPage extends Page {
   protected async press(action: string, el: HTMLElement): Promise<void> {
     switch (action) {
       case 'view': this.pick(el.getAttribute('data-view') as ViewName); break;
-      case 'watch': watchSeat(el.getAttribute('data-seat') ?? ''); break;
-      case 'output': watchOutput(Number(el.getAttribute('data-stage')), `${el.getAttribute('data-task')}: ${el.getAttribute('data-seat')}`); break;
+      case 'watch':
+      case 'output': openWorker(el); break;
       case 'task': await this.showTask(el.getAttribute('data-task') ?? ''); break;
       case 'documents': await this.showDocuments(); break;
       case 'project': await this.showProject(); break;

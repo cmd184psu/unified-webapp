@@ -271,7 +271,7 @@ func TestNodesThatCannotBeToldApartAreRefused(t *testing.T) {
 	mac, box := newClusterNode(t, "mac", "9", "home-1"), newClusterNode(t, "box", "1", "home-1")
 	pairNodes(t, mac, box)
 	step(mac, box)
-	if got := mac.api.cluster.issues["box"]; !strings.Contains(got, "home-1") {
+	if got := mac.api.cluster.issues["box"].text; !strings.Contains(got, "home-1") {
 		t.Errorf("two different homes of one name: %q", got)
 	}
 	if mac.uses() != "home-1" || box.uses() != "home-1" {
