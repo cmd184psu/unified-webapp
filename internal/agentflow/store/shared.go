@@ -73,7 +73,23 @@ func (s *Store) SharedSettings(ctx context.Context) (map[string]string, error) {
 		}
 		out[key] = value
 	}
-	return out, nil
+	return out, s.shareRoles(ctx, out)
+}
+
+// shareRoles puts in every role that this node has given out. Its lists of backends and seats would mean nothing on
+// another one.
+func (s *Store) shareRoles(ctx context.Context, settings map[string]string) error {
+	snap, err := s.Snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	given := snap.GivenSources("")
+	if len(given) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(given)
+	settings[roleSourcesKey] = string(raw)
+	return err
 }
 
 // SetSharedSettings takes over what another node has, and says whether that changed anything. A setting that this

@@ -171,8 +171,35 @@ func (sn Snapshot) ProjectSources(role, slug string) []string {
 	if sources := sn.Settings.RoleSources[role]; len(sources) > 0 && !sn.HasOwnSources(role, slug) {
 		return sources
 	}
+	return sn.sourcesOf(sn.CandidatesFor(role, slug))
+}
+
+// GivenSources is what each role is given to in a project's own choice, or in the general one ("" for the project).
+// A role that still has a list of backends is read from that, with the providers that are off just now.
+func (sn Snapshot) GivenSources(slug string) map[string][]string {
+	scope, given := "project", sn.ownSources[slug]
+	if slug == "" {
+		scope, given = "global", sn.Settings.RoleSources
+	}
+	out, old := map[string][]string{}, map[string][]Candidate{}
+	for role, sources := range given {
+		out[role] = sources
+	}
+	for _, c := range sn.Candidates {
+		if c.Scope == scope && c.ProjectID == slug && len(given[c.Role]) == 0 {
+			old[c.Role] = append(old[c.Role], c)
+		}
+	}
+	for role, list := range old {
+		out[role] = sn.sourcesOf(list)
+	}
+	return out
+}
+
+// sourcesOf says what a list of backends stands for: models, and the pool for its seats.
+func (sn Snapshot) sourcesOf(list []Candidate) []string {
 	var out []string
-	for _, c := range sn.CandidatesFor(role, slug) {
+	for _, c := range list {
 		source := c.Model
 		if sn.IsSeat(c.Backend) {
 			source = SeatPool

@@ -147,3 +147,33 @@ func mustResolve(t *testing.T, path string) string {
 	moveMust(t, err)
 	return out
 }
+
+// A project that names its own models is built by the same ones there: by any key and seat that node has.
+func TestAProjectTakesItsOwnRolesAlong(t *testing.T) {
+	a, b, _ := lenderAndHelper(t)
+	for n, name := range map[*transferNode]string{a: "key-a", b: "key-b"} {
+		beam := store.Backend{Name: name, Host: "https://api.example.com", APIType: "openai_compatible", Slots: 1, Hosted: true, Models: []store.BackendModel{{Model: "beam"}}}
+		moveMust(t, n.api.deps.Store.CreateBackend(t.Context(), "t", beam))
+	}
+	from, to := a.api.deps.Store, b.api.deps.Store
+	moveMust(t, from.SetRoleCandidates(t.Context(), "t", "project", "game", "reviewer", []store.CandidateRef{{Backend: "key-a", Model: "beam"}}))
+	moveMust(t, from.SetProjectRoleSources(t.Context(), "t", "game", "worker", []string{"beam"}))
+	a.lend("first", "1", b)
+	snap, err := to.Snapshot(t.Context())
+	moveMust(t, err)
+	for _, role := range []string{"reviewer", "worker"} {
+		if got := snap.CandidatesFor(role, "game"); len(got) != 1 || got[0].Backend != "key-b" {
+			t.Errorf("%s there: %+v", role, got)
+		}
+	}
+
+	// A role that goes back to the choice for all projects does so there too.
+	b.sql("UPDATE efforts SET status='complete' WHERE title='first'")
+	moveMust(t, from.SetProjectRoleSources(t.Context(), "t", "game", "worker", nil))
+	a.lend("second", "2", b)
+	snap, err = to.Snapshot(t.Context())
+	moveMust(t, err)
+	if snap.HasOwnSources("worker", "game") || !snap.HasOwnSources("reviewer", "game") {
+		t.Error("the copy's own roles did not follow")
+	}
+}

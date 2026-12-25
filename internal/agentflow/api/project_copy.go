@@ -22,10 +22,10 @@ import (
 
 // projectCopy is what a node says about a project when it sends a build.
 type projectCopy struct {
-	Project store.Project                   `json:"project"`
-	Roles   map[string][]store.CandidateRef `json:"roles"`  // the models it names for itself
-	Branch  string                          `json:"branch"` // the branch its builds start from
-	Commit  string                          `json:"commit"` // the commit this build starts from
+	Project store.Project       `json:"project"`
+	Sources map[string][]string `json:"sources"` // the models it chose for itself, by role
+	Branch  string              `json:"branch"`  // the branch its builds start from
+	Commit  string              `json:"commit"`  // the commit this build starts from
 }
 
 type projectCopyAnswer struct {
@@ -72,9 +72,11 @@ func (a *API) bringProject(ctx context.Context, peer, slug, commit string) error
 		return err
 	}
 	out := projectCopy{Project: p, Branch: p.BaseBranch, Commit: commit}
-	if out.Roles, err = a.deps.Store.ProjectRoles(ctx, slug); err != nil {
+	snap, err := a.deps.Store.Snapshot(ctx)
+	if err != nil {
 		return err
 	}
+	out.Sources = snap.GivenSources(slug)
 	if out.Branch == "" {
 		if out.Branch, err = moveGit(ctx, p.RepoPath, nil, "symbolic-ref", "--short", "HEAD"); err != nil {
 			return errors.New("open a branch in the project's folder first")
@@ -222,7 +224,7 @@ func (a *API) saveCopy(ctx context.Context, repo string, in projectCopy) error {
 		err = a.deps.Store.UpdateProject(ctx, "system", p)
 	}
 	if err == nil {
-		err = a.saveCopyRoles(ctx, p.Slug, in.Roles)
+		err = a.saveCopyRoles(ctx, p.Slug, in.Sources)
 	}
 	a.emit("project.update", map[string]any{"project": p.Slug})
 	return err
@@ -244,49 +246,42 @@ func moveBranchOn(ctx context.Context, repo, commit string) error {
 	return runGit(ctx, repo, nil, io.Discard, "merge", "-q", "--ff-only", commit)
 }
 
-// saveCopyRoles gives a copy the models its project names for itself, as far as this node has them.
-func (a *API) saveCopyRoles(ctx context.Context, slug string, wanted map[string][]store.CandidateRef) error {
-	now, err := a.deps.Store.ProjectRoles(ctx, slug)
+// saveCopyRoles gives a copy the models its project chose for itself, as far as this node has them.
+func (a *API) saveCopyRoles(ctx context.Context, slug string, wanted map[string][]string) error {
+	snap, err := a.deps.Store.Snapshot(ctx)
 	if err != nil {
 		return err
 	}
+	now := snap.GivenSources(slug)
 	for role := range now {
 		if len(wanted[role]) == 0 {
-			if err := a.deps.Store.ClearProjectRoleCandidates(ctx, "system", slug, role); err != nil {
+			if err := a.deps.Store.SetProjectRoleSources(ctx, "system", slug, role, nil); err != nil {
 				return err
 			}
 		}
 	}
-	for role, refs := range wanted {
-		here, err := a.modelsHere(ctx, refs)
-		if err != nil {
-			return err
-		}
+	for role, sources := range wanted {
+		here := servedHere(snap, sources)
 		if len(here) == 0 {
 			return fmt.Errorf("%s has none of the models the project names for the role %s", a.nodeName(), role)
 		}
 		if slices.Equal(here, now[role]) {
 			continue
 		}
-		if err := a.deps.Store.SetRoleCandidates(ctx, "system", "project", slug, role, here); err != nil {
+		if err := a.deps.Store.SetProjectRoleSources(ctx, "system", slug, role, here); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// modelsHere keeps the models whose provider this node has and uses.
-func (a *API) modelsHere(ctx context.Context, refs []store.CandidateRef) ([]store.CandidateRef, error) {
-	var here []store.CandidateRef
-	for _, ref := range refs {
-		b, err := a.deps.Store.GetBackend(ctx, ref.Backend)
-		if errors.Is(err, store.ErrNotFound) || err == nil && b.Retired {
-			continue
+// servedHere keeps what a provider or seat of this node can do now.
+func servedHere(snap store.Snapshot, sources []string) []string {
+	var here []string
+	for _, source := range sources {
+		if len(snap.Serving(source)) > 0 {
+			here = append(here, source)
 		}
-		if err != nil {
-			return nil, err
-		}
-		here = append(here, ref)
 	}
-	return here, nil
+	return here
 }
