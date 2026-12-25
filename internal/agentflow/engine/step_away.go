@@ -92,19 +92,36 @@ func (v *view) shutHere() {
 	}
 }
 
-// writers are the candidates to write a task: the role's own, then the free seats of other nodes when the role uses
-// the seat pool. Work that needs this computer stays here.
+// writers are the candidates to write a task: the role's own, and when it uses the seat pool also the free seats of
+// other nodes, right after the pool's seats here (M39). Work that needs this computer stays here.
 func (v *view) writers(p store.Project, t model.Task) []store.Candidate {
-	out := v.candidates("worker", p.Slug)
-	if needsThisComputer(p, t) || !slices.Contains(v.snap.ProjectSources("worker", p.Slug), store.SeatPool) {
-		return out
+	own, sources := v.candidates("worker", p.Slug), v.snap.ProjectSources("worker", p.Slug)
+	if needsThisComputer(p, t) || !slices.Contains(sources, store.SeatPool) {
+		return own
 	}
+	var away []store.Candidate
 	for _, b := range v.snap.Backends {
 		if v.elsewhere[b.Name] != "" && len(b.Models) > 0 {
-			out = append(out, store.Candidate{Role: "worker", Backend: b.Name, Model: b.Models[0].Model})
+			away = append(away, store.Candidate{Role: "worker", Backend: b.Name, Model: b.Models[0].Model})
 		}
 	}
-	return out
+	return slices.Insert(own, v.endOfPool(sources, own), away...)
+}
+
+// endOfPool is the place in a list of candidates where the source behind the seat pool begins.
+func (v *view) endOfPool(sources []string, list []store.Candidate) int {
+	behind := map[store.CandidateRef]bool{}
+	for _, source := range sources[slices.Index(sources, store.SeatPool)+1:] {
+		for _, ref := range v.snap.Serving(source) {
+			behind[ref] = true
+		}
+	}
+	for i, c := range list {
+		if behind[store.CandidateRef{Backend: c.Backend, Model: c.Model}] {
+			return i
+		}
+	}
+	return len(list)
 }
 
 // needsThisComputer says that a task reads folders outside the repository, which other nodes do not have: research does,

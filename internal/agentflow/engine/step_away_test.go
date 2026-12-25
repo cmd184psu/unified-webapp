@@ -138,6 +138,29 @@ func TestOnlyWorkThatNeedsAFolderOfThisComputerStaysHere(t *testing.T) {
 	}
 }
 
+// The seats of another node belong to the pool. They come after the seats here and before what the owner put behind
+// the pool, which would otherwise do their work while they stand idle.
+func TestSeatsOfAnotherNodeStandWhereThePoolStands(t *testing.T) {
+	run, _ := withFarSeat(t)
+	for _, tc := range []struct{ given, want string }{
+		{"fb/freebuff gpu/m2", "fb far gpu"},
+		{"gpu/m2 fb/freebuff", "gpu fb far"},
+	} {
+		run.candidates("global", "", "worker", strings.Fields(tc.given)...)
+		v, err := run.eng.newView(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var order []string
+		for _, c := range v.writers(store.Project{Slug: run.slug}, run.tasks[0]) {
+			order = append(order, c.Backend)
+		}
+		if got := strings.Join(order, " "); got != tc.want {
+			t.Errorf("%s: asked in the order %q, want %q", tc.given, got, tc.want)
+		}
+	}
+}
+
 func namesBackend(cands []store.Candidate, name string) bool {
 	for _, c := range cands {
 		if c.Backend == name {
