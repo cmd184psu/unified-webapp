@@ -385,6 +385,7 @@ func (e *Engine) feedback(ctx context.Context, c *chain, rep *verify.VerifyRepor
 	if err != nil {
 		return nil, err
 	}
+	defer sandbox.EndHome(home)
 	results, err := e.runChecks(ctx, c, cfg, tree, cmds, base, toolchains)
 	if err != nil {
 		return nil, err

@@ -58,6 +58,7 @@ func shellExec(gd opencode.GitDirs, df opencode.DockerFor) openaiapi.ExecFunc {
 		cmd.WaitDelay = shellWaitDelay
 		out, err := cmd.CombinedOutput()
 		sandbox.EndLeftovers(cmd)
+		sandbox.EndHome(home)
 		var ee *exec.ExitError
 		switch {
 		case err == nil:

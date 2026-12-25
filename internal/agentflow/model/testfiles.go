@@ -2,6 +2,7 @@ package model
 
 import (
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -68,4 +69,18 @@ func testedName(p string) string {
 		name = strings.TrimSuffix(name, mark)
 	}
 	return strings.TrimPrefix(strings.TrimPrefix(name, "test_"), "test-")
+}
+
+// testDataFolders hold what tests read or compare with: recorded results, sample files. One run of a program writes
+// them again, so they belong to the task that changes the result.
+var testDataFolders = []string{"testdata", "fixtures", "__snapshots__"}
+
+// IsTestData reports whether a path lies in a folder for the data of tests.
+func IsTestData(p string) bool {
+	for _, folder := range strings.Split(path.Dir(path.Clean(p)), "/") {
+		if slices.Contains(testDataFolders, folder) {
+			return true
+		}
+	}
+	return false
 }

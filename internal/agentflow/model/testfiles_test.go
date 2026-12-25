@@ -54,3 +54,14 @@ func TestIsOwnTest(t *testing.T) {
 		}
 	}
 }
+
+func TestIsTestData(t *testing.T) {
+	for p, want := range map[string]bool{
+		"src/engine/testdata/turn.json": true, "web/__snapshots__/page.snap": true, "fixtures/a.txt": true,
+		"src/testdata.go": false, "data/rules.json": false, "main.go": false,
+	} {
+		if got := IsTestData(p); got != want {
+			t.Errorf("IsTestData(%q) = %v, want %v", p, got, want)
+		}
+	}
+}

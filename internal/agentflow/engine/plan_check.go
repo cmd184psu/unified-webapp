@@ -83,7 +83,7 @@ func fileProblems(repo string, plan schema.PlanOut, limit int) []string {
 			if path.IsAbs(f) || strings.HasPrefix(path.Clean(f), "..") {
 				out = append(out, fmt.Sprintf("Task %s lists %q, which is not a path inside the project.", t.ID, f))
 			}
-			if !model.IsTestFile(f) && !slices.Contains(setupFiles, f) {
+			if !model.IsTestFile(f) && !model.IsTestData(f) && !slices.Contains(setupFiles, f) {
 				code = append(code, f)
 			}
 		}
