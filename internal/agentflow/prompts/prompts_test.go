@@ -151,3 +151,16 @@ func TestReviewPromptsSayEachRuleOnce(t *testing.T) {
 		}
 	}
 }
+
+// A model that repeats the checks costs minutes and finds nothing new.
+func TestTheReadersOfFinishedWorkDoNotRepeatTheChecks(t *testing.T) {
+	for _, role := range []string{"reviewer", "acceptance"} {
+		text, err := Load(role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(text, "ran on exactly these files. Do not run them, the build or") {
+			t.Errorf("%s is not told that the checks have run", role)
+		}
+	}
+}

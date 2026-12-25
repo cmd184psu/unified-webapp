@@ -12,6 +12,8 @@ Your working directory is the merged result. Read the files; do not guess.
 
 {{ENGINE_CHECKS}}
 
+Those checks ran on exactly these files. Do not run them, the build or a whole test suite again. Where reading the code leaves a doubt, run the one test that settles it.
+
 {{NOTES}}## How to check
 
 1. Take the requirements one at a time, in order. For each, find the code that meets it and read that code. Do the same for each acceptance criterion.
