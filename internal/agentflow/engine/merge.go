@@ -133,7 +133,7 @@ func (m *merging) check(ctx context.Context, merged string) (StageResult, error)
 	rep, results, err := m.verify(ctx)
 	if err == nil && reportOK(rep) {
 		if !m.c.task.JoinsCluster() { // a part of a group ran only some of the checks
-			if err := m.e.saveBaseline(ctx, m.c.eff.ID, baselineFrom(merged, results)); err != nil {
+			if err := m.e.saveBaseline(ctx, m.c.eff.ID, verify.BaselineFrom(merged, results)); err != nil {
 				return StageResult{}, err
 			}
 		}

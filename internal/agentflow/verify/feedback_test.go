@@ -270,6 +270,19 @@ func TestFingerprintGoOutputIsNormalised(t *testing.T) {
 	}
 }
 
+// Go tests that run inside a script count one by one too. Judged by its first line only, a script that failed
+// before would hide every new failure.
+func TestGoTestsInsideAScriptCountOneByOne(t *testing.T) {
+	r := CommandResult{Argv: Argv{"scripts/check.sh", "test"}, ExitCode: 1,
+		Output: "starting\n--- FAIL: TestOld (0.01s)\nFAIL\nFAIL\texample.com/m/a\t0.013s\n--- FAIL: TestNew (0.01s)\nFAIL\nFAIL\texample.com/m/b\t0.2s\n"}
+	r.Failures = fingerprint(r, "example.com/m")
+	rep := VerifyReport{}
+	Compare(&rep, []CommandResult{r}, Baseline{Failures: []Failure{{Sig: "go test|example.com/m/a|TestOld"}}}, nil)
+	if !reflect.DeepEqual(rep.NewFailures, []string{"go test|example.com/m/b|TestNew"}) || len(rep.BaselineFailures) != 1 {
+		t.Fatalf("new %q, from before %q", rep.NewFailures, rep.BaselineFailures)
+	}
+}
+
 func TestFingerprintVetAndGeneric(t *testing.T) {
 	vet := CommandResult{Argv: Argv{"go", "vet", "./..."}, ExitCode: 1,
 		Output: "# example.com/m/a\na/a.go:7:2: unreachable code\nvet: a/b.go:3:1: undefined: q\n"}

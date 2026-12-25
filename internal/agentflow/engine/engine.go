@@ -194,6 +194,7 @@ type Engine struct {
 	advMu         sync.Mutex
 	prepMu        sync.Mutex
 	clusterMu     sync.Mutex // one change at a time to the branches of groups (clusters.go)
+	baselineMu    sync.Mutex // one addition at a time to what failed before a build (baseline.go)
 	joins         joins      // the merges whose checks still run (joins.go)
 
 	// retryTimers (guarded by mu) hold the pending Advance of each infra

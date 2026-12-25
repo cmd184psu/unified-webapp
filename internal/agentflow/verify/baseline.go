@@ -6,6 +6,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -26,10 +27,12 @@ type Failure struct {
 var (
 	reTestFail = regexp.MustCompile(`^\s*--- FAIL: (\S+)`)
 	rePkgFail  = regexp.MustCompile(`^FAIL\t(\S+)`)
-	reFileLine = regexp.MustCompile(`^(?:vet: )?(?:\./)?([^\s:]+\.go):(\d+):(?:\d+:)?\s*(.*\S)`)
-	reDuration = regexp.MustCompile(`\b\d+(\.\d+)?(ms|s)\b`)
-	reAddr     = regexp.MustCompile(`0x[0-9a-fA-F]+`)
-	reErrWord  = regexp.MustCompile(`(?i)error|fail|panic|assert`)
+	// rePkgFailLine finds such a line anywhere in an output.
+	rePkgFailLine = regexp.MustCompile(`(?m)^FAIL\t\S+`)
+	reFileLine    = regexp.MustCompile(`^(?:vet: )?(?:\./)?([^\s:]+\.go):(\d+):(?:\d+:)?\s*(.*\S)`)
+	reDuration    = regexp.MustCompile(`\b\d+(\.\d+)?(ms|s)\b`)
+	reAddr        = regexp.MustCompile(`0x[0-9a-fA-F]+`)
+	reErrWord     = regexp.MustCompile(`(?i)error|fail|panic|assert`)
 )
 
 func normalise(s string) string {
@@ -49,11 +52,8 @@ func fingerprint(r CommandResult, module string) []Failure {
 		return []Failure{{Sig: name + "|timeout"}}
 	}
 	var fs []Failure
-	if len(r.Argv) >= 2 && filepath.Base(r.Argv[0]) == "go" {
-		switch r.Argv[1] {
-		case "test", "vet", "build":
-			fs = parseGo("go "+r.Argv[1], r.Output, module)
-		}
+	if kind := goKind(r); kind != "" {
+		fs = parseGo(kind, r.Output, module)
 	}
 	if len(fs) == 0 {
 		fs = []Failure{genericFailure(name, r)}
@@ -67,6 +67,20 @@ func fingerprint(r CommandResult, module string) []Failure {
 		}
 	}
 	return out
+}
+
+// goKind says which go command's output this is, or "". The tests may also run inside a script of the project.
+func goKind(r CommandResult) string {
+	if len(r.Argv) >= 2 && filepath.Base(r.Argv[0]) == "go" {
+		switch r.Argv[1] {
+		case "test", "vet", "build":
+			return "go " + r.Argv[1]
+		}
+	}
+	if rePkgFailLine.MatchString(r.Output) {
+		return "go test"
+	}
+	return ""
 }
 
 // parseGo reads go build/vet/test output: file:line:msg for compiler and vet
@@ -178,6 +192,35 @@ func (f Failure) touches(touched []string) bool {
 type Baseline struct {
 	Commit   string    `json:"commit"`
 	Failures []Failure `json:"failures"`
+	// Commands are the checks it was recorded with. It says nothing about any other check.
+	Commands []string `json:"commands,omitempty"`
+}
+
+// BaselineFrom is the baseline that results at a commit imply: every failure they saw.
+func BaselineFrom(commit string, results []CommandResult) Baseline {
+	b := Baseline{Commit: commit, Failures: []Failure{}}
+	for _, r := range results {
+		b.Failures = append(b.Failures, r.Failures...)
+		b.Commands = append(b.Commands, r.Argv.String())
+	}
+	return b
+}
+
+// Join adds what more checks said at the same commit.
+func (b *Baseline) Join(more Baseline) {
+	b.Failures = append(b.Failures, more.Failures...)
+	b.Commands = append(b.Commands, more.Commands...)
+}
+
+// Unknown are the checks the baseline was recorded without.
+func (b Baseline) Unknown(cmds []Argv) []Argv {
+	var out []Argv
+	for _, cmd := range cmds {
+		if !slices.Contains(b.Commands, cmd.String()) {
+			out = append(out, cmd)
+		}
+	}
+	return out
 }
 
 // Has says whether the failure was there before.
@@ -198,11 +241,7 @@ func RecordBaseline(ctx context.Context, cfg FeedbackConfig, cmds []Argv, commit
 	if err != nil {
 		return Baseline{}, err
 	}
-	b := Baseline{Commit: commit, Failures: []Failure{}}
-	for _, r := range results {
-		b.Failures = append(b.Failures, r.Failures...)
-	}
-	return b, nil
+	return BaselineFrom(commit, results), nil
 }
 
 // Compare adds the feedback results to rep and finalizes it. A failure absent

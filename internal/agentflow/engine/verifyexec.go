@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -376,102 +375,11 @@ func (e *Engine) feedback(ctx context.Context, c *chain, rep *verify.VerifyRepor
 	if err != nil {
 		return nil, err
 	}
-	base, err := e.loadBaseline(ctx, c.eff.ID)
+	base, err := e.baselineFor(ctx, c, cmds, toolchains)
 	if err != nil {
 		return nil, err
 	}
 	return results, e.compareResults(ctx, c, rep, results, base, touched)
-}
-
-func (e *Engine) loadBaseline(ctx context.Context, effort int64) (verify.Baseline, error) {
-	_, js, err := e.deps.Store.LatestBaseline(ctx, effort)
-	if errors.Is(err, store.ErrNotFound) {
-		return verify.Baseline{}, nil
-	}
-	if err != nil {
-		return verify.Baseline{}, err
-	}
-	var b verify.Baseline
-	return b, json.Unmarshal([]byte(js), &b)
-}
-
-// baselineFrom is the baseline a feedback run implies at commit: every
-// failure it saw.
-func baselineFrom(commit string, results []verify.CommandResult) verify.Baseline {
-	b := verify.Baseline{Commit: commit, Failures: []verify.Failure{}}
-	for _, r := range results {
-		b.Failures = append(b.Failures, r.Failures...)
-	}
-	return b
-}
-
-func (e *Engine) saveBaseline(ctx context.Context, effort int64, b verify.Baseline) error {
-	js, err := json.Marshal(b)
-	if err != nil {
-		return err
-	}
-	return e.deps.Store.SaveBaseline(ctx, effort, b.Commit, string(js))
-}
-
-// ensureBaseline records the feedback baseline on the integration worktree if
-// the effort has none (V5). It runs before the first work stage touches
-// anything, so the baseline is the base commit as the user left it.
-func (e *Engine) ensureBaseline(ctx context.Context, proj store.Project, effort int64, intWT string) error {
-	if _, _, err := e.deps.Store.LatestBaseline(ctx, effort); err == nil {
-		return nil
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return err
-	}
-	head, err := e.deps.Git.Head(ctx, intWT)
-	if err != nil {
-		return err
-	}
-	set, err := e.deps.Store.EffectiveSettings(ctx, proj.Slug)
-	if err != nil {
-		return err
-	}
-	cmds, err := e.feedbackCommands(proj, effort, intWT)
-	if err != nil {
-		return err
-	}
-	cmds = append(cmds, webChecks(intWT)...)
-	base := verify.Baseline{Commit: head.Commit, Failures: []verify.Failure{}}
-	if len(cmds) > 0 || len(proj.RequiredFeedbackEnv) > 0 {
-		admin, err := e.deps.Git.AdminGitDir(ctx, proj.RepoPath, intWT)
-		if err != nil {
-			return err
-		}
-		home := filepath.Join(e.deps.DataDir, "baselines", strconv.FormatInt(effort, 10))
-		wt, writable, err := verifyWorktree(proj, intWT, home, false)
-		if err != nil {
-			return err
-		}
-		if cmds, err = e.feedbackCommands(proj, effort, wt); err != nil {
-			return err
-		}
-		cmds = append(cmds, webChecks(wt)...)
-		spec, _, err := e.checkSpec(ctx, proj, wt, admin, home, proj.Toolchains)
-		if err != nil {
-			return err
-		}
-		if err = e.dockerSpec(ctx, proj, sandbox.ContainerName(proj.Slug, effort, 0, "baseline"), &spec); err != nil {
-			return err
-		}
-		if spec.Docker != nil {
-			defer e.deps.Containers.Release()
-		}
-		spec.ReadOnlyWorktree = !writable
-		cfg := verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable}
-		if err := e.checkFeedbackInputs(ctx, cfg, proj); err != nil {
-			return err
-		}
-		bctx, cancel := withTimeout(ctx, set.VerifyTimeout)
-		defer cancel()
-		if base, err = verify.RecordBaseline(bctx, cfg, cmds, head.Commit); err != nil {
-			return fmt.Errorf("record baseline: %w", err)
-		}
-	}
-	return e.saveBaseline(ctx, effort, base)
 }
 
 // reviewEvidence is the section of the reviewer's prompt that carries the

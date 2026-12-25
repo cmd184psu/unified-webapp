@@ -38,14 +38,18 @@ func (e *Engine) planFolder(ctx context.Context, p store.Project, effort int64) 
 // dropPlanFolder removes the copy once nobody plans with it. One that cannot be removed is reported in the
 // log and does not hold up the build.
 func (e *Engine) dropPlanFolder(ctx context.Context, p store.Project, effort int64) {
-	if e.deps.Git == nil {
-		return
+	if e.deps.Git != nil {
+		e.dropReadingCopy(ctx, p, planFolderName(effort))
 	}
-	dir := filepath.Join(e.deps.Git.WorktreeRoot(), p.Slug, "_reviews", planFolderName(effort))
+}
+
+// dropReadingCopy removes a copy made with ReadingCopy.
+func (e *Engine) dropReadingCopy(ctx context.Context, p store.Project, name string) {
+	dir := filepath.Join(e.deps.Git.WorktreeRoot(), p.Slug, "_reviews", name)
 	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
 		return
 	}
 	if err := e.deps.Git.RemoveReviewWorktree(ctx, p.RepoPath, dir); err != nil && !errors.Is(err, gitsvc.ErrNotRegistered) {
-		log.Printf("agentflow: remove the planning copy of effort %d: %v", effort, err)
+		log.Printf("agentflow: remove the copy %s of %s: %v", name, p.Slug, err)
 	}
 }
