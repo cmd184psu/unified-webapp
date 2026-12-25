@@ -400,6 +400,8 @@ func (a *Adapter) nudgeResult(ctx context.Context, m mux.Multiplexer, session st
 		return result, err
 	} else if halted(prof, screen) != "" || inUseHalt(prof, screen) {
 		return result, errHalted
+	} else if asksForAChoice(prof, screen) {
+		return result, nil // a second Enter would choose a model; the queue loop gives the task to another seat
 	} else if retryShown(prof, screen) {
 		// A second Enter would press "retry" and lose the message just typed; the queue loop answers
 		// the retry screen itself and gives the stage again.
@@ -584,6 +586,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 	}
 	lastScreen, lastChange := "", a.now()
 	silent := false
+	var choiceSince time.Time // since when the program shows its model menu instead of working
 	var turn turnWatch
 	var guarded time.Time
 	for {
@@ -673,6 +676,15 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				break
 			}
 			clearOwn("needs the owner")
+			if !asksForAChoice(prof, screen) {
+				choiceSince = time.Time{}
+			} else if said := usedUpText(prof, screen); st.Nudges == 0 {
+				_ = backToPrompt(ctx, m, st.Session, prof) // left there by somebody else
+			} else if choiceSince.IsZero() && said == "" {
+				choiceSince = a.now()
+			} else if said != "" || a.now().Sub(choiceSince) >= nudgeWait(prof) {
+				return a.notTaken(ctx, m, req, st, prof, said)
+			}
 			blockedNow := ""
 			if bt := blockedText(prof, screen); bt != "" {
 				blockedNow = bt
