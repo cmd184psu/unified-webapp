@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -14,7 +13,7 @@ import (
 )
 
 const (
-	Protocol    = 1
+	Protocol    = 2 // 2: groups, and the files of every task
 	BundleRef   = "refs/agentflow-peer/result"
 	MaxBundle   = 64 << 20
 	MaxManifest = 1 << 20
@@ -46,6 +45,11 @@ type TaskProof struct {
 	Merge         int64  `json:"merge"`
 	WorkerModel   string `json:"worker_model"`
 	ReviewerModel string `json:"reviewer_model"`
+	// Group is the task that closes the group this one belongs to. The files of a group are reviewed together, so
+	// a part of it has no review of its own: the closing task has it.
+	Group string `json:"group,omitempty"`
+	// Files are what the task could change on the node that built it. That node may have added the task.
+	Files []string `json:"files,omitempty"`
 }
 
 type Manifest struct {
@@ -61,6 +65,27 @@ const EmptyBundleSHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca4959
 
 var ErrEvidence = errors.New("peer result evidence is missing or invalid")
 
+// reviewed says whether another model than the writer's has passed the task before it was merged. A part of a group
+// is merged first and reviewed after that, together with its group.
+func (p TaskProof) reviewed(all map[string]TaskProof, allowSame bool) bool {
+	if p.Verify <= 0 {
+		return false
+	}
+	if p.Group == "" || p.Group == p.Task || p.Review != 0 {
+		return p.Review > p.Verify && p.Merge > p.Review && independent(p.WorkerModel, p.ReviewerModel, allowSame)
+	}
+	closing, there := all[p.Group]
+	return there && closing.Group == closing.Task && p.Merge > p.Verify && closing.Verify > p.Merge &&
+		independent(p.WorkerModel, closing.ReviewerModel, allowSame)
+}
+
+func independent(worker, reviewer string, allowSame bool) bool {
+	if strings.TrimSpace(worker) == "" || strings.TrimSpace(reviewer) == "" || (worker == reviewer && !allowSame) {
+		return false
+	}
+	return model.ReviewIndependence(worker, reviewer) != ""
+}
+
 // allowSame admits a reviewer that is the worker's own model: the owner's project has the
 // same-family review override on.
 func (m Manifest) Validate(b store.PeerResultBinding, assigned []string, allowSame bool) (store.PeerResultEvidenceID, error) {
@@ -73,19 +98,23 @@ func (m Manifest) Validate(b store.PeerResultBinding, assigned []string, allowSa
 		}
 		return store.PeerResultEvidenceID{}, nil
 	}
-	if m.State != store.PeerResultReviewed || len(assigned) == 0 || len(m.Tasks) != len(assigned) || len(m.Tasks) > MaxTasks ||
+	if m.State != store.PeerResultReviewed || len(assigned) == 0 || len(m.Tasks) > MaxTasks ||
 		!store.ValidPeerCommit(m.Commit) || !store.ValidPeerDigest(m.BundleSHA256) ||
 		(m.Commit == b.BaseCommit) != (m.BundleSHA256 == EmptyBundleSHA256) {
 		return store.PeerResultEvidenceID{}, ErrEvidence
 	}
-	want := slices.Clone(assigned)
-	slices.Sort(want)
+	proofs := map[string]TaskProof{}
+	for _, proof := range m.Tasks {
+		proofs[proof.Task] = proof
+	}
 	for i, proof := range m.Tasks {
-		if proof.Task != want[i] || (i > 0 && proof.Task == m.Tasks[i-1].Task) || !store.ValidPeerCommit(proof.Commit) ||
-			(m.Commit == b.BaseCommit && proof.Commit != b.BaseCommit) ||
-			proof.Verify <= 0 || proof.Review <= proof.Verify || proof.Merge <= proof.Review ||
-			strings.TrimSpace(proof.WorkerModel) == "" || strings.TrimSpace(proof.ReviewerModel) == "" ||
-			(proof.WorkerModel == proof.ReviewerModel && !allowSame) || model.ReviewIndependence(proof.WorkerModel, proof.ReviewerModel) == "" {
+		if (i > 0 && proof.Task <= m.Tasks[i-1].Task) || !store.ValidPeerCommit(proof.Commit) ||
+			(m.Commit == b.BaseCommit && proof.Commit != b.BaseCommit) || !proof.reviewed(proofs, allowSame) {
+			return store.PeerResultEvidenceID{}, ErrEvidence
+		}
+	}
+	for _, task := range assigned { // the other node may have added tasks, but every one it was given is done
+		if _, done := proofs[task]; !done {
 			return store.PeerResultEvidenceID{}, ErrEvidence
 		}
 	}

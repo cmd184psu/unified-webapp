@@ -45,7 +45,10 @@ The new node takes over the shared settings and the providers with their keys. P
 added for all. It gets to know the other nodes by itself.
 
 What describes one computer stays its own: its name, its rank, its paths, how much it may run at once and what it
-cleans up. Sign-ins stay too. A home has to be signed in once on each computer that uses it.
+cleans up. Sign-ins stay too. A home has to be signed in once on each computer that uses it. Its seats open after
+that. A sign-in with an account that another node uses is refused.
+
+Keep AgentFlow at the same version on all nodes.
 
 ## Homes
 
@@ -68,8 +71,9 @@ The build page has a button to build on another computer. The project goes along
 copy in its folder for copies (`copies_folder`, normally `~/agentflow-projects`). A project you have set up there
 yourself is used as it is.
 
-The build page shows how it goes, wherever it runs. The finished work comes home by itself, and is checked, merged
-and released where the project lives. **Bring it back** ends the loan early. If the other node does not answer, the
+The build page shows how it goes, wherever it runs: its files, its tasks and its log come from the node that builds.
+The finished work comes home by itself, and is checked, merged and released where the project lives. Work that changed
+a file no task names is not taken. **Bring it back** ends the loan early. If the other node does not answer, the
 build goes on here from where it left.
 
 ## Rest and removal

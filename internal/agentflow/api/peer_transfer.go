@@ -73,6 +73,10 @@ func (a *API) peerMoveIdentity(r *http.Request) (string, bool) {
 	}
 	return a.deps.Store.ValidateInboundKey(r.Context(), extractBearer(r))
 }
+
+// peerAnswerLimit is the most one node reads of what another one answers: a large build has hundreds of files.
+const peerAnswerLimit = 4 << 20
+
 func (a *API) moveCall(ctx context.Context, name, path string, body, out any) error {
 	peer, err := a.deps.Store.GetPeer(ctx, name)
 	if err != nil || !peer.Enabled {
@@ -82,7 +86,7 @@ func (a *API) moveCall(ctx context.Context, name, path string, body, out any) er
 	if err != nil || key == "" {
 		return errors.New("peer key unavailable")
 	}
-	client := peerclient.Client{StatusReadLimit: 65536, Peer: name, Timeout: 30 * time.Second, InsecureSkipVerify: peer.InsecureSkipVerify}
+	client := peerclient.Client{StatusReadLimit: peerAnswerLimit, Peer: name, Timeout: 30 * time.Second, InsecureSkipVerify: peer.InsecureSkipVerify}
 	return client.Do(ctx, "POST", strings.TrimRight(peer.BaseURL, "/")+"/api/peer/"+path, key, peer.HostHeader, body, out)
 }
 func macGUI(text string) bool {

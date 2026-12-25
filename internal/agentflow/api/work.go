@@ -19,6 +19,7 @@ func (a *API) registerWork(mux muxer) {
 	mux.HandleFunc("GET /api/projects/{slug}/efforts/{id}/build", a.getBuild)
 	mux.HandleFunc("PUT /api/projects/{slug}/efforts/{id}/node", a.putBuildNode)
 	mux.HandleFunc("POST /api/peer/build", a.receiveBuildAsked)
+	a.registerLentTasks(mux)
 	mux.HandleFunc("GET /api/projects/{slug}/efforts/{id}/log", a.getBuildLog)
 }
 
@@ -85,7 +86,11 @@ func (a *API) getBuildLog(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	lines, err := botchat.EffortLog(r.Context(), a.deps.Store, ef.ID, logLines)
+	var lines []botchat.LogLine
+	there, err := a.askBuilder(r.Context(), ef.ID, "build/log", taskAsked{}, &lines)
+	if err == nil && !there {
+		lines, err = botchat.EffortLog(r.Context(), a.deps.Store, ef.ID, logLines)
+	}
 	if err != nil {
 		writeErr(w, err)
 		return

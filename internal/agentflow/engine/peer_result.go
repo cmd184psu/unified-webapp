@@ -202,33 +202,19 @@ func (x mergeExecutor) executePeerResult(ctx context.Context, st model.Stage, p 
 	if err != nil {
 		return StageResult{}, err
 	}
-	ids, err := s.PeerResultAssignedTasks(ctx, r.Delegation)
-	if err != nil || len(ids) == 0 {
-		return block(store.PeerResultEvidence)
+	scope, code, err := e.resultScope(ctx, proj, r)
+	if err != nil {
+		return StageResult{}, err
 	}
-	permitted := map[string]bool{}
-	toolchains := proj.Toolchains
-	var dotnet bool
-	for _, id := range ids {
-		t, err := s.GetTask(ctx, id)
-		if err != nil {
-			return StageResult{}, err
-		}
-		if _, required := e.unconfinedProfile(proj.Slug, ef.ID, t.Key); required {
-			return block(store.PeerResultPolicy)
-		}
-		for _, f := range t.FilesTouched {
-			permitted[f] = true
-		}
-		toolchains = model.MergeToolchains(toolchains, model.TaskToolchains(t.TaskDef))
-		dotnet = dotnet || model.HasToolchain(t.TaskDef, model.ToolchainDotnet)
+	if code != "" {
+		return block(code)
 	}
 	paths, err := e.deps.Git.PeerResultPaths(ctx, proj.RepoPath, r.Delegation, r.BaseCommit, r.Commit)
 	if err != nil {
 		return block(store.PeerResultEvidence)
 	}
 	for _, f := range paths {
-		if !permitted[f] {
+		if !scope.files[f] {
 			return block(store.PeerResultPolicy)
 		}
 	}
@@ -275,7 +261,7 @@ func (x mergeExecutor) executePeerResult(ctx context.Context, st model.Stage, p 
 	}
 	rep := verify.VerifyReport{Checks: []verify.Check{}, Warnings: []string{}, NewFailures: []string{}, BaselineFailures: []string{}}
 	_, err = e.feedback(ctx, &chain{proj: proj, eff: ef}, &rep, wt, admin,
-		filepath.Join(e.StageDir(st.ID), "home"), st.ID, set, paths, toolchains, dotnet)
+		filepath.Join(e.StageDir(st.ID), "home"), st.ID, set, paths, scope.toolchains, scope.dotnet)
 	if err != nil {
 		return StageResult{}, err
 	}

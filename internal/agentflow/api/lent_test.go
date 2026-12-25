@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/botchat"
 	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
@@ -112,4 +113,42 @@ func TestTheBoardIsAListEvenWhenNothingNeedsTheOwner(t *testing.T) {
 			t.Errorf("%s: %s", page, body)
 		}
 	}
+}
+
+// The node that builds may split a task in ways this one never hears of. Its tasks and its log are what the build
+// screen shows, and "Try again" reaches the task there.
+func TestTheTasksAndTheLogOfALentBuildAreThoseOfItsNode(t *testing.T) {
+	mac, box := newClusterNode(t, "mac", "9"), newClusterNode(t, "box", "1")
+	box.set("copies_folder", filepath.Join(t.TempDir(), "copies"))
+	pairNodes(t, mac, box)
+	step(mac, box, mac, box)
+	page, _ := mac.agreedBuild()
+	mac.ok("PUT", page+"/node", map[string]string{"node": "box"}, http.StatusOK)
+	mac.untilBuiltOn(page, "box", mac, box)
+	split := "UPDATE tasks SET task_key = 'T1-R1', title = 'one, second part', needs_repair_reason = 'it failed'"
+	if _, err := box.st.DB().ExecContext(t.Context(), split); err != nil {
+		t.Fatal(err)
+	}
+	there, err := box.st.ActiveEffort(t.Context(), "p1")
+	moveMust(t, err)
+	st, err := box.st.CreateStage(t.Context(), store.StageSpec{Effort: there.ID, Role: "planner", Backend: "box-only", Model: "m"})
+	moveMust(t, err)
+	moveMust(t, box.st.StartStage(t.Context(), st.ID, "x"))
+	moveMust(t, box.st.FinishStage(t.Context(), st.ID, "pass", "", nil))
+
+	if got := decode[TaskDetail](t, mac.ok("GET", page+"/tasks/T1-R1", nil, http.StatusOK)); got.Key != "T1-R1" || got.Title != "one, second part" {
+		t.Errorf("the task: %+v", got.Task)
+	}
+	mac.ok("GET", page+"/tasks/T9", nil, http.StatusNotFound)
+	if lines := decode[[]botchat.LogLine](t, mac.ok("GET", page+"/log", nil, http.StatusOK)); len(lines) == 0 || !strings.Contains(lines[0].Text, "box-only") {
+		t.Errorf("the log is not that of box: %+v", lines)
+	}
+	mac.ok("POST", page+"/tasks/T1-R1/retry", map[string]bool{"clean": false}, http.StatusOK)
+	tasks, err := box.st.ListTasks(t.Context(), there.ID)
+	moveMust(t, err)
+	if len(tasks) != 1 || tasks[0].NeedsRepairReason != "" {
+		t.Errorf("the task on box after another try: %+v", tasks)
+	}
+	box.cutOff.Store(true)
+	mac.ok("GET", page+"/tasks/T1-R1", nil, http.StatusConflict)
 }

@@ -521,7 +521,7 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("PUT", "/api/nodes/foo", `{"rank":2}`, 404)
 	ok("DELETE", "/api/nodes/foo", "", 404)
 	ok("PUT", "/api/nodes/homes/home-1", `{"node":"foo"}`, 400)
-	for _, path := range []string{"cluster", "node", "shared", "homes", "project", "build", "delegate/preflight", "introduce", "invite"} {
+	for _, path := range []string{"cluster", "node", "shared", "homes", "project", "build", "build/task", "build/retry", "build/log", "delegate/preflight", "introduce", "invite"} {
 		ok("POST", "/api/peer/"+path, "{}", 401)
 	}
 	ok("GET", "/api/peer/projects/walk/history", "", 401)

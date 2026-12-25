@@ -192,12 +192,12 @@ func (a *API) buildPeerResult(ctx context.Context, d store.PeerResultDelegation)
 	identity := peerresult.Identity{Delegation: d.ID, Project: d.Project, SourceEffort: d.SourceEffort,
 		RemoteEffort: d.Effort, BaseCommit: d.BaseCommit, QueueHash: hash}
 	m := peerresult.Manifest{Protocol: peerresult.Protocol, Identity: identity, State: store.PeerResultFinished}
-	parent := filepath.Join(a.dataDir(), "peer-results")
+	parent := peerresult.Folder(a.dataDir())
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return m, "", err
 	}
-	dir := filepath.Join(parent, "export-"+d.ID)
-	if data, err := readPeerResultManifest(dir); err == nil {
+	dir := peerresult.ExportDir(a.dataDir(), d.ID)
+	if data, err := peerresult.Read(dir); err == nil {
 		var saved peerresult.Manifest
 		if json.Unmarshal(data, &saved) == nil && saved.Protocol == peerresult.Protocol && saved.Identity == identity {
 			return saved, dir, nil
@@ -252,7 +252,7 @@ func (a *API) buildPeerResult(ctx context.Context, d store.PeerResultDelegation)
 		return m, "", err
 	}
 	if err := os.Rename(tmp, dir); err != nil {
-		existing, rerr := readPeerResultManifest(dir)
+		existing, rerr := peerresult.Read(dir)
 		var published peerresult.Manifest
 		if rerr != nil || json.Unmarshal(existing, &published) != nil ||
 			published.Protocol != peerresult.Protocol || published.Identity != m.Identity ||
@@ -264,73 +264,76 @@ func (a *API) buildPeerResult(ctx context.Context, d store.PeerResultDelegation)
 	return m, dir, nil
 }
 
+// peerTaskProofs are the tasks this node has built, also those it had to add, with who checked them.
 func (a *API) peerTaskProofs(ctx context.Context, effort int64) ([]peerresult.TaskProof, error) {
-	s := a.deps.Store
-	tasks, err := s.TaskInputs(ctx, effort)
+	inputs, err := a.deps.Store.TaskInputs(ctx, effort)
+	if err != nil {
+		return nil, err
+	}
+	tasks, err := a.deps.Store.ListTasks(ctx, effort)
 	if err != nil {
 		return nil, err
 	}
 	if len(tasks) > peerresult.MaxTasks {
 		return nil, peerresult.ErrEvidence
 	}
-	var out []peerresult.TaskProof
+	defs := map[string]model.Task{}
 	for _, t := range tasks {
-		if t.Overridden {
+		defs[t.Key] = t
+	}
+	var out []peerresult.TaskProof
+	for _, in := range inputs {
+		if in.Overridden {
 			continue
 		}
-		for _, attempt := range t.Attempts {
-			if attempt.Outcome != model.OutcomePassed {
-				continue
-			}
-			p := peerresult.TaskProof{Task: t.Key, WorkerModel: attempt.WorkerModel}
-			for _, st := range t.Stages {
-				if st.Attempt != attempt.ID || st.Outcome != "pass" {
-					continue
-				}
-				switch st.Role {
-				case "verify":
-					if p.Verify == 0 {
-						p.Verify = st.ID
-					}
-				case "reviewer":
-					p.Review, p.ReviewerModel = st.ID, st.Model
-				case "merge":
-					var report struct {
-						Commit string               `json:"commit"`
-						Report *verify.VerifyReport `json:"report"`
-					}
-					if json.Unmarshal(st.Parsed, &report) == nil && report.Report != nil && (report.Report.Pass || len(report.Report.Checks) == 0) {
-						p.Merge, p.Commit = st.ID, report.Commit
-					}
-				}
-			}
-			// Imported stages from the checkpoint lack a native merge report.
-			if p.Merge != 0 {
-				out = append(out, p)
-				break
-			}
+		if p, built := proofOf(in); built {
+			p.Group, p.Files = defs[in.Key].Cluster, defs[in.Key].FilesTouched
+			out = append(out, p)
 		}
 	}
-	slices.SortFunc(out, func(a, b peerresult.TaskProof) int { return strings.Compare(a.Task, b.Task) })
+	slices.SortFunc(out, byTask)
 	return out, nil
 }
 
-func readPeerResultManifest(dir string) ([]byte, error) {
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, err
+func byTask(a, b peerresult.TaskProof) int { return strings.Compare(a.Task, b.Task) }
+
+// proofOf names the stages that passed a task. It says false for a task this node did not merge: one that came
+// along finished has no merge report here.
+func proofOf(t model.TaskInput) (peerresult.TaskProof, bool) {
+	for _, attempt := range t.Attempts {
+		if attempt.Outcome != model.OutcomePassed {
+			continue
+		}
+		p := peerresult.TaskProof{Task: t.Key, WorkerModel: attempt.WorkerModel}
+		for _, st := range t.Stages {
+			if st.Attempt == attempt.ID && st.Outcome == "pass" {
+				addProof(&p, st)
+			}
+		}
+		if p.Merge != 0 {
+			return p, true
+		}
 	}
-	defer root.Close()
-	f, err := root.Open("manifest.json")
-	if err != nil {
-		return nil, err
+	return peerresult.TaskProof{}, false
+}
+
+func addProof(p *peerresult.TaskProof, st model.Stage) {
+	switch st.Role {
+	case "verify":
+		if p.Verify == 0 {
+			p.Verify = st.ID
+		}
+	case "reviewer":
+		p.Review, p.ReviewerModel = st.ID, st.Model
+	case "merge":
+		var report struct {
+			Commit string               `json:"commit"`
+			Report *verify.VerifyReport `json:"report"`
+		}
+		if json.Unmarshal(st.Parsed, &report) == nil && report.Report != nil && (report.Report.Pass || len(report.Report.Checks) == 0) {
+			p.Merge, p.Commit = st.ID, report.Commit
+		}
 	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, peerresult.MaxManifest+1))
-	if err != nil || len(b) > peerresult.MaxManifest {
-		return nil, peerresult.ErrEvidence
-	}
-	return b, nil
 }
 
 func hashPeerResultFile(path string) (string, error) {
@@ -485,8 +488,8 @@ func (a *API) pullPeerResult(ctx context.Context, d store.PeerResultDelegation) 
 	if err != nil {
 		return err
 	}
-	received := filepath.Join(a.dataDir(), "peer-results", "received-"+d.ID)
-	if cached, err := readPeerResultManifest(received); err == nil {
+	received := peerresult.ReceivedDir(a.dataDir(), d.ID)
+	if cached, err := peerresult.Read(received); err == nil {
 		var m peerresult.Manifest
 		if json.Unmarshal(cached, &m) != nil {
 			return peerresult.ErrEvidence
@@ -553,7 +556,7 @@ func (a *API) peerResultReceived(ctx context.Context, b store.PeerResultBinding,
 
 func (a *API) importPeerResult(ctx context.Context, d store.PeerResultDelegation, b store.PeerResultBinding,
 	ev store.PeerResultEvidenceID, m peerresult.Manifest, c *peerclient.Client, p store.Peer, key string) error {
-	parent := filepath.Join(a.dataDir(), "peer-results")
+	parent := peerresult.Folder(a.dataDir())
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return err
 	}
@@ -587,9 +590,9 @@ func (a *API) importPeerResult(ctx context.Context, d store.PeerResultDelegation
 	if err := os.WriteFile(filepath.Join(tmp, "manifest.json"), body, 0o600); err != nil {
 		return err
 	}
-	dir := filepath.Join(parent, "received-"+d.ID)
+	dir := peerresult.ReceivedDir(a.dataDir(), d.ID)
 	if err := os.Rename(tmp, dir); err != nil {
-		existing, rerr := readPeerResultManifest(dir)
+		existing, rerr := peerresult.Read(dir)
 		if rerr != nil || !bytes.Equal(existing, body) {
 			return err
 		}

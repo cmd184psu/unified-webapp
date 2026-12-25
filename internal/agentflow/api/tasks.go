@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -56,8 +57,7 @@ type TaskDetail struct {
 	Resolutions []engine.Resolution `json:"resolutions"`
 }
 
-func (a *API) taskViews(r *http.Request, ef model.Effort) ([]TaskView, error) {
-	ctx := r.Context()
+func (a *API) taskViews(ctx context.Context, ef model.Effort) ([]TaskView, error) {
 	statuses, err := a.deps.Engine.TaskStatuses(ctx, ef.Project, ef.ID)
 	if err != nil {
 		return nil, err
@@ -104,7 +104,7 @@ func (a *API) listTasks(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	out, err := a.taskViews(r, ef)
+	out, err := a.taskViews(r.Context(), ef)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -114,19 +114,25 @@ func (a *API) listTasks(w http.ResponseWriter, r *http.Request) {
 
 // taskByKey finds the task of the effort's queue named by {key}.
 func (a *API) taskByKey(w http.ResponseWriter, r *http.Request, ef model.Effort) (model.Task, bool) {
-	tasks, err := a.deps.Store.ListTasks(r.Context(), ef.ID)
+	t, err := a.taskNamed(r.Context(), ef.ID, r.PathValue("key"))
 	if err != nil {
 		writeErr(w, err)
-		return model.Task{}, false
+		return t, false
 	}
-	key := r.PathValue("key")
+	return t, true
+}
+
+func (a *API) taskNamed(ctx context.Context, effort int64, key string) (model.Task, error) {
+	tasks, err := a.deps.Store.ListTasks(ctx, effort)
+	if err != nil {
+		return model.Task{}, err
+	}
 	for _, t := range tasks {
 		if t.Key == key {
-			return t, true
+			return t, nil
 		}
 	}
-	writeErr(w, fmt.Errorf("task %q in effort %d: %w", key, ef.ID, store.ErrNotFound))
-	return model.Task{}, false
+	return model.Task{}, fmt.Errorf("task %q in effort %d: %w", key, effort, store.ErrNotFound)
 }
 
 func (a *API) getTask(w http.ResponseWriter, r *http.Request) {
@@ -134,40 +140,63 @@ func (a *API) getTask(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	t, ok := a.taskByKey(w, r, ef)
-	if !ok {
-		return
+	var d TaskDetail
+	there, err := a.askBuilder(r.Context(), ef.ID, "build/task", taskAsked{Task: r.PathValue("key")}, &d)
+	if err == nil && !there {
+		d, err = a.taskDetail(r.Context(), ef, r.PathValue("key"))
 	}
-	views, err := a.taskViews(r, ef)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	d := TaskDetail{AttemptList: []AttemptView{}}
+	writeJSON(w, http.StatusOK, d)
+}
+
+// taskDetail is everything about one task of a build that this node does.
+func (a *API) taskDetail(ctx context.Context, ef model.Effort, key string) (TaskDetail, error) {
+	d := TaskDetail{}
+	t, err := a.taskNamed(ctx, ef.ID, key)
+	if err != nil {
+		return d, err
+	}
+	views, err := a.taskViews(ctx, ef)
+	if err != nil {
+		return d, err
+	}
 	for _, v := range views {
 		if v.ID == t.ID {
 			d.TaskView = v
 		}
 	}
-	var families model.Families
-	if a.deps.Store != nil {
-		famMap, err := a.deps.Store.LoadFamilies(r.Context())
-		if err != nil {
-			writeErr(w, err)
-			return
-		}
-		families = model.NewFamilies(famMap)
+	if d.AttemptList, err = a.attemptViews(ctx, t.ID); err != nil {
+		return d, err
 	}
-	atts, err := a.deps.Store.ListAttempts(r.Context(), t.ID)
+	if d.Progress, err = a.deps.Store.ListProgress(ctx, t.ID, 200); err != nil {
+		return d, err
+	}
+	if d.Progress == nil {
+		d.Progress = []string{}
+	}
+	d.Resolutions, err = a.deps.Engine.Resolutions(ctx, ef.ID, t.Key)
+	return d, err
+}
+
+// attemptViews are the tries of a task with their stages.
+func (a *API) attemptViews(ctx context.Context, task int64) ([]AttemptView, error) {
+	out := []AttemptView{}
+	famMap, err := a.deps.Store.LoadFamilies(ctx)
 	if err != nil {
-		writeErr(w, err)
-		return
+		return out, err
+	}
+	families := model.NewFamilies(famMap)
+	atts, err := a.deps.Store.ListAttempts(ctx, task)
+	if err != nil {
+		return out, err
 	}
 	for _, at := range atts {
-		stages, err := a.deps.Store.ListAttemptStages(r.Context(), at.ID)
+		stages, err := a.deps.Store.ListAttemptStages(ctx, at.ID)
 		if err != nil {
-			writeErr(w, err)
-			return
+			return out, err
 		}
 		if stages == nil {
 			stages = []model.Stage{}
@@ -176,20 +205,9 @@ func (a *API) getTask(w http.ResponseWriter, r *http.Request) {
 		// attempt's worker/reviewer stages (which carry backend+model),
 		// falling back to the name table only when stage backends are unknown.
 		at.ReviewIndependence = reviewIndependenceForStages(families, at, stages)
-		d.AttemptList = append(d.AttemptList, AttemptView{Attempt: at, Stages: stages})
+		out = append(out, AttemptView{Attempt: at, Stages: stages})
 	}
-	if d.Progress, err = a.deps.Store.ListProgress(r.Context(), t.ID, 200); err != nil {
-		writeErr(w, err)
-		return
-	}
-	if d.Progress == nil {
-		d.Progress = []string{}
-	}
-	if d.Resolutions, err = a.deps.Engine.Resolutions(r.Context(), ef.ID, t.Key); err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, d)
+	return out, nil
 }
 
 // editTask replaces one task's definition; the queue returns to draft (AT9,
@@ -242,15 +260,24 @@ func (a *API) retryTask(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &body, true) {
 		return
 	}
-	t, ok := a.taskByKey(w, r, ef)
-	if !ok {
-		return
+	key := r.PathValue("key")
+	there, err := a.askBuilder(r.Context(), ef.ID, "build/retry", taskAsked{Task: key, Clean: body.Clean}, &struct{}{})
+	if err == nil && !there {
+		err = a.retryHere(r, ef.ID, key, body.Clean)
 	}
-	if err := a.deps.Engine.Retry(r.Context(), actorOf(r), t.ID, body.Clean); err != nil {
+	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	a.taskChanged(w, r, ef, t.Key)
+	a.taskChanged(w, r, ef, key)
+}
+
+func (a *API) retryHere(r *http.Request, effort int64, key string, clean bool) error {
+	t, err := a.taskNamed(r.Context(), effort, key)
+	if err != nil {
+		return err
+	}
+	return a.deps.Engine.Retry(r.Context(), actorOf(r), t.ID, clean)
 }
 
 // allowTaskFiles is POST .../tasks/{key}/allow-files {"files": [...]}: a task stopped because
