@@ -73,7 +73,7 @@ func (r *CommandResult) forgive(base Baseline, worktree string, touched []string
 		case base.Has(f.Sig):
 			kept = append(kept, f)
 		case f.standsIn(worktree, touched):
-			f.Text = strings.TrimSpace("It " + notSteady + ". " + f.Text)
+			f.Shown = strings.TrimSpace("It " + notSteady + ". " + f.evidence())
 			kept = append(kept, f)
 		default:
 			r.Unsteady = append(r.Unsteady, f)

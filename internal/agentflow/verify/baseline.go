@@ -18,12 +18,22 @@ const CheckFeedbackPrefix = "feedback: "
 // Failure is one normalised failure signature (V5, mirroring ralph verify).
 // Sig is stable across runs: no durations, addresses or timestamps. File or
 // Dir, relative to the worktree, say where it points so a baseline failure can
-// be tied to a touched file.
+// be tied to a touched file. Shown is what the command printed around it, for whoever mends it.
 type Failure struct {
 	Sig  string `json:"sig"`
 	File string `json:"file,omitempty"`
 	Dir  string `json:"dir,omitempty"`
 	Text string `json:"text,omitempty"`
+
+	Shown string `json:"shown,omitempty"`
+}
+
+// evidence is the most that is known about what went wrong.
+func (f Failure) evidence() string {
+	if f.Shown != "" {
+		return f.Shown
+	}
+	return f.Text
 }
 
 var (
@@ -161,28 +171,24 @@ func pkgDir(pkg, module string) string {
 }
 
 func genericFailure(name string, r CommandResult) Failure {
-	var first, firstErr string
-	for _, line := range strings.Split(r.Output, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		if first == "" {
-			first = line
-		}
-		if reErrWord.MatchString(line) {
-			firstErr = line
-			break
-		}
-	}
-	text := firstErr
-	if text == "" {
-		text = first
-	}
+	lines := strings.Split(strings.TrimSpace(r.Output), "\n")
+	at := max(slices.IndexFunc(lines, reErrWord.MatchString), 0)
+	text := strings.TrimSpace(lines[at])
 	if text == "" {
 		text = fmt.Sprintf("exit %d", r.ExitCode)
 	}
-	return Failure{Sig: name + "|" + normalise(text), Text: text}
+	return Failure{Sig: name + "|" + normalise(text), Text: text, Shown: linesAround(lines, at)}
+}
+
+// linesAround are the lines of an output around the one that says that it went wrong. Scripts name the files and lines
+// at fault before their verdict.
+func linesAround(lines []string, at int) string {
+	const before, after, maxBytes = 30, 10, 3000
+	out := strings.Trim(strings.Join(lines[max(at-before, 0):min(at+after+1, len(lines))], "\n"), "\n")
+	if len(out) > maxBytes {
+		out = "... " + out[len(out)-maxBytes:]
+	}
+	return out
 }
 
 // touches reports whether the failure points at one of the touched files. An
@@ -276,8 +282,8 @@ func Compare(rep *VerifyReport, results []CommandResult, base Baseline, touched 
 				rep.NewFailures = append(rep.NewFailures, f.Sig)
 				check.Pass = false
 				check.Details = append(check.Details, f.Sig)
-				if f.Text != "" {
-					rep.Evidence = append(rep.Evidence, Evidence{Sig: f.Sig, Text: f.Text})
+				if text := f.evidence(); text != "" {
+					rep.Evidence = append(rep.Evidence, Evidence{Sig: f.Sig, Text: text})
 				}
 			case f.touches(touched):
 				rep.NewFailures = append(rep.NewFailures, f.Sig)

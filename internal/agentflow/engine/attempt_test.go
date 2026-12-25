@@ -350,6 +350,28 @@ func TestC6_PostMergeVerifyFailureResetsTheIntegrationBranch(t *testing.T) {
 	}
 }
 
+// A check that compares commits sees the task's work in the task's own check, and not first after the merge.
+func TestACheckSeesTheWorkAsACommit(t *testing.T) {
+	c := newChainRun(t, []string{"sh commits.sh"}, []model.TaskDef{
+		{Key: "a", Phase: "P", Title: "a", Prompt: "do", Acceptance: []string{"ok"}, FilesTouched: []string{"a.txt"}},
+	})
+	writeFile(t, filepath.Join(c.repo, "commits.sh"), "if git diff main...HEAD | grep -q forbidden; then echo 'a forbidden word'; exit 1; fi\n")
+	gitT(t, c.repo, "add", "-A")
+	gitT(t, c.repo, "commit", "-q", "-m", "a check that compares commits")
+	c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeAt("a.txt", "forbidden\n")},
+		runner.Step{Reply: workerOK, Edit: writeAt("a.txt", "fine\n")})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	c.run()
+	c.waitComplete()
+	stages, err := c.st.ListAttemptStages(context.Background(), c.attempts(0)[0].ID)
+	if err != nil || len(stages) < 2 || stages[1].Role != "verify" || stages[1].Outcome != OutcomeRepair || !strings.Contains(stages[1].RawOutput, "commits.sh") {
+		t.Fatalf("stages = %+v (%v), want the first check to find the word", stages, err)
+	}
+	if n := len(c.fake.CallsFor("worker")); n != 2 {
+		t.Errorf("worker calls = %d, want 2: the second version is right", n)
+	}
+}
+
 func (h *harness) deps() Deps { return h.eng.deps }
 
 // The reviewer must be handed the evidence: the task JSON filled in, the

@@ -308,6 +308,25 @@ func TestEveryFailureThatAScriptNamesCounts(t *testing.T) {
 	}
 }
 
+// Whoever mends a failure sees what the script said about it: the file and the line come before its verdict, and what a
+// test says comes after its name.
+func TestAFailureShowsWhatTheScriptSaidAroundIt(t *testing.T) {
+	cases := map[string]struct{ output, shown, hidden string }{
+		"before the verdict":   {"checking 3 files\n  NEEDLESS?  src/a.go\nHYGIENE FAIL: needless change\n", "src/a.go", ""},
+		"after a test's name":  {"PASS a.js\nFAIL b.js\nno colors in b\nFAIL c.js\nno size in c\n", "no colors in b", "no size in c"},
+		"not a whole long log": {strings.Repeat("compiling\n", 500) + "Error: gone\n", "Error: gone", strings.Repeat("compiling\n", 40)},
+	}
+	for name, c := range cases {
+		r := CommandResult{Argv: Argv{"check.sh"}, ExitCode: 1, Output: c.output}
+		r.Failures = fingerprint(r, "")
+		rep := VerifyReport{}
+		Compare(&rep, []CommandResult{r}, Baseline{}, nil)
+		if len(rep.Evidence) == 0 || !strings.Contains(rep.Evidence[0].Text, c.shown) || c.hidden != "" && strings.Contains(rep.Evidence[0].Text, c.hidden) {
+			t.Errorf("%s: %+v", name, rep.Evidence)
+		}
+	}
+}
+
 func TestFingerprintVetAndGeneric(t *testing.T) {
 	vet := CommandResult{Argv: Argv{"go", "vet", "./..."}, ExitCode: 1,
 		Output: "# example.com/m/a\na/a.go:7:2: unreachable code\nvet: a/b.go:3:1: undefined: q\n"}

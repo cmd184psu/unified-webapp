@@ -475,14 +475,10 @@ func verifyPassed(st model.Stage) bool {
 // commitAndMerge commits the reviewed worktree as the engine (GIT3) and queues
 // the serialized merge (PX3).
 func (e *Engine) commitAndMerge(ctx context.Context, c *chain, last model.Stage) (bool, error) {
-	msg := c.task.Key + ": " + c.task.Title
-	if w, ok := c.workerOut(); ok && strings.TrimSpace(w.Summary) != "" {
-		msg += "\n\n" + strings.TrimSpace(w.Summary)
-	}
-	err := e.commitTask(ctx, c, msg)
+	err := e.commitTask(ctx, c, c.commitMessage())
 	switch {
 	case errors.Is(err, gitsvc.ErrNothingToCommit):
-		// Committed by an earlier pass that died before queueing the merge.
+		// Committed before the checks ran, and nothing was changed since.
 		if reason := c.noChangesReason(); reason != "" {
 			if none, err := e.deps.Git.CleanAt(ctx, c.proj.RepoPath, c.att.Worktree, joinBranch(c.eff, c.task)); err != nil {
 				return false, err

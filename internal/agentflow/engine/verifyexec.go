@@ -120,6 +120,9 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 		hostOutput = output
 	}
 	if rep.Pass {
+		if err := e.commitForChecks(ctx, c, st); err != nil {
+			return StageResult{}, err
+		}
 		if _, err := e.feedback(ctx, c, &rep, c.att.Worktree, admin, filepath.Join(e.StageDir(st.ID), "home"), st.ID, set, c.touchedFiles(), toolchains, dotnet); err != nil {
 			return StageResult{}, err
 		}

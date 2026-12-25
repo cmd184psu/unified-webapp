@@ -2,8 +2,10 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -19,6 +21,28 @@ func (c *chain) trailers() gitsvc.Trailers {
 func (e *Engine) commitTask(ctx context.Context, c *chain, msg string) error {
 	_, err := e.deps.Git.CommitNamed(ctx, c.proj.RepoPath, c.att.Worktree, msg, c.trailers(), model.WritableFiles(c.task.TaskDef))
 	return err
+}
+
+// commitMessage says what the task did, in the worker's words.
+func (c *chain) commitMessage() string {
+	msg := c.task.Key + ": " + c.task.Title
+	if w, ok := c.workerOut(); ok && strings.TrimSpace(w.Summary) != "" {
+		msg += "\n\n" + strings.TrimSpace(w.Summary)
+	}
+	return msg
+}
+
+// commitForChecks commits the task's work before the project's own checks run: a check that compares commits, such as
+// "git diff main...HEAD", sees nothing of work that is not committed.
+func (e *Engine) commitForChecks(ctx context.Context, c *chain, st model.Stage) error {
+	err := e.commitTask(ctx, c, c.commitMessage())
+	if errors.Is(err, gitsvc.ErrNothingToCommit) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return e.recordTree(ctx, c.proj.Slug, st)
 }
 
 // setAsideUnnamed moves what the task does not name out of its copy, into the folder aside. A task that
