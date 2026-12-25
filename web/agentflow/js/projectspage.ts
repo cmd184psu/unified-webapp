@@ -57,6 +57,7 @@ function buildingState(card: WorkCard, left: string): string {
 const NEED_BUTTON = {
   questions: { icon: 'next', word: 'Answer', page: 'requirements' },
   build: { icon: 'view', word: 'Look', page: 'build' },
+  release: { icon: 'view', word: 'Look', page: 'build' },
   seat: { icon: 'terminal', word: 'Seats', page: 'seats' },
   backend: { icon: 'server', word: 'Backends', page: 'backends' },
   node: { icon: 'server', word: 'Nodes', page: 'nodes' },

@@ -162,7 +162,7 @@ func TestNativeReleaseBlocksOnReviewGap(t *testing.T) {
 	c.run()
 	waitFor(t, "release review gap", func() bool {
 		r, _ := c.eng.ReleaseStatus(ctx, c.effort)
-		return r != nil && r.State == "blocked" && strings.Contains(r.Reason, "Release review did not pass")
+		return r != nil && r.State == "blocked" && strings.Contains(r.Reason, "final check against the requirements")
 	})
 	if got := gitT(t, c.repo, "rev-parse", releaseTestBranch); got != before {
 		t.Fatalf("failed review advanced release from %s to %s", before, got)
@@ -1071,7 +1071,7 @@ func TestReleaseReviewVerdictFailureStillBlocks(t *testing.T) {
 	c.run()
 	waitFor(t, "release blocked on review gap", func() bool {
 		r, _ := c.eng.ReleaseStatus(ctx, c.effort)
-		return r != nil && r.State == "blocked" && strings.Contains(r.Reason, "Release review did not pass")
+		return r != nil && r.State == "blocked" && strings.Contains(r.Reason, "final check against the requirements")
 	})
 }
 

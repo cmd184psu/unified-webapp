@@ -3,7 +3,7 @@
 import { apiFetch } from './api.js';
 
 export type Phase = 'documents' | 'reading' | 'questions' | 'planning' | 'review' | 'queued' | 'building' | 'paused' | 'stopped' | 'done';
-export type NeedKind = 'questions' | 'build' | 'seat' | 'backend' | 'node' | 'service';
+export type NeedKind = 'questions' | 'build' | 'release' | 'seat' | 'backend' | 'node' | 'service';
 
 /** Need is one thing that only the owner can settle. */
 export interface Need {
@@ -382,6 +382,10 @@ export const workApi = {
   /** takeBack has a build go on here without waiting for the node that has it. */
   takeBack(project: string, effort: number): Promise<unknown> {
     return apiFetch(`${effortPath(project, effort)}/cancel-move`, { method: 'POST', body: {} });
+  },
+  /** checkAgain runs the last checks on finished work once more, after one of them held it back. */
+  checkAgain(project: string, effort: number): Promise<unknown> {
+    return apiFetch(`${effortPath(project, effort)}/release/check-again`, { method: 'POST' });
   },
   log(project: string, effort: number): Promise<LogLine[]> {
     return apiFetch(`${effortPath(project, effort)}/log`);

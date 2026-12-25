@@ -379,7 +379,7 @@ func (e *Engine) advancePreparedRelease(ctx context.Context, p store.Project, ef
 	var check mergeReport
 	if verified.Outcome != OutcomePass || json.Unmarshal(verified.Parsed, &check) != nil ||
 		check.Kind != "release_verify" || check.Report == nil || !reportOK(*check.Report) {
-		return block("Release verification did not pass. See stage " + strconv.FormatInt(verified.ID, 10) + " for details.")
+		return block(releaseFault(verified, check))
 	}
 	if reviewRetry(reviews) {
 		pick, availableLater, err := e.pickReleaseReviewer(ctx, p, ef.ID, avoidTried(reviews))
@@ -437,7 +437,7 @@ func (e *Engine) advancePreparedRelease(ctx context.Context, p store.Project, ef
 		}
 	}
 	if reviewed.Outcome != OutcomePass || parseErr != nil || out.Verdict != "pass" || len(out.Gaps) != 0 {
-		return block("Release review did not pass. See stage " + strconv.FormatInt(reviewed.ID, 10) + " for details.")
+		return block(finalCheckFault(reviewed, out))
 	}
 	// A configuration edit during a slow verification or review invalidates
 	// both verdicts. A change to either Git ref is caught atomically by Git.

@@ -65,7 +65,8 @@ func TestThePlannerIsToldTheChecksAFFinds(t *testing.T) {
 }
 
 // RunFeedback fingerprints every nonzero exit and timeout. Release verification
-// must retain every such failure, even one already known on the integration branch.
+// must retain every such failure, even one already known on the integration branch. Only what fails on the branch the
+// work goes into does not hold it up.
 func TestReleaseFeedbackRequiresAllCommandsGreen(t *testing.T) {
 	pass := verify.CommandResult{Argv: verify.Argv{"lint"}}
 	bad := verify.CommandResult{Argv: verify.Argv{"test"}, ExitCode: 1, Failures: []verify.Failure{{Sig: "existing-on-base"}}}
@@ -80,7 +81,7 @@ func TestReleaseFeedbackRequiresAllCommandsGreen(t *testing.T) {
 		{"failed and timed out", []verify.CommandResult{pass, bad, timeout}, OutcomeRepair},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := releaseFeedbackResult(tc.results)
+			got, err := releaseFeedbackResult(tc.results, verify.Baseline{})
 			if err != nil || got.Outcome != tc.outcome {
 				t.Fatalf("outcome %s, err %v", got.Outcome, err)
 			}

@@ -149,7 +149,7 @@ export class BuildPage extends Page {
       return;
     }
     const shares = sharesOf(view);
-    replace(host, head, statusCard(line.kind, line.head, line.text, bar(shares), legend(shares), this.wizardButton(view)), this.tabs(), this.body(view));
+    replace(host, head, statusCard(line.kind, line.head, line.text, bar(shares), legend(shares), this.wizardButton(view), checkButton(view)), this.tabs(), this.body(view));
   }
 
   private runButton(view: BuildView): Child {
@@ -189,6 +189,7 @@ export class BuildPage extends Page {
       case 'log': new Dialog('Build log', logBody(await workApi.log(this.project, this.effort))); break;
       case 'requirements': go('requirements', this.project, this.effort); break;
       case 'pause': await this.pause(); break;
+      case 'check-again': await workApi.checkAgain(this.project, this.effort); await this.refresh(); break;
       case 'lend': if (this.view) chooseNode(this.view, this.refresh.bind(this)); break;
       case 'bring-back': if (this.view && await bringBack(this.view)) await this.refresh(); break;
       case 'start': await api.run(this.project, 'start'); await this.refresh(); break;
@@ -226,6 +227,16 @@ export class BuildPage extends Page {
   private async showProject(): Promise<void> {
     new Dialog(this.project, projectBody(await api.project(this.project), this.view?.phase !== 'done'), this.press.bind(this));
   }
+}
+
+/** checkButton runs the last checks again on finished work that one of them held back. */
+function checkButton(view: BuildView): Child {
+  if (!view.needs.some(heldBack)) return null;
+  return h('p', {}, symbolButton('retry', 'Run the last checks again', 'check-again', { word: 'Check again', primary: true }));
+}
+
+function heldBack(need: Need): boolean {
+  return need.kind === 'release';
 }
 
 function needsAnswers(need: Need): boolean {

@@ -15,7 +15,7 @@ import (
 
 // verifyRelease verifies the pinned release candidate with the project's
 // explicit feedback commands. Attempt baselines and host verification grants
-// do not transfer to a release.
+// do not transfer to a release: what counts is the branch it goes into.
 func (e *Engine) verifyRelease(ctx context.Context, st model.Stage, p StagePayload) (StageResult, error) {
 	proj, err := e.deps.Store.GetProject(ctx, p.Project)
 	if err != nil {
@@ -75,14 +75,47 @@ func (e *Engine) verifyRelease(ctx context.Context, st model.Stage, p StagePaylo
 	// RunFeedback enforces the configured timeout per concurrent command and
 	// fingerprints each timeout. A second identical outer timeout would race
 	// that evidence and turn a failed check into a generic cancellation.
-	results, err := verify.RunFeedback(ctx, verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable}, cmds)
+	cfg := verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable}
+	results, err := verify.RunFeedback(ctx, cfg, cmds)
+	if err == nil {
+		err = verify.RunAgain(ctx, cfg, results, verify.Baseline{}, nil, set.Tuned(store.TuneCheckAgain))
+	}
 	if ctx.Err() != nil {
 		return StageResult{}, ctx.Err()
 	}
 	if err != nil {
 		return releaseVerificationFailure(err.Error())
 	}
-	return releaseFeedbackResult(results)
+	before, err := e.beforeRelease(ctx, st, proj, results, chains)
+	if err != nil {
+		return StageResult{}, err
+	}
+	return releaseFeedbackResult(results, before)
+}
+
+// beforeRelease runs the checks that failed on the branch the work goes into. What fails there already does not hold
+// the work up.
+func (e *Engine) beforeRelease(ctx context.Context, st model.Stage, proj store.Project, results []verify.CommandResult, toolchains []string) (verify.Baseline, error) {
+	var failed []verify.Argv
+	for _, r := range results {
+		if len(r.Failures) > 0 {
+			failed = append(failed, r.Argv)
+		}
+	}
+	if len(failed) == 0 {
+		return verify.Baseline{}, nil
+	}
+	plan, err := e.releasePlanForStage(ctx, st)
+	if err != nil {
+		return verify.Baseline{}, err
+	}
+	name := "before-" + releaseWorktreeName(st.ID)
+	wt, err := e.deps.Git.ReadingCopy(ctx, plan.Repo, proj.Slug, name, plan.Candidate.Base)
+	if err != nil {
+		return verify.Baseline{}, err
+	}
+	defer e.dropReadingCopy(ctx, proj, name)
+	return e.recordBefore(ctx, proj, st.Effort, wt, failed, toolchains)
 }
 
 // isHostToolCommand is isHostToolFeedback for a check as the project states it.
@@ -104,17 +137,20 @@ func releaseCommands(proj store.Project, wt string) ([]verify.Argv, string) {
 	return cmds, ""
 }
 
-func releaseFeedbackResult(results []verify.CommandResult) (StageResult, error) {
+func releaseFeedbackResult(results []verify.CommandResult, before verify.Baseline) (StageResult, error) {
 	if len(results) == 0 {
 		return releaseVerificationFailure("no project feedback command ran")
 	}
 	var rep verify.VerifyReport
-	verify.Compare(&rep, results, verify.Baseline{}, nil)
+	verify.Compare(&rep, results, before, nil)
 	return releaseVerificationResult(rep)
 }
 
+// releaseNotChecked names the only entry of a report when the checks could not run.
+const releaseNotChecked = "release verification"
+
 func releaseVerificationFailure(reason string) (StageResult, error) {
-	return releaseVerificationResult(verify.VerifyReport{Checks: []verify.Check{{Name: "release verification", Details: []string{reason}}}})
+	return releaseVerificationResult(verify.VerifyReport{Checks: []verify.Check{{Name: releaseNotChecked, Details: []string{reason}}}})
 }
 
 func releaseVerificationResult(rep verify.VerifyReport) (StageResult, error) {

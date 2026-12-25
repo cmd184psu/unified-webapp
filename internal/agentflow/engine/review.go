@@ -266,6 +266,9 @@ func (e *Engine) reviewVerify(ctx context.Context, p store.Project, wt string, i
 	if err != nil {
 		return verify.VerifyReport{}, nil, err
 	}
+	if err := verify.RunAgain(ctx, cfg, results, verify.Baseline{}, nil, set.Tuned(store.TuneCheckAgain)); err != nil {
+		return verify.VerifyReport{}, nil, err
+	}
 	rep := verify.VerifyReport{}
 	verify.Compare(&rep, results, verify.Baseline{}, nil)
 	return rep, results, nil

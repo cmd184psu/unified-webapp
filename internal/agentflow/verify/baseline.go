@@ -271,6 +271,9 @@ func Compare(rep *VerifyReport, results []CommandResult, base Baseline, touched 
 				rep.Warnings = append(rep.Warnings, "baseline failure (existed before this attempt): "+f.Sig)
 			}
 		}
+		for _, f := range r.Unsteady {
+			rep.Warnings = append(rep.Warnings, notSteady+": "+f.Sig)
+		}
 		rep.Checks = append(rep.Checks, check)
 	}
 	rep.Finalize()

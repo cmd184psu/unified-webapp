@@ -63,6 +63,9 @@ type CommandResult struct {
 	Output    string    `json:"output"`
 	Truncated bool      `json:"truncated"`
 	Failures  []Failure `json:"failures"`
+	// Unsteady are failures that did not come back when the check ran again.
+	Unsteady []Failure `json:"unsteady,omitempty"`
+	again    bool      // it ran again and passed
 }
 
 // Failed reports whether the command did not succeed.

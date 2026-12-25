@@ -21,6 +21,7 @@ func (a *API) registerTasks(mux muxer) {
 	mux.HandleFunc("POST "+e+"/tasks/{key}/override", a.overrideTask)
 	mux.HandleFunc("POST "+e+"/tasks/{key}/accept-without-review", a.acceptWithoutReview)
 	mux.HandleFunc("POST "+e+"/release/accept-overrides", a.acceptReleaseOverrides)
+	mux.HandleFunc("POST "+e+"/release/check-again", a.checkReleaseAgain)
 	mux.HandleFunc("POST "+e+"/abandon", a.abandonEffort)
 	mux.HandleFunc("POST "+e+"/adopt-branch", a.adoptBranch)
 	mux.HandleFunc("GET "+e+"/git-commands", a.gitCommands)
@@ -398,6 +399,18 @@ func (a *API) acceptReleaseOverrides(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.deps.Engine.AcceptReleaseOverrides(r.Context(), actorOf(r), ef.ID, body.Reason); err != nil {
+		writeErr(w, err)
+		return
+	}
+	a.respondEffort(w, r, ef.ID, http.StatusOK)
+}
+
+func (a *API) checkReleaseAgain(w http.ResponseWriter, r *http.Request) {
+	ef, ok := a.loadEffort(w, r)
+	if !ok {
+		return
+	}
+	if err := a.deps.Engine.CheckReleaseAgain(r.Context(), actorOf(r), ef.ID); err != nil {
 		writeErr(w, err)
 		return
 	}

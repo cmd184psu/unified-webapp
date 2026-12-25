@@ -117,6 +117,20 @@ test('the build screen shows each file and opens its worker', async () => {
   ok(button(host, 'Pause') !== null, 'a running build can be paused');
 });
 
+test('finished work that a check holds back can be checked again', async () => {
+  const build = '/api/projects/shelf/efforts/7/build';
+  const again = '/api/projects/shelf/efforts/7/release/check-again';
+  answers = { [build]: view({ needs: [{ kind: 'release', message: 'A check fails.' }] }), [again]: {} };
+  const page = new BuildPage('shelf', 7);
+  const host = await shown(page);
+  ok(host.textContent.includes('One thing needs you.') && host.textContent.includes('A check fails.'), host.textContent);
+  sent.length = 0;
+  await press(page, button(host, 'Check again'));
+  eq(sent[0].path, again);
+  answers = { [build]: view({}) };
+  ok(!(await shown(new BuildPage('shelf', 7))).textContent.includes('Check again'), 'only when a check holds the work back');
+});
+
 test('questions are asked one at a time and an answer is sent', async () => {
   const questions = [question({}), question({ id: 2, problem: 'What is quick?', kind: 'unclear', changes: [{ requirement: '9.1', text: 'Within a second.' }] })];
   answers = {

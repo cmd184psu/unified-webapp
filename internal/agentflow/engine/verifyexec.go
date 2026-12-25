@@ -383,6 +383,11 @@ func (e *Engine) feedback(ctx context.Context, c *chain, rep *verify.VerifyRepor
 	if err != nil {
 		return nil, err
 	}
+	if !c.writesTestsFirst() { // new tests have to fail, and that is no accident
+		if err := verify.RunAgain(ctx, cfg, results, base, touched, set.Tuned(store.TuneCheckAgain)); err != nil {
+			return nil, err
+		}
+	}
 	return results, e.compareResults(ctx, c, rep, results, base, touched)
 }
 

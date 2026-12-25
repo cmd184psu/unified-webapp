@@ -26,6 +26,7 @@ const (
 	TuneLinesAround = "research_lines_around"
 	TuneLinesShown  = "research_lines_shown"
 	TuneOtherClaims = "research_other_claims"
+	TuneCheckAgain  = "check_again"
 )
 
 // Tunables lists them in the order the settings page shows them.
@@ -34,6 +35,8 @@ var Tunables = []Tunable{
 		Help: "How many times a task may ask for a file it does not own and wait for it. After that, asking counts as a failed try."},
 	{Key: TuneJudgments, Group: groupWork, Label: "Planner's turns per task", Default: 3, Min: 0, Max: 20,
 		Help: "How many times the planner may rewrite, split or overrule for one task that keeps failing. After that the task is held."},
+	{Key: TuneCheckAgain, Group: groupWork, Label: "Extra tries of a failed check", Default: 1, Min: 0, Max: 5,
+		Help: "How many times a failed check runs again on the same code. When it passes then, what failed is only noted, unless the test is part of the work. 0 takes every failure at its word."},
 	{Key: TuneGroupFiles, Group: groupWork, Label: "Files written together", Default: 8, Min: 0, Max: 30,
 		Help: "The most files the planner may put in one group. The files of a group are written at the same time by different models and are tested and reviewed together. 0 makes no groups."},
 	{Key: TuneLinesAround, Group: groupWork, Label: "Research: lines around a cited place", Default: 3, Min: 0, Max: 50,

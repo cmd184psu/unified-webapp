@@ -17,6 +17,7 @@ type Need struct {
 const (
 	NeedAnswers = "questions" // the requirements wizard
 	NeedBuild   = "build"     // the build screen: work that cannot go on by itself
+	NeedRelease = "release"   // the build screen: finished work that a check holds back
 	NeedSeat    = "seat"      // the Seats page
 	NeedBackend = "backend"   // the Backends page
 	NeedNode    = "node"      // the Nodes page
@@ -30,7 +31,7 @@ var ownerNeeds = map[string]string{
 	"draft_failed":        NeedAnswers,
 	"plan_halted":         NeedAnswers,
 	"frd_contradiction":   NeedAnswers,
-	"release_blocked":     NeedBuild,
+	"release_blocked":     NeedRelease,
 	"stalled":             NeedBuild,
 	"task_halted":         NeedBuild,
 	"task_unassignable":   NeedBuild,
