@@ -35,6 +35,7 @@ export class SeatsPage extends Page {
     else if (action === 'watch') watchSeat(el.getAttribute('data-seat') ?? '', el.getAttribute('data-peer') ?? '');
     else if (home && action === 'signin') this.signIn(home);
     else if (home && action === 'account') return this.changeAccount(home);
+    else if (home && action === 'pace') return this.setPace(home, el.getAttribute('data-fast') === 'true');
     else if (home && action === 'accept') return this.show(workApi.setAccount(home.name, home.signed_in));
   }
 
@@ -52,7 +53,7 @@ export class SeatsPage extends Page {
     const card = h('section', { class: 'ui-card home-card', attrs: { 'data-home-card': home.name } },
       h('div', { class: 'home-head' }, h('h3', { text: home.title }), toggle),
       h('div', { class: 'home-account' }, h('span', { text: home.account || 'No account yet', attrs: { title: home.account } }), here ? change : null),
-      this.paceToggle(home));
+      home.state === 'off' ? null : paceChoice(home));
     if (home.strikes) card.appendChild(h('span', { class: 'strikes', text: counted(home.strikes, 'strike') }));
     const note = homeNote(home);
     if (note) card.appendChild(h('p', { class: 'ui-tile-note', text: note }));
@@ -64,17 +65,11 @@ export class SeatsPage extends Page {
     return card;
   }
 
-  /** paceToggle sets all seats of a home to the fast form of their model or to the one that costs less. */
-  private paceToggle(home: Home): HTMLElement | null {
-    if (home.state === 'off') return null;
-    const toggle = createToggle({ checked: home.fast === true, label: paceWord(home), onChange: this.setPace.bind(this, home) });
-    toggle.title = 'Fast answers sooner and uses up more of the account\'s hours. Efficient is slower and makes them last.';
-    return toggle;
-  }
-
+  /** setPace sets all seats of a home to the fast form of their model or to the one that costs less. */
   private async setPace(home: Home, fast: boolean): Promise<void> {
+    if (fast === (home.fast === true)) return;
     await this.show(workApi.setFast(home.name, fast));
-    showToast(`${home.title} works on ${fast ? 'Fast' : 'Efficient'} from its next job.`);
+    showToast(`${home.title} works on ${paceWord(fast)} from its next job.`);
   }
 
   /** flip switches a home on or off, after asking when that stops work. */
@@ -106,9 +101,19 @@ export class SeatsPage extends Page {
   }
 }
 
-/** paceWord names the form of the model a home's seats use. */
-export function paceWord(home: Home): string {
-  return home.fast ? 'Fast' : 'Efficient';
+function paceWord(fast: boolean): string {
+  return fast ? 'Fast' : 'Efficient';
+}
+
+/** paceChoice shows both forms of the model a home's seats can use, and marks the one they do use. */
+function paceChoice(home: Home): HTMLElement {
+  return h('div', { class: 'pace-choice', attrs: { role: 'group', 'aria-label': `The speed of ${home.title}` } },
+    paceButton(home, false, 'Slower, and the account\'s hours last longer'), paceButton(home, true, 'Answers sooner and uses up more of the account\'s hours'));
+}
+
+function paceButton(home: Home, fast: boolean, title: string): HTMLElement {
+  const attrs = { type: 'button', title, 'data-do': 'pace', 'data-home': home.name, 'data-fast': String(fast), 'aria-pressed': String(fast === (home.fast === true)) };
+  return h('button', { class: 'ui-modal-btn', text: paceWord(fast), attrs });
 }
 
 /** seatsUp are the seats of a home that can be given work. */

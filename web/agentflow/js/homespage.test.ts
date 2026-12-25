@@ -1,5 +1,5 @@
 import { test, run, eq } from './testkit';
-import { checkNote, homeNote, paceWord, seatsHeadline, seatShares, seatWord } from './homespage';
+import { checkNote, homeNote, seatsHeadline, seatShares, seatWord } from './homespage';
 import { movedLine } from './openinglines';
 import type { Home, HomeSeat } from './workapi';
 
@@ -69,11 +69,6 @@ test('a dragged line lands where it is dropped', () => {
 
 test('a running check says which computer runs it, and for which project', () => {
   eq(checkNote({ node: 'builder', project: 'game', name: 'The score page', for: 'laptop', since: 0 }), 'on builder · game · started ');
-});
-
-test('a home says which form of its model its seats use', () => {
-  eq(paceWord(home({})), 'Efficient');
-  eq(paceWord(home({ fast: true })), 'Fast');
 });
 
 void run('homespage');

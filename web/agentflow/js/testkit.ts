@@ -46,6 +46,7 @@ export class FakeText {
 }
 
 export class FakeEl {
+  readonly dataset: Record<string, string> = {};
   readonly nodeType = 1;
   className = '';
   parentNode: FakeEl | null = null;

@@ -1,5 +1,5 @@
 // The new pages drawn from made-up server answers: what they say and what a press sends.
-import { test, run, eq, ok, installFakeDom, FakeEl, asEl, byAttr, button, flush } from './testkit';
+import { test, run, eq, ok, installFakeDom, FakeEl, asEl, byAttr, button, flush, modalStub } from './testkit';
 import { BuildPage, headline, sharesOf } from './buildpage';
 import { partState, partsOf } from './buildviews';
 import { changesBody, nextOpen, settledCount } from './questioncard';
@@ -8,6 +8,7 @@ import type { ProjectView } from './api';
 import { ProjectsPage } from './projectspage';
 import { BackendsPage } from './backendspage';
 import { SettingsPage } from './settingspage';
+import { SeatsPage } from './homespage';
 import { giveUpAndRemove, openWork, unfinishedText } from './removing';
 import { marked } from './bits';
 import { h } from './dom';
@@ -319,6 +320,22 @@ test('a quick drop counts: the page answers a drag that enters as well as one th
   const enters = dragEvent('dragenter', cards[1]);
   page.handleEvent(enters);
   ok(enters.defaultPrevented, 'the card it enters takes it');
+});
+
+test('a home shows Efficient and Fast, marks the one it uses, and a press on the other changes it', async () => {
+  const home = { name: 'home-1', title: 'Home 1', account: 'a@example.com', signed_in: 'a@example.com', state: 'ready', seats: [], fast: true };
+  answers = { '/api/homes': { homes: [home], terminals: [], checks: [] }, '/api/homes/home-1': { homes: [{ ...home, fast: false }], terminals: [], checks: [] } };
+  const { restore } = modalStub();
+  const page = new SeatsPage();
+  const host = await shown(page);
+  const words = byAttr(host, 'data-do', 'pace');
+  eq(words.map((b) => `${b.textContent} ${b.getAttribute('aria-pressed')}`), ['Efficient false', 'Fast true']);
+  sent.length = 0;
+  await press(page, words[1]);
+  eq(sent.length, 0);
+  await press(page, words[0]);
+  eq(sent[0], { method: 'PUT', path: '/api/homes/home-1', body: { fast: false } });
+  restore();
 });
 
 void run('agentflow-pages');
