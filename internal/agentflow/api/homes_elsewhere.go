@@ -10,8 +10,8 @@ import (
 // The Seats page shows the homes of all nodes, each with what its seats do there; a seat's terminal opens from
 // any node (M8). A node says what the homes it uses are doing whenever another one shows the page.
 
-// askHomesFor is how long the page waits for another node.
-const askHomesFor = 2 * time.Second
+// askNodeFor is how long a page waits for another node.
+const askNodeFor = 2 * time.Second
 
 // receiveHomesAsked tells another node about the homes used here.
 func (a *API) receiveHomesAsked(w http.ResponseWriter, r *http.Request) {
@@ -58,7 +58,7 @@ func (a *API) addHomesElsewhere(ctx context.Context, view *HomesView) error {
 
 // askHomes is another node's view of the homes it uses, with the node's own name.
 func (a *API) askHomes(ctx context.Context, peer string) (HomesView, string, error) {
-	ctx, cancel := context.WithTimeout(ctx, askHomesFor)
+	ctx, cancel := context.WithTimeout(ctx, askNodeFor)
 	defer cancel()
 	var view HomesView
 	if err := a.moveCall(ctx, peer, "homes", struct{}{}, &view); err != nil {

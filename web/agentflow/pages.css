@@ -26,6 +26,16 @@
 .drag-row .ui-tile { flex: 1; min-width: 0; }
 .drag-grip { color: var(--color-text-muted); }
 
+.work-elsewhere {
+  margin-top: var(--space-4);
+}
+
+.work-elsewhere .ui-tile {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+}
+
 .idle-projects { margin-top: var(--space-6); }
 
 /* Build */

@@ -19,6 +19,7 @@ func (a *API) registerWork(mux muxer) {
 	mux.HandleFunc("GET /api/projects/{slug}/efforts/{id}/build", a.getBuild)
 	mux.HandleFunc("PUT /api/projects/{slug}/efforts/{id}/node", a.putBuildNode)
 	mux.HandleFunc("POST /api/peer/build", a.receiveBuildAsked)
+	mux.HandleFunc("POST /api/peer/work", a.receiveWorkAsked)
 	a.registerLentTasks(mux)
 	mux.HandleFunc("GET /api/projects/{slug}/efforts/{id}/log", a.getBuildLog)
 }
@@ -45,9 +46,14 @@ func (a *API) getWork(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	elsewhere, err := a.workElsewhere(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	// Appending keeps an empty list a list; the page cannot read a missing one.
 	board.Needs = append(board.Needs, slices.Concat(lent, homes, nodes)...)
-	writeJSON(w, http.StatusOK, board)
+	writeJSON(w, http.StatusOK, WorkPage{WorkBoard: board, Elsewhere: elsewhere})
 }
 
 // putWorkOrder saves the owner's Up next order (U13).

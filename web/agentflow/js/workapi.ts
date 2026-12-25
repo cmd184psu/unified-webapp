@@ -34,9 +34,18 @@ export interface WorkCard {
   node?: string;
 }
 
+/** WorkElsewhere is the work of its own that another node has under way. */
+export interface WorkElsewhere {
+  node: string;
+  /** The address of that node's pages. */
+  url: string;
+  cards: WorkCard[];
+}
+
 export interface WorkBoard {
   needs: Need[];
   cards: WorkCard[];
+  elsewhere?: WorkElsewhere[];
 }
 
 export type FileState = 'waiting' | 'writing' | 'checking' | 'account' | 'held' | 'done';

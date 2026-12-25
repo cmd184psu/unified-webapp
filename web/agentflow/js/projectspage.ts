@@ -7,8 +7,8 @@ import { icon } from './icons.js';
 import { ago, bar, counted, durationText, pageHead, statusCard, symbolButton } from './bits.js';
 import { lentState } from './lentbuild.js';
 import { Page } from './page.js';
-import { go } from './route.js';
-import { workApi, type Need, type Phase, type WorkBoard, type WorkCard } from './workapi.js';
+import { go, routeTo } from './route.js';
+import { workApi, type Need, type Phase, type WorkBoard, type WorkCard, type WorkElsewhere } from './workapi.js';
 
 type Column = 'needs' | 'planning' | 'building' | 'done' | 'idle';
 
@@ -80,13 +80,13 @@ export class ProjectsPage extends Page {
   }
 
   protected draw(host: HTMLElement): void {
-    const { needs, cards } = this.board;
+    const { needs, cards, elsewhere = [] } = this.board;
     const add = symbolButton('add', 'Add a project', 'add');
-    if (cards.length === 0) {
+    if (cards.length === 0 && elsewhere.length === 0) {
       replace(host, pageHead('Projects'), noProjects());
       return;
     }
-    replace(host, pageHead('Projects', add), needs.length > 0 ? needsCard(needs, cards) : quietCard(cards), workColumns(cards), idleProjects(cards));
+    replace(host, pageHead('Projects', add), needs.length > 0 ? needsCard(needs, cards) : quietCard(cards, elsewhere), workColumns(cards), ...elsewhere.map(workOnNode), idleProjects(cards));
   }
 
   protected press(action: string, el: HTMLElement): void {
@@ -173,15 +173,32 @@ function needRow(need: Need, owner: string): HTMLElement {
     symbolButton(button.icon, button.word, button.page, { word: button.word, primary: true, data: { project: need.project ?? '', effort: need.effort ?? 0 } }));
 }
 
-function quietCard(cards: WorkCard[]): HTMLElement {
+function quietCard(cards: WorkCard[], elsewhere: WorkElsewhere[]): HTMLElement {
   let building = 0;
   let planning = 0;
   for (const card of cards) {
     if (card.phase === 'building') building++;
     if (columnOf(card) === 'planning') planning++;
   }
-  const text = building + planning === 0 ? 'Nothing is being built.' : `${building} building, ${planning} being planned.`;
+  const here = building + planning === 0 ? 'Nothing is being built' : `${building} building, ${planning} being planned`;
+  const text = elsewhere.length > 0 ? `${here} here. ${elsewhere.map(countOnNode).join(' ')}` : `${here}.`;
   return statusCard('fine', 'Nothing needs you.', [text]);
+}
+
+function countOnNode(there: WorkElsewhere): string {
+  return `${there.cards.length} under way on ${there.node}.`;
+}
+
+/** workOnNode shows what another node works on. Its tiles open that node's own pages. */
+function workOnNode(there: WorkElsewhere): HTMLElement {
+  const list = h('div', { class: 'ui-columns' });
+  for (const card of there.cards) list.appendChild(tileOnNode(there, card));
+  return h('div', { class: 'work-elsewhere' }, h('h3', { class: 'ui-column-title', text: `On ${there.node} (${there.cards.length})` }), list);
+}
+
+function tileOnNode(there: WorkElsewhere, card: WorkCard): HTMLElement {
+  const busy = card.phase === 'building' ? ' ui-tile-busy' : '';
+  return h('a', { class: `ui-tile ui-tile-open${busy}`, attrs: { href: there.url + routeTo('build', card.project, card.effort), title: `Open it on ${there.node}` } }, ...tileText(card, [cardState(card)]));
 }
 
 function workColumns(cards: WorkCard[]): HTMLElement {
@@ -230,11 +247,16 @@ function workTile(card: WorkCard): HTMLElement {
   const note: Child[] = column === 'needs' && card.needs.length > 0 ? [needsText(card.needs)] : [cardState(card)];
   if (card.last_progress) note.push(' · ', ago(card.last_progress));
   const tile = h('button', { class: `ui-tile ui-tile-open${edge}`, attrs: { type: 'button', 'data-do': page, 'data-project': card.project, 'data-effort': card.effort ?? 0 } },
-    h('b', { text: card.project }), h('small', { class: 'ui-tile-note', text: card.title }), h('small', { class: 'ui-tile-note' }, ...note),
-    card.phase === 'building' ? progress(card.percent) : null);
+    ...tileText(card, note));
   if (column !== 'building') return tile;
   return h('div', { class: 'drag-row', attrs: { draggable: 'true', 'data-effort': card.effort ?? 0 } },
     h('span', { class: 'drag-grip', attrs: { title: 'Drag to change who gets free seats first' } }, icon('grip')), tile);
+}
+
+/** tileText is what a tile says of a card: whose work it is, how it stands and how far it is. */
+function tileText(card: WorkCard, note: Child[]): Child[] {
+  return [h('b', { text: card.project }), h('small', { class: 'ui-tile-note', text: card.title }), h('small', { class: 'ui-tile-note' }, ...note),
+    card.phase === 'building' ? progress(card.percent) : null];
 }
 
 function needsText(needs: Need[]): string {

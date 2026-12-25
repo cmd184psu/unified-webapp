@@ -11,7 +11,7 @@ import { SettingsPage } from './settingspage';
 import { giveUpAndRemove, openWork, unfinishedText } from './removing';
 import { marked } from './bits';
 import { h } from './dom';
-import type { BuildFile, BuildView, Need, Question, WorkBoard } from './workapi';
+import type { BuildFile, BuildView, Need, Question, WorkBoard, WorkCard } from './workapi';
 
 installFakeDom();
 (globalThis as unknown as { localStorage: unknown }).localStorage = { getItem: () => null, setItem: () => {} };
@@ -243,6 +243,15 @@ test('removing a project gives up its open work first, the waiting work before t
   sent.length = 0;
   await giveUpAndRemove('shelf', open);
   eq(sent.map(pathOf), ['/api/projects/shelf/efforts/9/abandon', '/api/projects/shelf/efforts/7/abandon', '/api/projects/shelf']);
+});
+
+test('the projects page shows what another node builds', async () => {
+  const card: WorkCard = { project: 'laps', effort: 7, title: 'One runner', phase: 'building', percent: 40, minutes_left: 0, busy: 1, needs: [] };
+  answers = { '/api/work': { needs: [], cards: [{ ...card, project: 'shelf', phase: 'done' }], elsewhere: [{ node: 'laptop', url: 'https://laptop.test', cards: [card] }] } };
+  const host = await shown(new ProjectsPage());
+  ok(host.textContent.includes('Nothing is being built here. 1 under way on laptop.'), host.textContent);
+  ok(host.textContent.includes('On laptop (1)') && host.textContent.includes('One runner'), host.textContent);
+  eq(byAttr(host, 'href', 'https://laptop.test#build/laps/7').length, 1, 'tiles that open the build on its own node');
 });
 
 test('a page that cannot be loaded says so', async () => {
