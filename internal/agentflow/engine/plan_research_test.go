@@ -29,20 +29,25 @@ func TestResearchProblems(t *testing.T) {
 	part.Read = []string{"game"}
 	unknown.Kind = "study"
 	writer := schema.PlanTask{ID: "T1", Prompt: "p", FilesTouched: []string{"a.go"}, Read: []string{"/data/game"}}
+	unmarked, unread := question(), writer
+	unmarked.Kind = ""
+	unread.Read, unread.Prompt = nil, "Take the list from /data/game/list.txt."
 	for name, c := range map[string]struct {
 		task schema.PlanTask
 		want string
 	}{
-		"a good question":            {good, ""},
-		"a writer that reads":        {writer, ""},
-		"two notes":                  {twoFiles, "one note"},
-		"a note that is code":        {code, "one note"},
-		"a question in a group":      {grouped, "group"},
-		"a question that renames":    {renames, "rename"},
-		"a folder that is not open":  {outside, "/etc"},
-		"a folder nobody may read":   {barred, "/data/secret/keys"},
-		"a folder without full path": {part, "full path"},
-		"a kind AF does not know":    {unknown, "study"},
+		"a question without its kind": {unmarked, "\"research\""},
+		"a folder that is only named": {unread, "`read`"},
+		"a good question":             {good, ""},
+		"a writer that reads":         {writer, ""},
+		"two notes":                   {twoFiles, "one note"},
+		"a note that is code":         {code, "one note"},
+		"a question in a group":       {grouped, "group"},
+		"a question that renames":     {renames, "rename"},
+		"a folder that is not open":   {outside, "/etc"},
+		"a folder nobody may read":    {barred, "/data/secret/keys"},
+		"a folder without full path":  {part, "full path"},
+		"a kind AF does not know":     {unknown, "study"},
 	} {
 		got := strings.Join(researchProblems(setup, schema.PlanOut{Tasks: []schema.PlanTask{c.task}}), "|")
 		if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {

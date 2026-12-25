@@ -20,6 +20,9 @@ func researchProblems(setup model.ResearchSetup, plan schema.PlanOut) []string {
 		out = append(out, readProblems(setup, t)...)
 		switch t.Kind {
 		case "":
+			if len(t.Read) > 0 && onlyNotes(t.FilesTouched) {
+				out = append(out, fmt.Sprintf("Task %s only writes a note about what it reads outside the project. Set its `kind` to \"research\", or nobody checks what the note says.", t.ID))
+			}
 		case model.KindResearch:
 			questions[t.ID] = true
 			out = append(out, questionProblems(t)...)
@@ -50,9 +53,24 @@ func questionProblems(t schema.PlanTask) []string {
 	return out
 }
 
-// readProblems checks the folders outside the project that a task wants to read.
+// onlyNotes says that every file of a task is a document.
+func onlyNotes(files []string) bool {
+	for _, file := range files {
+		if !strings.HasSuffix(file, ".md") {
+			return false
+		}
+	}
+	return len(files) > 0
+}
+
+// readProblems checks the folders outside the project that a task wants to read, or names without asking for them.
 func readProblems(setup model.ResearchSetup, t schema.PlanTask) []string {
 	var out []string
+	for _, folder := range setup.Read {
+		if len(t.Read) == 0 && strings.Contains(t.Prompt, folder) {
+			out = append(out, fmt.Sprintf("The prompt of task %s names %s, but the task cannot open it: list what it needs there in `read`.", t.ID, folder))
+		}
+	}
 	for _, folder := range t.Read {
 		switch {
 		case !filepath.IsAbs(folder) || filepath.Clean(folder) != folder:
