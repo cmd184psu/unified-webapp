@@ -464,6 +464,9 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 					if stg.State == model.StageRunning && e.stageWroteWithin(stg.ID, time.Duration(ss.minutes)*stallUnit) {
 						continue
 					}
+					if e.waitsForKnown(ctx, stg) {
+						continue
+					}
 					add("stalled", "", fmt.Sprintf("stage %d (%s) %s for %d minutes", stg.ID, stg.Role, stg.State, n), at)
 					if len(out) > 0 {
 						out[len(out)-1].Stage = stg.ID

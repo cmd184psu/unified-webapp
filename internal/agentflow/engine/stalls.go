@@ -135,6 +135,28 @@ func (e *Engine) IdleStall(ctx context.Context, project string, ef model.Effort,
 	return at, reasons, nil
 }
 
+// waitsForKnown says whether a queued stage waits for something that ends without the owner: a model that rests until its
+// usage is back. A full disk is announced on its own.
+func (e *Engine) waitsForKnown(ctx context.Context, stg model.Stage) bool {
+	if stg.State != model.StageQueued {
+		return false
+	}
+	if e.DiskLow(ctx) {
+		return true
+	}
+	rests, err := e.ModelRests(ctx)
+	if err != nil {
+		return false
+	}
+	now := e.deps.Clock().UnixMilli()
+	for _, r := range rests {
+		if r.Backend == stg.Backend && r.Model == stg.Model && r.Until > now {
+			return true
+		}
+	}
+	return false
+}
+
 // anyBackendResting says whether an active backend is resting under its duty
 // cap (H20). It is the cheap subset of newView's resting map that IdleStall
 // needs, without the snapshot, open stages and strike scan newView performs.

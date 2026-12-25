@@ -1428,6 +1428,20 @@ func TestH30_QueuedStagePastStallMinutesClearsOnChange(t *testing.T) {
 		t.Fatalf("stage stalled items = %d, want 1: %+v", found, items)
 	}
 
+	// A model that rests until its usage is back is no reason to call the owner.
+	now := h.eng.deps.Clock()
+	if err := h.st.RestModelUntil(ctx, "b", "m1", "usage limit", now.Add(time.Hour), now); err != nil {
+		t.Fatal(err)
+	}
+	if items, err = h.eng.computeAttention(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items {
+		if it.Stage == sg.ID {
+			t.Errorf("a wait for a resting model is announced: %+v", it)
+		}
+	}
+
 	// Clearing on change: start the stage, which updates last activity.
 	if err := h.st.StartStage(ctx, sg.ID, "job"); err != nil {
 		t.Fatal(err)
