@@ -238,6 +238,22 @@ func TestABusyComputerStillGivesWorkToOtherNodes(t *testing.T) {
 	}
 }
 
+// A computer that would refuse the work does not offer its seats either.
+func TestABusyComputerLendsNoSeat(t *testing.T) {
+	run := newSeatChain(t, newFakeSeats(), nil)
+	seat := store.Seat{Callsign: "fb", Provider: "freebuff", Workdir: "/w", Backend: "fb", Profile: "fb", Session: "fb", DesiredState: "running"}
+	if err := run.st.CreateSeat(t.Context(), "t", seat); err != nil {
+		t.Fatal(err)
+	}
+	for _, room := range []bool{true, false} {
+		run.eng.deps.LoadGate = func(context.Context) bool { return room }
+		seats, err := run.eng.SeatsToLend(t.Context())
+		if err != nil || (len(seats) > 0) != room {
+			t.Errorf("with room %v, the seats on offer are %v, %v", room, seats, err)
+		}
+	}
+}
+
 // Another node that refuses or goes silent costs the task no try.
 func TestAFaultOfTheOtherNodeCostsNoTry(t *testing.T) {
 	run, far := withFarSeat(t)

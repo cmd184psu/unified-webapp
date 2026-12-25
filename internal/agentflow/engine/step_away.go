@@ -122,10 +122,10 @@ func needsThisComputer(p store.Project, t model.Task) bool {
 	return false
 }
 
-// SeatsToLend are the seats here that could write a task for another node now.
+// SeatsToLend are the seats here that could write a task for another node now: none while this computer takes no work.
 func (e *Engine) SeatsToLend(ctx context.Context) ([]string, error) {
 	v, err := e.ownView(ctx)
-	if err != nil || v.hold || e.deps.Git == nil {
+	if err != nil || v.hold || e.deps.Git == nil || e.Busy(ctx) != "" {
 		return nil, err
 	}
 	var out []string

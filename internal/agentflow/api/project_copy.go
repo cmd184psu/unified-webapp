@@ -38,6 +38,7 @@ type projectCopies struct {
 	mu      sync.Mutex
 	running map[string]bool
 	failed  map[string]string
+	saving  sync.Mutex // held while a copy goes forward: git allows one at a time in a folder
 }
 
 // start says whether a copy may be started, and what became of the last try.
@@ -211,6 +212,8 @@ func (a *API) saveCopy(ctx context.Context, repo string, in projectCopy) error {
 	if !isCopy(ctx, repo) {
 		return nil
 	}
+	a.copies.saving.Lock()
+	defer a.copies.saving.Unlock()
 	if err := moveBranchOn(ctx, repo, in.Commit); err != nil {
 		return err
 	}

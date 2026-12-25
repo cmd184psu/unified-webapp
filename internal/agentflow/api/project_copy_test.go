@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -194,5 +195,35 @@ func TestABuildWithoutResearchGoesWhereItsSourcesAreNot(t *testing.T) {
 	moveMust(t, err)
 	if why := b.api.disposition(t.Context(), unplanned).Blocker; !strings.Contains(why, "/only/on/the/mac") {
 		t.Errorf("a build that may still need research: %q", why)
+	}
+}
+
+// Several tasks of one project can arrive at the same moment. Each brings the copy forward, one after the other.
+func TestTasksThatArriveTogetherBringTheCopyForward(t *testing.T) {
+	a, b, _ := lenderAndHelper(t)
+	a.lend("first", "1", b)
+	copied, source := b.project("game").RepoPath, a.project("game")
+	for round := range 4 {
+		for i := range 200 {
+			moveMust(t, os.WriteFile(filepath.Join(a.repo, fmt.Sprintf("f%d.txt", i)), []byte(strings.Repeat(fmt.Sprint(round), 5000)), 0o644))
+		}
+		gitIn(t, a.repo, "add", ".")
+		gitIn(t, a.repo, "commit", "-q", "-m", "round")
+		newer := gitIn(t, a.repo, "rev-parse", "HEAD")
+		gitIn(t, copied, "fetch", "-q", a.repo, "dev")
+		faults := make(chan error, 8)
+		for range cap(faults) {
+			go func() {
+				faults <- b.api.saveCopy(t.Context(), copied, projectCopy{Project: source, Branch: "dev", Commit: newer})
+			}()
+		}
+		for range cap(faults) {
+			if err := <-faults; err != nil {
+				t.Errorf("round %d: %v", round, err)
+			}
+		}
+		if got := gitIn(t, copied, "rev-parse", "dev"); got != newer {
+			t.Errorf("round %d: the copy's dev is at %s, want %s", round, got, newer)
+		}
 	}
 }
