@@ -49,6 +49,7 @@ func TestReadNoteSaysWhatIsWrong(t *testing.T) {
 		{"line zero", "- [guess] The price doubles. {rules.txt:0}\n", "{rules.txt:0}"},
 		{"nothing tried", "- [not found] A discount.\n", "tried"},
 		{"no words", "- [confirmed] {demo:0x10}\n", "says nothing"},
+		{"part of an address", "- [guess] The price is at `0x...c0`. {demo:0x10}\n", "0x...c0 in full"},
 	}
 	for _, c := range cases {
 		_, problems := ReadNote(c.note)
