@@ -222,31 +222,31 @@ func TestAttentionSharedVerifyFingerprint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := false
+	shared := sharedMessages(items)
+	if len(shared) != 1 || !strings.HasPrefix(shared[0], "T1, T2 fail the same check in the same way: go test.") || strings.Contains(shared[0], fp) {
+		t.Fatalf("messages about the shared failure = %q", shared)
+	}
+
+	// A new try of one of them is under way: nothing to tell for now.
+	if _, err := st.StartAttempt(ctx, tasks[1].ID, model.AttemptRepair, "", "m1"); err != nil {
+		t.Fatal(err)
+	}
+	if items, err = h.eng.effortAttention(ctx, "proj", ef, lim); err != nil {
+		t.Fatal(err)
+	}
+	if shared := sharedMessages(items); len(shared) != 0 {
+		t.Fatalf("a task that is tried again is still reported: %q", shared)
+	}
+}
+
+func sharedMessages(items []AttentionItem) []string {
+	var out []string
 	for _, it := range items {
-		if it.Kind == "stalled" && strings.Contains(it.Message, fp) {
-			found = true
-			if !strings.Contains(it.Message, "T1") || !strings.Contains(it.Message, "T2") {
-				t.Fatalf("message missing task keys: %q", it.Message)
-			}
-			if !strings.Contains(it.Message, "go test") {
-				t.Fatalf("message missing failing check: %q", it.Message)
-			}
+		if strings.Contains(it.Message, "same check") || strings.Contains(it.Message, "fingerprint") {
+			out = append(out, it.Message)
 		}
 	}
-	if !found {
-		t.Fatalf("shared verify fingerprint attention item missing: %+v", items)
-	}
-	// Ensure only one item for the shared fingerprint.
-	count := 0
-	for _, it := range items {
-		if it.Kind == "stalled" && strings.Contains(it.Message, fp) {
-			count++
-		}
-	}
-	if count != 1 {
-		t.Fatalf("shared fingerprint items = %d, want 1", count)
-	}
+	return out
 }
 
 func TestAttentionSizeOutlier(t *testing.T) {
