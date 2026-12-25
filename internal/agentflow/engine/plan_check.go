@@ -40,6 +40,7 @@ func (e *Engine) planProblems(ctx context.Context, p store.Project, effort int64
 	}
 	probs := fileProblems(dir, plan, limit)
 	probs = append(probs, testProblems(f, plan)...)
+	probs = append(probs, loneTestProblems(plan)...)
 	probs = append(probs, researchProblems(p.Research, plan)...)
 	probs = append(probs, model.QueueOrderProblems(defs)...)
 	probs = append(probs, firstBuildProblems(dir, defs)...)
@@ -83,7 +84,7 @@ func fileProblems(repo string, plan schema.PlanOut, limit int) []string {
 			if path.IsAbs(f) || strings.HasPrefix(path.Clean(f), "..") {
 				out = append(out, fmt.Sprintf("Task %s lists %q, which is not a path inside the project.", t.ID, f))
 			}
-			if !model.IsTestFile(f) && !model.IsTestData(f) && !slices.Contains(setupFiles, f) {
+			if isCodeFile(f) && !slices.Contains(setupFiles, f) {
 				code = append(code, f)
 			}
 		}
@@ -95,6 +96,23 @@ func fileProblems(repo string, plan schema.PlanOut, limit int) []string {
 	}
 	return out
 }
+
+// loneTestProblems finds tasks that only write a test for a mistake which another task corrects. The test fails until
+// then, and nothing that fails is merged, so such a task could never end.
+func loneTestProblems(plan schema.PlanOut) []string {
+	var out []string
+	for _, t := range plan.Tasks {
+		marked := strings.Contains(strings.Join(t.Acceptance, "\n"), model.GoRegressionMarker)
+		if marked && t.Cluster == "" && !slices.ContainsFunc(t.FilesTouched, isCodeFile) {
+			out = append(out, fmt.Sprintf("Task %s only writes a test that fails until another task corrects the code. It can never be merged. "+
+				"Put the test into the task that corrects the code: AF itself runs it on the code as it was, and there it must fail. "+
+				"When several files have to change for it, make them a group, whose setup task writes the test.", t.ID))
+		}
+	}
+	return out
+}
+
+func isCodeFile(p string) bool { return !model.IsTestFile(p) && !model.IsTestData(p) }
 
 // waysToSplit tells the planner what to do with a task that writes several files.
 func waysToSplit(limit int) string {

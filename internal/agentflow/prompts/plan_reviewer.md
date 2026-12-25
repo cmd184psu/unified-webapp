@@ -20,6 +20,8 @@ You check a software plan before anything is built. You did not write it. The mo
 
 Do not check these again: every requirement has an entry in `tests`; every test file belongs to its task; no two tasks that can run together write the same file; nothing depends on a missing task.
 
+When the acceptance line of a task has the mark `[regression:go]`, AF itself runs the task's test on the code as it was, and there it must fail. So nobody needs a task of its own for a test that fails first, and there can be none: AF merges a task only when all checks pass.
+
 ## What you check
 
 {{READ_REQUIREMENTS}}
@@ -31,6 +33,7 @@ Then the plan, one requirement at a time:
 3. Is `cannot_test` true, or could a test show it?
 4. Do two tasks that share a name, an address or a data shape spell it the same way?
 5. Can each worker do its task from its own `prompt` and its requirement lines, with nothing left to ask?
+6. Do all tests pass after each single task? A task that changes what the program does also changes the tests and recorded results that this breaks. They cannot wait for a later task. Only a group is checked as a whole.
 {{GROUPS}}{{RESEARCH}}
 Report a fault in `issues`. Each one names the requirement, copies the words of the requirements that the plan misses, says what is wrong and says how to fix it. The words may also come from the text around the numbered lines, where the rules for the whole work stand. Code checks that the words you copy are really there, and drops an issue whose words are not.
 

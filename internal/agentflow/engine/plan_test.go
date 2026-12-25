@@ -552,3 +552,21 @@ func TestMainFirstIsOnlyForANewProgram(t *testing.T) {
 		t.Fatalf("a program that has main.go already: %q", got)
 	}
 }
+
+// A test that fails until another task is done can never be merged alone, so it belongs to that task or to a group.
+func TestATestThatFailsFirstHasNoTaskOfItsOwn(t *testing.T) {
+	first := []string{"R2 " + model.GoRegressionMarker + " TestLoan fails today"}
+	for name, tc := range map[string]struct {
+		task schema.PlanTask
+		bad  bool
+	}{
+		"only the test":            {schema.PlanTask{ID: "T1", FilesTouched: []string{"loans_test.go", "testdata/loans.json"}, Acceptance: first}, true},
+		"with the correction":      {schema.PlanTask{ID: "T1", FilesTouched: []string{"loans.go", "loans_test.go"}, Acceptance: first}, false},
+		"the setup of a group":     {schema.PlanTask{ID: "T1", FilesTouched: []string{"loans_test.go"}, Acceptance: first, Cluster: "loans", Setup: true}, false},
+		"a test that passes today": {schema.PlanTask{ID: "T1", FilesTouched: []string{"loans_test.go"}, Acceptance: []string{"R2 is shown"}}, false},
+	} {
+		if got := loneTestProblems(schema.PlanOut{Tasks: []schema.PlanTask{tc.task}}); (len(got) > 0) != tc.bad {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}

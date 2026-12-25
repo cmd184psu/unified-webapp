@@ -42,11 +42,11 @@ When nothing is left to ask, reply with the plan.
 3. Put a test beside the code it tests: `loans.go` with `loans_test.go`, `app.js` with `app.test.js`.
 4. A task depends on another only when it uses a file or a name the other makes, or writes a file the other writes. Tasks with no such link leave `depends_on` out, so they can run at the same time. Do not chain tasks.
 5. `prompt` tells the worker what to build in plain words. Write it as short lines or a list, not as one long block. The worker sees its own task and the requirement lines listed for it, and nothing else of the plan. So name each function, type, address and field that another task uses or provides, with its exact spelling and shape, in both tasks.
-6. The project must build after every task. In a new Go program, the first task that writes code in the top folder also writes `main.go` with a small `main` function; the task that finishes `main.go` later depends on it. When `main.go` exists already, leave it to the task that changes it.
+6. The project must build and all tests must pass after every task. So a task that changes what the program does also changes the tests and recorded results that this breaks, and lists them; a later task cannot do it. In a new Go program, the first task that writes code in the top folder also writes `main.go` with a small `main` function; the task that finishes `main.go` later depends on it. When `main.go` exists already, leave it to the task that changes it.
 7. A task that is only wired in later (a page, a handler) is tested on its own, without the part that comes later.
 8. If a test needs a helper that does not exist, an earlier task builds the helper with its own test.
 9. A rename goes in one task with every file that uses the name, however many there are. Say so in `rename`: `{"from":"OldName","to":"NewName"}`. Every other task leaves `rename` out.
-10. Never make a task that only runs tests or only makes folders. AF builds and tests after every task by itself.
+10. Never make a task that only runs tests, only makes folders, or only writes a test that fails until another task is done. AF builds and tests after every task by itself.
 11. `toolchains` is `["dotnet"]` for a task with `*.cs`, `*.csproj` or `*.sln` files. Every other task leaves it out.
 12. `reference` names one existing file in the project that does a similar job, when there is one.
 
