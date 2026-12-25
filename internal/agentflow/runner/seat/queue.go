@@ -633,8 +633,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 						}
 						break
 					}
-					_ = os.Rename(st.Result, filepath.Join(resDir, takenResultFile))
-					a.awaitTurnEnd(ctx, m, st.Session, prof)
+					final = a.takeResult(ctx, m, req.Role, st, prof, final)
 					finish()
 					return runner.Result{Final: final}, nil
 				}

@@ -180,6 +180,8 @@ func seatbeltProfile(spec Spec, wt, home, repoGit, wtGit string, binds []string)
 		return s
 	}
 	b.WriteString("(version 1)\n(allow default)\n")
+	// The service that shows the system's dialogs: nobody is there to answer one, and Chrome asks for a keychain.
+	b.WriteString("(deny mach-lookup (global-name \"com.apple.authd\"))\n")
 
 	// Writes: nowhere, then the stage home (HOME and TMPDIR), the worktree for
 	// a worker, and the device nodes every tool writes to.

@@ -32,8 +32,22 @@ func checkEndMarker(want string, rep seatkit.Report) error {
 	return errNoCheckWord
 }
 
-// putBackTaken makes a result that was taken but not recorded readable again. AF takes a result and then
-// waits for the seat to end its turn; a restart in between left the stage waiting for a result it already had.
+// takeResult moves a finished result away once the seat has ended its turn. A model looks its result over in the
+// same turn, and one that finds the file gone searches the whole drive for it. What it corrected counts.
+func (a *Adapter) takeResult(ctx context.Context, m mux.Multiplexer, role string, st queueState, prof Profile, final string) string {
+	a.awaitTurnEnd(ctx, m, st.Session, prof)
+	dir := filepath.Dir(st.Result)
+	if rep, ok, err := readReport(dir); err == nil && ok && rep.Status == seatkit.StatusDone && checkEndMarker(st.Marker, rep) == nil {
+		if corrected, err := seatkit.Final(role, rep); err == nil {
+			final = corrected
+		}
+	}
+	_ = os.Rename(st.Result, filepath.Join(dir, takenResultFile))
+	return final
+}
+
+// putBackTaken makes a result that was taken but not recorded readable again. A restart between
+// the two left the stage waiting for a result it already had.
 func putBackTaken(st queueState) {
 	taken := filepath.Join(filepath.Dir(st.Result), takenResultFile)
 	if _, err := os.Stat(st.Result); err == nil {

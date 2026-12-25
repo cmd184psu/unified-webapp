@@ -200,3 +200,19 @@ func TestAFileTheRequirementsForbidGetsNoTask(t *testing.T) {
 		}
 	}
 }
+
+// A new test beside a file of the task is the task's own, whatever its name: written by another task, before the code
+// it tests, it could only fail.
+func TestAWorkerGetsANewTestBesideItsFile(t *testing.T) {
+	c := newChainRun(t, nil, []model.TaskDef{truceTask()})
+	asks := `{"summary":"ported the truce","files_changed":["src/rules/truce.go"],"learnings":[],"needs_files":[{"path":"src/rules/truce_order_test.go","reason":"shows the order of events"}]}`
+	c.fake.Script("worker", runner.Step{Reply: asks, Edit: writeAt("src/rules/truce.go", "package rules\n")},
+		runner.Step{Reply: workerOK, Edit: writeAt("src/rules/truce_order_test.go", "package rules\n")})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	c.run()
+	c.waitComplete()
+	tasks, err := c.st.ListTasks(context.Background(), c.effort)
+	if err != nil || len(tasks) != 1 || strings.Join(tasks[0].FilesTouched, ",") != "src/rules/truce.go,src/rules/truce_order_test.go" {
+		t.Errorf("tasks = %+v (%v), want one that owns both files", tasks, err)
+	}
+}

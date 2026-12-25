@@ -7,7 +7,7 @@ Your task stands under the heading that starts with "Task:" further down, with i
 ## Rules
 
 1. Do ONLY what the task says. Do not refactor, clean up, or improve anything beyond scope.
-2. Create and change only the files the task names. Anything else you leave in the checkout is taken out before the checks run and is never committed. If you need another file changed, even to fix a defect in an earlier task's file, name it in `needs_files` (see below).
+2. Create and change only the files the task names. Anything else you leave in the checkout is taken out before the checks run and is never committed. If you need another file changed, even to fix a defect in an earlier task's file, name it in `needs_files` (see below). One exception: you may add a new test file in the folder of a file the task names; it then belongs to your task.
 3. Never modify project-state files owned by the runner.
 4. You cannot run the project's checks for the runner. The runner verifies your work itself after you finish (it builds, vets, formats-checks and tests), so do not claim that anything passed. If a check command (go vet, go test, a build) cannot run here or asks for approval, skip it: that is never a reason to report blocked or to stop.
 5. If a connection, API, or timeout error prevents implementation, put the reason in `blocked`. Leave runner-owned check failures and unavailable check execution to the runner. Do not invent results.
@@ -37,4 +37,4 @@ Your final message must be exactly one JSON object and nothing else: no markdown
 
 `summary` is required. `files_changed` and `learnings` are arrays and may be empty.
 
-Include `regression` only for a task requiring Go regression evidence, which is reserved for a real bug fix. Give `file` and `test` for the runner’s check. The optional `failure` text is informational only: any failure of the named test on base counts.
+Include `regression` only for a task requiring Go regression evidence, which is reserved for a real bug fix. Give `file` and `test` for the runner’s check. The optional `failure` text is informational only: any failure of the named test on base counts. The runner runs the named test once on the code as it was before your change, and there it must fail. A test that fails only now and then is no proof: write one that forces the order of events that causes the mistake, in a new test file if the task says to leave the others alone.

@@ -200,6 +200,57 @@ func TestVerificationContractLegacyHandoffProvesBaseAndHead(t *testing.T) {
 	}
 }
 
+// goTestHere runs a regression test without the sandbox.
+func goTestHere(ctx context.Context, cfg verify.FeedbackConfig, args []verify.Argv) ([]verify.CommandResult, error) {
+	cmd := exec.CommandContext(ctx, args[0][0], args[0][1:]...)
+	cmd.Dir = cfg.Spec.Worktree
+	cmd.Env = append(os.Environ(), "GOPROXY=off", "GOWORK=off", "GOFLAGS=-modcacherw")
+	output, err := cmd.CombinedOutput()
+	result := verify.CommandResult{Argv: args[0], Output: string(output)}
+	if err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) {
+			return nil, err
+		}
+		result.ExitCode = exit.ExitCode()
+	}
+	return []verify.CommandResult{result}, nil
+}
+
+// A test that passes without the fix proves nothing. The worker is told what does, and may add a new test file for it.
+func TestAFixMayProveItselfInANewTestFile(t *testing.T) {
+	c := newChainRun(t, nil, []model.TaskDef{{
+		Key: "T001", Phase: "P1", Title: "Fix beakers", Prompt: "Fix beakers in `commerce.go`. Change nothing else.",
+		Acceptance: []string{"R7 [regression:go] entering disorder reduces beakers"}, FilesTouched: []string{"commerce.go", "commerce_test.go"},
+	}})
+	c.eng.regressionFeedback = goTestHere
+	writeFile(t, filepath.Join(c.repo, "go.mod"), "module example.com/finance\n\ngo 1.26.2\n")
+	writeFile(t, filepath.Join(c.repo, "commerce.go"), "package finance\nfunc beakers() int { return 2 }\n")
+	writeFile(t, filepath.Join(c.repo, "commerce_test.go"), "package finance\nimport \"testing\"\nfunc TestOld(t *testing.T) { _ = beakers() }\n")
+	gitT(t, c.repo, "add", "-A")
+	gitT(t, c.repo, "commit", "-qm", "finance base")
+	fix := func(req runner.Request) error {
+		return os.WriteFile(filepath.Join(req.Workdir, "commerce.go"), []byte("package finance\nfunc beakers() int { return 1 }\n"), 0o644)
+	}
+	prove := func(req runner.Request) error {
+		return os.WriteFile(filepath.Join(req.Workdir, "commerce_disorder_test.go"), []byte(financeTestSource), 0o644)
+	}
+	c.fake.Script("worker",
+		runner.Step{Reply: `{"summary":"fixed","files_changed":["commerce.go"],"learnings":[],"regression":{"file":"commerce_test.go","test":"TestOld"}}`, Edit: fix},
+		runner.Step{Reply: `{"summary":"proved","files_changed":["commerce_disorder_test.go"],"learnings":[],"regression":{"file":"commerce_disorder_test.go","test":"TestDisorderBeakers"}}`, Edit: prove})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	c.run()
+	waitFor(t, "task to pass", func() bool { return c.taskStatus() == model.StatusPassed })
+	calls := c.fake.CallsFor("worker")
+	if len(calls) != 2 || !strings.Contains(calls[1].Prompt, "TestOld passes without the change too") || !strings.Contains(calls[1].Prompt, "a new test file") {
+		t.Errorf("the worker was not told what proves its fix (%d calls)", len(calls))
+	}
+	tasks, err := c.st.ListTasks(context.Background(), c.effort)
+	if err != nil || !slices.Contains(tasks[0].FilesTouched, "commerce_disorder_test.go") {
+		t.Errorf("the new test does not belong to the task: %v, %v", tasks, err)
+	}
+}
+
 // A worker that leaves the regression proof out is asked to resend it on the
 // same attempt; the proof then passes without a failed attempt.
 func TestVerificationContractMissingProofIsReaskedNotFailed(t *testing.T) {
@@ -207,21 +258,7 @@ func TestVerificationContractMissingProofIsReaskedNotFailed(t *testing.T) {
 		Key: "T001", Phase: "P1", Title: "Fix beakers", Prompt: financeProofPrompt,
 		Acceptance: []string{"R7: entering disorder reduces beakers"}, FilesTouched: []string{"commerce.go", "commerce_test.go"},
 	}})
-	c.eng.regressionFeedback = func(ctx context.Context, cfg verify.FeedbackConfig, args []verify.Argv) ([]verify.CommandResult, error) {
-		cmd := exec.CommandContext(ctx, args[0][0], args[0][1:]...)
-		cmd.Dir = cfg.Spec.Worktree
-		cmd.Env = append(os.Environ(), "GOPROXY=off", "GOWORK=off", "GOFLAGS=-modcacherw")
-		output, err := cmd.CombinedOutput()
-		result := verify.CommandResult{Argv: args[0], Output: string(output)}
-		if err != nil {
-			var exit *exec.ExitError
-			if !errors.As(err, &exit) {
-				return nil, err
-			}
-			result.ExitCode = exit.ExitCode()
-		}
-		return []verify.CommandResult{result}, nil
-	}
+	c.eng.regressionFeedback = goTestHere
 	writeFile(t, filepath.Join(c.repo, "go.mod"), "module example.com/finance\n\ngo 1.26.2\n")
 	writeFile(t, filepath.Join(c.repo, "commerce.go"), "package finance\nfunc beakers() int { return 2 }\n")
 	gitT(t, c.repo, "add", "-A")

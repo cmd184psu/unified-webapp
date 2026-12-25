@@ -114,7 +114,11 @@ func (e *Engine) waitForFile(ctx context.Context, c *chain, files []schema.Neede
 	if err != nil {
 		return err
 	}
-	own, others := splitOwnTests(c.task, owners, files)
+	before, err := e.filesBefore(ctx, c)
+	if err != nil {
+		return err
+	}
+	own, others := splitOwnTests(c.task, owners, files, before)
 	waits, err := e.fileWriters(ctx, c, owners, others)
 	if err != nil {
 		return err
@@ -136,11 +140,13 @@ func (e *Engine) waitForFile(ctx context.Context, c *chain, files []schema.Neede
 	return s.AppendProgress(ctx, c.task.ID, c.att.ID, followUpNote(own, neededPaths(others), waits))
 }
 
-// splitOwnTests takes the tests of the task's own files out of the files it asked for (T3). A test that
-// another task will write is left with the others: no two tasks change one file at the same time (T4).
-func splitOwnTests(t model.Task, owners []fileOwner, files []schema.NeededFile) (own []string, others []schema.NeededFile) {
+// splitOwnTests takes the tests of the task's own files (T3), and the new tests beside them (T36), out of the files
+// it asked for. A test that another task will write is left with the others: no two tasks change one file at the
+// same time (T4). before are the files that were there when the task started.
+func splitOwnTests(t model.Task, owners []fileOwner, files []schema.NeededFile, before []string) (own []string, others []schema.NeededFile) {
 	for _, f := range files {
-		if testsAFileOf(t.TaskDef, f.Path) && !willBeWritten(owners, f.Path) {
+		mine := testsAFileOf(t.TaskDef, f.Path) || besideAFileOf(t.TaskDef, f.Path) && !slices.Contains(before, f.Path)
+		if mine && !willBeWritten(owners, f.Path) {
 			own = append(own, f.Path)
 		} else {
 			others = append(others, f)
@@ -172,7 +178,7 @@ func willBeWritten(owners []fileOwner, file string) bool {
 func followUpNote(own, others, waits []string) string {
 	var parts []string
 	if len(own) > 0 {
-		parts = append(parts, fmt.Sprintf("You asked for %s. It tests a file of this task, so it now belongs to this task: change it together with that file.", strings.Join(own, ", ")))
+		parts = append(parts, fmt.Sprintf("You asked for %s. It tests the work of this task, so it now belongs to this task: write it together with that work.", strings.Join(own, ", ")))
 	}
 	if len(others) > 0 {
 		parts = append(parts, fmt.Sprintf("You asked for %s. That was written by %s and is now in your copy, together with what you wrote before. Read it.", strings.Join(others, ", "), strings.Join(waits, ", ")))

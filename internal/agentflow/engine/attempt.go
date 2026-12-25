@@ -393,6 +393,9 @@ func (e *Engine) submit(ctx context.Context, c *chain, lane, role, backend, mdl,
 }
 
 func (e *Engine) submitVerify(ctx context.Context, c *chain, last model.Stage) error {
+	if err := e.adoptNewTests(ctx, c); err != nil {
+		return err
+	}
 	_, _, err := e.Submit(ctx, VerifyLane,
 		store.StageSpec{Attempt: c.att.ID, Role: "verify", Backend: verifyBackend, QueueHash: last.QueueHash, Relaxations: verifyRelaxations(c.task, c.proj)},
 		c.payload(last.QueueHash))

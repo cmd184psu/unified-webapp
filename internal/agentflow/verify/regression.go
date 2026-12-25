@@ -37,7 +37,8 @@ func CheckGoRegression(r CommandResult, p model.RegressionProof, base bool) erro
 			}
 		}
 		if r.ExitCode == 0 || action == "pass" || action == "skip" || packageAction == "pass" || packageAction == "skip" {
-			return fmt.Errorf("%s did not fail on base (exit %d, test %q, package %q): green at base", p.Test, r.ExitCode, action, packageAction)
+			return fmt.Errorf("%s passes without the change too (green at base), so it proves nothing. Name a test that fails every time without the change and passes with it. "+
+				"When the mistake only shows now and then, write a test that forces the order of events that causes it. It may be a new test file beside the changed file, whatever the task says about other files", p.Test)
 		}
 		return nil
 	}

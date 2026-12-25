@@ -55,3 +55,16 @@ func TestAnEarlierRoundsResultIsNotTakenForThisOne(t *testing.T) {
 		t.Fatal("a result with another round's check word was taken")
 	}
 }
+
+// A model reads its result again in the turn that wrote it. The file must still be there, and a correction counts.
+func TestAResultStaysUntilTheSeatEndsItsTurn(t *testing.T) {
+	a, _, queue := queueSeat(t, "checks")
+	a.Profiles = func(context.Context) map[string]Profile {
+		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(3 * time.Second),
+			ScreenTexts: map[ScreenState][]string{ScreenStateWorking: {"agent working..."}}}}
+	}
+	res, err := a.Run(t.Context(), queueReq(t, "worker"))
+	if err != nil || !strings.Contains(res.Final, "looked over once more") {
+		t.Fatalf("%q %v", res.Final, err)
+	}
+}

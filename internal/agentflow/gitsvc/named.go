@@ -48,6 +48,30 @@ func (s *Service) SetAsideUnnamed(ctx context.Context, repo, wt string, named []
 	return left, nil
 }
 
+// NewFiles are the files in the worktree wt that its last commit does not hold. While a merge is open there are none:
+// the new files are then those of other tasks.
+func (s *Service) NewFiles(ctx context.Context, repo, wt string) ([]string, error) {
+	pre, admin, err := s.wtPre(ctx, repo, wt)
+	if err != nil {
+		return nil, err
+	}
+	merging, err := exists(filepath.Join(admin, "MERGE_HEAD"))
+	if err != nil || merging {
+		return nil, err
+	}
+	changed, err := s.unlikeHead(ctx, repo, wt, pre, "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	var added []string
+	for _, file := range changed {
+		if !s.inHead(ctx, repo, wt, pre, file) {
+			added = append(added, file)
+		}
+	}
+	return added, nil
+}
+
 func exists(path string) (bool, error) {
 	_, err := os.Lstat(path)
 	if os.IsNotExist(err) {

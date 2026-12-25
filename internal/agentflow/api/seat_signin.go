@@ -44,19 +44,19 @@ func (m *SeatManager) accountFree(ctx context.Context, account string, force boo
 }
 
 func (m *SeatManager) accountFreeOn(ctx context.Context, p store.Peer, account string, force bool) error {
-	silent := fmt.Errorf("your paid account is in use elsewhere: peer %s unreachable", p.Name)
+	const unknown = "node %s does not say whether it uses this account, and one account must not work on two computers: %w"
 	// Without a key this node is set up wrongly, which force does not excuse.
 	key, err := m.peerKey(p.Name, ctx)
 	if err != nil {
-		return silent
+		return fmt.Errorf(unknown, p.Name, err)
 	}
 	var there peerSeatListResponse
-	err = newPeerClient(p, 15*time.Second).Do(ctx, http.MethodGet, peerURL(p, "/api/peer/seats"), key, p.HostHeader, nil, &there)
+	err = newPeerClient(p, 15*time.Second).Do(ctx, http.MethodGet, peerURL(p, "/api/peer/accounts"), key, p.HostHeader, nil, &there)
 	if err != nil && force {
 		return nil
 	}
 	if err != nil {
-		return silent
+		return fmt.Errorf(unknown, p.Name, err)
 	}
 	for _, s := range there.Seats {
 		if s.Running && strings.EqualFold(strings.TrimSpace(s.AccountEmail), strings.TrimSpace(account)) {
@@ -64,6 +64,26 @@ func (m *SeatManager) accountFreeOn(ctx context.Context, p store.Peer, account s
 		}
 	}
 	return nil
+}
+
+// peerAccounts tells a paired node which account each seat of this one uses. It needs no coordinator: a node that
+// only builds has none.
+func (a *API) peerAccounts(w http.ResponseWriter, r *http.Request) {
+	if _, ok := a.peerSeatManagerAuth(w, r); !ok {
+		return
+	}
+	out := peerSeatListResponse{Node: a.nodeName(), Seats: []peerSeatView{}}
+	if sm := a.managedSeatManager(); sm != nil {
+		seats, err := sm.List(r.Context(), "local")
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		for _, s := range seats {
+			out.Seats = append(out.Seats, peerSeatView{Node: out.Node, Callsign: s.Callsign, Running: s.State != "stopped", AccountEmail: s.AccountEmail})
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // signedIn ends a sign-in. The seats of the home open under the new account, or close when another node uses it.

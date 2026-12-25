@@ -1,10 +1,12 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,5 +96,41 @@ func TestAHomeTakesItsAccountAlong(t *testing.T) {
 	view := decode[HomesView](t, box.ok("GET", "/api/homes", nil, http.StatusOK))
 	if len(view.Homes) != 2 || view.Homes[1].State != HomeSignedOut || view.Homes[1].Account != "four@example.com" {
 		t.Errorf("box does not say which account home-2 needs: %+v", view.Homes)
+	}
+}
+
+// A node says which accounts its seats use although its coordinator is off, as on a node that only builds.
+func TestANodeWithoutACoordinatorSaysWhichAccountsAreInUse(t *testing.T) {
+	_, eb, _, srvB, keyAtoB, _ := pairPeers(t)
+	sm, _, root := loginSeat(t, signsIn)
+	signedInFile(t, filepath.Join(root, "homes", "fb-9"), "nine@example.com")
+	if _, err := sm.Start(t.Context(), "local", "fb-9"); err != nil {
+		t.Fatal(err)
+	}
+	eb.api.deps.SeatManager, eb.api.deps.Coord = sm, nil
+	code, body := peerSeatRequest(t, srvB, http.MethodGet, "/api/peer/accounts", keyAtoB, nil)
+	var out peerSeatListResponse
+	if err := json.Unmarshal(body, &out); err != nil || code != http.StatusOK {
+		t.Fatalf("%d %s %v", code, body, err)
+	}
+	if len(out.Seats) != 1 || out.Seats[0].AccountEmail != "nine@example.com" || !out.Seats[0].Running {
+		t.Errorf("seats = %+v", out.Seats)
+	}
+	if code, _ := peerSeatRequest(t, srvB, http.MethodGet, "/api/peer/accounts", "not-a-key", nil); code != http.StatusUnauthorized {
+		t.Errorf("without a key = %d", code)
+	}
+}
+
+// A node that answers with a refusal is there: the message says what is known, not that it cannot be reached.
+func TestAStartThatCannotCheckAnAccountSaysSo(t *testing.T) {
+	sm, _, root := loginSeat(t, signsIn)
+	signedInFile(t, filepath.Join(root, "homes", "fb-9"), "nine@example.com")
+	other := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(other.Close)
+	moveMust(t, sm.Store.UpsertPeer(t.Context(), store.Peer{Name: "laptop", BaseURL: other.URL, Enabled: true}))
+	sm.PeerKeyFunc = func(string) string { return "k" }
+	_, err := sm.Start(t.Context(), "local", "fb-9")
+	if err == nil || !strings.Contains(err.Error(), "laptop does not say whether it uses this account") || strings.Contains(err.Error(), "unreachable") {
+		t.Errorf("err = %v", err)
 	}
 }

@@ -374,3 +374,15 @@ func TestSeatbeltStageHomeUnderDataDirIsUsableForSQLite(t *testing.T) {
 		}
 	}
 }
+
+// A program in here cannot make macOS show a dialog: nobody sits there to answer it. Chrome did, for a keychain.
+func TestSeatbeltAsksNobodyForPermission(t *testing.T) {
+	f := newSBFixture(t)
+	const ask = "/usr/bin/security authorizationdb read system.login.console"
+	if out, err := exec.Command("/bin/sh", "-c", ask).CombinedOutput(); err != nil {
+		t.Skipf("the service does not answer here either: %v %s", err, out)
+	}
+	if out, err := sbRun(t, f.sh(ask)); err == nil {
+		t.Errorf("a stage reached the service that shows the dialogs: %.200s", out)
+	}
+}

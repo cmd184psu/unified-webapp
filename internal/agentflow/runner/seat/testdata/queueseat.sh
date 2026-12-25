@@ -120,6 +120,13 @@ while read -r line; do
       # The result is written but the turn is not over: the working sign stays up for a moment.
       echo "agent working..."; sleep 1; printf '\f'; echo "owner seat idle"
     fi
+    if [ "$QSEAT_MODE" = checks ]; then
+      # The seat reads its result once more in the same turn, and corrects it.
+      echo "agent working..."; sleep 1
+      if [ -e "$result" ]; then printf '{"status":"done","summary":"looked over once more","files_changed":["a.go"],"end_marker":"%s"}' "$word" > "$result"
+      else touch "$result.searched-for"; fi
+      printf '\f'; echo "owner seat idle"
+    fi
     ;;
   *) echo "got: $line" ;;
   esac

@@ -30,6 +30,7 @@ import (
 func (a *API) registerPeerSeats(muxer muxer) {
 	// The owning node. The peer key identifies the caller before any local action runs.
 	muxer.HandleFunc("GET /api/peer/seats", a.peerSeatList)
+	muxer.HandleFunc("GET /api/peer/accounts", a.peerAccounts)
 	muxer.HandleFunc("PUT /api/peer/seats/{callsign}", a.peerSeatSave)
 	muxer.HandleFunc("PATCH /api/peer/seats/{callsign}", a.peerSeatSave)
 	muxer.HandleFunc("DELETE /api/peer/seats/{callsign}", a.peerSeatDelete)

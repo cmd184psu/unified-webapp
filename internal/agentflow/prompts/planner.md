@@ -62,7 +62,7 @@ AF runs only these commands, so every test must run in one of them:
 
 {{CHECK_SCOPE}}
 
-For a mistake in existing Go code that must be fixed, start the task's acceptance line with the requirement number and `[regression:go]`. Do not use that mark for anything else.
+For a mistake in existing Go code that must be fixed, start the task's acceptance line with the requirement number and `[regression:go]`. Do not use that mark for anything else. AF then runs the task's test once on the code as it was, and there it must fail. A test that fails only now and then cannot prove the fix: have the task write a new test that forces the order of events, and list its file in `files_touched`.
 
 {{DELIBERATE_RULES}}
 {{STANDARDS}}

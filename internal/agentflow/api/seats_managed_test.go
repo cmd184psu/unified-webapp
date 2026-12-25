@@ -562,7 +562,7 @@ func TestSeatsManagedStartRefusesAccountLiveOnPeer(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/peer/seats" {
+		if r.URL.Path != "/api/peer/accounts" {
 			http.NotFound(w, r)
 			return
 		}
@@ -739,7 +739,7 @@ func TestSeatsManagedStartRefusesAccountLiveOnAnyOfSeveralPeers(t *testing.T) {
 	}
 	peer := func(node, email string, running bool) string {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/api/peer/seats" {
+			if r.URL.Path != "/api/peer/accounts" {
 				http.NotFound(w, r)
 				return
 			}
