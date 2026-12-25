@@ -853,3 +853,23 @@ func TestRunToolReturnsWhenChildHoldsPipe(t *testing.T) {
 		t.Errorf("pipe note missing: %q", got[0])
 	}
 }
+
+// A command that takes too long is stopped, and the model hears why and what to do. It then carries on.
+func TestACommandIsStoppedAtItsLimit(t *testing.T) {
+	f := newFixture(t, toolCall("c1", "bash", `{"command":"go test ./..."}`), text("done", "stop"))
+	f.a.Exec = waitUntilStopped
+	req := f.req("reviewer", "p")
+	req.CommandLimit, req.CommandHint = 20*time.Millisecond, "Run one test."
+	res, err := f.a.Run(context.Background(), req)
+	if err != nil || res.Final != "done" {
+		t.Fatalf("%q, %v", res.Final, err)
+	}
+	if m := f.toolMessages(1); len(m) != 1 || !strings.Contains(m[0], "stopped after 20ms") || !strings.Contains(m[0], "Run one test.") {
+		t.Errorf("the model heard %q", m)
+	}
+}
+
+func waitUntilStopped(ctx context.Context, _ runner.Request, _ string) (string, int, error) {
+	<-ctx.Done()
+	return "", -1, ctx.Err()
+}

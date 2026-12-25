@@ -768,6 +768,9 @@ func (c *chain) touchedFiles() []string {
 // readsOnly reports whether the role judges an attempt's work and must leave it as it is.
 func readsOnly(role string) bool { return role == "reviewer" }
 
+// checksRanAlready is what a work reviewer is told when its command took too long.
+const checksRanAlready = "The project's checks have run on exactly these files already, so do not run them again. Run only the one test that settles your doubt, or judge by reading."
+
 // fileGuard is where a stage's record of the files it must not change is kept.
 func (e *Engine) fileGuard(stage int64) string {
 	return filepath.Join(e.StageDir(stage), "files-guard.json")

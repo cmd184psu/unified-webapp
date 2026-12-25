@@ -1,6 +1,7 @@
 package openaiapi
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -130,7 +131,8 @@ func (a *Adapter) runTool(ctx context.Context, req runner.Request, name, rawArgs
 		if why := denyCommand(args.Command); why != "" {
 			return "error: command refused: " + why
 		}
-		cctx, cancel := context.WithTimeout(ctx, bashTimeout)
+		limit := cmp.Or(req.CommandLimit, bashTimeout)
+		cctx, cancel := context.WithTimeout(ctx, limit)
 		defer cancel()
 		var code int
 		var outPayload string
@@ -141,6 +143,8 @@ func (a *Adapter) runTool(ctx context.Context, req runner.Request, name, rawArgs
 			out = fmt.Sprintf("%s\nexit %d", clip(outPayload), code)
 		case ctx.Err() != nil:
 			return ""
+		case cctx.Err() != nil:
+			return fmt.Sprintf("error: stopped after %s, the longest a command may take here. %s", limit, req.CommandHint)
 		case errors.Is(execErr, exec.ErrWaitDelay):
 			// The command exited but a child process still holds a pipe open;
 			// return what was read and tell the model.

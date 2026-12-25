@@ -105,6 +105,10 @@ type Request struct {
 	// the engine then sets no deadline on the call, and a seat silent past the budget
 	// is reported as needing attention instead of failing. Zero means no budget.
 	Budget time.Duration
+	// CommandLimit is the longest one of the agent's commands may take, where the runner runs them itself. Zero is the
+	// runner's own limit. CommandHint tells the agent what to do when a command was stopped for it.
+	CommandLimit time.Duration
+	CommandHint  string
 	// OnEvent, when set, receives events as they arrive so the engine can stream
 	// them to the job log. Result.Events still holds the full list.
 	OnEvent func(Event)

@@ -27,6 +27,7 @@ const (
 	TuneLinesAround = "research_lines_around"
 	TuneLinesShown  = "research_lines_shown"
 	TuneOtherClaims = "research_other_claims"
+	TuneReaderRun   = "reviewer_command_minutes"
 	TuneCheckAgain  = "check_again"
 	TuneStepBack    = "check_step_back"
 	TuneTakeChecks  = "take_checks"
@@ -51,6 +52,8 @@ var Tunables = []Tunable{
 		Help: "The most lines the work reviewer sees of one cited place, in a file or in a program. The rest is left out."},
 	{Key: TuneOtherClaims, Group: groupWork, Label: "Research: claims of other notes", Default: 60, Min: 0, Max: 1000,
 		Help: "The work reviewer of a note also sees what the notes beside it say about the same source, so that two notes do not contradict each other. This many claims at most."},
+	{Key: TuneReaderRun, Group: groupWork, Label: "Minutes for one command of a work reviewer", Default: 3, Min: 1, Max: 60,
+		Help: "AF runs the project's checks before a review. A work reviewer that runs them all again only loses time, so its commands are stopped after this long. A single test fits in."},
 	{Key: TuneProcessors, Group: groupMac, Label: "Processors", Default: 75, Min: 5, Max: 100, Unit: "%",
 		Help: "AF starts nothing new while more than this much of the processors is in use, by all programs together."},
 	{Key: TuneMemoryFree, Group: groupMac, Label: "Memory that stays free", Default: 3, Min: 1, Max: 10000, Unit: "GB",
