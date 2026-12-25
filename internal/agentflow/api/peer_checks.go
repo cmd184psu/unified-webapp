@@ -136,6 +136,10 @@ func (a *API) receiveCheck(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, checkAnswer{Why: "it is busy"})
 		return
 	}
+	if order.For, err = a.deps.Store.ClusterNodeName(r.Context(), peer); err != nil {
+		writeErr(w, err)
+		return
+	}
 	ctx, stop := context.WithCancel(context.WithoutCancel(r.Context()))
 	id, ok := a.checks.begin(&checkJob{order: order, peer: peer, stop: stop}, set.Tuned(store.TuneTakeChecks))
 	if !ok {

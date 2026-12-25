@@ -1,5 +1,5 @@
 import { test, run, eq } from './testkit';
-import { homeNote, seatsHeadline, seatShares, seatWord } from './homespage';
+import { checkNote, homeNote, seatsHeadline, seatShares, seatWord } from './homespage';
 import { movedLine } from './openinglines';
 import type { Home, HomeSeat } from './workapi';
 
@@ -57,6 +57,10 @@ test('a home on another node says so, and its seats count when they can be given
 test('a dragged line lands where it is dropped', () => {
   eq(movedLine(['a', 'b', 'c'], 2, 0), ['c', 'a', 'b']);
   eq(movedLine(['a', 'b', 'c'], 0, 2), ['b', 'c', 'a']);
+});
+
+test('a running check says which computer runs it, and for which project', () => {
+  eq(checkNote({ node: 'builder', project: 'game', name: 'The score page', for: 'laptop', since: 0 }), 'on builder · game · started ');
 });
 
 void run('homespage');

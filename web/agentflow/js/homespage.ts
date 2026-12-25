@@ -9,12 +9,12 @@ import { OpeningLines } from './openinglines.js';
 import { Page } from './page.js';
 import { SignInDialog } from './signin.js';
 import { watchSeat } from './watch.js';
-import { workApi, type Home, type HomeSeat, type HomesView } from './workapi.js';
+import { workApi, type Home, type HomeSeat, type HomesView, type NodeCheck } from './workapi.js';
 
 const ROLE_WORD: Record<string, string> = { worker: 'Writing', planner: 'Planning', plan_reviewer: 'Reviewing the plan', reviewer: 'Checking', merger: 'Merging' };
 
 export class SeatsPage extends Page {
-  private view: HomesView = { homes: [], terminals: [] };
+  private view: HomesView = { homes: [], terminals: [], checks: [] };
 
   protected async load(): Promise<unknown> {
     this.view = await workApi.homes();
@@ -22,11 +22,11 @@ export class SeatsPage extends Page {
   }
 
   protected draw(host: HTMLElement): void {
-    const { homes, terminals } = this.view;
+    const { homes, terminals, checks } = this.view;
     const columns = h('div', { class: 'ui-columns homes' });
     for (const home of homes) columns.appendChild(this.homeCard(home));
     replace(host, pageHead('Seats', symbolButton('edit', 'The lines AF starts a job with', 'lines', { word: 'Opening lines' })),
-      statusOf(homes), columns, terminals.length > 0 ? ownTerminals(terminals) : null);
+      statusOf(homes), columns, checks.length > 0 ? checksNow(checks) : null, terminals.length > 0 ? ownTerminals(terminals) : null);
   }
 
   protected press(action: string, el: HTMLElement): void | Promise<void> {
@@ -187,6 +187,17 @@ function seatTile(seat: HomeSeat, standing: string): HTMLElement {
   const note = job ? h('small', {}, `${seat.callsign} · ${job.project} · `, ago(job.last_output)) : h('small', { text: seat.callsign });
   return h('button', { class: 'ui-tile seat-tile', attrs: { type: 'button', 'data-do': 'watch', 'data-seat': seat.callsign, 'data-peer': seat.peer ?? '', title: `Open the terminal of ${seat.callsign}`, disabled: !seat.open } },
     h('span', {}, what, h('br', {}), note), icon('terminal'));
+}
+
+export function checkNote(c: NodeCheck): string {
+  return `on ${c.node} · ${c.project} · started `;
+}
+
+/** checksNow shows what the computers test at the moment, and which one tests it. */
+function checksNow(checks: NodeCheck[]): HTMLElement {
+  const list = h('div', { class: 'ui-columns' });
+  for (const c of checks) list.appendChild(h('div', { class: 'ui-tile' }, h('span', {}, c.name, h('br', {}), h('small', {}, checkNote(c), ago(c.since)))));
+  return h('section', { class: 'idle-projects' }, h('h3', { class: 'ui-column-title', text: 'Checks running now' }), list);
 }
 
 function ownTerminals(terminals: HomeSeat[]): HTMLElement {

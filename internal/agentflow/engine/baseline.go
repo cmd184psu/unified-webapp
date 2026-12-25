@@ -120,7 +120,7 @@ func (e *Engine) recordBefore(ctx context.Context, proj store.Project, effort in
 		defer e.deps.Containers.Release()
 	}
 	spec.ReadOnlyWorktree = !writable
-	cfg := verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable, Room: &e.room}
+	cfg := verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable, Room: e.room.place(proj.Slug, "The code before the work")}
 	if err := e.checkFeedbackInputs(ctx, cfg, proj); err != nil {
 		return none, err
 	}

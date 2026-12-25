@@ -51,6 +51,7 @@ func (a *API) addHomesElsewhere(ctx context.Context, view *HomesView) error {
 			view.Homes = withHomeElsewhere(view.Homes, h, node, p.Name)
 		}
 		view.Terminals = append(view.Terminals, seatsAt(there.Terminals, p.Name)...)
+		view.Checks = append(view.Checks, there.Checks...)
 	}
 	slices.SortFunc(view.Homes, byHomeName)
 	return nil

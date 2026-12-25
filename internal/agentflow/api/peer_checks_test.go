@@ -59,6 +59,9 @@ func TestAnotherNodeChecksUnfinishedWork(t *testing.T) {
 	if !got[2].Failed() {
 		t.Errorf("a failing check passed: %+v", got[2])
 	}
+	if now := b.api.deps.Engine.RunningChecks(); len(now) != 0 {
+		t.Errorf("finished checks are still listed: %+v", now)
+	}
 	repo := b.project("game").RepoPath
 	if left := gitIn(t, repo, "for-each-ref", "--format=%(objectname)", "refs/agentflow"); strings.Contains(left, commit) {
 		t.Errorf("the commit of the check was kept")

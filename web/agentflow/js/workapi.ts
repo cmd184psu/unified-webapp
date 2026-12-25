@@ -268,9 +268,21 @@ export interface NodesView {
   homes: NodeHome[];
 }
 
+/** NodeCheck is a check that runs on a computer now. */
+export interface NodeCheck {
+  node: string;
+  project: string;
+  /** What is checked. */
+  name: string;
+  /** The computer whose build it is, when it is another one's. */
+  for?: string;
+  since: number;
+}
+
 export interface HomesView {
   homes: Home[];
   terminals: HomeSeat[];
+  checks: NodeCheck[];
 }
 
 export interface SignIn {

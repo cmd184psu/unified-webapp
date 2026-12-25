@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log"
@@ -23,6 +24,8 @@ type AwayCheck struct {
 	Commit     string        `json:"commit"` // holds the work; no branch has it
 	Commands   []verify.Argv `json:"commands"`
 	Toolchains []string      `json:"toolchains,omitempty"`
+	Name       string        `json:"name"`          // what is checked, for the pages
+	For        string        `json:"for,omitempty"` // the node that asks, by its own name
 }
 
 // ErrNoOtherNode says that there is no node to send checks to.
@@ -35,7 +38,7 @@ const awayAsk = 2 * time.Second
 func (e *Engine) runChecks(ctx context.Context, c *chain, cfg verify.FeedbackConfig, tree string, cmds []verify.Argv, base verify.Baseline, toolchains []string) ([]verify.CommandResult, error) {
 	results := make([]verify.CommandResult, len(cmds))
 	if e.mayCheckAway(c, cfg) {
-		e.checkAway(ctx, c, tree, AwayCheck{Project: c.proj.Slug, Commands: cmds, Toolchains: toolchains}, base, results)
+		e.checkAway(ctx, c, tree, AwayCheck{Project: c.proj.Slug, Name: checkName(c.task), Commands: cmds, Toolchains: toolchains}, base, results)
 	}
 	var left []verify.Argv
 	var places []int
@@ -164,5 +167,7 @@ func (e *Engine) checkCommit(ctx context.Context, proj store.Project, order Away
 	if fault != "" {
 		return nil, errors.New(fault)
 	}
-	return verify.RunFeedback(ctx, verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable}, cmds)
+	place := e.room.place(proj.Slug, order.Name)
+	place.what.For = cmp.Or(order.For, "another node")
+	return verify.RunFeedback(ctx, verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable, Room: place}, cmds)
 }

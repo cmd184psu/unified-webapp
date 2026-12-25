@@ -59,6 +59,14 @@ type HomesView struct {
 	Homes []Home `json:"homes"`
 	// Terminals are the owner's own, which AF gives no work.
 	Terminals []HomeSeat `json:"terminals"`
+	// Checks are what the computers test now, those of the other nodes included.
+	Checks []NodeCheck `json:"checks"`
+}
+
+// NodeCheck is a check that runs on a node.
+type NodeCheck struct {
+	Node string `json:"node"`
+	engine.RunningCheck
 }
 
 func (a *API) registerHomes(mux muxer) {
@@ -152,7 +160,10 @@ func (a *API) switchHome(ctx context.Context, actor string, home Home, on bool) 
 
 // homes reads the seats and puts each with its home, in the order of their names.
 func (a *API) homes(ctx context.Context) (HomesView, error) {
-	view := HomesView{Homes: []Home{}, Terminals: []HomeSeat{}}
+	view := HomesView{Homes: []Home{}, Terminals: []HomeSeat{}, Checks: []NodeCheck{}}
+	for _, c := range a.deps.Engine.RunningChecks() {
+		view.Checks = append(view.Checks, NodeCheck{Node: a.nodeName(), RunningCheck: c})
+	}
 	sm := a.managedSeatManager()
 	if sm == nil {
 		return view, nil

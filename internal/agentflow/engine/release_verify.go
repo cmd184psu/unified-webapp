@@ -75,7 +75,7 @@ func (e *Engine) verifyRelease(ctx context.Context, st model.Stage, p StagePaylo
 	// RunFeedback enforces the configured timeout per concurrent command and
 	// fingerprints each timeout. A second identical outer timeout would race
 	// that evidence and turn a failed check into a generic cancellation.
-	cfg := verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable, Room: &e.room}
+	cfg := verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable, Room: e.room.place(proj.Slug, "The finished build")}
 	results, err := verify.RunFeedback(ctx, cfg, cmds)
 	if err == nil {
 		err = verify.RunAgain(ctx, cfg, results, verify.Baseline{}, nil, set.Tuned(store.TuneCheckAgain))

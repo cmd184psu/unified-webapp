@@ -65,7 +65,7 @@ func unfinishedWork(t *testing.T) (*chainRun, *chain, verify.FeedbackConfig) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return run, c, verify.FeedbackConfig{Spec: spec, Room: &e.room}
+	return run, c, verify.FeedbackConfig{Spec: spec, Room: e.room.place("proj", "T1")}
 }
 
 // A check that passes on another node counts. One that fails there, or that the node cannot run, runs at home.
@@ -101,10 +101,11 @@ func TestChecksGoToAnotherNode(t *testing.T) {
 func TestAWaitingCheckGoesWhereRoomComesFirst(t *testing.T) {
 	run, c, cfg := unfinishedWork(t)
 	ctx, e := t.Context(), run.eng
-	if err := e.room.Enter(ctx); err != nil {
+	other := e.room.place("proj", "other")
+	if err := other.Enter(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer e.room.Leave()
+	defer other.Leave()
 	node := &otherNode{t: t, repo: run.repo, fault: errors.New("it is busy"), faults: 1}
 	e.deps.CheckAway = node.check
 	got, err := e.runChecks(ctx, c, cfg, cfg.Spec.Worktree, []verify.Argv{{"/usr/bin/true"}}, verify.Baseline{}, nil)
@@ -116,16 +117,26 @@ func TestAWaitingCheckGoesWhereRoomComesFirst(t *testing.T) {
 func TestNoMoreChecksRunHereThanAllowed(t *testing.T) {
 	run, _, _ := unfinishedWork(t)
 	e := run.eng
-	if err := e.room.Enter(t.Context()); err != nil {
+	first, second := e.room.place("proj", "first"), e.room.place("proj", "second")
+	if err := first.Enter(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	guest := e.room.place("proj", "guest")
+	guest.what.For = "mac"
+	if err := guest.Enter(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.RunningChecks(); len(got) != 2 || got[0].Name != "first" || got[1].For != "mac" || got[1].Since == 0 {
+		t.Errorf("the running checks are %+v", got)
+	}
+	guest.Leave()
 	short, stop := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer stop()
-	if err := e.room.Enter(short); err == nil || e.room.free(t.Context()) {
+	if err := second.Enter(short); err == nil || e.room.free(t.Context()) {
 		t.Errorf("a second check found room where one is allowed (%v)", err)
 	}
-	e.room.Leave()
-	if err := e.room.Enter(t.Context()); err != nil || e.room.free(t.Context()) {
+	first.Leave()
+	if err := second.Enter(t.Context()); err != nil || e.room.free(t.Context()) {
 		t.Errorf("the room was not given back: %v", err)
 	}
 }
