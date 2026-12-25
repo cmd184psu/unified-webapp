@@ -259,11 +259,14 @@ func (a *API) approveFRD(w http.ResponseWriter, r *http.Request) {
 	a.respondEffort(w, r, ef.ID, http.StatusOK)
 }
 
-// planAgreed starts planning once the owner has agreed to the requirements. An effort that already has its
-// tasks is left as it is.
+// planAgreed starts planning once the owner has agreed to the requirements, or starts it again when they changed
+// while the plan was being made. An effort that already has its tasks is left as it is.
 func (a *API) planAgreed(r *http.Request, ef model.Effort) error {
 	if a.deps.Engine == nil {
 		return nil
+	}
+	if ef.Status == model.EffortPlanning {
+		return a.deps.Engine.PlanAgreed(r.Context(), actorOf(r), ef.ID)
 	}
 	waits, err := a.deps.Engine.WaitsItsTurn(r.Context(), ef)
 	if err != nil || ef.Status != model.EffortDraft && !waits {

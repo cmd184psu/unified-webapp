@@ -103,16 +103,12 @@ func alreadyAsked(before []model.FRDQuestion, q model.FRDQuestion) bool {
 // settleQuestions takes the next step on this session's questions. waits is true while planning cannot
 // go on, or has just started again from the settled requirements.
 func (e *Engine) settleQuestions(ctx context.Context, p store.Project, ef model.Effort, sess *planSession) (waits bool, err error) {
-	all, err := e.deps.Store.ListQuestions(ctx, ef.ID)
+	asked, err := e.sessionQuestions(ctx, ef.ID, sess)
 	if err != nil {
 		return true, err
 	}
-	asked, open := 0, 0
-	for _, q := range all {
-		if q.Stage <= sess.start.After {
-			continue
-		}
-		asked++
+	open := 0
+	for _, q := range asked {
 		switch q.State {
 		case store.QuestionRewording:
 			return true, e.rewordStep(ctx, p, ef, sess, q)
@@ -121,13 +117,25 @@ func (e *Engine) settleQuestions(ctx context.Context, p store.Project, ef model.
 		}
 	}
 	switch {
-	case asked == 0:
+	case len(asked) == 0:
 		return false, nil
 	case open > 0:
 		e.setPlanWaiting(ef.ID, questionsWait(open))
 		return true, nil
 	}
 	return true, e.planAgain(ctx, p, ef)
+}
+
+// sessionQuestions are the questions asked since planning last started.
+func (e *Engine) sessionQuestions(ctx context.Context, effort int64, sess *planSession) ([]model.FRDQuestion, error) {
+	all, err := e.deps.Store.ListQuestions(ctx, effort)
+	var asked []model.FRDQuestion
+	for _, q := range all {
+		if q.Stage > sess.start.After {
+			asked = append(asked, q)
+		}
+	}
+	return asked, err
 }
 
 // openQuestions counts the questions that wait for the owner, and says since when.

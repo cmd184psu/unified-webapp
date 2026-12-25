@@ -556,8 +556,7 @@ func (e *Engine) AbandonEffort(ctx context.Context, actor string, effort int64) 
 	if err := e.abandonTeardown(ctx, proj, ef, tasks); err != nil {
 		return err
 	}
-	abandoned := model.EffortAbandoned
-	if _, err := s.UpdateEffort(ctx, actor, effort, store.EffortPatch{Status: &abandoned}); err != nil {
+	if err := e.markAbandoned(ctx, actor, effort); err != nil {
 		return err
 	}
 	err = s.WithTx(ctx, func(tx *sql.Tx) error {
@@ -575,6 +574,19 @@ func (e *Engine) AbandonEffort(ctx context.Context, actor string, effort int64) 
 	}
 	e.runs.kick()
 	return nil
+}
+
+// markAbandoned closes an effort. The planning loop may have answered the stop with another planner in the meantime; from
+// here on it starts none, so what is still running is stopped once more.
+func (e *Engine) markAbandoned(ctx context.Context, actor string, effort int64) error {
+	abandoned := model.EffortAbandoned
+	e.planMu.Lock()
+	_, err := e.deps.Store.UpdateEffort(ctx, actor, effort, store.EffortPatch{Status: &abandoned})
+	e.planMu.Unlock()
+	if err != nil {
+		return err
+	}
+	return e.runs.cancelInFlight(ctx, effort)
 }
 
 // stopWork ends what runs for an effort that is given up. Requirements that wait their turn are only read,
@@ -779,6 +791,11 @@ func (e *Engine) cancelAttemptStages(ctx context.Context, attempt int64) error {
 	if err != nil {
 		return err
 	}
+	return e.cancelStages(ctx, stages, "task reset by operator")
+}
+
+// cancelStages ends those of some stages that are still open, and notes why.
+func (e *Engine) cancelStages(ctx context.Context, stages []model.Stage, why string) error {
 	e.submitMu.Lock() // no stage row without its job while we scan
 	idx, err := e.indexJobs()
 	e.submitMu.Unlock()
@@ -798,7 +815,7 @@ func (e *Engine) cancelAttemptStages(ctx context.Context, attempt int64) error {
 				}
 			}
 		}
-		if err := e.deps.Store.FinishStage(ctx, st.ID, OutcomeInfraCancel, "task reset by operator", nil); err != nil && !errors.Is(err, store.ErrConflict) {
+		if err := e.deps.Store.FinishStage(ctx, st.ID, OutcomeInfraCancel, why, nil); err != nil && !errors.Is(err, store.ErrConflict) {
 			errs = append(errs, err)
 		}
 	}
