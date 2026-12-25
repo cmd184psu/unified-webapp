@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -145,5 +146,32 @@ func TestAStepThatEndedKeepsNoBuildCache(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, home, "report.txt")); err != nil {
 			t.Error(err)
 		}
+	}
+}
+
+// The code before the work is measured once. What was built for that is not kept until the whole step is deleted.
+func TestTheMeasurementOfTheCodeBeforeKeepsNoBuildCache(t *testing.T) {
+	build := `mkdir -p "$HOME/` + homeBuildCache + `/aa" && echo built > "$HOME/` + homeBuildCache + `/aa/abc-d"`
+	c := newChainRun(t, []string{"sh check.sh"}, chainDefs()[:1])
+	writeFile(t, filepath.Join(c.repo, "check.sh"), build+"\n")
+	gitT(t, c.repo, "add", "-A")
+	gitT(t, c.repo, "commit", "-q", "-m", "check")
+	c.script(1, reviewPass, nil)
+	c.run()
+	c.waitComplete()
+	p, err := c.st.GetProject(t.Context(), c.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.FeedbackCmds = append(p.FeedbackCmds, "sh check.sh again") // a new check is measured on the code before
+	if err := c.eng.ensureBaseline(t.Context(), p, c.effort, c.repo); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(c.eng.deps.DataDir, "baselines", strconv.FormatInt(c.effort, 10))
+	if !isDir(home) {
+		t.Fatal("nothing was measured")
+	}
+	if isDir(filepath.Join(home, homeBuildCache)) {
+		t.Error("what was built for the measurement is still there")
 	}
 }

@@ -154,6 +154,7 @@ func (e *Engine) recordBefore(ctx context.Context, proj store.Project, effort in
 	bctx, cancel := withTimeout(ctx, set.VerifyTimeout)
 	defer cancel()
 	e.startWithBuildCache(ctx, proj.Slug, home)
+	defer dropBuildCache(home)
 	before, err := verify.RecordBaseline(bctx, cfg, cmds, tree.Commit)
 	if err != nil {
 		return none, fmt.Errorf("record baseline: %w", err)
