@@ -122,6 +122,22 @@ func TestAPlaceThatDoesNotExistGoesBackToTheWorker(t *testing.T) {
 	}
 }
 
+// A note without a single address is checked like any other, although no tool runs for it.
+func TestANoteWithoutAddressesIsChecked(t *testing.T) {
+	c, _ := newResearchRun(t)
+	c.fake.Script("worker", writeNote("- [confirmed] Level 0 is free. Seen in rules.txt.\n"), writeNote("- [confirmed] Level 0 is free. {rules.txt:2}\n"))
+	c.fake.Script("reviewer", reviewOf(`{"line":1,"mark":"confirmed","why":"It says so."}`))
+	c.run()
+	c.waitComplete()
+	calls := c.fake.CallsFor("worker")
+	if len(calls) != 2 {
+		t.Fatalf("%d workers, want 2", len(calls))
+	}
+	if !strings.Contains(calls[1].Prompt, "does not say where it was read") {
+		t.Error("the second try is not told what was wrong with the note")
+	}
+}
+
 // showLongAnswers answers for every address with more text than AF keeps of one command, all answers together.
 const showLongAnswers = `for a in $ADDRESSES; do echo "=== $a"; echo "int part_$a()"; yes "a long line of the program, over and over" | head -n 2500; done`
 

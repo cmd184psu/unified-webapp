@@ -85,3 +85,15 @@ func TestLowerKeepsLineNumbersUsableFromTheEnd(t *testing.T) {
 		t.Errorf("a reason must stay on one line:\n%s", note)
 	}
 }
+
+// Models double the braces now and then. The place is still clear, so the note is not sent back for it.
+func TestAPlaceInDoubledBracesIsRead(t *testing.T) {
+	claims, problems := ReadNote("- [confirmed] Two parts. {{demo:0x10}} {{rules.txt:3-4}} {demo:0x20}\n")
+	if len(problems) != 0 || len(claims) != 1 {
+		t.Fatalf("claims %+v, problems %q", claims, problems)
+	}
+	want := []Place{{Source: "demo", Address: "0x10"}, {Source: "rules.txt", From: 3, To: 4}, {Source: "demo", Address: "0x20"}}
+	if !slices.Equal(claims[0].Places, want) || claims[0].Text != "Two parts." {
+		t.Errorf("text %q, places %+v", claims[0].Text, claims[0].Places)
+	}
+}

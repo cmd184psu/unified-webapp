@@ -38,7 +38,7 @@ type Claim struct {
 
 var (
 	claimLine   = regexp.MustCompile(`^\s*- \[([^\]]*)\]\s*(.*)$`)
-	lastPlace   = regexp.MustCompile(`\s*\{([^{}]*)\}\s*$`)
+	lastPlace   = regexp.MustCompile(`\s*\{+([^{}]*)\}+\s*$`) // models double the braces now and then
 	placeParts  = regexp.MustCompile(`^(.+):(?:(0[xX][0-9a-fA-F]+)|([0-9]+)(?:-([0-9]+))?)$`)
 	triedSoFar  = regexp.MustCompile(`(?i)\btried\b`)
 	claimFormat = "write it as `- [confirmed] What is true. {file:12-20}` or `{program:0x1234}`"

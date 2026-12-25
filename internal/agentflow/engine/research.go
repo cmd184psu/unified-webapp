@@ -60,6 +60,10 @@ func (e *Engine) verifyNote(ctx context.Context, c *chain, st model.Stage, set s
 
 // saveForReview keeps the note as it was checked and the evidence its reviewer gets.
 func saveForReview(stageDir string, note []byte, evidence string) error {
+	// Only a tool that ran has made this folder so far.
+	if err := os.MkdirAll(stageDir, 0o700); err != nil {
+		return err
+	}
 	if err := os.WriteFile(filepath.Join(stageDir, reviewedNote), note, 0o600); err != nil {
 		return err
 	}
