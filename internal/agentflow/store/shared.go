@@ -32,7 +32,7 @@ var sharedSettings = []string{
 	"rulings_file_area_map", "plan_max_rounds", "acceptance_rounds", "auto_replan", "worker_timeout", "review_timeout",
 	"plan_timeout", "verify_timeout", "merger_timeout", "stall_minutes", "backend_cooldown", "seat_in_use_rest",
 	"context_floor_tokens", newProjectBranchKey, "cleanup_after_merge", buildViewKey, "notify_url", "botchat_url",
-	"botchat_mode", jobPerAccountLimitKey, homeAccountsKey, openingLinesKey, roleSourcesKey, RemovedNodesKey, saveCriticFindingsKey,
+	"botchat_mode", jobPerAccountLimitKey, homeAccountsKey, fastHomesKey, openingLinesKey, roleSourcesKey, RemovedNodesKey, saveCriticFindingsKey,
 	"peer_poll_seconds", "node_silence", "home_grace", "home_release", "delegation_timeout_minutes",
 	TuneFollowUps, TuneJudgments, TuneUsageCheck, TuneGroupFiles, TuneLinesAround, TuneLinesShown, TuneOtherClaims, TuneNoteCorrections,
 	TuneCheckAgain, TuneReaderRun,

@@ -106,3 +106,19 @@ func TestAnotherAccountInAHomeIsCalledOut(t *testing.T) {
 		t.Errorf("a change of account must not switch the home: %+v", h)
 	}
 }
+
+func TestAHomeIsPutOnTheFastModelAndBack(t *testing.T) {
+	f := homesFlow(t)
+	if h := decode[HomesView](t, f.ok("GET", "/api/homes", nil, http.StatusOK)).Homes[0]; h.Fast {
+		t.Errorf("a home nobody changed is fast: %+v", h)
+	}
+	view := decode[HomesView](t, f.ok("PUT", "/api/homes/home-1", map[string]any{"fast": true}, http.StatusOK))
+	if !view.Homes[0].Fast || view.Homes[1].Fast {
+		t.Errorf("homes = %+v, want only the first fast", view.Homes)
+	}
+	view = decode[HomesView](t, f.ok("PUT", "/api/homes/home-1", map[string]any{"fast": false}, http.StatusOK))
+	if view.Homes[0].Fast || view.Homes[0].State != HomeReady {
+		t.Errorf("home = %+v, want it back as it was", view.Homes[0])
+	}
+	f.ok("PUT", "/api/homes/home-9", map[string]any{"fast": true}, http.StatusNotFound)
+}

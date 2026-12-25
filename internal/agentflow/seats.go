@@ -1,6 +1,7 @@
 package agentflow
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -52,7 +53,7 @@ func newSeats(dataDir string, git *gitsvc.Service, st *store.Store) *seats {
 				if err != nil {
 					return nil
 				}
-				return withOpeningLines(seatProfiles(set.SeatProfiles), set.OpeningLines)
+				return withFastHomes(withOpeningLines(seatProfiles(set.SeatProfiles), set.OpeningLines), set.FastHomes)
 			},
 			// Debug mode keeps everything and records a trace of what was typed and shown on each queue seat.
 			Debug: func(ctx context.Context) bool {
@@ -127,6 +128,15 @@ func withOpeningLines(profiles map[string]seat.Profile, lines []string) map[stri
 			p.NudgeTexts = lines
 			profiles[name] = p
 		}
+	}
+	return profiles
+}
+
+// withFastHomes puts every seat of a fast home on the fast form of its model.
+func withFastHomes(profiles map[string]seat.Profile, homes []string) map[string]seat.Profile {
+	for name, p := range profiles {
+		p.Fast = slices.Contains(homes, cmp.Or(p.Home, name))
+		profiles[name] = p
 	}
 	return profiles
 }

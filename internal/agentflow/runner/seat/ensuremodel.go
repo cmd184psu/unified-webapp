@@ -197,12 +197,16 @@ func ApprovedModels(prof Profile) []ApprovedModel {
 	return Freebuff().Models
 }
 
-// approvedModelEntry returns the approved menu entry text for family.
+// approvedModelEntry returns the approved menu entry text for family, that of its fast form for a fast seat.
 func approvedModelEntry(prof Profile, family string) (string, bool) {
 	for _, m := range ApprovedModels(prof) {
-		if m.Family == family && strings.TrimSpace(m.Entry) != "" {
-			return m.Entry, true
+		if m.Family != family || strings.TrimSpace(m.Entry) == "" {
+			continue
 		}
+		if prof.Fast && m.FastEntry != "" {
+			return m.FastEntry, true
+		}
+		return m.Entry, true
 	}
 	return "", false
 }

@@ -225,6 +225,8 @@ export interface Home {
   there?: HomeState;
   until?: number;
   strikes?: number;
+  /** Its seats work on the fast form of their model, not on the one that costs less. */
+  fast?: boolean;
   /** Where a home that is leaving or away belongs. */
   node?: string;
   seats: HomeSeat[];
@@ -427,6 +429,9 @@ export const workApi = {
   },
   setAccount(name: string, account: string): Promise<HomesView> {
     return apiFetch(`/api/homes/${encodeURIComponent(name)}`, { method: 'PUT', body: { account } });
+  },
+  setFast(name: string, fast: boolean): Promise<HomesView> {
+    return apiFetch(`/api/homes/${encodeURIComponent(name)}`, { method: 'PUT', body: { fast } });
   },
   /** signIn starts a sign-in on a seat of the home, or with poll asks how the one that is going stands. */
   signIn(seat: string, poll: boolean): Promise<SignIn> {

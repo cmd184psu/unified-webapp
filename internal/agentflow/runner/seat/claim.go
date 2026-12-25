@@ -19,7 +19,8 @@ func claimForJob(ctx context.Context, m mux.Multiplexer, prof Profile, req runne
 	return true, putOnModel(ctx, m, prof, req)
 }
 
-// putOnModel switches the seat when its banner names another model than the job's. A screen without a
+// putOnModel switches the seat when its banner names another model than the job's, or the form of it that the
+// seat's home is not set to. A screen without a
 // banner says nothing about the model: the job goes on and the stage's log says so.
 func putOnModel(ctx context.Context, m mux.Multiplexer, prof Profile, req runner.Request) error {
 	if req.Family == "" {
@@ -34,7 +35,7 @@ func putOnModel(ctx context.Context, m mux.Multiplexer, prof Profile, req runner
 		tell(req, "seat.model_unknown", "the seat "+prof.TmuxSession+" does not show which model it runs")
 		return nil
 	}
-	if ApprovedFamily(prof, banner) == req.Family {
+	if entry, ok := approvedModelEntry(prof, req.Family); ok && shows(banner, entry) {
 		return nil
 	}
 	res, err := EnsureModel(ctx, m, prof.TmuxSession, prof, req.Family)

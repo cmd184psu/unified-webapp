@@ -51,7 +51,8 @@ export class SeatsPage extends Page {
     const toggle = here ? createToggle({ checked: on, label: on ? 'On' : 'Off', onChange: this.flip.bind(this, home) }) : null;
     const card = h('section', { class: 'ui-card home-card', attrs: { 'data-home-card': home.name } },
       h('div', { class: 'home-head' }, h('h3', { text: home.title }), toggle),
-      h('div', { class: 'home-account' }, h('span', { text: home.account || 'No account yet', attrs: { title: home.account } }), here ? change : null));
+      h('div', { class: 'home-account' }, h('span', { text: home.account || 'No account yet', attrs: { title: home.account } }), here ? change : null),
+      this.paceToggle(home));
     if (home.strikes) card.appendChild(h('span', { class: 'strikes', text: counted(home.strikes, 'strike') }));
     const note = homeNote(home);
     if (note) card.appendChild(h('p', { class: 'ui-tile-note', text: note }));
@@ -61,6 +62,19 @@ export class SeatsPage extends Page {
     }
     if (on || !here) for (const seat of home.seats) card.appendChild(seatTile(seat, seatWord(home, seat)));
     return card;
+  }
+
+  /** paceToggle sets all seats of a home to the fast form of their model or to the one that costs less. */
+  private paceToggle(home: Home): HTMLElement | null {
+    if (home.state === 'off') return null;
+    const toggle = createToggle({ checked: home.fast === true, label: paceWord(home), onChange: this.setPace.bind(this, home) });
+    toggle.title = 'Fast answers sooner and uses up more of the account\'s hours. Efficient is slower and makes them last.';
+    return toggle;
+  }
+
+  private async setPace(home: Home, fast: boolean): Promise<void> {
+    await this.show(workApi.setFast(home.name, fast));
+    showToast(`${home.title} works on ${fast ? 'Fast' : 'Efficient'} from its next job.`);
   }
 
   /** flip switches a home on or off, after asking when that stops work. */
@@ -87,6 +101,11 @@ export class SeatsPage extends Page {
     this.view = await change;
     this.redraw();
   }
+}
+
+/** paceWord names the form of the model a home's seats use. */
+export function paceWord(home: Home): string {
+  return home.fast ? 'Fast' : 'Efficient';
 }
 
 /** seatsUp are the seats of a home that can be given work. */

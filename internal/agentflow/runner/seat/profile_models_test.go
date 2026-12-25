@@ -11,7 +11,7 @@ func TestFreebuffProfileApprovedModels(t *testing.T) {
 	prof := Freebuff()
 
 	want := []ApprovedModel{
-		{Family: "deepseek", Entry: "DeepSeek V4.1 Flash Fast"},
+		{Family: "deepseek", Entry: "DeepSeek V4.1 Flash Efficient", FastEntry: "DeepSeek V4.1 Flash Fast"},
 		{Family: "beam", Entry: "Beam 1.0"},
 		{Family: "solar", Entry: "Solar Pro 4"},
 	}

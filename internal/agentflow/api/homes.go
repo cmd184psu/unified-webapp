@@ -40,6 +40,7 @@ type Home struct {
 	There    HomeState  `json:"there,omitempty"` // for a home that is away: what it can do there
 	Until    int64      `json:"until,omitempty"` // when a resting home comes back, Unix ms
 	Strikes  int        `json:"strikes,omitempty"`
+	Fast     bool       `json:"fast,omitempty"` // its seats work on the fast form of their model
 	Node     string     `json:"node,omitempty"` // where a home that is leaving or away belongs
 	Seats    []HomeSeat `json:"seats"`
 }
@@ -80,6 +81,9 @@ func (a *API) getHomes(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = a.addHomesElsewhere(r.Context(), &view)
 	}
+	if err == nil {
+		err = a.markFastHomes(r.Context(), &view)
+	}
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -87,14 +91,19 @@ func (a *API) getHomes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, view)
 }
 
-// putHome switches a home on or off, or says which account belongs to it. Switching it off puts the work of
-// its seats back in the queue (H20).
+// putHome switches a home on or off, says which account belongs to it, or puts it on the fast model or off it.
+// Switching it off puts the work of its seats back in the queue (H20).
 func (a *API) putHome(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		On      *bool   `json:"on"`
 		Account *string `json:"account"`
+		Fast    *bool   `json:"fast"`
 	}
 	if !decodeBody(w, r, &body, false) {
+		return
+	}
+	if body.Fast != nil {
+		a.putHomeFast(w, r, *body.Fast)
 		return
 	}
 	home, err := a.homeNamed(r.Context(), r.PathValue("name"))

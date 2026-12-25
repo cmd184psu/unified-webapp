@@ -227,13 +227,18 @@ type Profile struct {
 	ModelWait Duration `json:"model_wait,omitempty"`
 	// Models is the list of approved models this profile may select.
 	Models []ApprovedModel `json:"models,omitempty"`
+	// Fast says that the seat works on the fast form of its model where there is one. The owner sets it for
+	// a whole home.
+	Fast bool `json:"-"`
 }
 
 // ApprovedModel is one model a profile allows: the family it belongs to and the
-// menu entry text that selects it.
+// menu entry text that selects it. FastEntry selects its fast form, which uses up more of the account's hours;
+// a model without one leaves it empty.
 type ApprovedModel struct {
-	Family string `json:"family"`
-	Entry  string `json:"entry"`
+	Family    string `json:"family"`
+	Entry     string `json:"entry"`
+	FastEntry string `json:"fast_entry,omitempty"`
 }
 
 // Defaults for the model menu fields of a profile.
@@ -295,7 +300,7 @@ func Freebuff() Profile {
 		ModelCursor:    "›",
 		ModelWait:      Duration(15 * time.Second),
 		Models: []ApprovedModel{
-			{Family: "deepseek", Entry: "DeepSeek V4.1 Flash Fast"},
+			{Family: "deepseek", Entry: "DeepSeek V4.1 Flash Efficient", FastEntry: "DeepSeek V4.1 Flash Fast"},
 			{Family: "beam", Entry: "Beam 1.0"},
 			{Family: "solar", Entry: "Solar Pro 4"},
 		},

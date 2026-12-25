@@ -139,6 +139,8 @@ type Settings struct {
 	RoleSources map[string][]string
 	// HomeAccounts is the account that belongs to each home.
 	HomeAccounts map[string]string
+	// FastHomes are the homes whose seats work on the fast form of their model.
+	FastHomes []string
 	// RemovedNodes says when the owner took a node out of the cluster, in Unix ms by its name.
 	RemovedNodes map[string]int64
 	// HouseRules are the owner's rules for all code AF makes (T14); empty means the built-in ones.
@@ -526,6 +528,9 @@ func parseSettings(m map[string]string) (Settings, error) {
 		return s, err
 	}
 	if s.HomeAccounts, err = parseHomeAccounts(m[homeAccountsKey]); err != nil {
+		return s, err
+	}
+	if s.FastHomes, err = parseFastHomes(m[fastHomesKey]); err != nil {
 		return s, err
 	}
 	if s.RemovedNodes, err = parseRemovedNodes(m[RemovedNodesKey]); err != nil {
@@ -1284,6 +1289,7 @@ const houseRulesKey = "house_rules"
 // they are changed.
 var unstoredKeys = []string{
 	homeAccountsKey,
+	fastHomesKey,
 	openingLinesKey,
 	RemovedNodesKey,
 	roleSourcesKey,

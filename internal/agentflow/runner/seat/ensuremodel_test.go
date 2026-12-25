@@ -66,6 +66,7 @@ func TestEnsureModelReachesEachApprovedFamilyFromAnyStart(t *testing.T) {
 func TestEnsureModelAlreadyOnTargetSendsNothing(t *testing.T) {
 	ctx := context.Background()
 	prof := Freebuff()
+	prof.Fast = true
 	fm := newFakeMenu(withMenuLag(1))
 	_ = fm.Create(ctx, muxSpec("s"))
 	_ = fm.SendText(ctx, "s", "/model")
@@ -268,7 +269,7 @@ func TestEnsureModelCancelsWhenTargetMissing(t *testing.T) {
 		t.Fatalf("setup selected deepseek: %v", err)
 	}
 	before := fm.Banner()
-	if !strings.HasPrefix(before, "DeepSeek V4.1 Flash Fast") {
+	if !strings.HasPrefix(before, "DeepSeek V4.1 Flash Efficient") {
 		t.Fatalf("setup banner %q", before)
 	}
 

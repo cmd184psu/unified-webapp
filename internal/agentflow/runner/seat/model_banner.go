@@ -31,15 +31,18 @@ func ModelBanner(screen string) string {
 	return strings.Join(parts, " ")
 }
 
-// ApprovedFamily returns the approved family whose entry the banner names, or "".
+// ApprovedFamily returns the approved family whose entry the banner names, in its usual or its fast form, or "".
 func ApprovedFamily(prof Profile, banner string) string {
 	if strings.TrimSpace(banner) == "" {
 		return ""
 	}
 	for _, m := range ApprovedModels(prof) {
-		if m.Family != "" && m.Entry != "" && strings.Contains(banner, m.Entry) {
+		if m.Family != "" && (shows(banner, m.Entry) || shows(banner, m.FastEntry)) {
 			return m.Family
 		}
 	}
 	return ""
 }
+
+// shows reports whether the banner names a menu entry.
+func shows(banner, entry string) bool { return entry != "" && strings.Contains(banner, entry) }

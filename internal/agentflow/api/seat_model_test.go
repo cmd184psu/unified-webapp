@@ -221,7 +221,7 @@ type modelMux struct {
 	typed   []string
 }
 
-var modelMenuEntries = []string{"DeepSeek V4.1 Flash Fast", "Beam 1.0", "Solar Pro 4"}
+var modelMenuEntries = []string{"DeepSeek V4.1 Flash Efficient", "Beam 1.0", "Solar Pro 4"}
 
 func (m *modelMux) Create(context.Context, mux.Spec) error { return nil }
 func (m *modelMux) SendText(_ context.Context, _ string, text string) error {
