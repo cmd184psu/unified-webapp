@@ -42,6 +42,8 @@ type clusterState struct {
 
 	sharedMu sync.Mutex // one look at the shared settings at a time
 	ownIssue string     // what this node could not do as the others do
+
+	checks atomic.Int64 // how many checks the others take, as last heard
 }
 
 // nodeIssue is why a node was not heard. One that is away is announced only when it stays away (M23).
@@ -80,7 +82,7 @@ func (a *API) localNode(ctx context.Context) (cluster.Node, error) {
 	if err != nil {
 		return n, err
 	}
-	n.Rank = set.NodeRank
+	n.Rank, n.Checks = set.NodeRank, set.Tuned(store.TuneTakeChecks)
 	hold, err := a.deps.Store.ServiceHold(ctx)
 	if err != nil {
 		return n, err
@@ -318,6 +320,7 @@ func (a *API) clusterInterval(ctx context.Context) time.Duration {
 
 // clusterStep tells the others if asked to, decides, and goes on telling and deciding while something changes.
 func (a *API) clusterStep(ctx context.Context, tell bool) {
+	defer a.fitChecks(ctx)
 	if !a.clusterOn(ctx) {
 		return
 	}
@@ -335,6 +338,17 @@ func (a *API) clusterStep(ctx context.Context, tell bool) {
 		}
 		a.emit("state.changed", nil)
 		tell = true
+	}
+}
+
+// fitChecks runs as many checks at once as this node and the others can take together.
+func (a *API) fitChecks(ctx context.Context) {
+	away, err := a.deps.Store.ChecksElsewhere(ctx, time.Now())
+	if err == nil && int64(away) != a.cluster.checks.Swap(int64(away)) {
+		err = a.deps.Engine.SyncLanes(ctx)
+	}
+	if err != nil && ctx.Err() == nil {
+		log.Printf("agentflow: cluster: checks on other nodes: %v", err)
 	}
 }
 

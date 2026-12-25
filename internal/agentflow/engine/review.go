@@ -258,7 +258,7 @@ func (e *Engine) reviewVerify(ctx context.Context, p store.Project, wt string, i
 	if spec.Docker != nil {
 		defer e.deps.Containers.Release()
 	}
-	cfg := verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable}
+	cfg := verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable, Room: &e.room}
 	if err := e.checkFeedbackInputs(ctx, cfg, p); err != nil {
 		return verify.VerifyReport{}, nil, err
 	}

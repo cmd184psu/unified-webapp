@@ -16,6 +16,7 @@ type Node struct {
 	Seats    map[string][]string  // the seats of each home it knows
 	Met      map[string]time.Time // when each other node last reported to it
 	Draining bool                 // it takes no new work
+	Checks   int                  // how many checks it runs at once for other nodes
 }
 
 // Home is one Freebuff account with its seats, and the node it belongs on. Only one node works in it at a

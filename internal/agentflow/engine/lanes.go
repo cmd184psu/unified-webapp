@@ -50,10 +50,14 @@ func (e *Engine) SyncLanes(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	away, err := e.deps.Store.ChecksElsewhere(ctx, e.deps.Clock())
+	if err != nil {
+		return err
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	wants := []laneWant{
-		{name: VerifyLane, kinds: e.engineKinds, width: snap.Settings.VerifySlots, paused: e.holding},
+		{name: VerifyLane, kinds: e.engineKinds, width: snap.Settings.VerifySlots + away, paused: e.holding},
 		{name: MergeLane, kinds: e.engineKinds, width: 1, paused: e.holding},
 	}
 	for _, b := range snap.Backends {

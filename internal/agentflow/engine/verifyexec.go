@@ -330,7 +330,7 @@ func (e *Engine) probeFeedbackView(ctx context.Context, p store.Project, root st
 		defer e.deps.Containers.Release()
 	}
 	spec.LoopbackNet = dotnet && spec.Docker == nil
-	cfg := verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable}
+	cfg := verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable, Room: &e.room}
 	return e.checkFeedbackInputs(ctx, cfg, p)
 }
 
@@ -374,7 +374,7 @@ func (e *Engine) feedback(ctx context.Context, c *chain, rep *verify.VerifyRepor
 	// A container has its own loopback whatever its network mode, so LoopbackNet
 	// (a host-sandbox rule) applies only outside docker.
 	spec.LoopbackNet = loopback && spec.Docker == nil
-	cfg := verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable}
+	cfg := verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable, Room: &e.room}
 	if err := e.checkFeedbackInputs(ctx, cfg, c.proj); err != nil {
 		return nil, err
 	}

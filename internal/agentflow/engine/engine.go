@@ -215,6 +215,7 @@ type Engine struct {
 	leftovers leftoverScan
 	pulse     pulse
 	gate      gateMemory
+	room      checkRoom
 	sizes     taskSizes
 
 	// planMu serialises the planning and compile driver (plan.go,
@@ -237,6 +238,7 @@ func New(d Deps) (*Engine, error) {
 		d.Clock = time.Now
 	}
 	e := &Engine{deps: d, feedbackInputCheck: verify.CheckFeedbackInputs, handles: map[string]golane.Lane{}, holding: true, retryTimers: map[int64]*time.Timer{}, planWaiting: map[int64]string{}, look: make(chan struct{}, 1)}
+	e.room.e = e
 	e.tickHooks = append(e.tickHooks, e.maintainStageHomePressure)
 	e.runs = newRunControl(e)
 	e.tickHooks = append(e.tickHooks, func(ctx context.Context) { _ = e.AutoStartBacklog(ctx) })

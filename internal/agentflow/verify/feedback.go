@@ -52,6 +52,14 @@ type FeedbackConfig struct {
 	// as .NET writes build output next to the sources (AF-6).
 	WritableWorktree bool
 	Timeout          time.Duration
+	// Room, when set, is waited for before the commands start.
+	Room Room
+}
+
+// Room limits how many checks run at once on a computer.
+type Room interface {
+	Enter(ctx context.Context) error
+	Leave()
 }
 
 // CommandResult is the outcome of one feedback command. Output is the first
@@ -81,6 +89,12 @@ func RunFeedback(ctx context.Context, cfg FeedbackConfig, cmds []Argv) ([]Comman
 	timeout := cfg.Timeout
 	if timeout <= 0 {
 		timeout = DefaultTimeout
+	}
+	if cfg.Room != nil {
+		if err := cfg.Room.Enter(ctx); err != nil {
+			return nil, err
+		}
+		defer cfg.Room.Leave()
 	}
 	module := modulePath(cfg.Spec.Worktree)
 	results := make([]CommandResult, len(cmds))

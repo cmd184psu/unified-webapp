@@ -91,6 +91,25 @@ func (s *Store) ClusterNodes(ctx context.Context) ([]cluster.Node, error) {
 	return out, rows.Err()
 }
 
+// ChecksElsewhere is how many checks the other nodes that answer run at once for this one.
+func (s *Store) ChecksElsewhere(ctx context.Context, now time.Time) (int, error) {
+	set, err := s.GetSettings(ctx)
+	if err != nil || !set.PeersEnabled {
+		return 0, err
+	}
+	nodes, err := s.ClusterNodes(ctx)
+	if err != nil {
+		return 0, err
+	}
+	sum := 0
+	for _, n := range nodes {
+		if !n.Draining && now.Sub(n.Heard) <= set.ClusterWaits.Silence {
+			sum += n.Checks
+		}
+	}
+	return sum, nil
+}
+
 // ClusterReported says whether a paired node has ever reported.
 func (s *Store) ClusterReported(ctx context.Context, peer string) (bool, error) {
 	var at int64

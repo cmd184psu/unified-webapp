@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/verify"
 )
@@ -16,6 +17,7 @@ type otherNode struct {
 	repo   string
 	exit   int
 	fault  error
+	faults int // how often it refuses with fault, 0 for always
 	orders []AwayCheck
 	held   []string
 }
@@ -23,7 +25,7 @@ type otherNode struct {
 func (n *otherNode) check(_ context.Context, order AwayCheck) ([]verify.CommandResult, error) {
 	n.orders = append(n.orders, order)
 	n.held = append(n.held, gitT(n.t, n.repo, "show", order.Commit+":T1.txt"))
-	if n.fault != nil {
+	if n.fault != nil && (n.faults == 0 || len(n.orders) <= n.faults) {
 		return nil, n.fault
 	}
 	var out []verify.CommandResult
@@ -37,10 +39,14 @@ func (n *otherNode) check(_ context.Context, order AwayCheck) ([]verify.CommandR
 	return out, nil
 }
 
-// A check that passes on another node counts. One that fails there, or that the node cannot run, runs at home.
-func TestChecksGoToAnotherNode(t *testing.T) {
+// unfinishedWork is a task's copy with a new file nobody has committed, and how its checks run at home.
+func unfinishedWork(t *testing.T) (*chainRun, *chain, verify.FeedbackConfig) {
+	t.Helper()
 	run := newChainRun(t, nil, chainDefs()[:1])
 	ctx, e := t.Context(), run.eng
+	if err := run.st.UpdateSettings(ctx, "t", map[string]string{"verify_slots": "1"}); err != nil {
+		t.Fatal(err)
+	}
 	c := run.askerChain(t)
 	head, err := e.deps.Git.Head(ctx, run.repo)
 	if err != nil {
@@ -59,6 +65,13 @@ func TestChecksGoToAnotherNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return run, c, verify.FeedbackConfig{Spec: spec, Room: &e.room}
+}
+
+// A check that passes on another node counts. One that fails there, or that the node cannot run, runs at home.
+func TestChecksGoToAnotherNode(t *testing.T) {
+	run, c, cfg := unfinishedWork(t)
+	ctx, e := t.Context(), run.eng
 	for name, away := range map[string]struct {
 		exit  int
 		fault error
@@ -71,7 +84,7 @@ func TestChecksGoToAnotherNode(t *testing.T) {
 		node := &otherNode{t: t, repo: run.repo, exit: away.exit, fault: away.fault}
 		e.deps.CheckAway = node.check
 		cmds := []verify.Argv{{"/usr/bin/true"}}
-		got, err := e.runChecks(ctx, c, verify.FeedbackConfig{Spec: spec}, tree.Path, cmds, verify.Baseline{}, nil)
+		got, err := e.runChecks(ctx, c, cfg, cfg.Spec.Worktree, cmds, verify.Baseline{}, nil)
 		if err != nil || len(got) != 1 || got[0].Node != away.ranOn || got[0].Failed() {
 			t.Errorf("%s: %+v, %v; want it to pass on %q", name, got, err, away.ranOn)
 		}
@@ -81,5 +94,38 @@ func TestChecksGoToAnotherNode(t *testing.T) {
 		if left := gitT(t, run.repo, "for-each-ref", "refs/agentflow/aside"); strings.TrimSpace(left) != "" {
 			t.Errorf("%s: commits left behind: %s", name, left)
 		}
+	}
+}
+
+// While this computer is busy with a check, the next one waits for the other node instead.
+func TestAWaitingCheckGoesWhereRoomComesFirst(t *testing.T) {
+	run, c, cfg := unfinishedWork(t)
+	ctx, e := t.Context(), run.eng
+	if err := e.room.Enter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer e.room.Leave()
+	node := &otherNode{t: t, repo: run.repo, fault: errors.New("it is busy"), faults: 1}
+	e.deps.CheckAway = node.check
+	got, err := e.runChecks(ctx, c, cfg, cfg.Spec.Worktree, []verify.Argv{{"/usr/bin/true"}}, verify.Baseline{}, nil)
+	if err != nil || len(got) != 1 || got[0].Node != "box" || len(node.orders) != 2 {
+		t.Errorf("%+v, %v after %d requests; want the second request to be taken", got, err, len(node.orders))
+	}
+}
+
+func TestNoMoreChecksRunHereThanAllowed(t *testing.T) {
+	run, _, _ := unfinishedWork(t)
+	e := run.eng
+	if err := e.room.Enter(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	short, stop := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer stop()
+	if err := e.room.Enter(short); err == nil || e.room.free(t.Context()) {
+		t.Errorf("a second check found room where one is allowed (%v)", err)
+	}
+	e.room.Leave()
+	if err := e.room.Enter(t.Context()); err != nil || e.room.free(t.Context()) {
+		t.Errorf("the room was not given back: %v", err)
 	}
 }

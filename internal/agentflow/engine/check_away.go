@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 	"cmd184psu/unified-webapp/internal/agentflow/verify"
@@ -26,6 +27,9 @@ type AwayCheck struct {
 
 // ErrNoOtherNode says that there is no node to send checks to.
 var ErrNoOtherNode = errors.New("there is no other node")
+
+// awayAsk is how often a waiting check asks the other nodes again.
+const awayAsk = 2 * time.Second
 
 // runChecks runs the commands on the work in tree, away as far as possible, and gives the results in their order.
 func (e *Engine) runChecks(ctx context.Context, c *chain, cfg verify.FeedbackConfig, tree string, cmds []verify.Argv, base verify.Baseline, toolchains []string) ([]verify.CommandResult, error) {
@@ -59,7 +63,8 @@ func (e *Engine) mayCheckAway(c *chain, cfg verify.FeedbackConfig) bool {
 	return e.deps.CheckAway != nil && !c.writesTestsFirst() && cfg.Spec.Docker == nil && !c.proj.Unsandboxed && len(c.proj.LocalFiles) == 0
 }
 
-// checkAway fills in the results of the commands that passed on another node. The others stay empty.
+// checkAway fills in the results of the commands that passed on another node. The others stay empty. While the other
+// nodes are full it waits for whichever has room first, one of them or this one.
 func (e *Engine) checkAway(ctx context.Context, c *chain, tree string, order AwayCheck, base verify.Baseline, results []verify.CommandResult) {
 	commit, err := e.deps.Git.CommitAside(ctx, c.proj.RepoPath, tree)
 	if err != nil {
@@ -69,11 +74,13 @@ func (e *Engine) checkAway(ctx context.Context, c *chain, tree string, order Awa
 	defer e.deps.Git.DropAside(context.WithoutCancel(ctx), c.proj.RepoPath, commit)
 	order.Commit = commit
 	got, err := e.deps.CheckAway(ctx, order)
-	if errors.Is(err, ErrNoOtherNode) {
-		return
+	for err != nil && !errors.Is(err, ErrNoOtherNode) && !e.room.free(ctx) && pauseFor(ctx, awayAsk) == nil {
+		got, err = e.deps.CheckAway(ctx, order)
 	}
 	if err != nil {
-		log.Printf("agentflow: checks of %s run here: %v", c.proj.Slug, err)
+		if !errors.Is(err, ErrNoOtherNode) && ctx.Err() == nil {
+			log.Printf("agentflow: checks of %s run here: %v", c.proj.Slug, err)
+		}
 		return
 	}
 	for i := range min(len(got), len(results)) {

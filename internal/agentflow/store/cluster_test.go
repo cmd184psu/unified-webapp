@@ -94,3 +94,29 @@ func TestASeatWhoseHomeIsAwayStaysOffAndComesBackAsItWas(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestOnlyNodesThatAnswerAndTakeWorkCountForChecks(t *testing.T) {
+	s, _ := openTemp(t)
+	now := time.Now()
+	report := func(name string, checks int, draining bool, heard time.Time) {
+		t.Helper()
+		if err := s.UpsertPeer(ctx, Peer{Name: name, BaseURL: "http://" + name, Enabled: true, PairedAt: now.Unix()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SaveClusterReport(ctx, name, cluster.Node{Name: name, Checks: checks, Draining: draining}, heard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report("one", 2, false, now)
+	report("two", 3, false, now)
+	report("stopping", 8, true, now)
+	report("silent", 16, false, now.Add(-24*time.Hour))
+	for on, want := range map[string]int{"off": 0, "on": 5} {
+		if err := s.UpdateSettings(ctx, "t", map[string]string{"peers_enabled": on}); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.ChecksElsewhere(ctx, now); err != nil || got != want {
+			t.Errorf("with the cluster %s: %d checks, %v, want %d", on, got, err, want)
+		}
+	}
+}

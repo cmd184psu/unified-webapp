@@ -67,7 +67,7 @@ func (e *Engine) runRegression(ctx context.Context, c *chain, stage int64, base 
 		if spec.Docker != nil {
 			defer e.deps.Containers.Release()
 		}
-		cfg := verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable}
+		cfg := verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable, Room: &e.room}
 		feedback := e.regressionFeedback
 		if feedback == nil {
 			feedback = verify.RunFeedback
