@@ -1,7 +1,9 @@
 // Answers simple questions about a program, for research tasks. Each answer starts with "=== " and its address.
 //@category Research
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import ghidra.app.decompiler.ClangLine;
 import ghidra.app.decompiler.ClangToken;
@@ -14,6 +16,7 @@ import ghidra.program.model.listing.Data;
 import ghidra.program.model.listing.DataIterator;
 import ghidra.program.model.listing.Function;
 import ghidra.program.model.listing.Instruction;
+import ghidra.program.model.symbol.RefType;
 import ghidra.program.model.symbol.Reference;
 
 public class AskProgram extends GhidraScript {
@@ -22,6 +25,8 @@ public class AskProgram extends GhidraScript {
 	private static final int AROUND = 15;
 
 	private final StringBuilder out = new StringBuilder();
+	// The functions shown in full so far, each with the address it was shown under.
+	private final Map<Address, String> shown = new HashMap<>();
 
 	@Override
 	public void run() throws Exception {
@@ -122,8 +127,9 @@ public class AskProgram extends GhidraScript {
 		if (at == null || !currentProgram.getMemory().contains(at)) {
 			return;
 		}
-		Function f = getFunctionContaining(at);
+		Function f = functionAround(at);
 		if (f == null) {
+			showInstructions(at);
 			showData(at);
 			return;
 		}
@@ -135,10 +141,61 @@ public class AskProgram extends GhidraScript {
 		DecompileResults result = decompiler.decompileFunction(f, SECONDS, monitor);
 		if (result.decompileCompleted()) {
 			showPassage(new PrettyPrinter(f, result.getCCodeMarkup(), null).getLines(), at);
-			out.append("the whole function:\n");
-			out.append(result.getDecompiledFunction().getC().strip()).append('\n');
+			showWhole(f, result, text);
 		} else {
 			out.append("Ghidra could not decompile it: ").append(result.getErrorMessage()).append('\n');
+		}
+	}
+
+	// A function is printed in full only once, however many addresses in it are asked for.
+	private void showWhole(Function f, DecompileResults result, String text) {
+		String before = shown.putIfAbsent(f.getEntryPoint(), text);
+		if (before != null) {
+			out.append("the whole function stands under ").append(before).append('\n');
+			return;
+		}
+		out.append("the whole function:\n");
+		out.append(result.getDecompiledFunction().getC().strip()).append('\n');
+	}
+
+	// Code that is reached only through a table has no function in Ghidra's analysis. It gets one for this
+	// answer; the program is open for reading only, so nothing of it is kept.
+	private Function functionAround(Address at) {
+		Function f = getFunctionContaining(at);
+		Instruction first = f == null ? startOfCode(getInstructionContaining(at)) : null;
+		if (first == null) {
+			return f;
+		}
+		createFunction(first.getAddress(), null);
+		return getFunctionContaining(at);
+	}
+
+	// The closest instruction at or before the given one where something other than a jump leads to.
+	private Instruction startOfCode(Instruction from) {
+		for (Instruction i = from; i != null && getFunctionContaining(i.getAddress()) == null; i = i.getPrevious()) {
+			for (Reference ref : getReferencesTo(i.getAddress())) {
+				RefType type = ref.getReferenceType();
+				if (!type.isJump() && !type.isFallthrough()) {
+					return i;
+				}
+			}
+		}
+		return null;
+	}
+
+	private void showInstructions(Address at) {
+		Instruction there = getInstructionContaining(at);
+		if (there == null) {
+			return;
+		}
+		Instruction i = there;
+		int around = linesAround();
+		for (int n = 0; n < around && i.getPrevious() != null; n++) {
+			i = i.getPrevious();
+		}
+		out.append("no function is known here; the instructions around the address:\n");
+		for (int n = 0; n <= 2 * around && i != null; n++, i = i.getNext()) {
+			out.append(i.equals(there) ? "> " : "  ").append("0x").append(i.getAddress()).append(' ').append(i).append('\n');
 		}
 	}
 
@@ -189,7 +246,7 @@ public class AskProgram extends GhidraScript {
 
 	private Function functionAt(String text) {
 		Address at = addressOf(text);
-		return at == null ? null : getFunctionContaining(at);
+		return at == null ? null : functionAround(at);
 	}
 
 	private Address addressOf(String text) {
