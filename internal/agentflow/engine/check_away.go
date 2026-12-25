@@ -58,9 +58,13 @@ func (e *Engine) runChecks(ctx context.Context, c *chain, cfg verify.FeedbackCon
 }
 
 // mayCheckAway leaves at home what another node cannot judge: tests that have to fail first, and checks that need
-// more of this machine than the project's files.
+// more of this machine than the project's files. A project's local files are only here, and tests may skip without
+// them. So its work is checked away at most before it is merged; the merge is always checked here.
 func (e *Engine) mayCheckAway(c *chain, cfg verify.FeedbackConfig) bool {
-	return e.deps.CheckAway != nil && !c.writesTestsFirst() && cfg.Spec.Docker == nil && !c.proj.Unsandboxed && len(c.proj.LocalFiles) == 0
+	if e.deps.CheckAway == nil || c.writesTestsFirst() || cfg.Spec.Docker != nil || c.proj.Unsandboxed {
+		return false
+	}
+	return !c.merging || len(c.proj.LocalFiles) == 0
 }
 
 // checkAway fills in the results of the commands that passed on another node. The others stay empty. While the other

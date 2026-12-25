@@ -129,3 +129,20 @@ func TestNoMoreChecksRunHereThanAllowed(t *testing.T) {
 		t.Errorf("the room was not given back: %v", err)
 	}
 }
+
+// Tests may skip without a project's local files, so what is merged is checked where they are.
+func TestAMergeOfAProjectWithLocalFilesIsCheckedHere(t *testing.T) {
+	run, c, cfg := unfinishedWork(t)
+	run.eng.deps.CheckAway = (&otherNode{t: t, repo: run.repo}).check
+	for _, want := range []struct {
+		local         []string
+		merging, away bool
+	}{
+		{nil, false, true}, {nil, true, true}, {[]string{"assets"}, false, true}, {[]string{"assets"}, true, false},
+	} {
+		c.proj.LocalFiles, c.merging = want.local, want.merging
+		if got := run.eng.mayCheckAway(c, cfg); got != want.away {
+			t.Errorf("local files %v, merging %v: may go away %v, want %v", want.local, want.merging, got, want.away)
+		}
+	}
+}
