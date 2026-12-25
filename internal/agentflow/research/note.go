@@ -167,3 +167,13 @@ func SameSource(a, b []Claim) bool {
 	}
 	return false
 }
+
+// ShortNames names the files of some folders without saying where the folders lie. Places are found by these names
+// too. An entry may also be a single file.
+func ShortNames(note string, folders []string) string {
+	for _, folder := range folders {
+		note = strings.ReplaceAll(note, strings.TrimSuffix(folder, "/")+"/", "")
+		note = strings.ReplaceAll(note, folder, path.Base(folder))
+	}
+	return note
+}

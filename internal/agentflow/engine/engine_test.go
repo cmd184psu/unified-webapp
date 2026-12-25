@@ -99,7 +99,7 @@ func (h *harness) start() {
 	h.t.Helper()
 	// A loaded developer machine must not decide these tests: the gate's own
 	// behaviour is covered by TestGateOpen and TestSubmitRefusesClosedGate.
-	d := Deps{Store: h.st, Host: h.tm, Runner: h.fake, DataDir: h.t.TempDir(), TestWidthZero: h.widthZ,
+	d := Deps{Store: h.st, Host: h.tm, Runner: h.fake, DataDir: h.t.TempDir(), TestWidthZero: h.widthZ, StageHomeFreeSpace: plentyOfDisk,
 		LoadGate: func(context.Context) bool { return true }}
 	if h.tweak != nil {
 		h.tweak(&d)
@@ -506,3 +506,6 @@ func TestLanesGoHasNoGoroutineLoop(t *testing.T) {
 		}
 	}
 }
+
+// plentyOfDisk is the free space of a test. The disk of the computer that runs it must not matter.
+func plentyOfDisk() (int64, error) { return 1 << 40, nil }

@@ -300,3 +300,16 @@ func TestAnOpenQuestionIsAskedAgain(t *testing.T) {
 		}
 	}
 }
+
+// The merged note names what was read without the folders of this computer.
+func TestAMergedNoteNamesNoFoldersOfThisComputer(t *testing.T) {
+	c, folder := newResearchRun(t)
+	long := strings.ReplaceAll(priceNote, "{rules.txt:2}", "{"+folder+"/rules.txt:2}")
+	c.fake.Script("worker", writeNote(long))
+	c.fake.Script("reviewer", reviewOf(`{"line":3,"mark":"confirmed","why":"yes"},{"line":4,"mark":"confirmed","why":"yes"}`))
+	c.run()
+	c.waitComplete()
+	if note := c.mergedNote(); strings.Contains(note, folder) || !strings.Contains(note, "{rules.txt:2}") {
+		t.Errorf("the note:\n%s", note)
+	}
+}

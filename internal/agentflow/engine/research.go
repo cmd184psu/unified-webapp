@@ -259,7 +259,8 @@ func numbered(text string) string {
 const notJudged = "Nobody judged this claim."
 
 // markClaims writes the reviewers' lower marks into the note (N10). A claim no reviewer judged is not
-// confirmed. The last claim comes first: a reason is a new line, and moves the lines below it.
+// confirmed. The last claim comes first: a reason is a new line, and moves the lines below it. The folders that
+// were read lose their full names, which only this computer knows.
 func (e *Engine) markClaims(c *chain) error {
 	b, err := os.ReadFile(filepath.Join(e.checkedNote(c.stages), reviewedNote))
 	if err != nil {
@@ -277,7 +278,7 @@ func (e *Engine) markClaims(c *chain) error {
 			note, _ = research.Lower(note, claim.Line, strings.ToLower(strings.TrimSpace(j.Mark)), j.Why)
 		}
 	}
-	return os.WriteFile(notePath(c), []byte(note), 0o644)
+	return os.WriteFile(notePath(c), []byte(research.ShortNames(note, c.task.Read)), 0o644)
 }
 
 // claimJudgments collects what the reviewers of a try said, by the line of the claim.

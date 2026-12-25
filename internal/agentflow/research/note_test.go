@@ -98,3 +98,13 @@ func TestAPlaceInDoubledBracesIsRead(t *testing.T) {
 		t.Errorf("text %q, places %+v", claims[0].Text, claims[0].Places)
 	}
 }
+
+// A note goes into the project and may be published. Where the folders lie on this computer is nobody's business,
+// and the short name is found just as well.
+func TestANoteNamesNoFoldersOfThisComputer(t *testing.T) {
+	note := "Read in `/data/game/bin/demo`.\n- [confirmed] It doubles. {/data/game/rules.txt:14} {/data/game/bin/demo:0x10} {/data/lone.txt:3}\n- [guess] {src/a.go:1}\n"
+	want := "Read in `bin/demo`.\n- [confirmed] It doubles. {rules.txt:14} {bin/demo:0x10} {lone.txt:3}\n- [guess] {src/a.go:1}\n"
+	if got := ShortNames(note, []string{"/data/game", "/data/lone.txt"}); got != want {
+		t.Errorf("got\n%s", got)
+	}
+}
