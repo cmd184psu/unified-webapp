@@ -286,6 +286,7 @@ func sseData(line string) (string, bool) {
 
 func readSSE(ctx context.Context, br *bufio.Reader, cr *countingReader, key string, sink *streamSink) (*chatResponse, error) {
 	var content, reasoning strings.Builder
+	var thinking circles
 	contentSeen := false
 	calls := map[int]*streamCall{}
 	var finish string
@@ -319,6 +320,9 @@ func readSSE(ctx context.Context, br *bufio.Reader, cr *countingReader, key stri
 						reasoning.WriteString(c.Delta.ReasoningContent)
 						if sink != nil && c.Delta.ReasoningContent != "" {
 							sink.onDelta("reasoning", c.Delta.ReasoningContent)
+						}
+						if thinking.add(c.Delta.ReasoningContent) {
+							return cutOff(reasoning.String()), nil
 						}
 						for _, tc := range c.Delta.ToolCalls {
 							acc := calls[tc.Index]
@@ -382,6 +386,11 @@ func readSSE(ctx context.Context, br *bufio.Reader, cr *countingReader, key stri
 		Usage:   usage,
 	}
 	return out, nil
+}
+
+// cutOff is a reply that was stopped because the model thought in circles. How many tokens it took is not known.
+func cutOff(reasoning string) *chatResponse {
+	return &chatResponse{Choices: []chatChoice{{FinishReason: finishCircles, Message: chatMessage{ReasoningContent: reasoning}}}}
 }
 
 // httpError classifies a non-200 reply. The provider's own message is kept,

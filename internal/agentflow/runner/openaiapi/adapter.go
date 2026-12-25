@@ -348,7 +348,7 @@ const whereItIs = "\n\nYour commands and paths already start in the project's fo
 	"Do not cd anywhere first, and do not search the disk for the project."
 
 // answerNow is what a model is told when its reply was cut off, which is mostly one that thinks in circles.
-const answerNow = "Your last reply was cut off because it was too long, and nothing of it arrived. Do not check anything again. " +
+const answerNow = "Your last reply was cut off because it was too long or went in circles, and nothing of it arrived. Do not check anything again. " +
 	"Go by what you have read and tested so far, and give your final answer now, in exactly the form the task asks for."
 
 // loop calls the model until it answers without tool calls. A reply that was cut off is asked for once more.
@@ -397,14 +397,15 @@ func (r *run) loop(ctx context.Context, msgs *[]message, temp float64) (string, 
 		}
 		r.emit("step_finish", map[string]any{"reason": ch.FinishReason, "tokens": resp.Usage.TotalTokens})
 		r.setState("idle", "between steps")
-		if ch.FinishReason == "length" && !asked {
+		cut := ch.FinishReason == "length" || ch.FinishReason == finishCircles
+		if cut && !asked {
 			asked = true
 			*msgs = append(*msgs, message{Role: "user", Content: str(answerNow)})
 			continue
 		}
-		if ch.FinishReason == "length" {
+		if cut {
 			return "", &runner.Error{Class: runner.ErrContext, Tokens: resp.Usage.TotalTokens,
-				Msg: "the reply was cut off at the length limit (finish reason length)"}
+				Msg: "the reply was cut off (finish reason " + ch.FinishReason + ")"}
 		}
 		asst := message{Role: "assistant", ToolCalls: ch.Message.ToolCalls, ReasoningContent: ch.Message.ReasoningContent}
 		if content != "" || len(ch.Message.ToolCalls) == 0 {
