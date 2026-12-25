@@ -522,7 +522,8 @@ are refused: merging there stays yours. AgentFlow then:
 
 1. brings the release branch up to date from `publish_remote`, if one is set;
 2. merges the effort into a copy, runs the project's checks on exactly that result, and has it
-   reviewed by a model that wrote none of it;
+   reviewed by a model that wrote none of it. A check that fails on the release branch already does
+   not hold the work up;
 3. moves the release branch forward, and pushes it if `publish_remote` is set (never forced);
 4. deletes the effort's own branches once everything on them is in the release branch.
    `keep_merged_branches` turns this off. Branches AgentFlow did not make are never deleted.
@@ -531,6 +532,13 @@ are refused: merging there stays yours. AgentFlow then:
 the remote, or edited files in a checkout of the release branch, stops the merge with a reason, and it
 goes on by itself once that is solved. An effort with tasks you overrode waits until you accept them:
 `POST /api/projects/{slug}/efforts/{id}/release/accept-overrides` with a reason.
+
+When a check holds the finished work back, the build page says which one. Press **Check again** there
+once the cause is gone, or call `POST /api/projects/{slug}/efforts/{id}/release/check-again`.
+
+A check that fails runs once more on the same code before it counts, for each task and before the
+merge. When it passes then, the failure is only noted, unless the failing test is part of the task. The
+setting "Extra tries of a failed check" changes how often.
 
 To continue a branch that already exists, call
 `POST /api/projects/{slug}/efforts/{id}/adopt-branch` with `{"branch": "feature/audio", "remote": "origin"}`

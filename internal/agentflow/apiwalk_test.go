@@ -365,6 +365,7 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("POST", base+"/tasks/T001/accept-without-review", `{"reason":"walk"}`, 409) // not waiting for a reviewer
 	ok("POST", base+"/release/accept-overrides", `{"reason":"walk"}`, 409)
 	ok("POST", base+"/release/accept-overrides", ``, 400)
+	ok("POST", base+"/release/check-again", ``, 409) // nothing holds it back
 	var q struct{ Hash string }
 	if err := json.Unmarshal(ok("GET", base+"/queue", "", 200), &q); err != nil || q.Hash == "" {
 		t.Fatalf("queue: %v", err)
