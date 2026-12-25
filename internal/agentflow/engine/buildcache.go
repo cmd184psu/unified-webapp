@@ -144,7 +144,11 @@ func (e *Engine) dropBuildCaches(stage int64) {
 
 // dropBuildCache removes what Go built with this home folder.
 func dropBuildCache(home string) {
-	if _, err := removeCleanPath(filepath.Join(home, homeBuildCache), nil); err != nil {
+	cache := filepath.Join(home, homeBuildCache)
+	if !isDir(cache) {
+		return
+	}
+	if _, err := removeCleanPath(cache, nil); err != nil {
 		log.Printf("agentflow: build cache in %s not removed: %v", home, err)
 	}
 }

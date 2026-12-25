@@ -144,7 +144,7 @@ func TestReviewPromptsSayEachRuleOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, rule := range []string{"excess code", "second name", "check-only code", "beyond the FRD"} {
+		for _, rule := range []string{"excess code", "second name", "check-only code", "beyond the FRD", "no test of this change needs"} {
 			if n := strings.Count(strings.ToLower(s), strings.ToLower(rule)); n > 1 {
 				t.Errorf("%s prompt says %q %d times", role, rule, n)
 			}

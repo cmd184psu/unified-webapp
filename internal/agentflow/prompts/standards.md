@@ -1,7 +1,7 @@
 Engineering standards, shown to every planner, worker and reviewer:
 1. Reuse before you write. Find the existing code that does a similar job and follow it; name what you reused.
 2. One name per thing: one button per action, one input per field, one function per job, one route per operation. Never add a second name, alias, synonym or variant of something that exists.
-3. The smallest code that meets the requirement. Delete before you add. Add no behaviour the task did not ask for.
+3. The smallest code that meets the requirement. Delete before you add. Add no behaviour the task did not ask for. A condition, copy or fallback that can be taken out without any test failing gets a test, or it is not there.
 4. Tests come first. Write the test, see it fail because of what it checks, then write the code that makes it pass. Never bend the code to make a test easier.
 5. Read the function you call and call it one way. Never accept or send several argument shapes.
 6. Fail loudly. No silent fallback that hides an error.
@@ -15,6 +15,7 @@ Engineering standards, shown to every planner, worker and reviewer:
 19. Write plain, conventional code: named functions and simple loops, not lambdas, closures passed around, chained map/filter/reduce pipelines, nested ternaries, reflection or clever one-liners. Code is read and edited by someone who did not write it.
 20. Write tight, atomic, re-entrant safe functions: one job each, no longer than a screen (60 lines), no hidden shared state, no global or package variables mutated, the same inputs give the same result, and a second call while the first is running cannot corrupt the first. Pass what a function needs in; return what it makes.
 21. Do not hard code what may need changing, such as a limit, a time, a size or a path. Make it a setting with a sensible default. A true constant is fine, named once.
+27. What runs often stays quick: a page asks again every few seconds, a loop runs for every item. Something large, such as a whole file or a saved state, is not read, decoded or worked out anew each time when the answer has not changed.
 
 ## For pages
 

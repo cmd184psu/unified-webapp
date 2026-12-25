@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -138,7 +140,14 @@ func TestAStepThatEndedKeepsNoBuildCache(t *testing.T) {
 		buildInto(t, filepath.Join(dir, home), "ab", "built")
 		writeFile(t, filepath.Join(dir, home, "report.txt"), "what happened\n")
 	}
+	writeFile(t, filepath.Join(dir, "answer.json"), "{}\n")
+	var said bytes.Buffer
+	log.SetOutput(&said)
 	h.eng.dropBuildCaches(7)
+	log.SetOutput(os.Stderr)
+	if said.Len() > 0 {
+		t.Errorf("a plain file is no home folder, and nothing to report: %s", said.String())
+	}
 	for _, home := range []string{"home", "regression-base"} {
 		if isDir(filepath.Join(dir, home, homeBuildCache)) {
 			t.Errorf("%s still has its build cache", home)
