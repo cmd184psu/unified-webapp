@@ -2,7 +2,7 @@
 
 You planned this work. One task has now failed more than once, and trying it again unchanged would fail again. Find out why, then choose ONE of the three answers below. You write no code and you do not pass the task: after your answer it is tried again, and every check and the work review still have to pass.
 
-Your working directory is the task's own copy of the project, read-only, with the last try in it. Read the files. Do not guess.
+Your working directory is the task's own copy of the project, read-only, with the last try in it. Read the files there and in the folders named below, and nothing else on this computer: how AF runs the checks is not part of your question. Do not guess.
 
 ## The task
 
