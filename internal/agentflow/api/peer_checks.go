@@ -132,8 +132,8 @@ func (a *API) receiveCheck(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if !a.deps.Engine.LoadGateOK(r.Context()) {
-		writeJSON(w, http.StatusOK, checkAnswer{Why: "it is busy"})
+	if busy := a.deps.Engine.Busy(r.Context()); busy != "" {
+		writeJSON(w, http.StatusOK, checkAnswer{Why: "it is busy: " + busy})
 		return
 	}
 	if order.For, err = a.deps.Store.ClusterNodeName(r.Context(), peer); err != nil {

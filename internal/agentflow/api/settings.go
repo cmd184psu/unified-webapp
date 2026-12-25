@@ -15,6 +15,7 @@ import (
 func (a *API) registerSettings(mux muxer) {
 	mux.HandleFunc("GET /api/settings", a.getSettings)
 	mux.HandleFunc("GET /api/settings/all", a.getSettingsList)
+	mux.HandleFunc("GET /api/computer", a.getComputer)
 	mux.HandleFunc("PUT /api/settings", a.putSettings)
 	mux.HandleFunc("GET /api/opencode/version", a.getOpencodeVersion)
 }
@@ -66,8 +67,6 @@ func settingsView(s store.Settings) map[string]any {
 		"acceptance_rounds":     s.AcceptanceRounds,
 		"review_panel":          s.ReviewPanel,
 		"risky_review_panel":    s.RiskyReviewPanel,
-		"load_cap_tenths":       s.LoadCapTenths,
-		"min_free_mem_gb":       s.MinFreeMemGB,
 		"seat_in_use_rest":      s.SeatInUseRest.String(),
 		"api_read_timeout_ms":   s.APIReadTimeoutMS,
 		"api_slow_log_ms":       s.APISlowLogMS,

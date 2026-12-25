@@ -7,7 +7,8 @@ type SettingKind string
 
 const (
 	KindNumber  SettingKind = "number"
-	KindTime    SettingKind = "time" // a Go duration, such as 30m0s
+	KindSlider  SettingKind = "slider" // drawn apart, beside what is in use now
+	KindTime    SettingKind = "time"   // a Go duration, such as 30m0s
 	KindSwitch  SettingKind = "switch"
 	KindChoice  SettingKind = "choice"
 	KindText    SettingKind = "text"
@@ -75,8 +76,6 @@ var fixedSettings = []SettingInfo{
 
 	{"verify_slots", groupMac, "Checks and merges at once", "1 to 64.", KindNumber, "2", nil},
 	{"min_running_efforts", groupMac, "Builds to keep going", "AF starts agreed work by itself until this many builds run. 0: only what you start.", KindNumber, "0", nil},
-	{"load_cap_tenths", groupMac, "Busiest AF may find it", "In tenths of the number of processors: 15 is one and a half times as many busy programs as processors. Above it AF starts nothing new.", KindNumber, "15", nil},
-	{"min_free_mem_gb", groupMac, "Memory to leave free, in GB", "Below this AF starts nothing new.", KindNumber, "2", nil},
 	{"min_free_space_gb", groupMac, "Disk space to leave free, in GB", "Below this AF starts nothing new and tells you.", KindNumber, "20", nil},
 	{"stage_home_keep_days", groupMac, "Days to keep work folders", "0 deletes them as soon as they are done with.", KindNumber, "1", nil},
 	{logKeepDaysKey, groupMac, "Days to keep logs", "0 keeps them for good.", KindNumber, "30", nil},

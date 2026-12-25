@@ -50,7 +50,7 @@ var shownElsewhere = map[string]bool{
 
 func TestTheSettingsPageGetsAChangedValueWithItsDefault(t *testing.T) {
 	f := newFlow(t, envOpt{widthZero: true})
-	if err := f.st.UpdateSettings(context.Background(), "t", map[string]string{"load_cap_tenths": "20", "house_rules": "# All\n- short"}); err != nil {
+	if err := f.st.UpdateSettings(context.Background(), "t", map[string]string{"processors_most": "80", "house_rules": "# All\n- short"}); err != nil {
 		t.Fatal(err)
 	}
 	var got struct {
@@ -62,10 +62,10 @@ func TestTheSettingsPageGetsAChangedValueWithItsDefault(t *testing.T) {
 	found := 0
 	for _, row := range got.Settings {
 		switch row.Key {
-		case "load_cap_tenths":
+		case "processors_most":
 			found++
-			if row.Value != "20" || row.Default != "15" {
-				t.Errorf("load cap = %q, default %q", row.Value, row.Default)
+			if row.Value != "80" || row.Default != "75" {
+				t.Errorf("processors = %q, default %q", row.Value, row.Default)
 			}
 		case "house_rules":
 			found++

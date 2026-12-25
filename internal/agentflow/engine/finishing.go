@@ -54,8 +54,8 @@ func (e *Engine) buildProgress(ctx context.Context, effort int64, v *BuildView) 
 	if err != nil {
 		return err
 	}
-	if busyFiles(v.Files) == 0 && e.gate.shutLately(e.deps.Clock()) {
-		v.Waiting = busyComputer
+	if why := e.gate.shutLately(e.deps.Clock()); why != "" && busyFiles(v.Files) == 0 {
+		v.Waiting = busyComputer + why
 	}
 	if v.Step = finishingStep(*v, stages); v.Step == "" {
 		return e.timeLeft(ctx, effort, v)

@@ -6,6 +6,7 @@ import { ApiError } from './api.js';
 import { pageHead, symbolButton } from './bits.js';
 import { pickDirectory } from './dirpicker.js';
 import { h, replace } from './dom.js';
+import { LimitsPanel } from './limitspanel.js';
 import { Page } from './page.js';
 import { PeersPanel } from './peerspanel.js';
 import { ServicePanel } from './servicepanel.js';
@@ -15,6 +16,7 @@ const searchField = 'find-setting';
 
 export class SettingsPage extends Page {
   private settings: Setting[] = [];
+  private readonly limits = new LimitsPanel();
   private readonly peers = new PeersPanel();
   private readonly service = new ServicePanel();
   private readonly wrong = new Map<string, string>();
@@ -29,6 +31,7 @@ export class SettingsPage extends Page {
 
   protected async load(): Promise<unknown> {
     this.settings = (await workApi.settings()).settings;
+    void this.limits.load();
     return this.settings;
   }
 
@@ -36,7 +39,7 @@ export class SettingsPage extends Page {
     const search = h('input', { class: 'ui-modal-input settings-search', attrs: { type: 'search', placeholder: 'Find a setting', 'aria-label': 'Find a setting', 'data-keep': searchField, value: this.typedIn(searchField) } });
     const groups = h('div', {});
     for (const name of groupsOf(this.settings)) groups.appendChild(this.group(name));
-    replace(host, pageHead('All settings'), search, groups, this.service.host, this.peers.host);
+    replace(host, pageHead('All settings'), search, this.limits.host, groups, this.service.host, this.peers.host);
     void this.peers.load();
     void this.loadService();
     this.filter();
@@ -64,7 +67,7 @@ export class SettingsPage extends Page {
 
   private group(name: string): HTMLElement {
     const card = h('section', { class: 'ui-card settings-group' }, h('h2', { text: name }));
-    for (const s of this.settings) if (s.group === name) card.appendChild(this.row(s));
+    for (const s of this.settings) if (s.group === name && s.kind !== 'slider') card.appendChild(this.row(s));
     return card;
   }
 

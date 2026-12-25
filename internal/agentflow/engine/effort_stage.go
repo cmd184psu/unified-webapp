@@ -159,7 +159,7 @@ func (e *Engine) startEffortStageRef(ctx context.Context, p store.Project, effor
 		StagePayload{Project: p.Slug, Effort: effort})
 	switch {
 	case errors.Is(err, errBusyComputer):
-		e.setPlanWaiting(effort, busyComputer)
+		e.setPlanWaiting(effort, busyComputer+e.Busy(ctx))
 		return nil
 	case errors.Is(err, errDiskPressureAdmission):
 		e.setPlanWaiting(effort, err.Error())

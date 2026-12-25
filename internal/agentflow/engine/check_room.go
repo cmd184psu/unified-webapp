@@ -3,12 +3,14 @@ package engine
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"sync"
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 // checkRoom is the room for checks on this computer: as many run at once as the owner allows (verify_slots). Checks
@@ -29,9 +31,17 @@ type RunningCheck struct {
 
 // checkPlace is one check's place in the room.
 type checkPlace struct {
-	room *checkRoom
-	what RunningCheck
+	room   *checkRoom
+	what   RunningCheck
+	stop   context.CancelFunc
+	turned int // how often the check had to leave
 }
+
+// checkMemory is what must be free, on top of what stays free, before a check starts: it needs some itself.
+const checkMemory = gib
+
+// turnsOut is how often a check may have to leave for want of memory before AF gives up on running it here.
+const turnsOut = 3
 
 // roomAsk is how often a waiting check looks whether there is room.
 const roomAsk = time.Second
@@ -41,32 +51,60 @@ func (r *checkRoom) place(project, name string) *checkPlace {
 	return &checkPlace{room: r, what: RunningCheck{Project: project, Name: name}}
 }
 
-// Enter waits for room. Every Enter without an error needs a Leave.
-func (p *checkPlace) Enter(ctx context.Context) error {
+// Enter waits for room. The context it returns ends when the check has to leave, because memory gets short. Every
+// Enter without an error needs a Leave.
+func (p *checkPlace) Enter(ctx context.Context) (context.Context, error) {
+	if p.turned >= turnsOut {
+		return nil, fmt.Errorf("this check was stopped %d times because the computer ran short of memory", p.turned)
+	}
+	inRoom, stop := context.WithCancel(ctx)
+	p.stop = stop
 	for {
 		set, err := p.room.e.deps.Store.GetSettings(ctx)
+		if err == nil && p.room.take(p, set) {
+			return inRoom, nil
+		}
+		if err == nil {
+			err = pauseFor(ctx, roomAsk)
+		}
 		if err != nil {
-			return err
-		}
-		if p.room.take(p, set.VerifySlots) {
-			return nil
-		}
-		if err := pauseFor(ctx, roomAsk); err != nil {
-			return err
+			stop()
+			return nil, err
 		}
 	}
 }
 
 func (p *checkPlace) Leave() {
+	p.stop()
 	p.room.mu.Lock()
 	defer p.room.mu.Unlock()
 	delete(p.room.running, p)
 }
 
-func (r *checkRoom) take(p *checkPlace, most int) bool {
+// clearOne makes the newest check leave, and says which one that was.
+func (r *checkRoom) clearOne() (RunningCheck, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if p.what.For == "" && r.own() >= most {
+	var newest *checkPlace
+	for p, what := range r.running {
+		if newest == nil || olderCheck(r.running[newest], what) < 0 {
+			newest = p
+		}
+	}
+	if newest == nil {
+		return RunningCheck{}, false
+	}
+	what := r.running[newest]
+	newest.turned++
+	newest.stop()
+	delete(r.running, newest)
+	return what, true
+}
+
+func (r *checkRoom) take(p *checkPlace, set store.Settings) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if p.what.For == "" && r.own() >= set.VerifySlots || shortOfMemory(set, r.e.InUse(), checkMemory) {
 		return false
 	}
 	if r.running == nil {
@@ -94,7 +132,7 @@ func (r *checkRoom) free(ctx context.Context) bool {
 	set, err := r.e.deps.Store.GetSettings(ctx)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return err != nil || r.own() < set.VerifySlots
+	return err != nil || r.own() < set.VerifySlots && !shortOfMemory(set, r.e.InUse(), checkMemory)
 }
 
 // RunningChecks are the checks this computer runs now, the oldest first.

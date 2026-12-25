@@ -61,8 +61,7 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 	if err != nil {
 		return StageResult{}, err
 	}
-	ctx, cancel := withTimeout(ctx, set.VerifyTimeout)
-	defer cancel()
+	// Every command has the time limit of its own (RunFeedback): waiting for room counts for nobody.
 	admin, err := e.deps.Git.AdminGitDir(ctx, c.proj.RepoPath, c.att.Worktree)
 	if err != nil {
 		return StageResult{}, err

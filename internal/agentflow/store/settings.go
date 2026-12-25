@@ -102,10 +102,6 @@ type Settings struct {
 	// CopiesFolder is where this node keeps its copies of other nodes' projects. It may start with ~/.
 	CopiesFolder string
 	ClusterWaits cluster.Waits
-	// LoadCapTenths is the 1-min load cap as tenths of a core multiple (15 = 1.5x cores).
-	LoadCapTenths int
-	// MinFreeMemGB is the free-memory floor in GB below which new stages are not started.
-	MinFreeMemGB int
 	// DelegationTimeoutMinutes is how long an owner waits for a peer before re-queuing locally.
 	DelegationTimeoutMinutes int
 	OpencodePath             string
@@ -647,20 +643,6 @@ func parseSettings(m map[string]string) (Settings, error) {
 	}
 	s.RiskyPaths = settingList(m, "risky_paths", DefaultRiskyPaths)
 	s.RiskyWords = settingList(m, "risky_words", DefaultRiskyWords)
-	if strings.TrimSpace(m["load_cap_tenths"]) == "" {
-		s.LoadCapTenths = 15
-	} else if v, err := validateInt("load_cap_tenths", m["load_cap_tenths"], 5, 100); err != nil {
-		return s, err
-	} else {
-		s.LoadCapTenths = v
-	}
-	if strings.TrimSpace(m["min_free_mem_gb"]) == "" {
-		s.MinFreeMemGB = 2
-	} else if v, err := validateInt("min_free_mem_gb", m["min_free_mem_gb"], 0, 10000); err != nil {
-		return s, err
-	} else {
-		s.MinFreeMemGB = v
-	}
 	if strings.TrimSpace(m["delegation_timeout_minutes"]) == "" {
 		s.DelegationTimeoutMinutes = 30
 	} else if v, err := validateInt("delegation_timeout_minutes", m["delegation_timeout_minutes"], 1, 10000); err != nil {

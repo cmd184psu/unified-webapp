@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/computer"
 	"cmd184psu/unified-webapp/internal/agentflow/dockervm"
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -122,6 +123,8 @@ type Deps struct {
 	// Tests pin it open so a busy laptop does not decide their outcome; the
 	// gate itself is tested through GateOpen.
 	LoadGate func(ctx context.Context) bool
+	// Meter measures the computer. Without one, only the disk space is known.
+	Meter *computer.Meter
 }
 
 // StagePayload is what a lane job carries: IDs only (TM2).

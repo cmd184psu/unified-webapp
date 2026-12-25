@@ -27,7 +27,6 @@ export interface PeerBoardNode {
       load_1m: number | null;
       memory_free_bytes: number | null;
       memory_total_bytes: number | null;
-      memory_method?: string;
       disk_free_bytes: number | null;
       disk_total_bytes: number | null;
       executing_stages: number | null;

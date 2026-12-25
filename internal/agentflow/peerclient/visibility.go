@@ -45,13 +45,14 @@ const VisibilityVersion = 1
 // HostCapacity is a host-wide point-in-time sample. Nil measurements are
 // unavailable; numeric zero is a successful reading.
 type HostCapacity struct {
-	SampledAt    int64    `json:"sampled_at"`
-	Cores        int      `json:"cores"`
-	Load1m       *float64 `json:"load_1m"`
-	MemoryFree   *uint64  `json:"memory_free_bytes"`
-	MemoryTotal  *uint64  `json:"memory_total_bytes"`
-	MemoryMethod string   `json:"memory_method,omitempty"`
-	DiskFree     *uint64  `json:"disk_free_bytes"`
-	DiskTotal    *uint64  `json:"disk_total_bytes"`
-	Executing    *int     `json:"executing_stages"`
+	SampledAt   int64    `json:"sampled_at"`
+	Cores       int      `json:"cores"`
+	Load1m      *float64 `json:"load_1m"`
+	MemoryFree  *uint64  `json:"memory_free_bytes"`
+	MemoryTotal *uint64  `json:"memory_total_bytes"`
+	Processors  *float64 `json:"processors_busy,omitempty"` // percent in use
+	DiskBusy    *float64 `json:"disk_busy,omitempty"`       // percent of the time that the disks were busy
+	DiskFree    *uint64  `json:"disk_free_bytes"`
+	DiskTotal   *uint64  `json:"disk_total_bytes"`
+	Executing   *int     `json:"executing_stages"`
 }

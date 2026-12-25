@@ -167,7 +167,7 @@ export function hostText(node: NodeView): string {
   if (!host) return '';
   const parts: string[] = [];
   if (typeof host.executing_stages === 'number') parts.push(counted(host.executing_stages, 'job'));
-  if (typeof host.load_1m === 'number' && host.cores > 0) parts.push(`${Math.round((host.load_1m / host.cores) * 100)}% busy`);
+  if (typeof host.processors_busy === 'number') parts.push(`processors ${Math.round(host.processors_busy)}% busy`);
   if (host.memory_free_bytes && host.memory_total_bytes) parts.push(`${gigabytes(host.memory_free_bytes)} of ${gigabytes(host.memory_total_bytes)} GB memory free`);
   return parts.join(', ');
 }

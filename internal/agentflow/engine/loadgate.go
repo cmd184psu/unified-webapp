@@ -4,20 +4,21 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
-	"os"
-	"os/exec"
-	"runtime"
-	"strconv"
-	"strings"
+	"fmt"
+	"log"
 	"sync"
 	"syscall"
 	"time"
+
+	"cmd184psu/unified-webapp/internal/agentflow/computer"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
-// busyComputer is what the pages say while the start gate is closed.
-const busyComputer = "The computer is busy with other work. AF starts the next step when it is calmer."
+// busyComputer is what the pages say while the start gate is closed; the reason follows it.
+const busyComputer = "AF starts the next step when this computer has room. "
 
 // errBusyComputer is a start that the gate refused. Nothing was started, and the next tick tries again.
 var errBusyComputer = errors.New("load gate closed")
@@ -25,165 +26,97 @@ var errBusyComputer = errors.New("load gate closed")
 // gateMemoryLasts is how long a refused start is shown. AF tries again far more often than that.
 const gateMemoryLasts = time.Minute
 
-// gateMemory remembers when the gate last kept something from starting.
+// gateMemory remembers when the gate last kept something from starting, and why.
 type gateMemory struct {
 	mu   sync.Mutex
 	shut time.Time
+	why  string
 }
 
-func (g *gateMemory) note(at time.Time, open bool) {
+func (g *gateMemory) note(at time.Time, why string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.shut = at
-	if open {
-		g.shut = time.Time{}
-	}
+	g.shut, g.why = at, why
 }
 
-func (g *gateMemory) shutLately(now time.Time) bool {
+// shutLately is why something was kept from starting a short while ago, "" when nothing was.
+func (g *gateMemory) shutLately(now time.Time) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return !g.shut.IsZero() && now.Sub(g.shut) < gateMemoryLasts
+	if now.Sub(g.shut) >= gateMemoryLasts {
+		return ""
+	}
+	return g.why
 }
 
-// GateMetrics is what the start gate reads about the machine right now.
-type GateMetrics struct {
-	// Load1m is the one-minute load average.
-	Load1m float64
-	// Cores is the number of CPUs the load is compared against.
-	Cores int
-	// FreeMemGB and FreeDiskGB are the free memory and the free space on the
-	// filesystem holding the data directory, in GiB.
-	FreeMemGB  float64
-	FreeDiskGB float64
+const gib = 1 << 30
+
+// whyBusy says which limit of the owner is reached, "" when none is. What could not be measured limits nothing.
+// Nothing that runs is stopped for it, except a check when memory gets short (guardMemory).
+func whyBusy(set store.Settings, use computer.Use, freeDiskGB float64) string {
+	if most := set.Tuned(store.TuneProcessors); use.Processors > float64(most) {
+		return fmt.Sprintf("%.0f%% of the processors are in use, and the limit is %d%%.", use.Processors, most)
+	}
+	if shortOfMemory(set, use, 0) {
+		return fmt.Sprintf("%.1f GB of memory are free, and %d GB stay free.", float64(use.MemoryFree)/gib, set.Tuned(store.TuneMemoryFree))
+	}
+	if most := set.Tuned(store.TuneDiskBusy); use.Disk > float64(most) {
+		return fmt.Sprintf("The disks are busy %.0f%% of the time, and the limit is %d%%.", use.Disk, most)
+	}
+	if freeDiskGB < float64(set.MinFreeSpaceGB) {
+		return fmt.Sprintf("%.0f GB of disk space are free, and %d GB stay free.", freeDiskGB, set.MinFreeSpaceGB)
+	}
+	return ""
 }
 
-// GateOpen reports whether a node with these settings and metrics may start a
-// new stage. A zero (or negative) limit means that limit is off, except for
-// the load cap, which falls back to 1.5x cores. Running stages are never
-// killed for load: a closed gate only defers the next start.
-func GateOpen(loadCapTenths, minFreeMemGB, minFreeSpaceGB int, m GateMetrics) bool {
-	cores := m.Cores
-	if cores < 1 {
-		cores = 1
-	}
-	capLoad := float64(loadCapTenths) / 10.0 * float64(cores)
-	if capLoad <= 0 {
-		capLoad = 1.5 * float64(cores)
-	}
-	if m.Load1m > capLoad {
-		return false
-	}
-	if minFreeMemGB > 0 && m.FreeMemGB < float64(minFreeMemGB) {
-		return false
-	}
-	if minFreeSpaceGB > 0 && m.FreeDiskGB < float64(minFreeSpaceGB) {
-		return false
-	}
-	return true
+// shortOfMemory says whether less memory is free than the owner keeps free, with extra bytes on top.
+func shortOfMemory(set store.Settings, use computer.Use, extra uint64) bool {
+	return use.MemoryTotal > 0 && use.MemoryFree < uint64(set.Tuned(store.TuneMemoryFree))*gib+extra
 }
 
-// LoadGateOK reports whether this node may start a new stage right now: the
-// 1-min load is below load_cap_tenths/10 * cores, free memory is above the
-// floor, and free disk is above min_free_space_gb. The same answer decides
-// "accepting" in /api/peer/status, so a peer sees the gate before it delegates.
-func (e *Engine) LoadGateOK(ctx context.Context) bool {
+// Busy says why this computer starts nothing new now, "" when it may. The same answer decides whether it takes work
+// from other nodes.
+func (e *Engine) Busy(ctx context.Context) string {
 	if e.deps.LoadGate != nil {
-		return e.deps.LoadGate(ctx)
+		if e.deps.LoadGate(ctx) {
+			return ""
+		}
+		return "It is busy with other work."
 	}
 	set, err := e.deps.Store.GetSettings(ctx)
 	if err != nil {
-		return true
+		return ""
 	}
-	return GateOpen(set.LoadCapTenths, set.MinFreeMemGB, set.MinFreeSpaceGB, e.GateMetrics())
+	return whyBusy(set, e.InUse(), freeDiskGB(cmp.Or(e.deps.DataDir, ".")))
 }
 
-// GateMetrics reads the machine's current load, memory and disk.
-func (e *Engine) GateMetrics() GateMetrics {
-	dir := e.deps.DataDir
-	if dir == "" {
-		dir = "."
-	}
-	return GateMetrics{
-		Load1m:     systemLoad1m(),
-		Cores:      runtime.NumCPU(),
-		FreeMemGB:  freeMemGB(),
-		FreeDiskGB: freeDiskGB(dir),
+// LoadGateOK says whether this computer may start something new now.
+func (e *Engine) LoadGateOK(ctx context.Context) bool { return e.Busy(ctx) == "" }
+
+// InUse is how much of this computer is in use now.
+func (e *Engine) InUse() computer.Use { return e.deps.Meter.Now() }
+
+// watchEvery is how often the computer is measured. Memory can run out within seconds.
+const watchEvery = 2 * time.Second
+
+// WatchComputer measures the computer until ctx ends, and keeps the memory free that the owner wants free.
+func (e *Engine) WatchComputer(ctx context.Context) {
+	for ctx.Err() == nil {
+		e.deps.Meter.Measure(ctx)
+		e.guardMemory(ctx)
+		_ = pauseFor(ctx, watchEvery)
 	}
 }
 
-// systemLoad1m reads the one-minute load average, or 0 when the platform does
-// not report one.
-func systemLoad1m() float64 {
-	if b, err := os.ReadFile("/proc/loadavg"); err == nil {
-		fields := strings.Fields(string(b))
-		if len(fields) > 0 {
-			if v, err := strconv.ParseFloat(fields[0], 64); err == nil {
-				return v
-			}
-		}
+// guardMemory stops the newest check when memory gets short. The check runs again once there is room.
+func (e *Engine) guardMemory(ctx context.Context) {
+	set, err := e.deps.Store.GetSettings(ctx)
+	if err != nil || !shortOfMemory(set, e.InUse(), 0) {
+		return
 	}
-	// macOS: sysctl -n vm.loadavg prints "{ 1.23 4.56 7.89 }".
-	out, err := exec.Command("sysctl", "-n", "vm.loadavg").Output()
-	if err != nil {
-		return 0
+	if what, ok := e.room.clearOne(); ok {
+		log.Printf("agentflow: memory is short (%.1f GB free): the check of %s waits until there is room again", float64(e.InUse().MemoryFree)/gib, what.Name)
 	}
-	fields := strings.Fields(strings.Trim(strings.TrimSpace(string(out)), "{} "))
-	if len(fields) == 0 {
-		return 0
-	}
-	v, _ := strconv.ParseFloat(fields[0], 64)
-	return v
-}
-
-// freeMemGB reports the memory the OS says is available, in GiB. The start
-// gate uses it as a floor: below it no new stage starts.
-func freeMemGB() float64 {
-	// Linux: MemAvailable in /proc/meminfo.
-	if b, err := os.ReadFile("/proc/meminfo"); err == nil {
-		for _, line := range strings.Split(string(b), "\n") {
-			if strings.HasPrefix(line, "MemAvailable:") {
-				fields := strings.Fields(line)
-				if len(fields) >= 2 {
-					if kb, err := strconv.ParseFloat(fields[1], 64); err == nil {
-						return kb / 1024 / 1024
-					}
-				}
-			}
-		}
-	}
-	// macOS: vm_stat page counts times the page size, which its first line
-	// names ("... (page size of 16384 bytes)").
-	out, err := exec.Command("vm_stat").Output()
-	if err != nil {
-		return 0
-	}
-	pageBytes := 4096.0
-	freePages := 0.0
-	for _, line := range strings.Split(string(out), "\n") {
-		if i := strings.Index(line, "page size of "); i >= 0 {
-			if f := strings.Fields(line[i+len("page size of "):]); len(f) > 0 {
-				if v, err := strconv.ParseFloat(f[0], 64); err == nil {
-					pageBytes = v
-				}
-			}
-		}
-		key, val, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		switch strings.TrimSpace(key) {
-		case "Pages free", "Pages inactive", "Pages speculative", "Pages purgeable":
-			n, err := strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(val), "."), 64)
-			if err == nil {
-				freePages += n
-			}
-		}
-	}
-	if freePages == 0 {
-		return 0
-	}
-	return freePages * pageBytes / 1024 / 1024 / 1024
 }
 
 func freeDiskGB(path string) float64 {

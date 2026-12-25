@@ -25,7 +25,7 @@ func checkingNodes(t *testing.T) (*transferNode, *transferNode, string) {
 	b.pair("mac", a, "fixture-outbound-B", "fixture-outbound-A")
 	b.sql("DELETE FROM projects WHERE slug='game'")
 	moveMust(t, b.api.deps.Store.UpdateSettings(t.Context(), "t", map[string]string{"copies_folder": t.TempDir(),
-		"load_cap_tenths": "100", "min_free_mem_gb": "1", "min_free_space_gb": "1"}))
+		"processors_most": "100", "min_free_space_gb": "1"}))
 	p := a.project("game")
 	p.BaseBranch = "dev"
 	moveMust(t, a.api.deps.Store.UpdateProject(t.Context(), "t", p))

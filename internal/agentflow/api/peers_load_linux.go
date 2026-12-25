@@ -17,15 +17,3 @@ func hostLoad(_ context.Context) *float64 {
 	}
 	return parseHostLoad(string(data))
 }
-
-func hostMemory(_ context.Context) (available, total *uint64, method string) {
-	data, err := os.ReadFile("/proc/meminfo")
-	if err != nil {
-		return nil, nil, ""
-	}
-	available, total = parseLinuxMemory(string(data))
-	if available != nil {
-		method = "kernel MemAvailable"
-	}
-	return available, total, method
-}

@@ -166,6 +166,7 @@ func TestAHomeMovesToAnotherNodeAndBack(t *testing.T) {
 	if there := decode[HomesView](t, mac.ok("GET", "/api/homes", nil, http.StatusOK)).Homes[1]; there.State != HomeAway || there.Node != "box" {
 		t.Errorf("mac shows home-2 as %s on %q", there.State, there.Node)
 	}
+	mac.api.clusterStep(t.Context(), true) // a node that was silent for a while is not asked
 	view := decode[HomesView](t, box.ok("GET", "/api/homes", nil, http.StatusOK))
 	if len(view.Homes) != 2 || view.Homes[1].State != HomeSignedOut || len(view.Homes[1].Seats) != 2 {
 		t.Errorf("on box the home waits for the owner's sign-in: %+v", view.Homes)

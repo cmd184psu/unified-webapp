@@ -231,7 +231,7 @@ export interface Home {
 /** NodeHost is how busy a computer is, as far as it is known. */
 export interface NodeHost {
   cores: number;
-  load_1m?: number | null;
+  processors_busy?: number | null;
   executing_stages?: number | null;
   memory_free_bytes?: number | null;
   memory_total_bytes?: number | null;
@@ -329,7 +329,7 @@ function effortPath(project: string, effort: number): string {
   return `/api/projects/${encodeURIComponent(project)}/efforts/${effort}`;
 }
 
-export type SettingKind = 'number' | 'time' | 'switch' | 'choice' | 'text' | 'long' | 'folders';
+export type SettingKind = 'number' | 'slider' | 'time' | 'switch' | 'choice' | 'text' | 'long' | 'folders';
 
 /** Setting is one row of the "All settings" page; values are text, the way they are stored. */
 export interface Setting {
@@ -343,7 +343,37 @@ export interface Setting {
   choices?: string[];
 }
 
+/** ComputerUse is what all programs together use of the computer. A share below 0 could not be measured. */
+export interface ComputerUse {
+  processors: number;
+  disk: number;
+  memory_free: number;
+  memory_total: number;
+}
+
+/** ComputerLimit is a limit of the owner's on what AF adds to that. */
+export interface ComputerLimit {
+  key: string;
+  label: string;
+  help: string;
+  unit: string;
+  min: number;
+  max: number;
+  default: number;
+  value: number;
+}
+
+export interface ComputerView {
+  in_use: ComputerUse;
+  limits: ComputerLimit[];
+  /** Which limit keeps AF from starting something now, empty when none does. */
+  busy: string;
+}
+
 export const workApi = {
+  computer(): Promise<ComputerView> {
+    return apiFetch('/api/computer', { quiet: true });
+  },
   /** firstView is the view of the build screen that the settings name. */
   async firstView(): Promise<string> {
     return (await apiFetch<{ build_view: string }>('/api/settings', { quiet: true })).build_view;

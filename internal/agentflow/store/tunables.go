@@ -15,6 +15,7 @@ type Tunable struct {
 	Default int    `json:"default"`
 	Min     int    `json:"min"`
 	Max     int    `json:"max"`
+	Unit    string `json:"unit,omitempty"` // of a limit on the computer's use, which the page shows as a slider
 }
 
 // Keys of the tunables, for Settings.Tuned.
@@ -29,6 +30,9 @@ const (
 	TuneCheckAgain  = "check_again"
 	TuneStepBack    = "check_step_back"
 	TuneTakeChecks  = "take_checks"
+	TuneProcessors  = "processors_most"
+	TuneMemoryFree  = "min_free_mem_gb"
+	TuneDiskBusy    = "disk_busy_most"
 )
 
 // Tunables lists them in the order the settings page shows them.
@@ -47,6 +51,12 @@ var Tunables = []Tunable{
 		Help: "The most lines the work reviewer sees of one cited place, in a file or in a program. The rest is left out."},
 	{Key: TuneOtherClaims, Group: groupWork, Label: "Research: claims of other notes", Default: 60, Min: 0, Max: 1000,
 		Help: "The work reviewer of a note also sees what the notes beside it say about the same source, so that two notes do not contradict each other. This many claims at most."},
+	{Key: TuneProcessors, Group: groupMac, Label: "Processors", Default: 75, Min: 5, Max: 100, Unit: "%",
+		Help: "AF starts nothing new while more than this much of the processors is in use, by all programs together."},
+	{Key: TuneMemoryFree, Group: groupMac, Label: "Memory that stays free", Default: 3, Min: 1, Max: 10000, Unit: "GB",
+		Help: "With less than this free, AF starts nothing new. It also stops one of its checks and repeats it later."},
+	{Key: TuneDiskBusy, Group: groupMac, Label: "Disk activity", Default: 60, Min: 5, Max: 100, Unit: "%",
+		Help: "AF starts nothing new while the disks are busy for more than this much of the time."},
 	{Key: TuneStepBack, Group: groupMac, Label: "How far checks step back", Default: 10, Min: 0, Max: 19,
 		Help: "A project's checks can take every processor. The higher this is, the more they give way to AF's pages and to your own programs. 0 lets them compete."},
 	{Key: TuneTakeChecks, Group: groupMac, Label: "Checks for other computers", Default: 2, Min: 0, Max: 64,
@@ -56,7 +66,22 @@ var Tunables = []Tunable{
 }
 
 func (t Tunable) info() SettingInfo {
-	return SettingInfo{Key: t.Key, Group: t.Group, Label: t.Label, Help: t.Help, Kind: KindNumber, Default: strconv.Itoa(t.Default)}
+	kind := KindNumber
+	if t.Unit != "" {
+		kind = KindSlider
+	}
+	return SettingInfo{Key: t.Key, Group: t.Group, Label: t.Label, Help: t.Help, Kind: kind, Default: strconv.Itoa(t.Default)}
+}
+
+// Sliders are the limits on how much of the computer AF may use.
+func Sliders() []Tunable {
+	var out []Tunable
+	for _, t := range Tunables {
+		if t.Unit != "" {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 func tunable(key string) (Tunable, bool) {

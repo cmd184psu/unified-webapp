@@ -48,7 +48,7 @@ test('a home says where it is on its way to', () => {
 
 test('a node says how busy it is', () => {
   eq(hostText(node({})), '');
-  eq(hostText(node({ host: { cores: 8, load_1m: 2, executing_stages: 3, memory_free_bytes: 64 * 2 ** 30, memory_total_bytes: 121 * 2 ** 30 } })), '3 jobs, 25% busy, 64 of 121 GB memory free');
+  eq(hostText(node({ host: { cores: 8, processors_busy: 25.2, executing_stages: 3, memory_free_bytes: 64 * 2 ** 30, memory_total_bytes: 121 * 2 ** 30 } })), '3 jobs, processors 25% busy, 64 of 121 GB memory free');
 });
 
 void run('nodespage');

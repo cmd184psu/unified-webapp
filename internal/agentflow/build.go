@@ -20,6 +20,7 @@ import (
 
 	"cmd184psu/unified-webapp/internal/agentflow/api"
 	"cmd184psu/unified-webapp/internal/agentflow/botchat"
+	"cmd184psu/unified-webapp/internal/agentflow/computer"
 	"cmd184psu/unified-webapp/internal/agentflow/dockervm"
 	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
@@ -161,6 +162,7 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 	eng, err := engine.New(engine.Deps{
 		Store:                          st,
 		Host:                           host,
+		Meter:                          computer.NewMeter(),
 		Runner:                         rn,
 		DataDir:                        dataDir,
 		FreezeConfig:                   freezeConfig,
@@ -267,6 +269,11 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		defer close(notifyDone)
 		needWatcher(a, st).Run(capCtx)
 	}()
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		eng.WatchComputer(capCtx)
+	}()
 	// Paired nodes keep each other current: live status is polled here.
 	peerDone := make(chan struct{})
 	go func() {
@@ -300,6 +307,7 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		eng.Close()
 		<-relayDone
 		<-notifyDone
+		<-watchDone
 		<-peerDone
 		<-clusterDone
 		<-reconcileDone

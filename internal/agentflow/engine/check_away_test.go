@@ -102,7 +102,7 @@ func TestAWaitingCheckGoesWhereRoomComesFirst(t *testing.T) {
 	run, c, cfg := unfinishedWork(t)
 	ctx, e := t.Context(), run.eng
 	other := e.room.place("proj", "other")
-	if err := other.Enter(ctx); err != nil {
+	if _, err := other.Enter(ctx); err != nil {
 		t.Fatal(err)
 	}
 	defer other.Leave()
@@ -118,12 +118,12 @@ func TestNoMoreChecksRunHereThanAllowed(t *testing.T) {
 	run, _, _ := unfinishedWork(t)
 	e := run.eng
 	first, second := e.room.place("proj", "first"), e.room.place("proj", "second")
-	if err := first.Enter(t.Context()); err != nil {
+	if _, err := first.Enter(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	guest := e.room.place("proj", "guest")
 	guest.what.For = "mac"
-	if err := guest.Enter(t.Context()); err != nil {
+	if _, err := guest.Enter(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.RunningChecks(); len(got) != 2 || got[0].Name != "first" || got[1].For != "mac" || got[1].Since == 0 {
@@ -132,11 +132,11 @@ func TestNoMoreChecksRunHereThanAllowed(t *testing.T) {
 	guest.Leave()
 	short, stop := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer stop()
-	if err := second.Enter(short); err == nil || e.room.free(t.Context()) {
+	if _, err := second.Enter(short); err == nil || e.room.free(t.Context()) {
 		t.Errorf("a second check found room where one is allowed (%v)", err)
 	}
 	first.Leave()
-	if err := second.Enter(t.Context()); err != nil || e.room.free(t.Context()) {
+	if _, err := second.Enter(t.Context()); err != nil || e.room.free(t.Context()) {
 		t.Errorf("the room was not given back: %v", err)
 	}
 }

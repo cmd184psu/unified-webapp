@@ -9,33 +9,34 @@ import (
 	"testing"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/computer"
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
-func TestGateOpen(t *testing.T) {
+func TestTheOwnersLimits(t *testing.T) {
+	calm := computer.Use{Processors: 20, Disk: 5, MemoryFree: 8 * gib, MemoryTotal: 24 * gib}
 	cases := []struct {
-		name  string
-		cap   int
-		mem   int
-		disk  int
-		m     GateMetrics
-		opens bool
+		name   string
+		change func(*computer.Use)
+		disk   float64
+		says   string
 	}{
-		{"idle", 15, 2, 20, GateMetrics{Load1m: 1, Cores: 8, FreeMemGB: 8, FreeDiskGB: 100}, true},
-		{"load over 1.5x cores", 15, 2, 20, GateMetrics{Load1m: 12.1, Cores: 8, FreeMemGB: 8, FreeDiskGB: 100}, false},
-		{"load at the cap", 15, 2, 20, GateMetrics{Load1m: 12, Cores: 8, FreeMemGB: 8, FreeDiskGB: 100}, true},
-		{"custom cap", 20, 2, 20, GateMetrics{Load1m: 15, Cores: 8, FreeMemGB: 8, FreeDiskGB: 100}, true},
-		{"memory floor", 15, 4, 20, GateMetrics{Load1m: 1, Cores: 8, FreeMemGB: 3.9, FreeDiskGB: 100}, false},
-		{"disk floor", 15, 2, 20, GateMetrics{Load1m: 1, Cores: 8, FreeMemGB: 8, FreeDiskGB: 19}, false},
-		{"zero limits off", 0, 0, 0, GateMetrics{Load1m: 1, Cores: 8, FreeMemGB: 0.1, FreeDiskGB: 0.1}, true},
-		{"zero cap falls back to 1.5x", 0, 0, 0, GateMetrics{Load1m: 13, Cores: 8, FreeMemGB: 8, FreeDiskGB: 100}, false},
+		{"calm", func(*computer.Use) {}, 100, ""},
+		{"processors at the limit", func(u *computer.Use) { u.Processors = 75 }, 100, ""},
+		{"processors", func(u *computer.Use) { u.Processors = 82.4 }, 100, "82% of the processors are in use, and the limit is 75%."},
+		{"memory", func(u *computer.Use) { u.MemoryFree = 3*gib - 1 }, 100, "3.0 GB of memory are free, and 3 GB stay free."},
+		{"disk", func(u *computer.Use) { u.Disk = 90 }, 100, "The disks are busy 90% of the time, and the limit is 60%."},
+		{"disk space", func(*computer.Use) {}, 19, "19 GB of disk space are free, and 20 GB stay free."},
+		{"nothing could be measured", func(u *computer.Use) { *u = (*computer.Meter)(nil).Now() }, 100, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := GateOpen(c.cap, c.mem, c.disk, c.m); got != c.opens {
-				t.Fatalf("GateOpen = %v, want %v", got, c.opens)
+			use := calm
+			c.change(&use)
+			if got := whyBusy(store.Settings{MinFreeSpaceGB: 20}, use, c.disk); got != c.says {
+				t.Fatalf("says %q, want %q", got, c.says)
 			}
 		})
 	}
@@ -69,28 +70,25 @@ func TestLoadGateReadsTheSettings(t *testing.T) {
 	h := newHarness(t)
 	h.tweak = func(d *Deps) {
 		d.LoadGate = nil // the real gate
+		d.Meter = computer.NewMeter()
 	}
 	h.start()
 	defer h.closeAll()
 	ctx := context.Background()
-	// Generous limits open the gate on any machine this test runs on; a memory
-	// floor far above the host must close it, which proves the settings are
-	// read rather than hardcoded.
-	if err := h.st.UpdateSettings(ctx, "tester", map[string]string{
-		"load_cap_tenths":   "100",
-		"min_free_mem_gb":   "1",
-		"min_free_space_gb": "1",
-	}); err != nil {
+	h.eng.deps.Meter.Set(computer.Use{Processors: 50, Disk: 5, MemoryFree: 8 * gib, MemoryTotal: 24 * gib})
+	if err := h.st.UpdateSettings(ctx, "tester", map[string]string{"min_free_space_gb": "1"}); err != nil {
 		t.Fatal(err)
 	}
-	if !h.eng.LoadGateOK(ctx) {
-		t.Fatalf("gate closed with generous limits: %+v", h.eng.GateMetrics())
+	if why := h.eng.Busy(ctx); why != "" {
+		t.Fatalf("a calm computer is busy: %s", why)
 	}
-	if err := h.st.UpdateSettings(ctx, "tester", map[string]string{"min_free_mem_gb": "10000"}); err != nil {
-		t.Fatal(err)
+	for key, value := range map[string]string{"processors_most": "40", "min_free_mem_gb": "9", "disk_busy_most": "5"} {
+		if err := h.st.UpdateSettings(ctx, "tester", map[string]string{key: value}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if h.eng.LoadGateOK(ctx) {
-		t.Fatalf("gate open with a 10000 GiB memory floor: %+v", h.eng.GateMetrics())
+		t.Fatal("the limits of the owner are not read")
 	}
 }
 
@@ -117,7 +115,7 @@ func TestABusyComputerIsNamedWhileNothingStarts(t *testing.T) {
 	f.plan()
 	waitFor(t, "the page to name the busy computer", func() bool {
 		v, err := f.eng.BuildView(ctx, f.slug, f.effort)
-		return err == nil && v.Waiting == busyComputer
+		return err == nil && v.Waiting == busyComputer+"It is busy with other work."
 	})
 	gate.open.Store(true)
 	if err := f.eng.AdvancePlans(ctx); err != nil { // what the next tick does
@@ -130,15 +128,15 @@ func TestABusyComputerIsNamedWhileNothingStarts(t *testing.T) {
 func TestABuildNamesTheBusyComputer(t *testing.T) {
 	now := time.Now()
 	var g gateMemory
-	if g.shutLately(now) {
+	if g.shutLately(now) != "" {
 		t.Error("a gate that never refused is not shut")
 	}
-	g.note(now, false)
-	if !g.shutLately(now.Add(gateMemoryLasts/2)) || g.shutLately(now.Add(2*gateMemoryLasts)) {
+	g.note(now, "busy")
+	if g.shutLately(now.Add(gateMemoryLasts/2)) != "busy" || g.shutLately(now.Add(2*gateMemoryLasts)) != "" {
 		t.Error("a refusal counts for a short while only")
 	}
-	g.note(now, true)
-	if g.shutLately(now) {
+	g.note(now, "")
+	if g.shutLately(now) != "" {
 		t.Error("the gate opened since")
 	}
 }

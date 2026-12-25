@@ -46,7 +46,7 @@ function hostCapacity(node: PeerBoardNode): HTMLElement {
   return h('div', { attrs: { 'data-role': 'host-capacity' } },
     h('p', { class: 'field-hint', text: `Capacity sampled ${new Date(sample.sampled_at).toLocaleString()}${node.stale ? ' · stale' : ''}` }),
     h('p', { text: `1-minute load ${load == null ? 'unknown' : load.toFixed(2)} · ${cpu}${relative}` }),
-    h('p', { text: `Memory ${headroom(sample.memory_free_bytes, sample.memory_total_bytes)}${sample.memory_method ? ` · ${sample.memory_method}` : ''}` }),
+    h('p', { text: `Memory ${headroom(sample.memory_free_bytes, sample.memory_total_bytes)}` }),
     h('p', { text: `Data disk ${headroom(sample.disk_free_bytes, sample.disk_total_bytes)}` }),
     h('p', { text: `Executing stages ${sample.executing_stages ?? 'unknown'}` }));
 }

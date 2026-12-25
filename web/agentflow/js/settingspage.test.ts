@@ -3,7 +3,8 @@ import { test, run, eq, ok, installFakeDom, FakeEl, asEl, byAttr, byField, butto
 import { SettingsPage } from './settingspage';
 import { PeersPanel, type PeerCalls } from './peerspanel';
 import { ServicePanel, type ServiceCalls } from './servicepanel';
-import type { Setting } from './workapi';
+import { nowText } from './limitspanel';
+import type { ComputerLimit, ComputerView, Setting } from './workapi';
 
 installFakeDom();
 (document as unknown as { body: FakeEl }).body = new FakeEl('BODY');
@@ -23,6 +24,7 @@ let settings: Setting[] = [];
 
 function fakeFetch(path: string, init: { method?: string; body?: string }): Promise<unknown> {
   if (path === '/api/settings/all') return answer(200, { settings });
+  if (path === '/api/computer') return answer(200, computer);
   if (init.method !== 'PUT') return answer(200, { peers: [], active: false, open_stages: 0, status: 'ok' });
   if (refuse) return answer(400, { error: refuse });
   const body = JSON.parse(init.body ?? '{}') as Record<string, unknown>;
@@ -31,6 +33,13 @@ function fakeFetch(path: string, init: { method?: string; body?: string }): Prom
   return answer(200, {});
 }
 (globalThis as unknown as { fetch: unknown }).fetch = fakeFetch;
+
+const limit = (key: string, unit: string, value: number, max: number): ComputerLimit => ({ key, label: key, help: '', unit, min: 5, max, default: 75, value });
+const computer: ComputerView = {
+  in_use: { processors: 23.4, disk: -1, memory_free: 6.1 * 2 ** 30, memory_total: 24 * 2 ** 30 },
+  limits: [],
+  busy: '',
+};
 
 function answer(status: number, body: unknown): Promise<unknown> {
   return Promise.resolve({ ok: status === 200, status, statusText: '', json: () => Promise.resolve(body) });
@@ -167,6 +176,25 @@ test('the service part holds with a reason, restarts and takes a restart back, c
   await panel.press('service-opencode');
   eq(asked.filter((a) => a !== 'opencode false'), ['hold changing a cable', 'restart false', 'stay', 'clear', 'opencode true']);
   eq(await panel.press('default'), false, 'other buttons belong to the page');
+});
+
+test('a slider shows its limit and what is in use, and is saved when it is let go', async () => {
+  computer.limits = [limit('processors_most', '%', 75, 100), limit('min_free_mem_gb', 'GB', 3, 24)];
+  const { page, host } = await shown([setting({ key: 'processors_most', kind: 'slider', value: '75', default: '75' })]);
+  const rows = findAll(host, (el) => el.className === 'setting' && el.textContent.includes('processors_most'));
+  eq(rows.length, 1);
+  ok(rows[0].textContent.includes('75 %'), 'the limit');
+  ok(rows[0].textContent.includes('In use now: 23 %'), 'what is in use');
+  await change(page, byAttr(host, 'data-keep', 'processors_most')[0], '40');
+  eq(sent, [{ processors_most: '40' }]);
+  page.dispose();
+  computer.limits = [];
+});
+
+test('what is in use is said in its own words, also when it is not known', () => {
+  eq(nowText('min_free_mem_gb', computer.in_use), 'Free now: 6.1 of 24 GB');
+  eq(nowText('disk_busy_most', computer.in_use), 'Not measured yet');
+  eq(nowText('disk_busy_most', { ...computer.in_use, disk: 2.6 }), 'Busy now: 3 %');
 });
 
 void run('agentflow-settingspage');

@@ -56,9 +56,10 @@ type FeedbackConfig struct {
 	Room Room
 }
 
-// Room limits how many checks run at once on a computer.
+// Room limits how many checks run at once on a computer. Enter waits for a place; the context it returns ends when
+// the check has to give its place back, and then it is repeated.
 type Room interface {
-	Enter(ctx context.Context) error
+	Enter(ctx context.Context) (context.Context, error)
 	Leave()
 }
 
@@ -86,15 +87,28 @@ func (r CommandResult) Failed() bool { return r.TimedOut || r.ExitCode != 0 }
 // filled. A command that exits non-zero is a result, not an error; an error
 // means a command could not be run at all or ctx was cancelled.
 func RunFeedback(ctx context.Context, cfg FeedbackConfig, cmds []Argv) ([]CommandResult, error) {
+	if cfg.Room == nil {
+		return runFeedback(ctx, cfg, cmds)
+	}
+	for {
+		inRoom, err := cfg.Room.Enter(ctx)
+		if err != nil {
+			return nil, err
+		}
+		results, err := runFeedback(inRoom, cfg, cmds)
+		hadToLeave := inRoom.Err() != nil && ctx.Err() == nil
+		cfg.Room.Leave()
+		if !hadToLeave || err == nil {
+			return results, err
+		}
+	}
+}
+
+// runFeedback runs the commands once.
+func runFeedback(ctx context.Context, cfg FeedbackConfig, cmds []Argv) ([]CommandResult, error) {
 	timeout := cfg.Timeout
 	if timeout <= 0 {
 		timeout = DefaultTimeout
-	}
-	if cfg.Room != nil {
-		if err := cfg.Room.Enter(ctx); err != nil {
-			return nil, err
-		}
-		defer cfg.Room.Leave()
 	}
 	module := modulePath(cfg.Spec.Worktree)
 	results := make([]CommandResult, len(cmds))
