@@ -449,9 +449,7 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 			rc.Progress(-1, st.Role+": "+ev.Type)
 		},
 	}
-	if readsOnly(st.Role) {
-		req.CommandLimit, req.CommandHint = time.Duration(set.Tuned(store.TuneReaderRun))*time.Minute, checksRanAlready
-	}
+	limitReader(&req, set)
 	if file := e.fileGuard(st.ID); readsOnly(st.Role) && d.Git != nil {
 		if _, err := os.Stat(file); err == nil {
 			req.Damaged = func(ctx context.Context) []string {

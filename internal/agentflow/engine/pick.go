@@ -51,7 +51,7 @@ func pickWorker(v *view, p store.Project, cands []store.Candidate, avoid map[str
 			reasons = append(reasons, fmt.Sprintf("model %s (tier %d) is not stronger than the tier-%d model that failed this task twice", c.Model, effectiveTier(v.snap, c.Backend, c.Model), maxTier+1))
 			continue
 		}
-		if _, why := reviewerFor(v, p, Pick{Backend: c.Backend, Model: c.Model}, false); why != "" {
+		if _, why := reviewerFor(v, p, v.candidates("reviewer", p.Slug), Pick{Backend: c.Backend, Model: c.Model}, false); why != "" {
 			return Pick{}, why
 		}
 		return Pick{Backend: c.Backend, Model: c.Model}, ""

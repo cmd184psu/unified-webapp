@@ -270,13 +270,13 @@ func (e *Engine) askAnotherReviewer(ctx context.Context, c *chain, last model.St
 		// The worker's own family is NOT excluded on its own (H2): it may be
 		// the only second family available, and reviewerFor already keeps the
 		// worker's own model out.
-		for _, cand := range v.candidates("reviewer", c.proj.Slug) {
+		for _, cand := range v.reviewers(c.proj, c.task) {
 			if reviewerFamilies[families.Of(cand.Backend, cand.Model)] {
 				v.panelAvoid[cand.Model] = true
 			}
 		}
 	}
-	if _, why := reviewerFor(v, c.proj, c.writer(), false); why != "" {
+	if _, why := reviewerFor(v, c.proj, v.reviewers(c.proj, c.task), c.writer(), false); why != "" {
 		if risky {
 			// only one family can serve: do not let the single pass stand.
 			// Say what a person has to do: a second distinct family is
@@ -286,7 +286,7 @@ func (e *Engine) askAnotherReviewer(ctx context.Context, c *chain, last model.St
 		}
 		return false, nil // no other reviewer model could serve: the panel is as wide as the pool
 	}
-	pk, why := reviewerFor(v, c.proj, c.writer(), true)
+	pk, why := reviewerFor(v, c.proj, v.reviewers(c.proj, c.task), c.writer(), true)
 	if why != "" {
 		if risky {
 			why = "risky task: a reviewer from a second model family is required (risky_review_panel=" + strconv.Itoa(panel) + "); " + why

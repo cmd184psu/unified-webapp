@@ -47,6 +47,9 @@ func (f *farSeat) write(ctx context.Context, step AwayStep, heard func()) (AwayW
 	if f.fault != nil {
 		return AwayWork{}, f.fault
 	}
+	if step.Role == "reviewer" {
+		return AwayWork{Final: reviewPass}, nil
+	}
 	git, proj := f.run.eng.deps.Git, f.run.slug
 	folder, err := git.ReadingCopy(ctx, f.run.repo, proj, "step-"+step.ID, step.Commit)
 	if err != nil {
@@ -80,6 +83,23 @@ func withFarSeat(t *testing.T) (*chainRun, *farSeat) {
 	return run, far
 }
 
+// addLocalFiles gives the project a folder that is not in git.
+func addLocalFiles(t *testing.T, run *chainRun) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(run.repo, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(run.repo, "assets", "licensed.dat"), "licensed\n")
+	proj, err := run.st.GetProject(t.Context(), run.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj.LocalFiles = []string{"assets"}
+	if err := run.st.UpdateProject(t.Context(), "t", proj); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A task goes to the free seat of another node once the seats here are taken. Its work arrives in the task's folder,
 // and the review and the merge happen here.
 func TestATaskIsWrittenOnAnotherNode(t *testing.T) {
@@ -105,6 +125,30 @@ func TestATaskIsWrittenOnAnotherNode(t *testing.T) {
 	}
 	if left := gitT(t, run.repo, "for-each-ref", "refs/agentflow/aside"); strings.Contains(left, far.steps[0].Commit) {
 		t.Errorf("the commit that was sent is left behind: %s", left)
+	}
+}
+
+// A free seat of another node also reviews. It is told that the checks ran where the project's files are, because a
+// review that counts their absence as a fault would send good work back.
+func TestATaskIsReviewedOnAnotherNode(t *testing.T) {
+	run, far := withFarSeat(t)
+	ctx := t.Context()
+	addLocalFiles(t, run)
+	run.candidates("global", "", "worker", "gpu/m2")
+	run.candidates("global", "", "reviewer", "fb/freebuff")
+	run.eng.lent.take("fb", SeatJob{For: "box"})
+	run.fake.Script("worker", runner.Step{Reply: workerOK, Edit: writeWork})
+	run.run()
+	waitUntil(t, "the task to be merged", func() bool {
+		ef, err := run.st.GetEffort(ctx, run.effort)
+		return err == nil && ef.Status == model.EffortComplete
+	})
+	steps := far.asked()
+	if len(steps) != 1 || steps[0].Role != "reviewer" {
+		t.Fatalf("the other node was asked for %+v", steps)
+	}
+	if !strings.Contains(steps[0].Prompt, missingFiles+"assets") || strings.Contains(steps[0].Prompt, "name in your report") {
+		t.Errorf("the reviewer is not told how to judge without the files: %s", steps[0].Prompt)
 	}
 }
 
@@ -174,20 +218,7 @@ func namesBackend(cands []store.Candidate, name string) bool {
 func TestLocalFilesStayHereWhenATaskIsLent(t *testing.T) {
 	run, far := withFarSeat(t)
 	ctx := t.Context()
-	if err := os.MkdirAll(filepath.Join(run.repo, "assets"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(run.repo, "assets", "licensed.dat"), []byte("licensed\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	proj, err := run.st.GetProject(ctx, run.slug)
-	if err != nil {
-		t.Fatal(err)
-	}
-	proj.LocalFiles = []string{"assets"}
-	if err := run.st.UpdateProject(ctx, "t", proj); err != nil {
-		t.Fatal(err)
-	}
+	addLocalFiles(t, run)
 	far.hold = make(chan struct{})
 	run.eng.lent.take("fb", SeatJob{For: "box"})
 	run.fake.Script("reviewer", runner.Step{Reply: reviewPass})
@@ -353,4 +384,35 @@ func TestASeatHereWritesForAnotherNode(t *testing.T) {
 	if err := e.DropWork(ctx, run.slug, got.work.Commit); err != nil || gitT(t, run.repo, "for-each-ref", "refs/agentflow/aside") != "" {
 		t.Errorf("the commit is left behind: %v", err)
 	}
+}
+
+// A seat here reviews for another node. What it leaves in the folder is thrown away: a review changes no files.
+func TestASeatHereReviewsForAnotherNode(t *testing.T) {
+	seats := newFakeSeats()
+	run := newSeatChain(t, seats, nil)
+	ctx := t.Context()
+	head, err := run.eng.deps.Git.Head(ctx, run.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan AwayWork, 1)
+	go lendForReview(t, run.eng, AwayStep{ID: "7-abc", Project: run.slug, Commit: head.Commit, Seat: "fb", Model: "freebuff", Role: "reviewer", Prompt: "Judge.", Task: "T9", For: "mac"}, done)
+	waitUntil(t, "the seat to get the step", func() bool { return seats.callCount() == 1 })
+	call := seats.lastCall()
+	if call.CommandLimit <= 0 || call.CommandHint == "" {
+		t.Errorf("the reviewer's commands have no limit: %v, %q", call.CommandLimit, call.CommandHint)
+	}
+	writeFile(t, filepath.Join(call.Workdir, "notes.txt"), "mine\n")
+	seats.ch(call.Job.Stage) <- reviewPass
+	if work := <-done; work.Final != reviewPass || work.Commit != "" {
+		t.Errorf("%+v", work)
+	}
+}
+
+func lendForReview(t *testing.T, e *Engine, step AwayStep, done chan<- AwayWork) {
+	work, err := e.WorkForAnother(t.Context(), step)
+	if err != nil {
+		t.Errorf("the review: %v", err)
+	}
+	done <- work
 }

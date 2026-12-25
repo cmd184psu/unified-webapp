@@ -11,17 +11,18 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
-// A free seat of another node also writes tasks of the builds here (M39). The task's folder goes there as a commit
-// with the prompt. The answer comes back with a commit, which is laid into the task's folder. Everything else about
-// the task stays here.
+// A free seat of another node also writes and reviews tasks of the builds here (M39). The task's folder goes there as
+// a commit with the prompt. The answer comes back, with a commit when files were written, which is laid into the
+// task's folder. Everything else about the task stays here.
 
-// AwayStep is the writing of one task by a seat of another node.
+// AwayStep is the writing or the review of one task by a seat of another node.
 type AwayStep struct {
 	ID      string `json:"id"` // the same when this node asks again after a restart
 	Project string `json:"project"`
@@ -44,18 +45,27 @@ type AwayWork struct {
 	Commit string `json:"commit,omitempty"` // holds the folder afterwards; empty when nothing changed
 }
 
-// missingFiles begins what a seat of another node is told about the project's files that are not in git.
-const missingFiles = "These files of the project are not on the computer you work on: "
+// missingFiles begins what a seat of another node is told about the project's files that are not in git. The two that
+// follow end it, for a writer and for a reviewer.
+const (
+	missingFiles = "These files of the project are not on the computer you work on: "
+
+	writeWithoutFiles = ". A test that needs them fails here or is skipped, and that is expected. Leave such a test as it is, do not search for the files or make up new ones, " +
+		"and name in your report the tests that you could not run. They run afterwards on the computer that has the files.\n"
+	judgeWithoutFiles = ". The checks have run on the computer that has them, and the report above holds the results. Do not search for the files, and do not count their absence as a fault.\n"
+)
 
 // awayPrompt is a step's prompt for a seat of another node.
-func awayPrompt(prompt, folder string, p store.Project) string {
+func awayPrompt(prompt, folder, role string, p store.Project) string {
 	prompt = strings.ReplaceAll(prompt, folder, folderMark)
 	if len(p.LocalFiles) == 0 {
 		return prompt
 	}
-	return prompt + "\n\n" + missingFiles + strings.Join(p.LocalFiles, ", ") +
-		". A test that needs them fails here or is skipped, and that is expected. Leave such a test as it is, do not search for the files or make up new ones, " +
-		"and name in your report the tests that you could not run. They run afterwards on the computer that has the files.\n"
+	advice := writeWithoutFiles
+	if readsOnly(role) {
+		advice = judgeWithoutFiles
+	}
+	return prompt + "\n\n" + missingFiles + strings.Join(p.LocalFiles, ", ") + advice
 }
 
 // folderMark stands for the task's folder in a prompt that travels: the folder has another name on every node.
@@ -92,17 +102,27 @@ func (v *view) shutHere() {
 	}
 }
 
-// writers are the candidates to write a task: the role's own, and when it uses the seat pool also the free seats of
-// other nodes, right after the pool's seats here (M39). Work that needs this computer stays here.
+// writers are the candidates to write a task.
 func (v *view) writers(p store.Project, t model.Task) []store.Candidate {
-	own, sources := v.candidates("worker", p.Slug), v.snap.ProjectSources("worker", p.Slug)
+	return v.withSeatsElsewhere("worker", p, t)
+}
+
+// reviewers are the candidates to review a task.
+func (v *view) reviewers(p store.Project, t model.Task) []store.Candidate {
+	return v.withSeatsElsewhere("reviewer", p, t)
+}
+
+// withSeatsElsewhere are a role's own candidates for a task, and when the role uses the seat pool also the free seats
+// of other nodes, right after the pool's seats here (M39). Work that needs this computer stays here.
+func (v *view) withSeatsElsewhere(role string, p store.Project, t model.Task) []store.Candidate {
+	own, sources := v.candidates(role, p.Slug), v.snap.ProjectSources(role, p.Slug)
 	if needsThisComputer(p, t) || !slices.Contains(sources, store.SeatPool) {
 		return own
 	}
 	var away []store.Candidate
 	for _, b := range v.snap.Backends {
 		if v.elsewhere[b.Name] != "" && len(b.Models) > 0 {
-			away = append(away, store.Candidate{Role: "worker", Backend: b.Name, Model: b.Models[0].Model})
+			away = append(away, store.Candidate{Role: role, Backend: b.Name, Model: b.Models[0].Model})
 		}
 	}
 	return slices.Insert(own, v.endOfPool(sources, own), away...)
@@ -181,7 +201,7 @@ func (e *Engine) workAway(ctx context.Context, req runner.Request) (runner.Resul
 	defer e.deps.Git.DropAside(home, proj.RepoPath, commit)
 	step := AwayStep{
 		ID: awayID(req, prompt), Project: proj.Slug, Commit: commit, Seat: req.Backend.Name, Model: req.Model, Family: req.Family,
-		Role: req.Role, Answer: req.Answer, Prompt: awayPrompt(string(prompt), req.Workdir, proj),
+		Role: req.Role, Answer: req.Answer, Prompt: awayPrompt(string(prompt), req.Workdir, req.Role, proj),
 		Effort: req.Job.Effort, Task: req.Job.Task, Name: e.stepName(ctx, req.Job),
 	}
 	note := filepath.Join(req.StageDir, awayFile)
@@ -278,11 +298,11 @@ func (e *Engine) WorkForAnother(ctx context.Context, step AwayStep) (AwayWork, e
 	if err != nil {
 		return AwayWork{}, err
 	}
-	commit, err := e.deps.Git.CommitAside(ctx, proj.RepoPath, tree.Path)
-	if err != nil {
-		return AwayWork{}, err
+	work := AwayWork{Final: strings.ReplaceAll(res.Final, tree.Path, folderMark)}
+	if !readsOnly(step.Role) {
+		work.Commit, err = e.deps.Git.CommitAside(ctx, proj.RepoPath, tree.Path)
 	}
-	return AwayWork{Final: strings.ReplaceAll(res.Final, tree.Path, folderMark), Commit: commit}, nil
+	return work, err
 }
 
 // DropWork lets the commit of a finished step go, once the other node has it.
@@ -310,6 +330,13 @@ func (e *Engine) lendSeat(ctx context.Context, step AwayStep, name string) (int6
 	return e.openCallNumber(name), nil
 }
 
+// limitReader bounds how long a command of a role that only reads may take.
+func limitReader(req *runner.Request, set store.Settings) {
+	if readsOnly(req.Role) {
+		req.CommandLimit, req.CommandHint = time.Duration(set.Tuned(store.TuneReaderRun))*time.Minute, checksRanAlready
+	}
+}
+
 // lentRequest is the call that does another node's step in a folder of this one.
 func (e *Engine) lentRequest(ctx context.Context, proj store.Project, step AwayStep, folder string, number int64) (runner.Request, error) {
 	b, err := e.deps.Store.GetBackend(ctx, step.Seat)
@@ -329,10 +356,12 @@ func (e *Engine) lentRequest(ctx context.Context, proj store.Project, step AwayS
 		return runner.Request{}, err
 	}
 	be := runner.Backend{Name: b.Name, Host: b.Host, APIType: b.APIType, CLIPath: b.CLIPath, Slots: b.Slots}
-	return runner.Request{
+	req := runner.Request{
 		Role: step.Role, Answer: step.Answer, Backend: be, Model: step.Model, Family: step.Family, Workdir: folder, StageDir: dir,
 		PromptPath: prompt, Message: promptMessage, Budget: roleTimeout(set, step.Role),
 		Job:     runner.Job{Project: step.Project, Effort: step.Effort, Stage: number, Task: step.Task},
 		OnEvent: func(runner.Event) { e.lent.beat(step.Seat, e.deps.Clock().UnixMilli()) },
-	}, nil
+	}
+	limitReader(&req, set)
+	return req, nil
 }

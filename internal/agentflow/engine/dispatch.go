@@ -156,7 +156,7 @@ type view struct {
 	// hold is set while the whole service is held (AF-10): no project starts a
 	// new stage, though the running ones finish.
 	hold bool
-	// elsewhere are the free seats of other nodes, each with its node (M39). They only write tasks.
+	// elsewhere are the free seats of other nodes, each with its node (M39). They write and review tasks.
 	elsewhere map[string]string
 	// shut is set while this computer has no room: only the seats elsewhere get work.
 	shut bool

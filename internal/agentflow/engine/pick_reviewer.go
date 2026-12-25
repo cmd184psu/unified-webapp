@@ -29,24 +29,24 @@ func (e *Engine) pickTaskReviewer(ctx context.Context, t model.Task, p store.Pro
 	if err != nil {
 		return Pick{}, "", err
 	}
-	pk, reason := reviewerFor(v, p, writer, true)
+	pk, reason := reviewerFor(v, p, v.reviewers(p, t), writer, true)
 	if reason != "" {
 		return Pick{}, reason, e.setWaiting(ctx, t, reason)
 	}
 	return pk, "", nil
 }
 
-// reviewerFor walks the reviewer candidates. needSlot false only asks whether some reviewer could ever be
+// reviewerFor walks the given reviewer candidates. needSlot false only asks whether some reviewer could ever be
 // picked, ignoring free slots (the work stage has not used its slot yet, and a slot is a transient condition).
 //
 // When a reviewer of another family exists but has no free slot, the stage waits for it rather than settling
 // for the weaker check. A reviewer no weaker than the writer is wanted, but when the pool has none the task
 // would wait for ever for a model that is never coming: a weaker one reviews instead (H28).
-func reviewerFor(v *view, p store.Project, writer Pick, needSlot bool) (Pick, string) {
+func reviewerFor(v *view, p store.Project, candidates []store.Candidate, writer Pick, needSlot bool) (Pick, string) {
 	if writer.Backend == "" && writer.Model != "" {
 		writer.Backend = backendServing(v, writer.Model)
 	}
-	choice := reviewChoice{view: v, project: p, writer: writer, needSlot: needSlot, notWeaker: true}
+	choice := reviewChoice{view: v, project: p, candidates: candidates, writer: writer, needSlot: needSlot, notWeaker: true}
 	pk, why := choice.pick()
 	if strings.Contains(why, "is weaker than the worker") {
 		choice.notWeaker = false
@@ -85,24 +85,24 @@ func (v *view) familyLabels() model.Families {
 
 // reviewChoice is one search for a reviewer.
 type reviewChoice struct {
-	view      *view
-	project   store.Project
-	writer    Pick
-	needSlot  bool
-	notWeaker bool
+	view       *view
+	project    store.Project
+	candidates []store.Candidate
+	writer     Pick
+	needSlot   bool
+	notWeaker  bool
 }
 
 // pick takes the first candidate that can review now, among those as far from the writer as the pool allows.
 func (r reviewChoice) pick() (Pick, string) {
-	candidates := r.view.candidates("reviewer", r.project.Slug)
 	best := noReviewer
-	for _, c := range candidates {
+	for _, c := range r.candidates {
 		if r.skip(c, false) == "" {
 			best = min(best, r.distance(c))
 		}
 	}
 	var reasons []string
-	for _, c := range candidates {
+	for _, c := range r.candidates {
 		if best < noReviewer && r.distance(c) != best && (r.project.AllowSameFamilyReview || c.Model != r.writer.Model) {
 			continue
 		}
