@@ -73,3 +73,23 @@ func TestTheNextMergeReplacesTheBuildCache(t *testing.T) {
 		t.Errorf("left behind: %v", left)
 	}
 }
+
+// What Go built for a step goes when the step ends, and everything else of the step stays.
+func TestAStepThatEndedKeepsNoBuildCache(t *testing.T) {
+	h := newHarness(t)
+	h.start()
+	dir := h.eng.StageDir(7)
+	for _, home := range []string{"home", "regression-base"} {
+		buildInto(t, filepath.Join(dir, home), "ab", "built")
+		writeFile(t, filepath.Join(dir, home, "report.txt"), "what happened\n")
+	}
+	h.eng.dropBuildCaches(7)
+	for _, home := range []string{"home", "regression-base"} {
+		if isDir(filepath.Join(dir, home, homeBuildCache)) {
+			t.Errorf("%s still has its build cache", home)
+		}
+		if _, err := os.Stat(filepath.Join(dir, home, "report.txt")); err != nil {
+			t.Error(err)
+		}
+	}
+}

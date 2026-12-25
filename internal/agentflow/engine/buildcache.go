@@ -83,6 +83,17 @@ func replaceSharing(ctx context.Context, from, to string) error {
 	return os.Rename(next, to)
 }
 
+// dropBuildCaches removes what Go built for a step that has ended: hundreds of megabytes that say nothing about the step
+// and can be built again. Debug mode does not keep them either.
+func (e *Engine) dropBuildCaches(stage int64) {
+	caches, _ := filepath.Glob(filepath.Join(e.StageDir(stage), "*", homeBuildCache))
+	for _, dir := range caches {
+		if _, err := removeCleanPath(dir, nil); err != nil {
+			log.Printf("agentflow: build cache of stage %d not removed: %v", stage, err)
+		}
+	}
+}
+
 // copySharing copies a folder so that both share their space on the disk until one of them changes.
 func copySharing(ctx context.Context, from, to string) error {
 	args := []string{"-a", "--reflink=always", from, to}
