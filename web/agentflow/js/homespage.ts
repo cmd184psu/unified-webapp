@@ -96,10 +96,13 @@ export class SeatsPage extends Page {
     if (account !== null) await this.show(workApi.setAccount(home.name, account));
   }
 
-  /** show draws what a change came back with. */
+  /** show draws what a change came back with. After a change that failed, the switches show again how it is. */
   private async show(change: Promise<HomesView>): Promise<void> {
-    this.view = await change;
-    this.redraw();
+    try {
+      this.view = await change;
+    } finally {
+      this.redraw();
+    }
   }
 }
 
