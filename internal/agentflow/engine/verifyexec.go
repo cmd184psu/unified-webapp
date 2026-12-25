@@ -381,7 +381,7 @@ func (e *Engine) feedback(ctx context.Context, c *chain, rep *verify.VerifyRepor
 		return nil, nil
 	}
 	e.startWithBuildCache(ctx, c.proj.Slug, home)
-	base, err := e.baselineFor(ctx, c, cmds, toolchains)
+	base, err := e.baselineWith(ctx, c.proj, c.eff.ID, cmds, toolchains)
 	if err != nil {
 		return nil, err
 	}

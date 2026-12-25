@@ -620,24 +620,39 @@ func (e *Engine) policedStage(ctx context.Context, rc golane.RunContext, st mode
 }
 
 // prepareAttempt gets the attempt's worktree ready: the effort's integration
-// branch and worktree, the baseline (recorded once, before any attempt has
-// changed anything), and the task worktree forked from the integration
-// commit. It is idempotent, so a retried work stage reuses what exists.
+// branch and worktree, the baseline (recorded once, on the commit the effort
+// starts from), and the task worktree forked from the integration commit. It
+// is idempotent, so a retried work stage reuses what exists. The baseline takes
+// minutes, so other builds do not wait for it, and neither does a question,
+// whose note the project's checks do not judge.
 func (e *Engine) prepareAttempt(ctx context.Context, proj store.Project, att model.Attempt, p StagePayload) error {
-	e.prepMu.Lock()
-	defer e.prepMu.Unlock()
-	g := e.deps.Git
 	task, err := e.deps.Store.GetTask(ctx, att.Task)
 	if err != nil {
 		return err
 	}
-	_, intWT, err := e.ensureIntegration(ctx, proj, p.Effort)
+	tree, err := e.prepareEffort(ctx, proj, p.Effort)
 	if err != nil {
 		return err
 	}
-	if err := e.ensureBaseline(ctx, proj, p.Effort, intWT); err != nil {
-		return err
+	if !task.IsResearch() {
+		if err := e.ensureBaseline(ctx, proj, p.Effort, tree); err != nil {
+			return err
+		}
 	}
+	return e.prepareTask(ctx, proj, att, task, p)
+}
+
+func (e *Engine) prepareEffort(ctx context.Context, proj store.Project, effort int64) (string, error) {
+	e.prepMu.Lock()
+	defer e.prepMu.Unlock()
+	_, tree, err := e.ensureIntegration(ctx, proj, effort)
+	return tree, err
+}
+
+func (e *Engine) prepareTask(ctx context.Context, proj store.Project, att model.Attempt, task model.Task, p StagePayload) error {
+	e.prepMu.Lock()
+	defer e.prepMu.Unlock()
+	g := e.deps.Git
 	from, err := e.joinPlace(ctx, proj, p.Effort, task)
 	if err != nil {
 		return err

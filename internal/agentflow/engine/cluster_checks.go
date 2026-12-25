@@ -56,12 +56,13 @@ func withoutTests(cmds []verify.Argv) []verify.Argv {
 	return out
 }
 
-// checksFor are the commands that fit the work at hand.
+// checksFor are the commands that fit the work at hand. The tests of a group wait until it is closed, and a note cannot
+// break any.
 func (c *chain) checksFor(cmds []verify.Argv) []verify.Argv {
-	if !c.task.JoinsCluster() || c.writesTestsFirst() {
-		return cmds
+	if c.task.IsResearch() || c.task.JoinsCluster() && !c.writesTestsFirst() {
+		return withoutTests(cmds)
 	}
-	return withoutTests(cmds)
+	return cmds
 }
 
 // writesTestsFirst says that this is the check of a setup task, whose tests have to fail.

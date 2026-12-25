@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
+	"sync"
 
 	"cmd184psu/unified-webapp/internal/agentflow/gitsvc"
 	"cmd184psu/unified-webapp/internal/agentflow/sandbox"
@@ -37,60 +38,83 @@ func (e *Engine) saveBaseline(ctx context.Context, effort int64, b verify.Baseli
 	return e.deps.Store.SaveBaseline(ctx, effort, b.Commit, string(js))
 }
 
-// ensureBaseline records the baseline on the integration worktree if the effort has none. It runs before the first
-// work stage touches anything, so it is the base commit as the user left it.
-func (e *Engine) ensureBaseline(ctx context.Context, proj store.Project, effort int64, intWT string) error {
-	if _, _, err := e.deps.Store.LatestBaseline(ctx, effort); err == nil {
-		return nil
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return err
-	}
-	head, err := e.deps.Git.Head(ctx, intWT)
+// ensureBaseline sees to it that the baseline is there before code is written. tree is where the project's checks are
+// looked up.
+func (e *Engine) ensureBaseline(ctx context.Context, proj store.Project, effort int64, tree string) error {
+	base, err := e.loadBaseline(ctx, effort)
 	if err != nil {
 		return err
 	}
-	cmds, err := e.feedbackCommands(proj, effort, intWT)
+	cmds, err := e.feedbackCommands(proj, effort, tree)
 	if err != nil {
 		return err
 	}
-	base := verify.Baseline{Commit: head.Commit, Failures: []verify.Failure{}}
-	cmds = append(cmds, webChecks(intWT)...)
-	if len(cmds) > 0 || len(proj.RequiredFeedbackEnv) > 0 {
-		if base, err = e.recordBefore(ctx, proj, effort, gitsvc.Worktree{Path: intWT, Commit: head.Commit}, cmds, proj.Toolchains); err != nil {
-			return err
-		}
+	if base.Commit == "" {
+		cmds = append(cmds, webChecks(tree)...)
+	} else { // the merge of a note left out the tests
+		cmds = verify.ForToolchains(cmds, proj.Toolchains)
 	}
-	return e.saveBaseline(ctx, effort, base)
+	_, err = e.baselineWith(ctx, proj, effort, cmds, proj.Toolchains)
+	return err
 }
 
-// baselineFor is the effort's baseline for these checks. A check the owner added or changed while the build runs is
-// not in it yet: it runs once on the commit of the baseline, and what fails there is added.
-func (e *Engine) baselineFor(ctx context.Context, c *chain, cmds []verify.Argv, toolchains []string) (verify.Baseline, error) {
-	base, err := e.loadBaseline(ctx, c.eff.ID)
-	if err != nil || base.Commit == "" || len(base.Unknown(cmds)) == 0 {
+// baselineWith is the effort's baseline with these checks in it. A check that is not in it yet runs once, on a copy of
+// the commit the baseline is about, so work that is merged meanwhile does not get in. That is every check at first, and
+// later one the owner added or changed while the build runs.
+func (e *Engine) baselineWith(ctx context.Context, proj store.Project, effort int64, cmds []verify.Argv, toolchains []string) (verify.Baseline, error) {
+	base, err := e.loadBaseline(ctx, effort)
+	if err != nil || base.Commit != "" && len(base.Unknown(cmds)) == 0 {
 		return base, err
 	}
-	e.baselineMu.Lock()
-	defer e.baselineMu.Unlock()
-	if base, err = e.loadBaseline(ctx, c.eff.ID); err != nil { // another task may have added it meanwhile
+	turn := e.baselineTurn(effort)
+	turn.Lock()
+	defer turn.Unlock()
+	if base, err = e.loadBaseline(ctx, effort); err != nil { // another task may have added it meanwhile
 		return base, err
+	}
+	first := base.Commit == ""
+	if first {
+		ef, err := e.deps.Store.GetEffort(ctx, effort)
+		if err != nil || ef.BaseCommit == "" {
+			return base, err
+		}
+		base = verify.Baseline{Commit: ef.BaseCommit, Failures: []verify.Failure{}}
 	}
 	unknown := base.Unknown(cmds)
-	if len(unknown) == 0 {
+	if len(unknown) > 0 || first && len(proj.RequiredFeedbackEnv) > 0 {
+		added, err := e.measureBefore(ctx, proj, effort, base.Commit, unknown, toolchains)
+		if err != nil {
+			return base, err
+		}
+		base.Join(added)
+	} else if !first {
 		return base, nil
 	}
-	name := "baseline-" + effortName(c.eff.ID)
-	wt, err := e.deps.Git.ReadingCopy(ctx, c.proj.RepoPath, c.proj.Slug, name, base.Commit)
+	return base, e.saveBaseline(ctx, effort, base)
+}
+
+// measureBefore runs checks on a copy of a commit.
+func (e *Engine) measureBefore(ctx context.Context, proj store.Project, effort int64, commit string, cmds []verify.Argv, toolchains []string) (verify.Baseline, error) {
+	name := "baseline-" + effortName(effort)
+	wt, err := e.deps.Git.ReadingCopy(ctx, proj.RepoPath, proj.Slug, name, commit)
 	if err != nil {
-		return base, err
+		return verify.Baseline{}, err
 	}
-	defer e.dropReadingCopy(ctx, c.proj, name)
-	added, err := e.recordBefore(ctx, c.proj, c.eff.ID, wt, unknown, toolchains)
-	if err != nil {
-		return base, err
+	defer e.dropReadingCopy(ctx, proj, name)
+	return e.recordBefore(ctx, proj, effort, wt, cmds, toolchains)
+}
+
+// baselineTurn is the lock of one effort's baseline: one measurement at a time, and other efforts do not wait for it.
+func (e *Engine) baselineTurn(effort int64) *sync.Mutex {
+	e.baselineMu.Lock()
+	defer e.baselineMu.Unlock()
+	if e.baselineTurns == nil {
+		e.baselineTurns = map[int64]*sync.Mutex{}
 	}
-	base.Join(added)
-	return base, e.saveBaseline(ctx, c.eff.ID, base)
+	if e.baselineTurns[effort] == nil {
+		e.baselineTurns[effort] = &sync.Mutex{}
+	}
+	return e.baselineTurns[effort]
 }
 
 // recordBefore runs checks on a tree that holds the code as it was before the work.
@@ -129,9 +153,13 @@ func (e *Engine) recordBefore(ctx context.Context, proj store.Project, effort in
 	}
 	bctx, cancel := withTimeout(ctx, set.VerifyTimeout)
 	defer cancel()
+	e.startWithBuildCache(ctx, proj.Slug, home)
 	before, err := verify.RecordBaseline(bctx, cfg, cmds, tree.Commit)
 	if err != nil {
 		return none, fmt.Errorf("record baseline: %w", err)
+	}
+	if !isDir(e.buildCache(proj.Slug)) { // the first build of a project shares this with its checks
+		e.keepBuildCache(ctx, proj, home)
 	}
 	return before, nil
 }
