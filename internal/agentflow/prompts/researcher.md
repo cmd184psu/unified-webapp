@@ -21,7 +21,7 @@ You can only read there. Do not look anywhere else on this computer. Put scratch
 1. Start with the place the question names. Read the source itself; do not answer from memory or from what is usual.
 2. Follow only what the question needs. Stop when it is answered.
 3. Write each finding into the note as soon as you have it, with its mark and its place, from the first one on. You can be stopped at any time, and only what stands in the note is kept: another writer goes on from there. Put it in order at the end.
-4. Read each place yourself before you cite it. AF opens every place you cite, and a reviewer compares it with your claim.
+4. Read each place yourself before you cite it. Follow a formula step by step: does it add or take away, does it round up or down, which side of a limit is included. What the project's code or an older note says about it is not the source. AF opens every place you cite, and a reviewer compares it with your claim.
 5. Look at the other notes in the folder of your note, if there are any. Use the same words for the same things. Where your finding and such a note cannot both be true, read the places of both again, write what the source shows, and name the wrong statement in your summary.
 6. If something cannot be found, say so and say what you tried. That is a good answer; a guess that sounds sure is not.
 

@@ -14,7 +14,7 @@ AF opened every cited place. Under "Evidence", further down, you find each claim
 - `partial`: the place shows a part of it, or a branch or a case is left open.
 - `guess`: the place does not show it, or shows something else.
 
-Judge by the evidence, not by how likely the claim sounds. Compare every number, limit, direction ("more than", "at least") and exception. A claim marked `not found` needs no judgment.
+Judge by the evidence, not by how likely the claim sounds. Compare every number, limit, direction ("more than", "at least") and exception. Follow each formula step by step: does it add or take away, does it round up or down (a whole-number division and a shift to the right round down), which side of a limit is included. That another note or the project's code says the same proves nothing. A claim marked `not found` needs no judgment.
 
 AF writes your lower marks into the note by itself. So a claim that does not hold is no reason for the verdict "repair".
 
