@@ -325,6 +325,7 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("GET", "/api/projects/demo/roles", "", 200)
 	ok("DELETE", "/api/projects/demo/roles/reviewer", "", 200)
 	ok("GET", "/api/homes", "", 200)
+	ok("GET", "/api/computer", "", 200)
 	ok("PUT", "/api/homes/none", `{"on":true}`, 404)
 	ok("PUT", "/api/work/order", `{"efforts":[`+id+`]}`, 200)
 	ok("GET", base+"/build", "", 200)
