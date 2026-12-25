@@ -95,11 +95,11 @@ func TestWhoIsAtFault(t *testing.T) {
 		"loans_test.go: tests nothing":               "T1",
 		"the group has no place for a refund":        "",
 	} {
-		if got := newFaultFinder(tasks, closing, planned).partFor(text); got != want {
+		if got := newFaultFinder(tasks, closing, planned, t.TempDir()).partFor(text); got != want {
 			t.Errorf("%q goes to %q, want %q", text, got, want)
 		}
 	}
-	f := newFaultFinder(tasks, closing, planned)
+	f := newFaultFinder(tasks, closing, planned, t.TempDir())
 	f.sort([]string{"loans.go is wrong", "loans.go is slow", "store/due.go is wrong", "loans_test.go tests nothing", "nothing fits"})
 	got := ""
 	for _, d := range f.repairs() {
@@ -110,5 +110,38 @@ func TestWhoIsAtFault(t *testing.T) {
 	}
 	if want := "T1-R1:loans_test.go: T2-R1:loans.go: T3-R2:store/due.go: g-R1:loans.go,store/due.go,loans_test.go:T1-R1,T2-R1,T3-R2 "; got != want {
 		t.Errorf("repairs = %q\nwant      %q", got, want)
+	}
+}
+
+// Two folders can have a file of the same name. A test outside the group that fails is no part's fault by its name, and
+// the repair of the group may correct it.
+func TestAFailedTestOfAnotherFolderIsNoPartsFault(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repo, "cmd", "shop"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "cmd", "shop", "clicks_test.go"), []byte("package shop\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	task := func(key, kind string, files ...string) model.Task {
+		return model.Task{TaskDef: model.TaskDef{Key: key, Title: key, Prompt: "Build " + key, FilesTouched: files, Cluster: "g", Part: kind}}
+	}
+	closing := task("g", model.PartClose, "rules/clicks.go", "rules/clicks_test.go")
+	tasks := []model.Task{task("T1", model.PartSetup, "rules/clicks_test.go"), task("T2", model.PartFile, "rules/clicks.go"), closing}
+	f := newFaultFinder(tasks, closing, nil, repo)
+	own, outside := "go test|example.org/m/rules|TestScore\nclicks_test.go:5: got 0", "go test|example.org/m/cmd/shop|TestRoute/center\nclicks_test.go:27: got 0"
+	if got := f.partFor(own); got != "T1" {
+		t.Errorf("a failed test of the group goes to %q, want T1", got)
+	}
+	if got := f.partFor(outside); got != "" {
+		t.Errorf("a failed test of another folder goes to %q, want no part", got)
+	}
+	f.sort([]string{outside})
+	defs := f.repairs()
+	if len(defs) != 1 || strings.Join(defs[0].FilesTouched, ",") != "rules/clicks.go,rules/clicks_test.go,cmd/shop/clicks_test.go" {
+		t.Fatalf("repairs = %+v, want one that may change the failed test", defs)
+	}
+	if !strings.Contains(defs[0].Prompt, "outside the group: cmd/shop/clicks_test.go") {
+		t.Errorf("the repair is not told which test is outside the group: %s", defs[0].Prompt)
 	}
 }

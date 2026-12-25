@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -125,7 +128,7 @@ func (e *Engine) repairCluster(ctx context.Context, p store.Project, ef model.Ef
 	if err != nil {
 		return err
 	}
-	f := newFaultFinder(tasks, closing, planned)
+	f := newFaultFinder(tasks, closing, planned, p.RepoPath)
 	f.sort(faultsIn(stages[len(stages)-1]))
 	defs := f.repairs()
 	keys := make([]string, len(defs))
@@ -185,11 +188,12 @@ type faultFinder struct {
 	closing model.Task
 	parts   []model.Task // the parts of the plan: a repair goes by the name of the part it mends
 	planned []schema.PlanTest
+	repo    string              // the project's folder
 	faults  map[string][]string // by part key; "" is for faults that no part can be named for
 }
 
-func newFaultFinder(tasks []model.Task, closing model.Task, planned []schema.PlanTest) *faultFinder {
-	f := &faultFinder{tasks: tasks, closing: closing, planned: planned, faults: map[string][]string{}}
+func newFaultFinder(tasks []model.Task, closing model.Task, planned []schema.PlanTest, repo string) *faultFinder {
+	f := &faultFinder{tasks: tasks, closing: closing, planned: planned, repo: repo, faults: map[string][]string{}}
 	for _, t := range tasks {
 		if t.Cluster == closing.Key && t.JoinsCluster() && t.Part != model.PartRepair {
 			f.parts = append(f.parts, t)
@@ -243,12 +247,56 @@ func namesAFileOf(text string, t model.Task) bool {
 		}
 		for _, w := range words {
 			w = strings.TrimPrefix(w, "./")
-			if w == file || (w == path.Base(file) && w != "") {
+			if w == file || (w == path.Base(file) && inFolder(folderNamed(text), path.Dir(file))) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// folderNamed is the package or folder that a failed test's signature names ("go test|example.org/m/rules|TestScore"),
+// "" when the text begins with no such signature.
+func folderNamed(text string) string {
+	words := strings.SplitN(text, "|", 3)
+	if len(words) < 3 || strings.ContainsAny(words[0]+words[1], "\n") || strings.Contains(words[1], " ") {
+		return ""
+	}
+	return words[1]
+}
+
+// inFolder says whether a package, whose name may begin with the module's, can be the folder. An unknown one can be any.
+func inFolder(pkg, folder string) bool {
+	return pkg == "" || folder == "." || strings.HasSuffix("/"+pkg, "/"+folder)
+}
+
+// testsOutside are the failed tests' files that are not in the group.
+func (f *faultFinder) testsOutside(faults []string) []string {
+	var out []string
+	for _, text := range faults {
+		for _, w := range strings.FieldsFunc(text, isPathBreak) {
+			if !model.IsTestFile(w) || strings.Contains(w, "/") {
+				continue
+			}
+			file := f.fileOf(folderNamed(text), w)
+			if file != "" && !slices.Contains(f.closing.FilesTouched, file) && !slices.Contains(out, file) {
+				out = append(out, file)
+			}
+		}
+	}
+	return out
+}
+
+// fileOf is the path in the project of a package's file, "" when there is none. The package's name may begin with the module's.
+func (f *faultFinder) fileOf(pkg, name string) string {
+	for folder, more := pkg, pkg != ""; more; {
+		file := path.Join(folder, name)
+		if _, err := os.Stat(filepath.Join(f.repo, filepath.FromSlash(file))); err == nil {
+			return file
+		}
+		_, folder, more = strings.Cut(folder, "/")
+	}
+	return ""
 }
 
 func isPathBreak(r rune) bool { return strings.ContainsRune(" \t\n\"'`:;,()[]|", r) }
@@ -292,13 +340,18 @@ func (f *faultFinder) repair(t model.Task, faults []string) model.TaskDef {
 }
 
 // wholeGroup is the repair of a fault that no single file can be named for. It may change every file of the
-// group.
+// group, and the tests outside it that failed.
 func (f *faultFinder) wholeGroup(faults []string) model.TaskDef {
+	outside := f.testsOutside(faults)
 	d := model.TaskDef{Key: nextTaskKey(f.tasks, f.closing.Key, "R"), Phase: f.closing.Phase, Cluster: f.closing.Key, Part: model.PartRepair,
-		Title: "Repair the group " + f.closing.Key, Acceptance: f.closing.Acceptance, FilesTouched: f.closing.FilesTouched, Toolchains: f.closing.Toolchains}
+		Title: "Repair the group " + f.closing.Key, Acceptance: f.closing.Acceptance, FilesTouched: slices.Concat(f.closing.FilesTouched, outside), Toolchains: f.closing.Toolchains}
 	d.Prompt = fmt.Sprintf("The files of the group `%s` are written, but together they do not pass. ", f.closing.Key) +
 		"Find the file at fault and correct it. Leave what works as it is, and do not make a test easier to pass.\n\n" +
 		fmt.Sprintf("What is wrong:\n\n%s\n\nWhat the files had to do:\n\n%s", joinLines(faults), f.closing.Prompt)
+	if len(outside) > 0 {
+		d.Prompt += "\n\nThese failed tests are outside the group: " + strings.Join(outside, ", ") + ". When this work changes on purpose what they check, " +
+			"correct the values they expect and give the reason in your report. Otherwise the group's code is at fault, and they stay as they are."
+	}
 	return d
 }
 
