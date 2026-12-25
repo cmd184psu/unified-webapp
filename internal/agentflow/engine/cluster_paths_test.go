@@ -58,6 +58,31 @@ func TestThePlannerSplitsAGroup(t *testing.T) {
 	}
 }
 
+// A repair may find that another part of the group is at fault. That part is written once more, and the repair goes on
+// after it. The task that closes the group writes nothing, so the work cannot go there.
+func TestARepairGetsAnotherPartOfItsGroupMended(t *testing.T) {
+	c := newGroupRun(t, groupDefs())
+	w := goodWriters()
+	w["T3"] = map[string]string{"b.txt": "wrong\n"}
+	w["T3-R1"] = map[string]string{"b.txt": "done\n"}
+	w["T3-R1-F1"] = map[string]string{"a.txt": "done, and with b\n"}
+	needsA := `{"summary":"b is right","files_changed":[],"learnings":[],"needs_files":[{"path":"a.txt","reason":"a is at fault"}]}`
+	for range 4 {
+		c.fake.Script("worker", runner.Step{Match: isNot("T3-R1"), Reply: workerOK, Edit: w.write})
+	}
+	c.fake.Script("worker", runner.Step{Match: isTask("T3-R1"), Reply: needsA})
+	c.fake.Script("worker", runner.Step{Match: isTask("T3-R1"), Reply: workerOK, Edit: w.write})
+	c.review(reviewPass)
+	c.run()
+	c.waitComplete()
+	if got := c.task("T3-R1-F1"); got.Cluster != "ab" || got.Part != model.PartRepair {
+		t.Errorf("the other part's task = %+v", got.TaskDef)
+	}
+	if got := c.stagesOf("ab"); len(got) != 4 {
+		t.Errorf("the group was tested or reviewed without a change: %v", got)
+	}
+}
+
 const needsExtra = `{"summary":"half","files_changed":["a.txt"],"learnings":[],"needs_files":[{"path":"extra.txt","reason":"a needs the list"}]}`
 
 // A file nobody planned becomes a part of the group, and the part that asked for it goes on with it.

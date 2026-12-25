@@ -211,6 +211,7 @@ func (e *Engine) reconcile(ctx context.Context, fromPrevious bool) (ReconcileRep
 			continue
 		}
 		rep.Lost = append(rep.Lost, st.ID)
+		e.dropBuildCaches(st.ID)
 		if isReleaseVerify(st) || isReleaseReview(st) {
 			project, err := e.deps.Store.GetEffortProject(ctx, st.Effort)
 			if err == nil {

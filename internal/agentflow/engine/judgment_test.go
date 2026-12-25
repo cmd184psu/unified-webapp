@@ -100,6 +100,28 @@ func TestThePlannerOverrulesAFinding(t *testing.T) {
 	}
 }
 
+// A seat reads 40 KiB in one go. Long reports and a long change are shortened, or no seat could ever judge the task.
+func TestTheTextForTheJudgmentFitsASeat(t *testing.T) {
+	long := strings.Repeat("the step is wrong here and there. ", 600)
+	c := judged(t, 0, strings.Replace(reviewPhasePlayers1, "enable PhasePlayers\"", "enable PhasePlayers "+long+"\"", 1),
+		strings.Replace(reviewPhasePlayers2, "enable it", "enable it "+long, 1), judgeRewrite, reviewPass)
+	report := strings.Replace(workerOK, "did it", "did it "+long, 1)
+	for range 3 {
+		c.fake.Script("worker", runner.Step{Reply: report, Edit: writeAt("T1.txt", "work of T1\n"+strings.Repeat("a line of the players step\n", 2000))})
+	}
+	c.run()
+	c.waitComplete()
+	call := c.fake.CallsFor("reviewer")[2]
+	if call.Request.Answer != "judge" || len(call.Prompt) > 40<<10 {
+		t.Fatalf("%s: the text is %d bytes", call.Request.Answer, len(call.Prompt))
+	}
+	for _, want := range []string{"Port the players step.", "### Try 2", "PhasePlayers is never enabled", "a line of the players step"} {
+		if !strings.Contains(call.Prompt, want) {
+			t.Errorf("the planner is not shown %q", want)
+		}
+	}
+}
+
 // T5: an answer that quotes a line that does not exist is sent back once with the reason, then the task is held.
 func TestAnInventedQuoteIsRefused(t *testing.T) {
 	c := judged(t, 2, reviewPhasePlayers1, reviewPhasePlayers2, judgeInvented, judgeInvented)

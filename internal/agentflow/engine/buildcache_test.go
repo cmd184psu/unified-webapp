@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
@@ -29,7 +30,7 @@ func TestAChecksHomeStartsWithTheProjectsBuildCache(t *testing.T) {
 	h.start()
 	ctx, merged, next, other := t.Context(), t.TempDir(), t.TempDir(), t.TempDir()
 	buildInto(t, merged, "ab", "built")
-	h.eng.keepBuildCache(ctx, store.Project{Slug: "shop"}, merged)
+	h.eng.keepBuildCache(ctx, store.Project{Slug: "shop"}, merged, true)
 
 	h.eng.startWithBuildCache(ctx, "shop", next)
 	if got, err := os.ReadFile(filepath.Join(next, homeBuildCache, "ab", "abc-d")); err != nil || string(got) != "built" {
@@ -63,14 +64,67 @@ func TestTheNextMergeReplacesTheBuildCache(t *testing.T) {
 	for _, text := range []string{"first", "second"} {
 		home := t.TempDir()
 		buildInto(t, home, "ab", text)
-		h.eng.keepBuildCache(ctx, p, home)
+		h.eng.keepBuildCache(ctx, p, home, true)
 	}
-	h.eng.keepBuildCache(ctx, p, t.TempDir()) // a check that built nothing
+	h.eng.keepBuildCache(ctx, p, t.TempDir(), true) // a check that built nothing
 	if got, err := os.ReadFile(filepath.Join(h.eng.buildCache("shop"), "ab", "abc-d")); err != nil || string(got) != "second" {
 		t.Errorf("%q, %v", got, err)
 	}
 	if left, _ := filepath.Glob(filepath.Join(h.eng.deps.DataDir, buildCachesDir, "*.next")); len(left) != 0 {
 		t.Errorf("left behind: %v", left)
+	}
+}
+
+// Only what the last complete check used is kept, or the cache would grow with every merge. A check that runs a part of
+// the project's checks says nothing about the rest.
+func TestTheBuildCacheKeepsOnlyWhatWasUsed(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("copies that share their space need a disk that can do it")
+	}
+	h := newHarness(t)
+	h.start()
+	ctx, p, first := t.Context(), store.Project{Slug: "shop"}, t.TempDir()
+	for _, folder := range []string{"aa", "bb", "cc"} {
+		buildInto(t, first, folder, "built")
+	}
+	h.eng.keepBuildCache(ctx, p, first, true)
+	for _, tc := range []struct {
+		whole bool
+		used  string
+		want  string
+	}{{false, "aa", "aa bb cc"}, {true, "aa", "aa"}} {
+		home := t.TempDir()
+		h.eng.startWithBuildCache(ctx, "shop", home)
+		useAsGoDoes(t, filepath.Join(home, homeBuildCache, tc.used, "abc-d"))
+		h.eng.keepBuildCache(ctx, p, home, tc.whole)
+		var got []string
+		for _, folder := range []string{"aa", "bb", "cc"} {
+			if fileThere(h, folder) {
+				got = append(got, folder)
+			}
+		}
+		if strings.Join(got, " ") != tc.want {
+			t.Errorf("whole %v: kept %v, want %s", tc.whole, got, tc.want)
+		}
+	}
+}
+
+func fileThere(h *harness, folder string) bool {
+	_, err := os.Stat(filepath.Join(h.eng.buildCache("shop"), folder, "abc-d"))
+	return err == nil
+}
+
+// useAsGoDoes marks a file as used. Go does that only when the last use was more than an hour ago.
+func useAsGoDoes(t *testing.T, path string) {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if now := time.Now(); now.Sub(fi.ModTime()) >= time.Hour {
+		if err := os.Chtimes(path, now, now); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

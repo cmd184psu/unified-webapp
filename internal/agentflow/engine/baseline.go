@@ -159,7 +159,7 @@ func (e *Engine) recordBefore(ctx context.Context, proj store.Project, effort in
 		return none, fmt.Errorf("record baseline: %w", err)
 	}
 	if !isDir(e.buildCache(proj.Slug)) { // the first build of a project shares this with its checks
-		e.keepBuildCache(ctx, proj, home)
+		e.keepBuildCache(ctx, proj, home, true)
 	}
 	return before, nil
 }

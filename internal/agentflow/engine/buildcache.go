@@ -8,12 +8,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 // The checks of a project build the same things again and again. AF keeps what the last merged version built, and
-// every check starts with a copy of that. The copy shares its space on the disk with the original. Where a disk cannot
+// every check starts with a copy of that. What the merged version no longer uses goes. The copy shares its space on the disk with the original. Where a disk cannot
 // do that, a check starts with nothing. Only merged code adds to it: no task can put something into another's check.
 
 // buildCachesDir holds one build cache for each project, under the data directory.
@@ -42,21 +43,70 @@ func (e *Engine) startWithBuildCache(ctx context.Context, project, home string) 
 	if err == nil {
 		err = forgetTestResults(to, e.deps.Clock().UnixNano())
 	}
+	if err == nil {
+		err = lookUnused(to)
+	}
 	if err != nil {
 		_, _ = removeCleanPath(to, nil)
 	}
 }
 
+// testExpireFile is where Go reads from when on test results count. AF writes it when a check starts, so its date is
+// also the start of the check.
+const testExpireFile = "testexpire.txt"
+
 // forgetTestResults has Go run every test again, as "go clean -testcache" does.
 func forgetTestResults(cache string, now int64) error {
-	return os.WriteFile(filepath.Join(cache, "testexpire.txt"), fmt.Appendf(nil, "%d\n", now), 0o600)
+	return os.WriteFile(filepath.Join(cache, testExpireFile), fmt.Appendf(nil, "%d\n", now), 0o600)
 }
 
-// keepBuildCache keeps what the checks of a merged version built. It is a help only, so a failure stops nothing.
-func (e *Engine) keepBuildCache(ctx context.Context, p store.Project, home string) {
+// unusedFor is how long ago everything in a new copy seems to have been used. Go gives a file it uses a new date only
+// when the last use was more than an hour ago, and removes what nobody used for five days.
+const unusedFor = 2 * time.Hour
+
+// lookUnused gives every built file an older date than the start of the check. What the check uses gets a new one.
+func lookUnused(cache string) error {
+	start, err := os.Stat(filepath.Join(cache, testExpireFile))
+	if err != nil {
+		return err
+	}
+	old := start.ModTime().Add(-unusedFor)
+	for _, path := range builtFiles(cache) {
+		if err := os.Chtimes(path, old, old); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dropUnused removes what a check started with and did not use.
+func dropUnused(cache string) {
+	start, err := os.Stat(filepath.Join(cache, testExpireFile))
+	if err != nil {
+		return // it started with nothing
+	}
+	for _, path := range builtFiles(cache) {
+		if fi, err := os.Stat(path); err == nil && fi.ModTime().Before(start.ModTime()) {
+			_ = os.Remove(path)
+		}
+	}
+}
+
+// builtFiles lists what Go built: its files are in folders, and what is beside the folders is about the cache itself.
+func builtFiles(cache string) []string {
+	files, _ := filepath.Glob(filepath.Join(cache, "*", "*"))
+	return files
+}
+
+// keepBuildCache keeps what the checks of a merged version built. Only after all of the project's checks (whole) does
+// what they did not use go. The cache is a help only, so a failure stops nothing.
+func (e *Engine) keepBuildCache(ctx context.Context, p store.Project, home string, whole bool) {
 	from, to := filepath.Join(home, homeBuildCache), e.buildCache(p.Slug)
 	if !isDir(from) {
 		return
+	}
+	if whole {
+		dropUnused(from)
 	}
 	e.buildCacheMu.Lock()
 	defer e.buildCacheMu.Unlock()

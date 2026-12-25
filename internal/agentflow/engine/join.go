@@ -12,14 +12,15 @@ import (
 // A follow-up task may turn out to need what the asking task has already written. Then each passes only together
 // with the other (T39): AF gives the follow-up's files to the asker and the follow-up ends there.
 
-// waitingWriter is the task that waits for this one and has begun to write a file this one asks for, or none.
+// waitingWriter is the task that waits for this one and has begun to write a file this one asks for, or none. The task
+// that closes a group names all of its files and writes none of them.
 func (e *Engine) waitingWriter(ctx context.Context, c *chain, files []schema.NeededFile) (model.Task, error) {
 	owners, err := e.unpassedFileOwners(ctx, c.eff, c.task, files)
 	if err != nil {
 		return model.Task{}, err
 	}
 	for _, o := range owners {
-		if !o.dependent {
+		if !o.dependent || o.task.ClosesCluster() {
 			continue
 		}
 		tries, err := e.deps.Store.ListAttempts(ctx, o.task.ID)

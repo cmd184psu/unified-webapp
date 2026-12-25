@@ -21,6 +21,13 @@ const (
 	judgeAttempts = 3
 	// judgeStageText is how much of one stage's result it is shown, in bytes.
 	judgeStageText = 6000
+	// judgeStageLeast is how much of it is shown when there is little room.
+	judgeStageLeast = 600
+	// judgePromptMax is how long the whole text for the planner may get: a seat reads 40 KiB in one go, and the
+	// project's rulings and closed folders come on top of it.
+	judgePromptMax = 34 << 10
+	// judgeDiffLeast is the shortest beginning of a change that is worth showing.
+	judgeDiffLeast = 1 << 10
 	// minQuote is the shortest quote that proves anything, in characters.
 	minQuote = 8
 )
@@ -30,7 +37,8 @@ type judgeEvidence struct {
 	task, requirement, attempts string
 }
 
-func (e *Engine) judgeEvidence(ctx context.Context, t model.Task) (judgeEvidence, error) {
+// judgeEvidence shows at most stageText bytes of each stage's result.
+func (e *Engine) judgeEvidence(ctx context.Context, t model.Task, stageText int) (judgeEvidence, error) {
 	def, err := json.Marshal(t.TaskDef)
 	if err != nil {
 		return judgeEvidence{}, err
@@ -41,14 +49,14 @@ func (e *Engine) judgeEvidence(ctx context.Context, t model.Task) (judgeEvidence
 	}
 	var b strings.Builder
 	for _, a := range atts[max(0, len(atts)-judgeAttempts):] {
-		if err := e.writeAttempt(ctx, &b, a); err != nil {
+		if err := e.writeAttempt(ctx, &b, a, stageText); err != nil {
 			return judgeEvidence{}, err
 		}
 	}
 	return judgeEvidence{task: string(def), requirement: e.frdSection(ctx, t), attempts: b.String()}, nil
 }
 
-func (e *Engine) writeAttempt(ctx context.Context, b *strings.Builder, a model.Attempt) error {
+func (e *Engine) writeAttempt(ctx context.Context, b *strings.Builder, a model.Attempt, stageText int) error {
 	stages, err := e.deps.Store.ListAttemptStages(ctx, a.ID)
 	if err != nil {
 		return err
@@ -56,7 +64,7 @@ func (e *Engine) writeAttempt(ctx context.Context, b *strings.Builder, a model.A
 	fmt.Fprintf(b, "### Try %d (%s): %s\n\n", a.N, a.WorkerModel, a.Outcome)
 	for _, st := range stages {
 		if len(st.Parsed) > 0 {
-			fmt.Fprintf(b, "%s (%s):\n```json\n%s\n```\n\n", stageWords(st.Role), st.Outcome, clip(string(st.Parsed), judgeStageText))
+			fmt.Fprintf(b, "%s (%s):\n```json\n%s\n```\n\n", stageWords(st.Role), st.Outcome, clip(string(st.Parsed), stageText))
 		}
 	}
 	return nil
@@ -84,7 +92,7 @@ func (e *Engine) judgePrompt(ctx context.Context, st model.Stage) (string, error
 	if err != nil {
 		return "", err
 	}
-	ev, err := e.judgeEvidence(ctx, j.task)
+	ev, err := e.judgeEvidence(ctx, j.task, judgeStageText)
 	if err != nil {
 		return "", err
 	}
@@ -96,8 +104,15 @@ func (e *Engine) judgePrompt(ctx context.Context, st model.Stage) (string, error
 	if err != nil {
 		return "", err
 	}
+	// What the tries did gets two thirds of the room that is left, and the change the rest: the planner can read the files.
+	room := judgePromptMax - len(text) - len(ev.task) - len(ev.requirement) - len(refs) - len(refused)
+	for limit := judgeStageText / 2; len(ev.attempts) > room*2/3 && limit >= judgeStageLeast; limit /= 2 {
+		if ev, err = e.judgeEvidence(ctx, j.task, limit); err != nil {
+			return "", err
+		}
+	}
 	fill := strings.NewReplacer("{{TASK}}", "```json\n"+ev.task+"\n```", "{{REQUIREMENT}}", ev.requirement, "{{ATTEMPTS}}", ev.attempts,
-		"{{DIFF}}", e.judgeDiff(ctx, j), "{{REFERENCES}}", refs, "{{REFUSED}}", refused)
+		"{{DIFF}}", e.judgeDiff(ctx, j, min(room-len(ev.attempts), maxRepairDiff)), "{{REFERENCES}}", refs, "{{REFUSED}}", refused)
 	return fill.Replace(text), nil
 }
 
@@ -120,9 +135,12 @@ func (e *Engine) judgmentOf(ctx context.Context, st model.Stage) (*judgment, err
 	return j, err
 }
 
-func (e *Engine) judgeDiff(ctx context.Context, j *judgment) string {
+func (e *Engine) judgeDiff(ctx context.Context, j *judgment, most int) string {
 	const none = "(no change)"
-	d, err := e.taskDiff(ctx, j.proj, j.last, maxRepairDiff)
+	if most < judgeDiffLeast {
+		return "(there is no room for it here: read the files the task names)"
+	}
+	d, err := e.taskDiff(ctx, j.proj, j.last, most)
 	if err != nil || strings.TrimSpace(d) == "" {
 		return none
 	}
@@ -218,7 +236,7 @@ func (e *Engine) checkOverrule(ctx context.Context, j *judgment, finding string)
 
 // checkQuotes looks every quote up.
 func (e *Engine) checkQuotes(ctx context.Context, j *judgment, quotes []schema.Quote) error {
-	ev, err := e.judgeEvidence(ctx, j.task)
+	ev, err := e.judgeEvidence(ctx, j.task, judgeStageText)
 	if err != nil {
 		return err
 	}
