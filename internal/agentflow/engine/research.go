@@ -83,10 +83,18 @@ func copyProblems(note string, code []string) []string {
 	return []string{fmt.Sprintf("line %d starts a passage copied from the program. Say in your own words what it does; no code of the program may be in the note", line)}
 }
 
-// placeReader reads the places a task may read: its own copy of the project, and the folders it lists.
+// placeReader reads the places a task may read: its own copy of the project, the project's files that are not in git
+// and are linked into it, and the folders it lists.
 func (e *Engine) placeReader(c *chain, set store.Settings) *research.Reader {
+	folders := []string{c.att.Worktree}
+	for _, name := range c.proj.LocalFiles {
+		linked := filepath.Join(c.att.Worktree, filepath.FromSlash(name))
+		if _, err := os.Stat(linked); err == nil {
+			folders = append(folders, linked)
+		}
+	}
 	return &research.Reader{
-		Folders: append([]string{c.att.Worktree}, c.task.Read...),
+		Folders: append(folders, c.task.Read...),
 		Around:  set.Tuned(store.TuneLinesAround), MostLines: set.Tuned(store.TuneLinesShown),
 	}
 }

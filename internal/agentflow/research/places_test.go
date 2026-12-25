@@ -92,6 +92,22 @@ func TestFetchSaysWhenAPlaceIsNotThere(t *testing.T) {
 	}
 }
 
+// A project's files that are not in git are linked into the copy a task works in.
+func TestALinkMayLeadToAnotherAllowedFolder(t *testing.T) {
+	r, _, root := readerFor(t)
+	if err := os.Symlink(filepath.Join(root, "secret"), filepath.Join(root, "copy", "texts")); err != nil {
+		t.Fatal(err)
+	}
+	place := Place{Source: "texts/keys.txt", From: 1, To: 1}
+	if _, err := r.Fetch(context.Background(), place); err == nil {
+		t.Fatal("the link led out of the allowed folders")
+	}
+	r.Folders = append(r.Folders, filepath.Join(root, "copy", "texts"))
+	if got, err := r.Fetch(context.Background(), place); err != nil || !strings.Contains(got, "do not read") {
+		t.Errorf("the linked file, now allowed: %q, %v", got, err)
+	}
+}
+
 func TestFetchNeedsAToolForAnAddress(t *testing.T) {
 	r, _, _ := readerFor(t)
 	r.Program = nil

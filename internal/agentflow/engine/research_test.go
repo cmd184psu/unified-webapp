@@ -153,6 +153,31 @@ func TestAPlaceThatDoesNotExistGoesBackToTheWorker(t *testing.T) {
 	}
 }
 
+// Files that the project links into every copy are its own, so a note may quote them.
+func TestANoteMayQuoteALinkedFile(t *testing.T) {
+	c, _ := newResearchRun(t)
+	texts := t.TempDir()
+	writeFile(t, filepath.Join(texts, "story.txt"), "once\nlevel 0 is free\n")
+	if err := os.Symlink(texts, filepath.Join(c.repo, "texts")); err != nil {
+		t.Fatal(err)
+	}
+	p, err := c.st.GetProject(context.Background(), c.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.LocalFiles = []string{"texts"}
+	if err := c.st.UpdateProject(context.Background(), "t", p); err != nil {
+		t.Fatal(err)
+	}
+	c.fake.Script("worker", writeNote("- [confirmed] Level 0 is free. {texts/story.txt:2}\n"))
+	c.fake.Script("reviewer", reviewOf(`{"line":1,"mark":"confirmed","why":"It says so."}`))
+	c.run()
+	c.waitComplete()
+	if n := len(c.fake.CallsFor("worker")); n != 1 {
+		t.Errorf("the note was sent back %d times: %s", n-1, c.fake.CallsFor("worker")[n-1].Prompt)
+	}
+}
+
 // A note without a single address is checked like any other, although no tool runs for it.
 func TestANoteWithoutAddressesIsChecked(t *testing.T) {
 	c, _ := newResearchRun(t)

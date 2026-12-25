@@ -46,20 +46,24 @@ func (r *Reader) Fetch(ctx context.Context, p Place) (string, error) {
 	return r.Program.ShowAddress(ctx, file, p.Address)
 }
 
-// find turns the name of a source into a file inside the allowed folders. Links are followed first, so none
-// leads out.
+// find turns the name of a source into a file inside the allowed folders. Links are followed first, so one may lead
+// from an allowed folder to another, but none leads out.
 func (r *Reader) find(source string) (string, error) {
-	outside := false
+	var roots []string
 	for _, folder := range r.Folders {
 		root, err := filepath.EvalSymlinks(folder)
 		if err != nil {
 			return "", fmt.Errorf("research folder: %w", err)
 		}
+		roots = append(roots, root)
+	}
+	outside := false
+	for _, folder := range r.Folders {
 		file, err := filepath.EvalSymlinks(candidate(folder, source))
 		if err != nil {
 			continue
 		}
-		if !inside(root, file) {
+		if !insideAny(roots, file) {
 			outside = true
 			continue
 		}
@@ -84,6 +88,15 @@ func candidate(folder, source string) string {
 		}
 	}
 	return filepath.Join(folder, source)
+}
+
+func insideAny(roots []string, file string) bool {
+	for _, root := range roots {
+		if inside(root, file) {
+			return true
+		}
+	}
+	return false
 }
 
 func inside(root, file string) bool {
