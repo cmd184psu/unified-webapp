@@ -305,6 +305,7 @@ AgentFlow asks it something tiny every 15 minutes (`usage_check_minutes`) and ca
 it answers, whatever reset it stated. Work that has another candidate goes on; work that has none
 waits, says so, and costs no try. A plan review that was cut off carries on in the same Claude
 session. Each time is noted with what had been used and when the account came back.
+A model that did not answer a check is asked again in the same way.
 
 The Backends tab shows a resting model with the time it comes back, and **Wake** ends the rest
 now. `GET /api/rests` lists them, and `DELETE /api/rests?backend=&model=` wakes one (204, or 404

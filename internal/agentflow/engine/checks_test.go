@@ -55,7 +55,7 @@ func TestH27_CheckModelsRecordsEachModelAndFailedOnesAreSkipped(t *testing.T) {
 	for _, c := range vw.snap.CandidatesFor("plan_reviewer", f.slug) {
 		why = append(why, c.Model+": "+skipReason(vw, p, c, false))
 	}
-	if why[0] != "m1: " || !strings.Contains(why[1], "failed its check (failing)") || !strings.Contains(why[2], "(rate_limited)") {
+	if why[0] != "m1: " || !strings.Contains(why[1], "failed its check (failing)") || !strings.Contains(why[1], "AF asks it again every 15 minutes") || !strings.Contains(why[2], "(rate_limited)") {
 		t.Fatalf("skip reasons = %q", why)
 	}
 	f.fake.Script("plan_reviewer", runner.Step{Reply: "ok"}, runner.Step{Reply: "ok"}, runner.Step{Reply: "ok"})
@@ -154,6 +154,72 @@ func TestAF1_RecheckFailingBackendsAtStartup(t *testing.T) {
 	})
 	if !v.Results[0].OK {
 		t.Fatalf("model not rechecked: %+v", v.Results[0])
+	}
+}
+
+// A model that did not answer once is asked again by AF itself. Nobody has to press anything.
+func TestAFAsksAModelAgainThatFailedItsCheck(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.addBackend("gpu", 1, false, false, "m1")
+	f.fake.Script("plan_reviewer", runner.Step{Reply: "ok"})
+	ctx := context.Background()
+	set, err := f.st.GetSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	every, now := usageCheckEvery(set), f.eng.deps.Clock()
+	f.saveFailedCheck("gpu", "m1", now.Add(-every/2))
+	f.eng.askFailedAgain(ctx)
+	if v, _ := f.eng.CheckStatus(ctx, "gpu"); v.State != "idle" || v.Results[0].OK {
+		t.Fatalf("asked again too early: %+v", v)
+	}
+	f.saveFailedCheck("gpu", "m1", now.Add(-every))
+	f.eng.askFailedAgain(ctx)
+	waitFor(t, "the model to be asked again", func() bool {
+		v, _ := f.eng.CheckStatus(ctx, "gpu")
+		return v.State == "idle" && v.Results[0].OK
+	})
+}
+
+// The result of a model that the backend no longer has says nothing about the backend.
+func TestTheCheckOfAModelThatIsGoneIsNotRepeated(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.addBackend("gpu", 1, false, false, "m1")
+	ctx := context.Background()
+	f.saveFailedCheck("gpu", "gone", f.eng.deps.Clock().Add(-24*time.Hour))
+	f.eng.recheckFailingBackends(ctx)
+	f.eng.askFailedAgain(ctx)
+	v, err := f.eng.CheckStatus(ctx, "gpu")
+	if err != nil || v.State != "idle" || len(v.Results) != 1 {
+		t.Fatalf("%+v, %v", v, err)
+	}
+}
+
+// Where AF cannot ask again, as on a seat, a failed check stops counting by itself.
+func TestAFailedCheckStopsCountingByItself(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.addBackend("gpu", 1, false, false, "m1")
+	ctx := context.Background()
+	set, err := f.st.GetSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := f.eng.deps.Clock()
+	f.saveFailedCheck("gpu", "m1", now.Add(-usageCheckEvery(set)))
+	if failed, err := f.eng.failedChecks(ctx, now); err != nil || len(failed) != 1 {
+		t.Fatalf("%v, %v", failed, err)
+	}
+	f.saveFailedCheck("gpu", "m1", now.Add(-2*usageCheckEvery(set)))
+	if failed, err := f.eng.failedChecks(ctx, now); err != nil || len(failed) != 0 {
+		t.Fatalf("%v, %v", failed, err)
+	}
+}
+
+func (f *planFix) saveFailedCheck(backend, mdl string, at time.Time) {
+	f.t.Helper()
+	c := store.ModelCheck{Backend: backend, Model: mdl, Class: "unreachable", Checked: at.UnixMilli()}
+	if err := f.st.SaveModelCheck(f.t.Context(), c); err != nil {
+		f.t.Fatal(err)
 	}
 }
 

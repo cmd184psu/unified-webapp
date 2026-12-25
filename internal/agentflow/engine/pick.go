@@ -179,7 +179,7 @@ func skipReason(v *view, p store.Project, c store.Candidate, needSlot bool) stri
 		return fmt.Sprintf("model %s is benched for %s: %d strikes (clear them on the Stats tab)", c.Model, c.Role, store.StrikeLimit)
 	case v.failing[modelKey(c.Backend, c.Model)].Model != "":
 		ck := v.failing[modelKey(c.Backend, c.Model)]
-		return fmt.Sprintf("model %s failed its check (%s) at %s: run Check models on %s to try it again", c.Model, ck.Class, time.UnixMilli(ck.Checked).Format("15:04"), c.Backend)
+		return fmt.Sprintf("model %s on %s failed its check (%s) at %s; AF asks it again every %d minutes", c.Model, c.Backend, ck.Class, time.UnixMilli(ck.Checked).Format("15:04"), v.snap.Settings.Tuned(store.TuneUsageCheck))
 	case v.need > 0 && c.Role == "worker" && windowOf(v, c) < v.need:
 		return fmt.Sprintf("model %s has a %d-token context window and this task needs about %d", c.Model, windowOf(v, c), v.need)
 	case lacksTools(v, c):

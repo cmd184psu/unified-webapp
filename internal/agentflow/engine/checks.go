@@ -17,11 +17,6 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
-// modelCheckStale is how long a failed check keeps a model out of use (H27). A
-// provider that fixed itself, or a quota that came back, is tried again after
-// this without anyone clearing it; a passed check never blocks anything.
-const modelCheckStale = 6 * time.Hour
-
 // modelCheckTimeout bounds one model's check.
 const modelCheckTimeout = 2 * time.Minute
 
@@ -74,6 +69,7 @@ func (e *Engine) checkModels(ctx context.Context, actor, backend string, probeRe
 	started = true
 	go func() {
 		defer finish()
+		defer e.Wake() // work may wait for a model that answers now
 		defer e.releaseCheck(backend)
 		var failed []string
 		for _, m := range b.Models {
@@ -203,48 +199,82 @@ func (e *Engine) checkOne(ctx context.Context, b store.Backend, mdl string, prob
 	return finish(true, "", "")
 }
 
-// failedChecks maps the models whose last check failed, and is still recent
-// enough to count, to that check (H27).
+// benchesModel says whether a failed check keeps this one model out of use. Backend health owns credential cooldowns
+// for every model, and a used-up account rests as a whole.
+func benchesModel(c store.ModelCheck) bool {
+	return !c.OK && c.Class != "credential_rejected" && c.Class != checkUsedUpClass
+}
+
+// failedChecks maps the models whose last check failed, and still counts, to that check (H27). It counts for longer
+// than AF takes to ask again, so it stops counting by itself only when nothing can be asked.
 func (e *Engine) failedChecks(ctx context.Context, now time.Time) (map[string]store.ModelCheck, error) {
+	set, err := e.deps.Store.GetSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
 	all, err := e.deps.Store.ModelChecks(ctx)
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]store.ModelCheck{}
 	for _, c := range all {
-		// Backend health owns credential cooldowns for every model, and a used-up account rests as a whole.
-		if !c.OK && c.Class != "credential_rejected" && c.Class != checkUsedUpClass && now.Sub(time.UnixMilli(c.Checked)) < modelCheckStale {
+		if benchesModel(c) && now.Sub(time.UnixMilli(c.Checked)) < 2*usageCheckEvery(set) {
 			out[modelKey(c.Backend, c.Model)] = c
 		}
 	}
 	return out, nil
 }
 
-// recheckFailingBackends runs the existing health-check code path once for every
-// non-retired backend whose stored last result is failing, so a restart does not
-// leave a backend stuck 'failing' (AF-1).
-func (e *Engine) recheckFailingBackends(ctx context.Context) {
-	bs, err := e.deps.Store.ListBackends(ctx)
-	if err != nil {
+// askFailedAgain repeats the failed checks that are due. It runs on every tick.
+func (e *Engine) askFailedAgain(ctx context.Context) {
+	set, err := e.deps.Store.GetSettings(ctx)
+	if err != nil || e.deps.Runner == nil {
 		return
 	}
 	checks, err := e.deps.Store.ModelChecks(ctx)
 	if err != nil {
 		return
 	}
-	failing := map[string]bool{}
+	due := e.deps.Clock().Add(-usageCheckEvery(set)).UnixMilli()
+	for _, c := range checks {
+		if benchesModel(c) && c.Checked <= due {
+			e.askAgain(ctx, c)
+		}
+	}
+}
+
+// recheckFailingBackends asks every model again whose stored last result is failing, so a restart does not leave a
+// backend stuck 'failing' (AF-1).
+func (e *Engine) recheckFailingBackends(ctx context.Context) {
+	checks, err := e.deps.Store.ModelChecks(ctx)
+	if err != nil {
+		return
+	}
 	for _, c := range checks {
 		if !c.OK {
-			failing[c.Backend] = true
+			e.askAgain(ctx, c)
 		}
 	}
-	for _, b := range bs {
-		if b.Retired || e.health.credentialDeadline(b.Name, b.CredentialRevision, b.CredentialRejectedUntil) > e.deps.Clock().UnixMilli() {
-			continue
-		}
-		if !failing[b.Name] {
-			continue
-		}
-		_ = e.checkModels(ctx, "system", b.Name, false)
+}
+
+// askAgain repeats a failed check, unless its model or its backend is out of use for another reason. A seat cannot be
+// asked without starting a session.
+func (e *Engine) askAgain(ctx context.Context, c store.ModelCheck) {
+	b, err := e.deps.Store.GetBackend(ctx, c.Backend)
+	if err != nil || b.Retired || e.isSeatAPI(b.APIType) || !hasModel(b, c.Model) {
+		return
 	}
+	if e.health.credentialDeadline(b.Name, b.CredentialRevision, b.CredentialRejectedUntil) > e.deps.Clock().UnixMilli() {
+		return
+	}
+	_ = e.checkModels(ctx, SystemActor, b.Name, false) // it asks all models of the backend, once at a time
+}
+
+func hasModel(b store.Backend, mdl string) bool {
+	for _, m := range b.Models {
+		if m.Model == mdl {
+			return true
+		}
+	}
+	return false
 }

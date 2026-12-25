@@ -61,8 +61,8 @@ var Tunables = []Tunable{
 		Help: "A project's checks can take every processor. The higher this is, the more they give way to AF's pages and to your own programs. 0 lets them compete."},
 	{Key: TuneTakeChecks, Group: groupMac, Label: "Checks for other computers", Default: 2, Min: 0, Max: 64,
 		Help: "How many checks this computer runs at once for builds on other computers, when it has room. 0 for a computer you work on yourself."},
-	{Key: TuneUsageCheck, Group: groupAccounts, Label: "Minutes between checks of a used-up account", Default: 15, Min: 1, Max: 1440,
-		Help: "While an account is used up, AF asks it something tiny this often and carries on as soon as it answers."},
+	{Key: TuneUsageCheck, Group: groupAccounts, Label: "Minutes between checks of an account that does not answer", Default: 15, Min: 1, Max: 1440,
+		Help: "While an account is used up or a model does not answer, AF asks it something tiny this often and carries on as soon as it answers."},
 }
 
 func (t Tunable) info() SettingInfo {

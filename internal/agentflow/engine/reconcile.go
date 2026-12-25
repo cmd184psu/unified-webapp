@@ -415,6 +415,7 @@ func (e *Engine) Start(ctx context.Context) error {
 				_, _ = e.Reconcile(bg)
 				e.probeSuspended(bg)
 				e.checkUsedUp(bg)
+				e.askFailedAgain(bg)
 				for _, h := range e.tickHooks {
 					h(bg)
 				}
