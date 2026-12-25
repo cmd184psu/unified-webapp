@@ -818,7 +818,7 @@ func (m *SeatManager) startSession(ctx context.Context, s store.Seat, mx mux.Mul
 		return fmt.Errorf("no launch command")
 	}
 	home := m.homeFor(ctx, s.Callsign)
-	argv, err := m.fenced(ctx, s.Command, home)
+	argv, err := m.fenced(ctx, s, home)
 	if err != nil {
 		return err
 	}
