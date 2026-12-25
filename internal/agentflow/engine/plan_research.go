@@ -103,6 +103,16 @@ func (e *Engine) notesSection(ctx context.Context, effort int64) (string, error)
 	if err != nil {
 		return "", err
 	}
+	notes := notesOf(tasks)
+	if len(notes) == 0 {
+		return "", nil
+	}
+	text, err := fillPrompt(prompts.ResearchCheck, map[string]string{"{{NOTES}}": listLines(notes)})
+	return text + "\n", err
+}
+
+// notesOf lists the notes that the questions among some tasks end in, each once.
+func notesOf(tasks []model.Task) []string {
 	var notes []string
 	asked := map[string]bool{}
 	for _, t := range tasks {
@@ -111,11 +121,50 @@ func (e *Engine) notesSection(ctx context.Context, effort int64) (string, error)
 			notes = append(notes, t.FilesTouched[0]+": "+t.Title)
 		}
 	}
+	return notes
+}
+
+// tasksBefore returns the tasks that one task waits for, directly or through others, in the queue's order.
+func tasksBefore(tasks []model.Task, key string) []model.Task {
+	waits := map[string][]string{}
+	for _, t := range tasks {
+		waits[t.Key] = t.DependsOn
+	}
+	before := map[string]bool{}
+	next := waits[key]
+	for len(next) > 0 {
+		k := next[0]
+		next = next[1:]
+		if !before[k] {
+			before[k] = true
+			next = append(next, waits[k]...)
+		}
+	}
+	var out []model.Task
+	for _, t := range tasks {
+		if before[t.Key] {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// answersSection names the notes a task builds on and says that they come before the plan's words, which are
+// older (N39). It is empty for a task that waits for no question.
+func (e *Engine) answersSection(ctx context.Context, task model.Task) (string, error) {
+	effort, err := e.deps.Store.QueueEffort(ctx, task.Queue)
+	if err != nil {
+		return "", err
+	}
+	tasks, err := e.deps.Store.ListTasks(ctx, effort)
+	if err != nil {
+		return "", err
+	}
+	notes := notesOf(tasksBefore(tasks, task.Key))
 	if len(notes) == 0 {
 		return "", nil
 	}
-	text, err := fillPrompt(prompts.ResearchCheck, map[string]string{"{{NOTES}}": listLines(notes)})
-	return text + "\n", err
+	return fillPrompt(prompts.BuildsOnNote, map[string]string{"{{NOTES}}": listLines(notes)})
 }
 
 // askAgain makes a task whose only file is a note a question again, with the places the first one could read.

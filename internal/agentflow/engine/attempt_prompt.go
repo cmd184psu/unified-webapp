@@ -101,6 +101,11 @@ func (e *Engine) attemptPrompt(ctx context.Context, st model.Stage, project, tex
 			return "", err
 		}
 		p.WriteString(dod)
+		answers, err := e.answersSection(ctx, p.task)
+		if err != nil {
+			return "", err
+		}
+		p.WriteString(answers)
 	}
 	switch st.Role {
 	case "reviewer":

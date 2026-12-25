@@ -104,3 +104,38 @@ func TestThePlannerIsToldAboutResearch(t *testing.T) {
 		}
 	}
 }
+
+// The plan is written before the note is there. So whoever builds on the note, and whoever reviews that work,
+// hears that the note counts where the plan says something else, also when other tasks lie between.
+func TestWorkOnAnAnswerFollowsTheNote(t *testing.T) {
+	ok := []string{"it is done"}
+	c := newChainRun(t, nil, []model.TaskDef{
+		{Key: "Q1", Phase: "P", Title: "How are prices worked out?", Prompt: "p", Acceptance: ok, FilesTouched: []string{"notes/prices.md"}, Kind: model.KindResearch},
+		{Key: "T1", Phase: "P", Title: "Set up", Prompt: "p", Acceptance: ok, FilesTouched: []string{"a.txt"}, DependsOn: []string{"Q1"}},
+		{Key: "T2", Phase: "P", Title: "Prices", Prompt: "p", Acceptance: ok, FilesTouched: []string{"b.txt"}, DependsOn: []string{"T1"}},
+		{Key: "T3", Phase: "P", Title: "Colors", Prompt: "p", Acceptance: ok, FilesTouched: []string{"c.txt"}}})
+	ctx := context.Background()
+	tasks, err := c.st.ListTasks(ctx, c.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range tasks[1:] {
+		att, err := c.st.StartAttempt(ctx, task.ID, model.AttemptNormal, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, role := range []string{"worker", "reviewer"} {
+			got, err := c.eng.buildStagePrompt(ctx, model.Stage{Attempt: att.ID, Role: role}, c.slug, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := task.Key == "T1" || task.Key == "T2"
+			if strings.Contains(got, "## The answer this work builds on") != want {
+				t.Errorf("%s of %s hears about the note: %v, want %v", role, task.Key, !want, want)
+			}
+			if want && !strings.Contains(got, "notes/prices.md: How are prices worked out?") {
+				t.Errorf("%s of %s is not told which note", role, task.Key)
+			}
+		}
+	}
+}
