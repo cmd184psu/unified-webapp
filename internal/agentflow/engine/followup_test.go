@@ -252,3 +252,26 @@ func TestAFollowUpThatNeedsTheAskersFileJoinsIt(t *testing.T) {
 		t.Errorf("worker calls = %d; the asker must be told that the file is its own now", len(calls))
 	}
 }
+
+// What a group writes reaches a task outside it only when the whole group is done (C9), so that is what it waits for.
+func TestAFileOfAnotherGroupIsWaitedForUntilTheGroupIsDone(t *testing.T) {
+	task := func(key, cluster string) model.Task {
+		return model.Task{TaskDef: model.TaskDef{Key: key, Cluster: cluster}}
+	}
+	writer, closing := task("T2", "popup"), task("popup", "popup")
+	for name, c := range map[string]struct {
+		asker       model.Task
+		closesAfter bool // the group is closed after the asker
+		want        string
+	}{
+		"outside":                       {task("T9", ""), false, "popup"},
+		"in another group":              {task("T9", "log"), false, "popup"},
+		"in the same group":             {task("T3", "popup"), true, "T2"},
+		"the group waits for the asker": {task("T9", "log"), true, "T2"},
+	} {
+		owners := []fileOwner{{task: writer}, {task: closing, dependent: c.closesAfter}}
+		if got := doneWith(c.asker, writer, owners); got != c.want {
+			t.Errorf("%s: waits for %s, want %s", name, got, c.want)
+		}
+	}
+}

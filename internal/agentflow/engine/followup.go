@@ -228,7 +228,7 @@ func (e *Engine) fileWriter(ctx context.Context, c *chain, owners []fileOwner, f
 			continue
 		}
 		note := fmt.Sprintf("Task %s needs this in `%s`: %s", c.task.Key, f.Path, strings.TrimSpace(f.Reason))
-		return o.task.Key, s.AmendTaskPrompt(ctx, SystemActor, o.task.ID, note)
+		return doneWith(c.task, o.task, owners), s.AmendTaskPrompt(ctx, SystemActor, o.task.ID, note)
 	}
 	def, err := e.followUpTask(ctx, c, f)
 	if err != nil {
@@ -236,6 +236,20 @@ func (e *Engine) fileWriter(ctx context.Context, c *chain, owners []fileOwner, f
 	}
 	detail := map[string]any{"task": c.task.Key, "file": f.Path, "reason": f.Reason}
 	return def.Key, s.AddTasks(ctx, SystemActor, c.eff.ID, e.AutoRiskTasks(ctx, []model.TaskDef{def}), "queue.follow_up", detail)
+}
+
+// doneWith is the task after which the writer's file is in the asker's copy. What a group writes reaches a task
+// outside it only when the whole group is done (C9), unless the group itself waits for the asker.
+func doneWith(asker, writer model.Task, owners []fileOwner) string {
+	if writer.Cluster == "" || writer.Cluster == asker.Cluster {
+		return writer.Key
+	}
+	for _, o := range owners {
+		if o.task.Key == writer.Cluster && o.dependent {
+			return writer.Key
+		}
+	}
+	return writer.Cluster
 }
 
 func listsFile(t model.Task, file string) bool {
