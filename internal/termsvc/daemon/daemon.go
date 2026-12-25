@@ -17,8 +17,6 @@ import (
 	"sync"
 
 	"cmd184psu/unified-webapp/internal/termsvc/proto"
-
-	"github.com/creack/pty"
 )
 
 // DefaultMaxSessions is the default session cap (FR7).
@@ -254,26 +252,7 @@ func (d *Daemon) Resize(name string, cols, rows int) error {
 	if s == nil {
 		return proto.ErrNoSession
 	}
-	return resizeSession(s, cols, rows)
-}
-
-func resizeSession(s *Session, cols, rows int) error {
-	if cols <= 0 {
-		cols = 80
-	}
-	if rows <= 0 {
-		rows = 24
-	}
-	s.mu.Lock()
-	f := s.pty
-	if s.VT != nil {
-		s.VT.Resize(cols, rows)
-	}
-	s.mu.Unlock()
-	if f == nil {
-		return proto.ErrNoSession
-	}
-	return pty.Setsize(f, &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)})
+	return s.resize(cols, rows)
 }
 
 func (d *Daemon) SendText(name, text string) error {
@@ -327,7 +306,7 @@ func (d *Daemon) Attach(name string, conn io.ReadWriteCloser, cols, rows, histor
 		return errors.New("termsvc: nil attach client")
 	}
 	if cols > 0 && rows > 0 {
-		if err := resizeSession(s, cols, rows); err != nil {
+		if err := s.resize(cols, rows); err != nil {
 			return err
 		}
 	}
@@ -519,7 +498,7 @@ func (d *Daemon) handleAttach(conn net.Conn, w *bufio.Writer, req rpcReq) error 
 		return nil
 	}
 	if req.Cols > 0 && req.Rows > 0 {
-		if err := resizeSession(s, req.Cols, req.Rows); err != nil {
+		if err := s.resize(req.Cols, req.Rows); err != nil {
 			writeJSON(w, rpcResp{OK: false, Error: err.Error()})
 			w.Flush()
 			return nil

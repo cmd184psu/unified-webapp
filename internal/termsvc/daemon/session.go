@@ -36,6 +36,7 @@ type Session struct {
 	clients     map[*attachClient]struct{}
 	urlTimer    *time.Timer
 	urlMaxTimer *time.Timer
+	size        sizeChange
 }
 
 type attachClient struct {
