@@ -93,10 +93,10 @@ func (v *view) shutHere() {
 }
 
 // writers are the candidates to write a task: the role's own, then the free seats of other nodes when the role uses
-// the seat pool. Research stays here, where its sources are, and so does a project that reads folders of this computer.
+// the seat pool. Work that needs this computer stays here.
 func (v *view) writers(p store.Project, t model.Task) []store.Candidate {
 	out := v.candidates("worker", p.Slug)
-	if t.IsResearch() || needsThisComputer(p) || !slices.Contains(v.snap.ProjectSources("worker", p.Slug), store.SeatPool) {
+	if needsThisComputer(p, t) || !slices.Contains(v.snap.ProjectSources("worker", p.Slug), store.SeatPool) {
 		return out
 	}
 	for _, b := range v.snap.Backends {
@@ -107,9 +107,20 @@ func (v *view) writers(p store.Project, t model.Task) []store.Candidate {
 	return out
 }
 
-// needsThisComputer says that a project's work reads folders outside its repository, which other nodes do not have.
-// Files of the project that are not in git are needed by checks, and those run here.
-func needsThisComputer(p store.Project) bool { return len(p.Research.Read) > 0 }
+// needsThisComputer says that a task reads folders outside the repository, which other nodes do not have: research does,
+// and a task that names one of the project's folders. Files of the project that are not in git are needed by checks,
+// and those run here.
+func needsThisComputer(p store.Project, t model.Task) bool {
+	if t.IsResearch() {
+		return true
+	}
+	for _, folder := range p.Research.Read {
+		if strings.Contains(t.Prompt, folder) {
+			return true
+		}
+	}
+	return false
+}
 
 // SeatsToLend are the seats here that could write a task for another node now.
 func (e *Engine) SeatsToLend(ctx context.Context) ([]string, error) {

@@ -163,13 +163,26 @@ func faultsIn(st model.Stage) []string {
 			continue
 		}
 		for _, d := range ch.Details {
-			out = append(out, d+evidenceFor(rep, d))
+			text := evidenceFor(rep, d)
+			if text == "" && hasFailedSubtest(ch.Details, d) {
+				continue // it says nothing of its own; its subtests say what is wrong
+			}
+			out = append(out, d+text)
 		}
 	}
 	if len(out) == 0 {
 		return []string{clip(st.RawOutput, maxEntryDetail)}
 	}
 	return out
+}
+
+func hasFailedSubtest(details []string, test string) bool {
+	for _, d := range details {
+		if strings.HasPrefix(d, test+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // evidenceFor is what the failing test printed, on a line of its own.

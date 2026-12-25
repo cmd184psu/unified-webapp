@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -143,5 +144,23 @@ func TestAFailedTestOfAnotherFolderIsNoPartsFault(t *testing.T) {
 	}
 	if !strings.Contains(defs[0].Prompt, "outside the group: cmd/shop/clicks_test.go") {
 		t.Errorf("the repair is not told which test is outside the group: %s", defs[0].Prompt)
+	}
+}
+
+// A test that failed only because of its subtests is no fault of its own.
+func TestAFailedTestIsToldByItsSubtests(t *testing.T) {
+	rep := verify.VerifyReport{
+		Checks: []verify.Check{{Name: "feedback", Details: []string{"go test|m|TestRoute", "go test|m|TestRoute/center", "go test|m|TestRouteBack", "go test|m|TestSum", "go test|m|TestSum/two"}}},
+		Evidence: []verify.Evidence{{Sig: "go test|m|TestRoute/center", Text: "a_test.go:5: got 0"}, {Sig: "go test|m|TestSum", Text: "a_test.go:9: the sum is wrong"},
+			{Sig: "go test|m|TestSum/two", Text: "a_test.go:12: got 3"}},
+	}
+	raw, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(faultsIn(model.Stage{Role: "verify", Parsed: raw}), "; ")
+	want := "go test|m|TestRoute/center\na_test.go:5: got 0; go test|m|TestRouteBack; go test|m|TestSum\na_test.go:9: the sum is wrong; go test|m|TestSum/two\na_test.go:12: got 3"
+	if got != want {
+		t.Errorf("faults = %q\nwant     %q", got, want)
 	}
 }

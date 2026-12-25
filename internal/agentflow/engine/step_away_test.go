@@ -109,24 +109,30 @@ func TestATaskIsWrittenOnAnotherNode(t *testing.T) {
 }
 
 // Research reads folders that only this computer has, so it stays here.
-func TestWorkThatReadsFoldersOfThisComputerStaysHere(t *testing.T) {
+func TestOnlyWorkThatNeedsAFolderOfThisComputerStaysHere(t *testing.T) {
 	run, _ := withFarSeat(t)
 	v, err := run.eng.newView(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	reads := store.Project{Slug: run.slug}
+	plain, reads := store.Project{Slug: run.slug}, store.Project{Slug: run.slug}
 	reads.Research.Read = []string{"/data/originals"}
+	code, names, note := run.tasks[0], run.tasks[0], run.tasks[0]
+	names.Prompt += " Take the list from /data/originals/list.txt."
+	note.Kind = model.KindResearch
 	for _, tc := range []struct {
 		name string
 		proj store.Project
+		task model.Task
 		want bool
 	}{
-		{"plain", store.Project{Slug: run.slug}, true},
-		{"local files", store.Project{Slug: run.slug, LocalFiles: []string{"assets"}}, true},
-		{"folders outside", reads, false},
+		{"plain", plain, code, true},
+		{"the project has files outside git", store.Project{Slug: run.slug, LocalFiles: []string{"assets"}}, code, true},
+		{"the project's research reads a folder", reads, code, true},
+		{"the task names that folder", reads, names, false},
+		{"research", reads, note, false},
 	} {
-		if got := namesBackend(v.writers(tc.proj, run.tasks[0]), "far"); got != tc.want {
+		if got := namesBackend(v.writers(tc.proj, tc.task), "far"); got != tc.want {
 			t.Errorf("%s: may be written on the other node: %v", tc.name, got)
 		}
 	}
