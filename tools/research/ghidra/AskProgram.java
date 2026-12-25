@@ -3,8 +3,11 @@
 import java.util.ArrayList;
 import java.util.List;
 
+import ghidra.app.decompiler.ClangLine;
+import ghidra.app.decompiler.ClangToken;
 import ghidra.app.decompiler.DecompInterface;
 import ghidra.app.decompiler.DecompileResults;
+import ghidra.app.decompiler.PrettyPrinter;
 import ghidra.app.script.GhidraScript;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.listing.Data;
@@ -16,6 +19,7 @@ import ghidra.program.model.symbol.Reference;
 public class AskProgram extends GhidraScript {
 	private static final int SECONDS = 60;
 	private static final int MOST = 400;
+	private static final int AROUND = 15;
 
 	private final StringBuilder out = new StringBuilder();
 
@@ -130,10 +134,50 @@ public class AskProgram extends GhidraScript {
 		}
 		DecompileResults result = decompiler.decompileFunction(f, SECONDS, monitor);
 		if (result.decompileCompleted()) {
+			showPassage(new PrettyPrinter(f, result.getCCodeMarkup(), null).getLines(), at);
+			out.append("the whole function:\n");
 			out.append(result.getDecompiledFunction().getC().strip()).append('\n');
 		} else {
 			out.append("Ghidra could not decompile it: ").append(result.getErrorMessage()).append('\n');
 		}
+	}
+
+	// The lines of code around an address come first, so that a long function does not hide them.
+	private void showPassage(List<ClangLine> lines, Address at) {
+		int there = lineOf(lines, at);
+		if (there < 0) {
+			return;
+		}
+		int around = linesAround();
+		out.append("the code around the address, which belongs to the line marked with >:\n");
+		int last = Math.min(lines.size() - 1, there + around);
+		for (int i = Math.max(0, there - around); i <= last; i++) {
+			out.append(i == there ? "> " : "  ").append(PrettyPrinter.getText(lines.get(i))).append('\n');
+		}
+	}
+
+	private int linesAround() {
+		String wanted = System.getenv("LINES_AROUND");
+		return wanted == null || wanted.isBlank() ? AROUND : Integer.parseInt(wanted.trim());
+	}
+
+	// The line that starts closest before the address. Not every instruction has a line of its own.
+	private int lineOf(List<ClangLine> lines, Address at) {
+		int best = -1;
+		Address closest = null;
+		for (int i = 0; i < lines.size(); i++) {
+			for (ClangToken token : lines.get(i).getAllTokens()) {
+				Address start = token.getMinAddress();
+				if (start == null || start.compareTo(at) > 0) {
+					continue;
+				}
+				if (closest == null || start.compareTo(closest) > 0) {
+					closest = start;
+					best = i;
+				}
+			}
+		}
+		return best;
 	}
 
 	private void showData(Address at) {

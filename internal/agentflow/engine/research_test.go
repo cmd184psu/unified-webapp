@@ -122,6 +122,35 @@ func TestAPlaceThatDoesNotExistGoesBackToTheWorker(t *testing.T) {
 	}
 }
 
+// showLongAnswers answers for every address with more text than AF keeps of one command, all answers together.
+const showLongAnswers = `for a in $ADDRESSES; do echo "=== $a"; echo "int part_$a()"; yes "a long line of the program, over and over" | head -n 2500; done`
+
+// A tool may say more about all addresses together than AF keeps of one command. No address is lost by that.
+func TestALongAnswerLosesNoAddress(t *testing.T) {
+	c, _ := newResearchRun(t)
+	p, err := c.st.GetProject(context.Background(), c.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Research.Tools[0].Show = showLongAnswers
+	if err := c.st.UpdateProject(context.Background(), "t", p); err != nil {
+		t.Fatal(err)
+	}
+	c.fake.Script("worker", writeNote("- [confirmed] Six parts. {demo:0x1} {demo:0x2} {demo:0x3} {demo:0x4} {demo:0x5} {demo:0x6}\n"))
+	c.fake.Script("reviewer", reviewOf(`{"line":1,"mark":"confirmed","why":"All six are there."}`))
+	c.run()
+	c.waitComplete()
+	if workers := len(c.fake.CallsFor("worker")); workers != 1 {
+		t.Fatalf("%d workers, want 1: an address got lost", workers)
+	}
+	asked := c.fake.CallsFor("reviewer")[0].Prompt
+	for _, part := range []string{"int part_0x1()", "int part_0x3()", "int part_0x4()", "int part_0x6()"} {
+		if !strings.Contains(asked, part) {
+			t.Errorf("the reviewer does not see %q", part)
+		}
+	}
+}
+
 // A claim the reviewer passes over is not left as confirmed.
 func TestAClaimNobodyJudgedIsNotConfirmed(t *testing.T) {
 	c, _ := newResearchRun(t)

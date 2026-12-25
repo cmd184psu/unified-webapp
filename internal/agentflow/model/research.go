@@ -12,7 +12,8 @@ type ResearchTool struct {
 	// Use tells a worker how to run the tool.
 	Use string `json:"use"`
 	// Show is a shell command that prints what stands at addresses of a program. It finds the program in $FILE
-	// and the addresses in $ADDRESSES, and starts each answer with a line "=== address".
+	// and the addresses in $ADDRESSES, and starts each answer with a line "=== address". What matters most about an
+	// address comes first in its answer: the work reviewer sees only the first lines of a long one.
 	Show string `json:"show,omitempty"`
 }
 

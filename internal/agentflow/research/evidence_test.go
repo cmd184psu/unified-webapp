@@ -49,6 +49,30 @@ func TestEvidenceStandsUnderItsClaim(t *testing.T) {
 	}
 }
 
+// longProgram answers with a long function.
+type longProgram struct{}
+
+func (longProgram) ShowAddress(context.Context, string, string) (string, error) {
+	return "first line\n" + strings.Repeat("another line\n", 200) + "last line", nil
+}
+
+// The work reviewer sees the start of a long answer. The check for copied code still gets all of it.
+func TestALongAnswerIsCutForTheReviewer(t *testing.T) {
+	r, _, _ := readerFor(t)
+	r.Program, r.MostLines = longProgram{}, 5
+	claims, _ := ReadNote("- [confirmed] It is long. {bin/demo:0x10}\n")
+	ev, err := Gather(context.Background(), r, claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ev.Text, "first line") || !strings.Contains(ev.Text, "(197 more lines)") || strings.Contains(ev.Text, "last line") {
+		t.Errorf("the evidence is not cut to 5 lines:\n%s", ev.Text)
+	}
+	if len(ev.Code) != 1 || !strings.HasSuffix(ev.Code[0], "last line") {
+		t.Error("the check for copied code does not get the whole answer")
+	}
+}
+
 func TestEvidenceNamesEveryPlaceThatIsMissing(t *testing.T) {
 	r, _, _ := readerFor(t)
 	claims, _ := ReadNote("- [confirmed] A. {rules.txt:99}\n- [confirmed] B. {rules.txt:1}\n- [guess] C. {bin/demo:0x99}\n")

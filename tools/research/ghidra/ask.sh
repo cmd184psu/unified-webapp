@@ -3,12 +3,13 @@
 #
 #   ask.sh PROGRAM functions [WORD...]    the functions whose name holds every word
 #   ask.sh PROGRAM strings [WORD...]      the texts that hold every word, and where they are used
-#   ask.sh PROGRAM show ADDRESS...        the function (or data) at each address
+#   ask.sh PROGRAM show ADDRESS...        the code around each address, then its whole function (or the data there)
 #   ask.sh PROGRAM callers ADDRESS...     who calls the function at each address
 #
 # The first question about a program analyses it, which can take minutes for a large one. Later questions with
 # the same TMPDIR use that analysis. To use an analysis that exists already, set GHIDRA_PROJECT to its folder and
-# name (such as /data/proj/game); it is copied, never changed.
+# name (such as /data/proj/game); it is copied, never changed. LINES_AROUND is how many lines before and after an
+# address are shown first (15).
 set -eu
 [ $# -ge 2 ] || { sed -n '2,/^set/p' "$0" | sed '$d;s/^# \{0,1\}//' >&2; exit 2; }
 program=$1

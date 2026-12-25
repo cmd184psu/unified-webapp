@@ -76,14 +76,24 @@ func Gather(ctx context.Context, r *Reader, claims []Claim) (Evidence, error) {
 			if err != nil {
 				return ev, err
 			}
-			fmt.Fprintf(&text, "%s\n\n```\n%s\n```\n\n", place, strings.TrimRight(shown, "\n"))
 			if place.Address != "" {
 				ev.Code = append(ev.Code, shown)
+				shown = firstLines(shown, r.MostLines)
 			}
+			fmt.Fprintf(&text, "%s\n\n```\n%s\n```\n\n", place, strings.TrimRight(shown, "\n"))
 		}
 	}
 	ev.Text = text.String()
 	return ev, nil
+}
+
+// firstLines cuts a long answer of a tool, which begins with what matters most.
+func firstLines(text string, most int) string {
+	lines := strings.Split(text, "\n")
+	if most <= 0 || len(lines) <= most {
+		return text
+	}
+	return fmt.Sprintf("%s\n(%d more lines)", strings.Join(lines[:most], "\n"), len(lines)-most)
 }
 
 // copiedLines is how many lines in a row must match before a passage counts as copied. A single line, such as

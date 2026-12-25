@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -118,27 +119,50 @@ func (r *toolReader) ShowAddress(ctx context.Context, file, address string) (str
 
 // ask runs the project's tools until one shows something of the file.
 func (r *toolReader) ask(ctx context.Context, file string) (map[string]string, error) {
-	addresses := strings.Join(r.reader.AddressesIn(r.claims, file), " ")
+	addresses := r.reader.AddressesIn(r.claims, file)
 	for _, tool := range r.chain.proj.Research.Tools {
 		if strings.TrimSpace(tool.Show) == "" {
 			continue
 		}
-		output, err := r.run(ctx, tool, file, addresses)
+		answers, err := r.show(ctx, tool, file, addresses)
 		if err != nil {
 			return nil, fmt.Errorf("research tool %s: %w", tool.Name, err)
 		}
-		if answers := research.Answers(output); len(answers) > 0 {
+		if len(answers) > 0 {
 			return answers, nil
 		}
 	}
 	return map[string]string{}, nil
 }
 
+// show asks one tool about addresses. AF keeps only the start and the end of a very long output; then it asks for
+// each half of the addresses again, so that none in the middle looks as if it did not exist.
+func (r *toolReader) show(ctx context.Context, tool model.ResearchTool, file string, addresses []string) (map[string]string, error) {
+	result, err := r.run(ctx, tool, file, strings.Join(addresses, " "))
+	if err != nil {
+		return nil, err
+	}
+	if !result.Truncated || len(addresses) < 2 {
+		return research.Answers(result.Output), nil
+	}
+	half := len(addresses) / 2
+	answers, err := r.show(ctx, tool, file, addresses[:half])
+	if err != nil {
+		return nil, err
+	}
+	rest, err := r.show(ctx, tool, file, addresses[half:])
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(answers, rest)
+	return answers, nil
+}
+
 // run starts one tool in the sandbox of a check: it can read, and write only to its own scratch folder.
-func (r *toolReader) run(ctx context.Context, tool model.ResearchTool, file, addresses string) (string, error) {
+func (r *toolReader) run(ctx context.Context, tool model.ResearchTool, file, addresses string) (verify.CommandResult, error) {
 	spec, err := r.engine.feedbackSpec(r.chain.proj, r.chain.att.Worktree, r.admin, r.home, nil)
 	if err != nil {
-		return "", err
+		return verify.CommandResult{}, err
 	}
 	if spec.Env == nil {
 		spec.Env = map[string]string{}
@@ -147,12 +171,12 @@ func (r *toolReader) run(ctx context.Context, tool model.ResearchTool, file, add
 	cfg := verify.FeedbackConfig{Spec: spec, Timeout: r.timeout}
 	results, err := verify.RunFeedback(ctx, cfg, []verify.Argv{{"/bin/sh", "-c", tool.Show}})
 	if err != nil {
-		return "", err
+		return verify.CommandResult{}, err
 	}
 	if results[0].Failed() {
-		return "", fmt.Errorf("it failed: %s", clip(strings.TrimSpace(results[0].Output), maxEntryDetail))
+		return verify.CommandResult{}, fmt.Errorf("it failed: %s", clip(strings.TrimSpace(results[0].Output), maxEntryDetail))
 	}
-	return results[0].Output, nil
+	return results[0], nil
 }
 
 // roleTemplate is the text of a stage's role. A question has its own worker and its own review.
