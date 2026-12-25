@@ -48,9 +48,9 @@ func (e *Engine) adoptNewTests(ctx context.Context, c *chain) error {
 }
 
 // besideAFileOf says whether test is a test in the folder of a file that the task writes. In a cluster the setup task
-// has written the tests (C6), so there the answer is no.
+// has written the tests (C6), so there only a repair may bring one: it shows that the fault is gone.
 func besideAFileOf(t model.TaskDef, test string) bool {
-	if t.Cluster != "" || !model.IsTestFile(test) {
+	if t.Cluster != "" && t.Part != model.PartRepair || !model.IsTestFile(test) {
 		return false
 	}
 	for _, f := range t.FilesTouched {

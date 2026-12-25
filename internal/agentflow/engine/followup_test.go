@@ -230,6 +230,23 @@ func TestAWorkerGetsANewTestBesideItsFile(t *testing.T) {
 	}
 }
 
+// The setup task of a cluster has written its tests, so a member brings none. A repair does: its new test shows that
+// the fault is gone.
+func TestOnlyARepairOfAClusterBringsItsOwnTest(t *testing.T) {
+	for part, want := range map[string]bool{model.PartFile: false, model.PartRepair: true, "": true} {
+		task := model.TaskDef{Part: part, FilesTouched: []string{"src/titles/biq.go"}}
+		if part != "" {
+			task.Cluster = "titles"
+		}
+		if got := besideAFileOf(task, "src/titles/flav_test.go"); got != want {
+			t.Errorf("a new test of a task of the part %q belongs to it: %v, want %v", part, got, want)
+		}
+		if besideAFileOf(task, "src/titles/flav.go") || besideAFileOf(task, "src/other/flav_test.go") {
+			t.Errorf("part %q: a file that is no test, or stands elsewhere, was taken for the task's own", part)
+		}
+	}
+}
+
 // The place where a new file of the task is listed changes together with that file: apart, neither passes its checks.
 func TestAWorkerGetsTheListOfItsNewFile(t *testing.T) {
 	c := newChainRun(t, nil, []model.TaskDef{truceTask()})
