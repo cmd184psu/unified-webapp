@@ -63,7 +63,7 @@ function sliderFor(limit: ComputerLimit): Slider {
   const input = h('input', { class: 'limit-slider', attrs: { id, type: 'range', min: limit.min, max: limit.max, step: 1, value: limit.value, 'data-keep': limit.key, 'data-unit': limit.unit } }) as HTMLInputElement;
   const value = h('output', { class: 'limit-value', attrs: { for: id } });
   const now = h('p', { class: 'limit-now' });
-  const back = symbolButton('retry', 'Back to the default', 'default', { data: { setting: limit.key } });
+  const back = h('span', { class: 'limit-back' }, symbolButton('retry', 'Back to the default', 'default', { data: { setting: limit.key } }));
   const text = h('div', { class: 'setting-text' }, h('label', { text: limit.label, attrs: { for: id } }), h('p', { class: 'ui-tile-note', text: limit.help }), now);
   return { row: h('div', { class: 'setting' }, text, h('div', { class: 'setting-value' }, input, value, back)), input, value, now, back };
 }
