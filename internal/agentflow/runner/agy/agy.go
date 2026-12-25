@@ -187,7 +187,7 @@ func (a *Adapter) Argv(path string, req runner.Request, promptText, settings str
 		"--settings", settings,
 		"--add-dir", req.Workdir,
 	}
-	if schemaJSON, err := schema.JSONSchema(req.Role); err == nil {
+	if schemaJSON, err := schema.JSONSchema(req.AnswerForm()); err == nil {
 		argv = append(argv, "--json-schema", string(schemaJSON))
 	}
 	if req.SessionID != "" {

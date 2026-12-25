@@ -3,8 +3,10 @@ package agy
 import (
 	"encoding/json"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -131,5 +133,24 @@ func TestParseStreamAndModels(t *testing.T) {
 	}
 	if v, err := parseVersion("1.5.10\n"); err != nil || v != "1.5.10" {
 		t.Fatalf("%q %v", v, err)
+	}
+}
+
+// The final check of a build is done by the plan reviewer, but its answer has its own form: a verdict and the gaps.
+// Asked for the form of a plan review, agy wrapped the verdict into a summary and it could not be read.
+func TestArgvAsksForTheFormOfTheAnswerNotOfTheRole(t *testing.T) {
+	for answer, want := range map[string]string{"final check": "gaps", "judge": "decision", "": "questions"} {
+		argv := (&Adapter{}).Argv("agy", runner.Request{Role: "plan_reviewer", Answer: answer, Model: "m", Workdir: "/w"}, "do it", "{}")
+		at := slices.Index(argv, "--json-schema")
+		if at < 0 {
+			t.Fatalf("answer %q: no --json-schema", answer)
+		}
+		var form struct{ Properties map[string]any }
+		if err := json.Unmarshal([]byte(argv[at+1]), &form); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := form.Properties[want]; !ok {
+			t.Errorf("answer %q: the form has %v, want %q", answer, slices.Sorted(maps.Keys(form.Properties)), want)
+		}
 	}
 }

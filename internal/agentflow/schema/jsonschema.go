@@ -41,7 +41,7 @@ func roleType(role string) (reflect.Type, bool) {
 		return reflect.TypeOf(RewordOut{}), true
 	case "drafter":
 		return reflect.TypeOf(FRDDraft{}), true
-	case "acceptance":
+	case "acceptance", "final check":
 		return reflect.TypeOf(AcceptanceOut{}), true
 	case "judge":
 		return reflect.TypeOf(JudgeOut{}), true
