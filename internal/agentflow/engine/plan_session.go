@@ -32,6 +32,8 @@ type planDoc struct {
 	Stage       int64 `json:"stage"`
 	// Problems are what code found wrong with the plan. Such a plan goes back without a review.
 	Problems []string `json:"problems,omitempty"`
+	// TooWide are the tasks that write several files. The plan goes back for them too, but not after the last round.
+	TooWide []string `json:"too_wide,omitempty"`
 }
 
 // PlanReview is one review of a plan. The verdict is worked out by code from the issues that are proven.

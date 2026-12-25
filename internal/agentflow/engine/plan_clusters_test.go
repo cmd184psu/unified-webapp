@@ -44,7 +44,7 @@ func TestAGroupPlanStandsUpToTheChecks(t *testing.T) {
 		t.Errorf("group problems: %q", got)
 	}
 	plan = tidyClusters(plan)
-	if got := fileProblems(t.TempDir(), plan, 8); len(got) != 0 {
+	if got := append(fileProblems(t.TempDir(), plan), tooWide(t.TempDir(), plan, 8)...); len(got) != 0 {
 		t.Errorf("file problems: %q", got)
 	}
 	if got := testProblems(groupFRD(), plan); len(got) != 0 {
@@ -169,10 +169,10 @@ func TestAPlanWithAGroupIsBuilt(t *testing.T) {
 // A task with several files goes back with the way out that fits: a group, as long as groups are switched on.
 func TestATaskWithManyFilesIsSentTowardsAGroup(t *testing.T) {
 	plan := schema.PlanOut{Tasks: []schema.PlanTask{{ID: "T3", FilesTouched: []string{"web/index.html", "web/app.js"}}}}
-	if got := strings.Join(fileProblems(t.TempDir(), plan, 8), "|"); !strings.Contains(got, "`cluster`") || !strings.Contains(got, "\"setup\": true") {
+	if got := strings.Join(tooWide(t.TempDir(), plan, 8), "|"); !strings.Contains(got, "`cluster`") || !strings.Contains(got, "\"setup\": true") {
 		t.Errorf("with groups: %q", got)
 	}
-	if got := strings.Join(fileProblems(t.TempDir(), plan, 0), "|"); !strings.Contains(got, "Give each file its own task") || strings.Contains(got, "cluster") {
+	if got := strings.Join(tooWide(t.TempDir(), plan, 0), "|"); !strings.Contains(got, "Give each file its own task") || strings.Contains(got, "cluster") {
 		t.Errorf("without groups: %q", got)
 	}
 }

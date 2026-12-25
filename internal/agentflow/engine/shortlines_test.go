@@ -67,7 +67,7 @@ func TestAnEarlierPlanCanBeRead(t *testing.T) {
 		t.Error("the plan itself was changed")
 	}
 	plan.Tasks[0].Prompt = promptBelow("T1")
-	if got := strings.Join(fileProblems(t.TempDir(), plan, 8), "|"); !strings.Contains(got, "T1") || !strings.Contains(got, "in full") {
+	if got := strings.Join(fileProblems(t.TempDir(), plan), "|"); !strings.Contains(got, "T1") || !strings.Contains(got, "in full") {
 		t.Errorf("a plan that copies the pointer is told %q", got)
 	}
 }

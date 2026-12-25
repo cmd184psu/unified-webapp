@@ -37,7 +37,7 @@ When two of your points change the same line, the wording of the second starts f
 
 When nothing is left to ask, reply with the plan.
 
-1. Give each task one file to write, and that file's test. A task lists every file it may write in `files_touched`. It can write no other file.
+1. Give each task one file to write, and that file's test. A task lists every file it may write in `files_touched`. It can write no other file. A text that describes the code (`.md`) goes into the task that changes the code.
 2. Every file that has to exist belongs to a task, tests included. Two tasks may list the same file only when one of them depends on the other.
 3. Put a test beside the code it tests: `loans.go` with `loans_test.go`, `app.js` with `app.test.js`.
 4. A task depends on another only when it uses a file or a name the other makes, or writes a file the other writes. Tasks with no such link leave `depends_on` out, so they can run at the same time. Do not chain tasks.

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -211,7 +212,7 @@ func (e *Engine) revisionContext(sess *planSession, stage int64, opensFiles bool
 	} else {
 		b.WriteString("\n```json\n" + planJSON(prev.PlanOut) + "\n```\n")
 	}
-	faults := append([]string(nil), prev.Problems...)
+	faults := slices.Concat(prev.Problems, prev.TooWide)
 	for _, r := range sess.reviewsOf(prev.Revision) {
 		for _, is := range r.Issues {
 			faults = append(faults, fmt.Sprintf("Requirement %s says %q. %s %s", is.Requirement, is.Quote, is.Problem, is.Fix))

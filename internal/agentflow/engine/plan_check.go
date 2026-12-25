@@ -17,7 +17,7 @@ import (
 
 // planProblems is code's own check of a plan, before any reviewer reads it. A plan with a problem goes
 // back to the planner with this list. It is empty when every requirement has a test (F12), every task
-// writes one file of its own (T3, T4) and the tasks hold together.
+// has files of its own (T4) and the tasks hold together.
 func (e *Engine) planProblems(ctx context.Context, p store.Project, effort int64, f model.FRD, plan schema.PlanOut) ([]string, error) {
 	if len(plan.Tasks) == 0 {
 		return []string{"There is no plan. The points you asked about are settled: reply with the plan."}, nil
@@ -38,7 +38,7 @@ func (e *Engine) planProblems(ctx context.Context, p store.Project, effort int64
 	if err != nil {
 		return nil, err
 	}
-	probs := fileProblems(dir, plan, limit)
+	probs := fileProblems(dir, plan)
 	probs = append(probs, testProblems(f, plan)...)
 	probs = append(probs, loneTestProblems(plan)...)
 	probs = append(probs, researchProblems(p.Research, plan)...)
@@ -71,30 +71,64 @@ func firstBuildProblems(repo string, defs []model.TaskDef) []string {
 // setupFiles are small files that come with the first code of a project and need no task of their own.
 var setupFiles = []string{"go.mod", "go.sum", "main.go", "package.json"}
 
-// fileProblems finds paths outside the project and tasks that write more than one file and its test. The setup
-// task of a group starts all of its files. limit is the most files a group may have, 0 for no groups.
-func fileProblems(repo string, plan schema.PlanOut, limit int) []string {
+// fileProblems finds tasks without a text, paths outside the project and renames that do not fit.
+func fileProblems(repo string, plan schema.PlanOut) []string {
 	var out []string
 	for _, t := range plan.Tasks {
 		if t.Prompt == promptBelow(t.ID) {
 			out = append(out, fmt.Sprintf("Task %s has no text of its own: give its `prompt` in full.", t.ID))
 		}
-		var code []string
 		for _, f := range t.FilesTouched {
 			if path.IsAbs(f) || strings.HasPrefix(path.Clean(f), "..") {
 				out = append(out, fmt.Sprintf("Task %s lists %q, which is not a path inside the project.", t.ID, f))
 			}
-			if isCodeFile(f) && !slices.Contains(setupFiles, f) {
-				code = append(code, f)
-			}
 		}
 		if t.Rename != nil {
 			out = append(out, renameProblems(repo, t)...)
-		} else if len(code) > 1 && !t.Setup {
-			out = append(out, fmt.Sprintf("Task %s writes %d files (%s). %s", t.ID, len(code), strings.Join(code, ", "), waysToSplit(limit)))
 		}
 	}
 	return out
+}
+
+// wideTasks are the tasks that write more than one file and its test (T3).
+func (e *Engine) wideTasks(ctx context.Context, p store.Project, effort int64, plan schema.PlanOut) ([]string, error) {
+	limit, err := e.groupLimit(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := e.planFolder(ctx, p, effort)
+	return tooWide(dir, plan, limit), err
+}
+
+// tooWide says of each task that writes several files how to split it. The setup task of a group starts all of its
+// files. limit is the most files a group may have, 0 for no groups.
+func tooWide(repo string, plan schema.PlanOut, limit int) []string {
+	var out []string
+	for _, t := range plan.Tasks {
+		if own := ownFiles(repo, t); len(own) > 1 && !t.Setup {
+			out = append(out, fmt.Sprintf("Task %s writes %d files (%s). %s", t.ID, len(own), strings.Join(own, ", "), waysToSplit(limit)))
+		}
+	}
+	return out
+}
+
+// ownFiles are the files of a task that could each be a task of their own: its code, or its texts when it writes no
+// code. Tests, the first files of a project and files that only get a new name come along with the others.
+func ownFiles(repo string, t schema.PlanTask) []string {
+	var code, texts []string
+	for _, f := range t.FilesTouched {
+		switch {
+		case !isCodeFile(f) || slices.Contains(setupFiles, f) || usesOldName(repo, f, t.Rename):
+		case path.Ext(f) == ".md":
+			texts = append(texts, f)
+		default:
+			code = append(code, f)
+		}
+	}
+	if len(code) == 0 {
+		return texts
+	}
+	return code
 }
 
 // loneTestProblems finds tasks that only write a test for a mistake which another task corrects. The test fails until
@@ -124,19 +158,26 @@ func waysToSplit(limit int) string {
 		"all with the same `cluster`. When they do not: " + strings.ToLower(alone[:1]) + alone[1:]
 }
 
-// renameProblems checks that a task that may write many files is a rename: every file is there and uses the name.
+// renameProblems checks that a rename names both names and a file that uses the old one.
 func renameProblems(repo string, t schema.PlanTask) []string {
 	if t.Rename.From == "" || t.Rename.To == "" {
 		return []string{fmt.Sprintf("Task %s has a rename without the old and the new name.", t.ID)}
 	}
-	var out []string
 	for _, f := range t.FilesTouched {
-		b, err := os.ReadFile(filepath.Join(repo, f))
-		if err != nil || !strings.Contains(string(b), t.Rename.From) {
-			out = append(out, fmt.Sprintf("Task %s renames %s, but %s does not use that name. Take the file out of the task.", t.ID, t.Rename.From, f))
+		if usesOldName(repo, f, t.Rename) {
+			return nil
 		}
 	}
-	return out
+	return []string{fmt.Sprintf("Task %s renames %s, but none of its files uses that name.", t.ID, t.Rename.From)}
+}
+
+// usesOldName tells whether a file of the project holds the name that a rename replaces.
+func usesOldName(repo, file string, r *schema.PlanRename) bool {
+	if r == nil || r.From == "" {
+		return false
+	}
+	b, err := os.ReadFile(filepath.Join(repo, file))
+	return err == nil && strings.Contains(string(b), r.From)
 }
 
 // testProblems finds requirements without a test, and tests that do not fit the plan.

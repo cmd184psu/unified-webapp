@@ -168,10 +168,10 @@ func TestPlanWithFaultsAtTheEndStops(t *testing.T) {
 	if err := f.st.UpdateSettings(ctx, "t", map[string]string{"plan_max_rounds": "1"}); err != nil {
 		t.Fatal(err)
 	}
-	f.fake.Script("planner", runner.Step{Reply: strings.Replace(loanPlan, `"loans_test.go"]`, `"loans_test.go","store.go"]`, 1)}, runner.Step{Reply: loanPlan})
+	f.fake.Script("planner", runner.Step{Reply: strings.Replace(loanPlan, `"loans.go"`, `"../loans.go"`, 1)}, runner.Step{Reply: loanPlan})
 	f.plan()
 	f.waitStatus(model.EffortDraft)
-	if v := f.view(); !strings.Contains(v.Waiting, "Task T1 writes 2 files (loans.go, store.go)") {
+	if v := f.view(); !strings.Contains(v.Waiting, `Task T1 lists "../loans.go", which is not a path inside the project.`) {
 		t.Fatalf("waiting = %q", v.Waiting)
 	}
 	if err := f.eng.GeneratePlan(ctx, "alice", f.effort); err != nil {
@@ -506,16 +506,38 @@ func TestFileProblems(t *testing.T) {
 		"setup files come along":     {one("go.mod", "main.go", "store.go", "store_test.go"), ""},
 		"two files":                  {one("loans.go", "store.go"), "writes 2 files"},
 		"a path outside the project": {one("../x.go"), "not a path inside"},
+		"a text beside the code":     {one("loans.go", "loans_test.go", "docs/loans.md", "README.md"), ""},
+		"two texts":                  {one("docs/loans.md", "docs/fines.md"), "writes 2 files"},
 	} {
-		got := strings.Join(fileProblems(repo, tc.plan, 0), "|")
+		got := strings.Join(append(fileProblems(repo, tc.plan), tooWide(repo, tc.plan, 0)...), "|")
 		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
 		}
 	}
-	rename := one("a.go", "b.go")
-	rename.Tasks[0].Rename = &schema.PlanRename{From: "OldName", To: "NewName"}
-	if got := strings.Join(fileProblems(repo, rename, 0), "|"); !strings.Contains(got, "b.go does not use that name") || strings.Contains(got, "a.go does not") {
-		t.Errorf("rename: %q", got)
+}
+
+// A rename may write every file that uses the old name, with its own tests and one more file.
+func TestFilesOfARename(t *testing.T) {
+	repo := t.TempDir()
+	for _, f := range []string{"a.go", "b.go"} {
+		if err := os.WriteFile(filepath.Join(repo, f), []byte("package a // OldName"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, tc := range map[string]struct {
+		files []string
+		want  string
+	}{
+		"every file that uses the name": {[]string{"a.go", "b.go"}, ""},
+		"with new tests and a file":     {[]string{"a.go", "b.go", "new_test.go", "page.js"}, ""},
+		"with two more files":           {[]string{"a.go", "page.js", "store.js"}, "writes 2 files (page.js, store.js)"},
+		"a name that is not there":      {[]string{"page.js"}, "none of its files uses that name"},
+	} {
+		plan := schema.PlanOut{Tasks: []schema.PlanTask{{ID: "T1", FilesTouched: tc.files, Rename: &schema.PlanRename{From: "OldName", To: "NewName"}}}}
+		got := strings.Join(append(fileProblems(repo, plan), tooWide(repo, plan, 0)...), "|")
+		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
 	}
 }
 

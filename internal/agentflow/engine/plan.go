@@ -210,14 +210,15 @@ func (e *Engine) afterPlan(ctx context.Context, p store.Project, ef model.Effort
 	if ef.Status == model.EffortReady {
 		return e.waitForTurn(ctx, ef)
 	}
-	if len(plan.Problems) == 0 {
-		return e.startEffortStage(ctx, p, ef.ID, rolePlanReviewer, sess.others(rolePlanReviewer), "")
-	}
 	limit, err := e.planRoundLimit(ctx, p)
 	if err != nil {
 		return err
 	}
-	if sess.round() >= limit {
+	last := sess.round() >= limit
+	if len(plan.Problems) == 0 && (len(plan.TooWide) == 0 || last) {
+		return e.startEffortStage(ctx, p, ef.ID, rolePlanReviewer, sess.others(rolePlanReviewer), "")
+	}
+	if last {
 		return e.haltPlan(ctx, ef, st, fmt.Sprintf("the plan still has faults after %d rounds: %s", limit, strings.Join(plan.Problems, "; ")))
 	}
 	return e.startEffortStage(ctx, p, ef.ID, rolePlanner, sess.others(rolePlanner), "")
@@ -235,8 +236,12 @@ func (e *Engine) savePlan(ctx context.Context, p store.Project, ef model.Effort,
 		return planRec{}, err
 	}
 	out.Questions = nil
+	out = tidyTests(out)
 	doc := planDoc{PlanOut: out, FRDRevision: sess.start.FRDRevision, Round: sess.round(), Stage: st.ID}
 	if doc.Problems, err = e.planProblems(ctx, p, ef.ID, f, out); err != nil {
+		return planRec{}, err
+	}
+	if doc.TooWide, err = e.wideTasks(ctx, p, ef.ID, out); err != nil {
 		return planRec{}, err
 	}
 	raw, err := json.Marshal(doc)
