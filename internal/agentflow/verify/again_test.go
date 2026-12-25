@@ -10,7 +10,7 @@ import (
 
 // failsOnce is a check that fails the first time and passes after that, with a line that names what failed.
 func failsOnce(name string) Argv {
-	return Argv{"/bin/sh", "-c", `test -e "$TMPDIR/ran" || { touch "$TMPDIR/ran"; echo "FAIL ` + name + `"; exit 1; }`}
+	return Argv{"/bin/sh", "-c", `test -e "$HOME/ran" || { touch "$HOME/ran"; echo "FAIL ` + name + `"; exit 1; }`}
 }
 
 func againReport(t *testing.T, cmd Argv, base Baseline, touched ...string) VerifyReport {
