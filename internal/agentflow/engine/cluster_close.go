@@ -34,7 +34,7 @@ func (e *Engine) closeCluster(ctx context.Context, ef model.Effort, hash string,
 	if open {
 		return e.repairCluster(ctx, p, ef, t, last)
 	}
-	if err := e.submitAdmission(ctx); err != nil {
+	if err := e.submitAdmission(ctx, VerifyLane); err != nil {
 		return err
 	}
 	if _, err := e.clusterPlace(ctx, p, ef.ID, t.Key); err != nil {

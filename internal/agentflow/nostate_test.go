@@ -38,6 +38,8 @@ var stateWriters = map[string]string{
 	"engine/research.go:saveForReview":            "note.md and evidence.md of a verify stage: the note as it was checked and what stands at its places",
 	"engine/research.go:markClaims":               "the note in the task's own copy, with the marks its review lowered",
 	"engine/stageprompt.go:writePrompt":           "prompt.md of a stage",
+	"engine/step_away.go:workAway":                "away.txt of a stage: which step another node does for it",
+	"engine/step_away.go:lentRequest":             "prompt.md of a step done for another node",
 	"runner/seat/result.go:keepBlockedScreen":     "blocked-screen.txt in the stage dir: what a seat showed when it was given up",
 	"engine/effort_prompt.go:planJSON":            "the plan so far, inside the planner's prompt",
 	"gitsvc/policy.go:DetectAndRevert":            "restores git's own MERGE_* files in the admin dir",

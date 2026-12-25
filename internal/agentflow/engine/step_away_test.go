@@ -89,6 +89,31 @@ func TestATaskIsWrittenOnAnotherNode(t *testing.T) {
 	}
 }
 
+// While this computer is busy, its own seats start nothing, but a seat of another node costs it nothing.
+func TestABusyComputerStillGivesWorkToOtherNodes(t *testing.T) {
+	run, far := withFarSeat(t)
+	ctx := t.Context()
+	run.eng.deps.LoadGate = func(context.Context) bool { return false }
+	v, err := run.eng.newView(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.shutHere()
+	if v.free["fb"] != 0 || v.free["gpu"] != 0 || v.free["far"] != 1 {
+		t.Errorf("free: %v", v.free)
+	}
+	run.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	run.run()
+	waitUntil(t, "the other node to get the task", func() bool { return len(run.attempts(0)) == 1 })
+	waitUntil(t, "the work to arrive", func() bool {
+		stages, err := run.st.ListAttemptStages(ctx, run.attempts(0)[0].ID)
+		return err == nil && len(stages) > 0 && stages[0].State == model.StageDone
+	})
+	if len(far.steps) != 1 {
+		t.Errorf("the other node was asked for %+v", far.steps)
+	}
+}
+
 // Another node that refuses or goes silent costs the task no try.
 func TestAFaultOfTheOtherNodeCostsNoTry(t *testing.T) {
 	run, far := withFarSeat(t)

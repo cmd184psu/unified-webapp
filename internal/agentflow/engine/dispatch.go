@@ -158,6 +158,8 @@ type view struct {
 	hold bool
 	// elsewhere are the free seats of other nodes, each with its node (M39). They only write tasks.
 	elsewhere map[string]string
+	// shut is set while this computer has no room: only the seats elsewhere get work.
+	shut bool
 }
 
 func modelKey(backend, model string) string { return backend + "\x00" + model }
@@ -312,11 +314,15 @@ func (d *dispatcher) pass(ctx context.Context) error {
 		// project starts a new one until the hold is lifted.
 		return nil
 	}
-	if !d.e.LoadGateOK(ctx) {
+	if busy := d.e.Busy(ctx); busy != "" {
 		// AF-25 replaces the fixed cap with a load-aware gate: over the load
 		// cap or under a memory/disk floor, no new stage starts. Running
-		// stages finish and the next tick tries again.
-		return nil
+		// stages finish and the next tick tries again. A seat of another node takes nothing from this one.
+		d.e.gate.note(d.e.deps.Clock(), busy)
+		if len(v.elsewhere) == 0 {
+			return nil
+		}
+		v.shutHere()
 	}
 	var running []store.Project
 	var errs []error
@@ -420,6 +426,9 @@ var errNotAdmitted = errors.New("the project takes no new work")
 // placeTask picks a backend for a task's work (waiting_reason recorded on the task when none is eligible)
 // and, with the run controller's admission, starts it. A finished group is closed instead: nobody writes for it.
 func (e *Engine) placeTask(ctx context.Context, v *view, w *openWork, t model.Task) (bool, error) {
+	if v.shut && t.ClosesCluster() {
+		return false, nil // its checks would run here
+	}
 	var pk Pick
 	if !t.ClosesCluster() {
 		avoid, err := e.repeatFailers(ctx, t, v.snap.Effective[w.proj.Slug].StuckThreshold)
@@ -434,6 +443,9 @@ func (e *Engine) placeTask(ctx context.Context, v *view, w *openWork, t model.Ta
 		var reason string
 		pk, reason = pickWorker(v, w.proj, v.writers(w.proj, t), avoid, maxTier, e.workerRequirements(w.proj.Slug, w.eff.ID, t))
 		v.need = 0
+		if reason != "" && v.shut {
+			return false, nil // it waits for this computer, which the pages say already
+		}
 		if reason != "" {
 			return false, e.setWaiting(ctx, t, reason)
 		}
@@ -475,7 +487,7 @@ func (e *Engine) submitWork(ctx context.Context, v *view, ef model.Effort, hash 
 	}
 	// Do not open an attempt that Submit will refuse: a refused submit used to
 	// leave one abandoned attempt per tick and inflate the attempt number.
-	if err := e.submitAdmission(ctx); err != nil {
+	if err := e.submitAdmission(ctx, BackendLane(pk.Backend)); err != nil {
 		return err
 	}
 	att, err := s.StartAttempt(ctx, t.ID, kind, wt, pk.Model)

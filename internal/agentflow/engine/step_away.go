@@ -68,6 +68,16 @@ func (e *Engine) addSeatsElsewhere(ctx context.Context, v *view) error {
 	return err
 }
 
+// shutHere leaves only the seats of other nodes free.
+func (v *view) shutHere() {
+	v.shut = true
+	for backend := range v.free {
+		if v.elsewhere[backend] == "" {
+			v.free[backend] = 0
+		}
+	}
+}
+
 // writers are the candidates to write a task: the role's own, then the free seats of other nodes when the role uses
 // the seat pool. Research stays here, where its sources are.
 func (v *view) writers(p store.Project, t model.Task) []store.Candidate {

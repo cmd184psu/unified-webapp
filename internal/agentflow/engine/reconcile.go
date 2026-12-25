@@ -90,8 +90,12 @@ func kindForRole(role string) string {
 }
 
 // submitAdmission is the load and disk gate every stage passes before it is
-// created. Callers that open state first (an attempt) check it first.
-func (e *Engine) submitAdmission(ctx context.Context) error {
+// created. Callers that open state first (an attempt) check it first. A seat of another node takes nothing from this
+// computer but disk space.
+func (e *Engine) submitAdmission(ctx context.Context, lane string) error {
+	if e.isElsewhere(ctx, strings.TrimPrefix(lane, lanePrefix)) {
+		return e.checkStageDiskAdmission(ctx)
+	}
 	busy := e.Busy(ctx)
 	e.gate.note(e.deps.Clock(), busy)
 	if busy != "" {
@@ -105,7 +109,7 @@ func (e *Engine) submitAdmission(ctx context.Context) error {
 // job and close it as lost. p.Stage is filled in. If the job cannot be
 // submitted the stage is closed as infra:crash.
 func (e *Engine) Submit(ctx context.Context, laneName string, sp store.StageSpec, p StagePayload) (model.Stage, golane.Job, error) {
-	if err := e.submitAdmission(ctx); err != nil {
+	if err := e.submitAdmission(ctx, laneName); err != nil {
 		return model.Stage{}, golane.Job{}, err
 	}
 	e.submitMu.RLock()
