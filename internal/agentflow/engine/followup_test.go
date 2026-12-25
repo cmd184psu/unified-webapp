@@ -216,3 +216,39 @@ func TestAWorkerGetsANewTestBesideItsFile(t *testing.T) {
 		t.Errorf("tasks = %+v (%v), want one that owns both files", tasks, err)
 	}
 }
+
+// The place where a new file of the task is listed changes together with that file: apart, neither passes its checks.
+func TestAWorkerGetsTheListOfItsNewFile(t *testing.T) {
+	c := newChainRun(t, nil, []model.TaskDef{truceTask()})
+	asks := `{"summary":"ported the truce","files_changed":["src/rules/truce.go"],"learnings":[],"needs_files":[{"path":"FILES.md","reason":"the audit wants a row for src/rules/truce.go"}]}`
+	c.fake.Script("worker", runner.Step{Reply: asks, Edit: writeAt("src/rules/truce.go", "package rules\n")},
+		runner.Step{Reply: workerOK, Edit: writeAt("FILES.md", "src/rules/truce.go\n")})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	c.run()
+	c.waitComplete()
+	tasks, err := c.st.ListTasks(context.Background(), c.effort)
+	if err != nil || len(tasks) != 1 || strings.Join(tasks[0].FilesTouched, ",") != "src/rules/truce.go,FILES.md" {
+		t.Errorf("tasks = %+v (%v), want one that owns both files", tasks, err)
+	}
+}
+
+// A follow-up task that needs what the asking task has written belongs to it. Another task for that file would go in
+// a circle: each passes only together with the other.
+func TestAFollowUpThatNeedsTheAskersFileJoinsIt(t *testing.T) {
+	c := newChainRun(t, nil, []model.TaskDef{truceTask()})
+	needsTruce := `{"summary":"the state cannot be built","files_changed":[],"learnings":[],"needs_files":[{"path":"src/rules/truce.go","reason":"the state needs the type Truce"}]}`
+	c.fake.Script("worker", runner.Step{Reply: workerNeedsState, Edit: writeAt("src/rules/truce.go", "package rules\n")},
+		runner.Step{Reply: needsTruce},
+		runner.Step{Reply: workerOK, Edit: writeAt("src/game/state.go", "package game\n")})
+	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	c.run()
+	c.waitComplete()
+	c.nothingWaitsForThePerson(t)
+	tasks, err := c.st.ListTasks(context.Background(), c.effort)
+	if err != nil || len(tasks) != 2 || strings.Join(tasks[0].FilesTouched, ",") != "src/rules/truce.go,src/game/state.go" {
+		t.Fatalf("tasks = %+v (%v), want the asker with both files and the follow-up that ended", tasks, err)
+	}
+	if calls := c.fake.CallsFor("worker"); len(calls) != 3 || !strings.Contains(calls[2].Prompt, "belong to this task now: src/game/state.go") {
+		t.Errorf("worker calls = %d; the asker must be told that the file is its own now", len(calls))
+	}
+}

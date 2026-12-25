@@ -15,8 +15,8 @@ import (
 )
 
 // A worker writes only the files its task names (T2). When it needs another one it says so in its
-// result, and the engine arranges it without asking anyone: the test of a file it owns becomes its own too,
-// for any other file the task that owns it goes first, or the file becomes a small task of its own. The task
+// result, and the engine arranges it without asking anyone: the test of a file it owns becomes its own too, and so
+// does the file that lists a new one; for any other file the task that owns it goes first, or the file becomes a small task of its own. The task
 // that asked waits, then carries on in the same copy.
 
 // eventTaskFollowUp records one request (detail: followUpEvent) on the effort.
@@ -41,6 +41,13 @@ func (e *Engine) followUp(ctx context.Context, c *chain, f Failure) (bool, error
 	}
 	if why := e.offLimits(ctx, c.eff.ID, files); why != "" {
 		return false, e.deps.Store.AppendProgress(ctx, c.task.ID, c.att.ID, why+" Finish the task without it.")
+	}
+	asker, err := e.waitingWriter(ctx, c, files)
+	if err != nil {
+		return false, err
+	}
+	if asker.ID != 0 {
+		return true, e.joinInto(ctx, c, asker)
 	}
 	if err := e.waitForFile(ctx, c, files); err != nil {
 		return false, err
@@ -118,7 +125,7 @@ func (e *Engine) waitForFile(ctx context.Context, c *chain, files []schema.Neede
 	if err != nil {
 		return err
 	}
-	own, others := splitOwnTests(c.task, owners, files, before)
+	own, others := splitOwn(c.task, owners, files, before)
 	waits, err := e.fileWriters(ctx, c, owners, others)
 	if err != nil {
 		return err
@@ -140,12 +147,12 @@ func (e *Engine) waitForFile(ctx context.Context, c *chain, files []schema.Neede
 	return s.AppendProgress(ctx, c.task.ID, c.att.ID, followUpNote(own, neededPaths(others), waits))
 }
 
-// splitOwnTests takes the tests of the task's own files (T3), and the new tests beside them (T36), out of the files
-// it asked for. A test that another task will write is left with the others: no two tasks change one file at the
+// splitOwn takes the tests of the task's own files (T3), the new tests beside them (T36) and the files that list a new
+// file of the task (T39) out of the files it asked for. A file that another task will write is left with the others: no two tasks change one file at the
 // same time (T4). before are the files that were there when the task started.
-func splitOwnTests(t model.Task, owners []fileOwner, files []schema.NeededFile, before []string) (own []string, others []schema.NeededFile) {
+func splitOwn(t model.Task, owners []fileOwner, files []schema.NeededFile, before []string) (own []string, others []schema.NeededFile) {
 	for _, f := range files {
-		mine := testsAFileOf(t.TaskDef, f.Path) || besideAFileOf(t.TaskDef, f.Path) && !slices.Contains(before, f.Path)
+		mine := testsAFileOf(t.TaskDef, f.Path) || besideAFileOf(t.TaskDef, f.Path) && !slices.Contains(before, f.Path) || isAboutNewFile(t.TaskDef, f.Reason, before)
 		if mine && !willBeWritten(owners, f.Path) {
 			own = append(own, f.Path)
 		} else {
@@ -153,6 +160,17 @@ func splitOwnTests(t model.Task, owners []fileOwner, files []schema.NeededFile, 
 		}
 	}
 	return own, others
+}
+
+// isAboutNewFile says whether the reason names a file of the task that did not exist before: a list, an index or a
+// build file wants a line for it.
+func isAboutNewFile(t model.TaskDef, reason string, before []string) bool {
+	for _, f := range t.FilesTouched {
+		if len(before) > 0 && !slices.Contains(before, f) && strings.Contains(reason, f) {
+			return true
+		}
+	}
+	return false
 }
 
 func testsAFileOf(t model.TaskDef, test string) bool {
@@ -178,7 +196,7 @@ func willBeWritten(owners []fileOwner, file string) bool {
 func followUpNote(own, others, waits []string) string {
 	var parts []string
 	if len(own) > 0 {
-		parts = append(parts, fmt.Sprintf("You asked for %s. It tests the work of this task, so it now belongs to this task: write it together with that work.", strings.Join(own, ", ")))
+		parts = append(parts, fmt.Sprintf("You asked for %s. It goes with the work of this task, so it now belongs to this task: write it together with that work.", strings.Join(own, ", ")))
 	}
 	if len(others) > 0 {
 		parts = append(parts, fmt.Sprintf("You asked for %s. That was written by %s and is now in your copy, together with what you wrote before. Read it.", strings.Join(others, ", "), strings.Join(waits, ", ")))

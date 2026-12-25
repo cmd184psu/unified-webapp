@@ -31,7 +31,7 @@ func (e *Engine) adoptNewTests(ctx context.Context, c *chain) error {
 	if err != nil {
 		return err
 	}
-	own, _ := splitOwnTests(c.task, owners, tests, nil)
+	own, _ := splitOwn(c.task, owners, tests, nil)
 	if len(own) == 0 {
 		return nil
 	}
