@@ -44,6 +44,20 @@ type AwayWork struct {
 	Commit string `json:"commit,omitempty"` // holds the folder afterwards; empty when nothing changed
 }
 
+// missingFiles begins what a seat of another node is told about the project's files that are not in git.
+const missingFiles = "These files of the project are not on the computer you work on: "
+
+// awayPrompt is a step's prompt for a seat of another node.
+func awayPrompt(prompt, folder string, p store.Project) string {
+	prompt = strings.ReplaceAll(prompt, folder, folderMark)
+	if len(p.LocalFiles) == 0 {
+		return prompt
+	}
+	return prompt + "\n\n" + missingFiles + strings.Join(p.LocalFiles, ", ") +
+		". A test that needs them fails here or is skipped, and that is expected. Leave such a test as it is, do not search for the files or make up new ones, " +
+		"and name in your report the tests that you could not run. They run afterwards on the computer that has the files.\n"
+}
+
 // folderMark stands for the task's folder in a prompt that travels: the folder has another name on every node.
 const folderMark = "{{task folder}}"
 
@@ -79,7 +93,7 @@ func (v *view) shutHere() {
 }
 
 // writers are the candidates to write a task: the role's own, then the free seats of other nodes when the role uses
-// the seat pool. Research stays here, where its sources are, and so does a project that needs files of this computer.
+// the seat pool. Research stays here, where its sources are, and so does a project that reads folders of this computer.
 func (v *view) writers(p store.Project, t model.Task) []store.Candidate {
 	out := v.candidates("worker", p.Slug)
 	if t.IsResearch() || needsThisComputer(p) || !slices.Contains(v.snap.ProjectSources("worker", p.Slug), store.SeatPool) {
@@ -93,10 +107,9 @@ func (v *view) writers(p store.Project, t model.Task) []store.Candidate {
 	return out
 }
 
-// needsThisComputer says that a project's work uses files outside its repository, which other nodes do not have.
-func needsThisComputer(p store.Project) bool {
-	return len(p.LocalFiles) > 0 || len(p.Research.Read) > 0
-}
+// needsThisComputer says that a project's work reads folders outside its repository, which other nodes do not have.
+// Files of the project that are not in git are needed by checks, and those run here.
+func needsThisComputer(p store.Project) bool { return len(p.Research.Read) > 0 }
 
 // SeatsToLend are the seats here that could write a task for another node now.
 func (e *Engine) SeatsToLend(ctx context.Context) ([]string, error) {
@@ -140,7 +153,7 @@ func (e *Engine) workAway(ctx context.Context, req runner.Request) (runner.Resul
 	defer e.deps.Git.DropAside(home, proj.RepoPath, commit)
 	step := AwayStep{
 		ID: awayID(req, prompt), Project: proj.Slug, Commit: commit, Seat: req.Backend.Name, Model: req.Model, Family: req.Family,
-		Role: req.Role, Answer: req.Answer, Prompt: strings.ReplaceAll(string(prompt), req.Workdir, folderMark),
+		Role: req.Role, Answer: req.Answer, Prompt: awayPrompt(string(prompt), req.Workdir, proj),
 		Effort: req.Job.Effort, Task: req.Job.Task, Name: e.stepName(ctx, req.Job),
 	}
 	note := filepath.Join(req.StageDir, awayFile)

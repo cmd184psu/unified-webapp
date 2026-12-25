@@ -108,8 +108,8 @@ func TestATaskIsWrittenOnAnotherNode(t *testing.T) {
 	}
 }
 
-// Files that only this computer has are not on the other node, so what needs them is written here.
-func TestWorkThatNeedsFilesOfThisComputerStaysHere(t *testing.T) {
+// Research reads folders that only this computer has, so it stays here.
+func TestWorkThatReadsFoldersOfThisComputerStaysHere(t *testing.T) {
 	run, _ := withFarSeat(t)
 	v, err := run.eng.newView(t.Context())
 	if err != nil {
@@ -123,7 +123,7 @@ func TestWorkThatNeedsFilesOfThisComputerStaysHere(t *testing.T) {
 		want bool
 	}{
 		{"plain", store.Project{Slug: run.slug}, true},
-		{"local files", store.Project{Slug: run.slug, LocalFiles: []string{"assets"}}, false},
+		{"local files", store.Project{Slug: run.slug, LocalFiles: []string{"assets"}}, true},
 		{"folders outside", reads, false},
 	} {
 		if got := namesBackend(v.writers(tc.proj, run.tasks[0]), "far"); got != tc.want {
@@ -139,6 +139,43 @@ func namesBackend(cands []store.Candidate, name string) bool {
 		}
 	}
 	return false
+}
+
+// The project's files that are not in git never leave this computer. The seat of the other node is told that they are missing.
+func TestLocalFilesStayHereWhenATaskIsLent(t *testing.T) {
+	run, far := withFarSeat(t)
+	ctx := t.Context()
+	if err := os.MkdirAll(filepath.Join(run.repo, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(run.repo, "assets", "licensed.dat"), []byte("licensed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	proj, err := run.st.GetProject(ctx, run.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj.LocalFiles = []string{"assets"}
+	if err := run.st.UpdateProject(ctx, "t", proj); err != nil {
+		t.Fatal(err)
+	}
+	far.hold = make(chan struct{})
+	run.eng.lent.take("fb", SeatJob{For: "box"})
+	run.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	run.run()
+	waitUntil(t, "the other node to be asked", func() bool { return len(far.asked()) == 1 })
+	step := far.asked()[0]
+	if sent := gitT(t, run.repo, "ls-tree", "-r", "--name-only", step.Commit); strings.Contains(sent, "assets") {
+		t.Errorf("the files that stay here were sent: %s", sent)
+	}
+	if !strings.Contains(step.Prompt, missingFiles+"assets") {
+		t.Errorf("the prompt does not say what is missing there: %s", step.Prompt)
+	}
+	close(far.hold)
+	waitUntil(t, "the task to be merged", func() bool {
+		ef, err := run.st.GetEffort(ctx, run.effort)
+		return err == nil && ef.Status == model.EffortComplete
+	})
 }
 
 // AF here starts again while a seat of another node writes. The seat goes on, and the new AF asks for the same step.
