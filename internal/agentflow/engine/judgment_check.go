@@ -238,15 +238,12 @@ func (e *Engine) checkQuotes(ctx context.Context, j *judgment, quotes []schema.Q
 	return nil
 }
 
-// quotedText is the text a quote claims to come from.
+// quotedText is the text a quote claims to come from. The parts of the judge's page count as one: which of them a
+// quote is from does not matter.
 func quotedText(ev judgeEvidence, j *judgment, file string) (string, error) {
 	switch file {
-	case "task":
-		return ev.task, nil
-	case "requirement":
-		return ev.requirement, nil
-	case "attempts":
-		return ev.attempts, nil
+	case "task", "requirement", "attempts":
+		return strings.Join([]string{ev.task, ev.requirement, ev.attempts}, "\n"), nil
 	}
 	full := filepath.Join(j.last.Worktree, file)
 	if filepath.IsAbs(file) {

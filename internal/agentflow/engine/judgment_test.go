@@ -237,3 +237,14 @@ func TestASplitTaskIsDoneInParts(t *testing.T) {
 		t.Fatalf("order: second part waits on %v, the task on %v", tasks[2].DependsOn, tasks[0].DependsOn)
 	}
 }
+
+// The task, the requirement and the tries are parts of one page. A quote that is on it counts under any of their names.
+func TestAQuoteCountsAnywhereOnThePage(t *testing.T) {
+	ev := judgeEvidence{task: "write laps.go", requirement: "R1 count the laps", attempts: "TestLaps did not fail on base"}
+	for _, name := range []string{"task", "requirement", "attempts"} {
+		text, err := quotedText(ev, &judgment{}, name)
+		if err != nil || !strings.Contains(text, ev.task) || !strings.Contains(text, ev.requirement) || !strings.Contains(text, ev.attempts) {
+			t.Errorf("%s: %q %v", name, text, err)
+		}
+	}
+}
