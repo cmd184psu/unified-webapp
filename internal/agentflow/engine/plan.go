@@ -270,11 +270,11 @@ func (e *Engine) afterPlanReview(ctx context.Context, p store.Project, ef model.
 	case planRevise:
 		return e.reviseOrBuild(ctx, p, ef, sess, st, plan, review)
 	}
-	return e.buildQueue(ctx, p, ef, plan)
+	return e.buildQueue(ctx, p, ef, plan, nil)
 }
 
 // reviseOrBuild sends a plan back for the proven issues. After the last round it is built as it is, with
-// the issues shown: the work reviewers and the final check still stand between it and the owner.
+// the issues shown to the owner and the workers: the work reviewers and the final check still stand between it and the owner.
 func (e *Engine) reviseOrBuild(ctx context.Context, p store.Project, ef model.Effort, sess *planSession, st model.Stage, plan planRec, review PlanReview) error {
 	limit, err := e.planRoundLimit(ctx, p)
 	if err != nil {
@@ -289,7 +289,7 @@ func (e *Engine) reviseOrBuild(ctx context.Context, p store.Project, ef model.Ef
 			return err
 		}
 	}
-	return e.buildQueue(ctx, p, ef, plan)
+	return e.buildQueue(ctx, p, ef, plan, review.Issues)
 }
 
 // savePlanReview keeps the issues whose quoted words are really in the requirements, passes the questions

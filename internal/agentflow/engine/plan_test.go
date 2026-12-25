@@ -118,13 +118,43 @@ func TestPlanIsBuiltAfterTheLastRound(t *testing.T) {
 	if err := f.st.UpdateSettings(context.Background(), "t", map[string]string{"plan_max_rounds": "2"}); err != nil {
 		t.Fatal(err)
 	}
-	issue := `{"summary":"","issues":[{"requirement":"3.1","quote":"7 days","problem":"T1 lends for a month.","fix":"f"}],"questions":[]}`
+	issue := `{"summary":"","issues":[{"requirement":"3.1","quote":"7 days","problem":"T1 lends for a month.","fix":"Lend for 7 days."}],"questions":[]}`
 	f.fake.Script("planner", runner.Step{Reply: loanPlan}, runner.Step{Reply: loanPlan})
 	f.fake.Script("plan_reviewer", runner.Step{Reply: issue}, runner.Step{Reply: issue})
 	f.plan()
 	waitFor(t, "the run to start", func() bool { return f.eng.Runs().State(f.slug) == model.RunRunning })
 	if v := f.view(); v.Rounds != 2 || len(v.Warnings) != 1 || !strings.Contains(v.Warnings[0], "requirement 3.1, T1 lends for a month.") {
 		t.Errorf("rounds %d, warnings %v", v.Rounds, v.Warnings)
+	}
+	tasks, err := f.st.ListTasks(context.Background(), f.effort)
+	if err != nil || len(tasks) == 0 || !strings.Contains(tasks[0].Prompt, "T1 lends for a month. Lend for 7 days.") {
+		t.Errorf("the worker is not told what is still open: %v, %+v", err, tasks)
+	}
+}
+
+// An issue that is still open goes to the tasks that deliver its requirement and to those whose files it names.
+// One that fits no task goes to all of them.
+func TestWhoIsToldWhatIsStillOpen(t *testing.T) {
+	tests := []schema.PlanTest{{Requirement: "3.1", Task: "T1"}, {Requirement: "4.1", Task: "T2"}}
+	for _, c := range []struct {
+		issue schema.PlanIssue
+		told  string
+	}{
+		{schema.PlanIssue{Requirement: "3.1", Problem: "It lends for a month."}, "T1"},
+		{schema.PlanIssue{Requirement: "3.1", Problem: "No row for the new file.", Fix: "Add rows for fines.go and page.js."}, "T1 T2 T3"},
+		{schema.PlanIssue{Requirement: "9.9", Problem: "The license header is missing."}, "T1 T2 T3"},
+	} {
+		defs := []model.TaskDef{{Key: "T1", FilesTouched: []string{"loans.go"}}, {Key: "T2", FilesTouched: []string{"fines.go"}}, {Key: "T3", FilesTouched: []string{"page.js"}}}
+		tellOpenIssues(defs, tests, []schema.PlanIssue{c.issue})
+		var told []string
+		for _, d := range defs {
+			if strings.Contains(d.Prompt, c.issue.Problem) {
+				told = append(told, d.Key)
+			}
+		}
+		if got := strings.Join(told, " "); got != c.told {
+			t.Errorf("%q: told %s, want %s", c.issue.Problem, got, c.told)
+		}
 	}
 }
 

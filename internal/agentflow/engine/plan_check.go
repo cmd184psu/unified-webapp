@@ -206,8 +206,8 @@ func testLines(tests []schema.PlanTest, task string) []string {
 }
 
 // buildQueue saves the plan's tasks as the approved queue and starts the run (P1). planMu is held.
-// Repeating it after a stop part-way gives the same queue.
-func (e *Engine) buildQueue(ctx context.Context, p store.Project, ef model.Effort, plan planRec) error {
+// Repeating it after a stop part-way gives the same queue. open are the faults of the plan that were not mended.
+func (e *Engine) buildQueue(ctx context.Context, p store.Project, ef model.Effort, plan planRec, open []schema.PlanIssue) error {
 	f, _, err := e.effortFRDRevision(ctx, ef.ID, plan.FRDRevision)
 	if err != nil {
 		return err
@@ -222,6 +222,7 @@ func (e *Engine) buildQueue(ctx context.Context, p store.Project, ef model.Effor
 			defs[i].Reference = nearestSimilarCode(dir, defs[i])
 		}
 	}
+	tellOpenIssues(defs, plan.Tests, open)
 	q, err := e.deps.Store.SaveQueue(ctx, SystemActor, ef.ID, defs)
 	if err != nil {
 		return err
@@ -239,6 +240,39 @@ func (e *Engine) buildQueue(ctx context.Context, p store.Project, ef model.Effor
 	e.dropPlanFolder(ctx, p, ef.ID)
 	e.changed()
 	return e.startPlanned(ctx, ef)
+}
+
+// tellOpenIssues hands the workers what the plan reviewer still found wrong after the last round. An issue goes to
+// the tasks it concerns, or to all when it concerns none in particular.
+func tellOpenIssues(defs []model.TaskDef, tests []schema.PlanTest, open []schema.PlanIssue) {
+	for _, issue := range open {
+		var concerned []int
+		for i, d := range defs {
+			if issueConcerns(issue, d, tests) {
+				concerned = append(concerned, i)
+			}
+		}
+		for i := range defs {
+			if len(concerned) == 0 || slices.Contains(concerned, i) {
+				defs[i].Prompt += fmt.Sprintf("\n\nThe review of the plan left this open (%s). Take care of the part that concerns your files: %s %s", issue.Requirement, issue.Problem, issue.Fix)
+			}
+		}
+	}
+}
+
+// issueConcerns says whether the task delivers the requirement of the issue or writes a file the issue names.
+func issueConcerns(issue schema.PlanIssue, d model.TaskDef, tests []schema.PlanTest) bool {
+	for _, t := range tests {
+		if t.Task == d.Key && t.Requirement == issue.Requirement {
+			return true
+		}
+	}
+	for _, file := range d.FilesTouched {
+		if strings.Contains(issue.Problem+" "+issue.Fix, file) {
+			return true
+		}
+	}
+	return false
 }
 
 // startPlanned starts the run of an effort whose plan AF made. A queue a person or another node put
