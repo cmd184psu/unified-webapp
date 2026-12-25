@@ -184,7 +184,7 @@ export function seatWord(home: Home, seat: HomeSeat): string {
 function seatTile(seat: HomeSeat, standing: string): HTMLElement {
   const job = seat.job;
   const what = job ? `${ROLE_WORD[job.role] ?? 'Working on'} ${job.name ?? job.project}` : standing;
-  const note = job ? h('small', {}, `${seat.callsign} · ${job.project} · `, ago(job.last_output)) : h('small', { text: seat.callsign });
+  const note = job ? h('small', {}, `${seat.callsign} · ${job.project}${job.for ? ` for ${job.for}` : ''} · `, ago(job.last_output)) : h('small', { text: seat.callsign });
   return h('button', { class: 'ui-tile seat-tile', attrs: { type: 'button', 'data-do': 'watch', 'data-seat': seat.callsign, 'data-peer': seat.peer ?? '', title: `Open the terminal of ${seat.callsign}`, disabled: !seat.open } },
     h('span', {}, what, h('br', {}), note), icon('terminal'));
 }

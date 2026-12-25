@@ -1,0 +1,168 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
+)
+
+// farSeat stands in for the node "box", whose seat "far" writes what a task asks for.
+type farSeat struct {
+	run   *chainRun
+	fault error
+	steps []AwayStep
+}
+
+func (f *farSeat) free(context.Context) map[string]string { return map[string]string{"far": "box"} }
+
+func (f *farSeat) write(ctx context.Context, step AwayStep, heard func()) (AwayWork, error) {
+	f.steps = append(f.steps, step)
+	heard()
+	if f.fault != nil {
+		return AwayWork{}, f.fault
+	}
+	git, proj := f.run.eng.deps.Git, f.run.slug
+	folder, err := git.ReadingCopy(ctx, f.run.repo, proj, "step-"+step.ID, step.Commit)
+	if err != nil {
+		return AwayWork{}, err
+	}
+	if err := os.WriteFile(filepath.Join(folder.Path, step.Task+".txt"), []byte("written on box\n"), 0o644); err != nil {
+		return AwayWork{}, err
+	}
+	commit, err := git.CommitAside(ctx, f.run.repo, folder.Path)
+	return AwayWork{Final: workerOK, Commit: commit}, err
+}
+
+// withFarSeat is a build whose only seats here are switched off, and one of another node.
+func withFarSeat(t *testing.T) (*chainRun, *farSeat) {
+	t.Helper()
+	run := newSeatChain(t, newFakeSeats(), nil)
+	ctx, far := t.Context(), &farSeat{run: run}
+	if err := run.eng.AddBackend(ctx, "t", store.Backend{Name: "far", APIType: seatAPI, Slots: 1, Models: []store.BackendModel{{Model: "freebuff"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.st.SeatLeaves(ctx, "far"); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.st.SeatIsAway(ctx, "far"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.eng.RetireBackend(ctx, "t", "far", RetireOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	run.eng.deps.SeatsElsewhere, run.eng.deps.StepAway = far.free, far.write
+	return run, far
+}
+
+// A task goes to the free seat of another node once the seats here are taken. Its work arrives in the task's folder,
+// and the review and the merge happen here.
+func TestATaskIsWrittenOnAnotherNode(t *testing.T) {
+	run, far := withFarSeat(t)
+	ctx := t.Context()
+	if v, err := run.eng.newView(ctx); err != nil || v.free["far"] != 1 {
+		t.Fatalf("the seat of the other node is not free: %v, %v", v.free, err)
+	}
+	if !run.eng.lent.take("fb", SeatJob{For: "box"}) {
+		t.Fatal("the seat here is taken already")
+	}
+	run.fake.Script("reviewer", runner.Step{Reply: reviewPass})
+	run.run()
+	waitUntil(t, "the task to be merged", func() bool {
+		ef, err := run.st.GetEffort(ctx, run.effort)
+		return err == nil && ef.Status == model.EffortComplete
+	})
+	if held := gitT(t, run.repo, "show", "af/"+effortName(run.effort)+":T1.txt"); held != "written on box" {
+		t.Errorf("the merged file holds %q", held)
+	}
+	if len(far.steps) != 1 || far.steps[0].Task != "T1" || strings.Contains(far.steps[0].Prompt, run.eng.deps.Git.WorktreeRoot()) {
+		t.Errorf("the other node was asked for %+v", far.steps)
+	}
+	if left := gitT(t, run.repo, "for-each-ref", "refs/agentflow/aside"); strings.Contains(left, far.steps[0].Commit) {
+		t.Errorf("the commit that was sent is left behind: %s", left)
+	}
+}
+
+// Another node that refuses or goes silent costs the task no try.
+func TestAFaultOfTheOtherNodeCostsNoTry(t *testing.T) {
+	run, far := withFarSeat(t)
+	ctx := t.Context()
+	folder := t.TempDir()
+	prompt := filepath.Join(folder, "prompt.md")
+	writeFile(t, prompt, "write it\n")
+	head, err := run.eng.deps.Git.Head(ctx, run.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := run.eng.deps.Git.AddTaskWorktree(ctx, run.repo, run.slug, "e1", "T1", head.Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := runner.Request{Role: "worker", Backend: runner.Backend{Name: "far"}, Workdir: tree.Path, StageDir: folder, PromptPath: prompt, Job: runner.Job{Project: run.slug}}
+	for want, fault := range map[string]error{
+		OutcomeInfraSeatBusy:    &runner.Error{Class: runner.ErrSeatBusy, Msg: "it took work of its own"},
+		OutcomeInfraUnreachable: &runner.Error{Class: runner.ErrUnreachable, Msg: "it went silent"},
+	} {
+		far.fault = fault
+		if _, err := run.eng.runBackend(ctx, req); classifyRun(ctx, "worker", err) != want {
+			t.Errorf("%v counts as %q, want %q", fault, classifyRun(ctx, "worker", err), want)
+		}
+	}
+}
+
+// A seat here writes for another node in a folder of its own, takes nothing else meanwhile, and leaves only the commit.
+func TestASeatHereWritesForAnotherNode(t *testing.T) {
+	seats := newFakeSeats()
+	run := newSeatChain(t, seats, nil)
+	ctx, e := t.Context(), run.eng
+	head, err := e.deps.Git.Head(ctx, run.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := AwayStep{ID: "7-abc", Project: run.slug, Commit: head.Commit, Seat: "fb", Model: "freebuff", Role: "worker", Prompt: "Work in " + folderMark + ".", Effort: 7, Task: "T9", Name: "x.go", For: "mac"}
+	type answer struct {
+		work AwayWork
+		err  error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		work, err := e.WorkForAnother(ctx, step)
+		done <- answer{work, err}
+	}()
+	waitUntil(t, "the seat to get the step", func() bool { return seats.callCount() == 1 })
+	call := seats.lastCall()
+	if text, err := os.ReadFile(call.PromptPath); err != nil || string(text) != "Work in "+call.Workdir+"." {
+		t.Errorf("the prompt is %q, %v", text, err)
+	}
+	if _, err := e.WorkForAnother(ctx, step); !errors.Is(err, errSeatNotFree) {
+		t.Errorf("the seat was lent twice: %v", err)
+	}
+	jobs, err := e.SeatJobs(ctx)
+	if job := jobs["fb"]; err != nil || job.For != "mac" || job.Name != "x.go" {
+		t.Errorf("the pages see %+v, %v", jobs, err)
+	}
+	writeFile(t, filepath.Join(call.Workdir, "x.go"), "package x\n")
+	seats.ch(call.Job.Stage) <- "done in " + call.Workdir
+	got := <-done
+	if got.err != nil || got.work.Final != "done in "+folderMark {
+		t.Fatalf("%+v", got)
+	}
+	if held := gitT(t, run.repo, "show", got.work.Commit+":x.go"); held != "package x" {
+		t.Errorf("the commit holds %q", held)
+	}
+	if _, err := os.Stat(call.Workdir); err == nil {
+		t.Error("the folder is left behind")
+	}
+	if jobs, _ := e.SeatJobs(ctx); len(jobs) != 0 {
+		t.Errorf("the seat still counts as lent: %+v", jobs)
+	}
+	if err := e.DropWork(ctx, run.slug, got.work.Commit); err != nil || gitT(t, run.repo, "for-each-ref", "refs/agentflow/aside") != "" {
+		t.Errorf("the commit is left behind: %v", err)
+	}
+}

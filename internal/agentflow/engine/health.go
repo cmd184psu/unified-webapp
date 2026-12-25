@@ -26,6 +26,9 @@ const credentialCooldown = 15 * time.Minute
 // runBackend handles explicit provider rejection at the shared runner boundary,
 // before a stage, standalone review or health check can persist diagnostics.
 func (e *Engine) runBackend(ctx context.Context, req runner.Request) (runner.Result, error) {
+	if e.isElsewhere(ctx, req.Backend.Name) {
+		return e.workAway(ctx, req)
+	}
 	return e.callBackend(ctx, req, false)
 }
 

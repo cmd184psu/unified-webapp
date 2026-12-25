@@ -53,6 +53,7 @@ type BuildFile struct {
 	Backend string `json:"backend,omitempty"`
 	Model   string `json:"model,omitempty"`
 	Seat    bool   `json:"seat,omitempty"` // it runs in a terminal that can be watched
+	Peer    string `json:"peer,omitempty"` // the paired node that terminal is on, empty for this one
 	Tries   int    `json:"tries,omitempty"`
 	// LastOutput is when its stage last produced anything (Unix ms).
 	LastOutput int64 `json:"last_output,omitempty"`

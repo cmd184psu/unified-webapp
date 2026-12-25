@@ -429,7 +429,7 @@ func (e *Engine) resubmitModel(ctx context.Context, c *chain, last model.Stage, 
 			return pk, why, nil
 		}
 		e.needFor(v, c.proj, c.task)
-		pk, why := pickWorker(v, c.proj, nil, 0, e.workerRequirements(c.proj.Slug, c.eff.ID, c.task))
+		pk, why := pickWorker(v, c.proj, v.writers(c.proj, c.task), nil, 0, e.workerRequirements(c.proj.Slug, c.eff.ID, c.task))
 		return pk, why, nil
 	}
 	failed := failedBackends(c.stages, last)

@@ -88,7 +88,8 @@ type API struct {
 	restart      restartState
 	cluster      clusterState
 	copies       projectCopies
-	checks       checkJobs
+	checks       guestJobs // for other nodes
+	steps        guestJobs // for other nodes
 	resultCursor [2]string
 	resultPollMu sync.Mutex
 

@@ -54,6 +54,10 @@ func (e *Engine) SyncLanes(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	seatsAway, err := e.deps.Store.SeatsAway(ctx)
+	if err != nil {
+		return err
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	wants := []laneWant{
@@ -61,7 +65,11 @@ func (e *Engine) SyncLanes(ctx context.Context) error {
 		{name: MergeLane, kinds: e.engineKinds, width: 1, paused: e.holding},
 	}
 	for _, b := range snap.Backends {
-		wants = append(wants, backendWant(b, e.holding, e.backendKinds))
+		want := backendWant(b, e.holding, e.backendKinds)
+		if seatsAway[b.Name] == store.SeatAway {
+			want.paused = e.holding // it may write for this node from where it is (M39)
+		}
+		wants = append(wants, want)
 	}
 	var errs []error
 	for _, w := range wants {

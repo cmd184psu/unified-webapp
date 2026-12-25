@@ -156,6 +156,8 @@ type view struct {
 	// hold is set while the whole service is held (AF-10): no project starts a
 	// new stage, though the running ones finish.
 	hold bool
+	// elsewhere are the free seats of other nodes, each with its node (M39). They only write tasks.
+	elsewhere map[string]string
 }
 
 func modelKey(backend, model string) string { return backend + "\x00" + model }
@@ -272,6 +274,7 @@ func (e *Engine) newView(ctx context.Context) (*view, error) {
 			v.restModel[k] = store.ModelRest{Backend: b.Name, Model: m.Model, Until: until, Reason: "budget", Streak: 1, Since: now.UnixMilli()}
 		}
 	}
+	e.addSeatsElsewhere(ctx, v)
 	for _, st := range open {
 		if _, ok := v.free[st.Backend]; ok {
 			v.free[st.Backend]--
@@ -417,7 +420,7 @@ func (e *Engine) placeTask(ctx context.Context, v *view, w *openWork, t model.Ta
 		}
 		e.needFor(v, w.proj, t)
 		var reason string
-		pk, reason = pickWorker(v, w.proj, avoid, maxTier, e.workerRequirements(w.proj.Slug, w.eff.ID, t))
+		pk, reason = pickWorker(v, w.proj, v.writers(w.proj, t), avoid, maxTier, e.workerRequirements(w.proj.Slug, w.eff.ID, t))
 		v.need = 0
 		if reason != "" {
 			return false, e.setWaiting(ctx, t, reason)

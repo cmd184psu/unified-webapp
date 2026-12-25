@@ -86,18 +86,18 @@ func TestANodeWithoutRoomTakesNoCheck(t *testing.T) {
 // A node that goes away leaves no check running on the other one.
 func TestAForgottenCheckIsStopped(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
-	var jobs checkJobs
-	id, ok := jobs.begin(&checkJob{peer: "mac", stop: stop}, 1)
+	var jobs guestJobs
+	id, ok := jobs.begin(&guestJob{peer: "mac", stop: stop}, 1)
 	if !ok {
 		t.Fatal("not taken")
 	}
-	if _, ok := jobs.begin(&checkJob{peer: "mac"}, 1); ok {
+	if _, ok := jobs.begin(&guestJob{peer: "mac"}, 1); ok {
 		t.Error("a second check was taken where one is the most")
 	}
-	if jobs.dropForgotten(id, time.Now().Add(checkForgotten/2)) {
+	if jobs.dropForgotten(id, time.Now().Add(guestForgotten/2)) {
 		t.Error("dropped too early")
 	}
-	if !jobs.dropForgotten(id, time.Now().Add(2*checkForgotten)) {
+	if !jobs.dropForgotten(id, time.Now().Add(2*guestForgotten)) {
 		t.Error("still kept")
 	}
 	if ctx.Err() == nil {

@@ -178,6 +178,9 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		PublishRun:                     later.publishRun,
 		Kick:                           later.notify,
 		CheckAway:                      later.checkAway,
+		SeatsElsewhere:                 later.seatsElsewhere,
+		StepAway:                       later.stepAway,
+		StopStep:                       later.stopStep,
 		// Prompt, Verify and Merge stay nil: the engine's defaults already
 		// delegate effort stages to EffortPrompt, append the worker context
 		// and the reviewer's evidence, and run the built-in verify and merge

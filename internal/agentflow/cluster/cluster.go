@@ -17,6 +17,7 @@ type Node struct {
 	Met      map[string]time.Time // when each other node last reported to it
 	Draining bool                 // it takes no new work
 	Checks   int                  // how many checks it runs at once for other nodes
+	Free     []string             // the seats that could write a task for another node now
 }
 
 // Home is one Freebuff account with its seats, and the node it belongs on. Only one node works in it at a

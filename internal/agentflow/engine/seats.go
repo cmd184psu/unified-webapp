@@ -112,6 +112,7 @@ func (e *Engine) isSeatAPI(apiType string) bool {
 // cancelSeat stops a seat stage's seat before its lane job is cancelled, so the call ends as
 // cancelled and not detached. A non-seat stage is left alone.
 func (e *Engine) cancelSeat(ctx context.Context, st model.Stage) {
+	e.stopAway(context.WithoutCancel(ctx), st)
 	if t, ok := e.seatType(ctx, st); ok {
 		_ = e.deps.Seats.Cancel(context.WithoutCancel(ctx), t, st.ID, e.StageDir(st.ID))
 	}
@@ -122,7 +123,7 @@ func (e *Engine) cancelSeat(ctx context.Context, st model.Stage) {
 // placed and is left to be closed as lost.
 func (e *Engine) adoptSeat(ctx context.Context, st model.Stage, refs []jobRef) bool {
 	t, ok := e.seatType(ctx, st)
-	if !ok || !e.deps.Seats.Alive(ctx, t, st.ID, e.StageDir(st.ID)) {
+	if !ok || !e.isElsewhere(ctx, st.Backend) && !e.deps.Seats.Alive(ctx, t, st.ID, e.StageDir(st.ID)) {
 		return false
 	}
 	var p StagePayload

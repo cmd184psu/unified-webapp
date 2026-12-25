@@ -1,6 +1,8 @@
 package gitsvc
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -39,5 +41,52 @@ func TestCommitAsideLeavesTheWorktreeAlone(t *testing.T) {
 	}
 	if left := tgit(t, repo, "for-each-ref", asideRefs); strings.TrimSpace(left) != "" {
 		t.Errorf("left behind: %s", left)
+	}
+}
+
+func TestLayDownBringsChangedNewAndDeletedFiles(t *testing.T) {
+	repo := newRepo(t)
+	s, _ := newSvc(t)
+	head, err := s.Head(bg, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	here, err := s.AddTaskWorktree(bg, repo, "p", "e1", "t1", head.Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, here.Path, "unfinished.txt", "first try\n")
+	write(t, here.Path, "wrong.txt", "to be removed\n")
+	sent, err := s.CommitAside(bg, repo, here.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	there, err := s.ReadingCopy(bg, repo, "p", "step-1", sent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, there.Path, "unfinished.txt", "finished\n")
+	write(t, there.Path, "sub/new.txt", "new\n")
+	tgit(t, there.Path, "rm", "-q", "--cached", "wrong.txt")
+	if err := os.Remove(filepath.Join(there.Path, "wrong.txt")); err != nil {
+		t.Fatal(err)
+	}
+	back, err := s.CommitAside(bg, repo, there.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch := tgit(t, here.Path, "rev-parse", "HEAD")
+
+	if err := s.LayDown(bg, repo, here.Path, back); err != nil {
+		t.Fatal(err)
+	}
+	if got := tgit(t, here.Path, "status", "--porcelain", "-uall"); got != "?? sub/new.txt\n?? unfinished.txt" {
+		t.Errorf("status:\n%s", got)
+	}
+	if got, _ := os.ReadFile(filepath.Join(here.Path, "unfinished.txt")); string(got) != "finished\n" {
+		t.Errorf("unfinished.txt holds %q", got)
+	}
+	if after := tgit(t, here.Path, "rev-parse", "HEAD"); after != branch {
+		t.Errorf("the branch moved from %s to %s", branch, after)
 	}
 }

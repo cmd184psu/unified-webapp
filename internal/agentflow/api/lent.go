@@ -26,6 +26,9 @@ func (a *API) buildView(ctx context.Context, project string, effort int64) (engi
 	if err != nil {
 		return view, err
 	}
+	if err := a.sayWhere(ctx, &view); err != nil {
+		return view, err
+	}
 	if view, err = a.lentView(ctx, view); err != nil || view.Node != "" || view.BeforeBuild() || view.Phase == engine.PhaseDone {
 		return view, err
 	}

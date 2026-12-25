@@ -43,7 +43,7 @@ function fileNote(file: BuildFile): Child[] {
 }
 
 function openAction(file: BuildFile): Record<string, string | number> {
-  return { 'data-do': file.seat ? 'watch' : 'output', 'data-stage': file.stage ?? 0, 'data-seat': file.backend ?? '', 'data-task': file.task };
+  return { 'data-do': file.seat ? 'watch' : 'output', 'data-stage': file.stage ?? 0, 'data-seat': file.backend ?? '', 'data-peer': file.peer ?? '', 'data-task': file.task };
 }
 
 function tileEdge(file: BuildFile): string {

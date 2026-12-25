@@ -82,3 +82,21 @@ func (s *Service) DropAside(ctx context.Context, repo, commit string) error {
 	_, err = s.exec(ctx, h.Args, h.Env, repo, nil, nil, []string{"update-ref", "-d", asideRefs + commit})
 	return err
 }
+
+// LayDown makes a worktree's files those of a commit, whatever the worktree holds now. Its branch and its index stay.
+func (s *Service) LayDown(ctx context.Context, repo, wt, commit string) error {
+	x, err := s.newOwnIndex(ctx, repo, wt)
+	if err != nil {
+		return err
+	}
+	defer x.close()
+	if err := x.stageOnto(ctx, "HEAD"); err != nil {
+		return err
+	}
+	tree, err := x.run(ctx, "write-tree")
+	if err != nil {
+		return err
+	}
+	_, err = x.run(ctx, "read-tree", "-u", "-m", tree, commit)
+	return err
+}

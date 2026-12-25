@@ -14,12 +14,16 @@ type SeatJob struct {
 	Task       string `json:"task,omitempty"`
 	Name       string `json:"name,omitempty"` // the file it is about
 	Role       string `json:"role"`
-	LastOutput int64  `json:"last_output"` // Unix ms
+	For        string `json:"for,omitempty"` // the node whose build it is, empty for a build of this one
+	LastOutput int64  `json:"last_output"`   // Unix ms
 }
 
 // SeatJobs is the running work of every seat, by backend.
 func (e *Engine) SeatJobs(ctx context.Context) (map[string]SeatJob, error) {
-	out := map[string]SeatJob{}
+	out := e.lent.all()
+	if out == nil {
+		out = map[string]SeatJob{}
+	}
 	open, err := e.deps.Store.OpenStages(ctx)
 	if err != nil {
 		return nil, err

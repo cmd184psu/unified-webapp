@@ -62,6 +62,7 @@ export interface BuildFile {
   backend?: string;
   model?: string;
   seat?: boolean;
+  peer?: string; // the computer its terminal is on, when that is not this one
   tries?: number;
   last_output?: number;
 }
@@ -199,6 +200,7 @@ export interface SeatJob {
   task?: string;
   name?: string;
   role: string;
+  for?: string; // the computer whose build it is, when that is not its own
   last_output: number;
 }
 

@@ -32,7 +32,7 @@ type clusterNode struct {
 // newClusterNode starts a node with the homes named, of two seats each. Its waits are short.
 func newClusterNode(t *testing.T, name, rank string, homes ...string) *clusterNode {
 	t.Helper()
-	n := &clusterNode{env: newEnv(t, envOpt{widthZero: true, seats: &recordingSeatControl{}}), name: name, term: &mux.Fake{}}
+	n := &clusterNode{env: newEnv(t, envOpt{widthZero: true, engineGit: true, seats: &recordingSeatControl{}}), name: name, term: &mux.Fake{}}
 	t.Cleanup(n.term.KillAll)
 	n.set("node_name", name, "node_rank", rank, "peers_enabled", "on", "seat_mux", "termsvc:"+filepath.Join(n.dataDir, "termd.sock"),
 		"node_silence", "300ms", "home_grace", "900ms", "home_release", "1200ms")

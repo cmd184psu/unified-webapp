@@ -20,9 +20,8 @@ import (
 // way repeatedly (H7): they are passed over for another model, unless no other
 // model could ever serve, in which case the repeat is allowed so the task
 // reaches stuck instead of waiting for ever.
-func pickWorker(v *view, p store.Project, avoid map[string]int, maxTier int, required workerRequirements) (Pick, string) {
+func pickWorker(v *view, p store.Project, cands []store.Candidate, avoid map[string]int, maxTier int, required workerRequirements) (Pick, string) {
 	var reasons []string
-	cands := v.candidates("worker", p.Slug)
 	skipExecution := func(c store.Candidate) string {
 		if required.dotnet && sandboxedBackend(v, c) {
 			return fmt.Sprintf("backend %s runs in the sandbox and this task needs an unconfined worker (dotnet)", c.Backend)
@@ -66,9 +65,9 @@ func pickWorker(v *view, p store.Project, avoid map[string]int, maxTier int, req
 		}
 		if !ever { // nothing better could ever serve: relax the escalation first, then the avoidance
 			if maxTier > 0 {
-				return pickWorker(v, p, avoid, 0, required)
+				return pickWorker(v, p, cands, avoid, 0, required)
 			}
-			return pickWorker(v, p, nil, 0, required)
+			return pickWorker(v, p, cands, nil, 0, required)
 		}
 	}
 	return Pick{}, noEligible("worker", reasons)
@@ -166,7 +165,7 @@ func (v *view) candidateBackend(name string) *store.Backend {
 func skipReason(v *view, p store.Project, c store.Candidate, needSlot bool) string {
 	b := v.candidateBackend(c.Backend)
 	switch {
-	case b == nil || b.Retired:
+	case b == nil || b.Retired && v.elsewhere[c.Backend] == "":
 		return "backend " + c.Backend + " is unavailable"
 	case c.Role == "coordinator" && !model.CoordinatorModelAllowed(b.APIType, c.Model):
 		return "Claude is ineligible for the coordinator role"

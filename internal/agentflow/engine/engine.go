@@ -90,7 +90,13 @@ type Deps struct {
 	Reachable func(ctx context.Context, host string) bool
 	// CheckAway runs checks on another node that has room and gives a result for each command, an empty one for what
 	// that node cannot run. Nil, or an error, keeps the checks here.
-	CheckAway      func(ctx context.Context, order AwayCheck) ([]verify.CommandResult, error)
+	CheckAway func(ctx context.Context, order AwayCheck) ([]verify.CommandResult, error)
+	// SeatsElsewhere are the seats of other nodes that are free to write for this one, each with its node (M39).
+	SeatsElsewhere func(ctx context.Context) map[string]string
+	// StepAway has such a seat write a task. It calls heard whenever the other node says that the seat still works.
+	StepAway func(ctx context.Context, step AwayStep, heard func()) (AwayWork, error)
+	// StopStep ends a step at the node of its seat.
+	StopStep       func(ctx context.Context, seat, id string)
 	Tick           <-chan time.Time
 	ReconcileEvery time.Duration
 	// DispatchTick, when set, replaces the dispatcher's safety ticker (tests);
@@ -165,6 +171,8 @@ type Engine struct {
 	handles map[string]golane.Lane
 	// jobs tracks the a-la-carte jobs running in this process (job.go).
 	jobs jobBook
+	// lent are the seats here that write for another node now (step_away.go).
+	lent lentSeats
 	// holding keeps every lane paused until Resume (RC4).
 	holding bool
 

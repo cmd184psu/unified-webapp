@@ -39,7 +39,7 @@ export function watchSeat(seat: string, node = ''): void {
 export function openWorker(el: HTMLElement): void {
   const seat = el.getAttribute('data-seat') ?? '';
   if (el.getAttribute('data-do') === 'watch') {
-    watchSeat(seat);
+    watchSeat(seat, el.getAttribute('data-peer') ?? '');
     return;
   }
   const task = el.getAttribute('data-task');

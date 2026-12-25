@@ -62,6 +62,9 @@ func (a *API) registerCluster(mux muxer) {
 	mux.HandleFunc("GET /api/peer/projects/{slug}/history", a.sendHistory)
 	mux.HandleFunc("POST /api/peer/checks", a.receiveCheck)
 	mux.HandleFunc("POST /api/peer/checks/result", a.sendCheckResult)
+	mux.HandleFunc("POST /api/peer/steps", a.receiveStep)
+	mux.HandleFunc("POST /api/peer/steps/result", a.sendStepResult)
+	mux.HandleFunc("POST /api/peer/steps/stop", a.receiveStepStop)
 	a.registerAcquaint(mux)
 }
 
@@ -108,7 +111,8 @@ func (a *API) localNode(ctx context.Context) (cluster.Node, error) {
 			n.Holds = append(n.Holds, s.home)
 		}
 	}
-	return n, nil
+	n.Free, err = a.deps.Engine.SeatsToLend(ctx)
+	return n, err
 }
 
 func (a *API) clusterMessage(ctx context.Context) (clusterMessage, error) {
