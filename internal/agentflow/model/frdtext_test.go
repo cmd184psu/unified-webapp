@@ -153,3 +153,24 @@ func TestQuoteStands(t *testing.T) {
 		t.Error("a false quote was accepted")
 	}
 }
+
+// A model that wants to change a sentence outside the numbered lines names it in words. The new wording becomes a line
+// with the next free number, so that a plan and its tests can name it.
+func TestChangeFRDNumbersALineThatIsNamedInWords(t *testing.T) {
+	letters := FRD{Requirements: []FRDRequirement{{ID: "R1", Description: "a"}, {ID: "R9", Description: "b"}, {ID: "R10", Description: "c"}}}
+	sections := FRD{Requirements: []FRDRequirement{{ID: "3.1", Group: "3", Description: "a"}, {ID: "3.2", Group: "3", Description: "b"}}}
+	for want, f := range map[string]FRD{"R11": letters, "3.3": sections} {
+		got, err := ChangeFRD(f, []LineChange{{"Requirements (preamble)", "Each claim names its place."}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		last := got.Requirements[len(got.Requirements)-1]
+		if last.ID != want || last.Description != "Each claim names its place." {
+			t.Errorf("the new line = %+v, want the name %s", last, want)
+		}
+	}
+	got, err := ChangeFRD(letters, []LineChange{{"the text around the lines", ""}})
+	if err != nil || len(got.Requirements) != 3 {
+		t.Errorf("taking out a line that has no number = %+v, %v", got.Requirements, err)
+	}
+}
