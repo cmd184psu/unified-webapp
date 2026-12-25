@@ -61,6 +61,8 @@ func shellExec(gd opencode.GitDirs, df opencode.DockerFor) openaiapi.ExecFunc {
 		sandbox.EndHome(home)
 		var ee *exec.ExitError
 		switch {
+		case ctx.Err() != nil:
+			return string(out), 0, ctx.Err() // stopped, whatever exit status that left
 		case err == nil:
 			return string(out), 0, nil
 		case errors.As(err, &ee):

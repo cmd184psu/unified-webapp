@@ -17,6 +17,11 @@ import (
 
 func shellFixture(t *testing.T, role string) (func(string) (string, int, error), string) {
 	t.Helper()
+	return shellFixtureIn(t, context.Background(), role)
+}
+
+func shellFixtureIn(t *testing.T, ctx context.Context, role string) (func(string) (string, int, error), string) {
+	t.Helper()
 	dir := t.TempDir()
 	wt, repo, stage := filepath.Join(dir, "wt"), filepath.Join(dir, "repo.git"), filepath.Join(dir, "stage")
 	for _, d := range []string{wt, repo, filepath.Join(repo, "worktrees", "x"), stage} {
@@ -27,7 +32,7 @@ func shellFixture(t *testing.T, role string) (func(string) (string, int, error),
 	gd := func(runner.Request) (string, string, error) { return repo, filepath.Join(repo, "worktrees", "x"), nil }
 	ex := shellExec(gd, nil)
 	req := runner.Request{Role: role, Workdir: wt, StageDir: stage}
-	return func(c string) (string, int, error) { return ex(context.Background(), req, c) }, wt
+	return func(c string) (string, int, error) { return ex(ctx, req, c) }, wt
 }
 
 func TestShellExecReturnsOutputAndExitStatus(t *testing.T) {
@@ -35,6 +40,18 @@ func TestShellExecReturnsOutputAndExitStatus(t *testing.T) {
 	out, code, err := run("echo hello; exit 3")
 	if err != nil || code != 3 || !strings.Contains(out, "hello") {
 		t.Fatalf("out=%q code=%d err=%v", out, code, err)
+	}
+}
+
+// A command that was stopped at its limit is an error, so that the model hears why. As an exit status it looked
+// like a command that said nothing, and a reader started the same long tests again for twenty minutes.
+func TestShellExecSaysThatACommandWasStopped(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	run, _ := shellFixtureIn(t, ctx, "reviewer")
+	out, _, err := run("echo begun; sleep 20 | tail -1")
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(out, "begun") {
+		t.Errorf("out=%q err=%v, want what it printed and the deadline", out, err)
 	}
 }
 
