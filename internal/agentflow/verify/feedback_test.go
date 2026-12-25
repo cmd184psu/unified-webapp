@@ -283,6 +283,31 @@ func TestGoTestsInsideAScriptCountOneByOne(t *testing.T) {
 	}
 }
 
+// Every failure a script names counts. Remembered by its first one only, a script that failed before would hide what
+// fails next.
+func TestEveryFailureThatAScriptNamesCounts(t *testing.T) {
+	cases := map[string]struct {
+		output string
+		want   []string
+	}{
+		"a loop over tests": {"PASS a.js\nFAIL b.js\nError: no colors\nFAIL c.js\n", []string{"FAIL b.js", "FAIL c.js"}},
+		"TAP":               {"ok 1 - loads\nnot ok 2 - saves\nnot ok 3 - prints\n", []string{"not ok saves", "not ok prints"}},
+		"node":              {"✔ loads (1.2ms)\n✖ saves (3ms)\n", []string{"✖ saves (<t>)"}},
+		"a count":           {"FAIL: test_a (x.T)\nTraceback\nFAILED (failures=1)\n", []string{"FAIL: test_a (x.T)"}},
+		"a compiler":        {"src/a.ts(3,5): error TS2304: no x\nb.c:7:2: error: no y\n", []string{"src/a.ts: error TS2304: no x", "b.c: error: no y"}},
+		"nothing by name":   {"starting\nError: gone\nError: again\n", []string{"Error: gone"}},
+	}
+	for name, c := range cases {
+		var got []string
+		for _, f := range fingerprint(CommandResult{Argv: Argv{"check.sh"}, ExitCode: 1, Output: c.output}, "") {
+			got = append(got, strings.TrimPrefix(f.Sig, "check.sh|"))
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: got %q, want %q", name, got, c.want)
+		}
+	}
+}
+
 func TestFingerprintVetAndGeneric(t *testing.T) {
 	vet := CommandResult{Argv: Argv{"go", "vet", "./..."}, ExitCode: 1,
 		Output: "# example.com/m/a\na/a.go:7:2: unreachable code\nvet: a/b.go:3:1: undefined: q\n"}

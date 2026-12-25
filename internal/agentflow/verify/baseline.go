@@ -56,6 +56,9 @@ func fingerprint(r CommandResult, module string) []Failure {
 		fs = parseGo(kind, r.Output, module)
 	}
 	if len(fs) == 0 {
+		fs = namedFailures(name, r)
+	}
+	if len(fs) == 0 {
 		fs = []Failure{genericFailure(name, r)}
 	}
 	seen := map[string]bool{}

@@ -97,6 +97,7 @@ func hostCommand(ctx context.Context, spec Spec) (*exec.Cmd, error) {
 	}
 	env := baseEnv(path)
 	env["TMPDIR"] = tmp
+	env["MAC_CHROMIUM_TMPDIR"] = tmp // Chrome does not look at TMPDIR, and cannot start without a folder for its socket
 	env["LANG"] = "en_US.UTF-8"
 	for k, v := range spec.Env {
 		env[k] = v

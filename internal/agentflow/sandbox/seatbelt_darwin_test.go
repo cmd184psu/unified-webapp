@@ -135,6 +135,7 @@ func TestSeatbeltEnvAllowlistAndHome(t *testing.T) {
 		t.Errorf("server environment leaked: %s", out)
 	}
 	for _, want := range []string{"HOME=" + f.stageHome, "TMPDIR=" + filepath.Join(f.stageHome, "tmp"),
+		"MAC_CHROMIUM_TMPDIR=" + filepath.Join(f.stageHome, "tmp"),
 		"XDG_CONFIG_HOME=" + f.stageHome + "/.config", "GIT_CONFIG_GLOBAL=/dev/null", "AGENTFLOW_KEY_X=k"} {
 		if !strings.Contains(out, want+"\n") {
 			t.Errorf("missing %q in env:\n%s", want, out)
