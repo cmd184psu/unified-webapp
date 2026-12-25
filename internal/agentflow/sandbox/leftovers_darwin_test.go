@@ -3,6 +3,7 @@ package sandbox
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
@@ -19,7 +20,7 @@ func TestWaitsForever(t *testing.T) {
 // A program that a command started as a job of its own ends with the stage, and programs of others go on.
 func TestAProgramInAGroupOfItsOwnEndsToo(t *testing.T) {
 	home := t.TempDir()
-	left, other := waiting(t, home), waiting(t, t.TempDir())
+	left, other := waiting(t, filepath.Join(home, "stages", "7")), waiting(t, home+"-2")
 	EndHome(home)
 	if state, err := left.Process.Wait(); err != nil || state.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
 		t.Errorf("the program still ran: %v, %v", state, err)

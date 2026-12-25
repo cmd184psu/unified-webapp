@@ -198,6 +198,7 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		st.Close()
 		return nil, fmt.Errorf("agentflow: %w", err)
 	}
+	sandbox.EndHome(dataDir) // checks and commands of an earlier run, which nobody waits for any more
 	if err := eng.Start(context.Background()); err != nil {
 		eng.Close()
 		st.Close()

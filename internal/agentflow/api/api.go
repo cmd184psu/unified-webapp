@@ -71,6 +71,7 @@ type API struct {
 	seatRegistryMu sync.Mutex
 	deps           Deps
 	transferOS     string // optional host override for the two-node fixture
+	disk           diskUses
 	// bus carries the event stream (RC5, UI3).
 	bus *broker.Broker
 
