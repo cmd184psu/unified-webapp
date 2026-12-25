@@ -20,22 +20,16 @@ func claimForJob(ctx context.Context, m mux.Multiplexer, prof Profile, req runne
 }
 
 // putOnModel switches the seat when its banner names another model than the job's, or the form of it that the
-// seat's home is not set to. A screen without a
-// banner says nothing about the model: the job goes on and the stage's log says so.
+// seat's home is not set to. A seat whose model cannot be read gets no job: it may cost the account three times as much.
 func putOnModel(ctx context.Context, m mux.Multiplexer, prof Profile, req runner.Request) error {
 	if req.Family == "" {
 		return nil
 	}
-	screen, err := m.Capture(ctx, prof.TmuxSession, 0)
+	screen, err := modelScreen(ctx, m, prof.TmuxSession, prof)
 	if err != nil {
 		return err
 	}
-	banner := ModelBanner(screen)
-	if banner == "" {
-		tell(req, "seat.model_unknown", "the seat "+prof.TmuxSession+" does not show which model it runs")
-		return nil
-	}
-	if entry, ok := approvedModelEntry(prof, req.Family); ok && shows(banner, entry) {
+	if entry, ok := approvedModelEntry(prof, req.Family); ok && shows(ModelBanner(screen), entry) {
 		return nil
 	}
 	res, err := EnsureModel(ctx, m, prof.TmuxSession, prof, req.Family)
@@ -44,6 +38,19 @@ func putOnModel(ctx context.Context, m mux.Multiplexer, prof Profile, req runner
 	}
 	tell(req, "seat.model", "the seat "+prof.TmuxSession+" was put on "+res.Banner)
 	return nil
+}
+
+// modelScreen is what the seat shows. When that does not say which approved model it runs, the program draws its
+// screen again first: a window that was opened on the seat may have cut off the line.
+func modelScreen(ctx context.Context, m mux.Multiplexer, session string, prof Profile) (string, error) {
+	screen, err := m.Capture(ctx, session, 0)
+	if err != nil || halted(prof, screen) != "" || modelMenuOpen(prof, screen) || ApprovedFamily(prof, ModelBanner(screen)) != "" {
+		return screen, err
+	}
+	if err := mux.Redraw(ctx, m, session); err != nil {
+		return screen, err
+	}
+	return m.Capture(ctx, session, 0)
 }
 
 func tell(req runner.Request, kind, text string) {

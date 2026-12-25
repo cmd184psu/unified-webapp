@@ -51,8 +51,10 @@ type HomeSeat struct {
 	Open     bool            `json:"open"`           // its terminal exists
 	Peer     string          `json:"peer,omitempty"` // the paired node its terminal is on, empty for this one
 	Job      *engine.SeatJob `json:"job,omitempty"`
-	backend  string
-	away     store.SeatState
+	// Until is when a seat whose account is used up has hours again, Unix ms; zero for a seat that can work.
+	Until   int64 `json:"until,omitempty"`
+	backend string
+	away    store.SeatState
 }
 
 // HomesView is everything the Seats page shows.
@@ -193,9 +195,13 @@ func (a *API) homes(ctx context.Context) (HomesView, error) {
 	if err != nil {
 		return view, err
 	}
+	usedUp, err := a.usedUpUntil(ctx)
+	if err != nil {
+		return view, err
+	}
 	byName := map[string]*Home{}
 	for _, s := range seats {
-		seat := HomeSeat{Callsign: s.Callsign, Open: s.State == "running", backend: s.Backend, away: away[s.Backend]}
+		seat := HomeSeat{Callsign: s.Callsign, Open: s.State == "running", Until: usedUp[s.Backend], backend: s.Backend, away: away[s.Backend]}
 		if job, ok := jobs[s.Backend]; ok {
 			seat.Job = &job
 		}
@@ -217,6 +223,22 @@ func (a *API) homes(ctx context.Context) (HomesView, error) {
 	}
 	slices.SortFunc(view.Homes, byHomeName)
 	return view, nil
+}
+
+// usedUpUntil is when each used-up provider is tried again, by its name.
+func (a *API) usedUpUntil(ctx context.Context) (map[string]int64, error) {
+	rests, err := a.deps.Store.ModelRests(ctx)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UnixMilli()
+	until := map[string]int64{}
+	for _, r := range rests {
+		if r.Reason == store.RestUsedUp && r.Until > now {
+			until[r.Backend] = max(until[r.Backend], r.Until)
+		}
+	}
+	return until, nil
 }
 
 func byHomeName(x, y Home) int { return cmp.Compare(x.Name, y.Name) }

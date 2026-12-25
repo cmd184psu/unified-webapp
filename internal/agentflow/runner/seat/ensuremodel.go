@@ -54,7 +54,7 @@ func EnsureModel(ctx context.Context, m mux.Multiplexer, session string, prof Pr
 	if !ok {
 		return EnsureResult{}, ErrModelNotApproved
 	}
-	screen, err := m.Capture(ctx, session, 0)
+	screen, err := modelScreen(ctx, m, session, prof)
 	if err != nil {
 		return EnsureResult{}, err
 	}

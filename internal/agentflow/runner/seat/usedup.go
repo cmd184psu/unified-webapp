@@ -102,5 +102,9 @@ func (a *Adapter) notTaken(ctx context.Context, m mux.Multiplexer, req runner.Re
 	if said == "" {
 		return gaveUp("seat %s showed its model menu and did not take the task", st.Session)
 	}
-	return runner.Result{Incomplete: true}, &runner.Error{Class: runner.ErrUsageTapped, Msg: st.Session + ": " + said}
+	msg := st.Session + ": " + said
+	if at, ok := hoursReset(ctx, m, st.Session, prof, a.now()); ok {
+		msg += " It resets " + at.UTC().Format(time.RFC3339)
+	}
+	return runner.Result{Incomplete: true}, &runner.Error{Class: runner.ErrUsageTapped, Msg: msg}
 }

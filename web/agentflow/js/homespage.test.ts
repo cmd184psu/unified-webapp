@@ -31,6 +31,14 @@ test('only the seat of a home that gets work is called free', () => {
   eq(seatWord(ready, { callsign: 'fb-1c', open: false }), 'Not running');
 });
 
+test('a seat without hours says when it is back and is not counted as free', () => {
+  const spent = { ...seat('fb-1b'), until: 1 };
+  const ready = home({ seats: [seat('fb-1a'), spent] });
+  eq(seatWord(ready, spent).startsWith('No hours left until '), true);
+  eq(seatShares([ready]).map((s) => s.count), [0, 1, 1]);
+  eq(seatShares([home({ seats: [{ ...seat('fb-1a', true), until: 1 }] })]).map((s) => s.count), [1, 0, 0]);
+});
+
 test('a signed-out home needs the owner, a resting one does not', () => {
   eq(seatsHeadline([home({}), home({ title: 'Home 2', state: 'signed_out' })]).head, 'Home 2 needs you to sign in.');
   eq(seatsHeadline([home({}), home({ title: 'Home 2', state: 'signed_out' })]).kind, 'needs');

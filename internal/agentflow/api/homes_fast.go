@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
@@ -38,7 +39,33 @@ func (a *API) setHomeFast(ctx context.Context, actor, home string, fast bool) er
 		return err
 	}
 	key, text := set.WithFastHome(home, fast)
-	return a.deps.Store.UpdateSettings(ctx, actor, map[string]string{key: text})
+	if err := a.deps.Store.UpdateSettings(ctx, actor, map[string]string{key: text}); err != nil {
+		return err
+	}
+	return a.wakeSlowedHomes(ctx, set.FastHomes)
+}
+
+// wakeSlowedHomes lets the used-up seats of homes that were fast and are not any more work again: an account with too
+// few hours for the fast model may have enough for the other.
+func (a *API) wakeSlowedHomes(ctx context.Context, wereFast []string) error {
+	view, err := a.homes(ctx)
+	if err == nil {
+		err = a.markFastHomes(ctx, &view)
+	}
+	if err != nil {
+		return err
+	}
+	for _, h := range view.Homes {
+		if h.Fast || !slices.Contains(wereFast, h.Name) {
+			continue
+		}
+		for _, seat := range h.Seats {
+			if _, err := a.deps.Store.EndUsageLimit(ctx, seat.backend, time.Now()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (a *API) markFastHomes(ctx context.Context, view *HomesView) error {

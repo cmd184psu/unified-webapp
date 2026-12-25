@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	termsvcclient "cmd184psu/unified-webapp/internal/termsvc/client"
 	"cmd184psu/unified-webapp/internal/termsvc/proto"
@@ -104,6 +105,40 @@ func (m *Termsvc) Capture(ctx context.Context, name string, history int) (string
 	defer c.Close()
 	screen, err := c.Capture(ctx, name, history)
 	return screen, m.translate(err)
+}
+
+// redrawWait is how long a program gets to draw its screen after each change of its size. termd keeps two changes
+// half a second apart.
+const redrawWait = 700 * time.Millisecond
+
+// Redraw makes the session one line smaller and gives it its size back. A full-screen program draws everything again
+// when its size changes, and only then.
+func (m *Termsvc) Redraw(ctx context.Context, name string) error {
+	if !Valid(name) {
+		return invalidName(name)
+	}
+	c, err := m.dial()
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	all, err := c.ListInfo(ctx, name)
+	if err != nil {
+		return m.translate(err)
+	}
+	size, ok := all[name]
+	if !ok || size.Rows < 2 {
+		return ErrNoSession
+	}
+	// It must get its size back, also when nobody waits any more.
+	ctx = context.WithoutCancel(ctx)
+	for _, rows := range []int{size.Rows - 1, size.Rows} {
+		if err := c.Resize(ctx, name, size.Cols, rows); err != nil {
+			return m.translate(err)
+		}
+		time.Sleep(redrawWait)
+	}
+	return nil
 }
 
 func (m *Termsvc) List(ctx context.Context, prefix string) ([]string, error) {

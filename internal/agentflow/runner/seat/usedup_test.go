@@ -46,6 +46,8 @@ func (c *choiceSeat) press(key string) {
 		c.shows = "menu"
 	case key == "Enter" && c.shows == "menu":
 		c.shows, c.chosen = "", true
+	case key == "Enter" && c.message == defaultModelCommand:
+		c.shows, c.message = "menu", ""
 	case key == "Enter" && c.message != "":
 		c.shows = "box"
 	case key == "Escape":
@@ -62,7 +64,7 @@ func (c *choiceSeat) Capture(context.Context, string, int) (string, error) {
 	case c.shows == "box":
 		return "│ Not enough hours for Fake Model Fast: an hour on it takes 3 hours. │\n│ Enter: choose another model  Esc: back to draft │", nil
 	case c.shows == "menu":
-		return "↑↓ choose model · Enter select · Esc cancel\n│ › Other Model │", nil
+		return "↑↓ choose model · Enter select · Esc cancel\n│ › Other Model │\n FREE · 0:44/30:00 hours daily · resets in 2h 4m", nil
 	case c.message != "":
 		return "│ " + c.message + " │", nil
 	}
@@ -103,6 +105,11 @@ func TestASeatWithTooFewHoursGivesTheTaskBack(t *testing.T) {
 	var failed *runner.Error
 	if !errors.As(err, &failed) || failed.Class != runner.ErrUsageTapped || !strings.Contains(failed.Msg, "Not enough hours for Fake Model Fast") {
 		t.Fatalf("the account's message did not come through: %v", err)
+	}
+	_, stated, _ := strings.Cut(failed.Msg, "It resets ")
+	back, err := time.Parse(time.RFC3339, stated)
+	if wait := time.Until(back); err != nil || wait < 2*time.Hour || wait > 2*time.Hour+5*time.Minute {
+		t.Errorf("%q does not say that the hours are back in 2h 4m", failed.Msg)
 	}
 	checkLeftAsFound(t, c)
 }

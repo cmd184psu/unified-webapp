@@ -61,6 +61,20 @@ type Multiplexer interface {
 	AttachCommand(name string) string
 }
 
+// Redrawer is a Multiplexer that can have a session's program draw its whole screen again.
+type Redrawer interface {
+	Redraw(ctx context.Context, name string) error
+}
+
+// Redraw has the program of a session draw its whole screen again. A Multiplexer that cannot do that leaves the
+// screen as it is.
+func Redraw(ctx context.Context, m Multiplexer, name string) error {
+	if r, ok := m.(Redrawer); ok {
+		return r.Redraw(ctx, name)
+	}
+	return nil
+}
+
 // Valid reports whether name is a safe session name: letters, digits, '-' and '_' only.
 // tmux treats '.' and ':' as target separators, so they are never allowed.
 func Valid(name string) bool {

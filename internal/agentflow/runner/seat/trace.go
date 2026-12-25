@@ -85,6 +85,12 @@ func (t *traceMux) Capture(ctx context.Context, name string, history int) (strin
 	return s, nil
 }
 
+func (t *traceMux) Redraw(ctx context.Context, name string) error {
+	err := mux.Redraw(ctx, t.Multiplexer, name)
+	t.write("redraw", map[string]any{"error": errString(err)})
+	return err
+}
+
 func (t *traceMux) Create(ctx context.Context, s mux.Spec) error {
 	err := t.Multiplexer.Create(ctx, s)
 	t.write("create", map[string]any{"name": s.Name, "argv": s.Argv, "error": errString(err)})

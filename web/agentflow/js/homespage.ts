@@ -113,11 +113,16 @@ export function paceWord(home: Home): string {
 
 /** seatsUp are the seats of a home that can be given work. */
 function seatsUp(home: Home): HomeSeat[] {
-  return home.state === 'ready' || home.there === 'ready' ? home.seats.filter(isOpen) : [];
+  return home.state === 'ready' || home.there === 'ready' ? home.seats.filter(isUp) : [];
 }
 
-function isOpen(seat: HomeSeat): boolean {
-  return seat.open;
+/** isUp reports whether a seat runs and has hours left; one that is still working has. */
+function isUp(seat: HomeSeat): boolean {
+  return seat.open && !outOfHours(seat);
+}
+
+function outOfHours(seat: HomeSeat): boolean {
+  return !seat.job && !!seat.until;
 }
 
 export function seatShares(homes: Home[]): Share[] {
@@ -199,6 +204,7 @@ function offText(home: Home): string {
 /** seatWord is what a seat without a job can do. */
 export function seatWord(home: Home, seat: HomeSeat): string {
   if (!seat.open) return 'Not running';
+  if (outOfHours(seat)) return `No hours left until ${clock(seat.until)}`;
   return seatsUp(home).includes(seat) ? 'Free' : 'Not available';
 }
 
@@ -207,7 +213,7 @@ function seatTile(seat: HomeSeat, standing: string): HTMLElement {
   const job = seat.job;
   const what = job ? `${ROLE_WORD[job.role] ?? 'Working on'} ${job.name ?? job.project}` : standing;
   const note = job ? h('small', {}, `${seat.callsign} · ${job.project}${job.for ? ` for ${job.for}` : ''} · `, ago(job.last_output)) : h('small', { text: seat.callsign });
-  return h('button', { class: 'ui-tile seat-tile', attrs: { type: 'button', 'data-do': 'watch', 'data-seat': seat.callsign, 'data-peer': seat.peer ?? '', title: `Open the terminal of ${seat.callsign}`, disabled: !seat.open } },
+  return h('button', { class: outOfHours(seat) ? 'ui-tile seat-tile spent' : 'ui-tile seat-tile', attrs: { type: 'button', 'data-do': 'watch', 'data-seat': seat.callsign, 'data-peer': seat.peer ?? '', title: `Open the terminal of ${seat.callsign}`, disabled: !seat.open } },
     h('span', {}, what, h('br', {}), note), icon('terminal'));
 }
 

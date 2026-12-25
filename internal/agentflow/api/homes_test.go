@@ -122,3 +122,38 @@ func TestAHomeIsPutOnTheFastModelAndBack(t *testing.T) {
 	}
 	f.ok("PUT", "/api/homes/home-9", map[string]any{"fast": true}, http.StatusNotFound)
 }
+
+// useUp notes that the account of a seat is used up until a time.
+func useUp(t *testing.T, st *store.Store, backend string, until time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	if err := st.NoteUsedUp(ctx, store.UsageLimit{Backend: backend, Model: "m", Said: "Not enough hours"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RestBackendUntil(ctx, backend, store.RestUsedUp, until, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAUsedUpSeatSaysWhenItIsBack(t *testing.T) {
+	f := homesFlow(t)
+	until := time.Now().Add(3 * time.Hour)
+	useUp(t, f.st, "b-fb-1a", until)
+	seats := decode[HomesView](t, f.ok("GET", "/api/homes", nil, http.StatusOK)).Homes[0].Seats
+	if seats[0].Until != until.UnixMilli() || seats[1].Until != 0 {
+		t.Errorf("the seats are back at %d and %d, want %d and 0", seats[0].Until, seats[1].Until, until.UnixMilli())
+	}
+}
+
+// An account with too few hours for the fast model may have enough for the one that costs less.
+func TestAUsedUpSeatWorksAgainWhenItsHomeIsNoLongerFast(t *testing.T) {
+	f := homesFlow(t)
+	f.ok("PUT", "/api/homes/home-1", map[string]any{"fast": true}, http.StatusOK)
+	useUp(t, f.st, "b-fb-1a", time.Now().Add(3*time.Hour))
+	if view := decode[HomesView](t, f.ok("PUT", "/api/homes/home-1", map[string]any{"fast": true}, http.StatusOK)); view.Homes[0].Seats[0].Until == 0 {
+		t.Error("the seat works again although nothing changed")
+	}
+	if view := decode[HomesView](t, f.ok("PUT", "/api/homes/home-1", map[string]any{"fast": false}, http.StatusOK)); view.Homes[0].Seats[0].Until != 0 {
+		t.Error("the seat still waits for hours it does not need")
+	}
+}

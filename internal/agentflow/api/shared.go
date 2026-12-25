@@ -204,9 +204,7 @@ func (a *API) useShared(ctx context.Context, mine, theirs sharedSet) error {
 			failed = append(failed, fmt.Errorf("provider %s: %w", item.Name, err))
 		}
 	}
-	if _, err := a.deps.Store.SetSharedSettings(ctx, actor, theirs.Settings); err != nil {
-		failed = append(failed, err)
-	}
+	failed = append(failed, a.useSharedSettings(ctx, actor, theirs.Settings))
 	for _, item := range mine.Providers {
 		if !have[item.Name] && mine.Changed != joining {
 			failed = append(failed, a.dropProvider(ctx, actor, item.Name))
@@ -215,6 +213,17 @@ func (a *API) useShared(ctx context.Context, mine, theirs sharedSet) error {
 	a.emit("settings.update", nil)
 	a.emit("backend.update", nil)
 	return errors.Join(failed...)
+}
+
+func (a *API) useSharedSettings(ctx context.Context, actor string, theirs map[string]string) error {
+	before, err := a.deps.Store.GetSettings(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := a.deps.Store.SetSharedSettings(ctx, actor, theirs); err != nil {
+		return err
+	}
+	return a.wakeSlowedHomes(ctx, before.FastHomes)
 }
 
 // useProvider makes one provider like that of another node. A name that is taken here by one of this computer's

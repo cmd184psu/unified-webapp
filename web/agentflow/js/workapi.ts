@@ -210,6 +210,8 @@ export interface HomeSeat {
   /** The other node its terminal is on. */
   peer?: string;
   job?: SeatJob;
+  /** When its account has hours again, for a seat that has none left. */
+  until?: number;
 }
 
 export type HomeState = 'ready' | 'off' | 'signed_out' | 'resting' | 'leaving' | 'away';
