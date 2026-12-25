@@ -93,10 +93,11 @@ func kindForRole(role string) string {
 // created. Callers that open state first (an attempt) check it first. A seat of another node takes nothing from this
 // computer but disk space.
 func (e *Engine) submitAdmission(ctx context.Context, lane string) error {
-	if e.isElsewhere(ctx, strings.TrimPrefix(lane, lanePrefix)) {
+	backend := strings.TrimPrefix(lane, lanePrefix)
+	if e.isElsewhere(ctx, backend) {
 		return e.checkStageDiskAdmission(ctx)
 	}
-	busy := e.Busy(ctx)
+	busy := e.busyFor(ctx, backend)
 	e.gate.note(e.deps.Clock(), busy)
 	if busy != "" {
 		return errBusyComputer

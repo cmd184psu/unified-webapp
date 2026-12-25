@@ -76,7 +76,19 @@ func shortOfMemory(set store.Settings, use computer.Use, extra uint64) bool {
 
 // Busy says why this computer starts nothing new now, "" when it may. The same answer decides whether it takes work
 // from other nodes.
-func (e *Engine) Busy(ctx context.Context) string {
+func (e *Engine) Busy(ctx context.Context) string { return e.busyWith(ctx, e.InUse()) }
+
+// busyFor is Busy for one step. A model that is asked over the network works on another computer, so its step waits
+// neither for processors nor for the disks here.
+func (e *Engine) busyFor(ctx context.Context, backend string) string {
+	use := e.InUse()
+	if b, err := e.deps.Store.GetBackend(ctx, backend); err == nil && b.Hosted && !store.HostlessAPIType(b.APIType) {
+		use.Processors, use.Disk = 0, 0
+	}
+	return e.busyWith(ctx, use)
+}
+
+func (e *Engine) busyWith(ctx context.Context, use computer.Use) string {
 	if e.deps.LoadGate != nil {
 		if e.deps.LoadGate(ctx) {
 			return ""
@@ -87,7 +99,7 @@ func (e *Engine) Busy(ctx context.Context) string {
 	if err != nil {
 		return ""
 	}
-	return whyBusy(set, e.InUse(), freeDiskGB(cmp.Or(e.deps.DataDir, ".")))
+	return whyBusy(set, use, freeDiskGB(cmp.Or(e.deps.DataDir, ".")))
 }
 
 // LoadGateOK says whether this computer may start something new now.

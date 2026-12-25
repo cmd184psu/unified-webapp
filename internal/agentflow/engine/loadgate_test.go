@@ -92,6 +92,41 @@ func TestLoadGateReadsTheSettings(t *testing.T) {
 	}
 }
 
+// A review by a model on the network is no work for this computer; it waits for memory only.
+func TestAModelOnTheNetworkDoesNotWaitForProcessors(t *testing.T) {
+	h := newHarness(t)
+	h.tweak = func(d *Deps) {
+		d.LoadGate = nil // the real gate
+		d.Meter = computer.NewMeter()
+	}
+	h.start()
+	defer h.closeAll()
+	ctx := context.Background()
+	for name, hosted := range map[string]bool{"cloud": true, "here": false} {
+		b := h.backend(name, 1)
+		b.Hosted = hosted
+		if err := h.st.CreateBackend(ctx, "t", b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := h.st.UpdateSettings(ctx, "tester", map[string]string{"min_free_space_gb": "1"}); err != nil {
+		t.Fatal(err)
+	}
+	full := computer.Use{Processors: 100, Disk: 100, MemoryFree: 8 * gib, MemoryTotal: 24 * gib}
+	h.eng.deps.Meter.Set(full)
+	if why := h.eng.busyFor(ctx, "cloud"); why != "" {
+		t.Errorf("a model on the network waits: %s", why)
+	}
+	if h.eng.busyFor(ctx, "here") == "" || h.eng.busyFor(ctx, "verify") == "" {
+		t.Error("work of this computer starts although it is full")
+	}
+	full.MemoryFree = gib
+	h.eng.deps.Meter.Set(full)
+	if h.eng.busyFor(ctx, "cloud") == "" {
+		t.Error("a step starts although memory is short")
+	}
+}
+
 // switchedGate is a start gate that the test opens and closes.
 type switchedGate struct{ open atomic.Bool }
 
