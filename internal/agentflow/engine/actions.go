@@ -198,12 +198,34 @@ func (e *Engine) EditTaskAndResume(ctx context.Context, actor string, effort int
 	if q, err = e.approveQueue(ctx, actor, effort, q.Hash); err != nil {
 		return q, err
 	}
+	if err := e.stopStaleStages(ctx, before); err != nil {
+		return q, err
+	}
 	if before.Status == model.EffortRunning {
 		if err := e.runs.Start(ctx, actor, before.Project); err != nil {
 			return q, err
 		}
 	}
 	return q, nil
+}
+
+// stopStaleStages ends the running stages of an effort whose task was changed under them. What they make would be
+// thrown away at the end, so the task starts again at once with its new text.
+func (e *Engine) stopStaleStages(ctx context.Context, ef model.Effort) error {
+	stages, err := e.deps.Store.OpenTaskStages(ctx, ef.ID)
+	if err != nil {
+		return err
+	}
+	for _, st := range stages {
+		stale, err := e.stale(ctx, StagePayload{Stage: st.ID, Project: ef.Project, Effort: ef.ID})
+		if err == nil && stale {
+			err = e.cancelAttemptStages(ctx, st.Attempt)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Override marks a halted task passed by a human decision (AT9). Its

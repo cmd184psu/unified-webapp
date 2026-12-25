@@ -224,6 +224,12 @@ func (s *Store) OpenStages(ctx context.Context) ([]model.Stage, error) {
 	return s.queryStages(ctx, `state <> 'done'`)
 }
 
+// OpenTaskStages returns the queued and running stages of an effort's tasks.
+func (s *Store) OpenTaskStages(ctx context.Context, effort int64) ([]model.Stage, error) {
+	return s.queryStages(ctx, `state <> 'done' AND attempt IN (SELECT a.id FROM attempts a
+		JOIN tasks t ON t.id = a.task JOIN queues q ON q.id = t.queue WHERE q.effort = ?)`, effort)
+}
+
 func taskStages(ctx context.Context, q querier, task int64) ([]model.Stage, error) {
 	return queryStages(ctx, q, `attempt IN (SELECT id FROM attempts WHERE task = ?)`, task)
 }

@@ -943,6 +943,50 @@ func TestEditTaskAndResumeKeepsApprovalAndRun(t *testing.T) {
 	}
 }
 
+// Changing a task while it is written ends that step at once, and leaves the steps of other tasks alone.
+func TestAnEditEndsTheStepOfTheOldText(t *testing.T) {
+	c := newChainRun(t, nil, []model.TaskDef{
+		{Key: "T1", Phase: "P", Title: "first", Prompt: "do first", Acceptance: []string{"ok"}},
+		{Key: "T2", Phase: "P", Title: "second", Prompt: "do second", Acceptance: []string{"ok"}},
+	})
+	ctx := context.Background()
+	q, err := c.st.GetQueue(ctx, c.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approved := model.EffortQueueAppr
+	if _, err := c.st.UpdateEffort(ctx, "t", c.effort, store.EffortPatch{Status: &approved}); err != nil {
+		t.Fatal(err)
+	}
+	stages := make([]model.Stage, 2)
+	for i := range stages {
+		att, err := c.st.StartAttempt(ctx, c.tasks[i].ID, model.AttemptNormal, "", "m2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stages[i], err = c.st.CreateStage(ctx, store.StageSpec{Attempt: att.ID, Role: "worker", Backend: "gpu", Model: "m2", QueueHash: q.Hash}); err != nil {
+			t.Fatal(err)
+		}
+		hash, err := c.eng.stageInputHash(ctx, c.slug, stages[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.st.SetStageInputHash(ctx, stages[i].ID, hash); err != nil {
+			t.Fatal(err)
+		}
+	}
+	def := c.tasks[0].TaskDef
+	def.Prompt = "do something else"
+	if _, err := c.eng.EditTaskAndResume(ctx, "t", c.effort, def); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{OutcomeInfraCancel, ""} {
+		if got, err := c.st.GetStage(ctx, stages[i].ID); err != nil || got.Outcome != want {
+			t.Errorf("step of task %d ended %q, want %q (%v)", i+1, got.Outcome, want, err)
+		}
+	}
+}
+
 // Risky tasks need a reviewer from a different family, and both are asked.
 func TestRiskyReviewPanelAsksTwoFamilies(t *testing.T) {
 	defs := []model.TaskDef{{Key: "T1", Phase: "P", Title: "first", Prompt: "do", Acceptance: []string{"ok"}, Risk: model.RiskRisky}}
