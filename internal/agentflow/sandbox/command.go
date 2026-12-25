@@ -7,6 +7,7 @@ package sandbox
 import (
 	"context"
 	"os/exec"
+	"strconv"
 )
 
 // Command returns the command for spec. It validates the spec through the
@@ -16,8 +17,21 @@ func Command(ctx context.Context, spec Spec) (*exec.Cmd, error) {
 	if spec.Docker != nil {
 		return dockerCommand(ctx, spec)
 	}
+	start := hostCommand
 	if spec.Unsandboxed {
-		return unsandboxedCommand(ctx, spec)
+		start = unsandboxedCommand
 	}
-	return hostCommand(ctx, spec)
+	cmd, err := start(ctx, spec)
+	if err == nil && spec.StepBack > 0 {
+		stepBack(cmd, spec.StepBack)
+	}
+	return cmd, err
+}
+
+// niceProgram starts another program at a lower priority, which that one's own programs inherit.
+const niceProgram = "/usr/bin/nice"
+
+func stepBack(cmd *exec.Cmd, by int) {
+	cmd.Args = append([]string{niceProgram, "-n", strconv.Itoa(by), cmd.Path}, cmd.Args[1:]...)
+	cmd.Path = niceProgram
 }

@@ -238,6 +238,11 @@ func (e *Engine) feedbackSpec(ctx context.Context, p store.Project, wt, admin, h
 	s.PathDirs = slices.Clone(s.PathDirs)
 	s.ExtraROBinds = slices.Clone(s.ExtraROBinds)
 	s.HideDirs = slices.Concat(s.HideDirs, p.Research.Barred)
+	set, err := e.deps.Store.GetSettings(ctx)
+	if err != nil {
+		return sandbox.Spec{}, err
+	}
+	s.StepBack = set.Tuned(store.TuneStepBack)
 	places, err := e.localFiles(ctx, p, wt)
 	if err != nil {
 		return sandbox.Spec{}, err

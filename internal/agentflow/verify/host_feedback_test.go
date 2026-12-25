@@ -2,11 +2,33 @@ package verify
 
 import (
 	"context"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/sandbox"
 )
+
+// The pages and the owner's own programs come first: a check that takes every processor must not hold them up.
+func TestAChecksPriorityIsLower(t *testing.T) {
+	cfg := newFB(t).worktree(t, 10*time.Second)
+	priority := func(stepBack int) int {
+		cfg.Spec.StepBack = stepBack
+		results, err := RunFeedback(context.Background(), cfg, []Argv{{"/usr/bin/perl", "-e", "print getpriority(0,0)"}})
+		if err != nil {
+			t.Skipf("no sandbox here: %v", err)
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(results[0].Output))
+		if err != nil {
+			t.Fatalf("%+v: %v", results[0], err)
+		}
+		return n
+	}
+	if normal, lower := priority(0), priority(7); lower != normal+7 {
+		t.Errorf("a check runs at %d, want %d", lower, normal+7)
+	}
+}
 
 func TestFeedbackCannotBaselineUnavailableHostVerifier(t *testing.T) {
 	ctx := context.Background()

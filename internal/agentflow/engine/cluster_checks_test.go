@@ -51,6 +51,7 @@ func setupChain(t *testing.T) *chain {
 func TestWhatAFailingTestRunMustLookLike(t *testing.T) {
 	c := setupChain(t)
 	planned := []schema.PlanTest{{Task: "T2", File: "loans_test.go", Name: "TestLoan/a week"}, {Task: "T9", File: "web_test.go", Name: "TestPage"}, {Task: "T3", File: "app.test.js", Name: "shows the total"}}
+	c.task.FilesTouched = append(c.task.FilesTouched, "app.test.js")
 	base := verify.Baseline{Failures: []verify.Failure{{Sig: "go test|x|TestOld"}}}
 	goRun := verify.Argv{"go", "test", "./..."}
 	for name, tc := range map[string]struct {
@@ -67,6 +68,7 @@ func TestWhatAFailingTestRunMustLookLike(t *testing.T) {
 		"no end":                         {verify.CommandResult{Argv: goRun, TimedOut: true, Failures: []verify.Failure{{Sig: "go test ./...|timeout"}}}, "did not end in time"},
 		"a page test by name":            {verify.CommandResult{Argv: verify.Argv{"node", "--test"}, ExitCode: 1, Output: "not ok 1 - shows the total", Failures: []verify.Failure{{Sig: "node --test|not ok"}}}, ""},
 		"a page test that did not run":   {verify.CommandResult{Argv: verify.Argv{"node", "--test"}, ExitCode: 1, Output: "SyntaxError: Unexpected token", Failures: []verify.Failure{{Sig: "node --test|SyntaxError"}}}, "names none of the planned tests"},
+		"and it says what is missing":    {verify.CommandResult{Argv: verify.Argv{"node", "--test"}, ExitCode: 1, Output: "AssertionError: 1 !== 2", Failures: []verify.Failure{{Sig: "node --test|AssertionError"}}}, "prints its planned name when it fails: \"shows the total\""},
 	} {
 		check := testsFirstCheck(c, []verify.CommandResult{tc.run}, planned, base)
 		got := strings.Join(check.Details, "|")

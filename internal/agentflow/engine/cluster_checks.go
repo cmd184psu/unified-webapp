@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -114,6 +115,20 @@ func testsFirstCheck(c *chain, results []verify.CommandResult, planned []schema.
 	return check
 }
 
+// namesToPrint tells the writer of tests that run without a test program how their failure is recognized.
+func namesToPrint(c *chain, planned []schema.PlanTest) string {
+	var names []string
+	for _, t := range planned {
+		if slices.Contains(c.task.FilesTouched, t.File) && !strings.HasSuffix(t.File, ".go") {
+			names = append(names, strconv.Quote(t.Name))
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return "\nIf they did run, they do not say which one failed. A planned test prints its planned name when it fails: " + strings.Join(names, ", ")
+}
+
 func freshFailures(r verify.CommandResult, base verify.Baseline) []verify.Failure {
 	var out []verify.Failure
 	for _, f := range r.Failures {
@@ -136,7 +151,7 @@ func wrongFailures(c *chain, r verify.CommandResult, fresh []verify.Failure, pla
 		switch {
 		case !isGo:
 			if !r.Truncated && !namesATest(r.Output, planned) {
-				out = append(out, fmt.Sprintf("%s failed, but its output names none of the planned tests, so they did not run: %s", r.Argv, clip(lastLines(r.Output, 12), maxEntryDetail)))
+				out = append(out, fmt.Sprintf("%s failed, but its output names none of the planned tests, so they did not run: %s%s", r.Argv, clip(lastLines(r.Output, 12), maxEntryDetail), namesToPrint(c, planned)))
 			}
 		case name == "":
 			out = append(out, "The tests do not build or stopped before they ran: "+f.Sig+" "+f.Text)

@@ -64,6 +64,8 @@ type Spec struct {
 	// program's own large read-only files). On Linux each is bound read-only at its own path.
 	// A credential path is never re-opened by this list.
 	ReadFiles []string
+	// StepBack is how far the command steps back for everything else on the machine, as the program nice counts it.
+	StepBack int
 }
 
 // forbiddenEnv reports whether key may not be passed through Spec.Env.

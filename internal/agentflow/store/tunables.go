@@ -27,6 +27,7 @@ const (
 	TuneLinesShown  = "research_lines_shown"
 	TuneOtherClaims = "research_other_claims"
 	TuneCheckAgain  = "check_again"
+	TuneStepBack    = "check_step_back"
 )
 
 // Tunables lists them in the order the settings page shows them.
@@ -45,6 +46,8 @@ var Tunables = []Tunable{
 		Help: "The most lines the work reviewer sees of one cited place, in a file or in a program. The rest is left out."},
 	{Key: TuneOtherClaims, Group: groupWork, Label: "Research: claims of other notes", Default: 60, Min: 0, Max: 1000,
 		Help: "The work reviewer of a note also sees what the notes beside it say about the same source, so that two notes do not contradict each other. This many claims at most."},
+	{Key: TuneStepBack, Group: groupMac, Label: "How far checks step back", Default: 10, Min: 0, Max: 19,
+		Help: "A project's checks can take every processor. The higher this is, the more they give way to AF's pages and to your own programs. 0 lets them compete."},
 	{Key: TuneUsageCheck, Group: groupAccounts, Label: "Minutes between checks of a used-up account", Default: 15, Min: 1, Max: 1440,
 		Help: "While an account is used up, AF asks it something tiny this often and carries on as soon as it answers."},
 }
