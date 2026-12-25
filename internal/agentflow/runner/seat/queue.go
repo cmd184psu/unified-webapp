@@ -174,7 +174,7 @@ func queueTask(req runner.Request, result string, sent ...int) (string, error) {
 	b.WriteString("The last line of this task gives a check word. Put it in your result as \"end_marker\", so read to the end.")
 	b.WriteString("\nNever delete or undo work: no rm, git rm, reset, checkout, restore, clean or stash. ")
 	b.WriteString("If your task itself requires removing a file, use `safedelete <absolute path>`, then again with `--apply --yes`.")
-	b.WriteString(seatkit.Instructions(req.Role, result))
+	b.WriteString(seatkit.Instructions(req.AnswerForm(), result))
 	b.WriteString("\n---\n\n")
 	fmt.Fprintf(&b, "Work only in the directory `%s` (a git worktree agentflow made for this task).", req.Workdir)
 	if req.Role != "worker" && req.Role != "cleanup" {
@@ -620,7 +620,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 					_ = os.WriteFile(filepath.Join(resDir, "QUESTION.open"), []byte(rep.Question), 0o600)
 					_ = saveQueueState(req.StageDir, &st)
 				default:
-					final, ferr := seatkit.Final(req.Role, rep)
+					final, ferr := seatkit.Final(req.AnswerForm(), rep)
 					if ferr == nil {
 						ferr = checkEndMarker(st.Marker, rep)
 					}
@@ -633,7 +633,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 						}
 						break
 					}
-					final = a.takeResult(ctx, m, req.Role, st, prof, final)
+					final = a.takeResult(ctx, m, req.AnswerForm(), st, prof, final)
 					finish()
 					return runner.Result{Final: final}, nil
 				}

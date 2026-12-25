@@ -68,3 +68,19 @@ func TestAResultStaysUntilTheSeatEndsItsTurn(t *testing.T) {
 		t.Fatalf("%q %v", res.Final, err)
 	}
 }
+
+// The judge of a stuck task and the final check read as a reviewer does, but answer in their own form. A seat that is
+// told both forms has its answer refused whatever it writes.
+func TestASeatIsAskedForTheFormTheStageNeeds(t *testing.T) {
+	a, _, _ := queueSeat(t, "judges")
+	req := queueReq(t, "reviewer")
+	req.Answer = "judge"
+	res, err := a.Run(t.Context(), req)
+	if err != nil || res.Final != `{"decision":"rewrite","reason":"the test may change"}` {
+		t.Fatalf("%q %v", res.Final, err)
+	}
+	st, _ := readQueueState(req.StageDir)
+	if task := readFile(t, st.TaskFile); strings.Contains(task, "verdict") || !strings.Contains(task, `"output"`) {
+		t.Errorf("the task names the form of a review:\n%s", task)
+	}
+}

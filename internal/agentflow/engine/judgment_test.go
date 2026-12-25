@@ -92,6 +92,9 @@ func TestThePlannerOverrulesAFinding(t *testing.T) {
 		t.Fatalf("the next work reviewer is not told: %q", tk.Prompt)
 	}
 	call := c.fake.CallsFor("reviewer")[2]
+	if call.Request.Answer != "judge" {
+		t.Errorf("the judge is asked for the form %q", call.Request.Answer)
+	}
 	if !strings.Contains(call.Prompt, "PhasePlayers") || call.Request.Workdir != as[1].Worktree {
 		t.Fatalf("the planner was called in %s with %.300q", call.Request.Workdir, call.Prompt)
 	}

@@ -113,6 +113,8 @@ while read -r line; do
       answer=""; while [ -z "$answer" ]; do read -r answer; done
       echo "answer: $answer"
       printf '{"status":"done","summary":"used %s","end_marker":"%s"}' "$answer" "$word" > "$result"
+    elif [ "$QSEAT_MODE" = judges ]; then
+      printf '{"status":"done","end_marker":"%s","output":{"decision":"rewrite","reason":"the test may change"}}' "$word" > "$result"
     else
       printf '{"status":"done","summary":"queue task done","files_changed":["a.go"],"end_marker":"%s"}' "$word" > "$result"
     fi

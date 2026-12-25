@@ -942,7 +942,7 @@ func writeTask(req runner.Request, home, seenHome string) error {
 	if seenHome == "" {
 		seenHome = home
 	}
-	text := prompt + seatkit.Instructions(req.Role, filepath.Join(seenHome, ResultFile))
+	text := prompt + seatkit.Instructions(req.AnswerForm(), filepath.Join(seenHome, ResultFile))
 	return os.WriteFile(filepath.Join(home, TaskFile), []byte(text), 0o600)
 }
 
@@ -1064,7 +1064,7 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 				return runner.Result{Incomplete: true}, context.Canceled
 			}
 			if !reportedWrongShape {
-				_ = m.SendText(ctx, name, "agentflow could not read RESULT.json ("+oneLine(err.Error())+"); required shape: "+resultSchema(req.Role)+". Write it again as TASK.md describes.")
+				_ = m.SendText(ctx, name, "agentflow could not read RESULT.json ("+oneLine(err.Error())+"); required shape: "+resultSchema(req.AnswerForm())+". Write it again as TASK.md describes.")
 				_ = m.SendKeys(ctx, name, "Enter")
 				reportedWrongShape = true
 			}
@@ -1082,7 +1082,7 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 					_ = writeState(req.StageDir, st)
 					_ = os.WriteFile(filepath.Join(home, "QUESTION.open"), []byte(rep.Question), 0o600)
 				default:
-					final, ferr := seatkit.Final(req.Role, rep)
+					final, ferr := seatkit.Final(req.AnswerForm(), rep)
 					if ferr != nil {
 						_ = os.Rename(filepath.Join(home, ResultFile), filepath.Join(home, fmt.Sprintf("RESULT.rejected.%d.json", a.now().UnixNano())))
 						capRejectedResults(home)
@@ -1093,7 +1093,7 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 							return runner.Result{Incomplete: true}, context.Canceled
 						}
 						if !reportedWrongShape {
-							_ = m.SendText(ctx, name, "agentflow rejected RESULT.json: "+oneLine(ferr.Error())+"; required shape: "+resultSchema(req.Role)+". Write it again as TASK.md describes.")
+							_ = m.SendText(ctx, name, "agentflow rejected RESULT.json: "+oneLine(ferr.Error())+"; required shape: "+resultSchema(req.AnswerForm())+". Write it again as TASK.md describes.")
 							_ = m.SendKeys(ctx, name, "Enter")
 							reportedWrongShape = true
 						}

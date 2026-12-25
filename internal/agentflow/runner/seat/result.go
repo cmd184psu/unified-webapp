@@ -34,11 +34,11 @@ func checkEndMarker(want string, rep seatkit.Report) error {
 
 // takeResult moves a finished result away once the seat has ended its turn. A model looks its result over in the
 // same turn, and one that finds the file gone searches the whole drive for it. What it corrected counts.
-func (a *Adapter) takeResult(ctx context.Context, m mux.Multiplexer, role string, st queueState, prof Profile, final string) string {
+func (a *Adapter) takeResult(ctx context.Context, m mux.Multiplexer, form string, st queueState, prof Profile, final string) string {
 	a.awaitTurnEnd(ctx, m, st.Session, prof)
 	dir := filepath.Dir(st.Result)
 	if rep, ok, err := readReport(dir); err == nil && ok && rep.Status == seatkit.StatusDone && checkEndMarker(st.Marker, rep) == nil {
-		if corrected, err := seatkit.Final(role, rep); err == nil {
+		if corrected, err := seatkit.Final(form, rep); err == nil {
 			final = corrected
 		}
 	}
@@ -116,7 +116,7 @@ func (a *Adapter) refuseResult(ctx context.Context, m mux.Multiplexer, req runne
 	if rejectedResultCount(dir) >= 2 {
 		return true
 	}
-	a.typeLine(ctx, m, st.Session, "agentflow "+what+" RESULT.json ("+oneLine(why.Error())+"); required shape: "+queueSchema(req.Role, st.Marker)+". Write it again as TASK.md describes.")
+	a.typeLine(ctx, m, st.Session, "agentflow "+what+" RESULT.json ("+oneLine(why.Error())+"); required shape: "+queueSchema(req.AnswerForm(), st.Marker)+". Write it again as TASK.md describes.")
 	if req.OnEvent != nil {
 		req.OnEvent(runner.Event{Type: "seat.result_refused", Text: fmt.Sprintf("agentflow %s the result of %s: %s", what, st.Session, oneLine(why.Error()))})
 	}

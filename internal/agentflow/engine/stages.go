@@ -262,6 +262,18 @@ func (e *Engine) buildPrompt(ctx context.Context, st model.Stage, project string
 	return e.buildStagePrompt(ctx, st, project, false)
 }
 
+// answerForm names the form of a stage's answer when it is not its role's own: some stages read as a reviewer does but
+// do not give a verdict on a task. It must fit how the stage's answer is read (parse, in modelCall).
+func answerForm(st model.Stage) string {
+	switch {
+	case isJudge(st):
+		return "judge"
+	case isAcceptance(st), isReleaseReview(st):
+		return "final check"
+	}
+	return ""
+}
+
 // workdir is the attempt's worktree, or the project repo for effort stages;
 // an acceptance check reads the effort's merged result, in the integration
 // worktree.
@@ -424,7 +436,7 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 		return fail(err)
 	}
 	req := runner.Request{
-		Role: st.Role, Backend: be, Model: st.Model, Family: familyIn(b.Models, st.Model),
+		Role: st.Role, Answer: answerForm(st), Backend: be, Model: st.Model, Family: familyIn(b.Models, st.Model),
 		Workdir: workdir, StageDir: dir, PromptPath: asked.path, Message: promptMessage, Plugins: proj.Plugins, Job: job, SessionID: session,
 		Barred: proj.Research.Barred, Read: slices.Concat(proj.Research.Read, places),
 		OnEvent: func(ev runner.Event) {

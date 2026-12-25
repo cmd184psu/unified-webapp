@@ -4,6 +4,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"time"
@@ -64,7 +65,9 @@ type Backend struct {
 
 // Request is one model call.
 type Request struct {
-	Role    string
+	Role string
+	// Answer names the form of the answer when it is not the role's own, such as "judge". The prompt describes it.
+	Answer  string
 	Backend Backend
 	Model   string
 	// Family is the model family the job was given to. A terminal seat can run several models and is put
@@ -106,6 +109,9 @@ type Request struct {
 	// them to the job log. Result.Events still holds the full list.
 	OnEvent func(Event)
 }
+
+// AnswerForm is the name of the form that the answer takes.
+func (r Request) AnswerForm() string { return cmp.Or(r.Answer, r.Role) }
 
 // Job identifies the stage a model call belongs to.
 type Job struct {
