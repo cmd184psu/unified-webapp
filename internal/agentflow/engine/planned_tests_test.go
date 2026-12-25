@@ -103,3 +103,20 @@ func TestAPlannedNameWithoutItsFile(t *testing.T) {
 		}
 	}
 }
+
+// A script that is one test goes by the name of its file, and does not have to say its own name.
+func TestAScriptIsATestByTheNameOfItsFile(t *testing.T) {
+	const file = "scripts/test-click.js"
+	for name, c := range map[string]struct {
+		text  string
+		holds bool
+	}{
+		file:            {"assert.ok(click())\n", true},
+		"test-click.js": {"", false},
+		"clicks twice":  {"assert.ok(click())\n", false},
+	} {
+		if got := holdsTest(c.text, schema.PlanTest{File: file, Name: name}); got != c.holds {
+			t.Errorf("%q in %q: %v", name, c.text, got)
+		}
+	}
+}

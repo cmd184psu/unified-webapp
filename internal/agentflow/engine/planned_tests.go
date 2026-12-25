@@ -55,13 +55,21 @@ func missingTests(dir string, tests []schema.PlanTest) ([]schema.PlanTest, error
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
-		// A case inside a test function is written Function/case, and only the function has to be found.
-		name, _, _ := strings.Cut(t.Name, "/")
-		if !strings.Contains(string(b), strings.TrimSpace(name)) {
+		if !holdsTest(string(b), t) {
 			out = append(out, t)
 		}
 	}
 	return out, nil
+}
+
+// holdsTest says whether a test's file holds it. A script that is one test goes by the name of its file. A case inside
+// a test function is written Function/case, and only the function has to be found.
+func holdsTest(text string, t schema.PlanTest) bool {
+	if t.Name == t.File || t.Name == path.Base(t.File) {
+		return strings.TrimSpace(text) != ""
+	}
+	name, _, _ := strings.Cut(t.Name, "/")
+	return strings.Contains(text, strings.TrimSpace(name))
 }
 
 // addPlannedTestsCheck fails the report when a test the plan gives this task is not in the task's files.
