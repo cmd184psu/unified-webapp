@@ -1,6 +1,8 @@
 package model
 
 import (
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -87,6 +89,41 @@ func TestChangeFRD(t *testing.T) {
 		t.Errorf("lines = %v", lines)
 	}
 	if f.Requirements[0].Description == got.Requirements[0].Description {
+		t.Error("the old revision was changed")
+	}
+}
+
+// A model writes a line the way it reads it, with its name in front. The name is no part of the text.
+func TestChangeFRDKeepsTheNameOfALineOutOfItsText(t *testing.T) {
+	f := FRD{Requirements: []FRDRequirement{{ID: "R4", Description: "old"}, {ID: "7", Description: "old"}}}
+	got, err := ChangeFRD(f, []LineChange{{"R4", "R4 R4 Step 114: a city grows."}, {"R5", "R5: It starves."}, {"7", "7 days are a week."}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, r := range got.Requirements {
+		lines = append(lines, r.ID+"|"+r.Description)
+	}
+	if want := []string{"R4|Step 114: a city grows.", "7|7 days are a week.", "R5|It starves."}; !slices.Equal(lines, want) {
+		t.Errorf("lines = %q", lines)
+	}
+}
+
+// New wording for an acceptance criterion changes the criterion. It is no new requirement.
+func TestChangeFRDChangesACriterion(t *testing.T) {
+	f := FRD{
+		Requirements:       []FRDRequirement{{ID: "R1", Description: "a"}, {ID: "R2", Description: "b"}},
+		AcceptanceCriteria: []FRDAC{{ID: "AC1", Requirements: []string{"R1"}, Criterion: "old"}, {ID: "AC2", Requirements: []string{"R1"}, Criterion: "old"}},
+	}
+	got, err := ChangeFRD(f, []LineChange{{"AC1", "AC1 (for R1, R2) Both work."}, {"AC2", ""}, {"AC3", "AC3 (for R2) It is quick."}, {"AC4", "It is small."}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []FRDAC{{"AC1", []string{"R1", "R2"}, "Both work."}, {"AC3", []string{"R2"}, "It is quick."}, {"AC4", []string{"R1", "R2"}, "It is small."}}
+	if !reflect.DeepEqual(got.AcceptanceCriteria, want) || len(got.Requirements) != 2 {
+		t.Errorf("criteria %+v, requirements %+v", got.AcceptanceCriteria, got.Requirements)
+	}
+	if f.AcceptanceCriteria[0].Criterion != "old" || len(f.AcceptanceCriteria) != 2 {
 		t.Error("the old revision was changed")
 	}
 }

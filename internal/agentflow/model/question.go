@@ -2,6 +2,8 @@ package model
 
 import (
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -35,8 +37,8 @@ type QuotedLine struct {
 	Text        string `json:"text"`
 }
 
-// LineChange is new wording for one requirement. An id the requirements do not have adds a line; empty
-// text takes the line out.
+// LineChange is new wording for one requirement or acceptance criterion. An id the requirements do not have adds a
+// line; empty text takes the line out.
 type LineChange struct {
 	Requirement string `json:"requirement"`
 	Text        string `json:"text"`
@@ -44,19 +46,75 @@ type LineChange struct {
 
 // ChangeFRD puts agreed wording into the requirements.
 func ChangeFRD(f FRD, changes []LineChange) (FRD, error) {
-	reqs := append([]FRDRequirement(nil), f.Requirements...)
+	reqs, criteria := slices.Clone(f.Requirements), slices.Clone(f.AcceptanceCriteria)
 	for _, c := range changes {
-		id, text := strings.TrimSpace(c.Requirement), strings.TrimSpace(c.Text)
+		id := strings.TrimSpace(c.Requirement)
 		if id == "" {
 			return f, fmt.Errorf("a change names no requirement")
+		}
+		text := withoutName(id, c.Text)
+		if criterionName.MatchString(id) && requirementIndex(reqs, id) < 0 {
+			criteria = changeCriterion(criteria, reqs, id, text)
+			continue
 		}
 		reqs = changeLine(reqs, id, text)
 	}
 	if len(reqs) == 0 {
 		return f, fmt.Errorf("the changes leave no requirement")
 	}
-	f.Requirements = reqs
+	f.Requirements, f.AcceptanceCriteria = reqs, criteria
 	return f, nil
+}
+
+var (
+	criterionName = regexp.MustCompile(`^AC\d+$`)
+	servesLines   = regexp.MustCompile(`^\(for ([^)]*)\)\s*`) // as RequirementLines writes a criterion
+	onlyNumber    = regexp.MustCompile(`^\d+$`)
+)
+
+// withoutName takes a line's name off the front of its text. Models read each line with its name in front (see
+// RequirementLines) and often write it back the same way. A bare number may belong to the text.
+func withoutName(id, text string) string {
+	text = strings.TrimSpace(text)
+	if onlyNumber.MatchString(id) {
+		return text
+	}
+	for strings.HasPrefix(text, id+" ") || strings.HasPrefix(text, id+":") {
+		text = strings.TrimSpace(text[len(id)+1:])
+	}
+	return text
+}
+
+// changeCriterion is changeLine for an acceptance criterion. A new one that does not say what it is for is for the
+// whole work.
+func changeCriterion(criteria []FRDAC, reqs []FRDRequirement, id, text string) []FRDAC {
+	at := slices.IndexFunc(criteria, FRDAC{ID: id}.sameName)
+	if text == "" {
+		if at < 0 {
+			return criteria
+		}
+		return slices.Delete(criteria, at, at+1)
+	}
+	if at < 0 {
+		at = len(criteria)
+		criteria = append(criteria, FRDAC{ID: id, Requirements: requirementNames(reqs)})
+	}
+	if m := servesLines.FindStringSubmatch(text); m != nil {
+		criteria[at].Requirements = strings.Fields(strings.ReplaceAll(m[1], ",", " "))
+		text = text[len(m[0]):]
+	}
+	criteria[at].Criterion = text
+	return criteria
+}
+
+func (c FRDAC) sameName(other FRDAC) bool { return c.ID == other.ID }
+
+func requirementNames(reqs []FRDRequirement) []string {
+	var names []string
+	for _, r := range reqs {
+		names = append(names, r.ID)
+	}
+	return names
 }
 
 func changeLine(reqs []FRDRequirement, id, text string) []FRDRequirement {
