@@ -40,7 +40,7 @@ var sharedSettings = []string{
 
 // ownSettings are about one computer: its name, its paths, how much it can do and what it cleans up.
 var ownSettings = []string{
-	"node_name", "node_rank", "peers_enabled", "opencode_path", "verify_slots", "min_running_efforts", "load_cap_tenths", TuneStepBack,
+	"node_name", "node_rank", "peers_enabled", "opencode_path", "verify_slots", "min_running_efforts", "load_cap_tenths", TuneStepBack, TuneTakeChecks,
 	copiesFolderKey, "min_free_mem_gb", "min_free_space_gb", "stage_home_keep_days", logKeepDaysKey, stageHomePressureKey, debugModeKey,
 	"browse_roots", "api_read_timeout_ms", "api_slow_log_ms", jobNodeLimitKey, jobBuildLimitKey, "notify_macos",
 	"notify_command", "botchat_key_file", "coordinator_runbook", "seat_mux", "seat_profiles", "seat_feed_native",

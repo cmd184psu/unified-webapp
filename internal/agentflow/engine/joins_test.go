@@ -110,6 +110,23 @@ func TestASolvedClashStartsFromWhatWasMerged(t *testing.T) {
 	})
 }
 
+// While a clash waits for the worker, the copy holds the others' finished work too. That is not the worker's change.
+func TestAnOpenClashShowsOnlyTheTasksOwnChange(t *testing.T) {
+	duringWork(t, func(e *Engine, c *chain, other func(string) string) {
+		ctx := context.Background()
+		other("b.txt")
+		writeFile(t, filepath.Join(c.att.Worktree, "mine.txt"), "mine\n")
+		if _, err := e.deps.Git.PrepareConflictRepair(ctx, c.proj.RepoPath, c.att.Worktree, joinBranch(c.eff, c.task)); err != nil {
+			t.Error(err)
+			return
+		}
+		diff, err := e.taskDiff(ctx, c.proj, c.att, 0)
+		if err != nil || !strings.Contains(diff, "mine.txt") || strings.Contains(diff, "b.txt") {
+			t.Errorf("the task's own change is mine.txt, shown is (%v):\n%s", err, diff)
+		}
+	})
+}
+
 // A clash that a model solves starts from accepted code too.
 func TestAMergerNeverSeesAMergeUnderCheck(t *testing.T) {
 	duringWork(t, func(e *Engine, c *chain, other func(string) string) {

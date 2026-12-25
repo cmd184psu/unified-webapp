@@ -48,3 +48,14 @@ func TestAVeryLongChangeIsNamedNotShown(t *testing.T) {
 		t.Errorf("a long change is shown as %.200q", text)
 	}
 }
+
+// A repair task has to stay readable in one go, so a long change is named and not shown.
+func TestALongChangeIsNamedInARepairTask(t *testing.T) {
+	short, long := "+one line\n", strings.Repeat("+more\n", maxRepairDiff/5)
+	if text := repairChange(short, "abc", 1); !strings.Contains(text, "+one line") {
+		t.Errorf("a short change is not shown: %q", text)
+	}
+	if text := repairChange(long, "abc", 1); !strings.Contains(text, "`git diff abc`") || strings.Contains(text, "+more") {
+		t.Errorf("a long change is shown as %.200q", text)
+	}
+}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -14,8 +13,9 @@ import (
 const (
 	// recentProgress is how many progress-log entries a worker prompt carries.
 	recentProgress = 5
-	// maxRepairDiff bounds the previous attempt's diff in a repair prompt.
-	maxRepairDiff = 200 << 10
+	// maxRepairDiff is the longest change shown in a repair prompt or to a judge. The whole text has to fit
+	// into what a seat reads in one go (maxSeatBlock), beside the task, the rules and the failures.
+	maxRepairDiff = 16 << 10
 	// maxEntryDetail bounds the failure detail in a progress entry.
 	maxEntryDetail = 600
 )
@@ -206,24 +206,20 @@ func (e *Engine) recentProgressNotes(ctx context.Context, effort int64) map[stri
 	return out
 }
 
-// writeDiff appends the previous attempt's changes against the commit the task
-// worktree was forked from.
+// writeDiff appends the task's own changes so far.
 func (e *Engine) writeDiff(ctx context.Context, b *strings.Builder, project string, att model.Attempt, prevN int) error {
-	if e.deps.Git == nil || att.Worktree == "" {
-		return nil
-	}
-	base, err := os.ReadFile(e.baseCommitFile(att.Task))
-	if err != nil {
-		return fmt.Errorf("task base commit: %w", err)
-	}
 	proj, err := e.deps.Store.GetProject(ctx, project)
 	if err != nil {
 		return err
 	}
-	diff, err := e.deps.Git.Diff(ctx, proj.RepoPath, att.Worktree, strings.TrimSpace(string(base)), maxRepairDiff)
+	base := e.startOf(ctx, proj, att)
+	if base == "" {
+		return nil
+	}
+	diff, err := e.deps.Git.Diff(ctx, proj.RepoPath, att.Worktree, base, 0)
 	if err != nil {
 		return fmt.Errorf("previous diff: %w", err)
 	}
-	fmt.Fprintf(b, "\n### Changes so far (diff against the commit this task started from, after attempt %d)\n\n```diff\n%s\n```\n", prevN, diff)
+	b.WriteString(repairChange(diff, base, prevN))
 	return nil
 }

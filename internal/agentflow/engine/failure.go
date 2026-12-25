@@ -422,6 +422,9 @@ func (e *Engine) resubmitModel(ctx context.Context, c *chain, last model.Stage, 
 		return false, err
 	}
 	if why != "" {
+		if last.Outcome == OutcomeInfraContext {
+			why = "no other model can read a text this long: " + last.RawOutput
+		}
 		return false, e.deps.Store.SetWaitingReason(ctx, c.task.ID, why)
 	}
 	sp := store.StageSpec{Attempt: c.att.ID, Role: last.Role, Backend: pk.Backend, Model: pk.Model, QueueHash: last.QueueHash, ModelRetryOf: last.ID, ChargeInfraRetry: charge}

@@ -2,8 +2,13 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"log"
+	"os"
+	"path/filepath"
+	"strings"
 
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 	"cmd184psu/unified-webapp/internal/agentflow/verify"
 )
 
@@ -13,11 +18,14 @@ import (
 
 // AwayCheck is what another node is asked to check.
 type AwayCheck struct {
-	Project    string
-	Commit     string // holds the work; no branch has it
-	Commands   []verify.Argv
-	Toolchains []string
+	Project    string        `json:"project"`
+	Commit     string        `json:"commit"` // holds the work; no branch has it
+	Commands   []verify.Argv `json:"commands"`
+	Toolchains []string      `json:"toolchains,omitempty"`
 }
+
+// ErrNoOtherNode says that there is no node to send checks to.
+var ErrNoOtherNode = errors.New("there is no other node")
 
 // runChecks runs the commands on the work in tree, away as far as possible, and gives the results in their order.
 func (e *Engine) runChecks(ctx context.Context, c *chain, cfg verify.FeedbackConfig, tree string, cmds []verify.Argv, base verify.Baseline, toolchains []string) ([]verify.CommandResult, error) {
@@ -61,6 +69,9 @@ func (e *Engine) checkAway(ctx context.Context, c *chain, tree string, order Awa
 	defer e.deps.Git.DropAside(context.WithoutCancel(ctx), c.proj.RepoPath, commit)
 	order.Commit = commit
 	got, err := e.deps.CheckAway(ctx, order)
+	if errors.Is(err, ErrNoOtherNode) {
+		return
+	}
 	if err != nil {
 		log.Printf("agentflow: checks of %s run here: %v", c.proj.Slug, err)
 		return
@@ -70,4 +81,77 @@ func (e *Engine) checkAway(ctx context.Context, c *chain, tree string, order Awa
 			results[i] = got[i]
 		}
 	}
+}
+
+// CheckForAnother runs the checks another node asked for, on this node's copy of the project. A command this node
+// cannot run gets an empty result.
+func (e *Engine) CheckForAnother(ctx context.Context, order AwayCheck) ([]verify.CommandResult, error) {
+	proj, err := e.deps.Store.GetProject(ctx, order.Project)
+	if err != nil {
+		return nil, err
+	}
+	results := make([]verify.CommandResult, len(order.Commands))
+	var cmds []verify.Argv
+	var places []int
+	for i, cmd := range order.Commands {
+		if canRunHere(cmd) {
+			cmds, places = append(cmds, cmd), append(places, i)
+		}
+	}
+	if len(cmds) == 0 {
+		return results, nil
+	}
+	got, err := e.checkCommit(ctx, proj, order, cmds)
+	if err != nil {
+		return nil, err
+	}
+	for i, r := range got {
+		results[places[i]] = r
+	}
+	return results, nil
+}
+
+// canRunHere says whether every file that the command names by its whole path is on this machine.
+func canRunHere(cmd verify.Argv) bool {
+	for _, word := range cmd {
+		if !filepath.IsAbs(word) || strings.ContainsAny(word, " \n") {
+			continue
+		}
+		if _, err := os.Stat(word); err != nil {
+			return false
+		}
+	}
+	return len(cmd) > 0
+}
+
+// checkCommit runs commands on a copy of the project at a commit.
+func (e *Engine) checkCommit(ctx context.Context, proj store.Project, order AwayCheck, cmds []verify.Argv) ([]verify.CommandResult, error) {
+	set, err := e.deps.Store.EffectiveSettings(ctx, proj.Slug)
+	if err != nil {
+		return nil, err
+	}
+	name := "check-" + order.Commit
+	tree, err := e.deps.Git.ReadingCopy(ctx, proj.RepoPath, proj.Slug, name, order.Commit)
+	if err != nil {
+		return nil, err
+	}
+	defer e.dropReadingCopy(context.WithoutCancel(ctx), proj, name)
+	admin, err := e.deps.Git.AdminGitDir(ctx, proj.RepoPath, tree.Path)
+	if err != nil {
+		return nil, err
+	}
+	home := filepath.Join(e.deps.DataDir, "checks", order.Commit)
+	defer removeCleanPath(home, nil)
+	wt, writable, err := verifyWorktree(proj, tree.Path, home, false)
+	if err != nil {
+		return nil, err
+	}
+	spec, fault, err := e.checkSpec(ctx, proj, wt, admin, home, order.Toolchains)
+	if err != nil {
+		return nil, err
+	}
+	if fault != "" {
+		return nil, errors.New(fault)
+	}
+	return verify.RunFeedback(ctx, verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable}, cmds)
 }
