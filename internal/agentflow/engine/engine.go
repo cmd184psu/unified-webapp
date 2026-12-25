@@ -173,6 +173,8 @@ type Engine struct {
 	// tickHooks run after every periodic reconcile.
 	tickHooks []func(context.Context)
 	ticker    *tickerState
+	// look asks the background goroutine for a round of Advance now.
+	look chan struct{}
 
 	// Batch cursors bound sweeps without letting an unremovable home block
 	// later candidates. The use lock coordinates deletion with stage execution.
@@ -230,7 +232,7 @@ func New(d Deps) (*Engine, error) {
 	if d.Clock == nil {
 		d.Clock = time.Now
 	}
-	e := &Engine{deps: d, feedbackInputCheck: verify.CheckFeedbackInputs, handles: map[string]golane.Lane{}, holding: true, retryTimers: map[int64]*time.Timer{}, planWaiting: map[int64]string{}}
+	e := &Engine{deps: d, feedbackInputCheck: verify.CheckFeedbackInputs, handles: map[string]golane.Lane{}, holding: true, retryTimers: map[int64]*time.Timer{}, planWaiting: map[int64]string{}, look: make(chan struct{}, 1)}
 	e.tickHooks = append(e.tickHooks, e.maintainStageHomePressure)
 	e.runs = newRunControl(e)
 	e.tickHooks = append(e.tickHooks, func(ctx context.Context) { _ = e.AutoStartBacklog(ctx) })
@@ -259,11 +261,7 @@ func New(d Deps) (*Engine, error) {
 		if e.deps.Merge == nil {
 			e.deps.Merge = mergeExecutor{e}
 		}
-		e.tickHooks = append(e.tickHooks, func(ctx context.Context) {
-			if err := e.Advance(ctx); err != nil {
-				e.logAdvanceError(err)
-			}
-		})
+		e.tickHooks = append(e.tickHooks, e.advanceAndLog)
 	}
 	if err := e.SyncLanes(context.Background()); err != nil {
 		return nil, err

@@ -73,6 +73,10 @@ func (g *lentGroup) lent(e *env, peer string, effort int64, direction string) {
 		(id,peer,project,effort,source_effort,remote_effort,base_commit,direction,status,request,created)
 		VALUES (?,?,'p1',?,?,?,?,?,'running','fixture',1)`, lentID, peer, effort, g.ownerEffort.ID, g.atBuilder.ID, g.base, direction)
 	peerTestMust(g.t, err)
+	if direction == "out" {
+		_, err = e.st.DB().ExecContext(g.t.Context(), "UPDATE efforts SET execution_peer=? WHERE id=?", peer, effort)
+		peerTestMust(g.t, err)
+	}
 }
 
 // passed makes a task pass with the stages it has in a real build. A part of a group has no reviewer.
@@ -130,7 +134,7 @@ func (g *lentGroup) fetched(state string) store.PeerResult {
 	if err := g.owner.api.pullPeerResult(ctx, d); err != nil {
 		g.t.Fatalf("fetch the result: %v", err)
 	}
-	peerTestMust(g.t, g.owner.eng.Advance(ctx))
+	// The engine takes it up by itself, long before its next round.
 	var r store.PeerResult
 	peerResultObserved(g.t, func() bool { r, _ = g.owner.st.GetPeerResult(ctx, lentID); return r.State == state })
 	return r
@@ -141,6 +145,16 @@ func TestABuildWithAGroupComesHome(t *testing.T) {
 	g.built("manual.txt", "a.txt", "b.txt", "c.txt")
 	if r := g.fetched(store.PeerResultIntegrated); r.IntegratedCommit == "" {
 		t.Errorf("the result: %+v", r)
+	}
+	peerResultObserved(t, func() bool {
+		away, err := g.owner.st.TransferFenced(t.Context(), g.ownerEffort.ID)
+		return err == nil && !away
+	})
+	status, err := g.owner.st.TaskStatuses(t.Context(), g.ownerEffort.ID, model.Limits{})
+	for _, task := range groupTasks {
+		if err != nil || status[task.Key] != model.StatusPassed {
+			t.Errorf("at home %s is %q (%v)", task.Key, status[task.Key], err)
+		}
 	}
 }
 

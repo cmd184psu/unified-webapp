@@ -8,16 +8,42 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 )
 
-// ReturningEfforts lists the moves that are over: the other node has built every task, the result is merged
-// here, and the project has no other effort open, since it builds one at a time.
+// ReturningEfforts lists the moves that are over: the result is merged here, no task is left to do, and the
+// project has no other effort open, since it builds one at a time.
 func (s *Store) ReturningEfforts(ctx context.Context) ([]Delegation, error) {
-	return s.delegations(ctx, `direction='out' AND status='running'
+	merged, err := s.delegations(ctx, `direction='out' AND status='running'
 		AND EXISTS(SELECT 1 FROM peer_results r WHERE r.delegation=delegations.id AND r.state='integrated')
 		AND NOT EXISTS(SELECT 1 FROM peer_results o WHERE o.effort=delegations.effort AND o.state<>'integrated')
-		AND NOT EXISTS(SELECT 1 FROM tasks t JOIN queues q ON q.id=t.queue WHERE q.effort=delegations.effort
-			AND t.id NOT IN (SELECT task FROM peer_result_tasks WHERE delegation=delegations.id AND delegated=1))
 		AND NOT EXISTS(SELECT 1 FROM efforts e WHERE e.project=delegations.project AND e.id<>delegations.effort
 			AND e.execution_peer='' AND e.status NOT IN ('complete','abandoned','ready'))`)
+	if err != nil {
+		return nil, err
+	}
+	out := []Delegation{}
+	for _, d := range merged {
+		done, err := s.allTasksDone(ctx, d.Effort)
+		if err != nil {
+			return nil, err
+		}
+		if done {
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+
+// allTasksDone says whether nothing of an effort is left to build, whoever built it.
+func (s *Store) allTasksDone(ctx context.Context, effort int64) (bool, error) {
+	status, err := s.TaskStatuses(ctx, effort, model.Limits{})
+	if err != nil || len(status) == 0 {
+		return false, err
+	}
+	for _, st := range status {
+		if !st.Done() {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // TakeHome ends a move: the effort is this node's own again, with every task passed, and is checked and

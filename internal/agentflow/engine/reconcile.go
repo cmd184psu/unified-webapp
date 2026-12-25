@@ -405,6 +405,8 @@ func (e *Engine) Start(ctx context.Context) error {
 			select {
 			case <-ts.stop:
 				return
+			case <-e.look:
+				e.advanceAndLog(bg)
 			case <-ticks:
 				_, _ = e.Reconcile(bg)
 				e.probeSuspended(bg)
@@ -417,6 +419,20 @@ func (e *Engine) Start(ctx context.Context) error {
 	}()
 	e.disp.start()
 	return nil
+}
+
+// Wake has the engine carry on now what waits for its next round, for example the merge of a build that has come home.
+func (e *Engine) Wake() {
+	select {
+	case e.look <- struct{}{}:
+	default: // it is asked for already
+	}
+}
+
+func (e *Engine) advanceAndLog(ctx context.Context) {
+	if err := e.Advance(ctx); err != nil {
+		e.logAdvanceError(err)
+	}
 }
 
 // Close stops the periodic reconcile and cancels and drains backend checks.

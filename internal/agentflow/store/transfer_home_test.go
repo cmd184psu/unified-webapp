@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -10,15 +11,19 @@ import (
 
 const awayID = "11111111111111111111111111111111"
 
-// awayEffort is an effort that another node has built and whose result is merged here.
-func awayEffort(t *testing.T, s *Store) model.Effort {
+// awayEffort is an effort that another node has built. It has one more task for each outcome of a task that stayed.
+func awayEffort(t *testing.T, s *Store, stayed ...string) model.Effort {
 	t.Helper()
 	newProject(t, s, "lent")
 	ef, err := s.CreateEffort(ctx, "owner", "lent", "built elsewhere", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := s.SaveQueue(ctx, "owner", ef.ID, []model.TaskDef{{Key: "T1", Phase: "P1", Title: "t", Prompt: "p", Acceptance: []string{"a"}}})
+	defs := []model.TaskDef{{Key: "T1", Phase: "P1", Title: "t", Prompt: "p", Acceptance: []string{"a"}}}
+	for i := range stayed {
+		defs = append(defs, model.TaskDef{Key: fmt.Sprintf("S%d", i), Phase: "P1", Title: "t", Prompt: "p", Acceptance: []string{"a"}})
+	}
+	q, err := s.SaveQueue(ctx, "owner", ef.ID, defs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,6 +33,9 @@ func awayEffort(t *testing.T, s *Store) model.Effort {
 	tasks, err := s.ListTasks(ctx, ef.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for i, outcome := range stayed {
+		stay(t, s, tasks[i+1], outcome)
 	}
 	if _, err = s.DB().Exec(`INSERT INTO delegations(id,peer,project,effort,source_effort,remote_effort,base_commit,direction,status,request,predecessor,digest,created)
 		VALUES(?,'helper','lent',?,?,7,?,'out','running','r','','d',1)`, awayID, ef.ID, ef.ID, strings.Repeat("a", 40)); err != nil {
@@ -58,6 +66,34 @@ func returning(t *testing.T, s *Store) []Delegation {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// A task that was finished here before the move is not the other node's to return. One that nobody has done is.
+func TestAnEffortComesHomeWithTheTasksThatStayed(t *testing.T) {
+	for _, tc := range []struct {
+		outcome string
+		home    int
+	}{{model.OutcomePassed, 1}, {model.OutcomeFailed, 0}} {
+		s, _ := openTemp(t)
+		awayEffort(t, s, tc.outcome)
+		integrate(t, s)
+		if got := returning(t, s); len(got) != tc.home {
+			t.Errorf("with a task that %s here, %d efforts come home, want %d", tc.outcome, len(got), tc.home)
+		}
+		s.Close()
+	}
+}
+
+// stay gives a task that is not lent out the outcome it had before the move.
+func stay(t *testing.T, s *Store, task model.Task, outcome string) {
+	t.Helper()
+	at, err := s.StartAttempt(ctx, task.ID, model.AttemptNormal, "", "writer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishAttempt(ctx, at.ID, outcome, "", "reader"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // An effort comes home to be finished once its result is merged, but a project builds one effort at a time.
