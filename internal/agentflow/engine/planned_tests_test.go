@@ -85,3 +85,21 @@ func TestThePlanReviewerDoesTheFinalCheck(t *testing.T) {
 		t.Errorf("final checks = %d, calls to the plan reviewer = %d, want 1 and 1", n, len(c.fake.CallsFor(rolePlanReviewer)))
 	}
 }
+
+// A plan may name a test together with its file. The file's name is not part of what the test is called.
+func TestAPlannedNameWithoutItsFile(t *testing.T) {
+	const file = "scripts/popup.test.js"
+	for planned, want := range map[string]string{
+		"keeps both":                        "keeps both",
+		"popup.test.js: keeps both":         "keeps both",
+		"scripts/popup.test.js::keeps both": "keeps both",
+		"scripts/popup.test.js > keeps/one": "keeps/one",
+		"popup.test.js":                     "popup.test.js",
+		"other.test.js: keeps both":         "other.test.js: keeps both",
+		"popup.test.jsx opens":              "popup.test.jsx opens",
+	} {
+		if got := nameWithoutFile(planned, file); got != want {
+			t.Errorf("%q is called %q, want %q", planned, got, want)
+		}
+	}
+}

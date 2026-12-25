@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -27,10 +28,23 @@ func (e *Engine) plannedTests(ctx context.Context, effort int64) ([]schema.PlanT
 	var out []schema.PlanTest
 	for _, t := range plans[len(plans)-1].Tests {
 		if t.CannotTest == "" && t.File != "" && t.Name != "" {
+			t.Name = nameWithoutFile(t.Name, t.File)
 			out = append(out, t)
 		}
 	}
 	return out, nil
+}
+
+// nameWithoutFile is what a test is called when the plan wrote its file in front: "loans.test.js: lends a book".
+func nameWithoutFile(name, file string) string {
+	for _, place := range []string{file, path.Base(file)} {
+		rest, found := strings.CutPrefix(name, place)
+		called := strings.TrimLeft(rest, " :>")
+		if found && called != "" && called != rest {
+			return called
+		}
+	}
+	return name
 }
 
 // missingTests are the tests that are not in their file under dir.
