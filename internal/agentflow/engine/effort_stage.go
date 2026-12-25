@@ -75,40 +75,51 @@ func (e *Engine) pickEffortStage(ctx context.Context, p store.Project, role stri
 			reasons = append(reasons, restReason(c, until, restWhy(v, c), v.snap.Settings))
 			continue
 		}
-		clash := ""
-		for r, o := range others {
-			if v.families.Of(o.Backend, o.Model) == v.families.Of(c.Backend, c.Model) {
-				clash = r
-			}
-		}
-		if clash != "" {
+		if clash := v.sameFamilyAs(c, others); clash != "" {
 			if fallback == nil {
 				fallback = &Pick{Backend: c.Backend, Model: c.Model}
 				warn = fmt.Sprintf("%s and %s are the same kind of model (%s): no other is available for %s", role, clash, c.Model, role)
 			}
 			continue
 		}
-		return e.freePlace(v, p, role, avoid, Pick{Backend: c.Backend, Model: c.Model}), "", "", nil
+		return e.freePlace(v, p, role, avoid, Pick{Backend: c.Backend, Model: c.Model}, others), "", "", nil
 	}
 	if fallback != nil {
-		return e.freePlace(v, p, role, avoid, *fallback), warn, "", nil
+		return e.freePlace(v, p, role, avoid, *fallback, others), warn, "", nil
 	}
 	return Pick{}, "", noEligible(role, reasons), nil
 }
 
-// freePlace is where the chosen model can start now: the chosen place, or when that is busy the first free
-// one with the same model. It never changes to another model, and stays with the choice when all are busy.
-func (e *Engine) freePlace(v *view, p store.Project, role, avoid string, chosen Pick) Pick {
+// sameFamilyAs names the role, among those already given out, that has a model of the candidate's family.
+func (v *view) sameFamilyAs(c store.Candidate, others map[string]Pick) string {
+	for role, o := range others {
+		if v.families.Of(o.Backend, o.Model) == v.families.Of(c.Backend, c.Model) {
+			return role
+		}
+	}
+	return ""
+}
+
+// freePlace is where the stage can start now: the chosen place, or when that is busy the first free one with the
+// same model. Planning takes long, so a plan goes to the next free model of the list when all of those are busy;
+// every other stage waits for its choice.
+func (e *Engine) freePlace(v *view, p store.Project, role, avoid string, chosen Pick, others map[string]Pick) Pick {
 	if v.free[chosen.Backend] > 0 {
 		return chosen
 	}
+	next := chosen
 	for _, c := range v.candidates(role, p.Slug) {
-		if !e.sameModel(v, c, chosen) || avoided(avoid, avoidKey(c.Backend, c.Model)) || skipReason(v, p, c, true) != "" {
+		if avoided(avoid, avoidKey(c.Backend, c.Model)) || skipReason(v, p, c, true) != "" {
 			continue
 		}
-		return Pick{Backend: c.Backend, Model: c.Model}
+		if e.sameModel(v, c, chosen) {
+			return Pick{Backend: c.Backend, Model: c.Model}
+		}
+		if role == rolePlanner && next == chosen && v.sameFamilyAs(c, others) == "" {
+			next = Pick{Backend: c.Backend, Model: c.Model}
+		}
 	}
-	return chosen
+	return next
 }
 
 // sameModel says whether a candidate runs the chosen model. A seat is listed under its own name; AF puts

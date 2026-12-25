@@ -677,6 +677,26 @@ func TestH3_ReviewerIsNotWeakerThanTheWorker(t *testing.T) {
 	}
 }
 
+// Work of a strong model waits for a weaker reviewer that is busy. The reason says busy, which passes by itself and
+// is not announced (N36), and not that everybody is too weak.
+func TestAWaitForABusyWeakerReviewerSaysBusy(t *testing.T) {
+	ctx := context.Background()
+	h := newDispHarness(t)
+	h.tiered("gpu", 5, map[string]int{"strong": 1})
+	h.tiered("seat", 1, map[string]int{"weak": 3})
+	h.candidates("global", "", "worker", "gpu/strong")
+	h.candidates("global", "", "reviewer", "gpu/strong", "seat/weak")
+	f := h.dispProject("alpha", "any", indep(1))
+	if _, err := h.st.CreateStage(ctx, store.StageSpec{Effort: f.effort, Role: rolePlanner, Backend: "seat", Model: "weak"}); err != nil {
+		t.Fatal(err)
+	}
+	tk, _ := h.st.GetTask(ctx, f.tasks[0].ID)
+	_, why, err := h.eng.pickTaskReviewer(ctx, tk, store.Project{Slug: "alpha", ModelScope: "any"}, Pick{Model: "strong"})
+	if err != nil || !strings.HasPrefix(why, noOneFree) || !strings.HasSuffix(why, "busy") || strings.Contains(why, "weaker") {
+		t.Errorf("reason %q, %v", why, err)
+	}
+}
+
 // failedAttempt records one finished, failed attempt of task by model with the
 // given fingerprint, and a worker stage with stageOutcome on backend gpu.
 func (h *harness) failedAttempt(task int64, mdl, fp, stageOutcome string) {

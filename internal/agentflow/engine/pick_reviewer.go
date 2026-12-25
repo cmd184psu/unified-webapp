@@ -50,9 +50,7 @@ func reviewerFor(v *view, p store.Project, writer Pick, needSlot bool) (Pick, st
 	pk, why := choice.pick()
 	if strings.Contains(why, "is weaker than the worker") {
 		choice.notWeaker = false
-		if weaker, still := choice.pick(); still == "" {
-			return weaker, ""
-		}
+		return choice.pick()
 	}
 	return pk, why
 }

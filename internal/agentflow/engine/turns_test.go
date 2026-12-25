@@ -181,6 +181,29 @@ func TestPlanningTakesAFreeSeatOfTheSameModel(t *testing.T) {
 	}
 }
 
+// Planning takes long, so a plan does not wait behind another one while the next model of the list is free. A plan
+// review is short and waits for the model that comes first.
+func TestAPlanGoesToTheNextModelWhenTheFirstIsBusy(t *testing.T) {
+	f := newPlanFix(t, false)
+	f.standardPool()
+	f.addBackend("seat-a", 1, false, false, "m")
+	f.addBackend("other", 1, false, false, "second")
+	ctx := context.Background()
+	p, err := f.st.GetProject(ctx, f.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.CreateStage(ctx, store.StageSpec{Effort: f.second(t), Role: rolePlanner, Backend: "seat-a", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	for role, want := range map[string]string{rolePlanner: "other", rolePlanReviewer: "seat-a"} {
+		f.candidates("global", "", role, "seat-a/m", "other/second")
+		if pk, _, why, err := f.eng.pickEffortStage(ctx, p, role, nil, ""); err != nil || pk.Backend != want {
+			t.Errorf("%s: picked %+v (%s), %v; want %s", role, pk, why, err, want)
+		}
+	}
+}
+
 // Seats are listed under their own names and all run the model of the role.
 func TestSeatsCountAsTheSameModel(t *testing.T) {
 	h := newHarness(t)
