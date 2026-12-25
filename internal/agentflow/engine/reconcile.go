@@ -309,7 +309,7 @@ func allDone(stages []model.Stage) bool {
 }
 
 // interrupted says the newest stage was cut off and its attempt cannot go on: it was cancelled, or it was
-// changing the files when the process ended. A check or a review that was lost is simply repeated.
+// changing the files when the process ended. A check, a review or a merge that was lost is simply repeated.
 func interrupted(stages []model.Stage) bool {
 	if !allDone(stages) {
 		return false
@@ -318,8 +318,9 @@ func interrupted(stages []model.Stage) bool {
 	return last.Outcome == OutcomeInfraCancel || last.Outcome == OutcomeInfraLost && !repeatable(last.Role)
 }
 
-// repeatable says a stage of this role leaves the attempt's files as they are, so it can be repeated.
-func repeatable(role string) bool { return role == "verify" || role == "reviewer" }
+// repeatable says a stage of this role leaves the attempt's files as they are, so it can be repeated. What a merge had
+// done is taken back before (undoLostMerge).
+func repeatable(role string) bool { return role == "verify" || role == "reviewer" || role == "merge" }
 
 // goesOnAfterRestart says the effort was running when AF ended. The status decides only for old rows without
 // a run state. A deliberate stop writes the run state stopped and survives a restart.

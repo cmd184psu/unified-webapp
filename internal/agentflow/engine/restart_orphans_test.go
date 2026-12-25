@@ -261,11 +261,17 @@ func (c *chainRun) loseStage(att int64, role string) {
 	}
 }
 
-// A restart in the middle of a build costs the review that was cut off, not the work it was about.
-func TestARestartRepeatsOnlyTheReviewItCutOff(t *testing.T) {
+// A restart in the middle of a build costs the check, review or merge that was cut off, not the work it was about.
+func TestARestartRepeatsOnlyTheStepItCutOff(t *testing.T) {
+	for role, done := range map[string][]string{"verify": {"worker"}, "reviewer": {"worker", "verify"}, "merge": {"worker", "verify", "reviewer"}} {
+		t.Run(role, func(t *testing.T) { restartRepeats(t, role, done) })
+	}
+}
+
+func restartRepeats(t *testing.T, role string, done []string) {
 	c := newChainRun(t, nil, chainDefs()[:1])
-	att := c.openAttempt("worker", "verify")
-	c.loseStage(att.ID, "reviewer")
+	att := c.openAttempt(done...)
+	c.loseStage(att.ID, role)
 	c.goesOn()
 	if err := c.eng.Start(context.Background()); err != nil {
 		t.Fatal(err)
@@ -280,8 +286,8 @@ func TestARestartRepeatsOnlyTheReviewItCutOff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := len(stages); n < 4 || stages[3].Role != "reviewer" {
-		t.Fatalf("stages = %+v, want a second review", stages)
+	if n := len(done) + 1; len(stages) <= n || stages[n].Role != role {
+		t.Fatalf("stages = %+v, want a second %s", stages, role)
 	}
 	if n := len(c.attempts(0)); n != 1 {
 		t.Errorf("attempts = %d, want 1", n)

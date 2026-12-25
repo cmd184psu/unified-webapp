@@ -168,14 +168,17 @@ func (e *Engine) explainHalt(ctx context.Context, c *chain) error {
 // exponential backoff; each failure is one strike against max_infra_retries
 // and the strike that reaches the limit halts the task as needs_attention.
 // A stop, brake or restart (infra:cancel, infra:lost) is not the backend's
-// fault: it counts nothing and is left to reconcile, which abandons the
-// attempt. A stage rerouted off a retired backend (infra:rerouted) counts
+// fault and counts nothing. A lost check, review or merge is repeated; anything
+// else is left to reconcile, which abandons the attempt. A stage rerouted off a retired backend (infra:rerouted) counts
 // nothing either and is submitted again at once. It reports whether it changed anything.
 func (e *Engine) handleInfra(ctx context.Context, c *chain, last model.Stage) (bool, error) {
 	if !e.autoRetry(ctx, c.proj.Slug) {
 		return true, e.haltInfra(ctx, c, last, 0, 0)
 	}
 	if last.Outcome == OutcomeInfraLost && repeatable(last.Role) {
+		if err := e.undoLostMerge(ctx, last.ID); err != nil { // nothing to undo for most
+			return false, err
+		}
 		return true, e.resubmit(ctx, c, last) // a restart cut it off: no strike and no backoff
 	}
 	if last.Outcome == OutcomeInfraCancel || last.Outcome == OutcomeInfraLost {
