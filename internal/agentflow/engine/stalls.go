@@ -135,13 +135,13 @@ func (e *Engine) IdleStall(ctx context.Context, project string, ef model.Effort,
 	return at, reasons, nil
 }
 
-// waitsForKnown says whether a queued stage waits for something that ends without the owner: a model that rests until its
-// usage is back. A full disk is announced on its own.
+// waitsForKnown says whether a queued stage waits for something that ends without the owner: its turn behind another stage,
+// or a model that rests until its usage is back. A full disk is announced on its own.
 func (e *Engine) waitsForKnown(ctx context.Context, stg model.Stage) bool {
 	if stg.State != model.StageQueued {
 		return false
 	}
-	if e.DiskLow(ctx) {
+	if e.DiskLow(ctx) || e.othersRunOn(ctx, stg.Backend) {
 		return true
 	}
 	rests, err := e.ModelRests(ctx)
@@ -151,6 +151,20 @@ func (e *Engine) waitsForKnown(ctx context.Context, stg model.Stage) bool {
 	now := e.deps.Clock().UnixMilli()
 	for _, r := range rests {
 		if r.Backend == stg.Backend && r.Model == stg.Model && r.Until > now {
+			return true
+		}
+	}
+	return false
+}
+
+// othersRunOn says whether some stage runs on the backend now.
+func (e *Engine) othersRunOn(ctx context.Context, backend string) bool {
+	open, err := e.deps.Store.OpenStages(ctx)
+	if err != nil {
+		return false
+	}
+	for _, stg := range open {
+		if stg.State == model.StageRunning && stg.Backend == backend {
 			return true
 		}
 	}
