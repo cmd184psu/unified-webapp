@@ -175,3 +175,46 @@ func TestABuildNamesTheBusyComputer(t *testing.T) {
 		t.Error("the gate opened since")
 	}
 }
+
+// stalledItems counts the builds that the owner is told stand still.
+func stalledItems(t *testing.T, e *Engine) int {
+	t.Helper()
+	items, err := e.Attention(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, item := range items {
+		if item.Kind == "stalled" {
+			n++
+		}
+	}
+	return n
+}
+
+// A full computer is one thing to tell the owner. Every build that waits for it is not another one.
+func TestABuildThatWaitsForTheComputerIsNotStalled(t *testing.T) {
+	ctx := context.Background()
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.setLimits(map[string]string{"stall_minutes": "3"})
+	running := model.RunRunning
+	if _, err := c.st.UpdateEffort(ctx, "tester", c.effort, store.EffortPatch{Status: obsoletePtrStatus(model.EffortRunning), RunState: &running}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.eng.noteEffort(ctx, "tester", "test.activity", c.effort, nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Add(time.Hour)
+	c.eng.deps.Clock = func() time.Time { return now }
+	gate := &switchedGate{}
+	c.eng.deps.LoadGate = gate.allows
+	c.pass()
+	if n := stalledItems(t, c.eng); n != 0 {
+		t.Errorf("%d builds are called stalled while the computer is busy, want 0", n)
+	}
+	gate.open.Store(true)
+	now = now.Add(2 * gateMemoryLasts)
+	if n := stalledItems(t, c.eng); n != 1 {
+		t.Errorf("%d builds are called stalled although the computer has room, want 1", n)
+	}
+}

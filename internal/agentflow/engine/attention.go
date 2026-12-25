@@ -305,7 +305,9 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 		later(eventReleaseBlocked, eventAcceptanceFound) && later(eventReleaseBlocked, eventAcceptancePassed) {
 		add("release_blocked", "", reasonOf(blockedEv), blockedEv.TS)
 	}
-	if ss, err := e.stallSettingsFor(ctx, project); err == nil {
+	// a build that waits for the computer does not stand still by itself: the page of the build says what it waits for
+	waitsForRoom := e.gate.shutLately(e.deps.Clock()) != ""
+	if ss, err := e.stallSettingsFor(ctx, project); err == nil && !waitsForRoom {
 		if at, reasons, err := e.IdleStall(ctx, project, ef, ss); err == nil && !at.IsZero() {
 			msg := fmt.Sprintf("Nothing has moved for %d minutes", int(e.deps.Clock().Sub(at)/stallUnit))
 			if len(reasons) > 0 {
