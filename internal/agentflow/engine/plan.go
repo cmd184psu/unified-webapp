@@ -292,7 +292,7 @@ func (e *Engine) reviseOrBuild(ctx context.Context, p store.Project, ef model.Ef
 	return e.buildQueue(ctx, p, ef, plan)
 }
 
-// savePlanReview keeps the issues whose quoted words are really in the requirement, passes the questions
+// savePlanReview keeps the issues whose quoted words are really in the requirements, passes the questions
 // on to the owner, and works out the verdict.
 func (e *Engine) savePlanReview(ctx context.Context, ef model.Effort, sess *planSession, st model.Stage, plan planRec) (PlanReview, error) {
 	out, err := schema.Parse[schema.PlanReviewOut](st.Parsed)
@@ -329,11 +329,11 @@ func (e *Engine) savePlanReview(ctx context.Context, ef model.Effort, sess *plan
 	return r, err
 }
 
-// provenIssues splits the issues by whether the words they quote stand in the requirement they name (F10).
+// provenIssues splits the issues by whether the words they quote stand in the requirements (F10).
 func provenIssues(f model.FRD, issues []schema.PlanIssue) (proven, unproven []schema.PlanIssue) {
 	proven = []schema.PlanIssue{}
 	for _, is := range issues {
-		if model.QuoteStands(f, model.QuotedLine{Requirement: is.Requirement, Text: is.Quote}) {
+		if model.WordsStand(f, is.Quote) {
 			proven = append(proven, is)
 		} else {
 			unproven = append(unproven, is)

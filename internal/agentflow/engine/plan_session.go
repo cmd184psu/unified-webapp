@@ -44,7 +44,7 @@ type PlanReview struct {
 	Verdict      string             `json:"verdict"`
 	Summary      string             `json:"summary,omitempty"`
 	Issues       []schema.PlanIssue `json:"issues"`
-	// Unproven are issues dropped because the words they quote are not in the requirement (F10).
+	// Unproven are issues dropped because the words they quote are not in the requirements (F10).
 	Unproven  []schema.PlanIssue `json:"unproven,omitempty"`
 	Questions int                `json:"questions,omitempty"`
 }

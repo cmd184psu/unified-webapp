@@ -32,7 +32,7 @@ Then the plan, one requirement at a time:
 4. Do two tasks that share a name, an address or a data shape spell it the same way?
 5. Can each worker do its task from its own `prompt` and its requirement lines, with nothing left to ask?
 {{GROUPS}}{{RESEARCH}}
-Report a fault in `issues`. Each one names the requirement, copies the words of that requirement line that the plan misses, says what is wrong and says how to fix it. Code checks that the words you copy are really in that line, and drops an issue whose words are not.
+Report a fault in `issues`. Each one names the requirement, copies the words of the requirements that the plan misses, says what is wrong and says how to fix it. The words may also come from the text around the numbered lines, where the rules for the whole work stand. Code checks that the words you copy are really there, and drops an issue whose words are not.
 
 Do not report: something the plan does say, in other words; code that is not written yet; style, wording or another way you would have liked better; anything no requirement asks for.
 

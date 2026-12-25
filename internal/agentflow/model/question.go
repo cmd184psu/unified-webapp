@@ -109,6 +109,13 @@ func QuoteStands(f FRD, q QuotedLine) bool {
 	return want != "" && at >= 0 && strings.Contains(squeeze(f.Requirements[at].Description), want)
 }
 
+// WordsStand says whether the requirements hold these words, in a numbered line or in the text around them, where the
+// rules for the whole work stand.
+func WordsStand(f FRD, words string) bool {
+	want := squeeze(words)
+	return want != "" && strings.Contains(squeeze(RequirementLines(f)), want)
+}
+
 // markup is what a model drops or changes when it copies a line, though the words are the same.
 var markup = strings.NewReplacer("*", "", "`", "", "_", "", "\"", "", "“", "", "”", "", "'", "", "‘", "", "’", "")
 

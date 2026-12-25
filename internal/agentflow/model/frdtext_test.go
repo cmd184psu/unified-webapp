@@ -91,6 +91,22 @@ func TestChangeFRD(t *testing.T) {
 	}
 }
 
+// The rules that hold for the whole work stand outside the numbered lines, and bind as much.
+func TestWordsOfTheWholeDocumentProveAnIssue(t *testing.T) {
+	f, _ := FRDFromMarkdown(shelfDoc)
+	f.Context = "No new library. Show each new test *failing* before the correction."
+	for _, words := range []string{"show each new test failing before", "a loan lasts 7 days"} {
+		if !WordsStand(f, words) {
+			t.Errorf("%q was refused", words)
+		}
+	}
+	for _, words := range []string{"show no test", " ", "a loan lasts 14 days"} {
+		if WordsStand(f, words) {
+			t.Errorf("%q was accepted", words)
+		}
+	}
+}
+
 func TestQuoteStands(t *testing.T) {
 	f, _ := FRDFromMarkdown(shelfDoc)
 	if !QuoteStands(f, QuotedLine{"3.1", "a loan lasts 7 days"}) {
