@@ -48,17 +48,24 @@ type AwayWork struct {
 const folderMark = "{{task folder}}"
 
 // addSeatsElsewhere puts the free seats of other nodes in the view.
-func (e *Engine) addSeatsElsewhere(ctx context.Context, v *view) {
-	for seat := range e.lent.all() {
-		v.free[seat] = 0
-	}
+func (e *Engine) addSeatsElsewhere(ctx context.Context, v *view) error {
 	if e.deps.SeatsElsewhere == nil || e.deps.StepAway == nil || e.deps.Git == nil {
-		return
+		return nil
 	}
 	v.elsewhere = e.deps.SeatsElsewhere(ctx)
+	if len(v.elsewhere) == 0 {
+		return nil
+	}
 	for seat := range v.elsewhere {
 		v.free[seat] = 1
 	}
+	open, err := e.deps.Store.OpenStages(ctx)
+	for _, st := range open {
+		if v.elsewhere[st.Backend] != "" {
+			v.free[st.Backend]--
+		}
+	}
+	return err
 }
 
 // writers are the candidates to write a task: the role's own, then the free seats of other nodes when the role uses
@@ -78,13 +85,13 @@ func (v *view) writers(p store.Project, t model.Task) []store.Candidate {
 
 // SeatsToLend are the seats here that could write a task for another node now.
 func (e *Engine) SeatsToLend(ctx context.Context) ([]string, error) {
-	v, err := e.newView(ctx)
+	v, err := e.ownView(ctx)
 	if err != nil || v.hold || e.deps.Git == nil {
 		return nil, err
 	}
 	var out []string
 	for _, c := range v.snap.Serving(store.SeatPool) {
-		if v.elsewhere[c.Backend] == "" && skipReason(v, store.Project{}, store.Candidate{Role: "worker", Backend: c.Backend, Model: c.Model}, true) == "" {
+		if skipReason(v, store.Project{}, store.Candidate{Role: "worker", Backend: c.Backend, Model: c.Model}, true) == "" {
 			out = append(out, c.Backend)
 		}
 	}
@@ -233,7 +240,7 @@ func (e *Engine) DropWork(ctx context.Context, project, commit string) error {
 
 // lendSeat takes a free seat for another node's step, so that no build here gets it meanwhile.
 func (e *Engine) lendSeat(ctx context.Context, step AwayStep, name string) (int64, error) {
-	v, err := e.newView(ctx)
+	v, err := e.ownView(ctx)
 	if err != nil {
 		return 0, err
 	}

@@ -85,6 +85,15 @@ func newEnv(t *testing.T, opt envOpt) *env {
 		Store: e.st, Host: e.tm, Runner: e.fake, DataDir: e.dataDir, TestWidthZero: opt.widthZero,
 		// The start gate is tested on its own; a busy laptop must not decide these.
 		LoadGate: func(context.Context) bool { return true },
+		SeatsElsewhere: func(ctx context.Context) map[string]string {
+			if api == nil {
+				return nil
+			}
+			return api.SeatsElsewhere(ctx)
+		},
+		StepAway: func(ctx context.Context, step engine.AwayStep, heard func()) (engine.AwayWork, error) {
+			return api.StepAway(ctx, step, heard)
+		},
 		PublishRun: func(ev engine.RunEvent) {
 			if api != nil {
 				api.PublishRun(ev)

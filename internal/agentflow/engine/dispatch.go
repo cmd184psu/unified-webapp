@@ -162,7 +162,17 @@ type view struct {
 
 func modelKey(backend, model string) string { return backend + "\x00" + model }
 
+// newView is what this node and the free seats of the others can do now.
 func (e *Engine) newView(ctx context.Context) (*view, error) {
+	v, err := e.ownView(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return v, e.addSeatsElsewhere(ctx, v)
+}
+
+// ownView is what this node can do by itself. It asks no other node, so a node can also say with it what it lends.
+func (e *Engine) ownView(ctx context.Context) (*view, error) {
 	snap, err := e.deps.Store.Snapshot(ctx)
 	if err != nil {
 		return nil, err
@@ -274,7 +284,9 @@ func (e *Engine) newView(ctx context.Context) (*view, error) {
 			v.restModel[k] = store.ModelRest{Backend: b.Name, Model: m.Model, Until: until, Reason: "budget", Streak: 1, Since: now.UnixMilli()}
 		}
 	}
-	e.addSeatsElsewhere(ctx, v)
+	for seat := range e.lent.all() {
+		v.free[seat] = 0
+	}
 	for _, st := range open {
 		if _, ok := v.free[st.Backend]; ok {
 			v.free[st.Backend]--
