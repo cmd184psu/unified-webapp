@@ -64,12 +64,10 @@ type WorktreeInfo struct {
 	Path     string
 	Branch   string
 	Detached bool
-	Dirty    int
 }
 
 // AgentflowWorktrees lists the registered worktrees of repo that lie under the
-// worktree root, counting uncommitted files. Prunable entries and paths outside
-// the root are skipped. It never writes, removes or prunes.
+// worktree root. Prunable entries and paths outside the root are skipped. It never writes, removes or prunes.
 func (s *Service) AgentflowWorktrees(ctx context.Context, repo string) ([]WorktreeInfo, error) {
 	list, err := s.listWorktrees(ctx, repo)
 	if err != nil {
@@ -84,7 +82,6 @@ func (s *Service) AgentflowWorktrees(ctx context.Context, repo string) ([]Worktr
 			Path:     e.Path,
 			Branch:   e.Branch,
 			Detached: e.Branch == "",
-			Dirty:    len(s.dirtyFiles(ctx, repo, e.Path)),
 		})
 	}
 	return out, nil
@@ -350,6 +347,11 @@ func (s *Service) removeWorktree(ctx context.Context, repo, wt string, force boo
 		}
 	}
 	return s.pruneLocked(ctx, repo)
+}
+
+// CountUncommitted counts the uncommitted files of a worktree. It reads the whole tree, so ask only where it matters.
+func (s *Service) CountUncommitted(ctx context.Context, repo, wt string) int {
+	return len(s.dirtyFiles(ctx, repo, wt))
 }
 
 // dirtyFiles lists uncommitted paths in a worktree: tracked changes and

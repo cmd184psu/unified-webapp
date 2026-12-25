@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/peerclient"
@@ -452,14 +453,26 @@ func (m *SeatManager) List(ctx context.Context, args ...interface{}) ([]ManagedS
 		return nil, err
 	}
 	mx, _ := m.mux(ctx)
-	out := []ManagedSeat{}
+	here := []store.Seat{}
 	for _, s := range seats {
-		if node != "" && s.Node != "" && s.Node != node {
-			continue
+		if s.Node == "" || s.Node == node {
+			here = append(here, s)
 		}
-		out = append(out, m.seatState(ctx, s, mx))
 	}
+	// Each seat's terminal is asked for its screen. One after the other, many seats make a page wait.
+	out := make([]ManagedSeat, len(here))
+	var asked sync.WaitGroup
+	for i, s := range here {
+		asked.Add(1)
+		go m.readState(ctx, s, mx, &out[i], &asked)
+	}
+	asked.Wait()
 	return out, nil
+}
+
+func (m *SeatManager) readState(ctx context.Context, s store.Seat, mx mux.Multiplexer, state *ManagedSeat, asked *sync.WaitGroup) {
+	defer asked.Done()
+	*state = m.seatState(ctx, s, mx)
 }
 
 func (m *SeatManager) Update(ctx context.Context, args ...interface{}) (ManagedSeat, error) {

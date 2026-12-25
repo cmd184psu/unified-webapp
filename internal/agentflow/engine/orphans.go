@@ -55,7 +55,7 @@ func (e *Engine) OrphanWorktrees(ctx context.Context) ([]OrphanWorktree, error) 
 				return nil, err
 			}
 			if ok {
-				out = append(out, OrphanWorktree{Project: p.Slug, Path: wt.Path, Dirty: wt.Dirty, Why: why})
+				out = append(out, OrphanWorktree{Project: p.Slug, Path: wt.Path, Dirty: e.deps.Git.CountUncommitted(ctx, p.RepoPath, wt.Path), Why: why})
 			}
 		}
 	}

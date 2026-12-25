@@ -44,8 +44,8 @@ func TestAgentflowWorktreesCountsDirtyFiles(t *testing.T) {
 	if got.Branch != wt.Branch || got.Detached {
 		t.Fatalf("Branch = %q, Detached = %v, want %q, false", got.Branch, got.Detached, wt.Branch)
 	}
-	if got.Dirty != 2 {
-		t.Fatalf("Dirty = %d, want 2", got.Dirty)
+	if n := s.CountUncommitted(bg, repo, got.Path); n != 2 {
+		t.Fatalf("uncommitted files = %d, want 2", n)
 	}
 	if after := worktreeSnapshot(t, repo, wt.Path, outside); after != before {
 		t.Fatalf("AgentflowWorktrees changed worktrees:\nbefore:\n%s\nafter:\n%s", before, after)
