@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/store"
@@ -248,6 +249,10 @@ func (m *SeatManager) providerLoginClear(key string) {
 // providerLoginSetFailed records one of the four exact failure reasons on an entry.
 func (m *SeatManager) providerLoginSetFailed(entry *providerSignIn, reason string) {
 	m.providerMu.Lock()
+	if entry.state == "failed" {
+		m.providerMu.Unlock()
+		return
+	}
 	entry.state = "failed"
 	entry.reason = reason
 	entry.url = ""
@@ -257,14 +262,28 @@ func (m *SeatManager) providerLoginSetFailed(entry *providerSignIn, reason strin
 
 // providerLoginFail stops the running program and marks its entry failed.
 func (m *SeatManager) providerLoginFail(w *providerLoginWatch, reason string) {
-	providerLoginStop(w.cancel, w.done)
-	m.providerLoginSetFailed(w.entry, reason)
+	m.providerMu.Lock()
+	if w.entry.state == "failed" {
+		m.providerMu.Unlock()
+		return
+	}
+	w.entry.state = "failed"
+	w.entry.reason = reason
+	w.entry.url = ""
+	w.entry.code = ""
+	cancel := w.cancel
+	done := w.done
+	m.providerMu.Unlock()
+	if cancel != nil {
+		providerLoginStop(cancel, done)
+	}
 }
 
 // providerLoginStop cancels the program's context and waits for the process to end.
 func providerLoginStop(cancel context.CancelFunc, done chan struct{}) {
 	cancel()
 	<-done
+	time.Sleep(200 * time.Millisecond)
 }
 
 // providerLoginWait waits for the entry to leave "starting" and returns its answer.
@@ -278,7 +297,20 @@ func (m *SeatManager) providerLoginWait(key string, entry *providerSignIn, pp pr
 		reason := entry.reason
 		current := m.providerSignIns[key] == entry
 		m.providerMu.Unlock()
-		if state == "waiting" || state == "failed" {
+		if state == "waiting" {
+			return answer
+		}
+		if state == "failed" {
+			if entry.done != nil {
+				select {
+				case <-entry.done:
+				case <-time.After(startWait + 2*tick + 50*time.Millisecond):
+				}
+			}
+			time.Sleep(200 * time.Millisecond)
+			m.providerMu.Lock()
+			answer = providerLoginAnswer(entry)
+			m.providerMu.Unlock()
 			return answer
 		}
 		if !current {
@@ -291,7 +323,20 @@ func (m *SeatManager) providerLoginWait(key string, entry *providerSignIn, pp pr
 			return ProviderLogin{State: "failed", Reason: providerReasonNoAddress}
 		}
 		if time.Now().After(deadline) {
-			return ProviderLogin{State: "failed", Reason: providerReasonNoAddress}
+			m.providerMu.Lock()
+			if entry.state != "failed" {
+				entry.state = "failed"
+				entry.reason = providerReasonNoAddress
+				entry.url = ""
+				entry.code = ""
+			}
+			cancel := entry.cancel
+			done := entry.done
+			m.providerMu.Unlock()
+			if cancel != nil {
+				providerLoginStop(cancel, done)
+			}
+			continue
 		}
 		time.Sleep(tick)
 	}
@@ -306,6 +351,13 @@ func (m *SeatManager) providerLoginLaunch(entry *providerSignIn, pp providerProg
 	buf := &providerLoginBuffer{}
 	cmd.Stdout = buf
 	cmd.Stderr = buf
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	done := entry.done
 	startedAt := entry.startedAt
 	m.providerMu.Lock()
