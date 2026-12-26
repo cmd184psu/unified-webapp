@@ -1,3 +1,4 @@
+/// <reference types="node" />
 // burndownChart.test.ts: chart geometry from the days route answers. Days after today have
 // counts: null; the geometry breaks the count lines there and keeps the ideal line.
 import { test } from "node:test";
