@@ -408,6 +408,7 @@ export function BurndownPage(_props?: {}) {
   const [dayResult, setDayResult] = useState<BurnDownDayResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [deleteError, setDeleteError] = useState("");
   const [retryCount, setRetryCount] = useState(0);
   const [hoveredDay, setHoveredDay] = useState<string | null>(null);
   const [form, setForm] = useState<BurndownPageFormState | null>(null);
@@ -582,6 +583,17 @@ export function BurndownPage(_props?: {}) {
     }
   };
 
+  const deleteSelectedChart = async () => {
+    if (!selectedChart) return;
+    setDeleteError("");
+    try {
+      await api.deleteBurnDownChart(selectedChart.id);
+      await reloadCharts();
+    } catch (e) {
+      setDeleteError(burndownPageError(e));
+    }
+  };
+
   const deleteChart = async () => {
     if (!selectedChart) return;
     const ok = await confirmDialog(
@@ -589,12 +601,7 @@ export function BurndownPage(_props?: {}) {
       { confirmLabel: "Delete", cancelLabel: "Cancel" }
     );
     if (!ok) return;
-    try {
-      await api.deleteBurnDownChart(selectedChart.id);
-      await reloadCharts();
-    } catch (e) {
-      setError(burndownPageError(e));
-    }
+    await deleteSelectedChart();
   };
 
   const geometry = selectedChart
@@ -730,6 +737,33 @@ export function BurndownPage(_props?: {}) {
                     </button>
                   </>
                 )}
+              </div>
+            )}
+
+            {deleteError && (
+              <div
+                role="alert"
+                aria-label="Delete chart error"
+                className="login-error"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  marginBottom: 12,
+                }}
+              >
+                <span style={{ flex: 1 }}>
+                  Delete chart failed: {deleteError}
+                </span>
+                <button
+                  type="button"
+                  className="btn ghost"
+                  aria-label="Retry delete"
+                  title="Retry delete"
+                  onClick={deleteSelectedChart}
+                >
+                  ↻ Retry
+                </button>
               </div>
             )}
 
