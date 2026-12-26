@@ -335,18 +335,30 @@ func (a *Adapter) nudgeAllowed(session string) bool {
 	if a.NudgeMinGap > 0 && !a.nudgeState.Any.IsZero() && now.Sub(a.nudgeState.Any) < a.NudgeMinGap {
 		return false
 	}
-	if a.NudgeHourlyMax > 0 {
-		recent := 0
-		for _, t := range a.nudgeState.At[session] {
-			if now.Sub(t) < time.Hour {
-				recent++
-			}
-		}
-		if recent >= a.NudgeHourlyMax {
-			return false
+	return !a.hourSpent(session, now)
+}
+
+// AtHourlyLimit says that a session has had every message this hour allows, so that a job given to it now would
+// only wait there.
+func (a *Adapter) AtHourlyLimit(session string) bool {
+	a.nudgeMu.Lock()
+	defer a.nudgeMu.Unlock()
+	a.nudgeLoad()
+	return a.hourSpent(session, a.now())
+}
+
+// hourSpent is AtHourlyLimit for a caller that holds nudgeMu.
+func (a *Adapter) hourSpent(session string, now time.Time) bool {
+	if a.NudgeHourlyMax <= 0 {
+		return false
+	}
+	recent := 0
+	for _, t := range a.nudgeState.At[session] {
+		if now.Sub(t) < time.Hour {
+			recent++
 		}
 	}
-	return true
+	return recent >= a.NudgeHourlyMax
 }
 
 // noteNudge records a nudge that was typed.

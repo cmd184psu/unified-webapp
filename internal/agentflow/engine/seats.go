@@ -40,6 +40,17 @@ type SeatControl interface {
 	Notices() []runner.SeatNotice
 }
 
+// seatLimits is what a seat runner may say in addition: that a session takes no more messages for now.
+type seatLimits interface {
+	AtHourlyLimit(session string) bool
+}
+
+// atHourlyLimit says that a job given to this session now would only wait there.
+func (e *Engine) atHourlyLimit(session string) bool {
+	l, ok := e.deps.Seats.(seatLimits)
+	return ok && l.AtHourlyLimit(session)
+}
+
 // SeatStage is one running seat stage, for the API and the UI.
 type SeatStage struct {
 	Stage   int64  `json:"stage"`

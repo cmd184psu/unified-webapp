@@ -126,6 +126,8 @@ type view struct {
 	// stoppedSeat holds the backends of managed seats the owner stopped (UNIFIED-179). They are also in
 	// down, so every picker passes them over; this map only gives the reason.
 	stoppedSeat map[string]string
+	// spentSeat holds the backends of seats that may not be written to until the hour rolls on. Also in down.
+	spentSeat map[string]string
 	// resting maps a backend under a duty cap (H20) that is resting to the time
 	// it may start work again, for the reason a task waits.
 	resting map[string]time.Time
@@ -196,7 +198,7 @@ func (e *Engine) ownView(ctx context.Context) (*view, error) {
 		return nil, err
 	}
 	families := model.NewFamilies(familiesMap)
-	v := &view{snap: snap, families: &families, Families: &families, free: map[string]int{}, down: map[string]bool{}, stoppedSeat: map[string]string{}, resting: map[string]time.Time{}, restModel: map[string]store.ModelRest{}, restSeat: map[string]store.SeatRest{}, metered: map[string]time.Time{}, modelFree: map[string]int{}, strikes: strikes, hold: hold.Active, avoid: map[string]bool{}, panelAvoid: map[string]bool{}}
+	v := &view{snap: snap, families: &families, Families: &families, free: map[string]int{}, down: map[string]bool{}, stoppedSeat: map[string]string{}, spentSeat: map[string]string{}, resting: map[string]time.Time{}, restModel: map[string]store.ModelRest{}, restSeat: map[string]store.SeatRest{}, metered: map[string]time.Time{}, modelFree: map[string]int{}, strikes: strikes, hold: hold.Active, avoid: map[string]bool{}, panelAvoid: map[string]bool{}}
 	now := e.deps.Clock()
 	if v.failing, err = e.failedChecks(ctx, now); err != nil {
 		return nil, err
@@ -240,6 +242,10 @@ func (e *Engine) ownView(ctx context.Context) (*view, error) {
 		if s.DesiredState == "stopped" {
 			v.down[s.Backend] = true
 			v.stoppedSeat[s.Backend] = s.Callsign
+		}
+		if e.atHourlyLimit(s.Session) {
+			v.down[s.Backend] = true
+			v.spentSeat[s.Backend] = s.Callsign
 		}
 	}
 	for _, b := range snap.Backends {

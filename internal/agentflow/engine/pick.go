@@ -198,6 +198,8 @@ func skipReason(v *view, p store.Project, c store.Candidate, needSlot bool) stri
 		return restReason(c, restTime(v, c), restWhy(v, c), v.snap.Settings)
 	case needSlot && v.stoppedSeat[c.Backend] != "":
 		return "seat " + v.stoppedSeat[c.Backend] + " is stopped"
+	case needSlot && v.spentSeat[c.Backend] != "":
+		return "seat " + v.spentSeat[c.Backend] + " has had its messages for this hour"
 	case needSlot && v.down[c.Backend]:
 		return "backend " + c.Backend + " is down"
 	case needSlot && !v.resting[c.Backend].IsZero():

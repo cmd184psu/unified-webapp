@@ -240,6 +240,9 @@ func (s *seats) Sweep(ctx context.Context, open func(int64) bool) error {
 
 func (s *seats) Notices() []runner.SeatNotice { return s.board.List() }
 
+// AtHourlyLimit says that a seat takes no more messages this hour.
+func (s *seats) AtHourlyLimit(session string) bool { return s.term.AtHourlyLimit(session) }
+
 // needKeys names each need, so that the watcher sees which are new.
 func needKeys(needs []engine.Need) []string {
 	keys := make([]string, 0, len(needs))
