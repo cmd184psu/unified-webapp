@@ -2,12 +2,14 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
+	"cmd184psu/unified-webapp/internal/agentflow/verify"
 )
 
 // taskDiff is what a try changed since its task started, cut to maxBytes (0: no cut). It is empty when AF has
@@ -50,10 +52,51 @@ func (e *Engine) changesForReview(ctx context.Context, p *taskPrompt) string {
 		return ""
 	}
 	diff, err := e.taskDiff(ctx, proj, p.att, 0)
+	if err != nil {
+		return ""
+	}
+	if strings.TrimSpace(diff) != "" {
+		return changeSection(diff, e.startOf(ctx, proj, p.att), p.task.FilesTouched)
+	}
+	undone := e.undoneCommit(ctx, p.att.ID)
+	if undone == "" {
+		return ""
+	}
+	diff, err = e.deps.Git.Diff(ctx, proj.RepoPath, p.att.Worktree, undone, 0)
 	if err != nil || strings.TrimSpace(diff) == "" {
 		return ""
 	}
-	return changeSection(diff, e.startOf(ctx, proj, p.att), p.task.FilesTouched)
+	return undoSection(diff, undone, p.task.FilesTouched)
+}
+
+// undoneCommit is the task branch commit whose changes the attempt's verify stage saw undone, or "".
+func (e *Engine) undoneCommit(ctx context.Context, attempt int64) string {
+	stages, err := e.deps.Store.ListAttemptStages(ctx, attempt)
+	if err != nil {
+		return ""
+	}
+	for i := len(stages) - 1; i >= 0; i-- {
+		st := stages[i]
+		if st.Role == "verify" && len(st.Parsed) > 0 {
+			var r verify.VerifyReport
+			if json.Unmarshal(st.Parsed, &r) != nil {
+				return ""
+			}
+			return r.Undone
+		}
+	}
+	return ""
+}
+
+// undoSection writes down for a reviewer the lines an undo attempt put back.
+func undoSection(diff, undone string, files []string) string {
+	if len(diff) > reviewTotalCap {
+		return "\n\n## What changed\n\nThis attempt undid the changes that earlier attempts of this task committed: the change is too long to show here, `git diff " + undone + "` prints it.\n"
+	}
+	if !strings.HasSuffix(diff, "\n") {
+		diff += "\n"
+	}
+	return "\n\n## What changed\n\nThis attempt undid the changes that earlier attempts of this task committed (branch commit " + undone + "). These are the lines it put back:\n\n```diff\n" + diff + "```\n\nNothing else changed.\n"
 }
 
 // repairChange writes down for the next try what the task has changed so far. A task's text has to stay short
