@@ -273,7 +273,12 @@ export function BurndownChartForm({
         <input
           id="bd-name"
           value={state.name}
-          onChange={(e) => setState((cur: FormState) => ({ ...cur, name: e.target.value }))}
+          onInput={(e) =>
+            setState((cur: FormState) => ({
+              ...cur,
+              name: (e.target as HTMLInputElement).value,
+            }))
+          }
         />
       </div>
 
@@ -388,8 +393,11 @@ export function BurndownChartForm({
           id="bd-seed-date"
           type="date"
           value={state.seedDate}
-          onChange={(e) =>
-            setState((cur: FormState) => ({ ...cur, seedDate: e.target.value }))
+          onInput={(e) =>
+            setState((cur: FormState) => ({
+              ...cur,
+              seedDate: (e.target as HTMLInputElement).value,
+            }))
           }
         />
       </div>
@@ -400,8 +408,11 @@ export function BurndownChartForm({
           id="bd-start-date"
           type="date"
           value={state.startDate}
-          onChange={(e) =>
-            setState((cur: FormState) => ({ ...cur, startDate: e.target.value }))
+          onInput={(e) =>
+            setState((cur: FormState) => ({
+              ...cur,
+              startDate: (e.target as HTMLInputElement).value,
+            }))
           }
         />
       </div>
@@ -412,8 +423,11 @@ export function BurndownChartForm({
           id="bd-due-date"
           type="date"
           value={state.dueDate}
-          onChange={(e) =>
-            setState((cur: FormState) => ({ ...cur, dueDate: e.target.value }))
+          onInput={(e) =>
+            setState((cur: FormState) => ({
+              ...cur,
+              dueDate: (e.target as HTMLInputElement).value,
+            }))
           }
         />
       </div>
@@ -556,7 +570,11 @@ export function BurndownChartForm({
             <input
               id={`bd-churn-label-${index}`}
               value={row.nature}
-              onChange={(e) => changeChurnRow(index, { nature: e.target.value })}
+              onInput={(e) =>
+                changeChurnRow(index, {
+                  nature: (e.target as HTMLInputElement).value,
+                })
+              }
             />
             <button
               type="button"
