@@ -4,7 +4,8 @@ export type State =
   | "in_progress"
   | "blocked"
   | "in_review"
-  | "completed";
+  | "completed"
+  | "canceled";
 
 export interface User {
   id: string;
@@ -25,6 +26,7 @@ export interface Team {
   key: string;
   name: string;
   color: string;
+  skipWeekends: boolean;
 }
 
 export interface Tag {
@@ -104,6 +106,61 @@ export interface Bootstrap {
   states: State[];
 }
 
+export interface BurnDownChurn {
+  tagId: string;
+  nature: string;
+}
+
+export interface BurnDownChart {
+  id: number;
+  name: string;
+  teamId: string;
+  includeTagIds: string[];
+  includeMode: string;
+  excludeTagIds: string[];
+  storyId: string | null;
+  epicId: string | null;
+  seedDate: string;
+  startDate: string;
+  dueDate: string;
+  parkTagIds: string[];
+  gateTagId: string;
+  gateSplitTagId: string;
+  gateHoldTagId: string;
+  churn: BurnDownChurn[];
+  lines: string[];
+}
+
+export interface BurnDownChurnCount {
+  tagId: string;
+  nature: string;
+  count: number;
+}
+
+export interface BurnDownIssueRef {
+  id: string;
+  identifier: string;
+  title: string;
+}
+
+export interface BurnDownDayResult {
+  chartId: number;
+  asof: string;
+  counts: Record<string, number>;
+  ideal: number | null;
+  churn: BurnDownChurnCount[];
+  created: BurnDownIssueRef[];
+  closed: BurnDownIssueRef[];
+  reopened: BurnDownIssueRef[];
+}
+
+// counts is null for a day after today (the store leaves the map nil).
+export interface BurnDownPoint {
+  date: string;
+  counts: Record<string, number> | null;
+  ideal: number | null;
+}
+
 export const STATES: State[] = [
   "backlog",
   "todo",
@@ -111,6 +168,7 @@ export const STATES: State[] = [
   "blocked",
   "in_review",
   "completed",
+  "canceled",
 ];
 
 export const STATE_LABELS: Record<State, string> = {
@@ -120,6 +178,7 @@ export const STATE_LABELS: Record<State, string> = {
   blocked: "Blocked",
   in_review: "In Review",
   completed: "Completed",
+  canceled: "",
 };
 
 export const STATE_COLORS: Record<State, string> = {
@@ -129,6 +188,7 @@ export const STATE_COLORS: Record<State, string> = {
   blocked: "#eb5757",
   in_review: "#5e6ad2",
   completed: "#5cb85c",
+  canceled: "",
 };
 
 export const PRIORITY_LABELS = ["No priority", "Low", "Medium", "High", "Urgent"];
