@@ -713,7 +713,7 @@ export function BurndownPage(_props?: {}) {
                   aria-label="Day"
                   max={todayUtc}
                   value={chosenDay}
-                  onChange={(e) => chooseDay(e.target.value)}
+                  onInput={(e) => chooseDay(e.currentTarget.value)}
                 />
               </label>
               <span aria-label="Chosen day" style={{ fontWeight: 600 }}>
