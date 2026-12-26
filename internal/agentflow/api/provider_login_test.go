@@ -403,7 +403,8 @@ sleep 1
 
 	t.Run("no address within the start limit stops the program and fails", func(t *testing.T) {
 		sm, _ := newProviderLoginManager(t)
-		sm.LoginStartWait = 150 * time.Millisecond
+		// The stand-in script is a fresh executable in a temp folder; the OS may take over 100 ms to start it.
+		sm.LoginStartWait = 800 * time.Millisecond
 		beats := filepath.Join(t.TempDir(), "beats.txt")
 		script := providerHeartbeatScript(t, beats)
 		sm.FindLoginProgram = func(program string) (string, error) { return script, nil }
@@ -467,7 +468,7 @@ func TestProviderLoginFailureReasons(t *testing.T) {
 
 	t.Run("no address printed in time", func(t *testing.T) {
 		sm, _ := newProviderLoginManager(t)
-		sm.LoginStartWait = 150 * time.Millisecond
+		sm.LoginStartWait = 800 * time.Millisecond
 		beats := filepath.Join(t.TempDir(), "beats.txt")
 		body := "i=0\n" +
 			"echo RAW-PROGRAM-OUTPUT\n" +
@@ -489,7 +490,8 @@ func TestProviderLoginFailureReasons(t *testing.T) {
 
 	t.Run("ran out after the time limit", func(t *testing.T) {
 		sm, _ := newProviderLoginManager(t)
-		sm.LoginLife = 200 * time.Millisecond
+		// Give the fresh stand-in script time to start and print its address before the life limit.
+		sm.LoginLife = 800 * time.Millisecond
 		sm.LoginTick = 15 * time.Millisecond
 		beats := filepath.Join(t.TempDir(), "beats.txt")
 		script := providerHeartbeatScript(t, beats, grokAddressLine)
@@ -714,7 +716,7 @@ func TestProviderLoginRejectsForeignAddresses(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			sm, _ := newProviderLoginManager(t)
-			sm.LoginStartWait = 150 * time.Millisecond
+			sm.LoginStartWait = 500 * time.Millisecond
 			body := "printf '" + tc.address + "\\n'\n" + "sleep 1\n"
 			script := providerScript(t, body)
 			sm.FindLoginProgram = func(program string) (string, error) { return script, nil }
@@ -796,7 +798,7 @@ func TestProviderLoginGrokAndCodexWithStandInScripts(t *testing.T) {
 
 	t.Run("grok stand-in runs out after the time limit", func(t *testing.T) {
 		sm, _ := newProviderLoginManager(t)
-		sm.LoginLife = 200 * time.Millisecond
+		sm.LoginLife = 800 * time.Millisecond
 		sm.LoginTick = 15 * time.Millisecond
 		beats := filepath.Join(t.TempDir(), "beats.txt")
 		script := providerHeartbeatScript(t, beats, grokAddressLine)
@@ -876,7 +878,7 @@ func TestProviderLoginGrokAndCodexWithStandInScripts(t *testing.T) {
 
 	t.Run("codex stand-in runs out after the time limit", func(t *testing.T) {
 		sm, _ := newProviderLoginManager(t)
-		sm.LoginLife = 200 * time.Millisecond
+		sm.LoginLife = 800 * time.Millisecond
 		sm.LoginTick = 15 * time.Millisecond
 		beats := filepath.Join(t.TempDir(), "beats.txt")
 		script := providerHeartbeatScript(t, beats, codexColourLines...)
