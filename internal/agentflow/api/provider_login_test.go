@@ -124,11 +124,14 @@ func providerHeartbeatScript(t *testing.T, beats string, prints ...string) strin
 	var b strings.Builder
 	b.WriteString("i=0\nwhile [ $i -lt 100 ]; do\n")
 	b.WriteString("  echo x >> " + fmt.Sprintf("%q", beats) + "\n")
-	b.WriteString("  if [ $i -eq 0 ]; then\n")
-	for _, p := range prints {
-		b.WriteString("    " + p + "\n")
+	if len(prints) > 0 {
+		b.WriteString("  if [ $i -eq 0 ]; then\n")
+		for _, p := range prints {
+			b.WriteString("    " + p + "\n")
+		}
+		b.WriteString("  fi\n")
 	}
-	b.WriteString("  fi\n  sleep 0.05\n  i=$((i+1))\ndone\n")
+	b.WriteString("  sleep 0.05\n  i=$((i+1))\ndone\n")
 	return providerScript(t, b.String())
 }
 func assertProviderProgramStopped(t *testing.T, beats string) {
