@@ -1,5 +1,8 @@
 import type {
   Bootstrap,
+  BurnDownChart,
+  BurnDownDayResult,
+  BurnDownPoint,
   Epic,
   Issue,
   Story,
@@ -89,4 +92,22 @@ export const api = {
   createUser: (body: Partial<User>) => req<User>("/api/users", "POST", body),
 
   whoami: () => req<Whoami>("/api/auth/whoami"),
+
+  listBurnDownCharts: (): Promise<BurnDownChart[]> =>
+    Promise.reject(new Error("not implemented")),
+  createBurnDownChart: (body: Partial<BurnDownChart>): Promise<BurnDownChart> =>
+    Promise.reject(new Error("not implemented")),
+  updateBurnDownChart: (
+    id: number,
+    body: Partial<BurnDownChart>
+  ): Promise<BurnDownChart> => Promise.reject(new Error("not implemented")),
+  deleteBurnDownChart: (id: number): Promise<void> =>
+    Promise.reject(new Error("not implemented")),
+  getBurnDown: (
+    chartId: number,
+    asof?: string
+  ): Promise<BurnDownDayResult> =>
+    Promise.reject(new Error("not implemented")),
+  getBurnDownDays: (chartId: number): Promise<BurnDownPoint[]> =>
+    Promise.reject(new Error("not implemented")),
 };
