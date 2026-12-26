@@ -25,11 +25,23 @@ const priceNote = `# Prices
 // matter to a note.
 func newResearchRun(t *testing.T) (*chainRun, string) {
 	t.Helper()
+	folder := folderToRead(t)
+	return newResearchRunReading(t, folder, []string{folder}), folder
+}
+
+func folderToRead(t *testing.T) string {
+	t.Helper()
 	folder := t.TempDir()
 	writeFile(t, filepath.Join(folder, "demo"), "the program")
 	writeFile(t, filepath.Join(folder, "rules.txt"), "levels\nlevel 0 costs nothing\nlevel 4 costs double\n")
+	return folder
+}
+
+// newResearchRunReading is newResearchRun with the folders that the task itself lists.
+func newResearchRunReading(t *testing.T, folder string, listed []string) *chainRun {
+	t.Helper()
 	c := newChainRun(t, nil, []model.TaskDef{{Key: "Q1", Phase: "P", Title: "How are prices worked out?", Prompt: "Look at price().",
-		Acceptance: []string{"R1 is answered"}, FilesTouched: []string{"notes/prices.md"}, Kind: model.KindResearch, Read: []string{folder}}})
+		Acceptance: []string{"R1 is answered"}, FilesTouched: []string{"notes/prices.md"}, Kind: model.KindResearch, Read: listed}})
 	p, err := c.st.GetProject(context.Background(), c.slug)
 	if err != nil {
 		t.Fatal(err)
@@ -39,7 +51,21 @@ func newResearchRun(t *testing.T) (*chainRun, string) {
 	if err := c.st.UpdateProject(context.Background(), "t", p); err != nil {
 		t.Fatal(err)
 	}
-	return c, folder
+	return c
+}
+
+// A plan can be made before the project names its folders. The task then lists none, and nothing that its worker wrote
+// could ever be found.
+func TestAQuestionThatListsNoFolderReadsTheProjectsFolders(t *testing.T) {
+	folder := folderToRead(t)
+	c := newResearchRunReading(t, folder, nil)
+	c.fake.Script("worker", writeNote(priceNote))
+	c.fake.Script("reviewer", reviewOf(`{"line":3,"mark":"confirmed","why":"yes"},{"line":4,"mark":"confirmed","why":"yes"}`))
+	c.run()
+	c.waitComplete()
+	if told := c.fake.CallsFor("worker")[0].Prompt; !strings.Contains(told, folder) {
+		t.Errorf("the worker is not told about %q", folder)
+	}
 }
 
 // writeNote is a worker that writes the note.

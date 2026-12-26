@@ -83,8 +83,17 @@ func copyProblems(note string, code []string) []string {
 	return []string{fmt.Sprintf("line %d starts a passage copied from the program. Say in your own words what it does; no code of the program may be in the note", line)}
 }
 
+// foldersToRead are the folders outside the project that a research task may read: those it lists, or all that the
+// project allows when it lists none.
+func foldersToRead(p store.Project, t model.Task) []string {
+	if len(t.Read) > 0 {
+		return t.Read
+	}
+	return p.Research.Read
+}
+
 // placeReader reads the places a task may read: its own copy of the project, the project's files that are not in git
-// and are linked into it, and the folders it lists.
+// and are linked into it, and the folders outside.
 func (e *Engine) placeReader(c *chain, set store.Settings) *research.Reader {
 	folders := []string{c.att.Worktree}
 	for _, name := range c.proj.LocalFiles {
@@ -94,7 +103,7 @@ func (e *Engine) placeReader(c *chain, set store.Settings) *research.Reader {
 		}
 	}
 	return &research.Reader{
-		Folders: append(folders, c.task.Read...),
+		Folders: append(folders, foldersToRead(c.proj, c.task)...),
 		Around:  set.Tuned(store.TuneLinesAround), MostLines: set.Tuned(store.TuneLinesShown),
 	}
 }
@@ -214,7 +223,7 @@ func (e *Engine) roleTemplate(ctx context.Context, st model.Stage, project strin
 	if err != nil {
 		return "", err
 	}
-	return fillPrompt(prompts.Researcher, map[string]string{"{{FOLDERS}}": listLines(task.Read), "{{TOOLS}}": toolLines(p.Research.Tools)})
+	return fillPrompt(prompts.Researcher, map[string]string{"{{FOLDERS}}": listLines(foldersToRead(p, task)), "{{TOOLS}}": toolLines(p.Research.Tools)})
 }
 
 // addNoteParts gives the reviewer of a note the note itself and what stands at the places it cites.
@@ -286,7 +295,7 @@ func (e *Engine) markClaims(c *chain) error {
 			note, _ = research.Lower(note, claim.Line, strings.ToLower(strings.TrimSpace(j.Mark)), j.Why)
 		}
 	}
-	return os.WriteFile(notePath(c), []byte(research.ShortNames(note, c.task.Read)), 0o644)
+	return os.WriteFile(notePath(c), []byte(research.ShortNames(note, foldersToRead(c.proj, c.task))), 0o644)
 }
 
 // claimJudgments collects what the reviewers of a try said, by the line of the claim.
