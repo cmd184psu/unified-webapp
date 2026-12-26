@@ -21,7 +21,7 @@ func providerLoginRaw(e *env, method, path string) (int, []byte) {
 	return rec.Code, rec.Body.Bytes()
 }
 
-func providerLoginAnswer(t *testing.T, e *env, method, path string) ProviderLogin {
+func providerLoginCall(t *testing.T, e *env, method, path string) ProviderLogin {
 	t.Helper()
 	code, body := providerLoginRaw(e, method, path)
 	if code != http.StatusOK {
@@ -36,11 +36,13 @@ func TestProviderLoginTwoNodesStartAndSilentNode(t *testing.T) {
 	pairNodes(t, alpha, beta)
 	alpha.api.providerAskFor = 300 * time.Millisecond
 	alpha.api.providerStartAskFor = 900 * time.Millisecond
+	alpha.seats.LoginTick = 10 * time.Millisecond
+	beta.seats.LoginTick = 10 * time.Millisecond
 	script := providerScript(t, grokAddressLine+"\nsleep 1\n")
 	beta.seats.FindLoginProgram = func(program string) (string, error) { return script, nil }
 
 	// A start asked on alpha for beta's line runs on beta and returns beta's address.
-	start := providerLoginAnswer(t, alpha.env, http.MethodPost, "/api/provider-logins/grok/home-1/start?node=beta")
+	start := providerLoginCall(t, alpha.env, http.MethodPost, "/api/provider-logins/grok/home-1/start?node=beta")
 	if start.State != "waiting" || start.URL != grokAddress {
 		t.Fatalf("start on beta line = %+v, want waiting with %s", start, grokAddress)
 	}
@@ -52,20 +54,27 @@ func TestProviderLoginTwoNodesStartAndSilentNode(t *testing.T) {
 	}
 	writeProviderFile(t, filepath.Join(beta.dataDir, "homes", "home-1", ".grok", "auth.json"),
 		`{"acct":{"email":"beta@example.com"}}`)
-	state := providerLoginAnswer(t, alpha.env, http.MethodGet, "/api/provider-logins/grok/home-1?node=beta")
+	state := providerLoginCall(t, alpha.env, http.MethodGet, "/api/provider-logins/grok/home-1?node=beta")
 	if state.State != "signed_in" || state.Email != "beta@example.com" {
 		t.Fatalf("state on beta line = %+v, want signed_in as beta@example.com", state)
 	}
-	poll := providerLoginAnswer(t, alpha.env, http.MethodGet, "/api/provider-logins/grok/home-1/poll?node=beta")
+	poll := providerLoginCall(t, alpha.env, http.MethodGet, "/api/provider-logins/grok/home-1/poll?node=beta")
 	if poll.State != "signed_in" || poll.Email != "beta@example.com" {
 		t.Fatalf("poll on beta line = %+v, want signed_in as beta@example.com", poll)
 	}
 
 	// A peer that never answers is reported as not answering after the short timeouts.
+	silentDone := make(chan struct{})
 	silent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		<-r.Context().Done()
+		select {
+		case <-r.Context().Done():
+		case <-silentDone:
+		}
 	}))
-	t.Cleanup(silent.Close)
+	t.Cleanup(func() {
+		close(silentDone)
+		silent.Close()
+	})
 	moveMust(t, alpha.st.UpsertPeer(t.Context(), store.Peer{Name: "silent", BaseURL: silent.URL, Enabled: true, PairedAt: time.Now().Unix()}))
 	moveMust(t, alpha.api.writePeerKey("silent", "silent-key"))
 
@@ -82,7 +91,7 @@ func TestProviderLoginTwoNodesStartAndSilentNode(t *testing.T) {
 	}()
 	time.Sleep(20 * time.Millisecond)
 	began := time.Now()
-	local := providerLoginAnswer(t, alpha.env, http.MethodGet, "/api/provider-logins/grok/home-1")
+	local := providerLoginCall(t, alpha.env, http.MethodGet, "/api/provider-logins/grok/home-1")
 	localTime := time.Since(began)
 	if local.State != "none" {
 		t.Fatalf("local state on alpha = %+v, want none", local)
@@ -99,7 +108,7 @@ func TestProviderLoginTwoNodesStartAndSilentNode(t *testing.T) {
 	}
 
 	began = time.Now()
-	poll = providerLoginAnswer(t, alpha.env, http.MethodGet, "/api/provider-logins/grok/home-1/poll?node=silent")
+	poll = providerLoginCall(t, alpha.env, http.MethodGet, "/api/provider-logins/grok/home-1/poll?node=silent")
 	pollTime := time.Since(began)
 	if poll.State != "not_answering" {
 		t.Fatalf("poll for the silent node = %+v, want not_answering", poll)
@@ -109,7 +118,7 @@ func TestProviderLoginTwoNodesStartAndSilentNode(t *testing.T) {
 	}
 
 	began = time.Now()
-	start = providerLoginAnswer(t, alpha.env, http.MethodPost, "/api/provider-logins/grok/home-1/start?node=silent")
+	start = providerLoginCall(t, alpha.env, http.MethodPost, "/api/provider-logins/grok/home-1/start?node=silent")
 	startTime := time.Since(began)
 	if start.State != "not_answering" {
 		t.Fatalf("start for the silent node = %+v, want not_answering", start)
