@@ -111,6 +111,13 @@ func (m *Termsvc) Capture(ctx context.Context, name string, history int) (string
 // half a second apart.
 const redrawWait = 700 * time.Millisecond
 
+// The size a session gets when it is drawn again and the terminal service does not know its size, as services from
+// before 2026-12-17 do not. It is large enough for a seat's whole screen; a window that opens sets its own size.
+const (
+	drawnCols = 160
+	drawnRows = 45
+)
+
 // Redraw makes the session one line smaller and gives it its size back. A full-screen program draws everything again
 // when its size changes, and only then.
 func (m *Termsvc) Redraw(ctx context.Context, name string) error {
@@ -122,13 +129,9 @@ func (m *Termsvc) Redraw(ctx context.Context, name string) error {
 		return err
 	}
 	defer c.Close()
-	all, err := c.ListInfo(ctx, name)
+	size, err := sizeOf(ctx, c, name)
 	if err != nil {
 		return m.translate(err)
-	}
-	size, ok := all[name]
-	if !ok || size.Rows < 2 {
-		return ErrNoSession
 	}
 	// It must get its size back, also when nobody waits any more.
 	ctx = context.WithoutCancel(ctx)
@@ -139,6 +142,25 @@ func (m *Termsvc) Redraw(ctx context.Context, name string) error {
 		time.Sleep(redrawWait)
 	}
 	return nil
+}
+
+// sizeOf is the session's size as the terminal service reports it, or the size for a service that reports none.
+func sizeOf(ctx context.Context, c *termsvcclient.Client, name string) (proto.SessionInfo, error) {
+	there, err := c.Has(ctx, name)
+	if err != nil {
+		return proto.SessionInfo{}, err
+	}
+	if !there {
+		return proto.SessionInfo{}, ErrNoSession
+	}
+	all, err := c.ListInfo(ctx, name)
+	if err != nil {
+		return proto.SessionInfo{}, err
+	}
+	if size := all[name]; size.Rows >= 2 {
+		return size, nil
+	}
+	return proto.SessionInfo{Cols: drawnCols, Rows: drawnRows}, nil
 }
 
 func (m *Termsvc) List(ctx context.Context, prefix string) ([]string, error) {

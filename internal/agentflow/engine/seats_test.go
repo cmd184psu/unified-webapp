@@ -118,8 +118,19 @@ func (f *fakeSeats) lastCall() runner.Request {
 	return f.calls[len(f.calls)-1]
 }
 
+// seatRunner is what runs the jobs of the test seats and looks after them.
+type seatRunner interface {
+	runner.Runner
+	SeatControl
+}
+
 // newSeatChain is newChainRun with a seat backend "fb" as the only worker.
 func newSeatChain(t *testing.T, seats *fakeSeats, families *model.Families) *chainRun {
+	t.Helper()
+	return newSeatChainOn(t, seats, families)
+}
+
+func newSeatChainOn(t *testing.T, seats seatRunner, families *model.Families) *chainRun {
 	t.Helper()
 	worker.SetPollIntervalForTest(20 * time.Millisecond)
 	t.Cleanup(func() { worker.SetPollIntervalForTest(5 * time.Second) })

@@ -131,8 +131,8 @@ func (e *Engine) noteRest(ctx context.Context, stage int64, outcome string) erro
 		}
 		_, err = e.deps.Store.RestModel(ctx, st.Backend, st.Model, "stalled", stallRestBase, stallRestMax, now)
 	case OutcomeInfraCrash:
-		if strings.Contains(st.RawOutput, modelMissingText) {
-			_, err = e.deps.Store.RestModel(ctx, st.Backend, st.Model, "model does not exist", stallRestBase, stallRestMax, now)
+		if why := e.crashRest(ctx, st); why != "" {
+			_, err = e.deps.Store.RestModel(ctx, st.Backend, st.Model, why, stallRestBase, stallRestMax, now)
 		}
 	default:
 		if !IsInfra(outcome) && outcome != OutcomeDiscarded {
@@ -143,6 +143,18 @@ func (e *Engine) noteRest(ctx context.Context, stage int64, outcome string) erro
 		e.deps.Kick()
 	}
 	return err
+}
+
+// crashRest is why a model rests after a crash, or "" when it need not. A model that does not exist crashes every time,
+// and so does a seat whose terminal is broken: without a rest it takes job after job and uses up what their tasks may fail.
+func (e *Engine) crashRest(ctx context.Context, st model.Stage) string {
+	if strings.Contains(st.RawOutput, modelMissingText) {
+		return "model does not exist"
+	}
+	if _, seat := e.seatType(ctx, st); seat {
+		return "its terminal failed a job"
+	}
+	return ""
 }
 
 // restingUntil is when the candidate's model or seat may take work again, or the
