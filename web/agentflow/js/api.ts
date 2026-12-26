@@ -387,6 +387,11 @@ export interface Health {
   same_family_review?: string[];
 }
 
+export interface GoCacheView {
+  path: string;
+  bytes: number;
+}
+
 export interface OpenCodeStatus {
   status: 'ok' | 'unavailable';
   version?: string;
@@ -1183,6 +1188,8 @@ export const api = {
     send('PATCH', `/api/seat-tasks/${id}`, { state }),
   /** deleteSeatTask removes one backlog task. */
   pruneStageHomes: (): Promise<{ pruned: number }> => send('POST', '/api/stages/prune', {}),
+  goCache: (o?: FetchOptions): Promise<GoCacheView> => get('/api/clean/go-cache', o),
+  clearGoCache: (): Promise<GoCacheView> => send('POST', '/api/clean/go-cache', {}),
   deleteSeatTask: (id: number): Promise<{ deleted: number }> =>
     send('DELETE', `/api/seat-tasks/${id}`),
   // Peer seats (R6): every call runs on the owning node through its paired key.

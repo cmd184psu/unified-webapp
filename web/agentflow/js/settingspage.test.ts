@@ -149,7 +149,7 @@ test('moving a project to another computer is checked first and confirmed as the
   eq(requests[0].request_id, requests[1].request_id);
 });
 
-test('the service part holds with a reason, restarts and takes a restart back, clears folders and asks opencode', async () => {
+test('the service part holds with a reason, restarts and takes a restart back and asks opencode', async () => {
   const asked: string[] = [];
   let state = 'idle';
   const calls = {
@@ -159,7 +159,6 @@ test('the service part holds with a reason, restarts and takes a restart back, c
     restartStatus: async () => ({ state, open_stages: 2, pid: 1, started: 0, plan: state === 'draining' ? { held: true } : undefined }),
     restartService: async (stop: boolean) => { asked.push(`restart ${stop}`); state = 'draining'; },
     cancelRestart: async () => { asked.push('stay'); state = 'idle'; },
-    pruneStageHomes: async () => { asked.push('clear'); return { pruned: 3 }; },
     opencodeVersion: async (again: boolean) => { asked.push(`opencode ${again}`); return { status: 'ok', version: '2.4.5' }; },
   };
   const panel = new ServicePanel(calls as unknown as ServiceCalls);
@@ -173,9 +172,8 @@ test('the service part holds with a reason, restarts and takes a restart back, c
   ok(!host.textContent.includes('Lift the hold'), 'once, and not as a hold too');
   await panel.press('service-stay');
   ok(!host.textContent.includes('about to restart'), 'and can be taken back');
-  await panel.press('service-clear');
   await panel.press('service-opencode');
-  eq(asked.filter((a) => a !== 'opencode false'), ['hold changing a cable', 'restart false', 'stay', 'clear', 'opencode true']);
+  eq(asked.filter((a) => a !== 'opencode false'), ['hold changing a cable', 'restart false', 'stay', 'opencode true']);
   eq(await panel.press('default'), false, 'other buttons belong to the page');
 });
 

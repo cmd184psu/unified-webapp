@@ -388,6 +388,7 @@ func (e *Engine) beginJob(ctx context.Context, id string, p store.Project, sp Jo
 			delete(e.jobs.cancelled, id)
 			delete(e.jobs.fromQueue, id)
 			e.jobs.mu.Unlock()
+			dropPrivateHomes(e.jobDir(id))
 			close(done)
 			// The next queued job starts as soon as this one ends.
 			e.jobTick(context.WithoutCancel(ctx))

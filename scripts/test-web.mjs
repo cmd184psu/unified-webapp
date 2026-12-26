@@ -90,6 +90,7 @@ const suites = [
   { name: "agentflow-activity", entry: "web/agentflow/js/activity.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-autosave", entry: "web/agentflow/js/autosave.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-settingspage", entry: "web/agentflow/js/settingspage.test.ts", runner: "esbuild-cjs" },
+  { name: "agentflow-cleanpanel", entry: "web/agentflow/js/cleanpanel.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-backends", entry: "web/agentflow/js/backends.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-configfile", entry: "web/agentflow/js/configfile.test.ts", runner: "esbuild-cjs" },
   { name: "agentflow-current", entry: "web/agentflow/js/current.test.ts", runner: "esbuild-cjs" },

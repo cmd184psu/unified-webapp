@@ -76,7 +76,7 @@ func (e *Engine) maintainStageHomePressure(ctx context.Context) {
 		before := s.free
 		s.lastBatch, s.batchRelevant = 0, true
 		for needed && ctx.Err() == nil {
-			n, inspected, err := e.pruneStageHomeBatch(ctx, e.removableBefore(ctx, e.deps.Clock()).UnixMilli(), "pressure", func() (bool, error) {
+			n, inspected, err := e.pruneStageHomeBatch(ctx, e.deps.Clock().UnixMilli(), "pressure", func() (bool, error) {
 				var err error
 				needed, err = probe()
 				return needed, err

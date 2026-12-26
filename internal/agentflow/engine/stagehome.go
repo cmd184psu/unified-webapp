@@ -201,7 +201,7 @@ func (e *Engine) PruneExpiredStageHomes(ctx context.Context, force bool) (int, e
 	if err != nil {
 		return 0, err
 	}
-	cutoff := e.removableBefore(ctx, e.deps.Clock().Add(-time.Duration(keepDays)*24*time.Hour))
+	cutoff := e.deps.Clock().Add(-time.Duration(keepDays) * 24 * time.Hour)
 	n, _, err := e.pruneStageHomeBatch(ctx, cutoff.UnixMilli(), "age", nil)
 	return n, err
 }
@@ -313,9 +313,6 @@ func (e *Engine) pruneStageHomeBatch(ctx context.Context, cutoff int64, reason s
 				}
 			}
 			p := filepath.Join(e.deps.DataDir, "stages", name)
-			if info, err := os.Lstat(p); err != nil || e.debugHolds(ctx, info.ModTime().UnixMilli()) {
-				continue
-			}
 			sid := stageID
 			guard := func(context.Context) bool {
 				clean := filepath.Clean(p)
@@ -426,9 +423,7 @@ func (e *Engine) pruneAfterStage(ctx context.Context, stage int64) {
 	if err != nil || set.StageHomeKeepDays != 0 {
 		return
 	}
-	if !set.DebugMode {
-		_ = e.PruneStageHome(ctx, stage)
-	}
+	_ = e.PruneStageHome(ctx, stage)
 	// A stage's home is only reclaimable once its whole attempt has passed, so
 	// earlier stages of an attempt are skipped when they finish. Sweep what has
 	// become eligible since (a bounded batch).

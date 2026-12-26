@@ -82,7 +82,7 @@ var fixedSettings = []SettingInfo{
 	{stageHomePressureKey, groupMac, "Make room when the disk fills up", "Old work folders go earlier when space is short.", KindSwitch, "on", nil},
 	{newProjectBranchKey, groupMac, "Branch for finished work", "The finished work of a new project goes into this branch. AF makes it when it is missing. Merging it into main stays with you.", KindText, defaultNewProjectBranch, nil},
 	{"cleanup_after_merge", groupMac, "Tidy up after a build", "A finished build's branches, work folders and records are removed once it is merged.", KindSwitch, "on", nil},
-	{debugModeKey, groupMac, "Keep everything, to look for a fault", "Finished work is kept for the days set below instead of being cleaned up at once.", KindSwitch, "off", nil},
+	{debugModeKey, groupMac, "Keep everything, to look for a fault", "Records and work folders of finished work are kept for the days set below. Private home folders are not.", KindSwitch, "off", nil},
 	{debugKeepDaysKey, groupMac, "Days it keeps them", "After this many days they are cleaned up as usual.", KindNumber, defaultDebugKeepDays, nil},
 	{"browse_roots", groupMac, "Folders AF may browse", "The folder picker shows these and what is in them.", KindFolders, `["/"]`, nil},
 	{copiesFolderKey, groupMac, "Folder for projects of other nodes", "When this computer builds for another node, it keeps a copy of the project here.", KindText, defaultCopiesFolder, nil},

@@ -22,6 +22,8 @@ func (a *API) registerEvents(mux muxer) {
 
 func (a *API) registerStageHome(mux muxer) {
 	mux.HandleFunc("POST /api/stages/prune", a.pruneStageHomes)
+	mux.HandleFunc("GET /api/clean/go-cache", a.getGoCache)
+	mux.HandleFunc("POST /api/clean/go-cache", a.clearGoCache)
 }
 
 func (a *API) pruneStageHomes(w http.ResponseWriter, r *http.Request) {

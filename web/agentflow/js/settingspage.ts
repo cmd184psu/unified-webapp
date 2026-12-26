@@ -4,6 +4,7 @@
 import { createToggle, showToast } from '@shared';
 import { ApiError } from './api.js';
 import { pageHead, symbolButton } from './bits.js';
+import { CleanPanel } from './cleanpanel.js';
 import { pickDirectory } from './dirpicker.js';
 import { h, replace } from './dom.js';
 import { LimitsPanel } from './limitspanel.js';
@@ -19,6 +20,7 @@ export class SettingsPage extends Page {
   private readonly limits = new LimitsPanel();
   private readonly peers = new PeersPanel();
   private readonly service = new ServicePanel();
+  private readonly clean = new CleanPanel();
   private readonly wrong = new Map<string, string>();
   protected readonly hears = ['click', 'input', 'change'];
 
@@ -39,7 +41,7 @@ export class SettingsPage extends Page {
     const search = h('input', { class: 'ui-modal-input settings-search', attrs: { type: 'search', placeholder: 'Find a setting', 'aria-label': 'Find a setting', 'data-keep': searchField, value: this.typedIn(searchField) } });
     const groups = h('div', {});
     for (const name of groupsOf(this.settings)) groups.appendChild(this.group(name));
-    replace(host, pageHead('All settings'), search, this.limits.host, groups, this.service.host, this.peers.host);
+    replace(host, pageHead('All settings'), search, this.limits.host, groups, this.clean.host, this.service.host, this.peers.host);
     void this.peers.load();
     void this.loadService();
     this.filter();
@@ -47,12 +49,12 @@ export class SettingsPage extends Page {
 
   /** loadService fills the part about the service. It comes later than the settings, so the search is made again. */
   private async loadService(): Promise<void> {
-    await this.service.load();
+    await Promise.all([this.service.load(), this.clean.load()]);
     this.filter();
   }
 
   protected async press(action: string, el: HTMLElement): Promise<void> {
-    if (await this.service.press(action)) return this.filter();
+    if (await this.service.press(action) || await this.clean.press(action)) return this.filter();
     const setting = this.named(el.getAttribute('data-setting') ?? '');
     if (!setting) return;
     if (action === 'default') return this.save(setting.key, setting.default);

@@ -169,7 +169,7 @@ func TestDiskPressureContinuesPastMissingHomes(t *testing.T) {
 	}
 }
 
-// Debug mode keeps every work folder, and still says that the disk is full.
+// A full disk is announced in debug mode too, and private homes make room as usual.
 func TestDebugModeStillAnnouncesAFullDisk(t *testing.T) {
 	h := newStageHomeHarness(t)
 	ctx := context.Background()
@@ -184,7 +184,7 @@ func TestDebugModeStillAnnouncesAFullDisk(t *testing.T) {
 	if items := h.eng.diskLowAttention(); len(items) != 1 || !strings.Contains(items[0].Message, "starts nothing new") {
 		t.Errorf("attention = %+v", items)
 	}
-	if _, err := os.Stat(kept); err != nil {
-		t.Errorf("debug mode removed a work folder: %v", err)
+	if _, err := os.Stat(kept); !os.IsNotExist(err) {
+		t.Errorf("a private home was not used to make room: %v", err)
 	}
 }

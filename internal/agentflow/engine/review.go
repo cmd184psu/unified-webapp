@@ -33,6 +33,7 @@ func (e *Engine) RunReview(ctx context.Context, id int64) (model.Review, error) 
 	if rev.State != "queued" && rev.State != "dry" {
 		return rev, fmt.Errorf("review %d is %s: %w", id, rev.State, store.ErrConflict)
 	}
+	defer dropPrivateHomes(filepath.Join(e.deps.DataDir, "reviews", strconv.FormatInt(id, 10)))
 	running := "running"
 	if rev, err = e.deps.Store.UpdateReview(ctx, id, store.ReviewPatch{State: &running}); err != nil {
 		return rev, err
