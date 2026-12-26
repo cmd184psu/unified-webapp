@@ -178,7 +178,7 @@ export const STATE_LABELS: Record<State, string> = {
   blocked: "Blocked",
   in_review: "In Review",
   completed: "Completed",
-  canceled: "",
+  canceled: "Canceled",
 };
 
 export const STATE_COLORS: Record<State, string> = {
@@ -188,7 +188,7 @@ export const STATE_COLORS: Record<State, string> = {
   blocked: "#eb5757",
   in_review: "#5e6ad2",
   completed: "#5cb85c",
-  canceled: "",
+  canceled: "#9e9e9e",
 };
 
 export const PRIORITY_LABELS = ["No priority", "Low", "Medium", "High", "Urgent"];
