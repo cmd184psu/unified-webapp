@@ -258,8 +258,41 @@ func (s *Store) CreateTag(name, color string) (*models.Tag, error) {
 }
 
 func (s *Store) DeleteTag(id string, actorID string) error {
-	_, err := s.db.Exec(`DELETE FROM tags WHERE id=?`, id)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin delete tag: %w", err)
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT issue_id FROM issue_tags WHERE tag_id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("list issues for tag: %w", err)
+	}
+	var issueIDs []string
+	for rows.Next() {
+		var issueID string
+		if err := rows.Scan(&issueID); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan issue id for tag: %w", err)
+		}
+		issueIDs = append(issueIDs, issueID)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("read issue ids for tag: %w", err)
+	}
+	rows.Close()
+	for _, issueID := range issueIDs {
+		if err := insertIssueEvent(tx, issueID, models.EventTagRemove, id, "", actorID, false); err != nil {
+			return fmt.Errorf("record tag remove for issue %s: %w", issueID, err)
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM tags WHERE id = ?`, id); err != nil {
+		return fmt.Errorf("delete tag: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit delete tag: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) tagsForIssue(issueID string) ([]models.Tag, error) {
