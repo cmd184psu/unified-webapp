@@ -62,6 +62,8 @@ const suites = [
   { name: "issuetracker-api", entry: "web/issuetracker/src/api.test.ts", runner: "esbuild-cjs" },
   { name: "issuetracker-projects", entry: "web/issuetracker/src/pages/ProjectsPage.test.tsx", runner: "esbuild-cjs" },
   { name: "issuetracker-board", entry: "web/issuetracker/src/pages/BoardPage.test.tsx", runner: "esbuild-cjs" },
+  { name: "issuetracker-burndown", entry: "web/issuetracker/src/burndownChart.test.ts", runner: "esbuild-cjs" },
+  { name: "issuetracker-burndownpage", entry: "web/issuetracker/src/pages/BurndownPage.test.tsx", runner: "esbuild-cjs" },
   { name: "shared-patchlist", entry: "web/shared/ts/patchlist.test.ts", runner: "esbuild-cjs" },
   { name: "shared-queuepanel", entry: "web/shared/ts/queuepanel.test.ts", runner: "esbuild-cjs" },
   { name: "shared-filepicker", entry: "web/shared/ts/filepicker.test.ts", runner: "esbuild-cjs" },

@@ -10,6 +10,7 @@ import { EpicsPage } from "./pages/EpicsPage";
 import { EpicDetailPage } from "./pages/EpicDetailPage";
 import { TagsPage } from "./pages/TagsPage";
 import { ProjectsPage } from "./pages/ProjectsPage";
+import { BurndownPage } from "./pages/BurndownPage";
 import { ApiPage } from "./pages/ApiPage";
 
 function Nav() {
@@ -25,6 +26,7 @@ function Nav() {
       : []),
     { to: "/stories", icon: "🗂", label: "Stories" },
     { to: "/epics", icon: "📚", label: "Epics" },
+    { to: "/burndown", icon: "📉", label: "Burn down" },
   ];
   const settings = [
     { to: "/projects", icon: "📁", label: "Projects" },
@@ -86,6 +88,7 @@ export default function App() {
             <Route path="/epics" element={<EpicsPage />} />
             <Route path="/epics/:id" element={<EpicDetailPage />} />
             <Route path="/projects" element={<ProjectsPage />} />
+            <Route path="/burndown" element={<BurndownPage />} />
             <Route path="/tags" element={<TagsPage />} />
             <Route path="/api" element={<ApiPage />} />
             <Route path="*" element={<Navigate to="/issues" replace />} />
