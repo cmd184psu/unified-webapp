@@ -302,6 +302,8 @@ export interface HomesView {
   providers?: Provider[];
   terminals: HomeSeat[];
   checks: NodeCheck[];
+  /** Nodes whose provider sign-in lines the page shows: this node first, then paired nodes. */
+  nodes?: string[];
 }
 
 export interface SignIn {
@@ -387,6 +389,16 @@ export interface ComputerView {
   limits: ComputerLimit[];
   /** Which limit keeps AF from starting something now, empty when none does. */
   busy: string;
+}
+
+export type ProviderProgram = 'grok' | 'codex';
+
+export interface ProviderLogin {
+  state: 'waiting' | 'signed_in' | 'failed' | 'none' | 'not_answering';
+  url?: string;
+  code?: string;
+  email?: string;
+  reason?: string;
 }
 
 export const workApi = {
@@ -490,5 +502,14 @@ export const workApi = {
   },
   agree(project: string, effort: number): Promise<unknown> {
     return apiFetch(`${effortPath(project, effort)}/frd/approve`, { method: 'POST' });
+  },
+  providerState(program: ProviderProgram, home: string, node: string): Promise<ProviderLogin> {
+    return apiFetch(`/api/provider-logins/${encodeURIComponent(program)}/${encodeURIComponent(home)}?node=${encodeURIComponent(node)}`, { quiet: true });
+  },
+  providerStart(program: ProviderProgram, home: string, node: string): Promise<ProviderLogin> {
+    return apiFetch(`/api/provider-logins/${encodeURIComponent(program)}/${encodeURIComponent(home)}/start?node=${encodeURIComponent(node)}`, { method: 'POST', body: {}, quiet: true });
+  },
+  providerPoll(program: ProviderProgram, home: string, node: string): Promise<ProviderLogin> {
+    return apiFetch(`/api/provider-logins/${encodeURIComponent(program)}/${encodeURIComponent(home)}/poll?node=${encodeURIComponent(node)}`, { quiet: true });
   },
 };

@@ -8,6 +8,7 @@ import { icon } from './icons.js';
 import { OpeningLines } from './openinglines.js';
 import { Page } from './page.js';
 import { SignInDialog } from './signin.js';
+import { ProviderAccounts } from './provideraccounts.js';
 import { openWorker } from './watch.js';
 import { workApi, type Home, type HomeSeat, type HomesView, type NodeCheck, type Provider, type SeatJob } from './workapi.js';
 
@@ -15,6 +16,11 @@ const ROLE_WORD: Record<string, string> = { worker: 'Writing', planner: 'Plannin
 
 export class SeatsPage extends Page {
   private view: HomesView = { homes: [], terminals: [], checks: [] };
+  private providerAccounts: ProviderAccounts | null = null;
+
+  dispose(): void {
+    super.dispose();
+  }
 
   protected async load(): Promise<unknown> {
     this.view = await workApi.homes();

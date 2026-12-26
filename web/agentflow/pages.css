@@ -146,3 +146,4 @@
 .setting textarea { font-family: var(--font-mono); font-size: .85rem; }
 @media (max-width: 700px) { .setting { grid-template-columns: minmax(0, 1fr); } }
 .job-buttons { display: flex; gap: var(--space-1); }
+/* new provider accounts classes: .provider-accounts .provider-accounts-section .provider-account .provider-node-line .provider-node-name .provider-address .provider-code .provider-status */
