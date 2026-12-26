@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,4 +60,29 @@ func TestQueueEngagedWorkingSeatIsLeftAlone(t *testing.T) {
 	}
 	cancel()
 	get(t, ch)
+}
+
+// A seat whose screen shows nothing at all is given up like an idle one, not held until the job's deadline.
+func TestQueueBlankSeatIsCancelled(t *testing.T) {
+	a, fm, queue := queueSeat(t, "blank")
+	if err := fm.SendText(context.Background(), ownerSession, "blankscreen"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fm.SendKeys(context.Background(), ownerSession, "Enter"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "an empty screen", func() bool {
+		screen, err := fm.Capture(context.Background(), ownerSession, 200)
+		return err == nil && strings.TrimSpace(screen) == ""
+	})
+	a.Profiles = engagedProfiles(queue)
+	events := &eventList{}
+	req := queueReq(t, "worker")
+	req.OnEvent = func(e runner.Event) { events.add(e.Type) }
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	o := get(t, runAsync(a, ctx, req))
+	if ctx.Err() != nil || !errors.Is(o.err, ErrGaveUp) || !o.res.Incomplete {
+		t.Fatalf("want the seat cancelled for re-picking, got %+v, %v", o.res, o.err)
+	}
 }

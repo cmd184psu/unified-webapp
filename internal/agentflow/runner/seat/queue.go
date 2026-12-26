@@ -696,6 +696,8 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			// Report the seat's screen state on every poll, with how long it has
 			// been in that state, so the stage line and event stream reflect it.
 			screenState := ReadScreenState(prof, screen)
+			// A screen that shows nothing at all is a terminal that stopped: it is given up like an idle one.
+			still := screenState == ScreenStateIdle || strings.TrimSpace(screen) == ""
 			noResult := true
 			if _, err := os.Stat(st.Result); err == nil {
 				noResult = false
@@ -907,7 +909,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				// still for the idle limit is cancelled and re-picked, like one that never reacted.
 				// Never while it reads working, has a question open or shows a halt.
 				if st.Engaged && !questionOpen && st.Nudges >= maxNudges &&
-					screenState == ScreenStateIdle && noResult && limit > 0 &&
+					still && noResult && limit > 0 &&
 					a.now().Sub(lastChange) >= limit {
 					_ = resetToIdle(ctx, m, st.Session, prof, true)
 					st.Cancelled = true
@@ -942,7 +944,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			if st.Nudges >= maxNudges {
 				// After the profile's idle limit with no result, cancel and re-pick
 				// the stage and reset the seat instead of leaving it blocked.
-				if screenState == ScreenStateIdle && noResult && limit > 0 && a.now().Sub(lastChange) >= limit {
+				if still && noResult && limit > 0 && a.now().Sub(lastChange) >= limit {
 					_ = resetToIdle(ctx, m, st.Session, prof, true)
 					st.Cancelled = true
 					_ = writeQueueState(req.StageDir, st)

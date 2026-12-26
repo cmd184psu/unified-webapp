@@ -12,6 +12,7 @@ resend=0
 if [ "$QSEAT_MODE" = halt ]; then
   echo "Your paid session is in use elsewhere. Take over to move it here"
 fi
+# blank: told "blankscreen" it empties the screen, then ignores everything, as a terminal that stopped drawing.
 echo "owner seat idle"
 dead=0; died=0
 task=""
@@ -42,6 +43,7 @@ while read -r line; do
     esac
   fi
   [ -z "$line" ] && continue
+  if [ "$QSEAT_MODE" = blank ]; then [ "$line" = blankscreen ] && printf '\f'; continue; fi
   if [ "$QSEAT_MODE" = refused ]; then
     # refused: the first nudge gets an error but the session lives on; it ignores everything until it is
     # told to continue, then carries on with the job it already has (no /new, no new nudge needed).
