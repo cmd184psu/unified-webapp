@@ -24,16 +24,21 @@ type IssueFilter struct {
 const issueSelect = `
 SELECT i.id, i.team_id, t.key, i.story_id, i.number, i.title, i.description,
        i.kind, i.state, i.priority, i.assignee_id, i.reporter_id, i.sort_order,
-       i.created_at, i.updated_at
+       i.created_at, i.updated_at,
+       CASE WHEN i.state = 'completed' THEN (SELECT e.at FROM issue_events e WHERE e.issue_id = i.id AND e.kind = 'state' AND e.to_value = 'completed' ORDER BY e.at DESC, e.rowid DESC LIMIT 1) ELSE '' END,
+       CASE WHEN i.state = 'canceled' THEN (SELECT e.at FROM issue_events e WHERE e.issue_id = i.id AND e.kind = 'state' AND e.to_value = 'canceled' ORDER BY e.at DESC, e.rowid DESC LIMIT 1) ELSE '' END
 FROM issues i JOIN teams t ON t.id = i.team_id`
 
 func (s *Store) scanIssue(rows *sql.Rows) (*models.Issue, error) {
 	var i models.Issue
+	var completedAt, canceledAt sql.NullString
 	if err := rows.Scan(&i.ID, &i.TeamID, &i.TeamKey, &i.StoryID, &i.Number, &i.Title,
 		&i.Description, &i.Kind, &i.State, &i.Priority, &i.AssigneeID, &i.ReporterID,
-		&i.SortOrder, &i.CreatedAt, &i.UpdatedAt); err != nil {
+		&i.SortOrder, &i.CreatedAt, &i.UpdatedAt, &completedAt, &canceledAt); err != nil {
 		return nil, err
 	}
+	i.CompletedAt = completedAt.String
+	i.CanceledAt = canceledAt.String
 	i.Identifier = identifier(i.TeamKey, i.Number)
 	return &i, nil
 }
@@ -179,6 +184,7 @@ func (s *Store) GetIssueByIdentifier(ident string) (*models.Issue, error) {
 }
 
 // IssueInput carries create/update fields. Pointers distinguish "unset".
+// ActorID names who made the request; empty means no request actor.
 type IssueInput struct {
 	TeamID      *string
 	StoryID     *string // empty string clears
@@ -191,6 +197,7 @@ type IssueInput struct {
 	ReporterID  *string
 	SortOrder   *float64
 	TagIDs      *[]string
+	ActorID     string
 }
 
 func (s *Store) CreateIssue(in IssueInput) (*models.Issue, error) {
@@ -235,10 +242,60 @@ func (s *Store) CreateIssue(in IssueInput) (*models.Issue, error) {
 			return nil, err
 		}
 	}
+	if err := recordIssueCreated(tx, id, state, prio, in); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return s.GetIssue(id)
+}
+
+func recordIssueCreated(tx *sql.Tx, id, state string, prio int, in IssueInput) error {
+	if err := insertIssueEvent(tx, id, models.EventCreated, "", "", in.ActorID, false); err != nil {
+		return err
+	}
+	if err := insertIssueEvent(tx, id, models.EventState, "", state, in.ActorID, false); err != nil {
+		return err
+	}
+	if err := insertIssueEvent(tx, id, models.EventPriority, "", strconv.Itoa(prio), in.ActorID, false); err != nil {
+		return err
+	}
+	if in.StoryID != nil && *in.StoryID != "" {
+		if err := insertIssueEvent(tx, id, models.EventStory, "", *in.StoryID, in.ActorID, false); err != nil {
+			return err
+		}
+	}
+	if in.TagIDs == nil {
+		return nil
+	}
+	for _, tagID := range distinctTagIDs(*in.TagIDs) {
+		if err := insertIssueEvent(tx, id, models.EventTagAdd, "", tagID, in.ActorID, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// distinctTagIDs drops empty and repeated tag ids, keeping their order.
+func distinctTagIDs(tagIDs []string) []string {
+	out := []string{}
+	for _, tagID := range tagIDs {
+		if tagID == "" || containsString(out, tagID) {
+			continue
+		}
+		out = append(out, tagID)
+	}
+	return out
+}
+
+func containsString(list []string, want string) bool {
+	for _, s := range list {
+		if s == want {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Store) UpdateIssue(id string, in IssueInput) (*models.Issue, error) {
@@ -286,6 +343,10 @@ func (s *Store) UpdateIssue(id string, in IssueInput) (*models.Issue, error) {
 		sets = append(sets, "story_id=?")
 		args = append(args, nullStr(in.StoryID))
 	}
+	snap, err := loadIssueSnapshot(tx, id)
+	if err != nil {
+		return nil, err
+	}
 	sets = append(sets, "updated_at=datetime('now')")
 	args = append(args, id)
 	if _, err := tx.Exec("UPDATE issues SET "+strings.Join(sets, ", ")+" WHERE id=?", args...); err != nil {
@@ -296,10 +357,86 @@ func (s *Store) UpdateIssue(id string, in IssueInput) (*models.Issue, error) {
 			return nil, err
 		}
 	}
+	if err := recordIssueUpdated(tx, id, snap, in); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return s.GetIssue(id)
+}
+
+// issueSnapshot is the part of an issue that update history compares against.
+type issueSnapshot struct {
+	state    string
+	priority int
+	storyID  string
+	tagIDs   []string
+}
+
+// loadIssueSnapshot reads the current issue values on tx.
+func loadIssueSnapshot(tx *sql.Tx, id string) (issueSnapshot, error) {
+	var snap issueSnapshot
+	var storyID sql.NullString
+	err := tx.QueryRow(`SELECT state, priority, story_id FROM issues WHERE id=?`, id).
+		Scan(&snap.state, &snap.priority, &storyID)
+	if err != nil {
+		return snap, fmt.Errorf("load issue %s: %w", id, err)
+	}
+	snap.storyID = storyID.String
+	rows, err := tx.Query(`SELECT tag_id FROM issue_tags WHERE issue_id=?`, id)
+	if err != nil {
+		return snap, fmt.Errorf("load issue tags: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var tagID string
+		if err := rows.Scan(&tagID); err != nil {
+			return snap, err
+		}
+		snap.tagIDs = append(snap.tagIDs, tagID)
+	}
+	if err := rows.Err(); err != nil {
+		return snap, err
+	}
+	return snap, nil
+}
+
+func recordIssueUpdated(tx *sql.Tx, id string, snap issueSnapshot, in IssueInput) error {
+	if in.State != nil && *in.State != snap.state {
+		if err := insertIssueEvent(tx, id, models.EventState, snap.state, *in.State, in.ActorID, false); err != nil {
+			return err
+		}
+	}
+	if in.Priority != nil && *in.Priority != snap.priority {
+		if err := insertIssueEvent(tx, id, models.EventPriority, strconv.Itoa(snap.priority), strconv.Itoa(*in.Priority), in.ActorID, false); err != nil {
+			return err
+		}
+	}
+	if in.StoryID != nil && *in.StoryID != snap.storyID {
+		if err := insertIssueEvent(tx, id, models.EventStory, snap.storyID, *in.StoryID, in.ActorID, false); err != nil {
+			return err
+		}
+	}
+	if in.TagIDs == nil {
+		return nil
+	}
+	next := distinctTagIDs(*in.TagIDs)
+	for _, tagID := range snap.tagIDs {
+		if !containsString(next, tagID) {
+			if err := insertIssueEvent(tx, id, models.EventTagRemove, tagID, "", in.ActorID, false); err != nil {
+				return err
+			}
+		}
+	}
+	for _, tagID := range next {
+		if !containsString(snap.tagIDs, tagID) {
+			if err := insertIssueEvent(tx, id, models.EventTagAdd, "", tagID, in.ActorID, false); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Store) DeleteIssue(id string) error {
