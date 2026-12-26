@@ -129,7 +129,11 @@ func (a *API) createTag(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) deleteTag(w http.ResponseWriter, r *http.Request) {
-	if err := a.Store.DeleteTag(r.PathValue("id"), ""); err != nil {
+	actorID := ""
+	if u := a.currentUser(r); u != nil {
+		actorID = u.ID
+	}
+	if err := a.Store.DeleteTag(r.PathValue("id"), actorID); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -236,10 +240,12 @@ func (a *API) createIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	// The reporter is always the resolved actor; clients cannot set it.
 	b.ReporterID = nil
+	in := b.toInput()
 	if u := a.currentUser(r); u != nil {
-		b.ReporterID = &u.ID
+		in.ReporterID = &u.ID
+		in.ActorID = u.ID
 	}
-	i, err := a.Store.CreateIssue(b.toInput())
+	i, err := a.Store.CreateIssue(in)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -255,7 +261,11 @@ func (a *API) updateIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	// Reporter is immutable once an issue is created.
 	b.ReporterID = nil
-	i, err := a.Store.UpdateIssue(r.PathValue("id"), b.toInput())
+	in := b.toInput()
+	if u := a.currentUser(r); u != nil {
+		in.ActorID = u.ID
+	}
+	i, err := a.Store.UpdateIssue(r.PathValue("id"), in)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -365,7 +375,11 @@ func (a *API) updateStory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) deleteStory(w http.ResponseWriter, r *http.Request) {
-	if err := a.Store.DeleteStory(r.PathValue("id"), ""); err != nil {
+	actorID := ""
+	if u := a.currentUser(r); u != nil {
+		actorID = u.ID
+	}
+	if err := a.Store.DeleteStory(r.PathValue("id"), actorID); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
