@@ -3,7 +3,14 @@
 // counts: null; the geometry breaks the count lines there and keeps the ideal line.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chartGeometry, CHART_PADDING, CHART_WIDTH, CHART_HEIGHT, scalePosition } from "./burndownChart";
+import {
+  chartGeometry,
+  CHART_PADDING,
+  CHART_WIDTH,
+  CHART_HEIGHT,
+  DATE_TICK_MIN_GAP,
+  scalePosition,
+} from "./burndownChart";
 import type { BurnDownPoint } from "./types";
 
 const days: BurnDownPoint[] = [
@@ -86,4 +93,41 @@ test("chart geometry covers scales, gaps, null ideal, one day, all zero and unse
   ];
   const gapGeometry = chartGeometry(gap);
   assert.deepEqual(gapGeometry.lines[0].segments.map((s) => s.map((p) => p.index)), [[0], [2]]);
+});
+
+test("axis ticks cover one day, all zero and many days", () => {
+  // One day: a single date tick at the day centre and integer y ticks from zero to max.
+  const oneDay = chartGeometry([{ date: "2026-01-05", counts: { open: 3 }, ideal: null }]);
+  assert.deepEqual(oneDay.dateTicks, [
+    { label: "2026-01-05", position: (oneDay.plot.left + oneDay.plot.right) / 2 },
+  ]);
+  assert.deepEqual(oneDay.yTicks.map((t) => t.label), ["0", "1", "2", "3"]);
+  assert.equal(oneDay.yTicks[0].position, oneDay.plot.bottom);
+  assert.equal(oneDay.yTicks[3].position, oneDay.plot.top);
+
+  // All zero: the one-unit scale still labels zero and one as integers.
+  const allZero = chartGeometry([{ date: "2026-01-05", counts: { open: 0 }, ideal: 0 }]);
+  assert.deepEqual(allZero.yTicks.map((t) => t.label), ["0", "1"]);
+  assert.equal(allZero.yTicks[0].position, allZero.plot.bottom);
+  assert.equal(allZero.yTicks[1].position, allZero.plot.top);
+  assert.equal(allZero.dateTicks.length, 1);
+
+  // Many days: date ticks thin out so labels keep the minimum gap, first and last included.
+  const many: BurnDownPoint[] = [];
+  for (let day = 0; day < 30; day++) {
+    many.push({ date: `2026-02-${String(day + 1).padStart(2, "0")}`, counts: { open: 100 - day }, ideal: 100 - day });
+  }
+  const long = chartGeometry(many);
+  assert.ok(long.dateTicks.length < many.length, "date ticks are thinned");
+  assert.equal(long.dateTicks[0].label, many[0].date);
+  assert.equal(long.dateTicks[long.dateTicks.length - 1].label, many[many.length - 1].date);
+  for (let i = 1; i < long.dateTicks.length; i++) {
+    assert.ok(
+      long.dateTicks[i].position - long.dateTicks[i - 1].position >= DATE_TICK_MIN_GAP,
+      "date tick labels keep their minimum gap"
+    );
+  }
+  assert.deepEqual(long.yTicks.map((t) => t.label), ["0", "20", "40", "60", "80", "100"]);
+  assert.equal(long.yTicks[0].position, long.plot.bottom);
+  assert.equal(long.yTicks[long.yTicks.length - 1].position, long.plot.top);
 });
