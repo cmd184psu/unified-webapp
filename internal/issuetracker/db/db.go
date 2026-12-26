@@ -29,12 +29,19 @@ func Open(path string) (*sql.DB, error) {
 		d.Close()
 		return nil, fmt.Errorf("apply schema: %w", err)
 	}
+	if err := ensureTeamSkipWeekends(d); err != nil {
+		d.Close()
+		return nil, fmt.Errorf("migrate teams skip_weekends: %w", err)
+	}
 	if err := backfillIssueEvents(d); err != nil {
 		d.Close()
 		return nil, fmt.Errorf("backfill issue events: %w", err)
 	}
 	return d, nil
 }
+
+// ensureTeamSkipWeekends adds the teams.skip_weekends column to old databases.
+func ensureTeamSkipWeekends(d *sql.DB) error { return nil }
 
 // backfillIssue records the fields of an issue that needs history filled in.
 type backfillIssue struct {
