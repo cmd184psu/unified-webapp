@@ -40,7 +40,7 @@ func TestUndo_RestoredWorkIsShownToTheReviewerAndMerged(t *testing.T) {
 }
 
 func TestUndo_LongChangeIsNamedNotShown(t *testing.T) {
-	short := "diff --git a/README b/README\n--- a/README\n+++ b/README\n@@ -1 +1 @@\n-wrong\n+readme"
+	short := "diff --git a/README b/README\n--- a/README\n+++ b/README\n@@ -1 +1 @@\n-wrong\n+readme\n"
 	if got := undoSection(short, "abc", nil); !strings.Contains(got, "(branch commit abc)") || !strings.Contains(got, "+readme\n```") {
 		t.Errorf("short undo section = %q", got)
 	}

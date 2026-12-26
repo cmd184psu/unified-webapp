@@ -93,9 +93,6 @@ func undoSection(diff, undone string, files []string) string {
 	if len(diff) > reviewTotalCap {
 		return "\n\n## What changed\n\nThis attempt undid the changes that earlier attempts of this task committed: the change is too long to show here, `git diff " + undone + "` prints it.\n"
 	}
-	if !strings.HasSuffix(diff, "\n") {
-		diff += "\n"
-	}
 	return "\n\n## What changed\n\nThis attempt undid the changes that earlier attempts of this task committed (branch commit " + undone + "). These are the lines it put back:\n\n```diff\n" + diff + "```\n\nNothing else changed.\n"
 }
 
