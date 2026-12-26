@@ -94,20 +94,25 @@ export const api = {
   whoami: () => req<Whoami>("/api/auth/whoami"),
 
   listBurnDownCharts: (): Promise<BurnDownChart[]> =>
-    Promise.reject(new Error("not implemented")),
+    req<BurnDownChart[]>("/api/burndown/charts"),
   createBurnDownChart: (body: Partial<BurnDownChart>): Promise<BurnDownChart> =>
-    Promise.reject(new Error("not implemented")),
+    req<BurnDownChart>("/api/burndown/charts", "POST", body),
   updateBurnDownChart: (
     id: number,
     body: Partial<BurnDownChart>
-  ): Promise<BurnDownChart> => Promise.reject(new Error("not implemented")),
+  ): Promise<BurnDownChart> =>
+    req<BurnDownChart>(`/api/burndown/charts/${id}`, "PUT", body),
   deleteBurnDownChart: (id: number): Promise<void> =>
-    Promise.reject(new Error("not implemented")),
+    req<void>(`/api/burndown/charts/${id}`, "DELETE"),
   getBurnDown: (
     chartId: number,
     asof?: string
-  ): Promise<BurnDownDayResult> =>
-    Promise.reject(new Error("not implemented")),
+  ): Promise<BurnDownDayResult> => {
+    const p = new URLSearchParams();
+    p.set("chart", String(chartId));
+    if (asof !== undefined && asof !== "") p.set("asof", asof);
+    return req<BurnDownDayResult>(`/api/burndown?${p.toString()}`);
+  },
   getBurnDownDays: (chartId: number): Promise<BurnDownPoint[]> =>
-    Promise.reject(new Error("not implemented")),
+    req<BurnDownPoint[]>("/api/burndown/days?chart=" + chartId),
 };
