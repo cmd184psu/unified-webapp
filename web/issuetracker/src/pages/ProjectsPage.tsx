@@ -50,6 +50,7 @@ export function ProjectsPage() {
   const [color, setColor] = useState(PALETTE[5]);
   const [error, setError] = useState("");
   const [editId, setEditId] = useState<string | null>(null);
+  const [skipErrors, setSkipErrors] = useState<Record<string, string>>({});
 
   const add = async () => {
     setError("");
@@ -64,6 +65,20 @@ export function ProjectsPage() {
       await reloadTeams();
     } catch (e) {
       setError(String(e));
+    }
+  };
+
+  const setSkipWeekends = async (t: Team, skipWeekends: boolean) => {
+    setSkipErrors((cur) => {
+      const next = { ...cur };
+      delete next[t.id];
+      return next;
+    });
+    try {
+      await api.updateTeam(t.id, { skipWeekends });
+      await reloadTeams();
+    } catch (e) {
+      setSkipErrors((cur) => ({ ...cur, [t.id]: String(e) }));
     }
   };
 
@@ -133,37 +148,63 @@ export function ProjectsPage() {
                 onCancel={() => setEditId(null)}
               />
             ) : (
-              <div
-                key={t.id}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 12,
-                  padding: "12px 0",
-                  borderBottom: "1px solid var(--color-border)",
-                }}
-              >
-                <span
-                  className="tag"
+              <div key={t.id}>
+                <div
                   style={{
-                    background: t.color + "22",
-                    borderColor: t.color + "55",
-                    color: t.color,
-                    fontWeight: 600,
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 12,
+                    padding: "12px 0",
+                    borderBottom: "1px solid var(--color-border)",
                   }}
                 >
-                  {t.key}
-                </span>
-                <span style={{ flex: 1 }}>{t.name}</span>
-                <button className="btn ghost" onClick={() => setEditId(t.id)}>
-                  Edit
-                </button>
-                <button
-                  className="btn ghost danger"
-                  onClick={() => remove(t)}
-                >
-                  Delete
-                </button>
+                  <span
+                    className="tag"
+                    style={{
+                      background: t.color + "22",
+                      borderColor: t.color + "55",
+                      color: t.color,
+                      fontWeight: 600,
+                    }}
+                  >
+                    {t.key}
+                  </span>
+                  <span style={{ flex: 1 }}>{t.name}</span>
+                  <label
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={t.skipWeekends}
+                      aria-label={`Skip weekends in burn down for ${t.name}`}
+                      onChange={(e) => setSkipWeekends(t, e.target.checked)}
+                    />
+                    Skip weekends in burn down
+                  </label>
+                  <button className="btn ghost" onClick={() => setEditId(t.id)}>
+                    Edit
+                  </button>
+                  <button
+                    className="btn ghost danger"
+                    onClick={() => remove(t)}
+                  >
+                    Delete
+                  </button>
+                </div>
+                {skipErrors[t.id] && (
+                  <div
+                    role="alert"
+                    aria-label={`Skip weekends error for ${t.name}`}
+                    className="login-error"
+                    style={{ marginBottom: 8 }}
+                  >
+                    {skipErrors[t.id]}
+                  </div>
+                )}
               </div>
             )
           )
