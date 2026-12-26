@@ -94,6 +94,11 @@ type API struct {
 	resultCursor [2]string
 	resultPollMu sync.Mutex
 
+	// providerAskFor is how long a page waits for another node's provider sign-in state or poll.
+	providerAskFor time.Duration
+	// providerStartAskFor is how long a page waits for another node's provider sign-in start.
+	providerStartAskFor time.Duration
+
 	// peerSeatOnce and peerSeatJournal remember remote operator requests for idempotent
 	// retries. They are created lazily so tests and callers need no extra setup.
 	peerSeatOnce    sync.Once
@@ -195,6 +200,7 @@ func (a *API) Register(m muxer) {
 	a.registerEfforts(mux)
 	a.registerWork(mux)
 	a.registerHomes(mux)
+	a.registerProviderLogins(mux)
 	a.registerCluster(mux)
 	a.registerNodes(mux)
 	a.registerRoles(mux)

@@ -41,6 +41,17 @@ type SeatManager struct {
 	// func(string) (string, error), func(context.Context, string) (string, error),
 	// func(string) string, or func(context.Context, string) string.
 	PeerKeyFunc any
+
+	// FindLoginProgram finds the program for a provider sign-in. Nil uses the default lookup.
+	FindLoginProgram func(program string) (string, error)
+	// LoginStartWait is how long a start waits for the address. 0 means 15 s.
+	LoginStartWait time.Duration
+	// LoginLife is how long a sign-in may run. 0 means 15 minutes.
+	LoginLife time.Duration
+	// LoginTick is how often a sign-in checks for changes. 0 means 500 ms.
+	LoginTick       time.Duration
+	providerMu      sync.Mutex                 // protects providerSignIns and every field of each entry
+	providerSignIns map[string]*providerSignIn // key program + "/" + home
 }
 
 type ManagedSeat struct {
@@ -943,6 +954,14 @@ func (m *SeatManager) profileFromSettings(set store.Settings, name string) seat.
 	var p seat.Profile
 	_ = json.Unmarshal(r, &p)
 	return p
+}
+
+func (m *SeatManager) findLoginProgram(program string) (string, error) {
+	return "", nil
+}
+
+func (m *SeatManager) loginTiming() (startWait, life, tick time.Duration) {
+	return 0, 0, 0
 }
 
 func (m *SeatManager) Reconcile(ctx context.Context, args ...interface{}) error {
