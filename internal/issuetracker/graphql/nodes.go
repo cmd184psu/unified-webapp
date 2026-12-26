@@ -31,6 +31,8 @@ func issueNode(i *models.Issue) map[string]any {
 		"url":         "/issue/" + i.Identifier,
 		"createdAt":   i.CreatedAt,
 		"updatedAt":   i.UpdatedAt,
+		"completedAt": i.CompletedAt,
+		"canceledAt":  i.CanceledAt,
 		"state": map[string]any{
 			"id": i.State, "name": stateName(i.State), "type": stateType(i.State), "color": stateColor(i.State),
 		},
@@ -93,6 +95,8 @@ func stateName(s string) string {
 		return "In Review"
 	case models.StateCompleted:
 		return "Completed"
+	case models.StateCanceled:
+		return "Canceled"
 	}
 	return s
 }
@@ -107,6 +111,8 @@ func stateType(s string) string {
 		return "started"
 	case models.StateCompleted:
 		return "completed"
+	case models.StateCanceled:
+		return "canceled"
 	}
 	return "unstarted"
 }
@@ -125,6 +131,8 @@ func stateColor(s string) string {
 		return "#5e6ad2"
 	case models.StateCompleted:
 		return "#5cb85c"
+	case models.StateCanceled:
+		return "#8993a4"
 	}
 	return "#bec2c8"
 }
@@ -134,9 +142,12 @@ func normalizeState(s string) string {
 	key := strings.ToLower(strings.TrimSpace(s))
 	key = strings.ReplaceAll(key, " ", "_")
 	switch key {
-	case "backlog", "todo", "in_progress", "blocked", "in_review", "completed", "done":
+	case "backlog", "todo", "in_progress", "blocked", "in_review", "completed", "canceled", "done":
 		if key == "done" {
 			return models.StateCompleted
+		}
+		if key == "canceled" {
+			return models.StateCanceled
 		}
 		return key
 	}
