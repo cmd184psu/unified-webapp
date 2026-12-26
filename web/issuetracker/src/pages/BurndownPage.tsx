@@ -624,7 +624,7 @@ export function BurndownPage(_props?: {}) {
           </div>
         )}
 
-        {chartsLoaded && charts.length === 0 && (
+        {chartsLoaded && charts.length === 0 && !error && (
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
             <div className="empty">No burn down charts saved yet.</div>
             <button
@@ -635,6 +635,31 @@ export function BurndownPage(_props?: {}) {
               onClick={() => openForm("new")}
             >
               ＋ New chart
+            </button>
+          </div>
+        )}
+
+        {error && (
+          <div
+            role="alert"
+            aria-label="Burn down error"
+            className="login-error"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              marginBottom: 12,
+            }}
+          >
+            <span style={{ flex: 1 }}>{error}</span>
+            <button
+              type="button"
+              className="btn ghost"
+              aria-label="Retry"
+              title="Retry"
+              onClick={() => setRetryCount((n) => n + 1)}
+            >
+              ↻ Retry
             </button>
           </div>
         )}
@@ -711,30 +736,6 @@ export function BurndownPage(_props?: {}) {
             {loading && (
               <div role="status" aria-label="Loading" className="empty">
                 Loading…
-              </div>
-            )}
-            {error && (
-              <div
-                role="alert"
-                aria-label="Burn down error"
-                className="login-error"
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 8,
-                  marginBottom: 12,
-                }}
-              >
-                <span style={{ flex: 1 }}>{error}</span>
-                <button
-                  type="button"
-                  className="btn ghost"
-                  aria-label="Retry"
-                  title="Retry"
-                  onClick={() => setRetryCount((n) => n + 1)}
-                >
-                  ↻ Retry
-                </button>
               </div>
             )}
 
