@@ -96,6 +96,20 @@ CREATE TABLE IF NOT EXISTS issue_relations (
     UNIQUE (issue_id, related_id, type)
 );
 
+-- History of changes on an issue.
+CREATE TABLE IF NOT EXISTS issue_events (
+    id          TEXT PRIMARY KEY,
+    issue_id    TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+    at          TEXT NOT NULL DEFAULT (datetime('now')),
+    kind        TEXT NOT NULL,                      -- created | state | tag_add | tag_remove | priority | story
+    from_value  TEXT NOT NULL DEFAULT '',
+    to_value    TEXT NOT NULL DEFAULT '',
+    actor       TEXT NOT NULL DEFAULT '',
+    approximate INTEGER NOT NULL DEFAULT 0          -- 0 or 1
+);
+
+CREATE INDEX IF NOT EXISTS idx_issue_events_issue_at ON issue_events(issue_id, at);
+
 -- Access tokens for the Linear-compatible API.
 CREATE TABLE IF NOT EXISTS api_tokens (
     id          TEXT PRIMARY KEY,
