@@ -152,7 +152,13 @@ test('the Codex section shows address and one-time code with Copy buttons and re
   let startN = 0;
   const { deps } = makeDeps(nodes, timer, {
     state: async () => ({ state: 'none' }),
-    start: async () => { startN++; return startN === 1 ? { state: 'waiting', url: 'http://old', code: 'CODE1' } : { state: 'waiting', url: 'http://new', code: 'CODE2' }; },
+    start: async (p, h) => {
+      if (p === 'codex' && h === 'home-1') {
+        startN++;
+        return startN === 1 ? { state: 'waiting', url: 'http://old', code: 'CODE1' } : { state: 'waiting', url: 'http://new', code: 'CODE2' };
+      }
+      return { state: 'waiting', url: 'http://other' };
+    },
     poll: async () => ({ state: 'waiting', url: 'http://old', code: 'CODE1' }),
   });
   const pa = new ProviderAccounts(deps);
@@ -182,7 +188,13 @@ test('an address that ran out is replaced by a new one after ten seconds', async
   let startN = 0;
   const { deps } = makeDeps(nodes, timer, {
     state: async () => ({ state: 'none' }),
-    start: async () => { startN++; return { state: 'waiting', url: `http://addr${startN}` }; },
+    start: async (p, h) => {
+      if (p === 'grok' && h === 'home-1') {
+        startN++;
+        return { state: 'waiting', url: `http://addr${startN}` };
+      }
+      return { state: 'waiting', url: 'http://other' };
+    },
     poll: async () => ({ state: 'none' }),
   });
   const pa = new ProviderAccounts(deps);
