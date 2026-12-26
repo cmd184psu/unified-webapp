@@ -507,7 +507,7 @@ export const workApi = {
     return apiFetch(`/api/provider-logins/${encodeURIComponent(program)}/${encodeURIComponent(home)}?node=${encodeURIComponent(node)}`, { quiet: true });
   },
   providerStart(program: ProviderProgram, home: string, node: string): Promise<ProviderLogin> {
-    return apiFetch(`/api/provider-logins/${encodeURIComponent(program)}/${encodeURIComponent(home)}/start?node=${encodeURIComponent(node)}`, { method: 'POST', body: {}, quiet: true });
+    return apiFetch(`/api/provider-logins/${encodeURIComponent(program)}/${encodeURIComponent(home)}/start`, { method: 'POST', body: { node }, quiet: true });
   },
   providerPoll(program: ProviderProgram, home: string, node: string): Promise<ProviderLogin> {
     return apiFetch(`/api/provider-logins/${encodeURIComponent(program)}/${encodeURIComponent(home)}/poll?node=${encodeURIComponent(node)}`, { quiet: true });
