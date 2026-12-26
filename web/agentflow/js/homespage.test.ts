@@ -84,9 +84,9 @@ test('the Seats page shows an Open link with the live address in a new tab, and 
   installFakeDom();
   const prevFetch = (globalThis as unknown as { fetch: unknown }).fetch;
   const prevObserver = (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver;
-  let observerCb: ((entries: { isIntersecting: boolean }[]) => void) | null = null;
+  const observer: { cb: ((entries: { isIntersecting: boolean }[]) => void) | null } = { cb: null };
   (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver = class {
-    constructor(cb: (entries: { isIntersecting: boolean }[]) => void) { observerCb = cb; }
+    constructor(cb: (entries: { isIntersecting: boolean }[]) => void) { observer.cb = cb; }
     observe(): void {}
     disconnect(): void {}
   };
@@ -104,7 +104,7 @@ test('the Seats page shows an Open link with the live address in a new tab, and 
     for (let n = 0; n < 8; n++) await flush();
     const openLinks = () => findAll(host, (e) => e.tagName === 'A' && e.getAttribute('data-role') === 'open');
     eq(openLinks().length, 0, 'no Open link before the section is shown');
-    observerCb?.([{ isIntersecting: true }]);
+    observer.cb?.([{ isIntersecting: true }]);
     for (let n = 0; n < 12; n++) await flush();
     const links = openLinks();
     eq(links.length, 8, 'one Open link for every line with an address');
