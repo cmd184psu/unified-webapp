@@ -15,7 +15,7 @@ const (
 	highestNodeRank    = 1000
 
 	copiesFolderKey     = "copies_folder"
-	defaultCopiesFolder = "~/agentflow-projects"
+	defaultCopiesFolder = "/opt/agentflow-projects"
 )
 
 // readClusterSettings reads this node's rank and how long the nodes wait for each other.
