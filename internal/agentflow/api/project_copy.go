@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sync"
 
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 	"cmd184psu/unified-webapp/internal/platform/config"
 )
@@ -65,6 +66,18 @@ func (c *projectCopies) end(slug string, err error) {
 	}
 }
 
+// errNoAnswer marks a node that could not be asked at all.
+var errNoAnswer = errors.New("does not answer")
+
+// copyFault says what kind of failure kept a project from another node: one that does not answer is left alone for
+// a while, and one that is still copying is asked again soon.
+func copyFault(err error) runner.ErrClass {
+	if errors.Is(err, errNoAnswer) {
+		return runner.ErrUnreachable
+	}
+	return runner.ErrSeatBusy
+}
+
 // bringProject sees to it that another node has a project with the commit named, "" for the newest of its branch.
 // An error says what it waits for: the copy is made in the background, so asking again later is the way to go on.
 func (a *API) bringProject(ctx context.Context, peer, slug, commit string) error {
@@ -90,7 +103,7 @@ func (a *API) bringProject(ctx context.Context, peer, slug, commit string) error
 	}
 	var answer projectCopyAnswer
 	if err := a.moveCall(ctx, peer, "project", out, &answer); err != nil {
-		return fmt.Errorf("%s does not answer", peer)
+		return fmt.Errorf("%s %w: %w", peer, errNoAnswer, err)
 	}
 	if !answer.Ready {
 		return errors.New(answer.Why)

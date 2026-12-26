@@ -55,7 +55,7 @@ func (a *API) StepAway(ctx context.Context, step engine.AwayStep, heard func()) 
 		return engine.AwayWork{}, stepFault(runner.ErrUnreachable, err)
 	}
 	if err := a.bringProject(ctx, peer, step.Project, ""); err != nil {
-		return engine.AwayWork{}, stepFault(runner.ErrSeatBusy, err)
+		return engine.AwayWork{}, stepFault(copyFault(err), err)
 	}
 	var answer guestAnswer
 	if err := a.moveCall(ctx, peer, "steps", step, &answer); err != nil {

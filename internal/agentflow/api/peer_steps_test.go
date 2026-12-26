@@ -113,3 +113,19 @@ func TestASeatOfAnotherNodeMayRefuse(t *testing.T) {
 		mac.api.StopStep(t.Context(), step1.Seat, step1.ID)
 	}
 }
+
+// A node that cannot be reached is not a busy seat: the seat rests for a while instead of being asked again at once,
+// and what went wrong is kept.
+func TestAStepForANodeThatCannotBeReached(t *testing.T) {
+	mac, box, step := lendingNodes(t)
+	mac.api.clusterStep(t.Context(), true)
+	box.web.Close()
+	_, err := mac.api.StepAway(t.Context(), step, func() {})
+	var fault *runner.Error
+	if !errors.As(err, &fault) || fault.Class != runner.ErrUnreachable {
+		t.Fatalf("got %v", err)
+	}
+	if !strings.Contains(err.Error(), "does not answer: ") {
+		t.Errorf("the cause is lost: %v", err)
+	}
+}
