@@ -8,6 +8,7 @@ const (
 	StateBlocked    = "blocked"
 	StateInReview   = "in_review"
 	StateCompleted  = "completed"
+	StateCanceled   = "canceled"
 )
 
 // AllStates is the ordered list of workflow states used by the board.
@@ -18,7 +19,18 @@ var AllStates = []string{
 	StateBlocked,
 	StateInReview,
 	StateCompleted,
+	StateCanceled,
 }
+
+// Event kinds recorded in an issue's history.
+const (
+	EventCreated   = "created"
+	EventState     = "state"
+	EventTagAdd    = "tag_add"
+	EventTagRemove = "tag_remove"
+	EventPriority  = "priority"
+	EventStory     = "story"
+)
 
 // Relation types between issues.
 const (
@@ -86,6 +98,19 @@ type Issue struct {
 	Relations   []Relation `json:"relations"`
 	CreatedAt   string     `json:"createdAt"`
 	UpdatedAt   string     `json:"updatedAt"`
+	CompletedAt string     `json:"completedAt"`
+	CanceledAt  string     `json:"canceledAt"`
+}
+
+type IssueEvent struct {
+	ID          string `json:"id"`
+	IssueID     string `json:"issueId"`
+	At          string `json:"at"`
+	Kind        string `json:"kind"`
+	FromValue   string `json:"fromValue"`
+	ToValue     string `json:"toValue"`
+	Actor       string `json:"actor"`
+	Approximate bool   `json:"approximate"`
 }
 
 type Story struct {
