@@ -1784,6 +1784,107 @@ test("page controls exercise fetch and the address", async () => {
   }
 });
 
+test("refused delete shows a delete alert, keeps the chart and Retry repeats the delete", async () => {
+  const dom = installDom();
+  const originalFetch = globalThis.fetch;
+  try {
+    const chartOne = makeChart({ id: 1, name: "Sprint A", teamId: "team-1", lines: ["open"] });
+    let refuseDelete = true;
+    const backend = createBackend({
+      charts: [chartOne],
+      days: { "1": [{ date: d0, counts: { open: 4 }, ideal: 4 }] },
+      handle: (call) => {
+        if (refuseDelete && call.method === "DELETE" && call.path === "/api/burndown/charts/1") {
+          return failureResponse(409, "chart is in use");
+        }
+        return undefined;
+      },
+    });
+    const page = await mountPage("/burndown?chart=1", React.createElement(BurndownPage));
+    await waitFor(() => chartSvg(), "chart displayed");
+    await click(await waitFor(() => findButton("Delete chart"), "Delete chart button"));
+    const dialog = await waitFor(() => document.querySelector('[role="dialog"]'), "confirm dialog");
+    const deleteButton = findButtons("Delete").find((el) => dialog.contains(el));
+    assert.ok(deleteButton, "confirm dialog Delete button");
+    await click(deleteButton!);
+    const deleteAlert = await waitFor(
+      () => byRole("alert", "Delete chart error"),
+      "delete error alert"
+    );
+    assert.match(deleteAlert.textContent ?? "", /chart is in use/, "alert carries the server message");
+    assert.match(deleteAlert.textContent ?? "", /Delete chart/, "alert names the delete");
+    assert.ok(chartSvg(), "chart stays displayed after refused delete");
+    assert.ok(findControl("Day"), "day controls stay displayed after refused delete");
+    assert.ok(!byRole("alert", "Burn down error"), "refused delete is not shown as a data-load failure");
+    assert.equal(callsTo(backend, "DELETE", "/api/burndown/charts/1").length, 1);
+    refuseDelete = false;
+    await click(await waitFor(() => findButton("Retry delete"), "Retry delete button"));
+    await waitFor(
+      () => callsTo(backend, "DELETE", "/api/burndown/charts/1").length === 2,
+      "Retry repeats the delete"
+    );
+    await waitFor(() => !byRole("alert", "Delete chart error"), "delete alert cleared after Retry");
+    await unmount(page);
+  } finally {
+    globalThis.fetch = originalFetch;
+    dom.close();
+  }
+});
+
+test("Retry delete repeats the delete of the chart that was refused, not the picked chart", async () => {
+  const dom = installDom();
+  const originalFetch = globalThis.fetch;
+  try {
+    const chartOne = makeChart({ id: 1, name: "Sprint A", teamId: "team-1", lines: ["open"] });
+    const chartTwo = makeChart({ id: 2, name: "Sprint B", teamId: "team-1", lines: ["open"] });
+    let refuseDelete = true;
+    const backend = createBackend({
+      charts: [chartOne, chartTwo],
+      days: {
+        "1": [{ date: d0, counts: { open: 4 }, ideal: 4 }],
+        "2": [{ date: d0, counts: { open: 6 }, ideal: 6 }],
+      },
+      handle: (call) => {
+        if (refuseDelete && call.method === "DELETE" && call.path === "/api/burndown/charts/1") {
+          return failureResponse(409, "chart is in use");
+        }
+        return undefined;
+      },
+    });
+    const page = await mountPage("/burndown?chart=1", React.createElement(BurndownPage));
+    await waitFor(() => chartSvg(), "chart displayed");
+    await click(await waitFor(() => findButton("Delete chart"), "Delete chart button"));
+    const dialog = await waitFor(() => document.querySelector('[role="dialog"]'), "confirm dialog");
+    const deleteButton = findButtons("Delete").find((el) => dialog.contains(el));
+    assert.ok(deleteButton, "confirm dialog Delete button");
+    await click(deleteButton!);
+    await waitFor(() => byRole("alert", "Delete chart error"), "delete error alert");
+    await change(findControl("Chart")!, "2");
+    await waitFor(
+      () => callsStarting(backend, "GET", "/api/burndown/days?chart=2").length === 1,
+      "chart 2 data requested"
+    );
+    const alert = await waitFor(() => byRole("alert", "Delete chart error"), "delete alert kept");
+    assert.match(alert.textContent ?? "", /Sprint A/, "alert names the chart whose delete failed");
+    refuseDelete = false;
+    await click(await waitFor(() => findButton("Retry delete"), "Retry delete button"));
+    await waitFor(
+      () => callsTo(backend, "DELETE", "/api/burndown/charts/1").length === 2,
+      "Retry repeated the failed chart's delete"
+    );
+    assert.equal(
+      callsTo(backend, "DELETE", "/api/burndown/charts/2").length,
+      0,
+      "Retry did not delete the newly picked chart"
+    );
+    await waitFor(() => !byRole("alert", "Delete chart error"), "delete alert cleared after Retry");
+    await unmount(page);
+  } finally {
+    globalThis.fetch = originalFetch;
+    dom.close();
+  }
+});
+
 test("failed chart list shows the server message, no empty state and Retry reads the list again", async () => {
   const dom = installDom();
   const originalFetch = globalThis.fetch;

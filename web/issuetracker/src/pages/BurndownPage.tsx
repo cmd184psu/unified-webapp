@@ -408,6 +408,10 @@ export function BurndownPage(_props?: {}) {
   const [dayResult, setDayResult] = useState<BurnDownDayResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [deleteError, setDeleteError] = useState<{
+    chart: BurnDownChart;
+    message: string;
+  } | null>(null);
   const [retryCount, setRetryCount] = useState(0);
   const [hoveredDay, setHoveredDay] = useState<string | null>(null);
   const [form, setForm] = useState<BurndownPageFormState | null>(null);
@@ -582,19 +586,25 @@ export function BurndownPage(_props?: {}) {
     }
   };
 
-  const deleteChart = async () => {
+  const deleteChart = async (chart: BurnDownChart) => {
+    setDeleteError(null);
+    try {
+      await api.deleteBurnDownChart(chart.id);
+      await reloadCharts();
+    } catch (e) {
+      setDeleteError({ chart, message: burndownPageError(e) });
+    }
+  };
+
+  const confirmDeleteChart = async () => {
     if (!selectedChart) return;
+    const chart = selectedChart;
     const ok = await confirmDialog(
-      `Delete chart "${selectedChart.name}"? This cannot be undone.`,
+      `Delete chart "${chart.name}"? This cannot be undone.`,
       { confirmLabel: "Delete", cancelLabel: "Cancel" }
     );
     if (!ok) return;
-    try {
-      await api.deleteBurnDownChart(selectedChart.id);
-      await reloadCharts();
-    } catch (e) {
-      setError(burndownPageError(e));
-    }
+    await deleteChart(chart);
   };
 
   const geometry = selectedChart
@@ -724,12 +734,39 @@ export function BurndownPage(_props?: {}) {
                       className="btn ghost danger"
                       aria-label="Delete chart"
                       title="Delete chart"
-                      onClick={deleteChart}
+                      onClick={confirmDeleteChart}
                     >
                       🗑 Delete chart
                     </button>
                   </>
                 )}
+              </div>
+            )}
+
+            {deleteError && (
+              <div
+                role="alert"
+                aria-label="Delete chart error"
+                className="login-error"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  marginBottom: 12,
+                }}
+              >
+                <span style={{ flex: 1 }}>
+                  Delete chart "{deleteError.chart.name}" failed: {deleteError.message}
+                </span>
+                <button
+                  type="button"
+                  className="btn ghost"
+                  aria-label="Retry delete"
+                  title="Retry delete"
+                  onClick={() => deleteChart(deleteError.chart)}
+                >
+                  ↻ Retry
+                </button>
               </div>
             )}
 
