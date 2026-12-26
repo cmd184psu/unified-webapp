@@ -15,14 +15,8 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
-// restartMaxWait bounds how long a restart waits for running stages to end
-// before it becomes a service hold (AF-10); a worker stage may run for its
-// whole timeout. A restart asked for with wait=hold does not use it.
-var restartMaxWait = 60 * time.Minute
-
-// holdRestartReason is the reason a hold carries when a drain restart ran out of
-// time; the last open stage closing finishes that restart.
-const holdRestartReason = "restart waiting for long stage"
+// holdRestartReason is the reason of the hold that keeps new work away until the service is back.
+const holdRestartReason = "AF restarts when the running steps have ended"
 
 // restartPoll is how often a pending restart looks for the work to have ended.
 var restartPoll = 2 * time.Second
@@ -43,19 +37,14 @@ type restartPlan struct {
 	// Paused are the projects that were running and were paused (or stopped) for
 	// the restart; cancelling the restart starts them again.
 	Paused []string `json:"paused"`
-	// Wait is "hold" when the restart must never give up on a long stage: no
-	// deadline applies, so it drains for as long as the work takes.
-	Wait string `json:"wait,omitempty"`
-	// Held is set when the deadline passed and the restart became a service
-	// hold (AF-10): the projects stay paused and the restart finishes when the
-	// last stage closes, or is abandoned when the hold is lifted.
+	// Held says the restart holds the service. It is false when the owner held it already: that hold stays on.
 	Held   bool `json:"held,omitempty"`
 	cancel context.CancelFunc
 }
 
 // RestartView is the restart state GET /api/service/restart reports.
 type RestartView struct {
-	// State is "idle", "draining" or "held" (a drain that became a hold).
+	// State is "idle" or "draining".
 	State      string       `json:"state"`
 	Plan       *restartPlan `json:"plan,omitempty"`
 	OpenStages int          `json:"open_stages"`
@@ -89,9 +78,6 @@ func (a *API) restartView(ctx context.Context) RestartView {
 	defer a.restart.mu.Unlock()
 	if a.restart.plan != nil {
 		v.State, v.Plan = "draining", a.restart.plan
-		if a.restart.plan.Held {
-			v.State = "held"
-		}
 	}
 	return v
 }
@@ -119,24 +105,16 @@ func (a *API) restartStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, a.restartView(r.Context()))
 }
 
-// restartService pauses every running project, waits for the running stages to
-// end (or cancels them when asked), then ends the process so the supervisor
-// starts it again. It never cuts a stage short unless cancel_running is set.
+// restartService keeps new work away, waits for the running stages to end (or cancels them when asked), then ends the
+// process so the supervisor starts it again. It never cuts a stage short unless cancel_running is set.
 func (a *API) restartService(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		CancelRunning bool `json:"cancel_running"`
 		// Resume starts again, after the restart, the projects that were running;
 		// absent means yes.
 		Resume *bool `json:"resume"`
-		// Wait is "hold" to drain for as long as it takes instead of becoming a
-		// hold after restartMaxWait (AF-10); empty is the usual deadline.
-		Wait string `json:"wait"`
 	}
 	if !decodeBody(w, r, &body, true) {
-		return
-	}
-	if body.Wait != "" && body.Wait != "hold" {
-		writeJSON(w, http.StatusBadRequest, errorBody{Error: "wait must be hold", Field: "wait"})
 		return
 	}
 	a.restart.mu.Lock()
@@ -145,41 +123,39 @@ func (a *API) restartService(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, errorBody{Error: "a restart is already waiting for the running work to end"})
 		return
 	}
-	a.restart.plan = &restartPlan{Requested: time.Now(), CancelRunning: body.CancelRunning, Resume: body.Resume == nil || *body.Resume, Wait: body.Wait}
+	a.restart.plan = &restartPlan{Requested: time.Now(), CancelRunning: body.CancelRunning, Resume: body.Resume == nil || *body.Resume}
 	a.restart.mu.Unlock()
 
-	runs, actor := a.deps.Engine.Runs(), actorOf(r)
-	list, err := runs.List(r.Context())
+	paused, held, err := a.holdForRestart(r.Context(), actorOf(r), body.CancelRunning)
 	if err != nil {
 		a.clearRestart()
 		writeErr(w, err)
 		return
 	}
-	var paused []string
-	for _, p := range list {
-		if p.State != model.RunRunning && p.State != model.RunPausing {
-			continue
-		}
-		if body.CancelRunning {
-			err = runs.Stop(r.Context(), actor, p.Project)
-		} else {
-			err = runs.Pause(r.Context(), actor, p.Project)
-		}
-		if err != nil {
-			a.clearRestart()
-			writeErr(w, err)
-			return
-		}
-		if p.State == model.RunRunning { // one already pausing was the owner's doing: leave it so after a cancel
-			paused = append(paused, p.Project)
-		}
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a.restart.mu.Lock()
-	a.restart.plan.Paused, a.restart.plan.cancel = paused, cancel
+	a.restart.plan.Paused, a.restart.plan.Held, a.restart.plan.cancel = paused, held, cancel
 	a.restart.mu.Unlock()
 	go a.awaitRestart(ctx)
 	writeJSON(w, http.StatusAccepted, a.restartView(r.Context()))
+}
+
+// holdForRestart holds the service and returns the projects that this paused; with stop it also cancels what they are
+// running. A service that the owner holds already is left as it is, and held is false.
+func (a *API) holdForRestart(ctx context.Context, actor string, stop bool) (paused []string, held bool, err error) {
+	h, err := a.deps.Store.ServiceHold(ctx)
+	if err != nil || h.Active {
+		return nil, false, err
+	}
+	if paused, err = a.holdNow(ctx, actor, holdRestartReason, true); err != nil || !stop {
+		return paused, true, err
+	}
+	for _, slug := range paused {
+		if err := a.deps.Engine.Runs().Stop(ctx, actor, slug); err != nil {
+			return paused, true, err
+		}
+	}
+	return paused, true, nil
 }
 
 func (a *API) clearRestart() {
@@ -188,89 +164,59 @@ func (a *API) clearRestart() {
 	a.restart.mu.Unlock()
 }
 
-// awaitRestart ends the process once no stage is open. A restart that runs out
-// of time becomes a service hold instead of giving up (AF-10): the projects
-// stay paused, nothing new starts, and the restart finishes when the last stage
-// closes, unless the owner lifts the hold first. A restart asked for with
-// wait=hold never gives up and so never becomes a hold.
+// awaitRestart ends the process once no stage is open, however long that takes.
 func (a *API) awaitRestart(ctx context.Context) {
-	var deadline <-chan time.Time
-	if plan := a.restartPlanNow(); plan != nil && plan.Wait != "hold" {
-		timer := time.NewTimer(restartMaxWait)
-		defer timer.Stop()
-		deadline = timer.C
-	}
 	tick := time.NewTicker(restartPoll)
 	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-deadline:
-			a.enterHold(ctx)
 		case <-tick.C:
-			a.deps.Engine.Runs().Settle(ctx)
-			// A seat stage survives the restart (its session or task is adopted again), so
-			// the restart does not wait for it.
-			open, err := a.deps.Engine.OpenStagesExceptSeats(ctx)
-			if err != nil || open > 0 {
-				continue
-			}
-			plan := a.restartPlanNow()
-			if plan == nil {
+			if plan := a.restartPlanNow(); plan == nil || a.restartNow(ctx, plan) {
 				return
 			}
-			if plan.Held {
-				h, err := a.deps.Store.ServiceHold(ctx)
-				if err != nil {
-					log.Printf("agentflow: restart: read the hold: %v", err)
-					continue
-				}
-				if !h.Active || !h.Restart {
-					// Lifted: the restart went with the hold.
-					a.clearRestart()
-					return
-				}
-				// The hold has done its job; the next process starts the paused
-				// projects from the resume event, not from the hold.
-				if _, err := a.deps.Store.LiftServiceHold(ctx, SystemActorName); err != nil {
-					log.Printf("agentflow: restart: lift the hold: %v", err)
-				}
-			}
-			if plan.Resume && len(plan.Paused) > 0 {
-				// Written before the process ends, so the next one finds it.
-				if err := a.noteService(ctx, "service.restart", plan.Paused); err != nil {
-					log.Printf("agentflow: restart: could not record the projects to resume: %v", err)
-				}
-			}
-			a.terminate()
-			return
 		}
 	}
 }
 
-// enterHold turns a restart that ran out of time into a service hold with the
-// projects it paused: nothing new starts in any project, and the restart ends
-// when the last stage closes or is abandoned when the hold is lifted.
-func (a *API) enterHold(ctx context.Context) {
-	plan := a.restartPlanNow()
-	if plan == nil || plan.Held {
-		return
+// restartNow ends the process and says so, unless a stage is still open. A seat's stage survives the restart (its
+// session or task is adopted again), so the restart does not wait for it. The hold stays on until the next process
+// lifts it (ResumeAfterRestart), so that nothing starts in between.
+func (a *API) restartNow(ctx context.Context, plan *restartPlan) bool {
+	a.deps.Engine.Runs().Settle(ctx)
+	open, err := a.deps.Engine.OpenStagesExceptSeats(ctx)
+	if err != nil || open > 0 {
+		return false
 	}
-	if _, err := a.deps.Store.HoldService(ctx, SystemActorName, holdRestartReason, plan.Paused, true); err != nil {
-		log.Printf("agentflow: restart: could not hold the service at the deadline: %v", err)
-		a.clearRestart()
-		return
+	switch again := a.runAgain(plan); {
+	case plan.Resume && len(again) > 0:
+		// Written before the process ends, so the next one finds it.
+		err = a.noteService(ctx, "service.restart", again)
+	case !plan.Resume && plan.Held:
+		_, err = a.deps.Store.LiftServiceHold(ctx, SystemActorName)
 	}
-	a.restart.mu.Lock()
-	if a.restart.plan == plan {
-		a.restart.plan.Held = true
+	if err != nil {
+		log.Printf("agentflow: restart: could not record what runs again: %v", err)
+		return false
 	}
-	a.restart.mu.Unlock()
+	a.terminate()
+	return true
 }
 
-// cancelRestart abandons a pending restart and starts the projects it paused;
-// when the restart had become a hold, lifting the hold is what cancels it.
+// runAgain are the projects that a restart paused and that go on after it. One that a person stopped in the meantime
+// stays stopped.
+func (a *API) runAgain(plan *restartPlan) []string {
+	var out []string
+	for _, slug := range plan.Paused {
+		if plan.CancelRunning || a.deps.Engine.Runs().State(slug) != model.RunStopped {
+			out = append(out, slug)
+		}
+	}
+	return out
+}
+
+// cancelRestart abandons a pending restart and starts the projects it paused.
 func (a *API) cancelRestart(w http.ResponseWriter, r *http.Request) {
 	ctx, actor := r.Context(), actorOf(r)
 	plan := a.takePlan()
@@ -278,18 +224,17 @@ func (a *API) cancelRestart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, a.restartView(ctx))
 		return
 	}
+	again := a.runAgain(plan)
 	if plan.Held {
-		if _, err := a.liftHoldNow(ctx, actor); err != nil {
+		if _, err := a.deps.Store.LiftServiceHold(ctx, actor); err != nil {
 			writeErr(w, err)
 			return
 		}
-	} else {
-		runs := a.deps.Engine.Runs()
-		for _, slug := range plan.Paused {
-			if err := runs.Start(ctx, actor, slug); err != nil {
-				writeErr(w, err)
-				return
-			}
+	}
+	for _, slug := range again {
+		if err := a.deps.Engine.Runs().Start(ctx, actor, slug); err != nil {
+			writeErr(w, err)
+			return
 		}
 	}
 	writeJSON(w, http.StatusOK, a.restartView(ctx))
@@ -312,15 +257,15 @@ const SystemActorName = "system"
 // service is back. It does nothing when the last restart request was already
 // answered or none carried projects.
 func (a *API) ResumeAfterRestart(ctx context.Context) {
-	if h, err := a.deps.Store.ServiceHold(ctx); err == nil && h.Active {
-		// A hold survives the restart: the projects it paused stay paused until
-		// it is lifted. A restart it was waiting for has now happened.
-		if h.Restart {
-			if err := a.deps.Store.SetServiceHoldRestart(ctx, false); err != nil {
-				log.Printf("agentflow: service hold: clear the restart flag: %v", err)
-			}
+	h, err := a.deps.Store.ServiceHold(ctx)
+	if err != nil || h.Active && !h.Restart {
+		return // the owner's hold survives the restart: what it paused stays paused until it is lifted
+	}
+	if h.Active {
+		if _, err := a.liftHoldNow(ctx, SystemActorName); err != nil {
+			log.Printf("agentflow: could not lift the hold of the restart: %v", err)
+			return
 		}
-		return
 	}
 	evs, err := a.deps.Store.ListEvents(ctx, "service", "restart", 100000)
 	if err != nil || len(evs) == 0 {

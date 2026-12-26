@@ -150,14 +150,3 @@ func (s *Store) LiftServiceHold(ctx context.Context, actor string) (ServiceHold,
 	})
 	return out, err
 }
-
-// SetServiceHoldRestart flips the restart flag of an existing hold: cleared
-// when the process is back and the restart it was waiting for already happened.
-func (s *Store) SetServiceHoldRestart(ctx context.Context, restart bool) error {
-	restartInt := 0
-	if restart {
-		restartInt = 1
-	}
-	_, err := s.db.ExecContext(ctx, `UPDATE service_hold SET restart = ? WHERE id = 1`, restartInt)
-	return err
-}

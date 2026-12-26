@@ -153,10 +153,10 @@ test('the service part holds with a reason, restarts and takes a restart back, c
   const asked: string[] = [];
   let state = 'idle';
   const calls = {
-    serviceHold: async () => ({ active: false, open_stages: 0 }),
+    serviceHold: async () => ({ active: state === 'draining', open_stages: 0 }),
     holdService: async (reason: string) => { asked.push(`hold ${reason}`); },
     liftHold: async () => { asked.push('lift'); },
-    restartStatus: async () => ({ state, open_stages: 2, pid: 1, started: 0 }),
+    restartStatus: async () => ({ state, open_stages: 2, pid: 1, started: 0, plan: state === 'draining' ? { held: true } : undefined }),
     restartService: async (stop: boolean) => { asked.push(`restart ${stop}`); state = 'draining'; },
     cancelRestart: async () => { asked.push('stay'); state = 'idle'; },
     pruneStageHomes: async () => { asked.push('clear'); return { pruned: 3 }; },
@@ -170,6 +170,7 @@ test('the service part holds with a reason, restarts and takes a restart back, c
   await panel.press('service-hold');
   await panel.press('service-restart');
   ok(host.textContent.includes('about to restart'), 'the restart that waits is shown');
+  ok(!host.textContent.includes('Lift the hold'), 'once, and not as a hold too');
   await panel.press('service-stay');
   ok(!host.textContent.includes('about to restart'), 'and can be taken back');
   await panel.press('service-clear');

@@ -63,8 +63,8 @@ func (e *Engine) computeAttention(ctx context.Context) ([]AttentionItem, error) 
 	out := []AttentionItem{}
 	if h, err := s.ServiceHold(ctx); err != nil {
 		return nil, err
-	} else if h.Active {
-		// A held service starts nothing anywhere: one item, not one per project.
+	} else if h.Active && !h.Restart {
+		// A held service starts nothing anywhere: one item, not one per project. A restart lifts its hold by itself.
 		out = append(out, AttentionItem{Kind: "service_hold", Message: "The service is held: " + h.Reason, Since: h.Since})
 	}
 	now := e.deps.Clock()

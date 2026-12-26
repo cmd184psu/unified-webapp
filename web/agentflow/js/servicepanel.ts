@@ -50,7 +50,9 @@ export class ServicePanel {
       row('The opencode program', opencodeText(this.opencode), symbolButton('retry', 'Ask it again', 'service-opencode')));
   }
 
-  private holdRow(): HTMLElement {
+  /** holdRow is the hold of the owner. A restart holds the service too, but its own row says so. */
+  private holdRow(): HTMLElement | null {
+    if (this.restart?.plan?.held) return null;
     if (this.hold?.active) {
       const waiting = `${this.hold.reason ?? ''} Still finishing: ${counted(this.hold.open_stages, 'step')}.`;
       return row('The service is on hold', waiting.trim(), symbolButton('start', 'Lift the hold', 'service-lift', { word: 'Lift the hold' }));
@@ -60,7 +62,7 @@ export class ServicePanel {
 
   private restartRow(): HTMLElement {
     if (this.restart?.state === 'draining') {
-      return row('The service is about to restart', `It waits for ${counted(this.restart.open_stages, 'running step')} to end.`, symbolButton('remove', 'Do not restart', 'service-stay', { word: 'Do not restart' }));
+      return row('The service is about to restart', `It waits for ${counted(this.restart.open_stages, 'running step')} to end. Nothing new starts until it is back.`, symbolButton('remove', 'Do not restart', 'service-stay', { word: 'Do not restart' }));
     }
     const choice = h('label', { attrs: { for: 'service-stop-work' } }, this.stopWork, ' Stop running work');
     return row('Restart', 'Running work finishes first, unless you stop it.', choice, symbolButton('retry', 'Restart the service', 'service-restart', { word: 'Restart' }));

@@ -533,11 +533,10 @@ export interface Backend {
   suspended_since?: number;
 }
 
-/** GET /api/service/restart: a restart waits for running work to end, then the service starts again (H25). */
+/** GET /api/service/restart: a restart keeps new work away and waits for running work to end; then the service starts again (H25). */
 export interface RestartView {
-  /** 'held': the deadline passed and the restart waits in a service hold (AF-10). */
-  state: 'idle' | 'draining' | 'held';
-  plan?: { requested: string; cancel_running: boolean; paused: string[]; wait?: 'hold'; held?: boolean };
+  state: 'idle' | 'draining';
+  plan?: { requested: string; cancel_running: boolean; paused: string[]; held?: boolean };
   open_stages: number;
   pid: number;
   started: number;

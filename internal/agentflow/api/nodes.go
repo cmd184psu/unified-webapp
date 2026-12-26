@@ -251,7 +251,8 @@ func (a *API) changeNode(ctx context.Context, actor string, change nodeChange) e
 		return nil
 	}
 	if *change.Draining {
-		return a.holdNow(ctx, actor, drainReason)
+		_, err := a.holdNow(ctx, actor, drainReason, false)
+		return err
 	}
 	_, err := a.liftHoldNow(ctx, actor)
 	return err

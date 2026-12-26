@@ -61,7 +61,7 @@ func (a *API) holdService(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, errorBody{Error: "a restart is already waiting for the running work to end"})
 		return
 	}
-	if err := a.holdNow(r.Context(), actorOf(r), reason); err != nil {
+	if _, err := a.holdNow(r.Context(), actorOf(r), reason, false); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -74,12 +74,13 @@ func (a *API) holdService(w http.ResponseWriter, r *http.Request) {
 }
 
 // holdNow holds the whole service: no project starts a new stage, a run/start is refused with the reason, and
-// the projects that are running are paused and remembered so lifting the hold starts them again.
-func (a *API) holdNow(ctx context.Context, actor, reason string) error {
+// the projects that are running are paused and remembered so lifting the hold starts them again. It returns those
+// projects. A hold for a restart ends with it.
+func (a *API) holdNow(ctx context.Context, actor, reason string, restart bool) ([]string, error) {
 	runs := a.deps.Engine.Runs()
 	list, err := runs.List(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// The hold is stored before anything is paused, so a dispatcher pass in
 	// between cannot start another stage.
@@ -89,8 +90,8 @@ func (a *API) holdNow(ctx context.Context, actor, reason string) error {
 			paused = append(paused, p.Project)
 		}
 	}
-	if _, err := a.deps.Store.HoldService(ctx, actor, reason, paused, false); err != nil {
-		return err
+	if _, err := a.deps.Store.HoldService(ctx, actor, reason, paused, restart); err != nil {
+		return nil, err
 	}
 	for _, slug := range paused {
 		if err := runs.Pause(ctx, actor, slug); err != nil {
@@ -99,7 +100,7 @@ func (a *API) holdNow(ctx context.Context, actor, reason string) error {
 			log.Printf("agentflow: service hold: pause %s: %v", slug, err)
 		}
 	}
-	return nil
+	return paused, nil
 }
 
 // liftHoldService lifts the hold and starts again exactly the projects it
