@@ -2,7 +2,10 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -79,9 +82,24 @@ func readProblems(setup model.ResearchSetup, t schema.PlanTask) []string {
 			out = append(out, fmt.Sprintf("Task %s reads %s, which no task of this project may read.", t.ID, folder))
 		case !insideAny(setup.Read, folder):
 			out = append(out, fmt.Sprintf("Task %s reads %s. It may read only: %s.", t.ID, folder, orNone(setup.Read)))
+		case missingFrom(setup.Read, folder):
+			out = append(out, fmt.Sprintf("Task %s reads %s, which is not there. `read` takes files and folders that exist: name the folder that holds it.", t.ID, folder))
 		}
 	}
 	return out
+}
+
+// missingFrom says whether a path is absent although an allowed folder that would hold it is on this computer.
+func missingFrom(folders []string, path string) bool {
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	for _, folder := range folders {
+		if info, err := os.Stat(folder); err == nil && info.IsDir() && insideAny([]string{folder}, path) {
+			return true
+		}
+	}
+	return false
 }
 
 // insideAny says whether a path is one of the folders or lies in one of them.

@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -53,6 +55,25 @@ func TestResearchProblems(t *testing.T) {
 		if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
 			t.Errorf("%s: %q, want %q", name, got, c.want)
 		}
+	}
+}
+
+// A planner once listed the first half of two file names as a folder. It was told of nothing, and the task failed
+// as a crash until it gave up.
+func TestAQuestionReadsOnlyWhatIsThere(t *testing.T) {
+	area := t.TempDir()
+	if err := os.WriteFile(filepath.Join(area, "game.gpr"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setup := model.ResearchSetup{Read: []string{area}}
+	there, gone := question(), question()
+	there.Read = []string{filepath.Join(area, "game.gpr")}
+	gone.Read = []string{filepath.Join(area, "game")}
+	if got := readProblems(setup, there); len(got) != 0 {
+		t.Errorf("a file that is there: %q", got)
+	}
+	if got := strings.Join(readProblems(setup, gone), "|"); !strings.Contains(got, "not there") {
+		t.Errorf("a path that is not there: %q", got)
 	}
 }
 
