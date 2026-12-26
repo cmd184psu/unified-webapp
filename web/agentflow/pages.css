@@ -146,4 +146,17 @@
 .setting textarea { font-family: var(--font-mono); font-size: .85rem; }
 @media (max-width: 700px) { .setting { grid-template-columns: minmax(0, 1fr); } }
 .job-buttons { display: flex; gap: var(--space-1); }
-/* new provider accounts classes: .provider-accounts .provider-accounts-section .provider-account .provider-node-line .provider-node-name .provider-address .provider-code .provider-status */
+/* Provider accounts */
+.provider-accounts { display: flex; flex-direction: column; gap: var(--space-5); margin-top: var(--space-5); }
+.provider-accounts-section { min-width: 0; }
+.provider-accounts-section .ui-columns { grid-template-columns: repeat(4, 1fr); }
+@media (max-width: 760px) { .provider-accounts-section .ui-columns { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 420px) { .provider-accounts-section .ui-columns { grid-template-columns: 1fr; } }
+.provider-account.ui-card { margin: 0; }
+.provider-account { display: flex; flex-direction: column; gap: var(--space-2); align-items: stretch; min-width: 0; }
+.provider-node-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; padding-top: var(--space-2); border-top: 1px solid var(--color-border); }
+.provider-node-name { font-weight: 600; font-size: var(--text-sm); color: var(--color-text-muted); }
+.provider-address, .provider-code { flex: 1 1 12em; min-width: 0; font-family: var(--font-mono); font-size: var(--text-sm); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.provider-code { flex: 0 1 auto; padding: 0 var(--space-2); border-radius: var(--radius-md); background: var(--color-surface-2); }
+.provider-status { flex: 1 1 100%; font-size: var(--text-sm); color: var(--color-text-muted); overflow-wrap: anywhere; }
+.provider-node-line .ui-symbol-btn { padding: 2px var(--space-1); }
