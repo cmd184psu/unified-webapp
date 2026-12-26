@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -383,6 +385,13 @@ func skipQueueSeats(v *view, failed string) {
 	}
 }
 
+// tooLongForSeats says whether a stage's text is over what a seat gets now. The owner may have raised the limit since
+// a seat refused the text.
+func (e *Engine) tooLongForSeats(set store.Settings, st model.Stage) bool {
+	info, err := os.Stat(filepath.Join(e.StageDir(st.ID), promptFile))
+	return err != nil || info.Size() > int64(set.Tuned(store.TuneSeatTask))<<10
+}
+
 // failedBackends are the backends a retry of last stays away from: the one that just failed,
 // then every other one that has failed this role in this attempt. A cancel is not a failure of
 // the backend, so an earlier one does not count; the last stage's backend is always listed.
@@ -409,7 +418,7 @@ func (e *Engine) resubmitModel(ctx context.Context, c *chain, last model.Stage, 
 				v.down[name] = true // like a backend in cooldown: try the others first
 			}
 		}
-		if last.Outcome == OutcomeInfraContext {
+		if last.Outcome == OutcomeInfraContext && e.tooLongForSeats(v.snap.Settings, last) {
 			skipQueueSeats(v, last.Backend)
 		}
 		unusable := last.Outcome == OutcomeInfraUnparseable || last.Outcome == OutcomeInfraContext ||

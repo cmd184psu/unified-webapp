@@ -148,22 +148,14 @@ func writeKeepingMode(file, text string) error {
 	return os.Rename(tmp, file)
 }
 
-// maxSeatBlock is the most a queue seat is handed. A seat's file reader cuts a file off at
-// about 50,000 characters and a model may not ask for the rest.
-const maxSeatBlock = 40 << 10
-
 // queueTask is the block written into the queue file: how to report, where to work, and the stage
 // prompt. How to report comes first because a seat's file reader cuts a long block off, and a seat
 // that never reads that section writes no result. The first words say that it is a job, because the line
 // that opened the session only points at the file (H17).
 func queueTask(req runner.Request, result string, sent ...int) (string, error) {
-	prompt := req.Message
-	if req.PromptPath != "" {
-		b, err := os.ReadFile(req.PromptPath)
-		if err != nil {
-			return "", fmt.Errorf("read the stage prompt: %w", err)
-		}
-		prompt = string(b)
+	prompt, err := stagePrompt(req)
+	if err != nil {
+		return "", err
 	}
 	var b strings.Builder
 	b.WriteString("This is a job for you to do now, not a text to read. Do not ask whether to start: reading this file means you have been asked to do all of it, and nobody is there to answer.\n\n")
@@ -184,6 +176,18 @@ func queueTask(req runner.Request, result string, sent ...int) (string, error) {
 	b.WriteString(prompt)
 	fmt.Fprintf(&b, "\n\n---\nEnd of this task. Check word: `%s`\n", checkWord(promptRound(req)))
 	return b.String(), nil
+}
+
+// stagePrompt is the text of the stage, without what the seat is told around it.
+func stagePrompt(req runner.Request) (string, error) {
+	if req.PromptPath == "" {
+		return req.Message, nil
+	}
+	b, err := os.ReadFile(req.PromptPath)
+	if err != nil {
+		return "", fmt.Errorf("read the stage prompt: %w", err)
+	}
+	return string(b), nil
 }
 
 // screenHasResultJSON reports whether screen contains a JSON object that parses as a stage result.
@@ -509,8 +513,8 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			return failed(runner.ErrCrash, "seat: "+err.Error(), err)
 		}
 		// Refused before the seat is touched: it goes to a backend that can take it.
-		if len(body) > maxSeatBlock {
-			msg := fmt.Sprintf("seat: the task is %d KiB, over the %d KiB a seat reads in one go", len(body)>>10, maxSeatBlock>>10)
+		if prompt, _ := stagePrompt(req); len(prompt) > a.longestTask(ctx) {
+			msg := fmt.Sprintf("seat: the task is %d KiB, over the %d KiB that the settings allow for a seat", len(prompt)>>10, a.longestTask(ctx)>>10)
 			return failed(runner.ErrContext, msg, errors.New(msg))
 		}
 		if screen, err := m.Capture(ctx, prof.TmuxSession, 200); err == nil {
@@ -541,8 +545,8 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 		if !a.AllowMessage(st.Session, body) {
 			return failed(runner.ErrCrash, "seat: recent message refused", nil)
 		}
-		st.TaskFile = filepath.Join(dir, "TASK-"+st.Marker+".md")
-		if err := os.WriteFile(st.TaskFile, []byte(body), 0o600); err != nil {
+		st.TaskFile = filepath.Join(dir, taskFileName(round))
+		if err := writeTaskFiles(st.TaskFile, body); err != nil {
 			return failed(runner.ErrCrash, "seat: write the task file: "+err.Error(), err)
 		}
 		if err := saveQueueState(req.StageDir, &st); err != nil {

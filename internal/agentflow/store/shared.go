@@ -35,7 +35,7 @@ var sharedSettings = []string{
 	"botchat_mode", jobPerAccountLimitKey, homeAccountsKey, fastHomesKey, openingLinesKey, roleSourcesKey, RemovedNodesKey, saveCriticFindingsKey,
 	"peer_poll_seconds", "node_silence", "home_grace", "home_release", "delegation_timeout_minutes",
 	TuneFollowUps, TuneJudgments, TuneUsageCheck, TuneGroupFiles, TuneLinesAround, TuneLinesShown, TuneOtherClaims, TuneNoteCorrections,
-	TuneCheckAgain, TuneReaderRun,
+	TuneCheckAgain, TuneReaderRun, TuneSeatTask,
 	"coordinator_check_minutes", "coordinator_runs_per_day", "coordinator_timeout", "coordinator_actions_per_run",
 }
 

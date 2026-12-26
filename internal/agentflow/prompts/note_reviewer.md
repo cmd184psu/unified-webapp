@@ -8,7 +8,7 @@ Somebody else answered a question with a note. You judge whether each claim in i
 
 ## How to judge
 
-AF opened every cited place. Under "Evidence", further down, you find each claim with its line number and what stands at its places. Go through the claims one at a time:
+AF opened every cited place. Under "Evidence", further down, you find each claim with its line number and what stands at its places. A place that several claims cite is shown only under the first of them; the others name that line. Go through the claims one at a time:
 
 - `confirmed`: the place shows exactly what the claim says, and it can mean nothing else.
 - `partial`: the place shows a part of it, or a branch or a case is left open.

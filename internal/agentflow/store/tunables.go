@@ -30,12 +30,14 @@ const (
 	// TuneNoteCorrections is how often a note goes back to its writer because of claims its reviewer doubts.
 	TuneNoteCorrections = "research_corrections"
 	TuneReaderRun       = "reviewer_command_minutes"
-	TuneCheckAgain      = "check_again"
-	TuneStepBack        = "check_step_back"
-	TuneTakeChecks      = "take_checks"
-	TuneProcessors      = "processors_most"
-	TuneMemoryFree      = "min_free_mem_gb"
-	TuneDiskBusy        = "disk_busy_most"
+	// TuneSeatTask is the longest text of a job that a seat gets.
+	TuneSeatTask   = "seat_task_kib"
+	TuneCheckAgain = "check_again"
+	TuneStepBack   = "check_step_back"
+	TuneTakeChecks = "take_checks"
+	TuneProcessors = "processors_most"
+	TuneMemoryFree = "min_free_mem_gb"
+	TuneDiskBusy   = "disk_busy_most"
 )
 
 // Tunables lists them in the order the settings page shows them.
@@ -58,6 +60,8 @@ var Tunables = []Tunable{
 		Help: "How many times a note goes back to its writer when the work reviewer doubts some of its claims. What is still doubted after that is marked as less sure, with the reason."},
 	{Key: TuneReaderRun, Group: groupWork, Label: "Minutes for one command of a work reviewer", Default: 3, Min: 1, Max: 60,
 		Help: "AF runs the project's checks before a review. A work reviewer that runs them all again only loses time, so its commands are stopped after this long. A single test fits in."},
+	{Key: TuneSeatTask, Group: groupWork, Label: "Longest task for a seat, in KiB", Default: 320, Min: 40, Max: 2000,
+		Help: "A seat reads a file of 40 KiB in one go, so a longer task comes in several files. A task over this limit goes to a model outside the seats."},
 	{Key: TuneProcessors, Group: groupMac, Label: "Processors", Default: 75, Min: 5, Max: 100, Unit: "%",
 		Help: "AF starts nothing new while more than this much of the processors is in use, by all programs together."},
 	{Key: TuneMemoryFree, Group: groupMac, Label: "Memory that stays free", Default: 3, Min: 1, Max: 10000, Unit: "GB",

@@ -60,13 +60,19 @@ func (p Place) String() string {
 	return fmt.Sprintf("{%s:%d-%d}", p.Source, p.From, p.To)
 }
 
-// Gather fetches every place the claims cite. A place that does not exist is a problem, not an error.
+// Gather fetches every place the claims cite and shows it once: later claims name the line it stands under. A place
+// that does not exist is a problem, not an error.
 func Gather(ctx context.Context, r *Reader, claims []Claim) (Evidence, error) {
 	var ev Evidence
 	var text strings.Builder
+	shownUnder := map[Place]int{}
 	for _, claim := range claims {
 		fmt.Fprintf(&text, "### Line %d [%s]\n\n%s\n\n", claim.Line, claim.Mark, claim.Text)
 		for _, place := range claim.Places {
+			if line, ok := shownUnder[place]; ok {
+				fmt.Fprintf(&text, "%s: shown under line %d\n\n", place, line)
+				continue
+			}
 			shown, err := r.Fetch(ctx, place)
 			var missing *NotThere
 			if errors.As(err, &missing) {
@@ -76,6 +82,7 @@ func Gather(ctx context.Context, r *Reader, claims []Claim) (Evidence, error) {
 			if err != nil {
 				return ev, err
 			}
+			shownUnder[place] = claim.Line
 			if place.Address != "" {
 				ev.Code = append(ev.Code, shown)
 				shown = firstLines(shown, r.MostLines)

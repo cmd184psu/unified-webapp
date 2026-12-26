@@ -936,13 +936,9 @@ func (a *Adapter) start(ctx context.Context, m mux.Multiplexer, name string, req
 
 // writeTask writes TASK.md: the stage prompt and how to finish, in the stage home.
 func writeTask(req runner.Request, home, seenHome string) error {
-	prompt := req.Message
-	if req.PromptPath != "" {
-		b, err := os.ReadFile(req.PromptPath)
-		if err != nil {
-			return fmt.Errorf("read the stage prompt: %w", err)
-		}
-		prompt = string(b)
+	prompt, err := stagePrompt(req)
+	if err != nil {
+		return err
 	}
 	if seenHome == "" {
 		seenHome = home

@@ -20,6 +20,10 @@ const takenResultFile = "RESULT.final.json"
 // errNoCheckWord refuses a finished result that does not repeat the check word at the end of its task.
 var errNoCheckWord = errors.New("end_marker is missing or wrong: read the whole task to its last line, then copy the check word given there")
 
+// taskFileName is the file a round's task is written to. It comes from the other half of the round's digest, so that
+// the name, which the seat is told first, does not give the check word away.
+func taskFileName(round string) string { return "TASK-" + round[8:] + ".md" }
+
 // checkWord is the word at the end of a block, which the result must repeat.
 func checkWord(round string) string { return "cw-" + round[:8] }
 
@@ -98,7 +102,7 @@ func (a *Adapter) awaitCheckWord(ctx context.Context, m mux.Multiplexer, req run
 		return a.now().Sub(st.MarkerAsked) < nudgeWait(prof)
 	}
 	a.typeLine(ctx, m, st.Session, fmt.Sprintf("RESULT.json is missing its check word. Read the last line of %s, which gives it, and add it to RESULT.json as \"end_marker\". "+
-		"If there were parts of the task you had not read, read them and correct the result too.", st.TaskFile))
+		"If there were parts of the task you had not read, read them and correct the result too.", lastTaskFile(st.TaskFile)))
 	st.MarkerAsked = a.now()
 	st.Engaged = true // it has the task: never nudge it again
 	_ = saveQueueState(req.StageDir, st)

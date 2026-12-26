@@ -1547,3 +1547,39 @@ func TestATextTooLongForEverySeatEndsTheTry(t *testing.T) {
 		t.Fatalf("attempts = %+v", as)
 	}
 }
+
+// A seat refused a text for its length. Once the owner lets seats take longer ones, the same text goes to a seat.
+func TestALongerLimitLetsSeatsTakeTheText(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	st := c.stageWithPrompt(t, 90<<10)
+	set, err := c.st.GetSettings(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.eng.tooLongForSeats(set, st) {
+		t.Fatal("90 KiB are under the built-in limit")
+	}
+	if err := c.st.UpdateSettings(t.Context(), "owner", map[string]string{store.TuneSeatTask: "80"}); err != nil {
+		t.Fatal(err)
+	}
+	if set, err = c.st.GetSettings(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !c.eng.tooLongForSeats(set, st) {
+		t.Fatal("90 KiB are over a limit of 80")
+	}
+}
+
+// stageWithPrompt is a stage whose text has this size.
+func (c *chainRun) stageWithPrompt(t *testing.T, size int) model.Stage {
+	t.Helper()
+	st := model.Stage{ID: 4711}
+	dir := c.eng.StageDir(st.ID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "prompt.md"), make([]byte, size), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}

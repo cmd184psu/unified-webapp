@@ -73,6 +73,25 @@ func TestALongAnswerIsCutForTheReviewer(t *testing.T) {
 	}
 }
 
+// Many claims cite the same function. Its code stands once, and the later claims say where.
+func TestAPlaceIsShownOnce(t *testing.T) {
+	r, _, _ := readerFor(t)
+	claims, _ := ReadNote("- [confirmed] It adds. {bin/demo:0x10}\n- [confirmed] It returns. {bin/demo:0x10}\n- [confirmed] One. {rules.txt:1} {bin/demo:0x10}\n")
+	ev, err := Gather(context.Background(), r, claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(ev.Text, "int price"); n != 1 {
+		t.Errorf("the function is shown %d times:\n%s", n, ev.Text)
+	}
+	if n := strings.Count(ev.Text, "{bin/demo:0x10}: shown under line 1"); n != 2 {
+		t.Errorf("%d claims say where the function is shown, want 2:\n%s", n, ev.Text)
+	}
+	if len(ev.Code) != 1 {
+		t.Errorf("the check for copied code gets the function %d times", len(ev.Code))
+	}
+}
+
 func TestEvidenceNamesEveryPlaceThatIsMissing(t *testing.T) {
 	r, _, _ := readerFor(t)
 	claims, _ := ReadNote("- [confirmed] A. {rules.txt:99}\n- [confirmed] B. {rules.txt:1}\n- [guess] C. {bin/demo:0x99}\n")
