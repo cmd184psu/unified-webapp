@@ -523,6 +523,25 @@ func TestProviderLoginFailureReasons(t *testing.T) {
 	})
 }
 
+func TestProviderLoginRecordingAFailureStopsTheRunningProgram(t *testing.T) {
+	sm, _ := newProviderLoginManager(t)
+	beats := filepath.Join(t.TempDir(), "beats.txt")
+	script := providerHeartbeatScript(t, beats, grokAddressLine)
+	sm.FindLoginProgram = func(program string) (string, error) { return script, nil }
+	if got := startProviderLogin(t, sm, "grok", "home-1"); got.State != "waiting" {
+		t.Fatalf("start = %+v, want waiting", got)
+	}
+	sm.providerMu.Lock()
+	entry := sm.providerSignIns[providerLoginKey("grok", "home-1")]
+	sm.providerMu.Unlock()
+	if entry == nil {
+		t.Fatal("no running entry for grok home-1")
+	}
+	// Record a failure reason the way every failing path does, while the program still runs.
+	sm.providerLoginSetFailed(entry, providerReasonExited)
+	assertProviderProgramStopped(t, beats)
+}
+
 func TestProviderLoginSignedInStateAndStoppingPrograms(t *testing.T) {
 	t.Run("state is signed_in whenever auth.json is signed in, whatever else runs", func(t *testing.T) {
 		sm, homesRoot := newProviderLoginManager(t)

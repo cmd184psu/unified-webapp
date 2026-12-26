@@ -246,7 +246,8 @@ func (m *SeatManager) providerLoginClear(key string) {
 	}
 }
 
-// providerLoginSetFailed records one of the four exact failure reasons on an entry.
+// providerLoginSetFailed records one of the four exact failure reasons on an entry and stops
+// the program that may still be running for it, so a failed entry never keeps a program alive.
 func (m *SeatManager) providerLoginSetFailed(entry *providerSignIn, reason string) {
 	m.providerMu.Lock()
 	if entry.state == "failed" {
@@ -257,22 +258,8 @@ func (m *SeatManager) providerLoginSetFailed(entry *providerSignIn, reason strin
 	entry.reason = reason
 	entry.url = ""
 	entry.code = ""
-	m.providerMu.Unlock()
-}
-
-// providerLoginFail stops the running program and marks its entry failed.
-func (m *SeatManager) providerLoginFail(w *providerLoginWatch, reason string) {
-	m.providerMu.Lock()
-	if w.entry.state == "failed" {
-		m.providerMu.Unlock()
-		return
-	}
-	w.entry.state = "failed"
-	w.entry.reason = reason
-	w.entry.url = ""
-	w.entry.code = ""
-	cancel := w.cancel
-	done := w.done
+	cancel := entry.cancel
+	done := entry.done
 	m.providerMu.Unlock()
 	if cancel != nil {
 		providerLoginStop(cancel, done)
@@ -323,19 +310,7 @@ func (m *SeatManager) providerLoginWait(key string, entry *providerSignIn, pp pr
 			return ProviderLogin{State: "failed", Reason: providerReasonNoAddress}
 		}
 		if time.Now().After(deadline) {
-			m.providerMu.Lock()
-			if entry.state != "failed" {
-				entry.state = "failed"
-				entry.reason = providerReasonNoAddress
-				entry.url = ""
-				entry.code = ""
-			}
-			cancel := entry.cancel
-			done := entry.done
-			m.providerMu.Unlock()
-			if cancel != nil {
-				providerLoginStop(cancel, done)
-			}
+			m.providerLoginSetFailed(entry, providerReasonNoAddress)
 			continue
 		}
 		time.Sleep(tick)
@@ -437,7 +412,7 @@ func (m *SeatManager) providerLoginStep(w *providerLoginWatch, text string) bool
 func (m *SeatManager) providerLoginStepStarting(w *providerLoginWatch, text string, exited bool) bool {
 	addr, invalid := providerLoginFindAddress(text, w.program.host)
 	if invalid {
-		m.providerLoginFail(w, providerReasonNoAddress)
+		m.providerLoginSetFailed(w.entry, providerReasonNoAddress)
 		return true
 	}
 	if addr != "" {
@@ -458,7 +433,7 @@ func (m *SeatManager) providerLoginStepStarting(w *providerLoginWatch, text stri
 		return m.providerLoginFinishExit(w)
 	}
 	if !time.Now().Before(w.startedAt.Add(w.startWait)) {
-		m.providerLoginFail(w, providerReasonNoAddress)
+		m.providerLoginSetFailed(w.entry, providerReasonNoAddress)
 		return true
 	}
 	return false
@@ -475,7 +450,7 @@ func (m *SeatManager) providerLoginStepWaiting(w *providerLoginWatch, exited boo
 		return true
 	}
 	if !time.Now().Before(w.startedAt.Add(w.life)) {
-		m.providerLoginFail(w, providerReasonRanOut)
+		m.providerLoginSetFailed(w.entry, providerReasonRanOut)
 		return true
 	}
 	return false
