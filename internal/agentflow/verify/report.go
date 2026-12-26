@@ -39,6 +39,10 @@ type VerifyReport struct {
 	Evidence         []Evidence `json:"evidence,omitempty"`
 	BaselineFailures []string   `json:"baseline_failures"`
 	Pass             bool       `json:"pass"`
+	// Undone is the task branch commit whose changes this attempt put back, when
+	// the worktree equals the starting commit and the branch's last commit does
+	// not; empty otherwise.
+	Undone string `json:"undone_commit,omitempty"`
 }
 
 // Failed returns the failing check with the given name, if any.
