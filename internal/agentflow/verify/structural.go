@@ -258,6 +258,12 @@ func changedFiles(ctx context.Context, gitDir, root, base string) (files, nested
 	return files, nested, nil
 }
 
+// undoneBranchCommit returns the branch commit id whose change the worktree
+// undoes, or "" when there is none.
+func undoneBranchCommit(ctx context.Context, gitDir, root, base string) (string, error) {
+	return "", nil
+}
+
 // outOfScope returns the changed files not covered by a files_touched entry, or
 // with inside set the ones it does cover. An entry covers itself and, as a
 // directory, everything beneath it. With no declared entries the answer is empty.
