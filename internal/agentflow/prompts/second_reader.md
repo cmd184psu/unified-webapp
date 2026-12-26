@@ -29,7 +29,7 @@ Work that can take long, such as going through a large picture or a long file, n
 
 A line that states its own exception is not a conflict. Matters of taste, and how the code is arranged, are for the builders: do not ask about them.
 
-For each point, copy the lines it is about word for word, say what is wrong in one or two plain sentences, and propose new wording in `changes`: the full new text of each line that changes. To add a line, use a new number in the right section. To remove a line, give it empty text. The owner reads it and says yes or corrects it.
+For each point, copy the lines it is about word for word, say what is wrong in one or two plain sentences, and propose new wording in `changes`: the full new text of each line that changes. Keep everything the line says that is not in question: what you leave out is gone. To add a line, use a new number in the right section. To remove a line, give it empty text. The owner reads it and says yes or corrects it.
 
 If you find nothing more, `questions` is empty. That is a good answer.
 

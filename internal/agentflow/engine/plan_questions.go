@@ -59,7 +59,7 @@ func (e *Engine) askOwner(ctx context.Context, effort int64, st model.Stage, rev
 	}
 	var qs []model.FRDQuestion
 	for _, a := range asked {
-		q := model.FRDQuestion{Kind: a.Kind, Problem: a.Problem, Lines: standingLines(f, a.Lines), Changes: a.Changes}
+		q := model.FRDQuestion{Kind: a.Kind, Problem: a.Problem, Lines: standingLines(f, a.Lines, a.Changes), Changes: a.Changes}
 		if !alreadyAsked(settled, q) {
 			qs = append(qs, q)
 		}
@@ -71,16 +71,22 @@ func (e *Engine) askOwner(ctx context.Context, effort int64, st model.Stage, rev
 	return true, e.deps.Store.AddQuestions(ctx, effort, st.ID, revision, st.Role+":"+st.Model, qs)
 }
 
-// standingLines gives each quoted line its full text from the requirements, whatever the model copied. A
-// line is given once, and one that does not exist is left out.
-func standingLines(f model.FRD, quoted []model.QuotedLine) []model.QuotedLine {
-	out := []model.QuotedLine{}
+// standingLines gives the lines that a question quotes, and then the others that it would change, each once and with its
+// full text from the requirements, whatever the model copied. The owner sees what a change takes out only beside the old
+// line. A line that does not exist is left out.
+func standingLines(f model.FRD, quoted []model.QuotedLine, changes []model.LineChange) []model.QuotedLine {
+	var names []string
 	for _, q := range quoted {
-		for _, r := range f.Requirements {
-			line := model.QuotedLine{Requirement: r.ID, Text: r.Description}
-			if r.ID == strings.TrimSpace(q.Requirement) && !slices.Contains(out, line) {
-				out = append(out, line)
-			}
+		names = append(names, q.Requirement)
+	}
+	for _, c := range changes {
+		names = append(names, c.Requirement)
+	}
+	out := []model.QuotedLine{}
+	for _, name := range names {
+		line := model.QuotedLine{Requirement: strings.TrimSpace(name), Text: lineText(f, name)}
+		if line.Text != "" && !slices.Contains(out, line) {
+			out = append(out, line)
 		}
 	}
 	return out
@@ -316,7 +322,7 @@ func (e *Engine) quoteLinesAgain(ctx context.Context, effort int64, f model.FRD)
 		if q.State != store.QuestionOpen && q.State != store.QuestionRewording {
 			continue
 		}
-		lines := standingLines(f, q.Lines)
+		lines := standingLines(f, q.Lines, q.Changes)
 		if slices.Equal(lines, q.Lines) {
 			continue
 		}
@@ -327,10 +333,17 @@ func (e *Engine) quoteLinesAgain(ctx context.Context, effort int64, f model.FRD)
 	return nil
 }
 
+// lineText is what a requirement or an acceptance criterion says, or "" when there is none of that name.
 func lineText(f model.FRD, id string) string {
+	id = strings.TrimSpace(id)
 	for _, r := range f.Requirements {
-		if r.ID == strings.TrimSpace(id) {
+		if r.ID == id {
 			return r.Description
+		}
+	}
+	for _, c := range f.AcceptanceCriteria {
+		if c.ID == id {
+			return c.Criterion
 		}
 	}
 	return ""

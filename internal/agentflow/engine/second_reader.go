@@ -111,8 +111,9 @@ func askedPoint(q schema.PlanQuestion) string {
 }
 
 const (
-	readFromStart = "First the requirements, alone. Would anyone building from them have to guess? Look for two lines that cannot both be true, a line two careful people would build in two ways, and something that must be decided and is not. Report each one in `questions`, with the lines copied word for word and new wording in `changes` (the full new text of each line that changes). The owner decides. Do not ask again about a point listed as settled."
-	readBefore    = "The requirements were read before, and the owner has answered what was asked. Do not read them for new questions. Use `questions` only when two lines cannot both be true, or when the plan cannot be right without the owner's answer: copy the lines word for word and give the full new text of each line that changes in `changes`. A detail that a sensible builder can settle without breaking a line is not a question."
+	keepTheRest   = " keep everything the line says that is not in question, because what you leave out is gone"
+	readFromStart = "First the requirements, alone. Would anyone building from them have to guess? Look for two lines that cannot both be true, a line two careful people would build in two ways, and something that must be decided and is not. Report each one in `questions`, with the lines copied word for word and new wording in `changes` (the full new text of each line that changes;" + keepTheRest + "). The owner decides. Do not ask again about a point listed as settled."
+	readBefore    = "The requirements were read before, and the owner has answered what was asked. Do not read them for new questions. Use `questions` only when two lines cannot both be true, or when the plan cannot be right without the owner's answer: copy the lines word for word and give the full new text of each line that changes in `changes`;" + keepTheRest + ". A detail that a sensible builder can settle without breaking a line is not a question."
 )
 
 // readingRules tell the plan reviewer whether the requirements still have to be read from the start.

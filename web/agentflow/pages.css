@@ -68,6 +68,9 @@
 .quote { margin: 0 0 var(--space-2); padding-left: var(--space-3); border-left: 3px solid var(--color-border); white-space: pre-line; }
 .text-old { text-decoration: line-through; color: var(--color-text-muted); margin: var(--space-2) 0; white-space: pre-line; }
 .text-new { background: color-mix(in srgb, var(--color-success) 16%, transparent); border-radius: var(--radius-md); padding: var(--space-2) var(--space-3); margin: var(--space-2) 0 var(--space-4); white-space: pre-line; }
+.text-new del { color: var(--color-danger); }
+.text-new ins { text-decoration: none; font-weight: 600; }
+.text-loss { color: var(--color-danger); margin: 0 0 var(--space-4); }
 .question-side textarea { margin-top: var(--space-4); min-height: 4.5em; }
 .question-list { display: flex; flex-direction: column; gap: var(--space-1); }
 .question-list .ui-queue-row { width: 100%; box-sizing: border-box; align-items: center; gap: var(--space-3); cursor: pointer; font: inherit; font-size: var(--text-sm); color: var(--color-text); text-align: left; }

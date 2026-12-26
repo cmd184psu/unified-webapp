@@ -2,6 +2,7 @@
 
 import { h, type Child } from './dom.js';
 import { marked, symbolButton } from './bits.js';
+import { compareWording, countWords, type Fate, type Piece } from './wording.js';
 import type { FrdDocument, Question, QuotedLine } from './workapi.js';
 
 const KIND_WORD: Record<string, string> = { conflict: 'Two lines disagree', unclear: 'Not clear enough', missing: 'Something is missing' };
@@ -50,12 +51,31 @@ function quote(line: QuotedLine): HTMLElement {
   return h('blockquote', { class: 'quote' }, h('b', { text: `${line.requirement} ` }), ...marked(line.text));
 }
 
-/** changeText shows one line as it was and as it would be. */
+/** changeText shows one line as it was and as it would be. When both share enough words, it is one text that marks the
+ * words that go and the words that come, so that nobody agrees to lose something without seeing it. */
 export function changeText(question: Question, change: QuotedLine): HTMLElement {
   const old = oldText(question, change.requirement);
-  return h('div', {}, h('b', { text: change.requirement }),
-    old ? h('p', { class: 'text-old' }, ...marked(old)) : null,
-    h('p', { class: 'text-new' }, ...marked(change.text || 'This line goes.')));
+  const name = h('b', { text: change.requirement });
+  const pieces = compareWording(old, change.text);
+  const gone = countWords(pieces, 'gone');
+  const kept = countWords(pieces, 'kept');
+  if (kept <= gone || kept <= countWords(pieces, 'new')) {
+    return h('div', {}, name, old ? h('p', { class: 'text-old' }, ...marked(old)) : null,
+      h('p', { class: 'text-new' }, ...marked(change.text || 'This line goes.')), lossNote(gone, kept));
+  }
+  return h('div', {}, name, h('p', { class: 'text-new' }, ...pieces.flatMap(pieceText)), lossNote(gone, kept));
+}
+
+const FATE_TAG: Record<Fate, string> = { kept: 'span', gone: 'del', new: 'ins' };
+
+function pieceText(piece: Piece): Child[] {
+  return [h(FATE_TAG[piece.fate], {}, ...marked(piece.text)), ' '];
+}
+
+/** lossNote warns when a large part of the old line would be gone. */
+function lossNote(gone: number, kept: number): HTMLElement | null {
+  if (gone < 5 || gone * 3 < gone + kept) return null;
+  return h('p', { class: 'text-loss', text: `This takes out ${gone} of the ${gone + kept} words that stand there now.` });
 }
 
 export function questionCard(question: Question, questions: Question[], typed: string): HTMLElement {
