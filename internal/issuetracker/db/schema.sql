@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS teams (
     name        TEXT NOT NULL,
     color       TEXT NOT NULL DEFAULT '#6e79d6',
     counter     INTEGER NOT NULL DEFAULT 0,      -- last used issue number
+    skip_weekends INTEGER NOT NULL DEFAULT 0,
     created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -109,6 +110,31 @@ CREATE TABLE IF NOT EXISTS issue_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_issue_events_issue_at ON issue_events(issue_id, at);
+
+-- Saved burndown chart definitions.
+CREATE TABLE IF NOT EXISTS burndown_charts (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL,
+    team_id     TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+    include_tag_ids TEXT NOT NULL DEFAULT '[]',
+    include_mode TEXT NOT NULL DEFAULT 'all',
+    exclude_tag_ids TEXT NOT NULL DEFAULT '[]',
+    story_id    TEXT,
+    epic_id     TEXT,
+    seed_date   TEXT NOT NULL DEFAULT '',
+    start_date  TEXT NOT NULL,
+    due_date    TEXT NOT NULL,
+    park_tag_ids TEXT NOT NULL DEFAULT '[]',
+    gate_tag_id TEXT NOT NULL DEFAULT '',
+    gate_split_tag_id TEXT NOT NULL DEFAULT '',
+    gate_hold_tag_id TEXT NOT NULL DEFAULT '',
+    churn       TEXT NOT NULL DEFAULT '[]',
+    lines       TEXT NOT NULL DEFAULT '[]',
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_burndown_charts_team ON burndown_charts(team_id);
 
 -- Access tokens for the Linear-compatible API.
 CREATE TABLE IF NOT EXISTS api_tokens (
