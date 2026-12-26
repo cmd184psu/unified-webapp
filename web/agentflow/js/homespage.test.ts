@@ -1,5 +1,5 @@
-import { test, run, eq } from './testkit';
-import { checkNote, homeNote, seatsHeadline, seatShares, seatWord } from './homespage';
+import { test, run, eq, installFakeDom, FakeEl, asEl, findAll, flush } from './testkit';
+import { SeatsPage, checkNote, homeNote, seatsHeadline, seatShares, seatWord } from './homespage';
 import { movedLine } from './openinglines';
 import type { Home, HomeSeat, Provider } from './workapi';
 
@@ -78,6 +78,46 @@ test('a dragged line lands where it is dropped', () => {
 
 test('a running check says which computer runs it, and for which project', () => {
   eq(checkNote({ node: 'builder', project: 'game', name: 'The score page', for: 'laptop', since: 0 }), 'on builder · game · started ');
+});
+
+test('the Seats page shows an Open link with the live address in a new tab, and none before an address exists', async () => {
+  installFakeDom();
+  const prevFetch = (globalThis as unknown as { fetch: unknown }).fetch;
+  const prevObserver = (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver;
+  let observerCb: ((entries: { isIntersecting: boolean }[]) => void) | null = null;
+  (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver = class {
+    constructor(cb: (entries: { isIntersecting: boolean }[]) => void) { observerCb = cb; }
+    observe(): void {}
+    disconnect(): void {}
+  };
+  const login = { state: 'waiting', url: 'https://login.example/auth' };
+  (globalThis as unknown as { fetch: unknown }).fetch = (path: string) => {
+    let body: unknown = login;
+    if (path === '/api/homes') body = { homes: [], terminals: [], checks: [], nodes: ['n1'] };
+    else if (path.includes('?node=') && !path.includes('/poll')) body = { state: 'none' };
+    return Promise.resolve({ ok: true, status: 200, statusText: 'OK', json: () => Promise.resolve(body) });
+  };
+  try {
+    const host = new FakeEl('DIV');
+    const page = new SeatsPage();
+    page.mount(asEl(host));
+    for (let n = 0; n < 8; n++) await flush();
+    const openLinks = () => findAll(host, (e) => e.tagName === 'A' && e.getAttribute('data-role') === 'open');
+    eq(openLinks().length, 0, 'no Open link before the section is shown');
+    observerCb?.([{ isIntersecting: true }]);
+    for (let n = 0; n < 12; n++) await flush();
+    const links = openLinks();
+    eq(links.length, 8, 'one Open link for every line with an address');
+    for (const a of links) {
+      eq(a.getAttribute('href'), 'https://login.example/auth', 'Open href');
+      eq(a.getAttribute('target'), '_blank', 'Open uses a new tab');
+      eq(a.getAttribute('rel'), 'noopener noreferrer', 'Open keeps the opener out of the new tab');
+    }
+    page.dispose();
+  } finally {
+    (globalThis as unknown as { fetch: unknown }).fetch = prevFetch;
+    (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver = prevObserver;
+  }
 });
 
 void run('homespage');

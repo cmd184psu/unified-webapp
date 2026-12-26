@@ -146,6 +146,49 @@ test('every line not signed in shows its address and Copy button without a click
   ok(root.textContent.includes('signed in as a@example.com'), root.textContent);
 });
 
+test('no Open link exists before an address, and the link opens the live address in a new tab', async () => {
+  const nodes = ['n1'];
+  const timer = makeTimer();
+  let polls = 0;
+  const { deps } = makeDeps(nodes, timer, {
+    state: async () => ({ state: 'none' }),
+    start: async () => ({ state: 'waiting', url: 'http://first' }),
+    poll: async (p, h) => {
+      if (p === 'grok' && h === 'home-1') {
+        polls++;
+        return polls === 1 ? { state: 'waiting', url: 'http://second' } : { state: 'signed_in', email: 'a@example.com' };
+      }
+      return { state: 'waiting', url: 'http://first' };
+    },
+  });
+  const pa = new ProviderAccounts(deps);
+  pa.setExpected(expectedAccounts(homes));
+  const root = pa.element as unknown as FakeEl;
+  const openLinks = (from: FakeEl) => findAll(from, (e) => e.tagName === 'A' && e.getAttribute('data-role') === 'open');
+  // before the section is shown there is no address and no Open link
+  eq(openLinks(root).length, 0, 'no Open link before an address');
+  timer.setTabVis(true);
+  for (const cb of timer.watchVisibleCbs) cb(true);
+  await flush();
+  const ln = lines(accounts(sections(root)[0])[0])[0];
+  const first = openLinks(ln);
+  ok(first.length === 1, 'one Open link with the address');
+  eq(first[0].getAttribute('href'), 'http://first', 'Open href');
+  eq(first[0].getAttribute('target'), '_blank', 'Open uses a new tab');
+  eq(first[0].getAttribute('rel'), 'noopener noreferrer', 'Open keeps the opener out of the new tab');
+  // a replaced address updates the Open link
+  timer.setNow(timer.now() + providerAccountsPollMs);
+  timer.runEvers();
+  await flush();
+  ok(ln.textContent.includes('http://second'), ln.textContent);
+  eq(openLinks(ln)[0].getAttribute('href'), 'http://second', 'updated Open href');
+  // signed in -> the address and its Open link go away
+  timer.setNow(timer.now() + providerAccountsPollMs);
+  timer.runEvers();
+  await flush();
+  eq(openLinks(ln).length, 0, 'no Open link once signed in');
+});
+
 test('the Codex section shows address and one-time code with Copy buttons and replaces a run-out address', async () => {
   const nodes = ['n1'];
   const timer = makeTimer();

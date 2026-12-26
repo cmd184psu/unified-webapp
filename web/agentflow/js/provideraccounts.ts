@@ -187,7 +187,7 @@ export class ProviderAccounts {
     const addressEl = h('span', { class: 'provider-address', attrs: { 'data-role': 'address' } });
     const openEl = h('a', { text: 'Open \u2197', attrs: { 'data-role': 'open', target: '_blank', rel: 'noopener noreferrer' } });
     const copyAddress = this.actionButton('copy', 'Copy the address', 'copy-address', program, home, node);
-    const addressBox = h('span', { class: 'provider-address-box', attrs: { hidden: '' } }, addressEl, copyAddress, openEl);
+    const addressBox = h('span', { class: 'provider-address-box', attrs: { hidden: '' } }, addressEl, copyAddress);
 
     let codeEl: HTMLElement | null = null;
     let codeBox: HTMLElement | null = null;
@@ -453,9 +453,11 @@ export class ProviderAccounts {
     if (line.url) {
       line.addressBox.removeAttribute('hidden');
       line.openEl.setAttribute('href', line.url);
+      if (line.openEl.parentNode !== line.addressBox) line.addressBox.appendChild(line.openEl);
     } else {
       line.addressBox.setAttribute('hidden', '');
       line.openEl.removeAttribute('href');
+      line.openEl.remove();
     }
     if (line.codeEl && line.codeBox) {
       line.codeEl.textContent = line.code;
