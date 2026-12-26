@@ -159,7 +159,7 @@ test('the Codex section shows address and one-time code with Copy buttons and re
       }
       return { state: 'waiting', url: 'http://other' };
     },
-    poll: async () => ({ state: 'waiting', url: 'http://old', code: 'CODE1' }),
+    poll: async () => ({ state: 'failed', reason: 'ran out after 15 minutes' }),
   });
   const pa = new ProviderAccounts(deps);
   pa.setExpected(expectedAccounts(homes));
@@ -175,7 +175,10 @@ test('the Codex section shows address and one-time code with Copy buttons and re
   const copyAddr = findAll(ln, (e) => e.tagName === 'BUTTON' && e.getAttribute('data-do') === 'copy-address');
   const copyCode = findAll(ln, (e) => e.tagName === 'BUTTON' && e.getAttribute('data-do') === 'copy-code');
   ok(copyAddr.length === 1 && copyCode.length === 1, 'two copy buttons');
-  // run out -> replaced after 10s
+  // poll reports the address ran out -> replaced after 10s
+  timer.setNow(timer.now() + providerAccountsPollMs);
+  timer.runEvers();
+  await flush();
   timer.setNow(timer.now() + providerAccountsRetryMs);
   timer.runDueAfters();
   await flush();
@@ -195,7 +198,7 @@ test('an address that ran out is replaced by a new one after ten seconds', async
       }
       return { state: 'waiting', url: 'http://other' };
     },
-    poll: async () => ({ state: 'none' }),
+    poll: async () => ({ state: 'failed', reason: 'ran out after 15 minutes' }),
   });
   const pa = new ProviderAccounts(deps);
   pa.setExpected(expectedAccounts(homes));
@@ -205,6 +208,10 @@ test('an address that ran out is replaced by a new one after ten seconds', async
   await flush();
   const ln = lines(accounts(sections(root)[0])[0])[0];
   ok(ln.textContent.includes('http://addr1'), ln.textContent);
+  // poll reports the address ran out
+  timer.setNow(timer.now() + providerAccountsPollMs);
+  timer.runEvers();
+  await flush();
   // before 10s no new start
   timer.setNow(timer.now() + 5000);
   timer.runDueAfters();
