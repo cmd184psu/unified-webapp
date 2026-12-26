@@ -2,6 +2,8 @@
 
 When one file uses names that another file of the plan makes, the two belong together: a store and the code that calls it, or a page with its script and its style. As single tasks they would be written one after another, each waiting for the last. Make them a **group** instead: its files are written at the same time by different workers, then tested and reviewed together. Most programs with more than two files have at least one group. A file that uses nothing from the others, and that they do not use, stays a single task.
 
+The same goes for files that have to change together: when the tests of the project pass again only after two files have changed, these two are a group.
+
 For the files of a group, these rules go before rules 1 to 4:
 
 - Every task of a group has the same `cluster`, a short name in small letters such as `loans`.
