@@ -147,6 +147,7 @@ var migrations = []migration{
 	{96, migration96SQL},
 	{97, migration97SQL},
 	{98, migration98SQL},
+	{99, migration99SQL},
 }
 
 // migration78SQL (AF-??) adds the effort review-dry-spell column: the family
@@ -1077,6 +1078,18 @@ func migrate(db *sql.DB, migs []migration) error {
 	return nil
 }
 
+// runMigrationSQL runs a migration's SQL, unless what it adds is there already.
+func runMigrationSQL(tx *sql.Tx, m migration) error {
+	if query := alreadyThere[m.version]; query != "" {
+		var there int
+		if err := tx.QueryRow(query).Scan(&there); err != nil || there > 0 {
+			return err
+		}
+	}
+	_, err := tx.Exec(m.sql)
+	return err
+}
+
 // applyMigrationTx runs one migration's SQL and its version bump in one
 // transaction, so a failure leaves the schema and version unchanged.
 func applyMigrationTx(db *sql.DB, m migration) error {
@@ -1092,7 +1105,7 @@ func applyMigrationTx(db *sql.DB, m migration) error {
 	if err != nil {
 		return fmt.Errorf("migration %d: %w", m.version, err)
 	}
-	if _, err := tx.Exec(m.sql); err != nil {
+	if err := runMigrationSQL(tx, m); err != nil {
 		tx.Rollback()
 		return fmt.Errorf("migration %d: %w", m.version, err)
 	}
