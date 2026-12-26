@@ -94,9 +94,9 @@ type API struct {
 	resultCursor [2]string
 	resultPollMu sync.Mutex
 
-	// providerAskFor is how long a page waits for another node's provider sign-in state or poll.
+	// providerAskFor is how long a page waits for another node's provider sign-in state; zero is 2 s.
 	providerAskFor time.Duration
-	// providerStartAskFor is how long a page waits for another node's provider sign-in start.
+	// providerStartAskFor is how long a start waits for another node; zero is 20 s.
 	providerStartAskFor time.Duration
 
 	// peerSeatOnce and peerSeatJournal remember remote operator requests for idempotent
