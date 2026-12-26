@@ -8,7 +8,7 @@ import { icon } from './icons.js';
 import { OpeningLines } from './openinglines.js';
 import { Page } from './page.js';
 import { SignInDialog } from './signin.js';
-import { ProviderAccounts } from './provideraccounts.js';
+import { ProviderAccounts, providerAccountsDeps, expectedAccounts } from './provideraccounts.js';
 import { openWorker } from './watch.js';
 import { workApi, type Home, type HomeSeat, type HomesView, type NodeCheck, type Provider, type SeatJob } from './workapi.js';
 
@@ -19,6 +19,7 @@ export class SeatsPage extends Page {
   private providerAccounts: ProviderAccounts | null = null;
 
   dispose(): void {
+    this.providerAccounts?.dispose();
     super.dispose();
   }
 
@@ -28,12 +29,16 @@ export class SeatsPage extends Page {
   }
 
   protected draw(host: HTMLElement): void {
+    if (!this.providerAccounts) {
+      this.providerAccounts = new ProviderAccounts(providerAccountsDeps(this.view.homes, this.view.nodes ?? []));
+    }
+    this.providerAccounts.setExpected(expectedAccounts(this.view.homes));
     const { homes, terminals, checks, providers = [] } = this.view;
     const columns = h('div', { class: 'ui-columns homes' });
     for (const home of homes) columns.appendChild(this.homeCard(home));
     for (const provider of providers) columns.appendChild(providerCard(provider));
     replace(host, pageHead('Seats', symbolButton('edit', 'The lines AF starts a job with', 'lines', { word: 'Opening lines' })),
-      statusOf(homes, providers), columns, checks.length > 0 ? checksNow(checks) : null, terminals.length > 0 ? ownTerminals(terminals) : null);
+      statusOf(homes, providers), columns, this.providerAccounts.element, checks.length > 0 ? checksNow(checks) : null, terminals.length > 0 ? ownTerminals(terminals) : null);
   }
 
   protected press(action: string, el: HTMLElement): void | Promise<void> {
