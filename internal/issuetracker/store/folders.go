@@ -130,9 +130,42 @@ func (s *Store) UpdateStory(id string, in StoryInput) (*models.Story, error) {
 	return s.GetStory(id)
 }
 
-func (s *Store) DeleteStory(id string) error {
-	_, err := s.db.Exec(`DELETE FROM stories WHERE id=?`, id)
-	return err
+func (s *Store) DeleteStory(id string, actorID string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin delete story: %w", err)
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT id FROM issues WHERE story_id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("list issues of story: %w", err)
+	}
+	var issueIDs []string
+	for rows.Next() {
+		var issueID string
+		if err := rows.Scan(&issueID); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan issue of story: %w", err)
+		}
+		issueIDs = append(issueIDs, issueID)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate issues of story: %w", err)
+	}
+	rows.Close()
+	for _, issueID := range issueIDs {
+		if err := insertIssueEvent(tx, issueID, models.EventStory, id, "", actorID, false); err != nil {
+			return fmt.Errorf("record story delete event: %w", err)
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM stories WHERE id=?`, id); err != nil {
+		return fmt.Errorf("delete story: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit delete story: %w", err)
+	}
+	return nil
 }
 
 // ----- Epics -----
