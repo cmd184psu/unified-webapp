@@ -273,7 +273,12 @@ export function BurndownChartForm({
         <input
           id="bd-name"
           value={state.name}
-          onInput={(e) => setState((cur: FormState) => ({ ...cur, name: e.target.value }))}
+          onInput={(e) =>
+            setState((cur: FormState) => ({
+              ...cur,
+              name: (e.target as HTMLInputElement).value,
+            }))
+          }
         />
       </div>
 
@@ -389,7 +394,10 @@ export function BurndownChartForm({
           type="date"
           value={state.seedDate}
           onInput={(e) =>
-            setState((cur: FormState) => ({ ...cur, seedDate: e.target.value }))
+            setState((cur: FormState) => ({
+              ...cur,
+              seedDate: (e.target as HTMLInputElement).value,
+            }))
           }
         />
       </div>
@@ -401,7 +409,10 @@ export function BurndownChartForm({
           type="date"
           value={state.startDate}
           onInput={(e) =>
-            setState((cur: FormState) => ({ ...cur, startDate: e.target.value }))
+            setState((cur: FormState) => ({
+              ...cur,
+              startDate: (e.target as HTMLInputElement).value,
+            }))
           }
         />
       </div>
@@ -413,7 +424,10 @@ export function BurndownChartForm({
           type="date"
           value={state.dueDate}
           onInput={(e) =>
-            setState((cur: FormState) => ({ ...cur, dueDate: e.target.value }))
+            setState((cur: FormState) => ({
+              ...cur,
+              dueDate: (e.target as HTMLInputElement).value,
+            }))
           }
         />
       </div>
@@ -556,7 +570,11 @@ export function BurndownChartForm({
             <input
               id={`bd-churn-label-${index}`}
               value={row.nature}
-              onInput={(e) => changeChurnRow(index, { nature: e.target.value })}
+              onInput={(e) =>
+                changeChurnRow(index, {
+                  nature: (e.target as HTMLInputElement).value,
+                })
+              }
             />
             <button
               type="button"
