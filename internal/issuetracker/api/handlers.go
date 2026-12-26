@@ -2,6 +2,7 @@ package api
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -54,15 +55,30 @@ func (a *API) createTeam(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) updateTeam(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Key   *string `json:"key"`
-		Name  *string `json:"name"`
-		Color *string `json:"color"`
+		Key          *string         `json:"key"`
+		Name         *string         `json:"name"`
+		Color        *string         `json:"color"`
+		SkipWeekends json.RawMessage `json:"skipWeekends"`
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	t, err := a.Store.UpdateTeam(r.PathValue("id"), in.Key, in.Name, in.Color)
+	var skipWeekends *bool
+	if in.SkipWeekends != nil {
+		switch string(in.SkipWeekends) {
+		case "true":
+			v := true
+			skipWeekends = &v
+		case "false":
+			v := false
+			skipWeekends = &v
+		default:
+			writeErr(w, 400, "skipWeekends must be true or false")
+			return
+		}
+	}
+	t, err := a.Store.UpdateTeam(r.PathValue("id"), in.Key, in.Name, in.Color, skipWeekends)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
