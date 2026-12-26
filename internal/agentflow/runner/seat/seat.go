@@ -191,7 +191,7 @@ type Profile struct {
 	IdleMinutes int `json:"idle_minutes,omitempty"`
 
 	// SessionEndedTexts are screen texts that mean the seat's session ended under a running stage (for
-	// freebuff, "free session ended"). The seat then waits for a message that starts a new session.
+	// freebuff, "free session ended"). The seat then waits for a message that starts a new session in the same chat.
 	SessionEndedTexts []string `json:"session_ended_texts,omitempty"`
 	// UsedUpTexts are screen texts that mean the account has too little left for the seat's model: the seat rests
 	// and the stage goes to another one. Empty uses defaultUsedUpTexts.

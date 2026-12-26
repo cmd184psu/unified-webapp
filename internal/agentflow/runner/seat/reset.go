@@ -2,7 +2,6 @@ package seat
 
 import (
 	"context"
-	"errors"
 	"regexp"
 	"strconv"
 	"strings"
@@ -152,7 +151,7 @@ func resetToIdle(ctx context.Context, m mux.Multiplexer, session string, prof Pr
 // second to clear the chat, and a task typed sooner is read together with the reset.
 var resetSettle = 1200 * time.Millisecond
 
-// maxEndedRestarts is how many times one stage restarts an ended session before the seat is blocked.
+// maxEndedRestarts is how many times one stage goes on after an ended session before the seat is blocked.
 const maxEndedRestarts = 5
 
 // defaultEndedTexts is what a profile without SessionEndedTexts treats as "the session ended": a stored
@@ -177,57 +176,21 @@ func endedCount(prof Profile, screen string) int {
 	return n
 }
 
-// restartEndedSession starts a new session in a seat whose session ended (the reset command and two
-// Enters, which is what the program wants) and, once it is settled, submits the stage again with the
-// ordinary queue nudge.
+// goOnLine asks a seat whose session ended to go on. The message starts the new session in the same chat, so the
+// model still knows what it has found out; the paths are there in case it does not.
+const goOnLine = "please go on where you stopped: {queue}"
+
+// goOnAfterEnd asks a seat whose session ended to go on with the stage in its chat.
 //
-// It returns the number of session-ended lines on the screen once the new session has settled and before
-// the stage is given again: the caller's baseline. Lines that survive in the scrollback are in it; an
-// ended line that shows up after the nudge, even at once, is a new one.
-func (a *Adapter) restartEndedSession(ctx context.Context, m mux.Multiplexer, session string, prof Profile, stage int64, result string) (int, error) {
-	if strings.TrimSpace(prof.ResetCommand) == "" {
-		return 0, errors.New("seat: the profile has no reset command to start a new session")
-	}
-	shown := 0 // ended lines on the visible screen before the reset
-	if s, err := m.Capture(ctx, session, 0); err == nil {
-		shown = endedCount(prof, s)
-	}
-	if err := m.SendText(ctx, session, prof.ResetCommand); err != nil {
+// It returns the number of session-ended lines on the screen before that: the caller's baseline. An ended line that
+// shows up afterwards, even at once, is a new one.
+func (a *Adapter) goOnAfterEnd(ctx context.Context, m mux.Multiplexer, session string, prof Profile, stage int64, result string) (int, error) {
+	screen, err := m.Capture(ctx, session, 200)
+	if err != nil {
 		return 0, err
 	}
-	if err := m.SendKeys(ctx, session, "Enter", "Enter"); err != nil {
-		return 0, err
-	}
-	select {
-	case <-ctx.Done():
-		return 0, ctx.Err()
-	case <-time.After(resetSettle):
-	}
-	// Freebuff can take seconds to redraw under load, and a line typed before it has is lost. The stage
-	// has used its nudge by now, so nothing would send it again before the idle limit. Wait until the
-	// ended text has left the visible screen and the prompt is back, for as long as the profile waits
-	// for a screen to change; if it never leaves, go on as before.
-	if shown > 0 {
-		deadline := time.Now().Add(modelWait(prof))
-		for {
-			s, err := m.Capture(ctx, session, 0)
-			if err == nil && endedCount(prof, s) == 0 && resetReady(prof, s) {
-				break
-			}
-			if !time.Now().Before(deadline) {
-				break
-			}
-			select {
-			case <-ctx.Done():
-				return 0, ctx.Err()
-			case <-time.After(modelPoll):
-			}
-		}
-	}
-	base := 0
-	if s, err := m.Capture(ctx, session, 200); err == nil {
-		base = endedCount(prof, s)
-	}
+	base := endedCount(prof, screen)
+	prof.NudgeTexts = []string{goOnLine}
 	if err := a.nudge(ctx, m, session, nudgeWithResult(a.queueNudge(prof, stage, session), result)); err != nil {
 		return base, err
 	}
@@ -287,7 +250,7 @@ func recoverCount(prof Profile, screen string) int {
 }
 
 // recoverSession sends the recover message to a seat that refused the last message. The job it was
-// working on carries on; unlike restartEndedSession there is no /new and no resubmitted stage.
+// working on carries on.
 func (a *Adapter) recoverSession(ctx context.Context, m mux.Multiplexer, session string, prof Profile) error {
 	p := prof
 	p.NudgeText = strings.TrimSpace(prof.RecoverMessage)

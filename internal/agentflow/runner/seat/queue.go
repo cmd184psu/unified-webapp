@@ -806,16 +806,15 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				}
 			}
 			// The seat's session ended under a running stage: it sits at an idle prompt and will never write the
-			// result. Start a new session and give it the stage again. The new session knows nothing of the stage,
-			// so this is not a nudge and does not count against the nudge limit; a seat whose sessions keep ending
-			// is blocked after maxEndedRestarts.
+			// result. Ask it to go on. This is not a nudge and does not count against the nudge limit; a seat whose
+			// sessions keep ending is blocked after maxEndedRestarts.
 			if n := endedCount(prof, screen); st.Nudges == 0 || n < endedHandled {
 				endedHandled = n
 			} else if n > endedHandled && noResult {
 				if endedRestarts >= maxEndedRestarts {
 					endedHandled = n
 					notice(runner.SeatBlocked, fmt.Sprintf("%s's session ended %d times in this stage; attach with `%s`", st.Session, endedRestarts, attach))
-				} else if base, err := a.restartEndedSession(ctx, m, st.Session, prof, stage, st.Result); err != nil {
+				} else if base, err := a.goOnAfterEnd(ctx, m, st.Session, prof, stage, st.Result); err != nil {
 					if ctx.Err() != nil {
 						return a.queueStopped(ctx, req.StageDir)
 					}
@@ -825,7 +824,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 					st.Engaged, st.LastNudge = true, a.now()
 					_ = saveQueueState(req.StageDir, &st)
 					if req.OnEvent != nil {
-						req.OnEvent(runner.Event{Type: "seat.session_restarted", Text: fmt.Sprintf("%s's session ended; started a new one and submitted the stage again (%d of %d)", st.Session, endedRestarts, maxEndedRestarts)})
+						req.OnEvent(runner.Event{Type: "seat.session_restarted", Text: fmt.Sprintf("%s's session ended; asked it to go on in the same chat (%d of %d)", st.Session, endedRestarts, maxEndedRestarts)})
 					}
 					if s, err := m.Capture(ctx, st.Session, 200); err == nil {
 						screen = s

@@ -18,7 +18,7 @@ You can only read there. Do not look anywhere else on this computer. Put scratch
 
 ## How to work
 
-1. Start with the place the question names. Read the source itself; do not answer from memory or from what is usual.
+1. Create the note first, with a heading for each part of the question and nothing under it yet. Then start with the place the question names. Read the source itself; do not answer from memory or from what is usual.
 2. Follow only what the question needs. Stop when it is answered.
 3. Write each finding into the note as soon as you have it, with its mark and its place, from the first one on. You can be stopped at any time, and only what stands in the note is kept: another writer goes on from there. Put it in order at the end.
 4. Read each place yourself before you cite it. Follow a formula step by step: does it add or take away, does it round up or down, which side of a limit is included. What the project's code or an older note says about it is not the source. AF opens every place you cite, and a reviewer compares it with your claim.

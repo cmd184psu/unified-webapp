@@ -191,8 +191,13 @@ func (s *scriptSeat) submit(line string) {
 			}, s.work)
 		}
 	case "ended":
-		if line == "/new" {
-			s.later(func() { s.history = ""; s.idle() })
+		if strings.HasPrefix(line, "please go on where you stopped:") {
+			s.mode = ""
+			s.then(func() {
+				if s.maxDelay > 0 {
+					s.screen = s.history + "working...\nAdd to the current task\n"
+				}
+			}, s.work)
 		}
 	case "released":
 	default:
@@ -428,12 +433,13 @@ func TestStressRefusedMessageRecoversInPlace(t *testing.T) {
 	})
 }
 
-func TestStressFreeSessionEndedRestartsAndResubmits(t *testing.T) {
+// The chat holds what the model has found out so far, so an ended session goes on in it: no /new.
+func TestStressAnEndedSessionGoesOnInItsChat(t *testing.T) {
 	eachLatency(t, func(t *testing.T, seed int64) {
 		a, s := stressSeat(t, seed, "", "ended")
 		r := runStress(t, a, scaleLimit(seed, 20*time.Second))
 		r.done(t)
-		if !r.saw("seat.session_restarted") || s.count("continue") != 0 {
+		if !r.saw("seat.session_restarted") || s.count("continue") != 0 || s.count("/new") > 1 {
 			t.Errorf("typed %s, events %v", s.typedLog(), r.events)
 		}
 		neverTypedOnAHaltScreen(t, s)

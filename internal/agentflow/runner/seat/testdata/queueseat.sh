@@ -2,7 +2,7 @@
 # A fake owner-run queue seat: on a nudge it reads the task file the nudge names, finds the RESULT.json
 # path agentflow wrote there and acts as QSEAT_MODE says. react: report done. question: ask,
 # read the answer, report. deaf: ignore every nudge (prints nothing). halt: show a takeover
-# prompt and never react. refused: the first nudge gets "session ended before this request" and the seat waits to be told "continue", then carries on. ended: the first nudge ends its session ("free session ended"); it then ignores everything until "/new", and reacts after that. Empty lines (the nudge's second Enter) are ignored.
+# prompt and never react. refused: the first nudge gets "session ended before this request" and the seat waits to be told "continue", then carries on. ended: the first nudge ends its session ("free session ended"); it goes on when it is asked to in the same chat; after "/new" it knows nothing of the task. Empty lines (the nudge's second Enter) are ignored.
 # released: the first nudge ends the session with a retry prompt; one Enter (an empty line) restarts it.
 #   By default that Enter brings the seat back to idle and the task must be given again.
 # released-resend: as released, but the Enter makes the seat resend the message it already has, so it
@@ -54,7 +54,8 @@ while read -r line; do
   fi
   if [ "$QSEAT_MODE" = ended ]; then
     case "$line" in
-    "/new") if [ "$dead" = 1 ]; then dead=0; echo "owner seat idle"; fi; continue ;;
+    "/new") [ "$dead" = 1 ] && task=""; continue ;;
+    "please go on where you stopped:"*) if [ "$dead" = 1 ] && [ -n "$task" ]; then dead=0; line="do this task: again"; else continue; fi ;;
     "do this task:"*|"can you do this task?"*|"please take a look at"*|"could you work through"*|"have a go at"*|"check your queue"*)
       if [ "$died" = 0 ]; then died=1; dead=1; echo "Error: Your free session ended, so the agent stopped here. Send a message to start a new session and continue."; continue; fi
       [ "$dead" = 1 ] && continue ;;
