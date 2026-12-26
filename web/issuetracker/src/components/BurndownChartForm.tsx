@@ -169,7 +169,7 @@ export function BurndownChartForm({
       : null;
 
   const changeProject = (teamId: string) => {
-    setState((cur) => ({
+    setState((cur: FormState) => ({
       ...cur,
       teamId,
       storyId:
@@ -188,7 +188,7 @@ export function BurndownChartForm({
   };
 
   const changeStory = (storyId: string) => {
-    setState((cur) => ({
+    setState((cur: FormState) => ({
       ...cur,
       storyId: storyId === "" ? null : storyId,
       epicId: storyId === "" ? cur.epicId : null,
@@ -196,7 +196,7 @@ export function BurndownChartForm({
   };
 
   const changeEpic = (epicId: string) => {
-    setState((cur) => ({
+    setState((cur: FormState) => ({
       ...cur,
       epicId: epicId === "" ? null : epicId,
       storyId: epicId === "" ? cur.storyId : null,
@@ -204,14 +204,14 @@ export function BurndownChartForm({
   };
 
   const addChurnRow = () => {
-    setState((cur) => ({
+    setState((cur: FormState) => ({
       ...cur,
       churn: [...cur.churn, { tagId: tags[0]?.id ?? "", nature: "" }],
     }));
   };
 
   const changeChurnRow = (index: number, patch: Partial<ChurnRow>) => {
-    setState((cur) => ({
+    setState((cur: FormState) => ({
       ...cur,
       churn: cur.churn.map((row, i) =>
         i === index ? { ...row, ...patch } : row
@@ -220,7 +220,7 @@ export function BurndownChartForm({
   };
 
   const removeChurnRow = (index: number) => {
-    setState((cur) => ({
+    setState((cur: FormState) => ({
       ...cur,
       churn: cur.churn.filter((_, i) => i !== index),
     }));
@@ -273,7 +273,7 @@ export function BurndownChartForm({
         <input
           id="bd-name"
           value={state.name}
-          onChange={(e) => setState((cur) => ({ ...cur, name: e.target.value }))}
+          onChange={(e) => setState((cur: FormState) => ({ ...cur, name: e.target.value }))}
         />
       </div>
 
@@ -298,7 +298,7 @@ export function BurndownChartForm({
           id="bd-include-mode"
           value={state.includeMode}
           onChange={(e) =>
-            setState((cur) => ({ ...cur, includeMode: e.target.value }))
+            setState((cur: FormState) => ({ ...cur, includeMode: e.target.value }))
           }
         >
           <option value="all">All</option>
@@ -316,7 +316,7 @@ export function BurndownChartForm({
                 aria-label={tag.name}
                 checked={state.includeTagIds.includes(tag.id)}
                 onChange={() =>
-                  setState((cur) => ({
+                  setState((cur: FormState) => ({
                     ...cur,
                     includeTagIds: burndownChartFormToggle(cur.includeTagIds, tag.id),
                   }))
@@ -338,7 +338,7 @@ export function BurndownChartForm({
                 aria-label={tag.name}
                 checked={state.excludeTagIds.includes(tag.id)}
                 onChange={() =>
-                  setState((cur) => ({
+                  setState((cur: FormState) => ({
                     ...cur,
                     excludeTagIds: burndownChartFormToggle(cur.excludeTagIds, tag.id),
                   }))
@@ -389,7 +389,7 @@ export function BurndownChartForm({
           type="date"
           value={state.seedDate}
           onChange={(e) =>
-            setState((cur) => ({ ...cur, seedDate: e.target.value }))
+            setState((cur: FormState) => ({ ...cur, seedDate: e.target.value }))
           }
         />
       </div>
@@ -401,7 +401,7 @@ export function BurndownChartForm({
           type="date"
           value={state.startDate}
           onChange={(e) =>
-            setState((cur) => ({ ...cur, startDate: e.target.value }))
+            setState((cur: FormState) => ({ ...cur, startDate: e.target.value }))
           }
         />
       </div>
@@ -413,7 +413,7 @@ export function BurndownChartForm({
           type="date"
           value={state.dueDate}
           onChange={(e) =>
-            setState((cur) => ({ ...cur, dueDate: e.target.value }))
+            setState((cur: FormState) => ({ ...cur, dueDate: e.target.value }))
           }
         />
       </div>
@@ -428,7 +428,7 @@ export function BurndownChartForm({
                 aria-label={tag.name}
                 checked={state.parkTagIds.includes(tag.id)}
                 onChange={() =>
-                  setState((cur) => ({
+                  setState((cur: FormState) => ({
                     ...cur,
                     parkTagIds: burndownChartFormToggle(cur.parkTagIds, tag.id),
                   }))
@@ -446,7 +446,7 @@ export function BurndownChartForm({
           id="bd-gate-tag"
           value={state.gateTagId}
           onChange={(e) =>
-            setState((cur) => ({ ...cur, gateTagId: e.target.value }))
+            setState((cur: FormState) => ({ ...cur, gateTagId: e.target.value }))
           }
         >
           <option value="">None</option>
@@ -464,7 +464,7 @@ export function BurndownChartForm({
           id="bd-gate-split-tag"
           value={state.gateSplitTagId}
           onChange={(e) =>
-            setState((cur) => ({ ...cur, gateSplitTagId: e.target.value }))
+            setState((cur: FormState) => ({ ...cur, gateSplitTagId: e.target.value }))
           }
         >
           <option value="">None</option>
@@ -482,7 +482,7 @@ export function BurndownChartForm({
           id="bd-gate-hold-tag"
           value={state.gateHoldTagId}
           onChange={(e) =>
-            setState((cur) => ({ ...cur, gateHoldTagId: e.target.value }))
+            setState((cur: FormState) => ({ ...cur, gateHoldTagId: e.target.value }))
           }
         >
           <option value="">None</option>
@@ -501,7 +501,7 @@ export function BurndownChartForm({
             type="button"
             className="btn ghost"
             aria-label={`Remove deleted tag ${id}`}
-            onClick={() => setState((cur) => burndownChartFormDropTag(cur, id))}
+            onClick={() => setState((cur: FormState) => burndownChartFormDropTag(cur, id))}
           >
             Remove
           </button>
@@ -515,7 +515,7 @@ export function BurndownChartForm({
             type="button"
             className="btn ghost"
             aria-label={`Remove deleted story ${missingStory}`}
-            onClick={() => setState((cur) => ({ ...cur, storyId: null }))}
+            onClick={() => setState((cur: FormState) => ({ ...cur, storyId: null }))}
           >
             Remove
           </button>
@@ -529,7 +529,7 @@ export function BurndownChartForm({
             type="button"
             className="btn ghost"
             aria-label={`Remove deleted epic ${missingEpic}`}
-            onClick={() => setState((cur) => ({ ...cur, epicId: null }))}
+            onClick={() => setState((cur: FormState) => ({ ...cur, epicId: null }))}
           >
             Remove
           </button>
@@ -583,7 +583,7 @@ export function BurndownChartForm({
                 aria-label={key}
                 checked={state.lines.includes(key)}
                 onChange={() =>
-                  setState((cur) => ({
+                  setState((cur: FormState) => ({
                     ...cur,
                     lines: burndownChartFormToggle(cur.lines, key),
                   }))
