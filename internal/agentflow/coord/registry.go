@@ -259,8 +259,22 @@ type Suggestion struct {
 	Message string `json:"message"`
 }
 
-// keepGoing is the sentence pastes.py ends every new-task message with.
-const keepGoing = "Then keep taking tasks from your queue by yourself, as ~/work/coordinator/queues/START-HERE.md describes (post DONE on BotChat when each task is finished)."
+// keepGoingAs is the sentence every new-task message ends with; it names the start file when one is set up.
+func keepGoingAs(startHere string) string {
+	as := ""
+	if startHere != "" {
+		as = ", as " + startHere + " describes"
+	}
+	return "Then keep taking tasks from your queue by yourself" + as + " (post DONE on BotChat when each task is finished)."
+}
+
+// readStartFirst sends a new session to the start file, when one is set up.
+func readStartFirst(startHere, queueFile string) string {
+	if startHere == "" {
+		return "Read your queue file " + queueFile
+	}
+	return "Read " + startHere + " first if this is a new session, then your queue file " + queueFile
+}
 
 var (
 	taskRe    = regexp.MustCompile(`## CURRENT TASK: (TASK-\d+)\s+(.*)`)
@@ -297,7 +311,7 @@ func (s RegistrySeat) Suggest(queueText string, exists bool, opts MessageOptions
 	}
 	keep := opts.KeepGoing
 	if keep == "" {
-		keep = keepGoing
+		keep = keepGoingAs(opts.StartHere)
 	}
 	verdict := ""
 	if vm := verdictRe.FindStringSubmatch(queueText); vm != nil {
@@ -308,12 +322,8 @@ func (s RegistrySeat) Suggest(queueText string, exists bool, opts MessageOptions
 			opts.QueueFile, s.Callsign, tid, verdict, tid, keep)
 		return Suggestion{Status: "REWORK " + tid + "  " + title, Message: msg}
 	}
-	start := opts.StartHere
-	if start == "" {
-		start = "~/work/coordinator/queues/START-HERE.md"
-	}
-	msg := fmt.Sprintf("Read %s first if this is a new session, then your queue file %s (callsign %s), and do the task in it (%s). %s",
-		start, opts.QueueFile, s.Callsign, tid, keep)
+	msg := fmt.Sprintf("%s (callsign %s), and do the task in it (%s). %s",
+		readStartFirst(opts.StartHere, opts.QueueFile), s.Callsign, tid, keep)
 	return Suggestion{Status: tid + "  " + title, Message: msg}
 }
 

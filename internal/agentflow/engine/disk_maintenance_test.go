@@ -174,7 +174,7 @@ func TestDebugModeStillAnnouncesAFullDisk(t *testing.T) {
 	h := newStageHomeHarness(t)
 	ctx := context.Background()
 	f := h.dispProject("diskdebug", "any", indep(1))
-	id := stageHomeFixture(t, h, f.tasks[0].ID, model.StageDone, OutcomePass, model.OutcomePassed, 1000)
+	id := stageHomeFixture(t, h, f.tasks[0].ID, model.StageDone, OutcomePass, model.OutcomePassed, time.Now().UnixMilli())
 	kept := seedStageHome(t, h, id)
 	if err := h.st.UpdateSettings(ctx, "t", map[string]string{"debug_mode": "on"}); err != nil {
 		t.Fatal(err)

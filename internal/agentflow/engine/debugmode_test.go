@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"testing"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
@@ -63,5 +64,23 @@ func TestDebugModeKeepsStageHomes(t *testing.T) {
 	h.eng.pruneAfterStage(ctx, s2.ID)
 	if _, err := os.Stat(m1); !os.IsNotExist(err) {
 		t.Fatalf("with debug mode off the same pass should remove the home: %v", err)
+	}
+}
+
+// Debug mode keeps a work folder for its days, and no longer.
+func TestDebugModeLetsGoAfterItsDays(t *testing.T) {
+	h := newStageHomeHarness(t)
+	ctx := context.Background()
+	f := h.dispProject("diskold", "any", indep(1))
+	old := time.Now().Add(-11 * 24 * time.Hour).UnixMilli()
+	id := stageHomeFixture(t, h, f.tasks[0].ID, model.StageDone, OutcomePass, model.OutcomePassed, old)
+	home := seedStageHome(t, h, id)
+	settings := map[string]string{"debug_mode": "on", "stage_home_keep_days": "0"}
+	if err := h.st.UpdateSettings(ctx, "t", settings); err != nil {
+		t.Fatal(err)
+	}
+	h.eng.pruneAfterStage(ctx, id)
+	if _, err := os.Stat(home); !os.IsNotExist(err) {
+		t.Fatalf("an 11 day old home should be gone: %v", err)
 	}
 }

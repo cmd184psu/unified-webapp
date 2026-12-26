@@ -20,13 +20,7 @@ func (e *Engine) cleanSweep(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if e.debugMode(ctx) {
-		return // nothing is swept, pruned or cleaned while debug mode is on
-	}
-	defer func() {
-		pruneOldDirEntries(ctx, e, filepath.Join(e.deps.DataDir, "clean-log"), "clean-log age prune")
-		pruneOldDirEntries(ctx, e, filepath.Join(e.deps.DataDir, "archive"), "archive age prune")
-	}()
+	defer e.pruneOldLogs(ctx)
 	s := e.deps.Store
 	projects, err := s.ListProjects(ctx)
 	if err != nil {
@@ -41,6 +35,9 @@ func (e *Engine) cleanSweep(ctx context.Context) {
 		for _, ef := range efforts {
 			if done >= sweepBatch {
 				return
+			}
+			if e.debugHolds(ctx, ef.Updated) {
+				continue
 			}
 			ok, _, err := e.effortObsolete(ctx, ef.ID)
 			if err != nil || !ok {
@@ -57,6 +54,16 @@ func (e *Engine) cleanSweep(ctx context.Context) {
 
 // CleanSweep is the exported alias.
 func (e *Engine) CleanSweep(ctx context.Context) { e.cleanSweep(ctx) }
+
+// pruneOldLogs removes old clean and archive logs, unless debug mode keeps logs for longer than they would be.
+func (e *Engine) pruneOldLogs(ctx context.Context) {
+	set, err := e.deps.Store.GetSettings(ctx)
+	if err != nil || (set.DebugMode && set.LogKeepDays < set.DebugKeepDays) {
+		return
+	}
+	pruneOldDirEntries(ctx, e, filepath.Join(e.deps.DataDir, "clean-log"), "clean-log age prune")
+	pruneOldDirEntries(ctx, e, filepath.Join(e.deps.DataDir, "archive"), "archive age prune")
+}
 
 // pruneOldDirEntries removes files from dir whose modification time is older
 // than log_keep_days, one file at a time, logging each removal with log.Printf.

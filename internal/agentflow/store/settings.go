@@ -40,6 +40,8 @@ type Settings struct {
 	// (stage homes, worktrees, branches, baselines, old logs, an abandoned or finished effort's records) and
 	// the queue seats record a full trace of what was typed and shown. Normal operation keeps nothing.
 	DebugMode bool
+	// DebugKeepDays is how many days debug mode keeps material before it is cleaned as usual.
+	DebugKeepDays int
 	// SaveCriticFindings is a TEMPORARY option (owner, 2026-12-21): while on, every finished work review
 	// appends its issues to critic-findings.jsonl in the data directory, so the recurring minor
 	// findings can be studied. A finished effort's rows are deleted, so nothing else keeps them.
@@ -85,7 +87,7 @@ type Settings struct {
 	// CoordinatorTimeout bounds one coordinator stage (AF-19).
 	CoordinatorTimeout time.Duration
 	// CoordinatorRunbook is the file the coordinator stage's prompt tells it to follow
-	// (AF-19); ~/work/coordinator/BEAM-COORD.md by default, empty means the prompt alone.
+	// (AF-19); empty, the default, means the prompt alone.
 	CoordinatorRunbook string
 	// CoordinatorActionsPerRun caps how many of a run's declared actions the engine applies
 	// (AF-19); 20 by default.
@@ -207,6 +209,17 @@ const saveCriticFindingsKey = "save_critic_findings"
 // logKeepDaysKey is a setting with a built-in default: it is not stored until set.
 const logKeepDaysKey = "log_keep_days"
 
+// debugKeepDaysKey bounds how long debug mode keeps what would otherwise be deleted.
+const (
+	debugKeepDaysKey     = "debug_keep_days"
+	defaultDebugKeepDays = "10"
+)
+
+// DebugHolds says whether debug mode still keeps material that was finished at the given time (in milliseconds).
+func (s Settings) DebugHolds(finished int64, now time.Time) bool {
+	return s.DebugMode && now.Sub(time.UnixMilli(finished)) < time.Duration(s.DebugKeepDays)*24*time.Hour
+}
+
 // reviewRepairLimitKey is a setting with a built-in default: it is not stored until set.
 const reviewRepairLimitKey = "review_repair_limit"
 
@@ -317,6 +330,13 @@ func parseSettings(m map[string]string) (Settings, error) {
 		lk = "30" // not stored: the default
 	}
 	if s.LogKeepDays, err = validateInt(logKeepDaysKey, lk, 0, 365); err != nil {
+		return s, err
+	}
+	dk := m[debugKeepDaysKey]
+	if strings.TrimSpace(dk) == "" {
+		dk = defaultDebugKeepDays // not stored: the default
+	}
+	if s.DebugKeepDays, err = validateInt(debugKeepDaysKey, dk, 1, 365); err != nil {
 		return s, err
 	}
 	switch strings.ToLower(strings.TrimSpace(m[stageHomePressureKey])) {
@@ -441,10 +461,7 @@ func parseSettings(m map[string]string) (Settings, error) {
 		}
 	}
 	s.CoordinatorRunbook = strings.TrimSpace(m["coordinator_runbook"])
-	if s.CoordinatorRunbook == "" {
-		s.CoordinatorRunbook = "~/work/coordinator/BEAM-COORD.md"
-	}
-	if !filepath.IsAbs(s.CoordinatorRunbook) && !strings.HasPrefix(s.CoordinatorRunbook, "~/") {
+	if s.CoordinatorRunbook != "" && !filepath.IsAbs(s.CoordinatorRunbook) && !strings.HasPrefix(s.CoordinatorRunbook, "~/") {
 		return s, Invalid("coordinator_runbook", "must be an absolute path or start with ~/")
 	}
 	if s.CoordinatorActionsPerRun, err = validateInt("coordinator_actions_per_run", m["coordinator_actions_per_run"], 0, 200); err != nil {
@@ -892,7 +909,8 @@ func cleanupSettingsFromSettings(s Settings) CleanupSettings {
 // and project levels (the effort column carries cleanup_after_merge only).
 func loadCleanupSettings(ctx context.Context, q querier, effortID int64) (Settings, error) {
 	var project, effortValue string
-	if err := q.QueryRowContext(ctx, `SELECT project, cleanup_after_merge FROM efforts WHERE id = ?`, effortID).Scan(&project, &effortValue); err != nil {
+	var updated int64
+	if err := q.QueryRowContext(ctx, `SELECT project, cleanup_after_merge, updated FROM efforts WHERE id = ?`, effortID).Scan(&project, &effortValue, &updated); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Settings{}, fmt.Errorf("effort %d: %w", effortID, ErrNotFound)
 		}
@@ -912,8 +930,8 @@ func loadCleanupSettings(ctx context.Context, q querier, effortID int64) (Settin
 	default:
 		return Settings{}, Invalid("cleanup_after_merge", "must be on or off")
 	}
-	if base.DebugMode {
-		base.CleanupAfterMerge = false // debug mode keeps everything, whatever the effort or project says
+	if base.DebugHolds(updated, time.Now()) {
+		base.CleanupAfterMerge = false // debug mode keeps it for now, whatever the effort or project says
 	}
 	return base, nil
 }

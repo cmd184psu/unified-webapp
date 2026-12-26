@@ -51,6 +51,13 @@ func (e *Engine) cleanEffort(ctx context.Context, effort int64, opts ...any) err
 	}
 
 	if !manual {
+		held, err := st.GetEffort(ctx, effort)
+		if err != nil {
+			return err
+		}
+		if e.debugHolds(ctx, held.Updated) {
+			return nil // not recorded as skipped: the sweep comes back to it once debug mode lets go
+		}
 		// Read the effective cleanup_after_merge setting (global/project/effort).
 		cam, err := st.ResolveCleanupAfterMerge(ctx, effort)
 		if err != nil {

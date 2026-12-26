@@ -1,6 +1,9 @@
 package store
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // The owner's debug switch: off by default, validated, and while on it overrides every cleanup setting.
 func TestDebugModeDefaultsOffAndSuspendsCleanup(t *testing.T) {
@@ -39,6 +42,21 @@ func TestDebugModeDefaultsOffAndSuspendsCleanup(t *testing.T) {
 	// cleanup as off while debugging would switch it off for good.
 	if eff, err := s.EffectiveSettings(ctx, "p"); err != nil || !eff.DebugMode || !eff.CleanupAfterMerge {
 		t.Fatalf("effective settings under debug mode: debug=%v cleanup=%v err=%v", eff.DebugMode, eff.CleanupAfterMerge, err)
+	}
+
+	// what has been kept for longer than debug material is kept for is cleaned as usual
+	old := time.Now().Add(-11 * 24 * time.Hour).UnixMilli()
+	if _, err := s.db.ExecContext(ctx, "UPDATE efforts SET updated = ? WHERE id = ?", old, ef.ID); err != nil {
+		t.Fatal(err)
+	}
+	if cam, err := s.ResolveCleanupAfterMerge(ctx, ef.ID); err != nil || !cam {
+		t.Fatalf("an 11 day old effort is cleaned even under debug mode: %v %v", cam, err)
+	}
+	if err := s.UpdateSettings(ctx, "t", map[string]string{"debug_keep_days": "30"}); err != nil {
+		t.Fatal(err)
+	}
+	if cam, err := s.ResolveCleanupAfterMerge(ctx, ef.ID); err != nil || cam {
+		t.Fatalf("with 30 days of debug material it is still kept: %v %v", cam, err)
 	}
 
 	if err := s.UpdateSettings(ctx, "t", map[string]string{"debug_mode": "off"}); err != nil {

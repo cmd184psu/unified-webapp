@@ -57,6 +57,7 @@ func settingsView(s store.Settings) map[string]any {
 		"review_repair_limit":   s.ReviewRepairLimit,
 		"stage_home_keep_days":  s.StageHomeKeepDays,
 		"log_keep_days":         s.LogKeepDays,
+		"debug_keep_days":       s.DebugKeepDays,
 		"min_free_space_gb":     s.MinFreeSpaceGB,
 		"copies_folder":         s.CopiesFolder,
 		"min_running_efforts":   s.MinRunningEfforts,
