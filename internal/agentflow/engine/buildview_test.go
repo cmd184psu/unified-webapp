@@ -42,25 +42,38 @@ func TestMinutesLeftFollowsTheLongestChain(t *testing.T) {
 	files[2].after = []string{"B"}
 	files[3].after = []string{"C"}
 	// Four files of ten minutes on four seats, but three of them wait for each other.
-	if got := minutesLeft(files, 10*time.Minute, 4); got != 30 {
+	if got := minutesLeft(files, 10*time.Minute, 4, time.Now()); got != 30 {
 		t.Errorf("with four seats: %d minutes, want 30", got)
 	}
 	// On one seat the four run one after another.
-	if got := minutesLeft(files, 10*time.Minute, 1); got != 40 {
+	if got := minutesLeft(files, 10*time.Minute, 1, time.Now()); got != 40 {
 		t.Errorf("with one seat: %d minutes, want 40", got)
 	}
-	if got := minutesLeft(files, 0, 4); got != 0 {
+	if got := minutesLeft(files, 0, 4, time.Now()); got != 0 {
 		t.Errorf("without past runs: %d minutes, want 0 (not known)", got)
 	}
-	if got := minutesLeft(viewFiles(FileDone), 10*time.Minute, 1); got != 0 {
+	if got := minutesLeft(viewFiles(FileDone), 10*time.Minute, 1, time.Now()); got != 0 {
 		t.Errorf("nothing left: %d minutes, want 0", got)
+	}
+}
+
+// A file that takes much longer than usual shows that the usual time does not fit.
+func TestMinutesLeftGrowsWithAFileThatTakesLonger(t *testing.T) {
+	now := time.Now()
+	files := viewFiles(FileDone, FileWriting)
+	files[0].begun = now.Add(-5 * time.Hour).UnixMilli() // done: it no longer counts
+	for ran, want := range map[time.Duration]int{5 * time.Minute: 10, 10 * time.Minute: 10, 90 * time.Minute: 90} {
+		files[1].begun = now.Add(-ran).UnixMilli()
+		if got := minutesLeft(files, 10*time.Minute, 1, now); got != want {
+			t.Errorf("after %v: %d minutes, want %d", ran, got, want)
+		}
 	}
 }
 
 func TestMinutesLeftEndsOnTasksThatWaitForEachOther(t *testing.T) {
 	files := viewFiles(FileWaiting, FileWaiting)
 	files[0].after, files[1].after = []string{"B"}, []string{"A"}
-	if got := minutesLeft(files, 10*time.Minute, 2); got <= 0 {
+	if got := minutesLeft(files, 10*time.Minute, 2, time.Now()); got <= 0 {
 		t.Errorf("minutes = %d, want an estimate and no endless loop", got)
 	}
 }

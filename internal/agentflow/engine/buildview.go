@@ -59,6 +59,7 @@ type BuildFile struct {
 	LastOutput int64 `json:"last_output,omitempty"`
 
 	after []string
+	begun int64 // when its first try began (Unix ms)
 }
 
 // StepWorker is who does the step that belongs to no file: the plan, its review, a check of the finished program.
@@ -185,6 +186,7 @@ func (e *Engine) buildFiles(ctx context.Context, project string, effort int64) (
 		tries := attempts[t.ID]
 		f.Tries = len(tries)
 		if n := len(tries); n > 0 && tries[n-1].Outcome == "" {
+			f.begun = tries[0].Started
 			e.addWorker(&f, stages[tries[n-1].ID], seats)
 		}
 		out = append(out, f)
@@ -303,7 +305,7 @@ func (e *Engine) timeLeft(ctx context.Context, effort int64, v *BuildView) error
 			return err
 		}
 	}
-	v.MinutesLeft = minutesLeft(v.Files, each, max(busyFiles(v.Files), 1))
+	v.MinutesLeft = minutesLeft(v.Files, each, max(busyFiles(v.Files), 1), time.Now())
 	return nil
 }
 
@@ -319,8 +321,9 @@ func busyFiles(files []BuildFile) int {
 }
 
 // minutesLeft is the larger of two estimates: the files left shared out over the workers, and the longest
-// chain of files that wait for each other. Held files are not counted: they wait for the owner.
-func minutesLeft(files []BuildFile, each time.Duration, workers int) int {
+// chain of files that wait for each other. A file that already takes longer than the others did is expected to need as
+// much again as it is over. Held files are not counted: they wait for the owner.
+func minutesLeft(files []BuildFile, each time.Duration, workers int, now time.Time) int {
 	open := map[string][]string{}
 	for _, f := range files {
 		if f.State != FileDone && f.State != FileHeld {
@@ -335,7 +338,19 @@ func minutesLeft(files []BuildFile, each time.Duration, workers int) int {
 		longest = max(longest, chainLength(key, open, map[string]bool{}))
 	}
 	rounds := max((len(open)+workers-1)/workers, longest)
-	return max(int((time.Duration(rounds)*each).Round(time.Minute)/time.Minute), 1)
+	left := time.Duration(rounds)*each + longestOver(files, each, now)
+	return max(int(left.Round(time.Minute)/time.Minute), 1)
+}
+
+// longestOver is how far the slowest file in work is over the usual time.
+func longestOver(files []BuildFile, each time.Duration, now time.Time) time.Duration {
+	var most time.Duration
+	for _, f := range files {
+		if f.begun > 0 && (f.State == FileWriting || f.State == FileChecking) {
+			most = max(most, now.Sub(time.UnixMilli(f.begun))-each)
+		}
+	}
+	return most
 }
 
 // chainLength counts the open files that must finish one after another up to this one. seen stops a circle.
