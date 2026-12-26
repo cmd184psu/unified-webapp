@@ -1783,3 +1783,46 @@ test("page controls exercise fetch and the address", async () => {
     dom.close();
   }
 });
+
+test("failed chart list shows the server message, no empty state and Retry reads the list again", async () => {
+  const dom = installDom();
+  const originalFetch = globalThis.fetch;
+  try {
+    const chartOne = makeChart({ id: 1, name: "Sprint A", teamId: "team-1" });
+    let failChartList = true;
+    const backend = createBackend({
+      charts: [chartOne],
+      handle: (call) => {
+        if (failChartList && call.method === "GET" && call.path === "/api/burndown/charts") {
+          failChartList = false;
+          return failureResponse(500, "chart list broke");
+        }
+        return undefined;
+      },
+    });
+
+    const page = await mountPage("/burndown", React.createElement(BurndownPage));
+    const errorAlert = await waitFor(
+      () => byRole("alert", "Burn down error"),
+      "chart list error alert"
+    );
+    assert.match(errorAlert.textContent ?? "", /chart list broke/, "alert carries the server message");
+    assert.ok(
+      !(document.body.textContent ?? "").includes("No burn down charts saved yet."),
+      "empty state is not shown on a failed chart list"
+    );
+    const retry = await waitFor(() => findButton("Retry"), "Retry button on chart list failure");
+    const listCallsBefore = callsTo(backend, "GET", "/api/burndown/charts").length;
+    await click(retry);
+    await waitFor(
+      () => callsTo(backend, "GET", "/api/burndown/charts").length > listCallsBefore,
+      "Retry reads the chart list again"
+    );
+    await waitFor(() => !byRole("alert", "Burn down error"), "error alert cleared after Retry");
+    await waitFor(() => findControl("Chart"), "Chart picker after Retry");
+    await unmount(page);
+  } finally {
+    globalThis.fetch = originalFetch;
+    dom.close();
+  }
+});
