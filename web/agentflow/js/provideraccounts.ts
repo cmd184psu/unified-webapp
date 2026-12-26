@@ -86,7 +86,6 @@ interface ProviderLine {
   seq: number;
   guardCancel?: () => void;
   retryCancel?: () => void;
-  waitCancel?: () => void;
   element: HTMLElement;
   statusEl: HTMLElement;
   addressBox: HTMLElement;
@@ -271,8 +270,6 @@ export class ProviderAccounts {
     line.guardCancel = undefined;
     line.retryCancel?.();
     line.retryCancel = undefined;
-    line.waitCancel?.();
-    line.waitCancel = undefined;
   }
 
   private current(line: ProviderLine, seq: number, gen: number): boolean {
@@ -381,7 +378,6 @@ export class ProviderAccounts {
         if (answer.url) line.url = answer.url;
         if (answer.code) line.code = answer.code;
         this.renderLine(line);
-        this.scheduleWaitingRestart(line);
         return;
       case 'failed': {
         this.cancelLineTimers(line);
@@ -426,15 +422,6 @@ export class ProviderAccounts {
     });
   }
 
-  private scheduleWaitingRestart(line: ProviderLine): void {
-    if (line.waitCancel) return;
-    const gen = this.generation;
-    line.waitCancel = this.deps.after(providerAccountsRetryMs, () => {
-      line.waitCancel = undefined;
-      if (gen !== this.generation || !this.isShown() || line.status !== 'waiting') return;
-      this.startLine(line);
-    });
-  }
 
   private renderExpected(): void {
     for (const card of this.cards) {
