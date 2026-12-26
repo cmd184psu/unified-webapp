@@ -18,7 +18,9 @@ export class SeatsPage extends Page {
   private view: HomesView = { homes: [], terminals: [], checks: [] };
   private providerAccounts: ProviderAccounts | null = null;
 
-  dispose(): void {}
+  dispose(): void {
+    super.dispose();
+  }
 
   protected async load(): Promise<unknown> {
     this.view = await workApi.homes();
