@@ -60,10 +60,19 @@ func insertTasks(ctx context.Context, tx *sql.Tx, queue int64, defs []model.Task
 	}
 	for _, d := range defs {
 		for _, dep := range d.DependsOn {
-			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO task_deps (task, depends_on) VALUES (?, ?)`, ids[d.Key], ids[dep]); err != nil {
+			// A task may wait for one of this lot or for one that was in the queue before.
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO task_deps (task, depends_on) VALUES (?, COALESCE(?, (SELECT id FROM tasks WHERE queue = ? AND task_key = ?)))`, ids[d.Key], knownID(ids, dep), queue, dep); err != nil {
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+// knownID is the number of a task inserted just now, or nil when it was there before.
+func knownID(ids map[string]int64, key string) any {
+	if id, ok := ids[key]; ok {
+		return id
 	}
 	return nil
 }
@@ -357,8 +366,8 @@ func (s *Store) QueueEffort(ctx context.Context, queue int64) (int64, error) {
 // gaps it found in the finished work, and a stage already in flight must not
 // become stale for it. A key that is already in the queue is ErrConflict.
 func (s *Store) AddTasks(ctx context.Context, actor string, effort int64, defs []model.TaskDef, action string, detail map[string]any) error {
-	if err := model.ValidateTasks(defs); err != nil {
-		return Invalid("tasks", err.Error())
+	if len(defs) == 0 {
+		return Invalid("tasks", "at least one task is required")
 	}
 	if err := validateTaskToolchains(defs); err != nil {
 		return err
@@ -382,6 +391,10 @@ func (s *Store) AddTasks(ctx context.Context, actor string, effort int64, defs [
 			if n > 0 {
 				return fmt.Errorf("task %s is already in the queue of effort %d: %w", d.Key, effort, ErrConflict)
 			}
+		}
+		// Checked together with the tasks already there: a new one may wait for any of them.
+		if err := model.ValidateTasks(append(q.Tasks, defs...)); err != nil {
+			return Invalid("tasks", err.Error())
 		}
 		if err := insertTasks(ctx, tx, qid, defs); err != nil {
 			return err

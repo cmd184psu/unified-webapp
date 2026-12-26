@@ -120,3 +120,20 @@ func TestMigration91KeepsTheTasks(t *testing.T) {
 		t.Errorf("an old task = %q %q, want it on its own", got.Cluster, got.Part)
 	}
 }
+
+// A task added while the queue is built may wait for a task that is there already: a second look at a research
+// question waits for the first one's note.
+func TestAnAddedTaskMayWaitForOneThatIsThere(t *testing.T) {
+	s, effort := groupQueue(t)
+	added := groupDef("A1-1", model.PartFile, []string{"c.go"}, []string{"T1"})
+	if err := s.AddTasks(ctx, "t", effort, []model.TaskDef{added}, "x", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := taskOf(t, s, effort, "A1-1").DependsOn; !reflect.DeepEqual(got, []string{"T1"}) {
+		t.Errorf("waits for %v, want [T1]", got)
+	}
+	unknown := groupDef("A1-2", model.PartFile, []string{"d.go"}, []string{"T99"})
+	if err := s.AddTasks(ctx, "t", effort, []model.TaskDef{unknown}, "x", nil); err == nil {
+		t.Error("a task that waits for no task at all was taken")
+	}
+}
