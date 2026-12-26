@@ -130,7 +130,7 @@ func (s *Store) UpdateStory(id string, in StoryInput) (*models.Story, error) {
 	return s.GetStory(id)
 }
 
-func (s *Store) DeleteStory(id string) error {
+func (s *Store) DeleteStory(id string, actorID string) error {
 	_, err := s.db.Exec(`DELETE FROM stories WHERE id=?`, id)
 	return err
 }

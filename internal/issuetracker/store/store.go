@@ -257,7 +257,7 @@ func (s *Store) CreateTag(name, color string) (*models.Tag, error) {
 	return &t, err
 }
 
-func (s *Store) DeleteTag(id string) error {
+func (s *Store) DeleteTag(id string, actorID string) error {
 	_, err := s.db.Exec(`DELETE FROM tags WHERE id=?`, id)
 	return err
 }
