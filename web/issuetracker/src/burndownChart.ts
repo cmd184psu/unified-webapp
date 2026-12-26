@@ -33,6 +33,11 @@ export interface ChartLine {
   segments: ChartPoint[][]; // runs of drawn days; a null count breaks the line
 }
 
+export interface ChartTick {
+  label: string;
+  position: number; // pixel coordinate on its axis
+}
+
 export interface ChartGeometry {
   width: number;
   height: number;
@@ -41,7 +46,12 @@ export interface ChartGeometry {
   lines: ChartLine[];
   ideal: ChartPoint[] | null;
   todayIndex: number; // last drawn day, or -1 when no day has counts
+  yTicks: ChartTick[];
+  dateTicks: ChartTick[];
 }
+
+export const Y_TICK_MAX_INTERVALS = 5;
+export const DATE_TICK_MIN_GAP = 64;
 
 /** scalePosition maps a value on a scale to its pixel coordinate. */
 export function scalePosition(scale: ChartScale, value: number): number {
@@ -78,7 +88,51 @@ export function chartGeometry(points: BurnDownPoint[], selectedLines?: string[])
     lines,
     ideal: buildIdeal(points, scales),
     todayIndex: lastDrawnIndex(points),
+    yTicks: yAxisTicks(scales.y),
+    dateTicks: dateAxisTicks(points, scales.x),
   };
+}
+
+/** yAxisTicks returns integer count ticks from zero to the scale max, thinned so labels do not crowd. */
+export function yAxisTicks(scale: ChartScale): ChartTick[] {
+  const max = Math.max(1, Math.floor(scale.max));
+  const step = Math.max(1, Math.ceil(max / Y_TICK_MAX_INTERVALS));
+  const ticks: ChartTick[] = [];
+  for (let value = 0; value <= max; value += step) {
+    ticks.push({ label: String(value), position: scalePosition(scale, value) });
+  }
+  const lastLabel = ticks[ticks.length - 1].label;
+  if (lastLabel !== String(max)) {
+    ticks.push({ label: String(max), position: scalePosition(scale, max) });
+  }
+  return ticks;
+}
+
+/** dateAxisTicks returns date ticks thinned to a minimum pixel gap, always including the first and last day. */
+export function dateAxisTicks(points: BurnDownPoint[], scale: ChartScale): ChartTick[] {
+  const count = points.length;
+  if (count === 0) return [];
+  const daySpan = scale.max - scale.min;
+  const pixelsPerDay = (scale.end - scale.start) / (daySpan > 0 ? daySpan : 1);
+  const step = Math.max(1, Math.ceil(DATE_TICK_MIN_GAP / pixelsPerDay));
+  const indices: number[] = [];
+  for (let index = 0; index < count; index += step) {
+    indices.push(index);
+  }
+  const lastIndex = count - 1;
+  if (indices[indices.length - 1] !== lastIndex) {
+    const previous = indices[indices.length - 1];
+    if (indices.length > 1 && (lastIndex - previous) * pixelsPerDay < DATE_TICK_MIN_GAP) {
+      indices.pop();
+    }
+    indices.push(lastIndex);
+  }
+  const ticks: ChartTick[] = [];
+  for (let i = 0; i < indices.length; i++) {
+    const index = indices[i];
+    ticks.push({ label: points[index].date, position: scalePosition(scale, index) });
+  }
+  return ticks;
 }
 
 /** countKeys lists the count keys that appear in any drawn day, in first-seen order. */

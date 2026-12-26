@@ -1173,6 +1173,18 @@ test("svg chart draws lines, legend and day values", async () => {
     assert.ok(svgDrawingCount(svg) >= 3, "chart draws a line per selected key and the ideal line");
     assert.equal(hasDash(svg), true, "the ideal line is dashed");
 
+    // Count scale up the side and dates across the bottom are labelled in the theme colour.
+    const svgTexts = Array.from(svg.querySelectorAll("text"));
+    const labels = svgTexts.map((node) => normalize(node.textContent));
+    assert.ok(labels.includes("0"), "count tick 0 is labelled");
+    assert.ok(labels.includes("83"), "count tick at the max is labelled");
+    assert.ok(labels.includes(d0), "first date is labelled");
+    assert.ok(labels.includes(future), "last date is labelled");
+    assert.ok(
+      svgTexts.every((node) => node.getAttribute("fill") === "var(--color-text-muted)"),
+      "labels use the theme text colour"
+    );
+
     // Day values show on hover.
     const hoverDay = findButton(`Day ${d1}`)!;
     await hover(hoverDay);

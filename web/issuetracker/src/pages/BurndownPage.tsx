@@ -152,6 +152,57 @@ function BurndownPageChart({
               strokeDasharray="5 4"
             />
           )}
+          <line
+            x1={geometry.plot.left}
+            y1={geometry.plot.bottom}
+            x2={geometry.plot.right}
+            y2={geometry.plot.bottom}
+            stroke="var(--color-text-muted)"
+            strokeWidth={1}
+          />
+          {geometry.yTicks.map((tick) => (
+            <g key={`y-${tick.label}`}>
+              <line
+                x1={geometry.plot.left - 4}
+                y1={tick.position}
+                x2={geometry.plot.left}
+                y2={tick.position}
+                stroke="var(--color-text-muted)"
+                strokeWidth={1}
+              />
+              <text
+                x={geometry.plot.left - 6}
+                y={tick.position}
+                textAnchor="end"
+                dominantBaseline="middle"
+                fontSize={11}
+                fill="var(--color-text-muted)"
+              >
+                {tick.label}
+              </text>
+            </g>
+          ))}
+          {geometry.dateTicks.map((tick) => (
+            <g key={`date-${tick.label}`}>
+              <line
+                x1={tick.position}
+                y1={geometry.plot.bottom}
+                x2={tick.position}
+                y2={geometry.plot.bottom + 4}
+                stroke="var(--color-text-muted)"
+                strokeWidth={1}
+              />
+              <text
+                x={tick.position}
+                y={geometry.plot.bottom + 18}
+                textAnchor="middle"
+                fontSize={11}
+                fill="var(--color-text-muted)"
+              >
+                {tick.label}
+              </text>
+            </g>
+          ))}
         </svg>
         {points.map((point, index) => {
           if (point.counts === null || point.date > today) return null;
