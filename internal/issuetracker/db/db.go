@@ -29,11 +29,48 @@ func Open(path string) (*sql.DB, error) {
 		d.Close()
 		return nil, fmt.Errorf("apply schema: %w", err)
 	}
+	if err := ensureTeamSkipWeekends(d); err != nil {
+		d.Close()
+		return nil, fmt.Errorf("migrate teams skip_weekends: %w", err)
+	}
 	if err := backfillIssueEvents(d); err != nil {
 		d.Close()
 		return nil, fmt.Errorf("backfill issue events: %w", err)
 	}
 	return d, nil
+}
+
+// ensureTeamSkipWeekends adds the teams.skip_weekends column to old databases.
+func ensureTeamSkipWeekends(d *sql.DB) error {
+	rows, err := d.Query(`PRAGMA table_info(teams)`)
+	if err != nil {
+		return fmt.Errorf("read teams columns: %w", err)
+	}
+	hasColumn := false
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, ctype string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dflt, &pk); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan teams columns: %w", err)
+		}
+		if name == "skip_weekends" {
+			hasColumn = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("read teams columns: %w", err)
+	}
+	rows.Close()
+	if hasColumn {
+		return nil
+	}
+	if _, err := d.Exec(`ALTER TABLE teams ADD COLUMN skip_weekends INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return fmt.Errorf("add teams.skip_weekends: %w", err)
+	}
+	return nil
 }
 
 // backfillIssue records the fields of an issue that needs history filled in.
