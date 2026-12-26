@@ -296,9 +296,10 @@ func (e *Engine) followUpTask(ctx context.Context, c *chain, f schema.NeededFile
 		Cluster: c.task.Cluster,
 		Part:    addedPart(c.task),
 		Title:   fmt.Sprintf("Change %s for %s", f.Path, c.task.Key),
-		Prompt: fmt.Sprintf("Change `%s` so that task %s (%s) can be finished.\n\nWhat that task needs: %s\n\nMake only this change. If the file does not exist, create it. Everything that uses the file today must keep working.",
+		Prompt: fmt.Sprintf("Change `%s` so that task %s (%s) can be finished.\n\nWhy that task asks for it, as things are today: %s\n\nThis may describe a fault: then remove the fault, do not keep what is described.\n\nMake only this change. If the file does not exist, create it. Everything that uses the file today must keep working.",
 			f.Path, c.task.Key, c.task.Title, reason),
-		Acceptance:   []string{fmt.Sprintf("`%s` provides this: %s", f.Path, reason)},
+		Acceptance: []string{fmt.Sprintf("After the change to `%s`, task %s (%s) can be finished. What stood in its way, as things are today and not as they should stay: %s",
+			f.Path, c.task.Key, c.task.Title, reason)},
 		FilesTouched: []string{f.Path},
 	}, nil
 }

@@ -68,6 +68,12 @@ func TestAMissingFileBecomesAFollowUpTask(t *testing.T) {
 	if follow.Key != "T005-F1" || strings.Join(follow.FilesTouched, ",") != "src/game/state.go" || !strings.Contains(follow.Prompt, "TruceTurns") {
 		t.Errorf("follow-up = %+v", follow.TaskDef)
 	}
+	// The asker's reason often describes a fault. The task must not ask for the fault: its aim is that the asker can be
+	// finished, and the reason is told as how things are today.
+	if len(follow.Acceptance) != 1 || !strings.Contains(follow.Acceptance[0], "T005 ("+asker.Title+") can be finished") ||
+		!strings.Contains(follow.Acceptance[0], "as things are today") {
+		t.Errorf("acceptance = %q", follow.Acceptance)
+	}
 	if strings.Join(asker.DependsOn, ",") != "T005-F1" || strings.Join(asker.FilesTouched, ",") != "src/rules/truce.go" {
 		t.Errorf("asker depends on %v and owns %v", asker.DependsOn, asker.FilesTouched)
 	}
