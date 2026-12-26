@@ -61,6 +61,7 @@ var stateWriters = map[string]string{
 	"runner/seat/queue.go:writeQueueState":         "queue-seat.json in the stage dir: the queue seat stage (owner session, queue file, nudges)",
 	"runner/seat/queue.go:writeKeepingMode":        "the queue seat's queue file the owner configured: only the stage's marked block is added or removed",
 	"runner/seat/queue.go:runQueue":                "QUESTION.open in the stage dir: the queue seat's open question",
+	"runner/seat/parts.go:writeTaskFiles":          "the task of a queue seat's stage, in several files when it is long, in the stage dir",
 	// AF-25 delegation bundles are stage artifacts written under the data dir.
 	"runner/mux/tmux.go:Create":         "<stage dir>/<session>.launch.sh: a command too long for tmux's command line",
 	"coord/feed.go:feed":                "the hand-run seats' queue files (queues/<callsign>.md), which the seats read (AF-13)",
