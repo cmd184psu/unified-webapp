@@ -72,19 +72,24 @@ func holdsTest(text string, t schema.PlanTest) bool {
 	return strings.Contains(text, strings.TrimSpace(name))
 }
 
-// addPlannedTestsCheck fails the report when a test the plan gives this task is not in the task's files.
-func (e *Engine) addPlannedTestsCheck(ctx context.Context, c *chain, rep *verify.VerifyReport) error {
+// testsPlannedFor are the tests that the plan gives to the task at work.
+func (e *Engine) testsPlannedFor(ctx context.Context, c *chain) ([]schema.PlanTest, error) {
 	all, err := e.plannedTests(ctx, c.eff.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	tasks, err := e.deps.Store.ListTasks(ctx, c.eff.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	mine := testsOfTask(tasks, c.task, all)
-	if len(mine) == 0 {
-		return nil
+	return testsOfTask(tasks, c.task, all), nil
+}
+
+// addPlannedTestsCheck fails the report when a test the plan gives this task is not in the task's files.
+func (e *Engine) addPlannedTestsCheck(ctx context.Context, c *chain, rep *verify.VerifyReport) error {
+	mine, err := e.testsPlannedFor(ctx, c)
+	if err != nil || len(mine) == 0 {
+		return err
 	}
 	missing, err := missingTests(c.att.Worktree, mine)
 	if err != nil {

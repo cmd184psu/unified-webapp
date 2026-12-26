@@ -1,0 +1,77 @@
+package engine
+
+import (
+	"context"
+	"log"
+	"path"
+	"slices"
+	"strings"
+
+	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/schema"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
+	"cmd184psu/unified-webapp/internal/agentflow/verify"
+)
+
+// A test that passes on the code as it was shows no change (S9). It can still be right: a requirement may say that
+// something stays as it is. So AF runs the task's planned Go tests on the old code and gives the work reviewer the fact.
+
+// oldCodeWarnings names the task's planned Go tests that pass on the old code too. base is the commit the task started
+// from. A run that gives no answer, such as old code that lacks a name the test uses, warns of nothing.
+func (e *Engine) oldCodeWarnings(ctx context.Context, c *chain, stage int64, base string, set store.Settings, toolchains []string) []string {
+	if c.task.Cluster != "" || needsRegression(c.task) {
+		return nil // their proof is made already
+	}
+	tests, err := e.testsPlannedFor(ctx, c)
+	if err != nil {
+		log.Printf("agentflow: tests planned for %s: %v", c.task.Key, err)
+		return nil
+	}
+	if !slices.ContainsFunc(c.touchedFiles(), isCodeFile) && c.eff.BaseCommit != "" {
+		base = c.eff.BaseCommit // the change it tests was there before the task
+	}
+	files := writtenTests(c)
+	var out []string
+	for dir, names := range goTestsByFolder(tests) {
+		run := goTestRun{stage: stage, side: "base", args: verify.GoTestArgs(dir, names), set: set, toolchains: toolchains}
+		result, _, err := e.runOnOldCode(ctx, c, base, files, run)
+		if err != nil {
+			log.Printf("agentflow: %s on the old code: %v", c.task.Key, err)
+			continue
+		}
+		for _, name := range verify.PassedGoTests(result, names) {
+			out = append(out, name+" also passes on the code as it was before the change, so it does not show the change")
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// writtenTests are the tests and the test data that the task wrote, by file.
+func writtenTests(c *chain) map[string][]byte {
+	out := map[string][]byte{}
+	for _, f := range c.touchedFiles() {
+		if isCodeFile(f) {
+			continue
+		}
+		if data, err := readTestFile(c.att.Worktree, f); err == nil {
+			out[f] = data
+		}
+	}
+	return out
+}
+
+// goTestsByFolder sorts the names of planned Go tests by the folder they are in. A case inside a test, written
+// Function/case, counts as its function.
+func goTestsByFolder(tests []schema.PlanTest) map[string][]string {
+	out := map[string][]string{}
+	for _, t := range tests {
+		name, _, _ := strings.Cut(t.Name, "/")
+		proof := model.RegressionProof{File: t.File, Test: strings.TrimSpace(name)}
+		dir := path.Dir(t.File)
+		if proof.Validate() == nil && !slices.Contains(out[dir], proof.Test) {
+			out[dir] = append(out[dir], proof.Test)
+		}
+	}
+	return out
+}

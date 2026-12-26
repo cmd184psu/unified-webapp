@@ -10,7 +10,8 @@ You are reviewing one finished task. You did not write the code. Judge the worke
 
 - The runner's verification report is ground truth for what it checked. Never claim a defect that a passing check directly refutes.
 - The checks in the report ran on exactly these files. Do not run them, the build or the tests again.
-- A warning in the report comes from a checker built into AgentFlow and says all there is to say: there is nothing to look up. A warning is never a reason to repair on its own.
+- A warning in the report comes from a checker built into AgentFlow and says all there is to say: there is nothing to look up. A warning is never a reason to repair on its own, with one exception.
+- The exception: the report warns that a test also passes on the code as it was before the change. Such a test is right when its criterion says that something stays as it is. When the criterion asks for a change, the test proves nothing: that is "major". Name a value in the test that the old code gets wrong, or say what the test has to set up so that the old code fails.
 - This prompt holds the change, the files and the results. Most reviews need nothing else. When a criterion depends on another file, open that file in your working directory. Never search outside your working directory.
 - You can only read. A command that would change a file fails: say in `repair_prompt` what should change.
 - The FILES section is read from the worktree by the runner after the worker finished. Trust it over the worker log. A file marked MISSING does not exist. A file marked truncated or omitted is complete in your working directory: read it there (read-only) before judging; never block or repair only because the prompt cut it short.

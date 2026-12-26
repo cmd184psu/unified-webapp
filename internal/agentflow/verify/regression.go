@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -13,6 +14,24 @@ import (
 // must already have passed RegressionProof.Validate.
 func GoRegressionArgs(p model.RegressionProof) Argv {
 	return Argv{"go", "test", "-json", "-count=1", "-run", "^" + p.Test + "$", "./" + path.Dir(p.File)}
+}
+
+// GoTestArgs selects named tests of one folder with fixed, uncached argv. Each name must have passed
+// RegressionProof.Validate.
+func GoTestArgs(dir string, names []string) Argv {
+	return Argv{"go", "test", "-json", "-count=1", "-run", "^(" + strings.Join(names, "|") + ")$", "./" + dir}
+}
+
+// PassedGoTests are the named tests that ran and passed.
+func PassedGoTests(r CommandResult, names []string) []string {
+	var out []string
+	for _, line := range strings.Split(r.Output, "\n") {
+		var event struct{ Action, Test string }
+		if json.Unmarshal([]byte(line), &event) == nil && event.Action == "pass" && slices.Contains(names, event.Test) {
+			out = append(out, event.Test)
+		}
+	}
+	return out
 }
 
 // CheckGoRegression requires the named test to fail on base for any reason
