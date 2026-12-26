@@ -51,7 +51,7 @@ function makeDeps(nodes: string[], timer: ReturnType<typeof makeTimer>, handlers
     after: (ms, fn) => { const e = { ms, fn, due: timer.now() + ms, cancelled: false }; timer.afters.push(e); return () => { e.cancelled = true; }; },
     watchVisible: (_el, onChange) => { timer.watchVisibleCbs.push(onChange); return () => {}; },
     tabVisible: () => timer.tabVis(),
-    watchTab: (onChange) => { timer.watchTabCbs.push(onChange); },
+    watchTab: (onChange) => { timer.watchTabCbs.push(onChange); return () => {}; },
   };
   return { deps, calls };
 }
@@ -83,7 +83,7 @@ test('both sections list four accounts, each with one line per node', () => {
   });
   const pa = new ProviderAccounts(deps);
   pa.setExpected(expectedAccounts(homes));
-  const root = pa.element as FakeEl;
+  const root = pa.element as unknown as FakeEl;
   const secs = sections(root);
   eq(secs.length, 2);
   eq(secs[0].getAttribute('data-program'), 'grok');
@@ -120,7 +120,7 @@ test('every line not signed in shows its address and Copy button without a click
   });
   const pa = new ProviderAccounts(deps);
   pa.setExpected(expectedAccounts(homes));
-  const root = pa.element as FakeEl;
+  const root = pa.element as unknown as FakeEl;
   timer.setTabVis(true);
   for (const cb of timer.watchVisibleCbs) cb(true);
   await flush();
@@ -157,7 +157,7 @@ test('the Codex section shows address and one-time code with Copy buttons and re
   });
   const pa = new ProviderAccounts(deps);
   pa.setExpected(expectedAccounts(homes));
-  const root = pa.element as FakeEl;
+  const root = pa.element as unknown as FakeEl;
   timer.setTabVis(true);
   for (const cb of timer.watchVisibleCbs) cb(true);
   await flush();
@@ -187,7 +187,7 @@ test('an address that ran out is replaced by a new one after ten seconds', async
   });
   const pa = new ProviderAccounts(deps);
   pa.setExpected(expectedAccounts(homes));
-  const root = pa.element as FakeEl;
+  const root = pa.element as unknown as FakeEl;
   timer.setTabVis(true);
   for (const cb of timer.watchVisibleCbs) cb(true);
   await flush();
@@ -215,7 +215,7 @@ test('the same account signed in on several nodes is accepted on each', async ()
   });
   const pa = new ProviderAccounts(deps);
   pa.setExpected(expectedAccounts(homes));
-  const root = pa.element as FakeEl;
+  const root = pa.element as unknown as FakeEl;
   timer.setTabVis(true);
   for (const cb of timer.watchVisibleCbs) cb(true);
   await flush();
@@ -244,7 +244,7 @@ test('a failed line shows its reason', async () => {
   });
   const pa = new ProviderAccounts(deps);
   pa.setExpected(expectedAccounts(homes));
-  const root = pa.element as FakeEl;
+  const root = pa.element as unknown as FakeEl;
   timer.setTabVis(true);
   for (const cb of timer.watchVisibleCbs) cb(true);
   await flush();
@@ -263,7 +263,7 @@ test('a failed line starts again after 10 seconds and stops after five failures 
   });
   const pa = new ProviderAccounts(deps);
   pa.setExpected(expectedAccounts(homes));
-  const root = pa.element as FakeEl;
+  const root = pa.element as unknown as FakeEl;
   timer.setTabVis(true);
   for (const cb of timer.watchVisibleCbs) cb(true);
   await flush();
@@ -301,7 +301,7 @@ test('a different signed-in email is shown with the expected account and no sign
   });
   const pa = new ProviderAccounts(deps);
   pa.setExpected({ 'home-1': 'a@example.com' });
-  const root = pa.element as FakeEl;
+  const root = pa.element as unknown as FakeEl;
   timer.setTabVis(true);
   for (const cb of timer.watchVisibleCbs) cb(true);
   await flush();
@@ -325,7 +325,7 @@ test('no sign-in starts and no polling runs while the section or tab is hidden',
   });
   const pa = new ProviderAccounts(deps);
   pa.setExpected(expectedAccounts(homes));
-  const root = pa.element as FakeEl;
+  const root = pa.element as unknown as FakeEl;
   // section hidden
   for (const cb of timer.watchVisibleCbs) cb(false);
   await flush();
@@ -353,7 +353,7 @@ test('a slow paired node shows starting while other lines keep working and is po
   });
   const pa = new ProviderAccounts(deps);
   pa.setExpected(expectedAccounts(homes));
-  const root = pa.element as FakeEl;
+  const root = pa.element as unknown as FakeEl;
   timer.setTabVis(true);
   for (const cb of timer.watchVisibleCbs) cb(true);
   await flush();
