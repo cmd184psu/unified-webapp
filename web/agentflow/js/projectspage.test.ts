@@ -95,6 +95,10 @@ function noticeIn(host: FakeEl): FakeEl | null {
   return matches[matches.length - 1];
 }
 
+function isNoticeControl(e: FakeEl): boolean {
+  return e.tagName === 'BUTTON' || e.tagName === 'A' || e.tagName === 'SUMMARY' || e.tagName === 'INPUT' || e.tagName === 'SELECT' || e.tagName === 'TEXTAREA';
+}
+
 test('testMemoryNoticeDetails', async () => {
   const { page, host } = await showBoard({ needs: [], cards: [card({ project: 'unified-webapp', title: memoryNotice.build, phase: 'building', percent: 50, memory_notice: memoryNotice })] });
   try {
@@ -102,7 +106,7 @@ test('testMemoryNoticeDetails', async () => {
     if (el === null) throw new Error('the project card shows the memory notice');
     const details = findAll(el, (e) => (e.tagName === 'SUMMARY' || e.tagName === 'BUTTON') && e.textContent.trim() === 'Details');
     eq(details.length, 1, 'one Details control');
-    const controls = findAll(el, (e) => e.tagName === 'BUTTON' || e.tagName === 'A' || e.tagName === 'SUMMARY' || e.tagName === 'INPUT' || e.tagName === 'SELECT' || e.tagName === 'TEXTAREA');
+    const controls = findAll(el, isNoticeControl);
     eq(controls.length, 1, 'the notice asks nothing of the owner except Details');
   } finally {
     page.dispose();
