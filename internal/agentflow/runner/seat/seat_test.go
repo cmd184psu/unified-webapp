@@ -1046,6 +1046,48 @@ func TestSeatTerminalSurvivesInnerCommand(t *testing.T) {
 	}
 }
 
+// A command recorded in the seat's command folder is registered with the engine within two
+// seconds, not left unwatched until the next screen poll.
+func TestSeatCommandTrackedWithinTwoSeconds(t *testing.T) {
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	a := fakeSeat(t, fm, "silent", nil)
+	a.Engine = &engine.Engine{}
+	req := seatReq(t, "worker")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch := runAsync(a, ctx, req)
+	name := SessionName(req.Job)
+	waitFor(t, "the typed prompt", func() bool { return len(fm.TypedInto(name)) > 0 })
+	cmdsDir := filepath.Join(HomeDir(req.StageDir), seatCommandsDir)
+	pid := 812345
+	start := time.Now()
+	if err := os.WriteFile(filepath.Join(cmdsDir, strconv.Itoa(pid)+".cmd"), []byte("grow-memory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var tracked engine.TrackedCommand
+	waitFor(t, "the seat command tracked", func() bool {
+		for _, c := range a.Engine.TrackedCommands() {
+			if c.PID == pid {
+				tracked = c
+				return true
+			}
+		}
+		return false
+	})
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("seat command tracked after %v, want within 2s", elapsed)
+	}
+	if tracked.Kind != "seat" || tracked.Role != "worker" || tracked.Command != "grow-memory" || tracked.Cancel == nil {
+		t.Fatalf("tracked = %+v, want the seat command with its own cancel", tracked)
+	}
+	cancel()
+	get(t, ch)
+	if left := a.Engine.TrackedCommands(); len(left) != 0 {
+		t.Fatalf("tracked commands after the stage ended = %+v, want none", left)
+	}
+}
+
 // waitForPIDFile reads a PID the test script wrote, waiting for the file and a valid value.
 func waitForPIDFile(t *testing.T, path string) int {
 	t.Helper()

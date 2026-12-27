@@ -59,6 +59,10 @@ const (
 	seatCommandsEnv = "AGENTFLOW_SEAT_COMMANDS"
 )
 
+// seatCommandPoll is how often the engine is told about the commands a seat terminal runs.
+// The engine watches tracked commands every 2 seconds, so this must stay at or below 2s.
+const seatCommandPoll = time.Second
+
 // Duration is a time.Duration that reads "8s" style text from JSON.
 type Duration time.Duration
 
@@ -1060,6 +1064,23 @@ func (a *Adapter) pollSeatCommands(req runner.Request, tracked map[int]seatComma
 	}
 }
 
+// watchSeatCommands registers the seat's commands with the engine every seatCommandPoll
+// until ctx ends, then closes done so the caller can untrack what is left.
+func (a *Adapter) watchSeatCommands(ctx context.Context, req runner.Request, tracked map[int]seatCommand, done chan<- struct{}) {
+	defer close(done)
+	ticker := time.NewTicker(seatCommandPoll)
+	defer ticker.Stop()
+	a.pollSeatCommands(req, tracked)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			a.pollSeatCommands(req, tracked)
+		}
+	}
+}
+
 // untrackSeatCommands stops watching the commands that were still running when a call ended.
 func (a *Adapter) untrackSeatCommands(tracked map[int]seatCommand) {
 	if a.Engine == nil {
@@ -1181,16 +1202,24 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 	// again; it is cleared when a later poll reads an accepted (or no) result file.
 	reportedWrongShape := false
 	seatTracked := map[int]seatCommand{}
-	defer a.untrackSeatCommands(seatTracked)
+	seatPollCtx, stopSeatPoll := context.WithCancel(ctx)
+	seatPollDone := make(chan struct{})
+	if a.Engine != nil {
+		go a.watchSeatCommands(seatPollCtx, req, seatTracked, seatPollDone)
+	} else {
+		close(seatPollDone)
+	}
+	defer func() {
+		stopSeatPoll()
+		<-seatPollDone
+		a.untrackSeatCommands(seatTracked)
+	}()
 	defer func() {
 		if ctx.Err() == nil && !refused && !inUse {
 			board.Clear(stage)
 		}
 	}()
 	for {
-		if a.Engine != nil {
-			a.pollSeatCommands(req, seatTracked)
-		}
 		if rep, ok, err := readReport(home); err != nil {
 			lastChange = a.now()
 			if n, ok := board.Get(stage); ok && n.Kind == runner.SeatBlocked {
