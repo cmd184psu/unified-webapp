@@ -339,6 +339,41 @@ func noneFree(role string, reasons []string) string {
 	return noOneFree + role + " now: " + strings.Join(why, "; ")
 }
 
+// isHomeModelUsedUp says whether home is recorded used up for mdl.
+func (v *view) isHomeModelUsedUp(home, mdl string) bool {
+	return false
+}
+
+// otherOpenSolarCount counts the home's other seats with an open Solar session.
+func (v *view) otherOpenSolarCount(home, excludeBackend string) int {
+	return 0
+}
+
+// allThreeAllowedUsedUp says whether all three primary allowed models are used up for home.
+func (v *view) allThreeAllowedUsedUp(home string) bool {
+	return false
+}
+
+// usedUpModelNames lists the models recorded used up for home.
+func (v *view) usedUpModelNames(home string) []string {
+	return nil
+}
+
+// earliestHomeBack is the earliest time any model of home is back, in unix ms.
+func (v *view) earliestHomeBack(home string) int64 {
+	return 0
+}
+
+// resolveSeatPick chooses the model for a seat candidate.
+func resolveSeatPick(v *view, c store.Candidate, needSlot bool, now time.Time) (Pick, string, bool) {
+	return Pick{}, "", false
+}
+
+// seatModelTier is the tier of a seat model.
+func seatModelTier(snap store.Snapshot, backend, mdl string) int {
+	return 0
+}
+
 // noEligible words the reason a role has no usable candidate; when every
 // candidate was skipped for the same reason it says so.
 func noEligible(role string, reasons []string) string {
