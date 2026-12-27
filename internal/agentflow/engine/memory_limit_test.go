@@ -201,7 +201,6 @@ func TestShortFreeMemoryEndsBiggestCommand(t *testing.T) {
 	e.TrackCommand(TrackedCommand{PID: big.pid, Project: run.slug, Task: key, Role: "worker", Command: "big", Cancel: bigCancel})
 	e.TrackCommand(TrackedCommand{PID: small.pid, Project: run.slug, Task: key, Role: "worker", Command: "small", Cancel: smallCancel})
 	run.memoryFree(1)
-	e.EnforceMemory(time.Now())
 	e.guardMemory(ctx)
 
 	stopped := memoryStoppedCause(t, context.Cause(bigCtx))
