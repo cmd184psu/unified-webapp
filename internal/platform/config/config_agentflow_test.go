@@ -1,7 +1,9 @@
 package config_test
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"cmd184psu/unified-webapp/internal/platform/config"
@@ -54,5 +56,78 @@ func TestAgentflowSSECapFromServer(t *testing.T) {
 	}
 	if cfg.Agentflow.SSEMaxSubscribers != 7 {
 		t.Errorf("sse cap = %d, want 7", cfg.Agentflow.SSEMaxSubscribers)
+	}
+}
+
+func TestMemoryPerCommandDefault(t *testing.T) {
+	if config.DefaultConfig().Agentflow.MemoryPerCommandGB != 6 {
+		t.Errorf("DefaultConfig MemoryPerCommandGB = %d, want 6", config.DefaultConfig().Agentflow.MemoryPerCommandGB)
+	}
+	cfg, err := config.Load(writeCfg(t, `{}`))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Agentflow.MemoryPerCommandGB != 6 {
+		t.Errorf("missing entry = %d, want 6", cfg.Agentflow.MemoryPerCommandGB)
+	}
+	cfg, err = config.Load(writeCfg(t, `{"agentflow":{"memory_per_command_gb":0}}`))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Agentflow.MemoryPerCommandGB != 6 {
+		t.Errorf("zero value = %d, want 6", cfg.Agentflow.MemoryPerCommandGB)
+	}
+	if _, err := config.Load(writeCfg(t, `{"agentflow":{"memory_per_command_gb":-1}}`)); err == nil {
+		t.Fatal("Load with value below 1 succeeded, want error")
+	}
+}
+
+func TestSpliceMemoryPerCommandAtomic(t *testing.T) {
+	body := `{
+  "port": 8080,
+  "agentflow": {
+    "static_dir": "./web/agentflow",
+    "data_dir": "./data/agentflow",
+    "memory_per_command_gb": 6
+  }
+}`
+	path := writeCfg(t, body)
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	mode := info.Mode().Perm()
+
+	if err := config.SpliceAgentflowMemoryPerCommandGB(path, 12); err != nil {
+		t.Fatalf("Splice: %v", err)
+	}
+
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load after splice: %v", err)
+	}
+	if cfg.Agentflow.MemoryPerCommandGB != 12 {
+		t.Errorf("MemoryPerCommandGB = %d, want 12", cfg.Agentflow.MemoryPerCommandGB)
+	}
+
+	info2, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat after: %v", err)
+	}
+	if info2.Mode().Perm() != mode {
+		t.Errorf("mode = %v, want %v", info2.Mode().Perm(), mode)
+	}
+
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") {
+			t.Errorf("stray temp file: %s", e.Name())
+		}
 	}
 }

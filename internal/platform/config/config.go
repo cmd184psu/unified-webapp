@@ -1535,16 +1535,15 @@ func SpliceAgentflowMemoryPerCommandGB(path string, gb int) error {
 	tmpPath := tmp.Name()
 	defer os.Remove(tmpPath)
 
-	if err := tmp.Chmod(mode); err != nil {
-		tmp.Close()
-		return fmt.Errorf("config: setting temp config file permissions: %w", err)
-	}
 	if _, err := tmp.Write(out.Bytes()); err != nil {
 		tmp.Close()
 		return fmt.Errorf("config: writing temp config file: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("config: closing temp config file: %w", err)
+	}
+	if err := os.Chmod(tmpPath, mode); err != nil {
+		return fmt.Errorf("config: setting temp config file permissions: %w", err)
 	}
 	if err := os.Rename(tmpPath, expanded); err != nil {
 		return fmt.Errorf("config: replacing config file: %w", err)
