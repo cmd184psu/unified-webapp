@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/cluster"
 	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
@@ -105,4 +106,47 @@ func TestSharedSettingsComeToRest(t *testing.T) {
 			t.Fatalf("%s: nothing was changed, but the date went from %+v to %+v", n.name, before, after)
 		}
 	}
+}
+
+// untilHomeUsedUp steps the nodes until a node has exactly want used-up records, and returns them.
+func (n *clusterNode) untilHomeUsedUp(want int, nodes ...*clusterNode) []store.HomeUsedUp {
+	n.t.Helper()
+	var list []store.HomeUsedUp
+	for end := time.Now().Add(6 * time.Second); time.Now().Before(end); time.Sleep(30 * time.Millisecond) {
+		step(nodes...)
+		var err error
+		if list, err = n.st.ListHomeUsedUp(n.t.Context()); err != nil {
+			moveMust(n.t, err)
+		}
+		if len(list) == want {
+			return list
+		}
+	}
+	n.t.Fatalf("%s has used-up records %+v, want %d", n.name, list, want)
+	return list
+}
+
+// wantHomeUsedUp checks that list is exactly one record for home and model, back at until.
+func wantHomeUsedUp(t *testing.T, list []store.HomeUsedUp, home, model string, until int64) {
+	t.Helper()
+	if len(list) != 1 || list[0].Home != home || list[0].Model != model || list[0].Until != until {
+		t.Fatalf("used-up records are %+v, want only %s %s until %d", list, home, model, until)
+	}
+}
+
+func TestLimitHomeUsedUpSurvivesNodeMove(t *testing.T) {
+	freebuffStandIn(t)
+	ctx := t.Context()
+	mac, box := newClusterNode(t, "mac", "9", "home-1", "home-2"), newClusterNode(t, "box", "1")
+	pairNodes(t, mac, box)
+	mac.until("home-1 home-2", mac, box)
+	now := time.Now()
+	until := now.Add(2 * time.Hour).UnixMilli()
+	moveMust(t, mac.st.NoteHomeUsedUp(ctx, "home-2", "DeepSeek", until, store.RefusalHours, now))
+	moveMust(t, box.api.moveHome(ctx, "home-2", "box", cluster.Moving{}))
+	box.until("home-2", box, mac)
+	wantHomeUsedUp(t, box.untilHomeUsedUp(1, mac, box), "home-2", "DeepSeek", until)
+	_, err := box.st.ClearHomeUsedUp(ctx, "home-2", "DeepSeek")
+	moveMust(t, err)
+	mac.untilHomeUsedUp(0, mac, box)
 }
