@@ -1235,6 +1235,7 @@ func (a *Adapter) sendPrompt(ctx context.Context, m mux.Multiplexer, name string
 	}
 	// A TUI that is still drawing can drop what is typed: the line counts as sent once the
 	// screen shows it, and is typed again (at most three times) when it does not.
+	looks := echoConfirmLooks(a.echoWait())
 	for try := 0; try < 3; try++ {
 		if screen, err := m.Capture(ctx, name, 200); err == nil && halted(prof, screen) != "" {
 			return errHalted
@@ -1246,7 +1247,7 @@ func (a *Adapter) sendPrompt(ctx context.Context, m mux.Multiplexer, name string
 		if err := m.SendKeys(ctx, name, prof.SubmitKeys...); err != nil {
 			return err
 		}
-		for wait := 0; wait < 20; wait++ {
+		for wait := 0; wait < looks; wait++ {
 			if screen, err := m.Capture(ctx, name, 200); err == nil && strings.Contains(screen, TaskFile) {
 				return nil
 			}
@@ -1266,6 +1267,22 @@ func (a *Adapter) echoWait() time.Duration {
 		return a.Poll
 	}
 	return 500 * time.Millisecond
+}
+
+// echoConfirmPolls is how many looks at the screen a typed line gets before it is typed
+// again, and echoConfirmWait is the least time those looks take: a fast poll must not cut
+// the wait below what a busy seat needs to echo the line, or the task is typed twice.
+const (
+	echoConfirmPolls = 20
+	echoConfirmWait  = 500 * time.Millisecond
+)
+
+// echoConfirmLooks is how many looks at the screen, spaced every apart, fit echoConfirmWait.
+func echoConfirmLooks(every time.Duration) int {
+	if every <= 0 || every*echoConfirmPolls >= echoConfirmWait {
+		return echoConfirmPolls
+	}
+	return int((echoConfirmWait + every - 1) / every)
 }
 
 // wait polls RESULT.json and the screen until the seat reports, the program dies, or the
