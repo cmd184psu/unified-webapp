@@ -368,8 +368,12 @@ func quietRegexp(p string) *regexp.Regexp {
 }
 
 func halted(prof Profile, screen string) string {
+	region := ProgramRegion(prof, screen, 12)
+	if region == "" {
+		return ""
+	}
 	for _, t := range prof.HaltTexts {
-		if t != "" && strings.Contains(screen, t) {
+		if t != "" && strings.Contains(region, t) {
 			return t
 		}
 	}
@@ -379,7 +383,11 @@ func halted(prof Profile, screen string) string {
 // inUseHalt reports whether the screen shows the in-use-elsewhere prompt.
 // A login prompt is not an in-use halt.
 func inUseHalt(prof Profile, screen string) bool {
-	lower := strings.ToLower(screen)
+	region := ProgramRegion(prof, screen, 12)
+	if region == "" {
+		return false
+	}
+	lower := strings.ToLower(region)
 	if strings.Contains(lower, "press enter to login") {
 		return false
 	}
@@ -635,12 +643,16 @@ func compactScreen(s string) string {
 // blockedText returns the first profile blocked text present in the screen (raw or
 // compacted), or "" when none matches.
 func blockedText(prof Profile, screen string) string {
-	compacted := compactScreen(screen)
+	region := ProgramRegion(prof, screen, 12)
+	if region == "" {
+		return ""
+	}
+	compacted := compactScreen(region)
 	for _, bt := range prof.BlockedTexts {
 		if bt == "" {
 			continue
 		}
-		if strings.Contains(screen, bt) || strings.Contains(compacted, compactScreen(bt)) {
+		if strings.Contains(region, bt) || strings.Contains(compacted, compactScreen(bt)) {
 			return bt
 		}
 	}
