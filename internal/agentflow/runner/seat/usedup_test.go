@@ -137,7 +137,7 @@ func TestASeatWithItsModelMenuOpenGivesTheTaskBack(t *testing.T) {
 
 // The words count only at the bottom of the screen, where the program shows its boxes.
 func TestUsedUpWordsInTheChatMeanNothing(t *testing.T) {
-	screen := "the log says: Not enough hours for Fake Model\n" + strings.Repeat("a line of work\n", 14)
+	screen := "the log says: Not enough hours for Fake Model\n" + strings.Repeat("a line of work\n", 25)
 	if said := usedUpText(Freebuff(), screen); said != "" {
 		t.Errorf("read %q as the account's own message", said)
 	}
