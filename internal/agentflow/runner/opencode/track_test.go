@@ -63,31 +63,35 @@ func waitProcessGone(t *testing.T, pid int) {
 	}
 }
 
-func TestRunTracksStartedCommandAndKillsItsGroupOnMemoryStop(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, "", 0, "echo $$ > pid; sleep 30 & echo $! > child; wait")
-	eng := newFakeEngine()
-	a := h.adapter()
-	a.Engine = eng
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	type outcome struct {
-		err error
-	}
-	done := make(chan outcome, 1)
-	go func() {
-		_, err := a.Run(ctx, h.request([]byte("p")))
-		done <- outcome{err: err}
-	}()
+// startRun runs one request in the background and returns the channel that
+// receives its error.
+func startRun(a *Adapter, ctx context.Context, h *harness) chan error {
+	done := make(chan error, 1)
+	go runRequest(a, ctx, h, done)
+	return done
+}
 
-	var tracked engine.TrackedCommand
+func runRequest(a *Adapter, ctx context.Context, h *harness, done chan error) {
+	_, err := a.Run(ctx, h.request([]byte("p")))
+	done <- err
+}
+
+// receiveTracked returns the command the adapter reported to the engine.
+func receiveTracked(t *testing.T, eng *fakeEngine) engine.TrackedCommand {
+	t.Helper()
 	select {
-	case tracked = <-eng.tracked:
+	case tracked := <-eng.tracked:
+		return tracked
 	case <-time.After(10 * time.Second):
 		t.Fatal("command was not tracked")
+		return engine.TrackedCommand{}
 	}
-	leader := waitPidFile(t, filepath.Join(h.worktree, "pid"))
-	child := waitPidFile(t, filepath.Join(h.worktree, "child"))
+}
+
+// checkTrackedCommand checks the reported command starts the test's leader
+// process in its own group.
+func checkTrackedCommand(t *testing.T, tracked engine.TrackedCommand, leader int) {
+	t.Helper()
 	if tracked.PID != leader {
 		t.Fatalf("tracked pid = %d, want %d", tracked.PID, leader)
 	}
@@ -97,18 +101,25 @@ func TestRunTracksStartedCommandAndKillsItsGroupOnMemoryStop(t *testing.T) {
 	if tracked.Cancel == nil {
 		t.Fatal("TrackedCommand.Cancel is nil")
 	}
+}
 
-	stopped := engine.MemoryStopped{Amount: 200, Limit: 100}
-	tracked.Cancel(stopped)
+// checkRunError checks Run returned the memory stop that cancelled it.
+func checkRunError(t *testing.T, done chan error, stopped engine.MemoryStopped) {
+	t.Helper()
 	select {
-	case out := <-done:
+	case err := <-done:
 		var got engine.MemoryStopped
-		if !errors.As(out.err, &got) || got != stopped {
-			t.Fatalf("Run error = %v, want MemoryStopped %+v", out.err, stopped)
+		if !errors.As(err, &got) || got != stopped {
+			t.Fatalf("Run error = %v, want MemoryStopped %+v", err, stopped)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Run did not stop after Cancel")
 	}
+}
+
+// checkUntracked checks the adapter untracked the leader's pid.
+func checkUntracked(t *testing.T, eng *fakeEngine, leader int) {
+	t.Helper()
 	select {
 	case pid := <-eng.untracked:
 		if pid != leader {
@@ -117,6 +128,25 @@ func TestRunTracksStartedCommandAndKillsItsGroupOnMemoryStop(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("command was not untracked")
 	}
+}
+
+func TestRunTracksStartedCommandAndKillsItsGroupOnMemoryStop(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, "", 0, "echo $$ > pid; sleep 30 & echo $! > child; wait")
+	eng := newFakeEngine()
+	a := h.adapter()
+	a.Engine = eng
+	done := startRun(a, runCtx(t), h)
+
+	tracked := receiveTracked(t, eng)
+	leader := waitPidFile(t, filepath.Join(h.worktree, "pid"))
+	child := waitPidFile(t, filepath.Join(h.worktree, "child"))
+	checkTrackedCommand(t, tracked, leader)
+
+	stopped := engine.MemoryStopped{Amount: 200, Limit: 100}
+	tracked.Cancel(stopped)
+	checkRunError(t, done, stopped)
+	checkUntracked(t, eng, leader)
 	waitProcessGone(t, leader)
 	waitProcessGone(t, child)
 }
