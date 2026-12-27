@@ -83,19 +83,23 @@ test('a running check says which computer runs it, and for which project', () =>
 });
 
 interface Sent { method: string; path: string; body: unknown }
+type Init = { method?: string; body?: string };
+type Reply = (path: string, init: Init) => unknown;
 
 function answer(body: unknown): Promise<unknown> {
   return Promise.resolve({ ok: true, status: 200, statusText: '', json: () => Promise.resolve(body) });
 }
 
+function recordCall(sent: Sent[], reply: Reply, path: string, init: Init = {}): Promise<unknown> {
+  sent.push({ method: init.method ?? 'GET', path, body: init.body ? JSON.parse(init.body) : undefined });
+  return answer(reply(path, init));
+}
+
 /** stubFetch answers fetch for one test, records what was sent, and returns the way to restore it. */
-function stubFetch(reply: (path: string, init: { method?: string; body?: string }) => unknown): { sent: Sent[]; restore: () => void } {
+function stubFetch(reply: Reply): { sent: Sent[]; restore: () => void } {
   const prev = (globalThis as unknown as { fetch: unknown }).fetch;
   const sent: Sent[] = [];
-  (globalThis as unknown as { fetch: unknown }).fetch = (path: string, init: { method?: string; body?: string } = {}): Promise<unknown> => {
-    sent.push({ method: init.method ?? 'GET', path, body: init.body ? JSON.parse(init.body) : undefined });
-    return answer(reply(path, init));
-  };
+  (globalThis as unknown as { fetch: unknown }).fetch = (path: string, init: Init = {}): Promise<unknown> => recordCall(sent, reply, path, init);
   return { sent, restore: () => { (globalThis as unknown as { fetch: unknown }).fetch = prev; } };
 }
 
@@ -115,7 +119,7 @@ function clock(at: number): string {
   return new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
-test('TestLimitPageUsedUpModels', async () => {
+async function pageUsedUpModels(): Promise<void> {
   const until = new Date(2026, 11, 27, 14, 5).getTime();
   const until2 = new Date(2026, 11, 27, 16, 40).getTime();
   const restUntil = new Date(2026, 11, 27, 18, 15).getTime();
@@ -139,20 +143,23 @@ test('TestLimitPageUsedUpModels', async () => {
   } finally {
     restore();
   }
-});
+}
 
-test('TestLimitClearButton', async () => {
+test('TestLimitPageUsedUpModels', pageUsedUpModels);
+
+async function clearUsedUp(): Promise<void> {
   const until = new Date(2026, 11, 27, 14, 5).getTime();
   let view = {
     homes: [home({ name: 'home-1', title: 'Home 1', used_up: [{ model: 'DeepSeek', until }] })],
     terminals: [], checks: [],
   };
-  const { sent, restore } = stubFetch((path, init) => {
+  function reply(path: string, init: Init): unknown {
     if (path === '/api/homes/home-1/used-up/clear' && init.method === 'POST') {
       view = { ...view, homes: [home({ name: 'home-1', title: 'Home 1', used_up: [] })] };
     }
     return view;
-  });
+  }
+  const { sent, restore } = stubFetch(reply);
   try {
     const { page, host } = await mountSeats();
     try {
@@ -171,6 +178,8 @@ test('TestLimitClearButton', async () => {
   } finally {
     restore();
   }
-});
+}
+
+test('TestLimitClearButton', clearUsedUp);
 
 void run('homespage');
