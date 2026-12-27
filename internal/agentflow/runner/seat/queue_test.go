@@ -1444,9 +1444,9 @@ func TestQueueTurnedAwayStageSaysWhy(t *testing.T) {
 	}
 }
 
-// A free Freebuff session can end in the middle of a stage ("Your free session ended ... Send a message to
-// start a new session and continue"). The seat then shows an idle prompt and will never write the result. The
-// adapter must notice and ask it to go on, in the same chat: /new would throw away all it has found out.
+// A free Freebuff session can end in the middle of a stage. The adapter treats it as the end of the
+// session: the job goes back to the queue, nothing is nudged, and the seat is claimed fresh (with /new)
+// on the next run.
 func TestQueueSeatGoesOnInItsChatWhenItsSessionEnded(t *testing.T) {
 	a, fm, queue := queueSeat(t, "ended")
 	a.Profiles = func(context.Context) map[string]Profile {
@@ -1459,25 +1459,16 @@ func TestQueueSeatGoesOnInItsChatWhenItsSessionEnded(t *testing.T) {
 	req := queueReq(t, "worker")
 	req.OnEvent = func(e runner.Event) { events.add(e.Type) }
 	res, err := a.Run(context.Background(), req)
-	if err != nil {
-		t.Fatal(err)
+	var re *runner.Error
+	if !errors.As(err, &re) || re.Class != runner.ErrSeatBusy {
+		t.Fatalf("err = %v, want ErrSeatBusy", err)
 	}
-	if w, err := schema.Parse[schema.WorkerOut](json.RawMessage(res.Final)); err != nil || w.Summary != "queue task done" {
-		t.Fatalf("final %s: %v", res.Final, err)
+	if !res.Incomplete {
+		t.Fatal("expected incomplete result")
 	}
 	typed := strings.Join(fm.TypedInto(ownerSession), "|")
-	_, after, asked := strings.Cut(typed, "please go on where you stopped: ")
-	if !asked || !strings.HasPrefix(after, filepath.Join(req.StageDir, "queue", "TASK-")) || strings.Count(typed, "/new") > 1 {
-		t.Fatalf("not asked to go on with its task in the same chat: %s", typed)
-	}
-	restarted := false
-	for _, e := range events.snapshot() {
-		if e == "seat.session_restarted" {
-			restarted = true
-		}
-	}
-	if !restarted {
-		t.Fatalf("no seat.session_restarted event: %v", events.snapshot())
+	if strings.Contains(typed, "please go on where you stopped:") {
+		t.Fatalf("nudged to go on in chat: %s", typed)
 	}
 }
 
