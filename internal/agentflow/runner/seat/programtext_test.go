@@ -79,11 +79,11 @@ func TestProgramRegionIgnoresScrollback(t *testing.T) {
 	}
 }
 
-func TestProgramRegionIsTheOneRule(t *testing.T) {
-	prof := Freebuff()
-
-	// An old working line far above the bottom, with the program's real halt at the bottom: the halt
-	// decides, because working is judged on the tail only, as atPrompt does.
+// programTestHaltDetected checks that an old working line far above the bottom, with the program's
+// real halt at the bottom, still detects the halt: working is judged on the tail only, as atPrompt
+// does.
+func programTestHaltDetected(t *testing.T, prof Profile) {
+	t.Helper()
 	scrollback := append(programTestFiller(10), "thinking...")
 	scrollback = append(scrollback, programTestFiller(30)...)
 	halted := programTestScreen(scrollback, []string{
@@ -96,9 +96,12 @@ func TestProgramRegionIsTheOneRule(t *testing.T) {
 	if !ProgramSays(prof, halted, 0, []string{"Press ENTER to login"}) {
 		t.Fatal("old working line hid the halt from ProgramSays")
 	}
+}
 
-	// A non-working screen gives the tail, and only the tail: the same message above it is not
-	// the program's message, and the same message at the bottom is.
+// programTestTailBoundary checks that a non-working screen gives the tail, and only the tail: the
+// same message above it is not the program's message, and the same message at the bottom is.
+func programTestTailBoundary(t *testing.T, prof Profile) {
+	t.Helper()
 	texts := []string{"This session was released"}
 	above := programTestScreen(append([]string{"This session was released"}, programTestFiller(20)...), []string{"Enter a coding task"})
 	if ProgramSays(prof, above, 0, texts) {
@@ -108,12 +111,23 @@ func TestProgramRegionIsTheOneRule(t *testing.T) {
 	if !ProgramSays(prof, below, 0, texts) {
 		t.Fatal("message in the tail was not detected")
 	}
-
-	// The default size applies when lines <= 0; an explicit size narrows the tail.
-	if got, want := ProgramRegion(prof, below, 0), lastLines(below, programMessageLines); got != want {
-		t.Fatalf("default region %q, want the last %d lines %q", got, programMessageLines, want)
-	}
 	if got := ProgramRegion(prof, below, 1); got != "Enter a coding task" {
 		t.Fatalf("one-line region %q, want the last line", got)
 	}
+}
+
+// programTestDefaultSize checks that the default size applies when lines <= 0.
+func programTestDefaultSize(t *testing.T, prof Profile) {
+	t.Helper()
+	below := programTestScreen(programTestFiller(20), []string{"This session was released", "Enter a coding task"})
+	if got, want := ProgramRegion(prof, below, 0), lastLines(below, programMessageLines); got != want {
+		t.Fatalf("default region %q, want the last %d lines %q", got, programMessageLines, want)
+	}
+}
+
+func TestProgramRegionIsTheOneRule(t *testing.T) {
+	prof := Freebuff()
+	programTestHaltDetected(t, prof)
+	programTestTailBoundary(t, prof)
+	programTestDefaultSize(t, prof)
 }
