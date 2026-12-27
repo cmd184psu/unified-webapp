@@ -17,6 +17,14 @@ const defaultDispatchEvery = 30 * time.Second
 type Pick struct {
 	Backend string
 	Model   string
+	// SeatModel is the target model selected for a terminal seat stage.
+	SeatModel string
+	// KeepSession is true when the seat keeps its open session without switching.
+	KeepSession bool
+	// FallbackAllowed is true when all three primary allowed models are used up for the seat's home.
+	FallbackAllowed bool
+	// UsedUpModels lists the models recorded used up for the seat's home.
+	UsedUpModels []string
 	// Note is set when a release reviewer had to be chosen from a family that also authored some of the
 	// effort's tasks, so the release can say so (UNIFIED-201).
 	Note string
@@ -162,6 +170,24 @@ type view struct {
 	elsewhere map[string]string
 	// shut is set while this computer has no room: only the seats elsewhere get work.
 	shut bool
+	// seatHome maps a seat backend to its home.
+	seatHome map[string]string
+	// fastHome marks homes whose seats use the fast form of their model.
+	fastHome map[string]bool
+	// homeUsedUp is the active refusal of each home by model.
+	homeUsedUp map[string][]store.HomeUsedUp
+	// seatBanner is the model banner of each seat backend.
+	seatBanner map[string]string
+	// seatState is the model state of each seat backend.
+	seatState map[string]store.SeatModelState
+	// openSeatModel is the model of each seat backend's open job.
+	openSeatModel map[string]string
+	// homeFallbacks are the free fallback models of each home.
+	homeFallbacks map[string][]string
+	// homeFallbacksKnown says whether a home's fallback list was read.
+	homeFallbacksKnown map[string]bool
+	// noFallback marks homes that may not use fallback models.
+	noFallback map[string]bool
 }
 
 func modelKey(backend, model string) string { return backend + "\x00" + model }
@@ -302,6 +328,9 @@ func (e *Engine) ownView(ctx context.Context) (*view, error) {
 		if _, ok := v.modelFree[modelKey(st.Backend, st.Model)]; ok {
 			v.modelFree[modelKey(st.Backend, st.Model)]--
 		}
+	}
+	if err := e.loadHomeLimits(ctx, v, open, now); err != nil {
+		return nil, err
 	}
 	return v, nil
 }
@@ -511,6 +540,12 @@ func (e *Engine) submitWork(ctx context.Context, v *view, ef model.Effort, hash 
 	v.free[pk.Backend]--
 	if _, ok := v.modelFree[modelKey(pk.Backend, pk.Model)]; ok {
 		v.modelFree[modelKey(pk.Backend, pk.Model)]--
+	}
+	if v.seatHome[pk.Backend] != "" && pk.Model != "" {
+		if v.openSeatModel == nil {
+			v.openSeatModel = map[string]string{}
+		}
+		v.openSeatModel[pk.Backend] = pk.Model
 	}
 	if t.WaitingReason != "" {
 		return s.SetWaitingReason(ctx, t.ID, "")
