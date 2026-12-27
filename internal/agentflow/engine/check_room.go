@@ -101,26 +101,6 @@ func (p *checkPlace) stopCheck(cause error) {
 	}
 }
 
-// clearOne makes the newest check leave, and says which one that was.
-func (r *checkRoom) clearOne() (RunningCheck, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	var newest *checkPlace
-	for p, what := range r.running {
-		if newest == nil || olderCheck(r.running[newest], what) < 0 {
-			newest = p
-		}
-	}
-	if newest == nil {
-		return RunningCheck{}, false
-	}
-	what := r.running[newest]
-	newest.turned++
-	newest.stop(nil)
-	delete(r.running, newest)
-	return what, true
-}
-
 func (r *checkRoom) take(p *checkPlace, set store.Settings) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
