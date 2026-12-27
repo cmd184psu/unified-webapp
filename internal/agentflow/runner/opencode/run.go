@@ -17,7 +17,6 @@ import (
 	"syscall"
 	"time"
 
-	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/sandbox"
 )
@@ -30,7 +29,7 @@ type CommandFactory func(ctx context.Context, req runner.Request, argv, env []st
 // Engine tracks the runner's own process for the memory limit. The engine
 // cannot import this adapter, so the composition root sets it.
 type Engine interface {
-	TrackCommand(engine.TrackedCommand)
+	TrackCommand(runner.TrackedCommand)
 	UntrackCommand(pid int)
 }
 
@@ -287,7 +286,7 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	// never tracked.
 	if a.Engine != nil {
 		pid := cmd.Process.Pid
-		a.Engine.TrackCommand(engine.TrackedCommand{
+		a.Engine.TrackCommand(runner.TrackedCommand{
 			PID:     pid,
 			Kind:    "runner",
 			Project: req.Job.Project,
