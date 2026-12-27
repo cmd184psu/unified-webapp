@@ -1999,3 +1999,35 @@ test("failed chart list shows the server message, no empty state and Retry reads
     dom.close();
   }
 });
+
+test("future day param in the address falls back to today", async () => {
+  const dom = installDom();
+  const originalFetch = globalThis.fetch;
+  try {
+    const chartOne = makeChart({ id: 1, name: "Sprint A", teamId: "team-1" });
+    const backend = createBackend({
+      charts: [chartOne],
+      days: { "1": [{ date: d0, counts: { open: 4 }, ideal: 4 }] },
+      dayResults: { [`1:${today}`]: makeDayResult(1, today, { counts: { open: 4 } }) },
+    });
+
+    const page = await mountPage(
+      `/burndown?chart=1&day=${d2}`,
+      React.createElement(BurndownPage)
+    );
+
+    await waitFor(() => readAddress().params.get("day") === today, "address day rewritten to today");
+    assert.equal(readAddress().params.get("chart"), "1");
+    const dayInput = await waitFor(() => findControl("Day"), "Day input");
+    assert.equal(inputValue(dayInput!), today, "Day field shows today");
+    await waitFor(
+      () => callsStarting(backend, "GET", `/api/burndown?chart=1&asof=${today}`).length === 1,
+      "request uses asof=today"
+    );
+
+    await unmount(page);
+  } finally {
+    globalThis.fetch = originalFetch;
+    dom.close();
+  }
+});
