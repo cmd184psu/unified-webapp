@@ -329,6 +329,9 @@ func (e *Engine) ownView(ctx context.Context) (*view, error) {
 			v.modelFree[modelKey(st.Backend, st.Model)]--
 		}
 	}
+	if err := e.loadHomeLimits(ctx, v, open, now); err != nil {
+		return nil, err
+	}
 	return v, nil
 }
 
@@ -537,6 +540,15 @@ func (e *Engine) submitWork(ctx context.Context, v *view, ef model.Effort, hash 
 	v.free[pk.Backend]--
 	if _, ok := v.modelFree[modelKey(pk.Backend, pk.Model)]; ok {
 		v.modelFree[modelKey(pk.Backend, pk.Model)]--
+	}
+	if v.seatHome[pk.Backend] != "" && pk.Model != "" {
+		if v.openSeatModel == nil {
+			v.openSeatModel = map[string]string{}
+		}
+		v.openSeatModel[pk.Backend] = pk.Model
+		if err := s.SetSeatLastModel(ctx, pk.Backend, pk.Model); err != nil {
+			return fmt.Errorf("record last model of seat %s: %w", pk.Backend, err)
+		}
 	}
 	if t.WaitingReason != "" {
 		return s.SetWaitingReason(ctx, t.ID, "")
