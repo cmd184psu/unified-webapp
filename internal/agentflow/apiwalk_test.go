@@ -78,7 +78,9 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 		}})
 		fake.Script("reviewer", runner.Step{Reply: e2eReview})
 	}
-	cfg := config.AgentflowConfig{StaticDir: t.TempDir(), DataDir: filepath.Join(t.TempDir(), "af"), SSEMaxSubscribers: 8}
+	cfgPath := filepath.Join(t.TempDir(), "unified-webapp.json")
+	e2eWrite(t, cfgPath, "{\n  \"agentflow\": {\n    \"memory_per_command_gb\": 6\n  }\n}\n")
+	cfg := config.AgentflowConfig{StaticDir: t.TempDir(), DataDir: filepath.Join(t.TempDir(), "af"), SSEMaxSubscribers: 8, ConfigPath: cfgPath}
 	e := newE2E(t, cfg, fake)
 	fake.Script("plan_reviewer", runner.Step{Reply: e2eApprove}, runner.Step{Reply: e2eApprove}) // the second reading, then the plan
 	srv := httptest.NewServer(e.api)
@@ -326,6 +328,7 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("DELETE", "/api/projects/demo/roles/reviewer", "", 200)
 	ok("GET", "/api/homes", "", 200)
 	ok("GET", "/api/computer", "", 200)
+	ok("PUT", "/api/computer", `{"memory_per_command_gb": 8}`, 200)
 	ok("PUT", "/api/homes/none", `{"on":true}`, 404)
 	ok("PUT", "/api/work/order", `{"efforts":[`+id+`]}`, 200)
 	ok("GET", base+"/build", "", 200)
