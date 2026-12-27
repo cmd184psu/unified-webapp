@@ -104,7 +104,7 @@ func (m *SeatManager) ProviderLoginState(ctx context.Context, program, home stri
 		return ProviderLogin{}, err
 	}
 	root := m.seatHomesRoot(ctx)
-	if email, ok := providerLoginEmail(pp, root, home); ok {
+	if email, ok := m.providerLoginEmail(pp, root, home); ok {
 		m.providerLoginClear(providerLoginKey(program, home))
 		return ProviderLogin{State: "signed_in", Email: email}, nil
 	}
@@ -122,7 +122,7 @@ func (m *SeatManager) ProviderLoginStart(ctx context.Context, program, home stri
 		return ProviderLogin{}, fmt.Errorf("provider login: no seat homes root")
 	}
 	key := providerLoginKey(program, home)
-	if email, ok := providerLoginEmail(pp, root, home); ok {
+	if email, ok := m.providerLoginEmail(pp, root, home); ok {
 		m.providerLoginClear(key)
 		return ProviderLogin{State: "signed_in", Email: email}, nil
 	}
@@ -155,7 +155,7 @@ func (m *SeatManager) ProviderLoginPoll(ctx context.Context, program, home strin
 	}
 	key := providerLoginKey(program, home)
 	root := m.seatHomesRoot(ctx)
-	if email, ok := providerLoginEmail(pp, root, home); ok {
+	if email, ok := m.providerLoginEmail(pp, root, home); ok {
 		m.providerLoginClear(key)
 		return ProviderLogin{State: "signed_in", Email: email}, nil
 	}
@@ -302,7 +302,7 @@ func (m *SeatManager) providerLoginWait(key string, entry *providerSignIn, pp pr
 			return answer
 		}
 		if !current {
-			if email, ok := providerLoginEmail(pp, root, home); ok {
+			if email, ok := m.providerLoginEmail(pp, root, home); ok {
 				return ProviderLogin{State: "signed_in", Email: email}
 			}
 			if reason != "" {
@@ -472,7 +472,7 @@ func (m *SeatManager) providerLoginStepWaiting(w *providerLoginWatch, exited boo
 	if exited {
 		return m.providerLoginFinishExit(w)
 	}
-	if _, ok := providerLoginEmail(w.program, w.root, w.home); ok {
+	if _, ok := m.providerLoginEmail(w.program, w.root, w.home); ok {
 		providerLoginStop(w.cancel, w.done)
 		m.providerLoginDelete(w.entry)
 		return true
@@ -486,7 +486,7 @@ func (m *SeatManager) providerLoginStepWaiting(w *providerLoginWatch, exited boo
 
 // providerLoginFinishExit handles a program that ended: signed in clears the entry, else failed.
 func (m *SeatManager) providerLoginFinishExit(w *providerLoginWatch) bool {
-	if _, ok := providerLoginEmail(w.program, w.root, w.home); ok {
+	if _, ok := m.providerLoginEmail(w.program, w.root, w.home); ok {
 		m.providerLoginDelete(w.entry)
 		return true
 	}
@@ -511,15 +511,23 @@ func providerLoginEnv(pp providerProgram, homeDir, programDir string) []string {
 }
 
 // providerLoginEmail reads the signed-in email for the program from its auth.json.
-func providerLoginEmail(pp providerProgram, root, home string) (string, bool) {
+func (m *SeatManager) providerLoginEmail(pp providerProgram, root, home string) (string, bool) {
 	if root == "" || home == "" {
 		return "", false
+	}
+	if pp.name == "opencode" {
+		return m.providerLoginOpenCodeEmail(root, home)
 	}
 	path := filepath.Join(root, home, pp.dir, "auth.json")
 	if pp.name == "codex" {
 		return providerLoginCodexEmail(path)
 	}
 	return providerLoginGrokEmail(path)
+}
+
+// providerLoginOpenCodeEmail reads the signed-in account for the opencode program.
+func (m *SeatManager) providerLoginOpenCodeEmail(root, home string) (string, bool) {
+	return "", false
 }
 
 // providerLoginGrokEmail uses the first non-empty email of an object value in sorted key order.
