@@ -573,6 +573,14 @@ func (m *SeatManager) providerLoginOpenCodeEmail(root, home string) (string, boo
 	cmd.Env = providerLoginEnv(pp, homeDir, filepath.Join(homeDir, pp.dir))
 	out := &providerLoginBuffer{}
 	cmd.Stdout = out
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	cmd.WaitDelay = time.Second
 	if err := cmd.Run(); err != nil {
 		return "", false
 	}
