@@ -108,6 +108,24 @@ func TestSharedSettingsComeToRest(t *testing.T) {
 	}
 }
 
+// untilHomeUsedUp steps the nodes until a node has exactly want used-up records, and returns them.
+func (n *clusterNode) untilHomeUsedUp(want int, nodes ...*clusterNode) []store.HomeUsedUp {
+	n.t.Helper()
+	var list []store.HomeUsedUp
+	for end := time.Now().Add(6 * time.Second); time.Now().Before(end); time.Sleep(30 * time.Millisecond) {
+		step(nodes...)
+		var err error
+		if list, err = n.st.ListHomeUsedUp(n.t.Context()); err != nil {
+			moveMust(n.t, err)
+		}
+		if len(list) == want {
+			return list
+		}
+	}
+	n.t.Fatalf("%s has used-up records %+v, want %d", n.name, list, want)
+	return list
+}
+
 func TestLimitHomeUsedUpSurvivesNodeMove(t *testing.T) {
 	freebuffStandIn(t)
 	mac, box := newClusterNode(t, "mac", "9", "home-1", "home-2"), newClusterNode(t, "box", "1")
@@ -117,31 +135,13 @@ func TestLimitHomeUsedUpSurvivesNodeMove(t *testing.T) {
 	moveMust(t, mac.st.NoteHomeUsedUp(t.Context(), "home-2", "DeepSeek", until, store.RefusalHours, time.Now()))
 	moveMust(t, box.api.moveHome(t.Context(), "home-2", "box", cluster.Moving{}))
 	box.until("home-2", box, mac)
-	var onBox []store.HomeUsedUp
-	for end := time.Now().Add(6 * time.Second); time.Now().Before(end); time.Sleep(30 * time.Millisecond) {
-		step(mac, box)
-		list, err := box.st.ListHomeUsedUp(t.Context())
-		moveMust(t, err)
-		onBox = list
-		if len(onBox) > 0 {
-			break
-		}
-	}
-	if len(onBox) != 1 || onBox[0].Home != "home-2" || onBox[0].Model != "DeepSeek" || onBox[0].Until != until {
+	onBox := box.untilHomeUsedUp(1, mac, box)
+	if onBox[0].Home != "home-2" || onBox[0].Model != "DeepSeek" || onBox[0].Until != until {
 		t.Fatalf("box has used-up records %+v, want home-2 DeepSeek until %d", onBox, until)
 	}
 	_, err := box.st.ClearHomeUsedUp(t.Context(), "home-2", "DeepSeek")
 	moveMust(t, err)
-	var onMac []store.HomeUsedUp
-	for end := time.Now().Add(6 * time.Second); time.Now().Before(end); time.Sleep(30 * time.Millisecond) {
-		step(mac, box)
-		list, err := mac.st.ListHomeUsedUp(t.Context())
-		moveMust(t, err)
-		onMac = list
-		if len(onMac) == 0 {
-			break
-		}
-	}
+	onMac := mac.untilHomeUsedUp(0, mac, box)
 	if len(onMac) != 0 {
 		t.Fatalf("mac still has used-up records %+v after box cleared them", onMac)
 	}
