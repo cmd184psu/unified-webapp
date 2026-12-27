@@ -32,17 +32,24 @@ const (
 
 // Home is one account with its seats.
 type Home struct {
-	Name     string     `json:"name"`
-	Title    string     `json:"title"`
-	Account  string     `json:"account"`   // the account that belongs to it
-	SignedIn string     `json:"signed_in"` // the account it is signed in with, empty for none
-	State    HomeState  `json:"state"`
-	There    HomeState  `json:"there,omitempty"` // for a home that is away: what it can do there
-	Until    int64      `json:"until,omitempty"` // when a resting home comes back, Unix ms
-	Strikes  int        `json:"strikes,omitempty"`
-	Fast     bool       `json:"fast,omitempty"` // its seats work on the fast form of their model
-	Node     string     `json:"node,omitempty"` // where a home that is leaving or away belongs
-	Seats    []HomeSeat `json:"seats"`
+	Name     string           `json:"name"`
+	Title    string           `json:"title"`
+	Account  string           `json:"account"`   // the account that belongs to it
+	SignedIn string           `json:"signed_in"` // the account it is signed in with, empty for none
+	State    HomeState        `json:"state"`
+	There    HomeState        `json:"there,omitempty"` // for a home that is away: what it can do there
+	Until    int64            `json:"until,omitempty"` // when a resting home comes back, Unix ms
+	Strikes  int              `json:"strikes,omitempty"`
+	Fast     bool             `json:"fast,omitempty"` // its seats work on the fast form of their model
+	Node     string           `json:"node,omitempty"` // where a home that is leaving or away belongs
+	UsedUp   []HomeUsedUpItem `json:"used_up,omitempty"`
+	Seats    []HomeSeat       `json:"seats"`
+}
+
+// HomeUsedUpItem is one model a home is used up on, until Until (Unix ms).
+type HomeUsedUpItem struct {
+	Model string `json:"model"`
+	Until int64  `json:"until"`
 }
 
 // HomeSeat is one terminal of a home, with the work it is doing.
@@ -77,6 +84,7 @@ type NodeCheck struct {
 func (a *API) registerHomes(mux muxer) {
 	mux.HandleFunc("GET /api/homes", a.getHomes)
 	mux.HandleFunc("PUT /api/homes/{name}", a.putHome)
+	mux.HandleFunc("POST /api/homes/{name}/used-up/clear", a.clearHomeUsedUp)
 	mux.HandleFunc("POST /api/peer/homes", a.receiveHomesAsked)
 }
 
@@ -312,7 +320,96 @@ func (a *API) homeRest(ctx context.Context, h *Home) error {
 		h.Until = max(h.Until, rest.Until)
 		h.Strikes = max(h.Strikes, rest.Strike)
 	}
+	return a.homeRestUsedUp(ctx, h, now)
+}
+
+// homeRestUsedUp lists the models a home is used up on, and rests the whole home only when all three allowed
+// models are used up and no fallback model can answer.
+func (a *API) homeRestUsedUp(ctx context.Context, h *Home, now int64) error {
+	list, err := a.deps.Store.ListHomeUsedUp(ctx)
+	if err != nil {
+		return err
+	}
+	for _, r := range list {
+		if r.Home != h.Name || r.Until <= now {
+			continue
+		}
+		h.UsedUp = append(h.UsedUp, HomeUsedUpItem{Model: r.Model, Until: r.Until})
+	}
+	slices.SortFunc(h.UsedUp, func(x, y HomeUsedUpItem) int {
+		if c := cmp.Compare(x.Until, y.Until); c != 0 {
+			return c
+		}
+		return cmp.Compare(x.Model, y.Model)
+	})
+	if len(h.UsedUp) == 0 || !a.homeNoFallback(h.Name) {
+		return nil
+	}
+	set, err := a.deps.Store.GetSettings(ctx)
+	if err != nil {
+		return err
+	}
+	for _, mdl := range store.AllowedSeatModels(slices.Contains(set.FastHomes, h.Name)) {
+		if !slices.ContainsFunc(h.UsedUp, func(item HomeUsedUpItem) bool {
+			return store.HomeModelMatches(item.Model, mdl)
+		}) {
+			return nil
+		}
+	}
+	h.State = HomeResting
+	h.Until = h.UsedUp[0].Until
 	return nil
+}
+
+// homeNoFallback reports whether the engine says the home may not use fallback models.
+func (a *API) homeNoFallback(home string) bool {
+	if a.deps.Engine == nil {
+		return false
+	}
+	eng, ok := any(a.deps.Engine).(interface{ HomeNoFallback(string) bool })
+	return ok && eng.HomeNoFallback(home)
+}
+
+// clearHomeUsedUp ends a home's used-up record for one model early, so its seats go back to it.
+func (a *API) clearHomeUsedUp(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Model string `json:"model"`
+	}
+	if !decodeBody(w, r, &body, false) {
+		return
+	}
+	model := strings.TrimSpace(body.Model)
+	if model == "" {
+		badRequest(w, "model", "model is required")
+		return
+	}
+	ctx := r.Context()
+	name := r.PathValue("name")
+	view, err := a.homes(ctx)
+	if err == nil {
+		err = a.addHomesElsewhere(ctx, &view)
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if !slices.ContainsFunc(view.Homes, homeCalled(name).is) {
+		writeErr(w, fmt.Errorf("home %s: %w", name, store.ErrNotFound))
+		return
+	}
+	if _, err := a.deps.Store.ClearHomeUsedUp(ctx, name, model); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if a.deps.Engine != nil {
+		if eng, ok := any(a.deps.Engine).(interface{ ClearHomeNoFallback(string) }); ok {
+			eng.ClearHomeNoFallback(name)
+		}
+		a.deps.Engine.Wake()
+	}
+	a.tellSoon()
+	a.emit("state.changed", nil)
+	a.getHomes(w, r)
 }
 
 // seatOf names a backend, to find its seat in a list.
