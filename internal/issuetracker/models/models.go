@@ -8,6 +8,7 @@ const (
 	StateBlocked    = "blocked"
 	StateInReview   = "in_review"
 	StateCompleted  = "completed"
+	StateCanceled   = "canceled"
 )
 
 // AllStates is the ordered list of workflow states used by the board.
@@ -18,7 +19,18 @@ var AllStates = []string{
 	StateBlocked,
 	StateInReview,
 	StateCompleted,
+	StateCanceled,
 }
+
+// Event kinds recorded in an issue's history.
+const (
+	EventCreated   = "created"
+	EventState     = "state"
+	EventTagAdd    = "tag_add"
+	EventTagRemove = "tag_remove"
+	EventPriority  = "priority"
+	EventStory     = "story"
+)
 
 // Relation types between issues.
 const (
@@ -39,12 +51,13 @@ type User struct {
 }
 
 type Team struct {
-	ID        string `json:"id"`
-	Key       string `json:"key"`
-	Name      string `json:"name"`
-	Color     string `json:"color"`
-	Counter   int    `json:"-"`
-	CreatedAt string `json:"createdAt"`
+	ID           string `json:"id"`
+	Key          string `json:"key"`
+	Name         string `json:"name"`
+	Color        string `json:"color"`
+	Counter      int    `json:"-"`
+	SkipWeekends bool   `json:"skipWeekends"`
+	CreatedAt    string `json:"createdAt"`
 }
 
 type Tag struct {
@@ -86,6 +99,19 @@ type Issue struct {
 	Relations   []Relation `json:"relations"`
 	CreatedAt   string     `json:"createdAt"`
 	UpdatedAt   string     `json:"updatedAt"`
+	CompletedAt string     `json:"completedAt"`
+	CanceledAt  string     `json:"canceledAt"`
+}
+
+type IssueEvent struct {
+	ID          string `json:"id"`
+	IssueID     string `json:"issueId"`
+	At          string `json:"at"`
+	Kind        string `json:"kind"`
+	FromValue   string `json:"fromValue"`
+	ToValue     string `json:"toValue"`
+	Actor       string `json:"actor"`
+	Approximate bool   `json:"approximate"`
 }
 
 type Story struct {
@@ -117,4 +143,58 @@ type Epic struct {
 	Stories     []Story `json:"stories,omitempty"`
 	CreatedAt   string  `json:"createdAt"`
 	UpdatedAt   string  `json:"updatedAt"`
+}
+
+type BurnDownChurn struct {
+	TagID  string `json:"tagId"`
+	Nature string `json:"nature"`
+}
+
+type BurnDownChart struct {
+	ID             int64           `json:"id"`
+	Name           string          `json:"name"`
+	TeamID         string          `json:"teamId"`
+	IncludeTagIDs  []string        `json:"includeTagIds"`
+	IncludeMode    string          `json:"includeMode"`
+	ExcludeTagIDs  []string        `json:"excludeTagIds"`
+	StoryID        *string         `json:"storyId"`
+	EpicID         *string         `json:"epicId"`
+	SeedDate       string          `json:"seedDate"`
+	StartDate      string          `json:"startDate"`
+	DueDate        string          `json:"dueDate"`
+	ParkTagIDs     []string        `json:"parkTagIds"`
+	GateTagID      string          `json:"gateTagId"`
+	GateSplitTagID string          `json:"gateSplitTagId"`
+	GateHoldTagID  string          `json:"gateHoldTagId"`
+	Churn          []BurnDownChurn `json:"churn"`
+	Lines          []string        `json:"lines"`
+}
+
+type BurnDownChurnCount struct {
+	TagID  string `json:"tagId"`
+	Nature string `json:"nature"`
+	Count  int    `json:"count"`
+}
+
+type BurnDownIssueRef struct {
+	ID         string `json:"id"`
+	Identifier string `json:"identifier"`
+	Title      string `json:"title"`
+}
+
+type BurnDownDayResult struct {
+	ChartID  int64                `json:"chartId"`
+	AsOf     string               `json:"asof"`
+	Counts   map[string]int       `json:"counts"`
+	Ideal    *float64             `json:"ideal"`
+	Churn    []BurnDownChurnCount `json:"churn"`
+	Created  []BurnDownIssueRef   `json:"created"`
+	Closed   []BurnDownIssueRef   `json:"closed"`
+	Reopened []BurnDownIssueRef   `json:"reopened"`
+}
+
+type BurnDownPoint struct {
+	Date   string         `json:"date"`
+	Counts map[string]int `json:"counts"`
+	Ideal  *float64       `json:"ideal"`
 }

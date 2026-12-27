@@ -53,7 +53,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(q, "issueCreate"):
 		h.issueCreate(w, r, vars)
 	case strings.Contains(q, "issueUpdate"):
-		h.issueUpdate(w, vars)
+		h.issueUpdate(w, r, vars)
 	case strings.Contains(q, "commentCreate"):
 		writeData(w, map[string]any{"data": map[string]any{"commentCreate": map[string]any{"success": true}}})
 	case strings.Contains(q, "viewer"):
@@ -184,9 +184,10 @@ func (h *Handler) issueCreate(w http.ResponseWriter, r *http.Request, vars map[s
 		ids := toStringSlice(v)
 		in.TagIDs = &ids
 	}
-	// Reporter is the resolved actor (FR5) — reference GraphQL set none.
+	// Reporter and actor are the resolved actor (FR5).
 	if u, err := actor.Resolve(r, h.Store, h.DefaultName, h.DefaultEmail); err == nil && u != nil {
 		in.ReporterID = &u.ID
+		in.ActorID = u.ID
 	}
 	iss, err := h.Store.CreateIssue(in)
 	if err != nil {
@@ -198,7 +199,7 @@ func (h *Handler) issueCreate(w http.ResponseWriter, r *http.Request, vars map[s
 	}}})
 }
 
-func (h *Handler) issueUpdate(w http.ResponseWriter, vars map[string]any) {
+func (h *Handler) issueUpdate(w http.ResponseWriter, r *http.Request, vars map[string]any) {
 	id, _ := vars["id"].(string)
 	input, _ := vars["input"].(map[string]any)
 	if id == "" || input == nil {
@@ -231,6 +232,9 @@ func (h *Handler) issueUpdate(w http.ResponseWriter, vars map[string]any) {
 	if v, ok := input["labelIds"].([]any); ok {
 		ids := toStringSlice(v)
 		in.TagIDs = &ids
+	}
+	if u, err := actor.Resolve(r, h.Store, h.DefaultName, h.DefaultEmail); err == nil && u != nil {
+		in.ActorID = u.ID
 	}
 	iss, err := h.Store.UpdateIssue(id, in)
 	if err != nil {

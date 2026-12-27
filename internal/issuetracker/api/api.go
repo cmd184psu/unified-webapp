@@ -76,4 +76,11 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/epics/{id}", a.getEpic)
 	mux.HandleFunc("PATCH /api/epics/{id}", a.updateEpic)
 	mux.HandleFunc("DELETE /api/epics/{id}", a.deleteEpic)
+
+	mux.HandleFunc("GET /api/burndown/charts", a.listBurnDownCharts)
+	mux.HandleFunc("POST /api/burndown/charts", a.createBurnDownChart)
+	mux.HandleFunc("PUT /api/burndown/charts/{id}", a.updateBurndownChart)
+	mux.HandleFunc("DELETE /api/burndown/charts/{id}", a.deleteBurndownChart)
+	mux.HandleFunc("GET /api/burndown", a.getBurnDown)
+	mux.HandleFunc("GET /api/burndown/days", a.getBurnDownDays)
 }

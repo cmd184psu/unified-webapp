@@ -81,7 +81,18 @@ func Structural(ctx context.Context, in Input) (VerifyReport, error) {
 	}
 
 	rep := VerifyReport{Warnings: []string{}, NewFailures: []string{}, BaselineFailures: []string{}}
-	if len(files) == 0 && len(nested) == 0 && in.NoChangesReason != "" {
+	if len(files) == 0 && len(nested) == 0 {
+		undone, err := undoneBranchCommit(ctx, in.GitDir, root, in.BaseCommit)
+		if err != nil {
+			return VerifyReport{}, err
+		}
+		if undone != "" {
+			rep.Undone = undone
+			rep.Warnings = append(rep.Warnings, "this attempt undoes changes an earlier attempt of this task committed: "+undone)
+			rep.Checks = append(rep.Checks, Check{Name: CheckNoChanges, Pass: true})
+		}
+	}
+	if rep.Undone == "" && len(files) == 0 && len(nested) == 0 && in.NoChangesReason != "" {
 		// A declaration of "nothing to change" is believed only when the files
 		// the task names exist; a model that never wrote them says it too (H14).
 		var missing []string
@@ -99,11 +110,13 @@ func Structural(ctx context.Context, in Input) (VerifyReport, error) {
 		rep.Finalize()
 		return rep, nil
 	}
-	if len(files) == 0 && len(nested) == 0 {
+	if rep.Undone == "" && len(files) == 0 && len(nested) == 0 {
 		rep.Checks = []Check{{Name: CheckNoChanges, Pass: false, Details: []string{"the worker stage changed no files"}}}
 		return rep, nil
 	}
-	rep.Checks = append(rep.Checks, Check{Name: CheckNoChanges, Pass: true})
+	if rep.Undone == "" {
+		rep.Checks = append(rep.Checks, Check{Name: CheckNoChanges, Pass: true})
+	}
 
 	if len(files) > maxScanFiles {
 		rep.Warnings = append(rep.Warnings, fmt.Sprintf("%d files changed; only the first %d were checked", len(files), maxScanFiles))
@@ -256,6 +269,33 @@ func changedFiles(ctx context.Context, gitDir, root, base string) (files, nested
 	sort.Strings(files)
 	sort.Strings(nested)
 	return files, nested, nil
+}
+
+// undoneBranchCommit returns the branch commit id whose change the worktree
+// undoes, or "" when there is none.
+func undoneBranchCommit(ctx context.Context, gitDir, root, base string) (string, error) {
+	if _, err := os.Stat(filepath.Join(gitDir, "MERGE_HEAD")); err == nil {
+		return "", nil
+	}
+	headOut, err := git(ctx, gitDir, root, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return "", err
+	}
+	head := strings.TrimSpace(string(headOut))
+	baseTreeOut, err := git(ctx, gitDir, root, "rev-parse", "--verify", base+"^{tree}")
+	if err != nil {
+		return "", err
+	}
+	baseTree := strings.TrimSpace(string(baseTreeOut))
+	headTreeOut, err := git(ctx, gitDir, root, "rev-parse", "--verify", head+"^{tree}")
+	if err != nil {
+		return "", err
+	}
+	headTree := strings.TrimSpace(string(headTreeOut))
+	if headTree == baseTree {
+		return "", nil
+	}
+	return head, nil
 }
 
 // outOfScope returns the changed files not covered by a files_touched entry, or

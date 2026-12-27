@@ -104,7 +104,7 @@ func (s *Store) EnsureUserByUsername(username, displayName string) (*models.User
 // ----- Teams -----
 
 func (s *Store) ListTeams() ([]models.Team, error) {
-	rows, err := s.db.Query(`SELECT id, key, name, color, counter, created_at FROM teams ORDER BY key`)
+	rows, err := s.db.Query(`SELECT id, key, name, color, counter, skip_weekends, created_at FROM teams ORDER BY key`)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +112,7 @@ func (s *Store) ListTeams() ([]models.Team, error) {
 	var out []models.Team
 	for rows.Next() {
 		var t models.Team
-		if err := rows.Scan(&t.ID, &t.Key, &t.Name, &t.Color, &t.Counter, &t.CreatedAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.Key, &t.Name, &t.Color, &t.Counter, &t.SkipWeekends, &t.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -160,16 +160,16 @@ func (s *Store) CreateTeam(key, name, color string) (*models.Team, error) {
 
 func (s *Store) getTeam(id string) (*models.Team, error) {
 	var t models.Team
-	err := s.db.QueryRow(`SELECT id, key, name, color, counter, created_at FROM teams WHERE id=?`, id).
-		Scan(&t.ID, &t.Key, &t.Name, &t.Color, &t.Counter, &t.CreatedAt)
+	err := s.db.QueryRow(`SELECT id, key, name, color, counter, skip_weekends, created_at FROM teams WHERE id=?`, id).
+		Scan(&t.ID, &t.Key, &t.Name, &t.Color, &t.Counter, &t.SkipWeekends, &t.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
 	return &t, nil
 }
 
-// UpdateTeam edits a project's prefix, name and/or color.
-func (s *Store) UpdateTeam(id string, key, name, color *string) (*models.Team, error) {
+// UpdateTeam edits a project's prefix, name, color and/or skip weekends setting.
+func (s *Store) UpdateTeam(id string, key, name, color *string, skipWeekends *bool) (*models.Team, error) {
 	var sets []string
 	var args []any
 	if key != nil {
@@ -190,6 +190,14 @@ func (s *Store) UpdateTeam(id string, key, name, color *string) (*models.Team, e
 	if color != nil && *color != "" {
 		sets = append(sets, "color=?")
 		args = append(args, *color)
+	}
+	if skipWeekends != nil {
+		sets = append(sets, "skip_weekends=?")
+		if *skipWeekends {
+			args = append(args, 1)
+		} else {
+			args = append(args, 0)
+		}
 	}
 	if len(sets) == 0 {
 		return s.getTeam(id)
@@ -257,9 +265,42 @@ func (s *Store) CreateTag(name, color string) (*models.Tag, error) {
 	return &t, err
 }
 
-func (s *Store) DeleteTag(id string) error {
-	_, err := s.db.Exec(`DELETE FROM tags WHERE id=?`, id)
-	return err
+func (s *Store) DeleteTag(id string, actorID string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin delete tag: %w", err)
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT issue_id FROM issue_tags WHERE tag_id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("list issues for tag: %w", err)
+	}
+	var issueIDs []string
+	for rows.Next() {
+		var issueID string
+		if err := rows.Scan(&issueID); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan issue id for tag: %w", err)
+		}
+		issueIDs = append(issueIDs, issueID)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("read issue ids for tag: %w", err)
+	}
+	rows.Close()
+	for _, issueID := range issueIDs {
+		if err := insertIssueEvent(tx, issueID, models.EventTagRemove, id, "", actorID, false); err != nil {
+			return fmt.Errorf("record tag remove for issue %s: %w", issueID, err)
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM tags WHERE id = ?`, id); err != nil {
+		return fmt.Errorf("delete tag: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit delete tag: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) tagsForIssue(issueID string) ([]models.Tag, error) {

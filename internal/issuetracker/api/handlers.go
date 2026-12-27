@@ -2,6 +2,7 @@ package api
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -54,15 +55,30 @@ func (a *API) createTeam(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) updateTeam(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Key   *string `json:"key"`
-		Name  *string `json:"name"`
-		Color *string `json:"color"`
+		Key          *string         `json:"key"`
+		Name         *string         `json:"name"`
+		Color        *string         `json:"color"`
+		SkipWeekends json.RawMessage `json:"skipWeekends"`
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	t, err := a.Store.UpdateTeam(r.PathValue("id"), in.Key, in.Name, in.Color)
+	var skipWeekends *bool
+	if in.SkipWeekends != nil {
+		switch string(in.SkipWeekends) {
+		case "true":
+			v := true
+			skipWeekends = &v
+		case "false":
+			v := false
+			skipWeekends = &v
+		default:
+			writeErr(w, 400, "skipWeekends must be true or false")
+			return
+		}
+	}
+	t, err := a.Store.UpdateTeam(r.PathValue("id"), in.Key, in.Name, in.Color, skipWeekends)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -129,7 +145,11 @@ func (a *API) createTag(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) deleteTag(w http.ResponseWriter, r *http.Request) {
-	if err := a.Store.DeleteTag(r.PathValue("id")); err != nil {
+	actorID := ""
+	if u := a.currentUser(r); u != nil {
+		actorID = u.ID
+	}
+	if err := a.Store.DeleteTag(r.PathValue("id"), actorID); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -236,10 +256,12 @@ func (a *API) createIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	// The reporter is always the resolved actor; clients cannot set it.
 	b.ReporterID = nil
+	in := b.toInput()
 	if u := a.currentUser(r); u != nil {
-		b.ReporterID = &u.ID
+		in.ReporterID = &u.ID
+		in.ActorID = u.ID
 	}
-	i, err := a.Store.CreateIssue(b.toInput())
+	i, err := a.Store.CreateIssue(in)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -255,7 +277,11 @@ func (a *API) updateIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	// Reporter is immutable once an issue is created.
 	b.ReporterID = nil
-	i, err := a.Store.UpdateIssue(r.PathValue("id"), b.toInput())
+	in := b.toInput()
+	if u := a.currentUser(r); u != nil {
+		in.ActorID = u.ID
+	}
+	i, err := a.Store.UpdateIssue(r.PathValue("id"), in)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -365,7 +391,11 @@ func (a *API) updateStory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) deleteStory(w http.ResponseWriter, r *http.Request) {
-	if err := a.Store.DeleteStory(r.PathValue("id")); err != nil {
+	actorID := ""
+	if u := a.currentUser(r); u != nil {
+		actorID = u.ID
+	}
+	if err := a.Store.DeleteStory(r.PathValue("id"), actorID); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
