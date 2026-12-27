@@ -959,14 +959,14 @@ func (l *eventList) snapshot() []string {
 }
 
 func TestAStoredProfileWithoutEndedTextsStillRecognisesAnEndedSession(t *testing.T) {
-	stored := Profile{TmuxSession: "s", ResetCommand: "/new"}
-	if got := endedCount(stored, "Error\nYour free session ended, so the agent stopped here.\n"); got != 1 {
+	stored := Profile{TmuxSession: "s", ResetCommand: "/new", ReadyText: "Enter a coding task"}
+	if got := endedCount(stored, "Error\nYour free session ended, so the agent stopped here.\nEnter a coding task\n"); got != 1 {
 		t.Fatalf("endedCount = %d, want 1", got)
 	}
 }
 
 func TestFreebuffProfileRecognisesAnEndedSession(t *testing.T) {
-	if got := endedCount(Freebuff(), "Error\nYour free session ended, so the agent stopped here. Send a message to start a new session and continue.\n"); got != 1 {
+	if got := endedCount(Freebuff(), "Error\nYour free session ended, so the agent stopped here. Send a message to start a new session and continue.\nEnter a coding task or / for commands\n"); got != 1 {
 		t.Fatalf("endedCount = %d, want 1", got)
 	}
 	// "session ended before this request" is a refusal the session survives, not an ended session:
@@ -976,5 +976,21 @@ func TestFreebuffProfileRecognisesAnEndedSession(t *testing.T) {
 	}
 	if got := endedCount(Freebuff(), "Enter a coding task or / for commands\n"); got != 0 {
 		t.Fatalf("endedCount on an ordinary screen = %d, want 0", got)
+	}
+}
+
+func TestEndedCountIgnoresSourceTextWhileWorkingOrIdle(t *testing.T) {
+	prof := Freebuff()
+	working := "package x\n// free session ended in the docs\nfunc f(){}\nworking...\nAdd to the current task\n"
+	if got := endedCount(prof, working); got != 0 {
+		t.Fatalf("working screen with source words: got %d, want 0", got)
+	}
+	idleSource := "package x\n// free session ended in the docs\nfunc f(){}\nfunc g(){}\nfunc h(){}\nfunc i(){}\nfunc j(){}\nfunc k(){}\nfunc l(){}\nfunc m(){}\nEnter a coding task or / for commands\n"
+	if got := endedCount(prof, idleSource); got != 0 {
+		t.Fatalf("idle screen with source words: got %d, want 0", got)
+	}
+	ended := "Error\nYour free session ended, so the agent stopped here. Send a message to start a new session and continue.\nEnter a coding task or / for commands\n"
+	if got := endedCount(prof, ended); got != 1 {
+		t.Fatalf("ended screen: got %d, want 1", got)
 	}
 }
