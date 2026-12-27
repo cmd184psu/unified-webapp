@@ -109,15 +109,16 @@ function BurndownPageChart({
 
   return (
     <div>
-      <div className="burndown-chart-scroll">
+      <div className="burndown-chart-scroll" style={{ overflowX: "auto", marginTop: 12 }}>
         <div
           className="burndown-chart-canvas"
-          style={{ width: geometry.width }}
+          style={{ width: geometry.width, minWidth: geometry.width, position: "relative" }}
         >
           <svg
             viewBox={`0 0 ${geometry.width} ${geometry.height}`}
             width={geometry.width}
             height={geometry.height}
+            style={{ minWidth: geometry.width, display: "block" }}
             role="img"
             aria-label="Burn down chart"
           >

@@ -340,6 +340,7 @@ select:focus {
 }
 .burndown-chart-canvas svg {
   display: block;
+  min-width: 720px;
 }
 
 /* ---------- board ---------- */
