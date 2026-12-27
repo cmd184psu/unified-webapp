@@ -1,0 +1,119 @@
+package seat
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// programTestScreen joins scrollback lines above the given bottom lines, the way a live screen
+// keeps old chat and puts the program's own prompt last.
+func programTestScreen(scrollback []string, bottom []string) string {
+	var b strings.Builder
+	for _, l := range scrollback {
+		b.WriteString(l)
+		b.WriteString("\n")
+	}
+	for _, l := range bottom {
+		b.WriteString(l)
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// programTestFiller is n plain scrollback lines.
+func programTestFiller(n int) []string {
+	out := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		out = append(out, fmt.Sprintf("earlier chat line %d", i+1))
+	}
+	return out
+}
+
+func TestProgramRegionIgnoresWorkingScreen(t *testing.T) {
+	prof := Freebuff()
+
+	working := programTestScreen(programTestFiller(40), []string{"Enter a coding task", "working..."})
+	if got := ProgramRegion(prof, working, 0); got != "" {
+		t.Fatalf("working screen: region %q, want empty", got)
+	}
+	if ProgramSays(prof, working, 0, []string{"working..."}) {
+		t.Fatal("working screen: ProgramSays found its own status line")
+	}
+
+	// A working marker inside the last programMessageLines lines makes the whole region empty.
+	inTail := programTestScreen(programTestFiller(30), []string{"thinking...", "Enter a coding task"})
+	if got := ProgramRegion(prof, inTail, 0); got != "" {
+		t.Fatalf("working marker in the tail: region %q, want empty", got)
+	}
+
+	busyProf := Freebuff()
+	busyProf.BusyTexts = []string{"sending message"}
+	busy := programTestScreen(programTestFiller(40), []string{"sending message", "Enter a coding task"})
+	if got := ProgramRegion(busyProf, busy, 0); got != "" {
+		t.Fatalf("busy screen: region %q, want empty", got)
+	}
+}
+
+func TestProgramRegionIgnoresScrollback(t *testing.T) {
+	prof := Freebuff()
+
+	// The session-ended words sit only in the scrollback, well above the last lines; the bottom
+	// shows the idle prompt.
+	scrollback := append([]string{"Your free session ended, so the agent stopped here."}, programTestFiller(20)...)
+	old := programTestScreen(scrollback, []string{"Enter a coding task"})
+	if got := ProgramRegion(prof, old, 0); strings.Contains(got, "free session ended") {
+		t.Fatalf("scrollback words leaked into the region: %q", got)
+	}
+	if ProgramSays(prof, old, 0, []string{"free session ended"}) {
+		t.Fatal("scrollback words were detected as the program's message")
+	}
+
+	// The same words at the bottom are the program's own message and must be detected.
+	real := programTestScreen(programTestFiller(20), []string{
+		"Your free session ended, so the agent stopped here. Send a message to start a new session and continue.",
+		"Enter a coding task",
+	})
+	if !ProgramSays(prof, real, 0, []string{"free session ended"}) {
+		t.Fatal("the program's own message at the bottom was not detected")
+	}
+}
+
+func TestProgramRegionIsTheOneRule(t *testing.T) {
+	prof := Freebuff()
+
+	// An old working line far above the bottom, with the program's real halt at the bottom: the halt
+	// decides, because working is judged on the tail only, as atPrompt does.
+	scrollback := append(programTestFiller(10), "thinking...")
+	scrollback = append(scrollback, programTestFiller(30)...)
+	halted := programTestScreen(scrollback, []string{
+		"Press ENTER to login",
+		"Enter a coding task",
+	})
+	if got := ProgramRegion(prof, halted, 0); !strings.Contains(got, "Press ENTER to login") {
+		t.Fatalf("old working line hid the halt: region %q", got)
+	}
+	if !ProgramSays(prof, halted, 0, []string{"Press ENTER to login"}) {
+		t.Fatal("old working line hid the halt from ProgramSays")
+	}
+
+	// A non-working screen gives the tail, and only the tail: the same message above it is not
+	// the program's message, and the same message at the bottom is.
+	texts := []string{"This session was released"}
+	above := programTestScreen(append([]string{"This session was released"}, programTestFiller(20)...), []string{"Enter a coding task"})
+	if ProgramSays(prof, above, 0, texts) {
+		t.Fatal("message above the tail was detected")
+	}
+	below := programTestScreen(programTestFiller(20), []string{"This session was released", "Enter a coding task"})
+	if !ProgramSays(prof, below, 0, texts) {
+		t.Fatal("message in the tail was not detected")
+	}
+
+	// The default size applies when lines <= 0; an explicit size narrows the tail.
+	if got, want := ProgramRegion(prof, below, 0), lastLines(below, programMessageLines); got != want {
+		t.Fatalf("default region %q, want the last %d lines %q", got, programMessageLines, want)
+	}
+	if got := ProgramRegion(prof, below, 1); got != "Enter a coding task" {
+		t.Fatalf("one-line region %q, want the last line", got)
+	}
+}
