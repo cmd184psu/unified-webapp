@@ -524,6 +524,8 @@ func buildModule(module string, cfg *config.Config, svc *auth.Service, deps *mod
 		if err != nil {
 			return nil, fmt.Errorf("agentflow needs the taskmaster engine: %w", err)
 		}
+		// The agentflow module reads and updates the server config file.
+		cfg.Agentflow.ConfigPath = cfg.ConfigPath()
 		return agentflow.BuildWithHooks(cfg.Agentflow, e, peerKeyHooks(cfg, svc))
 	case "botchat":
 		return botchat.Build(cfg.Botchat)
