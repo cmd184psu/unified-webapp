@@ -83,17 +83,21 @@ func memoryLimitEngine(t *testing.T) *engine.Engine {
 // limit is, not an exit status that looks like a command that said nothing.
 func TestStoppedCommandMessage(t *testing.T) {
 	eng := memoryLimitEngine(t)
-	run, _ := shellFixtureIn(t, context.Background(), eng, "worker")
+	run, wt := shellFixtureIn(t, context.Background(), eng, "worker")
+	started := filepath.Join(wt, "started")
 	done := make(chan error, 1)
 	var out string
 	go func() {
 		var err error
-		out, _, err = run("echo begun; sleep 30")
+		out, _, err = run("echo begun; echo ready > started; sleep 30")
 		done <- err
 	}()
-	for end := time.Now().Add(10 * time.Second); len(eng.TrackedCommands()) == 0; time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(started); err == nil && len(eng.TrackedCommands()) > 0 {
+			break
+		}
 		if time.Now().After(end) {
-			t.Fatal("the worker's command was not tracked")
+			t.Fatal("the worker's command did not start and get tracked")
 		}
 	}
 	eng.EnforceMemory(time.Now())
