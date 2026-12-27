@@ -391,7 +391,7 @@ export interface ComputerView {
   busy: string;
 }
 
-export type ProviderProgram = 'grok' | 'codex';
+export type ProviderProgram = 'grok' | 'codex' | 'opencode';
 
 export interface ProviderLogin {
   state: 'waiting' | 'signed_in' | 'failed' | 'none' | 'not_answering';

@@ -73,7 +73,7 @@ function statusText(line: FakeEl): string {
   return s.length ? s[0].textContent : line.textContent;
 }
 
-test('both sections list four accounts, each with one line per node', () => {
+test('all three sections list four accounts, each with one line per node', () => {
   const nodes = ['node-a', 'node-b'];
   const timer = makeTimer();
   const { deps } = makeDeps(nodes, timer, {
@@ -85,11 +85,13 @@ test('both sections list four accounts, each with one line per node', () => {
   pa.setExpected(expectedAccounts(homes));
   const root = pa.element as unknown as FakeEl;
   const secs = sections(root);
-  eq(secs.length, 2);
+  eq(secs.length, 3);
   eq(secs[0].getAttribute('data-program'), 'grok');
   eq(secs[1].getAttribute('data-program'), 'codex');
+  eq(secs[2].getAttribute('data-program'), 'opencode');
   eq(findAll(secs[0], (e) => e.className === 'ui-column-title')[0].textContent, 'Grok accounts');
   eq(findAll(secs[1], (e) => e.className === 'ui-column-title')[0].textContent, 'Codex accounts');
+  eq(findAll(secs[2], (e) => e.className === 'ui-column-title')[0].textContent, 'OpenCode accounts');
   for (const sec of secs) {
     const accs = accounts(sec);
     eq(accs.length, 4);
@@ -189,6 +191,92 @@ test('no Open link exists before an address, and the link opens the live address
   eq(openLinks(ln).length, 0, 'no Open link once signed in');
 });
 
+test('the OpenCode section shows address and one-time code with Copy buttons', async () => {
+  const nodes = ['n1'];
+  const timer = makeTimer();
+  const { deps, calls } = makeDeps(nodes, timer, {
+    state: async () => ({ state: 'none' }),
+    start: async (p, h) => {
+      if (p === 'opencode' && h === 'home-1') return { state: 'waiting', url: 'http://oc', code: 'OC-CODE1' };
+      return { state: 'waiting', url: 'http://other' };
+    },
+    poll: async () => ({ state: 'waiting', url: 'http://other' }),
+  });
+  const pa = new ProviderAccounts(deps);
+  pa.setExpected(expectedAccounts(homes));
+  const root = pa.element as unknown as FakeEl;
+  timer.setTabVis(true);
+  for (const cb of timer.watchVisibleCbs) cb(true);
+  await flush();
+  const opencode = sections(root)[2];
+  const ln = lines(accounts(opencode)[0])[0];
+  ok(ln.textContent.includes('http://oc'), ln.textContent);
+  const code = findAll(ln, (e) => e.className === 'provider-code' && e.getAttribute('data-role') === 'code');
+  eq(code.length, 1, 'code span');
+  eq(code[0].textContent, 'OC-CODE1');
+  const copyAddr = findAll(ln, (e) => e.tagName === 'BUTTON' && e.getAttribute('data-do') === 'copy-address');
+  const copyCode = findAll(ln, (e) => e.tagName === 'BUTTON' && e.getAttribute('data-do') === 'copy-code');
+  ok(copyAddr.length === 1 && copyCode.length === 1, 'two copy buttons');
+  const open = findAll(ln, (e) => e.tagName === 'A' && e.getAttribute('data-role') === 'open');
+  eq(open.length, 1, 'open link');
+  eq(open[0].getAttribute('href'), 'http://oc', 'open href');
+  copyAddr[0].click();
+  await flush();
+  copyCode[0].click();
+  await flush();
+  ok(calls.copy.includes('http://oc'), 'address copied');
+  ok(calls.copy.includes('OC-CODE1'), 'code copied');
+});
+
+test('an OpenCode not-signed-in line says it works without an account', async () => {
+  const nodes = ['n1'];
+  const timer = makeTimer();
+  const { deps } = makeDeps(nodes, timer, {
+    state: async () => ({ state: 'none' }),
+    start: async () => ({ state: 'waiting', url: 'http://addr', code: 'CODE1' }),
+    poll: async () => ({ state: 'waiting', url: 'http://addr', code: 'CODE1' }),
+  });
+  const pa = new ProviderAccounts(deps);
+  pa.setExpected(expectedAccounts(homes));
+  const root = pa.element as unknown as FakeEl;
+  timer.setTabVis(true);
+  for (const cb of timer.watchVisibleCbs) cb(true);
+  await flush();
+  for (const ln of lines(accounts(sections(root)[2])[0])) {
+    eq(statusText(ln), 'works without an account at a smaller allowance');
+  }
+  for (const ln of lines(accounts(sections(root)[1])[0])) {
+    eq(statusText(ln), 'waiting');
+  }
+});
+
+test('a signed-in OpenCode line shows the integration name with no expected account', async () => {
+  const nodes = ['n1'];
+  const timer = makeTimer();
+  const { deps } = makeDeps(nodes, timer, {
+    state: async (p) => p === 'opencode' ? { state: 'signed_in', email: 'opencode' } : { state: 'none' },
+    start: async () => ({ state: 'waiting', url: 'http://addr' }),
+    poll: async () => ({ state: 'waiting', url: 'http://addr' }),
+  });
+  const pa = new ProviderAccounts(deps);
+  pa.setExpected(expectedAccounts(homes));
+  const root = pa.element as unknown as FakeEl;
+  timer.setTabVis(true);
+  for (const cb of timer.watchVisibleCbs) cb(true);
+  await flush();
+  const opencode = sections(root)[2];
+  const acc = accounts(opencode)[0];
+  for (const ln of lines(acc)) {
+    eq(statusText(ln), 'signed in as opencode');
+    ok(!ln.textContent.includes('expected'), ln.textContent);
+  }
+  for (const card of accounts(opencode)) {
+    const expectedEl = findAll(card, (e) => e.className === 'provider-card-expected');
+    eq(expectedEl.length, 1);
+    eq(expectedEl[0].textContent, '');
+  }
+});
+
 test('the Codex section shows address and one-time code with Copy buttons and replaces a run-out address', async () => {
   const nodes = ['n1'];
   const timer = makeTimer();
@@ -281,7 +369,7 @@ test('the same account signed in on several nodes is accepted on each', async ()
   timer.setTabVis(true);
   for (const cb of timer.watchVisibleCbs) cb(true);
   await flush();
-  ok(sections(root).length === 2, 'sections');
+  ok(sections(root).length === 3, 'sections');
   // no starts
   eq(calls.start.length, 0);
   for (const sec of sections(root)) {

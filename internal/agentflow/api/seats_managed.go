@@ -984,6 +984,17 @@ func (m *SeatManager) findLoginProgram(program string) (string, error) {
 			}
 		}
 		candidates = append(candidates, "/opt/homebrew/bin/codex")
+	case "opencode":
+		if p, err := exec.LookPath("opencode"); err == nil {
+			return p, nil
+		}
+		if home != "" {
+			candidates = []string{
+				filepath.Join(home, ".opencode", "bin", "opencode"),
+				filepath.Join(home, ".local", "bin", "opencode"),
+			}
+		}
+		candidates = append(candidates, "/opt/homebrew/bin/opencode", "/usr/local/bin/opencode")
 	}
 	for _, p := range candidates {
 		if _, err := os.Stat(p); err == nil {
