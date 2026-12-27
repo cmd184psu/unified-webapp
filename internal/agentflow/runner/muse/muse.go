@@ -19,8 +19,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 )
 
@@ -35,6 +37,8 @@ type Adapter struct {
 	PathFunc func() string
 	// ParentEnv is where PATH, HOME and LANG are taken from; nil means os.Environ.
 	ParentEnv []string
+	// Engine, when set, watches the started command for memory use.
+	Engine *engine.Engine
 }
 
 var _ runner.Runner = (*Adapter)(nil)
@@ -120,9 +124,22 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	defer events.Close()
 
 	argv := a.Argv(path, req)
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	runCtx, cancelRun := context.WithCancelCause(ctx)
+	defer cancelRun(nil)
+	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
 	cmd.Dir = req.Workdir
 	cmd.Env = a.env(req)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
+			return err
+		}
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if err == syscall.ESRCH {
+			return os.ErrProcessDone
+		}
+		return err
+	}
 	tail := &tailBuffer{max: 4 << 10}
 	cmd.Stderr = tail
 	cmd.WaitDelay = 5 * time.Second
@@ -132,6 +149,13 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	}
 	if err := cmd.Start(); err != nil {
 		return res, &runner.Error{Class: runner.ErrCrash, Msg: "start: " + err.Error(), Cause: err}
+	}
+	if a.Engine != nil {
+		a.Engine.TrackCommand(engine.TrackedCommand{
+			PID: cmd.Process.Pid, Kind: "runner", Project: req.Job.Project, Task: req.Job.Task,
+			Role: req.Role, Command: strings.Join(argv, " "), Started: time.Now(), Cancel: cancelRun,
+		})
+		defer a.Engine.UntrackCommand(cmd.Process.Pid)
 	}
 	out, parseErr := parseStream(stdout, events, req.OnEvent)
 	if parseErr != nil {
@@ -147,8 +171,8 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return fail(runner.ErrTimeout, "deadline exceeded", ctx.Err())
-	case ctx.Err() != nil:
-		return res, ctx.Err()
+	case runCtx.Err() != nil:
+		return res, context.Cause(runCtx)
 	case parseErr != nil:
 		return fail(runner.ErrCrash, "read events: "+parseErr.Error(), parseErr)
 	case out.errMsg != "":
