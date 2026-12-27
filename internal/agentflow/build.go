@@ -143,7 +143,8 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		}
 		ss = newSeats(dataDir, git, st)
 		seatCtl = ss
-		dispatcher = &botchat.Dispatcher{Inner: newRunner(git, st, ss, containers), Store: st, Relay: relay}
+		// Inner is set once the engine exists, so the runner can track its commands with it.
+		dispatcher = &botchat.Dispatcher{Store: st, Relay: relay}
 		rn = dispatcher
 	}
 	// Wire an issue-tracker client so the cleanup path can post a summary and
@@ -192,6 +193,9 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 	if err != nil {
 		st.Close()
 		return nil, fmt.Errorf("agentflow: %w", err)
+	}
+	if dispatcher != nil {
+		dispatcher.Inner = newRunner(git, st, ss, containers, eng)
 	}
 	// Projects boot stopped (RC1): Start reconciles, lifts the lane hold and
 	// runs the engine's one tick goroutine, but dispatches nothing until a
@@ -376,19 +380,19 @@ func newOpencode(git *gitsvc.Service, st *store.Store, containers *dockervm.Mana
 
 // newOpenAIAPI builds the direct chat-completions runner for openai_compatible backends: no agent
 // program, the role prompts opencode uses, and shell commands in the same sandbox.
-func newOpenAIAPI(git *gitsvc.Service, st *store.Store, containers *dockervm.Manager) *openaiapi.Adapter {
+func newOpenAIAPI(git *gitsvc.Service, st *store.Store, containers *dockervm.Manager, eng *engine.Engine) *openaiapi.Adapter {
 	return &openaiapi.Adapter{
 		KeyEnv: opencode.KeyEnv,
 		Prompt: opencode.AgentPrompt,
-		Exec:   shellExec(gitDirs(git, st), dockerFor(git, st, containers)),
+		Exec:   shellExec(eng, gitDirs(git, st), dockerFor(git, st, containers)),
 	}
 }
 
 // newRunner routes backends of api type "grok", "codex", "claude", "muse" and "agy" to their CLI runners,
 // "openai_compatible" and "ollama" to the direct chat-completions runner, and every other backend to opencode; api type
 // "kilo" is an opencode fork that the same adapter runs with its own binary.
-func newRunner(git *gitsvc.Service, st *store.Store, ss *seats, containers *dockervm.Manager) runner.Runner {
-	direct := newOpenAIAPI(git, st, containers)
+func newRunner(git *gitsvc.Service, st *store.Store, ss *seats, containers *dockervm.Manager, eng *engine.Engine) runner.Runner {
+	direct := newOpenAIAPI(git, st, containers, eng)
 	return &runner.Mux{
 		Default: newOpencode(git, st, containers),
 		ByType: map[string]runner.Runner{
