@@ -123,7 +123,7 @@ func (e *Engine) WatchComputer(ctx context.Context) {
 // guardMemory enforces the memory limit, which ends the commands that went over it, and stops the newest check when
 // memory gets short. The check runs again once there is room.
 func (e *Engine) guardMemory(ctx context.Context) {
-	e.EnforceMemory(time.Now())
+	e.EnforceMemory(e.deps.Clock())
 	set, err := e.deps.Store.GetSettings(ctx)
 	if err != nil || !shortOfMemory(set, e.InUse(), 0) {
 		return
