@@ -1,11 +1,13 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	botchatconfig "cmd184psu/unified-webapp/internal/botchat/config"
@@ -618,6 +620,8 @@ type AgentflowConfig struct {
 	StaticDir                      string                         `json:"static_dir"`
 	DataDir                        string                         `json:"data_dir"`
 	SSEMaxSubscribers              int                            `json:"-"`
+	MemoryPerCommandGB             int                            `json:"memory_per_command_gb"`
+	ConfigPath                     string                         `json:"-"`
 	UnconfinedVerificationOwner    string                         `json:"unconfined_verification_owner,omitempty"`
 	UnconfinedVerificationProfiles []AgentflowVerificationProfile `json:"unconfined_verification_profiles,omitempty"`
 }
@@ -750,9 +754,10 @@ func DefaultConfig() *Config {
 			ExpiryWarnDays: DefaultHaproxyExpiryWarnDays,
 		},
 		Agentflow: AgentflowConfig{
-			StaticDir:         "./web/agentflow",
-			DataDir:           "./data/agentflow",
-			SSEMaxSubscribers: DefaultSSEMaxSubscribers,
+			StaticDir:          "./web/agentflow",
+			DataDir:            "./data/agentflow",
+			SSEMaxSubscribers:  DefaultSSEMaxSubscribers,
+			MemoryPerCommandGB: 6,
 		},
 		Termsvc: TermsvcConfig{
 			StaticDir:   "./web/termsvc",
@@ -885,6 +890,9 @@ func Load(path string) (*Config, error) {
 	if err := expandAgentflowPaths(&cfg.Agentflow); err != nil {
 		return nil, err
 	}
+	if err := normalizeAgentflow(&cfg.Agentflow); err != nil {
+		return nil, err
+	}
 	if err := expandTermsvcPaths(&cfg.Termsvc); err != nil {
 		return nil, err
 	}
@@ -923,6 +931,7 @@ func applyServerDefaults(cfg *Config) {
 	cfg.Taskmaster.SSEMaxSubscribers = max
 	cfg.Haproxy.SSEMaxSubscribers = max
 	cfg.Agentflow.SSEMaxSubscribers = max
+	cfg.Agentflow.ConfigPath = cfg.configPath
 	if cfg.Server.SharedStaticDir == "" {
 		cfg.Server.SharedStaticDir = "./web/shared"
 	}
@@ -1343,4 +1352,201 @@ func WriteDefault(path string) error {
 		return err
 	}
 	return os.WriteFile(expanded, data, 0600)
+}
+
+// normalizeAgentflow is the single validation point for
+// agentflow.memory_per_command_gb. A missing (zero) value takes the default
+// of 6; values below 1 are rejected. agentflow.Build trusts the result.
+func normalizeAgentflow(a *AgentflowConfig) error {
+	switch {
+	case a.MemoryPerCommandGB == 0:
+		a.MemoryPerCommandGB = 6
+	case a.MemoryPerCommandGB < 1:
+		return fmt.Errorf("agentflow: memory_per_command_gb must be at least 1, got %d", a.MemoryPerCommandGB)
+	}
+	return nil
+}
+
+// memberLocation describes where a top-level member lives (or would be
+// inserted) in a JSON config file's bytes, as located by locateMember.
+type memberLocation struct {
+	found                bool
+	valueStart, valueEnd int64
+	insertAt             int64
+	needsComma           bool
+	indent               string
+}
+
+// locateMember walks data -- the raw bytes of a JSON config file -- locating
+// the immediate (depth-1) member with the given key, mirroring locateAuthMember
+// in internal/admin. It returns byte offsets into data.
+func locateMember(data []byte, key string) (memberLocation, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+
+	tok, err := dec.Token()
+	if err != nil {
+		return memberLocation{}, fmt.Errorf("config: config is not valid JSON: %w", err)
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return memberLocation{}, fmt.Errorf("config: config root is not a JSON object")
+	}
+	openBraceEnd := dec.InputOffset()
+
+	var loc memberLocation
+	var lastValueEnd int64 = -1
+	haveIndent := false
+
+	for dec.More() {
+		preKeyOffset := dec.InputOffset()
+		keyTok, err := dec.Token()
+		if err != nil {
+			return memberLocation{}, fmt.Errorf("config: reading config: %w", err)
+		}
+		k, ok := keyTok.(string)
+		if !ok {
+			return memberLocation{}, fmt.Errorf("config: config object has a non-string key")
+		}
+		keyEndOffset := dec.InputOffset()
+
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return memberLocation{}, fmt.Errorf("config: reading config member %q: %w", k, err)
+		}
+		valueEnd := dec.InputOffset()
+		valueStart := valueEnd - int64(len(raw))
+
+		segment := data[preKeyOffset:keyEndOffset]
+		nl := bytes.LastIndexByte(segment, '\n')
+		if nl != -1 {
+			rest := segment[nl+1:]
+			q := bytes.IndexByte(rest, '"')
+			if q != -1 {
+				ind := string(rest[:q])
+				if !haveIndent {
+					loc.indent = ind
+					haveIndent = true
+				}
+				if k == key {
+					loc.indent = ind
+				}
+			}
+		}
+
+		if k == key {
+			loc.found = true
+			loc.valueStart = valueStart
+			loc.valueEnd = valueEnd
+		}
+
+		lastValueEnd = valueEnd
+	}
+
+	if _, err := dec.Token(); err != nil {
+		return memberLocation{}, fmt.Errorf("config: reading config: %w", err)
+	}
+
+	if !loc.found {
+		if lastValueEnd >= 0 {
+			loc.insertAt = lastValueEnd
+			loc.needsComma = true
+		} else {
+			loc.insertAt = openBraceEnd
+			loc.needsComma = false
+		}
+		if loc.indent == "" {
+			loc.indent = "  "
+		}
+	}
+
+	return loc, nil
+}
+
+// SpliceAgentflowMemoryPerCommandGB reads the config file at path, sets only
+// agentflow.memory_per_command_gb to gb, and writes the result back atomically
+// via a temp file plus rename, preserving the file's permissions and every
+// other entry. Read/write errors are returned without changing the file.
+func SpliceAgentflowMemoryPerCommandGB(path string, gb int) error {
+	expanded, err := ExpandPath(path)
+	if err != nil {
+		return fmt.Errorf("config: expanding path: %w", err)
+	}
+
+	data, err := os.ReadFile(expanded)
+	if err != nil {
+		return fmt.Errorf("config: reading config %s: %w", expanded, err)
+	}
+	info, err := os.Stat(expanded)
+	if err != nil {
+		return fmt.Errorf("config: stat config %s: %w", expanded, err)
+	}
+	mode := info.Mode().Perm()
+
+	topLoc, err := locateMember(data, "agentflow")
+	if err != nil {
+		return err
+	}
+
+	var out bytes.Buffer
+	out.Grow(len(data) + 64)
+
+	if !topLoc.found {
+		out.Write(data[:topLoc.insertAt])
+		if topLoc.needsComma {
+			out.WriteString(",\n")
+		} else {
+			out.WriteString("\n")
+		}
+		out.WriteString(topLoc.indent)
+		out.WriteString(`"agentflow": `)
+		fmt.Fprintf(&out, `{"memory_per_command_gb":%d}`, gb)
+		out.Write(data[topLoc.insertAt:])
+	} else {
+		sub := data[topLoc.valueStart:topLoc.valueEnd]
+		nestedLoc, err := locateMember(sub, "memory_per_command_gb")
+		if err != nil {
+			return err
+		}
+		if nestedLoc.found {
+			globalStart := topLoc.valueStart + nestedLoc.valueStart
+			globalEnd := topLoc.valueStart + nestedLoc.valueEnd
+			out.Write(data[:globalStart])
+			out.WriteString(strconv.Itoa(gb))
+			out.Write(data[globalEnd:])
+		} else {
+			globalInsertAt := topLoc.valueStart + nestedLoc.insertAt
+			out.Write(data[:globalInsertAt])
+			if nestedLoc.needsComma {
+				out.WriteString(",\n")
+			} else {
+				out.WriteString("\n")
+			}
+			out.WriteString(nestedLoc.indent)
+			out.WriteString(`"memory_per_command_gb": `)
+			out.WriteString(strconv.Itoa(gb))
+			out.Write(data[globalInsertAt:])
+		}
+	}
+
+	dir := filepath.Dir(expanded)
+	tmp, err := os.CreateTemp(dir, ".agentflow-memory-*.tmp")
+	if err != nil {
+		return fmt.Errorf("config: creating temp config file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+
+	if _, err := tmp.Write(out.Bytes()); err != nil {
+		tmp.Close()
+		return fmt.Errorf("config: writing temp config file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("config: closing temp config file: %w", err)
+	}
+	if err := os.Chmod(tmpPath, mode); err != nil {
+		return fmt.Errorf("config: setting temp config file permissions: %w", err)
+	}
+	if err := os.Rename(tmpPath, expanded); err != nil {
+		return fmt.Errorf("config: replacing config file: %w", err)
+	}
+	return nil
 }
