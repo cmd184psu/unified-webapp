@@ -12,15 +12,18 @@ import (
 	"testing"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/computer"
+	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 func shellFixture(t *testing.T, role string) (func(string) (string, int, error), string) {
 	t.Helper()
-	return shellFixtureIn(t, context.Background(), role)
+	return shellFixtureIn(t, context.Background(), nil, role)
 }
 
-func shellFixtureIn(t *testing.T, ctx context.Context, role string) (func(string) (string, int, error), string) {
+func shellFixtureIn(t *testing.T, ctx context.Context, eng *engine.Engine, role string) (func(string) (string, int, error), string) {
 	t.Helper()
 	dir := t.TempDir()
 	wt, repo, stage := filepath.Join(dir, "wt"), filepath.Join(dir, "repo.git"), filepath.Join(dir, "stage")
@@ -30,7 +33,7 @@ func shellFixtureIn(t *testing.T, ctx context.Context, role string) (func(string
 		}
 	}
 	gd := func(runner.Request) (string, string, error) { return repo, filepath.Join(repo, "worktrees", "x"), nil }
-	ex := shellExec(gd, nil)
+	ex := shellExec(eng, gd, nil)
 	req := runner.Request{Role: role, Workdir: wt, StageDir: stage}
 	return func(c string) (string, int, error) { return ex(ctx, req, c) }, wt
 }
@@ -48,10 +51,63 @@ func TestShellExecReturnsOutputAndExitStatus(t *testing.T) {
 func TestShellExecSaysThatACommandWasStopped(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	run, _ := shellFixtureIn(t, ctx, "reviewer")
+	run, _ := shellFixtureIn(t, ctx, nil, "reviewer")
 	out, _, err := run("echo begun; sleep 20 | tail -1")
 	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(out, "begun") {
 		t.Errorf("out=%q err=%v, want what it printed and the deadline", out, err)
+	}
+}
+
+// memoryLimitEngine builds an engine that measures every tracked command at 2 GiB and limits one command to
+// 1 GiB, so the next EnforceMemory stops the command the stage started.
+func memoryLimitEngine(t *testing.T) *engine.Engine {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "agentflow.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	eng, err := engine.New(engine.Deps{
+		Store: st, Host: openHost(t), Runner: runner.NewFake(), Meter: computer.NewMeter(), DataDir: t.TempDir(),
+		MemoryPerCommand: func() int { return 1 },
+		ProcessMemory:    func(int) uint64 { return 2 << 30 },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(eng.Close)
+	return eng
+}
+
+// A worker whose command the memory limit stopped hears that it was stopped, how much memory it used and what the
+// limit is, not an exit status that looks like a command that said nothing.
+func TestStoppedCommandMessage(t *testing.T) {
+	eng := memoryLimitEngine(t)
+	run, _ := shellFixtureIn(t, context.Background(), eng, "worker")
+	done := make(chan error, 1)
+	var out string
+	go func() {
+		var err error
+		out, _, err = run("echo begun; sleep 30")
+		done <- err
+	}()
+	for end := time.Now().Add(10 * time.Second); len(eng.TrackedCommands()) == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the worker's command was not tracked")
+		}
+	}
+	eng.EnforceMemory(time.Now())
+	err := <-done
+	var stopped engine.MemoryStopped
+	if !errors.As(err, &stopped) {
+		t.Fatalf("err = %v, want the MemoryStopped message", err)
+	}
+	want := "stopped: used 2147483648 bytes (limit 1073741824 bytes)"
+	if err.Error() != want {
+		t.Errorf("message = %q, want %q", err.Error(), want)
+	}
+	if !strings.Contains(out, "begun") {
+		t.Errorf("out = %q, want what the command printed before it was stopped", out)
 	}
 }
 
