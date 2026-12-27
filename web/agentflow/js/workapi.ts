@@ -411,6 +411,7 @@ export interface MemoryLimitNotice {
 
 /** saveComputerMemoryLimit stores the memory limit for one command, in GB. */
 export async function saveComputerMemoryLimit(gb: number): Promise<void> {
+  await apiFetch('/api/computer', { method: 'PUT', body: { memory_per_command_gb: gb }, quiet: true });
 }
 
 export type ProviderProgram = 'grok' | 'codex';
