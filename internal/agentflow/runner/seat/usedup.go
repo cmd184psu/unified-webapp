@@ -116,7 +116,7 @@ func (a *Adapter) handleRefusal(ctx context.Context, m mux.Multiplexer, req runn
 	if a.Board != nil {
 		a.Board.Clear(req.Job.Stage)
 	}
-	return runner.Result{Incomplete: true}, &runner.Error{Class: runner.ErrUsageTapped, Msg: fmt.Sprintf("%s: %s It resets %s", st.Session, ref.Said, until.UTC().Format(time.RFC3339))}
+	return runner.Result{Incomplete: true}, &runner.Error{Class: runner.ErrSeatBusy, Msg: fmt.Sprintf("%s: %s It resets %s", st.Session, ref.Said, until.UTC().Format(time.RFC3339))}
 }
 
 // defaultUsedUpTexts is what a profile without UsedUpTexts treats as "the account has too little left for the model".
