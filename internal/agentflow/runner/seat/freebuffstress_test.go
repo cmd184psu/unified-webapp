@@ -431,18 +431,33 @@ func TestStressRefusedMessageRecoversInPlace(t *testing.T) {
 	})
 }
 
-// An ended session is the end of that seat's session: the job goes back to the queue, no in-chat
-// continuation, no nudge keys, and the seat is claimed fresh on the next run.
-func TestStressAnEndedSessionGoesOnInItsChat(t *testing.T) {
+// R9: an ended session is the end of that seat's session: the job goes back to the queue, no in-chat
+// continuation, no nudge keys, and the seat is claimed fresh with /new on the next run.
+func TestStressAnEndedSessionIsRequeuedAndReclaimed(t *testing.T) {
 	eachLatency(t, func(t *testing.T, seed int64) {
 		a, s := stressSeat(t, seed, "", "ended")
 		r := runStress(t, a, scaleLimit(seed, 20*time.Second))
 		var re *runner.Error
-		if !errors.As(r.err, &re) || re.Class != runner.ErrSeatBusy {
-			t.Errorf("err = %v, want ErrSeatBusy (typed %s, events %v)", r.err, s.typedLog(), r.events)
+		if !errors.As(r.err, &re) || re.Class != runner.ErrSeatBusy || !strings.Contains(re.Msg, "free session ended") {
+			t.Fatalf("an ended session must send the job back to the queue: %v (typed %s, events %v)", r.err, s.typedLog(), r.events)
 		}
-		if strings.Contains(s.typedLog(), "please go on where you stopped:") {
-			t.Errorf("nudged to go on in chat: %s", s.typedLog())
+		if !r.res.Incomplete {
+			t.Fatalf("result = %+v, want incomplete", r.res)
+		}
+		if s.count("continue") != 0 || strings.Contains(s.typedLog(), "please go on") {
+			t.Errorf("an ended session was asked to go on: %s", s.typedLog())
+		}
+		if r.saw("seat.session_restarted") {
+			t.Errorf("events %v must not hold seat.session_restarted", r.events)
+		}
+		before := s.typedLog()
+		r2 := runStress(t, a, scaleLimit(seed, 20*time.Second))
+		r2.done(t)
+		if seg := strings.TrimPrefix(s.typedLog(), before); !startsWithFreshClaim(seg) {
+			t.Fatalf("the next run did not claim the seat with a fresh /new: %q", seg)
+		}
+		if r2.saw("seat.session_restarted") {
+			t.Errorf("events %v must not hold seat.session_restarted", r2.events)
 		}
 		neverTypedOnAHaltScreen(t, s)
 	})
@@ -460,16 +475,27 @@ func TestStressReleasedSessionIsRetried(t *testing.T) {
 	})
 }
 
+// Two refused messages recover in place; then the free session ends: the job goes back to the queue
+// and the next run claims the seat with a fresh /new and finishes the stage.
 func TestStressTwoGlitchesInOneStage(t *testing.T) {
 	eachLatency(t, func(t *testing.T, seed int64) {
 		a, s := stressSeat(t, seed, "", "refused", "refused", "ended")
 		r := runStress(t, a, scaleLimit(seed, 30*time.Second))
 		var re *runner.Error
-		if !errors.As(r.err, &re) || re.Class != runner.ErrSeatBusy {
-			t.Errorf("err = %v, want ErrSeatBusy (typed %s, events %v)", r.err, s.typedLog(), r.events)
+		if !errors.As(r.err, &re) || re.Class != runner.ErrSeatBusy || !strings.Contains(re.Msg, "free session ended") {
+			t.Fatalf("err = %v, want ErrSeatBusy saying the free session ended (typed %s, events %v)", r.err, s.typedLog(), r.events)
 		}
 		if s.count("continue") != 2 {
-			t.Errorf("typed %s, events %v", s.typedLog(), r.events)
+			t.Errorf("typed %s, want two recover messages before the session ended", s.typedLog())
+		}
+		before := s.typedLog()
+		r2 := runStress(t, a, scaleLimit(seed, 30*time.Second))
+		r2.done(t)
+		if seg := strings.TrimPrefix(s.typedLog(), before); !startsWithFreshClaim(seg) {
+			t.Fatalf("the next run did not claim the seat with a fresh /new: %q", seg)
+		}
+		if r.saw("seat.session_restarted") || r2.saw("seat.session_restarted") {
+			t.Errorf("events %v %v must not hold seat.session_restarted", r.events, r2.events)
 		}
 		neverTypedOnAHaltScreen(t, s)
 	})
@@ -560,7 +586,8 @@ func TestStressAStaleGlitchInTheHistoryIsNotAnswered(t *testing.T) {
 }
 
 // Many stages in a row with glitches drawn at random from a fixed seed: every stage ends done, never
-// types on a halt screen, and starts with /new.
+// types on a halt screen, and starts with /new. An ended session sends the job back to the queue and
+// the next run claims the seat with a fresh /new.
 func TestStressRandomGlitchesAcrossManyStages(t *testing.T) {
 	rng := rand.New(rand.NewSource(20261222))
 	kinds := []string{"refused", "ended", "released"}
@@ -578,25 +605,31 @@ func TestStressRandomGlitchesAcrossManyStages(t *testing.T) {
 			seed = int64(i)
 		}
 		a, s := stressSeat(t, seed, history, plan...)
-		r := runStress(t, a, scaleLimit(seed, 30*time.Second))
-		hasEnded := false
-		for _, g := range plan {
-			if g == "ended" {
-				hasEnded = true
+		done := false
+		for run := 0; run <= len(plan); run++ {
+			before := s.typedLog()
+			r := runStress(t, a, scaleLimit(seed, 30*time.Second))
+			seg := strings.TrimPrefix(s.typedLog(), before)
+			if !startsWithFreshClaim(seg) {
+				t.Fatalf("stage %d run %d (plan %v, history %v) did not start with a fresh /new claim: %q", i, run, plan, history != "", seg)
+			}
+			if r.saw("seat.session_restarted") {
+				t.Errorf("stage %d run %d (plan %v) restarted an ended session in place: %v", i, run, plan, r.events)
+			}
+			if r.err == nil {
+				r.done(t)
+				done = true
+				break
+			}
+			var re *runner.Error
+			if !errors.As(r.err, &re) || re.Class != runner.ErrSeatBusy || !strings.Contains(re.Msg, "free session ended") {
+				t.Fatalf("stage %d run %d (plan %v, history %v): %v\ntyped %s", i, run, plan, history != "", r.err, seg)
 			}
 		}
-		if hasEnded {
-			var re *runner.Error
-			if !errors.As(r.err, &re) || re.Class != runner.ErrSeatBusy {
-				t.Fatalf("stage %d (plan %v, history %v): %v\ntyped %s", i, plan, history != "", r.err, s.typedLog())
-			}
-		} else {
-			if r.err != nil {
-				t.Fatalf("stage %d (plan %v, history %v): %v\ntyped %s", i, plan, history != "", r.err, s.typedLog())
-			}
+		if !done {
+			t.Fatalf("stage %d (plan %v) was never re-claimed after its ended sessions; typed %s", i, plan, s.typedLog())
 		}
 		neverTypedOnAHaltScreen(t, s)
-		newStageStartsWithNew(t, s)
 		if t.Failed() {
 			t.Fatalf("stage %d (plan %v, history %v) broke an invariant; typed %s", i, plan, history != "", s.typedLog())
 		}
@@ -605,6 +638,7 @@ func TestStressRandomGlitchesAcrossManyStages(t *testing.T) {
 
 // startsWithFreshClaim reports that a run's typed log starts with the /new reset claim and then a nudge.
 func startsWithFreshClaim(log string) bool {
+	log = strings.TrimLeft(log, "|")
 	return strings.HasPrefix(log, "/new|<Enter>|") && firstBuiltinNudge(log) > 0
 }
 

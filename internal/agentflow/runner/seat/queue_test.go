@@ -1444,31 +1444,40 @@ func TestQueueTurnedAwayStageSaysWhy(t *testing.T) {
 	}
 }
 
-// A free Freebuff session can end in the middle of a stage. The adapter treats it as the end of the
-// session: the job goes back to the queue, nothing is nudged, and the seat is claimed fresh (with /new)
-// on the next run.
-func TestQueueSeatGoesOnInItsChatWhenItsSessionEnded(t *testing.T) {
-	a, fm, queue := queueSeat(t, "ended")
-	a.Profiles = func(context.Context) map[string]Profile {
-		return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
-			ResetCommand: "/new", SessionEndedTexts: []string{"free session ended"},
-			ScreenTexts: map[ScreenState][]string{ScreenStateIdle: {"owner seat idle"}},
-			HaltTexts:   []string{"in use elsewhere"}}}
-	}
-	events := &eventList{}
+// R9: a free Freebuff session can end in the middle of a stage. AF treats it as the end of that
+// seat's session and not as a refusal: no in-chat continuation, no notice or strike, and the job goes
+// back to the queue. The next run claims the seat with a fresh /new and finishes the stage.
+func TestQueueSeatRequeuesAnEndedSessionAndReclaimsIt(t *testing.T) {
+	a, fm := stressSeat(t, 0, "", "ended")
 	req := queueReq(t, "worker")
-	req.OnEvent = func(e runner.Event) { events.add(e.Type) }
 	res, err := a.Run(context.Background(), req)
 	var re *runner.Error
-	if !errors.As(err, &re) || re.Class != runner.ErrSeatBusy {
-		t.Fatalf("err = %v, want ErrSeatBusy", err)
+	if !errors.As(err, &re) || re.Class != runner.ErrSeatBusy || !strings.Contains(re.Msg, "free session ended") {
+		t.Fatalf("err = %v, want ErrSeatBusy saying the free session ended", err)
 	}
 	if !res.Incomplete {
 		t.Fatal("expected incomplete result")
 	}
-	typed := strings.Join(fm.TypedInto(ownerSession), "|")
-	if strings.Contains(typed, "please go on where you stopped:") {
-		t.Fatalf("nudged to go on in chat: %s", typed)
+	if st, ok := readQueueState(req.StageDir); !ok || !st.Cancelled {
+		t.Fatalf("queue state = %+v (ok %v), want cancelled", st, ok)
+	}
+	if _, ok := a.Board.Get(42); ok {
+		t.Fatalf("an ended session left a board notice: %+v", a.Board)
+	}
+	typed := fm.typedLog()
+	if strings.Contains(typed, "please go on where you stopped:") || fm.count("continue") != 0 {
+		t.Fatalf("an ended session was asked to go on in chat: %s", typed)
+	}
+	before := fm.typedLog()
+	res2, err2 := a.Run(context.Background(), queueReq(t, "worker"))
+	if err2 != nil {
+		t.Fatal(err2)
+	}
+	if w, err := schema.Parse[schema.WorkerOut](json.RawMessage(res2.Final)); err != nil || w.Summary != "queue task done" {
+		t.Fatalf("final %s: %v", res2.Final, err)
+	}
+	if seg := strings.TrimPrefix(fm.typedLog(), before); !startsWithFreshClaim(seg) {
+		t.Fatalf("the next run did not claim the seat with a fresh /new: %q", seg)
 	}
 }
 
@@ -1688,6 +1697,185 @@ func TestQueueSeatTraceRecordsEverythingWhenDebugIsOn(t *testing.T) {
 			t.Fatalf("no decision note for the nudge: %q", notes)
 		}
 	}
+}
+
+// limitQueueSeat builds a queue-seat adapter on the in-memory script seat and a fresh store.
+func limitQueueSeat(t *testing.T, history string, now time.Time, plan ...string) (*Adapter, *scriptSeat, *store.Store) {
+	t.Helper()
+	old := resetSettle
+	resetSettle = 20 * time.Millisecond
+	t.Cleanup(func() { resetSettle = old })
+	queue := filepath.Join(t.TempDir(), "seat.md")
+	if err := os.WriteFile(queue, []byte("# The owner's brief\n\nKeep this.\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	fm := newScriptSeat(ownerSession, queue, history, plan...)
+	db, err := store.Open(filepath.Join(t.TempDir(), "agentflow.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	prof := Freebuff()
+	prof.Home = "home-shared"
+	prof.TmuxSession, prof.QueueFile = ownerSession, queue
+	prof.NudgeWait = Duration(50 * time.Millisecond)
+	prof.ModelWait = Duration(10 * time.Millisecond)
+	a := &Adapter{
+		Store:    db,
+		Clock:    func() time.Time { return now },
+		Mux:      func(context.Context) (mux.Multiplexer, error) { return fm, nil },
+		Profiles: func(context.Context) map[string]Profile { return map[string]Profile{"q": prof} },
+		Board:    &runner.SeatBoard{},
+		Poll:     5 * time.Millisecond,
+		NudgeGap: time.Millisecond,
+	}
+	return a, fm, db
+}
+
+// adoptQueueStage seeds the stage's queue state so runQueue adopts the stage and polls at once.
+func adoptQueueStage(t *testing.T, req runner.Request, nudges int) queueState {
+	t.Helper()
+	task := filepath.Join(t.TempDir(), "task.md")
+	if err := os.WriteFile(task, []byte("task"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := queueState{Session: ownerSession, QueueFile: task, TaskFile: task, Profile: "q", Marker: "cw-1",
+		Nudges: nudges, Engaged: nudges > 0, Result: filepath.Join(req.StageDir, queueDirName, ResultFile)}
+	if err := writeQueueState(req.StageDir, st); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+// R1: through runQueue, a refusal records the home and model used up and returns the job to the
+// queue; the seat is not nudged, no seat_blocked notice or strike follows, and nothing counts as a
+// failed try.
+func TestLimitQueueRefusalRecordsHomeAndModel(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		text   string
+		reason string
+		until  time.Duration
+	}{
+		{"hours", limitHoursText + " It resets in about 3 hours.", store.RefusalHours, 3 * time.Hour},
+		{"daily", limitDaily5h, store.RefusalDailyLimit, 5 * time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+			a, fm, db := limitQueueSeat(t, "│ "+tc.text+" │\n", now)
+			req := queueReq(t, "worker")
+			req.SeatModel = "Fake Model Fast"
+			adoptQueueStage(t, req, 1)
+			events := &eventList{}
+			req.OnEvent = func(e runner.Event) { events.add(e.Type) }
+			res, err := a.Run(context.Background(), req)
+			if !res.Incomplete {
+				t.Errorf("result = %+v, want incomplete", res)
+			}
+			var re *runner.Error
+			if !errors.As(err, &re) || re.Class != runner.ErrSeatBusy {
+				t.Fatalf("err = %v, want a seat_busy error that puts the job back in the queue", err)
+			}
+			if st, ok := readQueueState(req.StageDir); !ok || !st.Cancelled {
+				t.Errorf("queue state = %+v (ok %v), want cancelled", st, ok)
+			}
+			typed := fm.typedLog()
+			if strings.Contains(typed, "<Enter>") || strings.Contains(typed, req.StageDir) {
+				t.Fatalf("a refused seat was nudged: %q", typed)
+			}
+			for _, ev := range events.snapshot() {
+				if ev == "seat.nudged" || ev == "seat.refused" {
+					t.Errorf("refusal event %q: %v", ev, events.snapshot())
+				}
+			}
+			if n, ok := a.Board.Get(42); ok && n.Kind == runner.SeatBlocked {
+				t.Fatalf("a refusal raised SeatBlocked: %q", n.Message)
+			}
+			if rests, err := db.SeatRests(context.Background()); err != nil || len(rests) != 0 {
+				t.Fatalf("seat rests = %+v (err %v), want none", rests, err)
+			}
+			rows, err := db.ListHomeUsedUp(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 1 {
+				t.Fatalf("home used up = %+v, want one record", rows)
+			}
+			rec := rows[0]
+			if rec.Home != "home-shared" || !store.HomeModelMatches(rec.Model, "Fake Model Fast") || rec.Reason != tc.reason {
+				t.Errorf("record = %+v, want home home-shared, model Fake Model Fast, reason %q", rec, tc.reason)
+			}
+			if rec.Until != now.Add(tc.until).UnixMilli() {
+				t.Errorf("record until = %v, want in %v", time.UnixMilli(rec.Until).Sub(now), tc.until)
+			}
+		})
+	}
+}
+
+// R9: "Your free session ended, so the agent stopped here." is the end of the seat's session and not
+// a refusal. AF records nothing against the home, model or seat, sends no nudge, raises no notice or
+// strike, clears the board notice and re-queues the job. It acts from the first poll with zero
+// nudges sent.
+func TestLimitSessionEnded(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	checkEnded := func(t *testing.T, a *Adapter, db *store.Store, req runner.Request) {
+		t.Helper()
+		if st, ok := readQueueState(req.StageDir); !ok || !st.Cancelled {
+			t.Errorf("queue state = %+v (ok %v), want cancelled", st, ok)
+		}
+		if _, ok := a.Board.Get(req.Job.Stage); ok {
+			t.Errorf("board notice still set after the session ended")
+		}
+		rows, err := db.ListHomeUsedUp(context.Background())
+		if err != nil || len(rows) != 0 {
+			t.Errorf("home used up = %+v (err %v), want none", rows, err)
+		}
+		rests, err := db.SeatRests(context.Background())
+		if err != nil || len(rests) != 0 {
+			t.Errorf("seat rests = %+v (err %v), want none", rests, err)
+		}
+		state, err := db.GetSeatModelState(context.Background(), req.Backend.Name)
+		if err != nil || !state.Reclaim || state.RefusedModel != "" {
+			t.Errorf("seat model state = %+v (err %v), want reclaim and no refusal", state, err)
+		}
+	}
+
+	t.Run("first poll with zero nudges", func(t *testing.T) {
+		a, fm, db := limitQueueSeat(t, "│ "+limitEndedText+" │\n", now)
+		req := queueReq(t, "worker")
+		adoptQueueStage(t, req, 0)
+		a.Board.Set(runner.SeatNotice{Stage: req.Job.Stage, Kind: runner.SeatBlocked, Message: "stale notice"})
+		res, err := a.Run(context.Background(), req)
+		if !res.Incomplete {
+			t.Errorf("result = %+v, want incomplete", res)
+		}
+		var re *runner.Error
+		if !errors.As(err, &re) || re.Class != runner.ErrSeatBusy || !strings.Contains(re.Msg, "free session ended") {
+			t.Fatalf("err = %v, want a seat_busy error saying the free session ended", err)
+		}
+		if typed := fm.typedLog(); typed != "" {
+			t.Fatalf("the session-ended screen got input from the first poll: %q", typed)
+		}
+		checkEnded(t, a, db, req)
+	})
+
+	t.Run("after a nudge", func(t *testing.T) {
+		a, fm, db := limitQueueSeat(t, "", now, "ended")
+		req := queueReq(t, "worker")
+		adoptQueueStage(t, req, 0)
+		res, err := a.Run(context.Background(), req)
+		if !res.Incomplete {
+			t.Errorf("result = %+v, want incomplete", res)
+		}
+		var re *runner.Error
+		if !errors.As(err, &re) || re.Class != runner.ErrSeatBusy || !strings.Contains(re.Msg, "free session ended") {
+			t.Fatalf("err = %v, want a seat_busy error saying the free session ended", err)
+		}
+		if typed := fm.typedLog(); strings.Contains(typed, "continue") || strings.Contains(typed, "please go on") {
+			t.Fatalf("an ended session was nudged again: %q", typed)
+		}
+		checkEnded(t, a, db, req)
+	})
 }
 
 // turnedAway says the stage was handed back with the attempt kept, as for a busy seat.

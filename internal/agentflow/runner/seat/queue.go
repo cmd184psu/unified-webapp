@@ -534,7 +534,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				// engine re-picks the stage later.
 				return runner.Result{Incomplete: true}, &runner.Error{Class: runner.ErrSeatBusy, Msg: fmt.Sprintf("seat %s looks busy (its screen shows a working sign); the stage is re-picked later", prof.TmuxSession)}
 			}
-			if IdleState(prof, screen) && !inUseHalt(prof, screen) {
+			if (IdleState(prof, screen) || sessionEnded(prof, screen)) && !inUseHalt(prof, screen) {
 				var cerr error
 				stageResetDone, cerr = claimForJob(ctx, m, prof, req)
 				if ctx.Err() != nil {
