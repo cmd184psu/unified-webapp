@@ -194,6 +194,11 @@ func (e *Engine) handleInfra(ctx context.Context, c *chain, last model.Stage) (b
 		// A busy or resting seat is nobody's fault and not the task's: no strike, and the attempt
 		// is kept (a cancel would abandon it and start a fresh one). The stage is submitted again
 		// after a short wait.
+		// A seat whose free or open session ended under the stage is not just busy: it can take
+		// the work again at once on a fresh session, so resubmit immediately instead of waiting.
+		if strings.Contains(last.RawOutput, "free session ended") || strings.Contains(last.RawOutput, "open session ended") {
+			return true, e.resubmit(ctx, c, last)
+		}
 		due := time.UnixMilli(last.Finished).Add(seatBusyRepickAfter)
 		if wait := due.Sub(e.deps.Clock()); wait > 0 {
 			e.advanceAfter(last.ID, wait)

@@ -669,7 +669,7 @@ func TestPickReleaseReviewerIndependentReviewerFamily(t *testing.T) {
 	if availableLater {
 		t.Fatalf("availableLater = true, want false")
 	}
-	if pick != (Pick{Backend: "gpu", Model: "mB"}) {
+	if pick.Backend != "gpu" || pick.Model != "mB" {
 		t.Fatalf("pick = %+v, want gpu/mB", pick)
 	}
 }
@@ -811,7 +811,7 @@ func TestReleaseReviewerPrefersListOrderOverUnusedFamily(t *testing.T) {
 	if availableLater {
 		t.Fatalf("availableLater = true, want false")
 	}
-	if pick != (Pick{Backend: "bm", Model: "mbm"}) {
+	if pick.Backend != "bm" || pick.Model != "mbm" {
 		t.Fatalf("pick = %+v, want bm/mbm", pick)
 	}
 }
@@ -892,7 +892,7 @@ func TestReleaseReviewerNeverPicksAuthorFamily(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pick != (Pick{Backend: "bm", Model: "mbm"}) {
+	if pick.Backend != "bm" || pick.Model != "mbm" {
 		t.Fatalf("pick = %+v, want bm/mbm (deepseek not chosen)", pick)
 	}
 	if availableLater {
