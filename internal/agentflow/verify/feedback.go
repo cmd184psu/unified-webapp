@@ -96,10 +96,17 @@ func RunFeedback(ctx context.Context, cfg FeedbackConfig, cmds []Argv) ([]Comman
 			return nil, err
 		}
 		results, err := runFeedback(inRoom, cfg, cmds)
-		hadToLeave := inRoom.Err() != nil && ctx.Err() == nil
+		cause := context.Cause(inRoom)
+		hadToLeave := cause != nil && ctx.Err() == nil
 		cfg.Room.Leave()
 		if !hadToLeave || err == nil {
 			return results, err
+		}
+		// A plain cancellation of the room context means the check only gave
+		// its place back and runs again. A cause is a stop, so its message must
+		// reach the caller and the check must not repeat.
+		if !errors.Is(cause, context.Canceled) {
+			return nil, cause
 		}
 	}
 }
@@ -132,8 +139,8 @@ func runFeedback(ctx context.Context, cfg FeedbackConfig, cmds []Argv) ([]Comman
 		}()
 	}
 	wg.Wait()
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	if ctx.Err() != nil {
+		return nil, context.Cause(ctx)
 	}
 	for i, err := range errs {
 		if err != nil {
@@ -150,7 +157,7 @@ func runFeedback(ctx context.Context, cfg FeedbackConfig, cmds []Argv) ([]Comman
 			}
 			probe, err := runOne(ctx, cfg.Spec, Argv{"/usr/bin/true"}, min(timeout, 5*time.Second), cfg.WritableWorktree)
 			if ctx.Err() != nil {
-				return nil, ctx.Err()
+				return nil, context.Cause(ctx)
 			}
 			if err != nil {
 				return nil, fmt.Errorf("verify: host sandbox readiness: %w", err)
