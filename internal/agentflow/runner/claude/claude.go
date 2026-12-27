@@ -235,21 +235,18 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	if err := cmd.Start(); err != nil {
 		return res, &runner.Error{Class: runner.ErrCrash, Msg: "start: " + err.Error(), Cause: err}
 	}
-	tracked := a.Engine != nil
-	if tracked {
+	if a.Engine != nil {
 		a.Engine.TrackCommand(engine.TrackedCommand{
-			PID: cmd.Process.Pid, Kind: "model", Project: req.Job.Project, Task: req.Job.Task,
+			PID: cmd.Process.Pid, Kind: "runner", Project: req.Job.Project, Task: req.Job.Task,
 			Role: req.Role, Command: strings.Join(argv, " "), Started: time.Now(), Cancel: cancelRun,
 		})
+		defer a.Engine.UntrackCommand(cmd.Process.Pid)
 	}
 	out, parseErr := parseStream(stdout, events, req.OnEvent)
 	if parseErr != nil {
 		_, _ = io.Copy(io.Discard, stdout)
 	}
 	waitErr := cmd.Wait()
-	if tracked {
-		a.Engine.UntrackCommand(cmd.Process.Pid)
-	}
 
 	res = runner.Result{Final: out.final(), Events: out.events, Usage: out.usage, SessionID: out.sessionID}
 	fail := func(class runner.ErrClass, msg string, cause error) (runner.Result, error) {
@@ -259,9 +256,7 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return fail(runner.ErrTimeout, "deadline exceeded", ctx.Err())
-	case ctx.Err() != nil:
-		return res, ctx.Err()
-	case context.Cause(runCtx) != nil:
+	case runCtx.Err() != nil:
 		return res, context.Cause(runCtx)
 	case parseErr != nil:
 		return fail(runner.ErrCrash, "read events: "+parseErr.Error(), parseErr)
