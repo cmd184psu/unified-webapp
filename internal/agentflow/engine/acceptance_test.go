@@ -280,3 +280,20 @@ func TestAGapTaskOwnsTheTestsOfItsFiles(t *testing.T) {
 		t.Errorf("the second task owns %s", got)
 	}
 }
+
+func TestFollowUpTasksWaitOnlyForSharedFiles(t *testing.T) {
+	defs := []model.TaskDef{
+		{Key: "a", FilesTouched: []string{"x/one.go"}},
+		{Key: "b", FilesTouched: []string{"x/two.go"}},
+		{Key: "c", FilesTouched: []string{"x/one.go", "x/three.go"}},
+		{Key: "d", FilesTouched: []string{"two.go"}},
+		{Key: "e"},
+	}
+	orderBySharedFiles(defs)
+	want := []string{"", "", "a", "b", "a,b,c,d"}
+	for i, d := range defs {
+		if got := strings.Join(d.DependsOn, ","); got != want[i] {
+			t.Fatalf("%s waits for %q, want %q", d.Key, got, want[i])
+		}
+	}
+}
