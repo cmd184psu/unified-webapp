@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/cluster"
 	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
@@ -104,5 +105,44 @@ func TestSharedSettingsComeToRest(t *testing.T) {
 		if after.Changed != before.Changed || after.By != before.By {
 			t.Fatalf("%s: nothing was changed, but the date went from %+v to %+v", n.name, before, after)
 		}
+	}
+}
+
+func TestLimitHomeUsedUpSurvivesNodeMove(t *testing.T) {
+	freebuffStandIn(t)
+	mac, box := newClusterNode(t, "mac", "9", "home-1", "home-2"), newClusterNode(t, "box", "1")
+	pairNodes(t, mac, box)
+	mac.until("home-1 home-2", mac, box)
+	until := time.Now().Add(2 * time.Hour).UnixMilli()
+	moveMust(t, mac.st.NoteHomeUsedUp(t.Context(), "home-2", "DeepSeek", until, store.RefusalHours, time.Now()))
+	moveMust(t, box.api.moveHome(t.Context(), "home-2", "box", cluster.Moving{}))
+	box.until("home-2", box, mac)
+	var onBox []store.HomeUsedUp
+	for end := time.Now().Add(6 * time.Second); time.Now().Before(end); time.Sleep(30 * time.Millisecond) {
+		step(mac, box)
+		list, err := box.st.ListHomeUsedUp(t.Context())
+		moveMust(t, err)
+		onBox = list
+		if len(onBox) > 0 {
+			break
+		}
+	}
+	if len(onBox) != 1 || onBox[0].Home != "home-2" || onBox[0].Model != "DeepSeek" || onBox[0].Until != until {
+		t.Fatalf("box has used-up records %+v, want home-2 DeepSeek until %d", onBox, until)
+	}
+	_, err := box.st.ClearHomeUsedUp(t.Context(), "home-2", "DeepSeek")
+	moveMust(t, err)
+	var onMac []store.HomeUsedUp
+	for end := time.Now().Add(6 * time.Second); time.Now().Before(end); time.Sleep(30 * time.Millisecond) {
+		step(mac, box)
+		list, err := mac.st.ListHomeUsedUp(t.Context())
+		moveMust(t, err)
+		onMac = list
+		if len(onMac) == 0 {
+			break
+		}
+	}
+	if len(onMac) != 0 {
+		t.Fatalf("mac still has used-up records %+v after box cleared them", onMac)
 	}
 }
