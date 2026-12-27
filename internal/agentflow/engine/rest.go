@@ -234,7 +234,7 @@ func (e *Engine) restSeatRefused(ctx context.Context, st model.Stage, b store.Ba
 	active, _ := e.deps.Store.ActiveHomeUsedUp(ctx, home, now)
 	for _, r := range active {
 		if store.HomeModelMatches(r.Model, recorded) {
-			return nil
+			return e.deps.Store.NoteSeatRefused(ctx, st.Backend, recorded, r.Until)
 		}
 	}
 	until := restSeatReset(st.RawOutput, now)
