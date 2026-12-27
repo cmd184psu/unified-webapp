@@ -8,7 +8,7 @@ import { ago, bar, counted, durationText, pageHead, statusCard, symbolButton } f
 import { lentState } from './lentbuild.js';
 import { Page } from './page.js';
 import { go, routeTo } from './route.js';
-import { workApi, type Need, type Phase, type WorkBoard, type WorkCard, type WorkElsewhere } from './workapi.js';
+import { workApi, type MemoryLimitNotice, type Need, type Phase, type WorkBoard, type WorkCard, type WorkElsewhere } from './workapi.js';
 
 type Column = 'needs' | 'planning' | 'building' | 'done' | 'idle';
 
@@ -248,9 +248,34 @@ function workTile(card: WorkCard): HTMLElement {
   if (card.last_progress) note.push(' · ', ago(card.last_progress));
   const tile = h('button', { class: `ui-tile ui-tile-open${edge}`, attrs: { type: 'button', 'data-do': page, 'data-project': card.project, 'data-effort': card.effort ?? 0 } },
     ...tileText(card, note));
-  if (column !== 'building') return tile;
-  return h('div', { class: 'drag-row', attrs: { draggable: 'true', 'data-effort': card.effort ?? 0 } },
+  const cardEl = column !== 'building' ? tile : h('div', { class: 'drag-row', attrs: { draggable: 'true', 'data-effort': card.effort ?? 0 } },
     h('span', { class: 'drag-grip', attrs: { title: 'Drag to change who gets free seats first' } }, icon('grip')), tile);
+  const notice = card.memory_notice;
+  if (!notice) return cardEl;
+  return h('div', { class: 'work-card' }, cardEl, memoryNotice(card, notice));
+}
+
+/** memoryNotice is the report on a project's card of a command AF stopped because it used too much memory. */
+function memoryNotice(card: WorkCard, notice: MemoryLimitNotice): HTMLElement {
+  const details = symbolButton('view', `Open the build of ${card.project}`, 'build', { word: 'Details', data: { project: card.project, effort: card.effort ?? 0 } });
+  return h('div', { class: 'warn-box memory-notice', attrs: { 'data-role': 'memory-notice' } },
+    h('p', { class: 'memory-notice-head' }, icon('warn'), ' ',
+      h('span', { text: `Stopped a command that reached ${noticeGb(notice.amount)} (limit ${noticeGb(notice.limit)})` }), ' ',
+      h('time', { text: noticeTime(notice.time), attrs: { datetime: new Date(notice.time).toISOString() } })),
+    h('p', { class: 'ui-tile-note', text: `${notice.build} · task ${notice.task} · ${notice.role}` }),
+    h('code', { text: notice.command }),
+    h('p', { class: 'memory-notice-next' }, `The ${notice.role} was told and is carrying on. `, details));
+}
+
+/** noticeGb is a memory amount in bytes as a GB figure, without a needless decimal. */
+function noticeGb(bytes: number): string {
+  return `${(bytes / 2 ** 30).toFixed(1).replace(/\.0$/, '')} GB`;
+}
+
+/** noticeTime is the time of day of a notice as HH:MM. */
+function noticeTime(time: number): string {
+  const d = new Date(time);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
 /** tileText is what a tile says of a card: whose work it is, how it stands and how far it is. */
