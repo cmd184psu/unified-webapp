@@ -4,7 +4,7 @@
 
 import { symbolButton } from './bits.js';
 import { h, replace } from './dom.js';
-import { saveComputerMemoryLimit, workApi, type ComputerLimit, type ComputerUse, type ComputerView } from './workapi.js';
+import { workApi, type ComputerLimit, type ComputerUse, type ComputerView } from './workapi.js';
 
 /** Slider is one limit on the page, with the parts of it that change. */
 interface Slider {
@@ -97,7 +97,7 @@ export class LimitsPanel {
     command.wrong.textContent = '';
     const gb = Number(command.input.value);
     try {
-      await saveComputerMemoryLimit(gb);
+      await workApi.saveComputerMemoryLimit(gb);
     } catch (err) {
       command.wrong.textContent = err instanceof Error ? err.message : String(err);
       return;

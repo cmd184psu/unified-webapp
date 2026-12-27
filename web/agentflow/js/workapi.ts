@@ -409,11 +409,6 @@ export interface MemoryLimitNotice {
   command: string;
 }
 
-/** saveComputerMemoryLimit stores the memory limit for one command, in GB. */
-export async function saveComputerMemoryLimit(gb: number): Promise<void> {
-  await apiFetch('/api/computer', { method: 'PUT', body: { memory_per_command_gb: gb }, quiet: true });
-}
-
 export type ProviderProgram = 'grok' | 'codex';
 
 export interface ProviderLogin {
@@ -427,6 +422,10 @@ export interface ProviderLogin {
 export const workApi = {
   computer(): Promise<ComputerView> {
     return apiFetch('/api/computer', { quiet: true });
+  },
+  /** saveComputerMemoryLimit stores the memory limit for one command, in GB. */
+  saveComputerMemoryLimit(gb: number): Promise<void> {
+    return apiFetch('/api/computer', { method: 'PUT', body: { memory_per_command_gb: gb }, quiet: true });
   },
   /** firstView is the view of the build screen that the settings name. */
   async firstView(): Promise<string> {
