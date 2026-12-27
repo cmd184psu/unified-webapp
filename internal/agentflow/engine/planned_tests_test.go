@@ -120,3 +120,21 @@ func TestAScriptIsATestByTheNameOfItsFile(t *testing.T) {
 		}
 	}
 }
+
+func TestAPlannedFileWithoutItsFolderIsFoundAmongTheTaskFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "a", "b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a", "b", "x_test.go"), []byte("func TestThere(t *testing.T) {}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tests := []schema.PlanTest{{File: "x_test.go", Name: "TestThere"}, {File: "x_test.go", Name: "TestNotThere"}}
+	missing, err := missingTests(dir, tests, []string{"a/b/x_test.go", "x_test.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(missing) != 1 || missing[0].Name != "TestNotThere" {
+		t.Fatalf("missing = %+v", missing)
+	}
+}

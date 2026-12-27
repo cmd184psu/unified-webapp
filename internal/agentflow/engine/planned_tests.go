@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/schema"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 	"cmd184psu/unified-webapp/internal/agentflow/verify"
@@ -47,19 +48,60 @@ func nameWithoutFile(name, file string) string {
 	return name
 }
 
-// missingTests are the tests that are not in their file under dir.
-func missingTests(dir string, tests []schema.PlanTest) ([]schema.PlanTest, error) {
+// missingTests are the tests that are not in their file under dir. files are the files of the tasks the tests belong
+// to: a plan may name a test's file without its folder, and then these say where it is.
+func missingTests(dir string, tests []schema.PlanTest, files []string) ([]schema.PlanTest, error) {
 	var out []schema.PlanTest
 	for _, t := range tests {
-		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(t.File)))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		found, err := testIsThere(dir, t, files)
+		if err != nil {
 			return nil, err
 		}
-		if !holdsTest(string(b), t) {
+		if !found {
 			out = append(out, t)
 		}
 	}
 	return out, nil
+}
+
+// testIsThere looks for a test in every place its file may be.
+func testIsThere(dir string, t schema.PlanTest, files []string) (bool, error) {
+	for _, file := range placesOfTest(t.File, files) {
+		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(file)))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if holdsTest(string(b), t) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// placesOfTest are the file as the plan writes it and, for a name without a folder, the task files of that name.
+func placesOfTest(file string, files []string) []string {
+	places := []string{file}
+	if strings.Contains(file, "/") {
+		return places
+	}
+	for _, f := range files {
+		if f != file && path.Base(f) == file {
+			places = append(places, f)
+		}
+	}
+	return places
+}
+
+// filesOfTasks are all the files the tasks name.
+func filesOfTasks(tasks []model.Task) []string {
+	var files []string
+	for _, t := range tasks {
+		files = append(files, t.FilesTouched...)
+	}
+	return files
 }
 
 // holdsTest says whether a test's file holds it. A script that is one test goes by the name of its file. A case inside
@@ -91,7 +133,7 @@ func (e *Engine) addPlannedTestsCheck(ctx context.Context, c *chain, rep *verify
 	if err != nil || len(mine) == 0 {
 		return err
 	}
-	missing, err := missingTests(c.att.Worktree, mine)
+	missing, err := missingTests(c.att.Worktree, mine, c.task.FilesTouched)
 	if err != nil {
 		return err
 	}
@@ -114,7 +156,11 @@ func (e *Engine) missingTestGaps(ctx context.Context, proj store.Project, effort
 	if err != nil {
 		return nil, err
 	}
-	missing, err := missingTests(merged, tests)
+	tasks, err := e.deps.Store.ListTasks(ctx, effort)
+	if err != nil {
+		return nil, err
+	}
+	missing, err := missingTests(merged, tests, filesOfTasks(tasks))
 	if err != nil {
 		return nil, err
 	}
