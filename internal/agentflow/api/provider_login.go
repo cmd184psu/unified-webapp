@@ -143,6 +143,7 @@ func (m *SeatManager) ProviderLoginStart(ctx context.Context, program, home stri
 		return ProviderLogin{State: "failed", Reason: providerReasonNoProgram}, nil
 	}
 	m.providerLoginLaunch(entry, pp, programPath, homeDir, programDir, startWait, life, tick)
+	go m.providerLoginWatchFailure(entry)
 	return m.providerLoginWait(key, entry, pp, root, home, startWait, tick), nil
 }
 
@@ -246,7 +247,8 @@ func (m *SeatManager) providerLoginClear(key string) {
 	}
 }
 
-// providerLoginSetFailed records one of the four exact failure reasons on an entry.
+// providerLoginSetFailed records one of the four exact failure reasons on an entry and stops
+// the program that may still be running for it, so a failed entry never keeps a program alive.
 func (m *SeatManager) providerLoginSetFailed(entry *providerSignIn, reason string) {
 	m.providerMu.Lock()
 	if entry.state == "failed" {
@@ -257,22 +259,8 @@ func (m *SeatManager) providerLoginSetFailed(entry *providerSignIn, reason strin
 	entry.reason = reason
 	entry.url = ""
 	entry.code = ""
-	m.providerMu.Unlock()
-}
-
-// providerLoginFail stops the running program and marks its entry failed.
-func (m *SeatManager) providerLoginFail(w *providerLoginWatch, reason string) {
-	m.providerMu.Lock()
-	if w.entry.state == "failed" {
-		m.providerMu.Unlock()
-		return
-	}
-	w.entry.state = "failed"
-	w.entry.reason = reason
-	w.entry.url = ""
-	w.entry.code = ""
-	cancel := w.cancel
-	done := w.done
+	cancel := entry.cancel
+	done := entry.done
 	m.providerMu.Unlock()
 	if cancel != nil {
 		providerLoginStop(cancel, done)
@@ -323,19 +311,7 @@ func (m *SeatManager) providerLoginWait(key string, entry *providerSignIn, pp pr
 			return ProviderLogin{State: "failed", Reason: providerReasonNoAddress}
 		}
 		if time.Now().After(deadline) {
-			m.providerMu.Lock()
-			if entry.state != "failed" {
-				entry.state = "failed"
-				entry.reason = providerReasonNoAddress
-				entry.url = ""
-				entry.code = ""
-			}
-			cancel := entry.cancel
-			done := entry.done
-			m.providerMu.Unlock()
-			if cancel != nil {
-				providerLoginStop(cancel, done)
-			}
+			m.providerLoginSetFailed(entry, providerReasonNoAddress)
 			continue
 		}
 		time.Sleep(tick)
@@ -377,6 +353,33 @@ func (m *SeatManager) providerLoginLaunch(entry *providerSignIn, pp providerProg
 		tick:      tick,
 	}
 	go m.providerLoginMonitor(watch, buf)
+}
+
+// providerLoginWatchFailure watches one entry and stops its program once it has failed or exited.
+func (m *SeatManager) providerLoginWatchFailure(entry *providerSignIn) {
+	for {
+		m.providerMu.Lock()
+		state := entry.state
+		exitErr := entry.exitErr
+		cancel := entry.cancel
+		done := entry.done
+		key := providerLoginKey(entry.program, entry.home)
+		tracked := m.providerSignIns[key] == entry
+		m.providerMu.Unlock()
+		if !tracked {
+			return
+		}
+		if state == "failed" || exitErr != nil {
+			if cancel != nil {
+				providerLoginStop(cancel, done)
+			}
+			return
+		}
+		select {
+		case <-done:
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 // providerLoginRun runs the sign-in program to its end and records the exit.
@@ -437,7 +440,7 @@ func (m *SeatManager) providerLoginStep(w *providerLoginWatch, text string) bool
 func (m *SeatManager) providerLoginStepStarting(w *providerLoginWatch, text string, exited bool) bool {
 	addr, invalid := providerLoginFindAddress(text, w.program.host)
 	if invalid {
-		m.providerLoginFail(w, providerReasonNoAddress)
+		m.providerLoginSetFailed(w.entry, providerReasonNoAddress)
 		return true
 	}
 	if addr != "" {
@@ -458,7 +461,7 @@ func (m *SeatManager) providerLoginStepStarting(w *providerLoginWatch, text stri
 		return m.providerLoginFinishExit(w)
 	}
 	if !time.Now().Before(w.startedAt.Add(w.startWait)) {
-		m.providerLoginFail(w, providerReasonNoAddress)
+		m.providerLoginSetFailed(w.entry, providerReasonNoAddress)
 		return true
 	}
 	return false
@@ -475,7 +478,7 @@ func (m *SeatManager) providerLoginStepWaiting(w *providerLoginWatch, exited boo
 		return true
 	}
 	if !time.Now().Before(w.startedAt.Add(w.life)) {
-		m.providerLoginFail(w, providerReasonRanOut)
+		m.providerLoginSetFailed(w.entry, providerReasonRanOut)
 		return true
 	}
 	return false

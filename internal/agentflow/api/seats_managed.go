@@ -675,6 +675,8 @@ func (m *SeatManager) Start(ctx context.Context, args ...interface{}) (ManagedSe
 		got = s
 	}
 	if err := m.startSession(ctx, got, mx); err != nil {
+		// Stop a session that startSession may have launched before it failed.
+		_ = mx.Kill(ctx, got.Session)
 		// Do not leave the seat marked running when its session cannot be created.
 		s.DesiredState = "stopped"
 		_ = m.Store.UpdateSeat(ctx, m.actor(), s)
