@@ -28,17 +28,21 @@ var testProcessMemory = computer.ProcessTreeMemory
 // real program.
 const overLimitPID = 1 << 30
 
+// overLimitProcessMemory reports 3 GB for overLimitPID and measures every
+// other pid as usual.
+func overLimitProcessMemory(pid int) uint64 {
+	if pid == overLimitPID {
+		return 3 << 30
+	}
+	return computer.ProcessTreeMemory(pid)
+}
+
 // TestSavedMemoryLimitApplies checks requirement 3.3: the owner saves a new
 // per-command memory limit, and the watcher uses it without a restart.
 func TestSavedMemoryLimitApplies(t *testing.T) {
 	old := testProcessMemory
-	testProcessMemory = func(pid int) uint64 {
-		if pid == overLimitPID {
-			return 3 << 30
-		}
-		return old(pid)
-	}
-	defer func() { testProcessMemory = old }()
+	testProcessMemory = overLimitProcessMemory
+	defer restoreTestProcessMemory(old)
 
 	e, path, _ := newComputerConfigEnv(t)
 	e.api.deps.ConfigPath = path
@@ -118,6 +122,11 @@ func testComputerConfigUnwritableDirectory(t *testing.T) {
 	if len(entries) != 1 || entries[0].Name() != "unified-webapp.json" {
 		t.Errorf("config directory entries = %v, want only the config file", entries)
 	}
+}
+
+// restoreTestProcessMemory puts back the memory measurement the test replaced.
+func restoreTestProcessMemory(old func(pid int) uint64) {
+	testProcessMemory = old
 }
 
 // restoreComputerMode sets a file or directory back to its normal mode.
