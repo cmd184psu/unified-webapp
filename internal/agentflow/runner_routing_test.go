@@ -12,7 +12,7 @@ import (
 // called through the direct chat-completions runner and never reaches the
 // opencode adapter; every type without its own runner still does.
 func TestOpenAICompatibleBackendsBypassOpencode(t *testing.T) {
-	mux, ok := newRunner(nil, nil, &seats{}, nil).(*runner.Mux)
+	mux, ok := newRunner(nil, nil, &seats{}, nil, nil).(*runner.Mux)
 	if !ok {
 		t.Fatal("newRunner does not return a Mux")
 	}
