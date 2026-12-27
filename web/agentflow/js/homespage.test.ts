@@ -102,12 +102,14 @@ test('the Seats page shows an Open link with the live address in a new tab, and 
     const page = new SeatsPage();
     page.mount(asEl(host));
     for (let n = 0; n < 8; n++) await flush();
+    const programSections = findAll(host, (e) => e.className === 'provider-accounts-section');
+    eq(programSections.map((s) => s.getAttribute('data-program')), ['grok', 'codex', 'opencode'], 'account sections');
     const openLinks = () => findAll(host, (e) => e.tagName === 'A' && e.getAttribute('data-role') === 'open');
     eq(openLinks().length, 0, 'no Open link before the section is shown');
     observer.cb?.([{ isIntersecting: true }]);
     for (let n = 0; n < 12; n++) await flush();
     const links = openLinks();
-    eq(links.length, 8, 'one Open link for every line with an address');
+    eq(links.length, 12, 'one Open link for every line with an address');
     for (const a of links) {
       eq(a.getAttribute('href'), 'https://login.example/auth', 'Open href');
       eq(a.getAttribute('target'), '_blank', 'Open uses a new tab');

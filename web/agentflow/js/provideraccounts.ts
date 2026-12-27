@@ -11,6 +11,7 @@ export const providerAccountsPollMs = 2000;
 export const providerAccountsRetryMs = 10_000;
 export const providerAccountsMaxTries = 5;
 export const providerAccountsStartWaitMs = 20_000;
+const providerOpenCodeNote = 'works without an account at a smaller allowance';
 
 export interface ProviderAccountsDeps {
   nodes: string[]; // this node first, then paired nodes
@@ -159,7 +160,7 @@ export class ProviderAccounts {
   }
 
   private buildSections(): void {
-    const programs: Array<[ProviderProgram, string]> = [['grok', 'Grok accounts'], ['codex', 'Codex accounts']];
+    const programs: Array<[ProviderProgram, string]> = [['grok', 'Grok accounts'], ['codex', 'Codex accounts'], ['opencode', 'OpenCode accounts']];
     for (const [program, title] of programs) {
       const section = h('section', { class: 'provider-accounts-section', attrs: { 'data-program': program } },
         h('h3', { class: 'ui-column-title', text: title }));
@@ -191,7 +192,7 @@ export class ProviderAccounts {
 
     let codeEl: HTMLElement | null = null;
     let codeBox: HTMLElement | null = null;
-    if (program === 'codex') {
+    if (program === 'codex' || program === 'opencode') {
       codeEl = h('span', { class: 'provider-code', attrs: { 'data-role': 'code' } });
       const copyCode = this.actionButton('copy', 'Copy the code', 'copy-code', program, home, node);
       codeBox = h('span', { class: 'provider-code-box', attrs: { hidden: '' } }, codeEl, copyCode);
@@ -433,7 +434,7 @@ export class ProviderAccounts {
   private statusText(line: ProviderLine): string {
     switch (line.status) {
       case 'starting': return 'starting';
-      case 'waiting': return 'waiting';
+      case 'waiting': return line.program === 'opencode' ? providerOpenCodeNote : 'waiting';
       case 'signed_in': {
         const expected = this.expected[line.home] ?? '';
         if (expected && line.email.toLowerCase() !== expected.toLowerCase()) {
@@ -443,7 +444,7 @@ export class ProviderAccounts {
       }
       case 'failed': return `failed: ${line.reason}`;
       case 'not_answering': return 'not answering';
-      default: return '';
+      default: return line.program === 'opencode' ? providerOpenCodeNote : '';
     }
   }
 
