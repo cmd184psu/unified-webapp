@@ -55,11 +55,13 @@ const (
 	providerReasonNoAddress = "no address printed"
 	providerReasonExited    = "program exited with an error"
 	providerReasonRanOut    = "ran out after 15 minutes"
+
+	providerLoginAuthTimeout = 5 * time.Second
 )
 
 var providerHomes = []string{"home-1", "home-2", "home-3", "home-4"}
 
-// providerProgramTable says how a provider's sign-in runs. Only grok and codex have one.
+// providerProgramTable says how a provider's sign-in runs. Only grok, codex and opencode have one.
 func providerProgramTable(program string) (providerProgram, bool) {
 	switch program {
 	case "grok":
@@ -79,11 +81,19 @@ func providerProgramTable(program string) (providerProgram, bool) {
 			argv:      []string{"login", "--device-auth"},
 			showsCode: true,
 		}, true
+	case "opencode":
+		return providerProgram{
+			name:      "opencode",
+			dir:       ".local/share/opencode",
+			host:      "opencode.ai",
+			argv:      []string{"--standalone", "auth", "login", "opencode", "--method", "device"},
+			showsCode: true,
+		}, true
 	}
 	return providerProgram{}, false
 }
 
-// providerLoginValidate accepts only the grok and codex programs and the home-1 to home-4 homes.
+// providerLoginValidate accepts only the grok, codex and opencode programs and the home-1 to home-4 homes.
 func providerLoginValidate(program, home string) (providerProgram, error) {
 	pp, ok := providerProgramTable(program)
 	if !ok {
@@ -495,19 +505,38 @@ func (m *SeatManager) providerLoginFinishExit(w *providerLoginWatch) bool {
 }
 
 // providerLoginEnv builds the program environment: the caller's environment without any HOME
-// or provider home variable, plus this home's HOME and provider home.
+// or provider home variable, plus this home's HOME and provider home. The opencode program has
+// no provider home: it finds its folders through the XDG variables under this home instead.
 func providerLoginEnv(pp providerProgram, homeDir, programDir string) []string {
+	keep := []string{"HOME=" + homeDir}
+	if pp.name == "opencode" {
+		keep = append(keep,
+			"XDG_DATA_HOME="+filepath.Join(homeDir, ".local", "share"),
+			"XDG_CONFIG_HOME="+filepath.Join(homeDir, ".config"),
+			"XDG_STATE_HOME="+filepath.Join(homeDir, ".local", "state"),
+			"XDG_CACHE_HOME="+filepath.Join(homeDir, ".cache"),
+		)
+	} else {
+		keep = append(keep, pp.env+"="+programDir)
+	}
 	base := os.Environ()
-	env := make([]string, 0, len(base)+2)
+	env := make([]string, 0, len(base)+len(keep))
 	for _, kv := range base {
 		name, _, _ := strings.Cut(kv, "=")
-		if name == "HOME" || name == "GROK_HOME" || name == "CODEX_HOME" {
+		if providerLoginEnvDropped(pp, name) {
 			continue
 		}
 		env = append(env, kv)
 	}
-	env = append(env, "HOME="+homeDir, pp.env+"="+programDir)
-	return env
+	return append(env, keep...)
+}
+
+// providerLoginEnvDropped reports whether an inherited variable is left out of the program environment.
+func providerLoginEnvDropped(pp providerProgram, name string) bool {
+	if name == "HOME" || name == "GROK_HOME" || name == "CODEX_HOME" {
+		return true
+	}
+	return pp.name == "opencode" && strings.HasPrefix(name, "XDG_")
 }
 
 // providerLoginEmail reads the signed-in email for the program from its auth.json.
@@ -525,8 +554,83 @@ func (m *SeatManager) providerLoginEmail(pp providerProgram, root, home string) 
 	return providerLoginGrokEmail(path)
 }
 
-// providerLoginOpenCodeEmail reads the signed-in account for the opencode program.
+// providerLoginOpenCodeEmail asks `opencode auth list` as whom the home is signed in.
+// Any error, non-zero exit or timeout means not signed in, and the output never leaves this function.
 func (m *SeatManager) providerLoginOpenCodeEmail(root, home string) (string, bool) {
+	pp, ok := providerProgramTable("opencode")
+	if !ok || root == "" || home == "" {
+		return "", false
+	}
+	programPath, err := m.findLoginProgram("opencode")
+	if err != nil {
+		return "", false
+	}
+	homeDir := filepath.Join(root, home)
+	ctx, cancel := context.WithTimeout(context.Background(), providerLoginAuthTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, programPath, "auth", "list")
+	cmd.Stdin = nil
+	cmd.Env = providerLoginEnv(pp, homeDir, filepath.Join(homeDir, pp.dir))
+	out := &providerLoginBuffer{}
+	cmd.Stdout = out
+	if err := cmd.Run(); err != nil {
+		return "", false
+	}
+	return providerLoginOpenCodeName(out.String())
+}
+
+// providerLoginOpenCodeName returns the opencode integration name from `opencode auth list`:
+// the connection label or the name of the matching JSON entry, else the first token of the
+// first text line that names opencode.
+func providerLoginOpenCodeName(output string) (string, bool) {
+	var list []providerLoginOpenCodeEntry
+	if json.Unmarshal([]byte(output), &list) == nil {
+		return providerLoginOpenCodeEntryName(list)
+	}
+	for _, line := range strings.Split(output, "\n") {
+		if !strings.Contains(strings.ToLower(line), "opencode") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 0 || strings.Contains(fields[0], "://") {
+			continue // an address is never an account name
+		}
+		return fields[0], true
+	}
+	return "", false
+}
+
+// providerLoginOpenCodeEntry is one integration of the `opencode auth list` JSON.
+type providerLoginOpenCodeEntry struct {
+	ID          string                            `json:"id"`
+	Name        string                            `json:"name"`
+	Connections []providerLoginOpenCodeConnection `json:"connections"`
+}
+
+// providerLoginOpenCodeConnection is one account of an integration.
+type providerLoginOpenCodeConnection struct {
+	Label string `json:"label"`
+}
+
+// providerLoginOpenCodeEntryName returns the label of the opencode entry's first connection
+// that has one, else its name.
+func providerLoginOpenCodeEntryName(list []providerLoginOpenCodeEntry) (string, bool) {
+	for _, entry := range list {
+		id := strings.ToLower(entry.ID)
+		name := strings.ToLower(entry.Name)
+		if id != "opencode" && name != "opencode" {
+			continue
+		}
+		for _, conn := range entry.Connections {
+			if conn.Label != "" {
+				return conn.Label, true
+			}
+		}
+		if entry.Name != "" {
+			return entry.Name, true
+		}
+		return "", false
+	}
 	return "", false
 }
 
