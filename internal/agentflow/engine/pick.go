@@ -421,8 +421,10 @@ func (v *view) otherOpenSolarCount(home, excludeBackend string) int {
 		}
 		banner := store.BannerModelName(v.seatBanner[backend])
 		st := v.seatState[backend]
-		if banner != "" && !st.Reclaim && !pickSeatSelfRefused(banner, st, now) && store.IsSolarModel(banner) {
-			n++
+		if banner != "" && !st.Reclaim && !pickSeatSelfRefused(banner, st, now) {
+			if store.IsSolarModel(banner) {
+				n++
+			}
 			continue
 		}
 		if store.IsSolarModel(v.openSeatModel[backend]) {
