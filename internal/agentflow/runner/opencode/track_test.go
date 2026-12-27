@@ -151,6 +151,24 @@ func TestRunTracksStartedCommandAndKillsItsGroupOnMemoryStop(t *testing.T) {
 	waitProcessGone(t, child)
 }
 
+// commandAfterDeadline waits until ctx ends before it builds the command, so
+// Start fails with the context's deadline error.
+func commandAfterDeadline(ctx context.Context, _ runner.Request, argv, _ []string) (*exec.Cmd, error) {
+	<-ctx.Done()
+	return exec.CommandContext(ctx, argv[0], argv[1:]...), nil
+}
+
+func TestRunReportsDeadlineBeforeStartAsTimeout(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, "", 0, "")
+	a := h.adapter()
+	a.Command = commandAfterDeadline
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := a.Run(ctx, h.request([]byte("p")))
+	wantClass(t, err, runner.ErrTimeout)
+}
+
 func TestRunDoesNotTrackCommandThatFailedToStart(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "", 0, "")

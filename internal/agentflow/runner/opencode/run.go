@@ -280,6 +280,15 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 		cmd.Cancel = sync.OnceValue(cmd.Cancel)
 	}
 	if err := cmd.Start(); err != nil {
+		// A deadline or cancel that lands before the process starts fails Start
+		// with the context error; report it like the post-wait classification.
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			res.ErrClass = runner.ErrTimeout
+			return res, &runner.Error{Class: runner.ErrTimeout, Msg: "deadline exceeded", Cause: ctx.Err()}
+		}
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
 		return res, &runner.Error{Class: runner.ErrCrash, Msg: "start: " + err.Error(), Cause: err}
 	}
 	// Track only the process this run started; commands AF did not start are
