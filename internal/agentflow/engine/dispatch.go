@@ -546,9 +546,6 @@ func (e *Engine) submitWork(ctx context.Context, v *view, ef model.Effort, hash 
 			v.openSeatModel = map[string]string{}
 		}
 		v.openSeatModel[pk.Backend] = pk.Model
-		if err := s.SetSeatLastModel(ctx, pk.Backend, pk.Model); err != nil {
-			return fmt.Errorf("record last model of seat %s: %w", pk.Backend, err)
-		}
 	}
 	if t.WaitingReason != "" {
 		return s.SetWaitingReason(ctx, t.ID, "")
