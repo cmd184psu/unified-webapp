@@ -83,6 +83,10 @@ func newEnv(t *testing.T, opt envOpt) *env {
 		Git:   engGit,
 		Seats: opt.seats,
 		Store: e.st, Host: e.tm, Runner: e.fake, DataDir: e.dataDir, TestWidthZero: opt.widthZero,
+		// The limit comes from the config file the API saves to, so a saved
+		// value applies without a restart; the engine measures with the test probe.
+		MemoryPerCommand: func() int { return e.api.memoryPerCommandGB() },
+		ProcessMemory:    testProcessMemory,
 		// The start gate is tested on its own; a busy laptop must not decide these.
 		LoadGate: func(context.Context) bool { return true },
 		SeatsElsewhere: func(ctx context.Context) map[string]string {
