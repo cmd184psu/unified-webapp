@@ -66,6 +66,9 @@ type HomesView struct {
 	Terminals []HomeSeat `json:"terminals"`
 	// Checks are what the computers test now, those of the other nodes included.
 	Checks []NodeCheck `json:"checks"`
+	// Nodes are the names of the nodes whose provider sign-in lines the page shows: this one first,
+	// then each enabled paired node.
+	Nodes []string `json:"nodes,omitempty"`
 }
 
 // NodeCheck is a check that runs on a node.
@@ -90,6 +93,9 @@ func (a *API) getHomes(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		view.Providers, err = a.providers(r.Context())
+	}
+	if err == nil {
+		view.Nodes, err = a.providerLoginNodes(r.Context())
 	}
 	if err != nil {
 		writeErr(w, err)

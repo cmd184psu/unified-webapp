@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -41,6 +42,17 @@ type SeatManager struct {
 	// func(string) (string, error), func(context.Context, string) (string, error),
 	// func(string) string, or func(context.Context, string) string.
 	PeerKeyFunc any
+
+	// FindLoginProgram finds the program for a provider sign-in. Nil uses the default lookup.
+	FindLoginProgram func(program string) (string, error)
+	// LoginStartWait is how long a start waits for the address. 0 means 15 s.
+	LoginStartWait time.Duration
+	// LoginLife is how long a sign-in may run. 0 means 15 minutes.
+	LoginLife time.Duration
+	// LoginTick is how often a sign-in checks for changes. 0 means 500 ms.
+	LoginTick       time.Duration
+	providerMu      sync.Mutex                 // protects providerSignIns and every field of each entry
+	providerSignIns map[string]*providerSignIn // key program + "/" + home
 }
 
 type ManagedSeat struct {
@@ -663,6 +675,8 @@ func (m *SeatManager) Start(ctx context.Context, args ...interface{}) (ManagedSe
 		got = s
 	}
 	if err := m.startSession(ctx, got, mx); err != nil {
+		// Stop a session that startSession may have launched before it failed.
+		_ = mx.Kill(ctx, got.Session)
 		// Do not leave the seat marked running when its session cannot be created.
 		s.DesiredState = "stopped"
 		_ = m.Store.UpdateSeat(ctx, m.actor(), s)
@@ -943,6 +957,61 @@ func (m *SeatManager) profileFromSettings(set store.Settings, name string) seat.
 	var p seat.Profile
 	_ = json.Unmarshal(r, &p)
 	return p
+}
+
+func (m *SeatManager) findLoginProgram(program string) (string, error) {
+	if m.FindLoginProgram != nil {
+		return m.FindLoginProgram(program)
+	}
+	home, homeErr := os.UserHomeDir()
+	if homeErr != nil {
+		home = ""
+	}
+	var candidates []string
+	switch program {
+	case "grok":
+		if p, err := exec.LookPath("grok"); err == nil {
+			return p, nil
+		}
+		if home != "" {
+			candidates = []string{filepath.Join(home, ".grok", "bin", "grok")}
+		}
+	case "codex":
+		if home != "" {
+			candidates = []string{
+				filepath.Join(home, ".local", "bin", "codex"),
+				filepath.Join(home, ".npm-global", "bin", "codex"),
+			}
+		}
+		candidates = append(candidates, "/opt/homebrew/bin/codex")
+	}
+	for _, p := range candidates {
+		if _, err := os.Stat(p); err == nil {
+			return p, nil
+		}
+	}
+	if program == "codex" {
+		if p, err := exec.LookPath("codex"); err == nil {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("login program %s: %w", program, exec.ErrNotFound)
+}
+
+func (m *SeatManager) loginTiming() (startWait, life, tick time.Duration) {
+	startWait = m.LoginStartWait
+	if startWait == 0 {
+		startWait = providerLoginStartWait
+	}
+	life = m.LoginLife
+	if life == 0 {
+		life = providerLoginLife
+	}
+	tick = m.LoginTick
+	if tick == 0 {
+		tick = providerLoginTick
+	}
+	return startWait, life, tick
 }
 
 func (m *SeatManager) Reconcile(ctx context.Context, args ...interface{}) error {
