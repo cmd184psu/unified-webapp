@@ -3,11 +3,14 @@ package seat
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 // dailyLimitText is what Freebuff says when the account has used its free-model requests for the day.
@@ -21,23 +24,123 @@ type seatRefusal struct {
 
 // detectRefusal reads a refusal from Freebuff's own box or input area on the screen.
 func detectRefusal(prof Profile, screen string) (seatRefusal, bool) {
+	if halted(prof, screen) != "" || inUseHalt(prof, screen) {
+		return seatRefusal{}, false
+	}
+	if line := usedUpText(prof, screen); line != "" {
+		return seatRefusal{Kind: store.RefusalHours, Said: line}, true
+	}
+	if line := freebuffMatchLine(prof, screen, dailyLimitText); line != "" {
+		return seatRefusal{Kind: store.RefusalDailyLimit, Said: line}, true
+	}
+	if line := freebuffMatchLine(prof, screen, "reached the daily limit on free-model requests"); line != "" {
+		return seatRefusal{Kind: store.RefusalDailyLimit, Said: line}, true
+	}
 	return seatRefusal{}, false
+}
+
+// usedupAboutReset matches "resets in about N hours" or "resets in about N minutes".
+var usedupAboutResetRe = regexp.MustCompile(`resets in about (\d+)\s*(hours?|minutes?)`)
+
+// usedupResetTime parses the time a daily refusal names on screen ("resets in about N hours" or minutes).
+func usedupResetTime(screen string, now time.Time) (time.Time, bool) {
+	m := usedupAboutResetRe.FindStringSubmatch(strings.ToLower(screen))
+	if m == nil {
+		return time.Time{}, false
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil || n <= 0 {
+		return time.Time{}, false
+	}
+	if strings.HasPrefix(m[2], "h") {
+		return now.Add(time.Duration(n) * time.Hour), true
+	}
+	return now.Add(time.Duration(n) * time.Minute), true
 }
 
 // refusalResetTime returns when the refusal's limit is over: the time its screen names, the model
 // menu's reset time, or one hour from now when neither shows a time.
 func refusalResetTime(ctx context.Context, m mux.Multiplexer, session string, prof Profile, screen string, ref seatRefusal, now time.Time) time.Time {
-	return time.Time{}
+	if at, ok := resetTime(screen, now); ok {
+		return at
+	}
+	if ref.Kind == store.RefusalHours {
+		if at, ok := hoursReset(ctx, m, session, prof, now); ok {
+			return at
+		}
+	}
+	if at, ok := usedupResetTime(screen, now); ok {
+		return at
+	}
+	return now.Add(time.Hour)
 }
 
-// refusalSeatModel returns the model the seat shows on its banner, or "".
+// refusalSeatModel returns the model the seat shows on its banner, or the best known name for it.
 func (a *Adapter) refusalSeatModel(ctx context.Context, req runner.Request, screen string) string {
-	return ""
+	if mdl := store.BannerModelName(ModelBanner(screen)); mdl != "" {
+		return mdl
+	}
+	if strings.TrimSpace(req.SeatModel) != "" {
+		return req.SeatModel
+	}
+	if a.Store != nil {
+		var found string
+		if stages, err := a.Store.OpenStages(ctx); err == nil {
+			for _, st := range stages {
+				if strings.TrimSpace(st.Backend) != strings.TrimSpace(req.Backend.Name) {
+					continue
+				}
+				if strings.TrimSpace(st.Model) == "" {
+					continue
+				}
+				if req.Job.Stage != 0 && st.ID == req.Job.Stage {
+					return st.Model
+				}
+				if found == "" {
+					found = st.Model
+				}
+			}
+		}
+		if found != "" {
+			return found
+		}
+	}
+	if store.IsApprovedSeatModel(req.Model) {
+		return req.Model
+	}
+	if a.Store != nil && strings.TrimSpace(req.Backend.Name) != "" {
+		if state, err := a.Store.GetSeatModelState(ctx, req.Backend.Name); err == nil && strings.TrimSpace(state.Model) != "" {
+			return state.Model
+		}
+	}
+	return strings.TrimSpace(req.Family)
 }
 
 // handleRefusal rests the seat until the refusal is over and gives the job back to the queue.
 func (a *Adapter) handleRefusal(ctx context.Context, m mux.Multiplexer, req runner.Request, st queueState, prof Profile, screen string, ref seatRefusal) (runner.Result, error) {
-	return runner.Result{}, nil
+	var err error
+	if asksForAChoice(prof, screen) {
+		err = backToPrompt(ctx, m, st.Session, prof)
+	} else {
+		err = clearMessage(ctx, m, st.Session, prof, screen)
+	}
+	if err != nil {
+		traceNote(m, "back to the prompt: "+err.Error())
+	}
+	now := a.now()
+	until := refusalResetTime(ctx, m, st.Session, prof, screen, ref, now)
+	home := a.seatHome(ctx, req, prof)
+	recorded := store.RefusedRecordModel(a.refusalSeatModel(ctx, req, screen), ref.Kind)
+	if a.Store != nil && recorded != "" {
+		_ = a.Store.NoteHomeUsedUp(ctx, home, recorded, until.UnixMilli(), ref.Kind, now)
+		_ = a.Store.NoteSeatRefused(ctx, req.Backend.Name, recorded, until.UnixMilli())
+	}
+	st.Cancelled = true
+	_ = writeQueueState(req.StageDir, st)
+	if a.Board != nil {
+		a.Board.Clear(req.Job.Stage)
+	}
+	return runner.Result{Incomplete: true}, &runner.Error{Class: runner.ErrSeatBusy, Msg: fmt.Sprintf("%s: %s It resets %s", st.Session, ref.Said, until.UTC().Format(time.RFC3339))}
 }
 
 // defaultUsedUpTexts is what a profile without UsedUpTexts treats as "the account has too little left for the model".
@@ -49,8 +152,7 @@ const keyClearMessage = "C-c"
 // maxKeysToPrompt is how many keys are pressed at most to get back to an empty prompt.
 const maxKeysToPrompt = 6
 
-// usedUpText is the line on which the program says that the account has too little left to start, or "". Only the
-// bottom of the screen counts, since the chat above may hold any words.
+// usedUpText is the line on which the program says that the account has too little left to start, or "".
 func usedUpText(prof Profile, screen string) string {
 	if halted(prof, screen) != "" || inUseHalt(prof, screen) {
 		return ""
@@ -59,11 +161,12 @@ func usedUpText(prof Profile, screen string) string {
 	if len(texts) == 0 {
 		texts = defaultUsedUpTexts
 	}
-	for _, line := range strings.Split(lastLines(screen, 12), "\n") {
-		for _, text := range texts {
-			if text != "" && strings.Contains(line, text) {
-				return strings.Trim(line, " │|")
-			}
+	for _, text := range texts {
+		if text == "" {
+			continue
+		}
+		if line := freebuffMatchLine(prof, screen, text); line != "" {
+			return strings.Trim(line, " │|")
 		}
 	}
 	return ""
