@@ -8,24 +8,15 @@ import (
 	"fmt"
 	"syscall"
 	"time"
+
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
 )
 
 // defaultMemoryPerCommandGB is the memory one command and its programs may use when no limit is set.
 const defaultMemoryPerCommandGB = 6
 
 // TrackedCommand is one command the seat runs that AF watches for memory use.
-type TrackedCommand struct {
-	PID     int                     `json:"pid"`
-	Kind    string                  `json:"kind"`
-	Project string                  `json:"project"`
-	Task    string                  `json:"task"`
-	Role    string                  `json:"role"`
-	Command string                  `json:"command"`
-	Build   string                  `json:"build"`
-	Started time.Time               `json:"started"`
-	Place   any                     `json:"-"`
-	Cancel  context.CancelCauseFunc `json:"-"`
-}
+type TrackedCommand = runner.TrackedCommand
 
 // MemoryStopped is the error a command gets when it goes over the limit.
 type MemoryStopped struct {
