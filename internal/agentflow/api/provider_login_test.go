@@ -28,7 +28,7 @@ func newProviderLoginManager(t *testing.T) (*SeatManager, string) {
 	if err := st.UpdateSettings(context.Background(), "t", map[string]string{"seat_mux": "termsvc:" + root + "/termd.sock"}); err != nil {
 		t.Fatal(err)
 	}
-	sm := &SeatManager{Store: st, LoginStartWait: 2 * time.Second, LoginLife: 10 * time.Second, LoginTick: 20 * time.Millisecond}
+	sm := &SeatManager{Store: st, LoginStartWait: providerLoginStartWait, LoginLife: 10 * time.Second, LoginTick: 20 * time.Millisecond}
 	return sm, filepath.Join(root, "homes")
 }
 
@@ -1025,7 +1025,6 @@ func TestProviderLoginAnswersContainNoToken(t *testing.T) {
 	}
 	assertNoSecrets("waiting codex poll", poll)
 }
-
 
 var (
 	opencodeAddress       = "https://opencode.ai/device"
