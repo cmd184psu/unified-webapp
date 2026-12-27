@@ -16,9 +16,12 @@ import (
 // checkRoom is the room for checks on this computer: as many run at once as the owner allows (verify_slots). Checks
 // that other nodes run take none of it, and those this computer runs for other nodes have a limit of their own.
 type checkRoom struct {
-	e       *Engine
-	mu      sync.Mutex
-	running map[*checkPlace]RunningCheck
+	e         *Engine
+	mu        sync.Mutex
+	running   map[*checkPlace]RunningCheck
+	tracked   map[int]TrackedCommand
+	notices   []MemoryLimitNotice
+	limitHits map[string]int
 }
 
 // RunningCheck is a check that this computer runs now.
