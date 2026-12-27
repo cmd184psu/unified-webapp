@@ -16,6 +16,7 @@ func (a *API) registerSettings(mux muxer) {
 	mux.HandleFunc("GET /api/settings", a.getSettings)
 	mux.HandleFunc("GET /api/settings/all", a.getSettingsList)
 	mux.HandleFunc("GET /api/computer", a.getComputer)
+	mux.HandleFunc("PUT /api/computer", a.putComputer)
 	mux.HandleFunc("PUT /api/settings", a.putSettings)
 	mux.HandleFunc("GET /api/opencode/version", a.getOpencodeVersion)
 }
