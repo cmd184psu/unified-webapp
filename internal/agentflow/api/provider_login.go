@@ -143,6 +143,7 @@ func (m *SeatManager) ProviderLoginStart(ctx context.Context, program, home stri
 		return ProviderLogin{State: "failed", Reason: providerReasonNoProgram}, nil
 	}
 	m.providerLoginLaunch(entry, pp, programPath, homeDir, programDir, startWait, life, tick)
+	go m.providerLoginWatchFailure(entry)
 	return m.providerLoginWait(key, entry, pp, root, home, startWait, tick), nil
 }
 
@@ -352,6 +353,33 @@ func (m *SeatManager) providerLoginLaunch(entry *providerSignIn, pp providerProg
 		tick:      tick,
 	}
 	go m.providerLoginMonitor(watch, buf)
+}
+
+// providerLoginWatchFailure watches one entry and stops its program once it has failed or exited.
+func (m *SeatManager) providerLoginWatchFailure(entry *providerSignIn) {
+	for {
+		m.providerMu.Lock()
+		state := entry.state
+		exitErr := entry.exitErr
+		cancel := entry.cancel
+		done := entry.done
+		key := providerLoginKey(entry.program, entry.home)
+		tracked := m.providerSignIns[key] == entry
+		m.providerMu.Unlock()
+		if !tracked {
+			return
+		}
+		if state == "failed" || exitErr != nil {
+			if cancel != nil {
+				providerLoginStop(cancel, done)
+			}
+			return
+		}
+		select {
+		case <-done:
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 // providerLoginRun runs the sign-in program to its end and records the exit.
