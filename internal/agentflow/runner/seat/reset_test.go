@@ -157,13 +157,18 @@ func TestResetToIdleWaitsForTheSeatToActOnTheReset(t *testing.T) {
 func TestRetryIgnoresScrollback(t *testing.T) {
 	prof := Freebuff()
 	scrollback := append([]string{"This session was released. Enter: retry"}, programTestFiller(20)...)
-	ignored := programTestScreen(scrollback, []string{"Enter a coding task"})
-	if retryShown(prof, ignored) {
-		t.Fatal("retry words in scrollback were detected as a retry prompt")
+	cases := []struct {
+		name   string
+		screen string
+		want   bool
+	}{
+		{"scrollback", programTestScreen(scrollback, []string{"Enter a coding task"}), false},
+		{"real message", programTestScreen(programTestFiller(20), []string{"This session was released. Enter: retry", "Enter a coding task"}), true},
 	}
-	real := programTestScreen(programTestFiller(20), []string{"This session was released. Enter: retry", "Enter a coding task"})
-	if !retryShown(prof, real) {
-		t.Fatal("a real retry prompt at the bottom was not detected")
+	for _, tc := range cases {
+		if got := retryShown(prof, tc.screen); got != tc.want {
+			t.Fatalf("%s: retryShown = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 
