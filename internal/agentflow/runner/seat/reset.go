@@ -153,7 +153,7 @@ var resetSettle = 1200 * time.Millisecond
 
 // sessionEnded reports whether Freebuff itself shows that the seat's session ended.
 func sessionEnded(prof Profile, screen string) bool {
-	return false
+	return endedCount(prof, screen) > 0
 }
 
 // maxEndedRestarts is how many times one stage goes on after an ended session before the seat is blocked.
@@ -172,7 +172,7 @@ func endedCount(prof Profile, screen string) int {
 	n := 0
 	for _, line := range normalizedLines(screen) {
 		for _, text := range texts {
-			if text != "" && lineContains([]string{line}, normalizeScreen(text)) {
+			if text != "" && freebuffBox(prof, screen, text) && lineContains([]string{line}, normalizeScreen(text)) {
 				n++
 				break
 			}
@@ -218,7 +218,7 @@ func retryShown(prof Profile, screen string) bool {
 		texts = defaultRetryTexts
 	}
 	for _, t := range texts {
-		if t != "" && strings.Contains(screen, t) {
+		if t != "" && freebuffBox(prof, screen, t) {
 			return true
 		}
 	}
@@ -245,7 +245,7 @@ func recoverCount(prof Profile, screen string) int {
 	n := 0
 	for _, line := range normalizedLines(screen) {
 		for _, text := range texts {
-			if text != "" && lineContains([]string{line}, normalizeScreen(text)) {
+			if text != "" && freebuffBox(prof, screen, text) && lineContains([]string{line}, normalizeScreen(text)) {
 				n++
 				break
 			}
