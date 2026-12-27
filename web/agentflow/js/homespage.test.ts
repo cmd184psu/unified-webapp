@@ -1,7 +1,9 @@
-import { test, run, eq } from './testkit';
-import { checkNote, homeNote, seatsHeadline, seatShares, seatWord } from './homespage';
+import { test, run, eq, ok, installFakeDom, FakeEl, asEl, byAttr, button, flush } from './testkit';
+import { checkNote, homeNote, seatsHeadline, seatShares, seatWord, SeatsPage } from './homespage';
 import { movedLine } from './openinglines';
 import type { Home, HomeSeat, Provider } from './workapi';
+
+installFakeDom();
 
 function seat(callsign: string, busy = false): HomeSeat {
   return { callsign, open: true, job: busy ? { stage: 1, project: 'p', effort: 1, name: 'a.go', role: 'worker', last_output: 0 } : undefined };
@@ -78,6 +80,97 @@ test('a dragged line lands where it is dropped', () => {
 
 test('a running check says which computer runs it, and for which project', () => {
   eq(checkNote({ node: 'builder', project: 'game', name: 'The score page', for: 'laptop', since: 0 }), 'on builder · game · started ');
+});
+
+interface Sent { method: string; path: string; body: unknown }
+
+function answer(body: unknown): Promise<unknown> {
+  return Promise.resolve({ ok: true, status: 200, statusText: '', json: () => Promise.resolve(body) });
+}
+
+/** stubFetch answers fetch for one test, records what was sent, and returns the way to restore it. */
+function stubFetch(reply: (path: string, init: { method?: string; body?: string }) => unknown): { sent: Sent[]; restore: () => void } {
+  const prev = (globalThis as unknown as { fetch: unknown }).fetch;
+  const sent: Sent[] = [];
+  (globalThis as unknown as { fetch: unknown }).fetch = (path: string, init: { method?: string; body?: string } = {}): Promise<unknown> => {
+    sent.push({ method: init.method ?? 'GET', path, body: init.body ? JSON.parse(init.body) : undefined });
+    return answer(reply(path, init));
+  };
+  return { sent, restore: () => { (globalThis as unknown as { fetch: unknown }).fetch = prev; } };
+}
+
+async function settle(): Promise<void> {
+  for (let n = 0; n < 8; n++) await flush();
+}
+
+async function mountSeats(): Promise<{ page: SeatsPage; host: FakeEl }> {
+  const page = new SeatsPage();
+  const host = new FakeEl('DIV');
+  page.mount(asEl(host));
+  await settle();
+  return { page, host };
+}
+
+function clock(at: number): string {
+  return new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
+test('TestLimitPageUsedUpModels', async () => {
+  const until = new Date(2026, 11, 27, 14, 5).getTime();
+  const until2 = new Date(2026, 11, 27, 16, 40).getTime();
+  const restUntil = new Date(2026, 11, 27, 18, 15).getTime();
+  const view = {
+    homes: [
+      home({ name: 'home-1', title: 'Home 1', used_up: [{ model: 'DeepSeek', until }, { model: 'Beam 1.0', until: until2 }] }),
+      home({ name: 'home-2', title: 'Home 2', state: 'resting', until: restUntil }),
+    ],
+    terminals: [], checks: [],
+  };
+  const { restore } = stubFetch(() => view);
+  try {
+    const { page, host } = await mountSeats();
+    try {
+      ok(host.textContent.includes(`DeepSeek used up until ${clock(until)}`), host.textContent);
+      ok(host.textContent.includes(`Beam 1.0 used up until ${clock(until2)}`), host.textContent);
+      ok(host.textContent.includes(`Cooling down until ${clock(restUntil)}`), host.textContent);
+    } finally {
+      page.dispose();
+    }
+  } finally {
+    restore();
+  }
+});
+
+test('TestLimitClearButton', async () => {
+  const until = new Date(2026, 11, 27, 14, 5).getTime();
+  let view = {
+    homes: [home({ name: 'home-1', title: 'Home 1', used_up: [{ model: 'DeepSeek', until }] })],
+    terminals: [], checks: [],
+  };
+  const { sent, restore } = stubFetch((path, init) => {
+    if (path === '/api/homes/home-1/used-up/clear' && init.method === 'POST') {
+      view = { ...view, homes: [home({ name: 'home-1', title: 'Home 1', used_up: [] })] };
+    }
+    return view;
+  });
+  try {
+    const { page, host } = await mountSeats();
+    try {
+      const rows = byAttr(host, 'data-used-up-model', 'DeepSeek');
+      eq(rows.length, 1, 'the used-up model has a row');
+      const clear = button(rows[0], 'Clear');
+      page.handleEvent({ type: 'click', target: asEl(clear) } as unknown as Event);
+      await settle();
+      eq(sent.filter((s) => s.method === 'POST'), [{ method: 'POST', path: '/api/homes/home-1/used-up/clear', body: { model: 'DeepSeek' } }], 'the clear request');
+      eq(byAttr(host, 'data-used-up-model', 'DeepSeek').length, 0, 'the cleared row is gone');
+      eq(byAttr(host, 'data-do', 'clear-used-up').length, 0, 'the Clear button is gone');
+      ok(!host.textContent.includes('DeepSeek used up until'), host.textContent);
+    } finally {
+      page.dispose();
+    }
+  } finally {
+    restore();
+  }
 });
 
 void run('homespage');
