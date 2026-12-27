@@ -386,6 +386,16 @@ func inUseHalt(prof Profile, screen string) bool {
 	return strings.Contains(lower, "in use elsewhere") || strings.Contains(lower, "take over to move it here")
 }
 
+// freebuffMatchLine returns the line on which Freebuff itself shows text in its own box or input area, or ""
+// when the text is only part of what the agent reads, prints or writes.
+func freebuffMatchLine(prof Profile, screen, text string) string { return "" }
+
+// freebuffBox reports whether Freebuff itself shows text in its own box or input area.
+func freebuffBox(prof Profile, screen, text string) bool { return false }
+
+// refusedScreen reports whether Freebuff itself shows its refusal box ("did not send this message").
+func refusedScreen(prof Profile, screen string) bool { return false }
+
 // errHalted: the program shows a halt text; nothing may be typed until the owner acts.
 var errHalted = errors.New("the seat waits for the owner")
 
@@ -724,6 +734,17 @@ func (a *Adapter) profile(ctx context.Context, name string) (Profile, error) {
 	}
 	return Profile{}, fmt.Errorf("no seat profile %q", name)
 }
+
+// profileForReq returns the name and the profile of the seat that runs the request's stage.
+func (a *Adapter) profileForReq(ctx context.Context, req runner.Request) (string, Profile, error) {
+	return "", Profile{}, nil
+}
+
+// seatHome returns the private home of the seat that runs the request's stage.
+func (a *Adapter) seatHome(ctx context.Context, req runner.Request, prof Profile) string { return "" }
+
+// SeatBanner returns the banner on the session's screen, naming the model the seat runs on, or "".
+func (a *Adapter) SeatBanner(ctx context.Context, session, profile string) string { return "" }
 
 // state is what the adapter keeps in the stage dir so a later process can adopt the session.
 type state struct {

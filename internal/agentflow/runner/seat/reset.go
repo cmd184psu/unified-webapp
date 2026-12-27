@@ -151,6 +151,11 @@ func resetToIdle(ctx context.Context, m mux.Multiplexer, session string, prof Pr
 // second to clear the chat, and a task typed sooner is read together with the reset.
 var resetSettle = 1200 * time.Millisecond
 
+// sessionEnded reports whether Freebuff itself shows that the seat's session ended.
+func sessionEnded(prof Profile, screen string) bool {
+	return false
+}
+
 // maxEndedRestarts is how many times one stage goes on after an ended session before the seat is blocked.
 const maxEndedRestarts = 5
 

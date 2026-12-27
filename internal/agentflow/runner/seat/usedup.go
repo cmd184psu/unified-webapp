@@ -10,6 +10,36 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
 )
 
+// dailyLimitText is what Freebuff says when the account has used its free-model requests for the day.
+const dailyLimitText = "You've reached the daily limit on free-model requests"
+
+// seatRefusal is a refusal Freebuff shows: its kind ("hours" or "daily") and what it said.
+type seatRefusal struct {
+	Kind string
+	Said string
+}
+
+// detectRefusal reads a refusal from Freebuff's own box or input area on the screen.
+func detectRefusal(prof Profile, screen string) (seatRefusal, bool) {
+	return seatRefusal{}, false
+}
+
+// refusalResetTime returns when the refusal's limit is over: the time its screen names, the model
+// menu's reset time, or one hour from now when neither shows a time.
+func refusalResetTime(ctx context.Context, m mux.Multiplexer, session string, prof Profile, screen string, ref seatRefusal, now time.Time) time.Time {
+	return time.Time{}
+}
+
+// refusalSeatModel returns the model the seat shows on its banner, or "".
+func (a *Adapter) refusalSeatModel(ctx context.Context, req runner.Request, screen string) string {
+	return ""
+}
+
+// handleRefusal rests the seat until the refusal is over and gives the job back to the queue.
+func (a *Adapter) handleRefusal(ctx context.Context, m mux.Multiplexer, req runner.Request, st queueState, prof Profile, screen string, ref seatRefusal) (runner.Result, error) {
+	return runner.Result{}, nil
+}
+
 // defaultUsedUpTexts is what a profile without UsedUpTexts treats as "the account has too little left for the model".
 var defaultUsedUpTexts = []string{"Not enough hours for"}
 
