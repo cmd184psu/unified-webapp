@@ -2,15 +2,82 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"cmd184psu/unified-webapp/internal/agentflow/computer"
+	"cmd184psu/unified-webapp/internal/agentflow/engine"
+	"cmd184psu/unified-webapp/internal/platform/config"
 )
 
 const computerConfigBody = "{\n  \"port\": 9090,\n  \"agentflow\": {\n    \"memory_per_command_gb\": 6\n  }\n}\n"
+
+// testProcessMemory is how the test env's engine measures the memory of a
+// tracked command; newEnv hands it to the engine. It is the real measurement
+// unless a test replaces it to force a known use. The limit for it comes from
+// Deps.ConfigPath, so a saved value needs no restart to apply.
+var testProcessMemory = computer.ProcessTreeMemory
+
+// overLimitPID is a pid no live process has, so tracking it can never touch a
+// real program.
+const overLimitPID = 1 << 30
+
+// overLimitProcessMemory reports 3 GB for overLimitPID and measures every
+// other pid as usual.
+func overLimitProcessMemory(pid int) uint64 {
+	if pid == overLimitPID {
+		return 3 << 30
+	}
+	return computer.ProcessTreeMemory(pid)
+}
+
+// TestSavedMemoryLimitApplies checks requirement 3.3: the owner saves a new
+// per-command memory limit, and the watcher uses it without a restart.
+func TestSavedMemoryLimitApplies(t *testing.T) {
+	old := testProcessMemory
+	testProcessMemory = overLimitProcessMemory
+	t.Cleanup(func() { testProcessMemory = old })
+
+	e, path, _ := newComputerConfigEnv(t)
+	e.api.deps.ConfigPath = path
+
+	code, out := e.call(nil, http.MethodPut, "/api/computer", map[string]any{"memory_per_command_gb": 2})
+	if code != http.StatusOK {
+		t.Fatalf("PUT /api/computer = %d %s, want 200", code, out)
+	}
+	saved, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("load saved config %s: %v", path, err)
+	}
+	if saved.Agentflow.MemoryPerCommandGB != 2 {
+		t.Fatalf("saved memory_per_command_gb = %d, want 2", saved.Agentflow.MemoryPerCommandGB)
+	}
+
+	// Nothing restarts the server here: the watcher asks for the limit now and
+	// stops the command over the saved 2 GB, not over the old 6 GB.
+	cmdCtx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	e.eng.TrackCommand(engine.TrackedCommand{
+		PID: overLimitPID, Kind: "check", Project: "p", Task: "t",
+		Command: "memory over the saved limit", Started: time.Now(), Cancel: cancel,
+	})
+	e.eng.EnforceMemory(time.Now())
+
+	stopped, ok := context.Cause(cmdCtx).(engine.MemoryStopped)
+	if !ok {
+		t.Fatalf("command cause = %v, want MemoryStopped with the saved 2 GB limit", context.Cause(cmdCtx))
+	}
+	want := engine.MemoryStopped{Amount: 3 << 30, Limit: 2 << 30}
+	if stopped != want {
+		t.Errorf("stopped = %+v, want %+v", stopped, want)
+	}
+}
 
 // TestUnreadableConfigShown checks requirement 3.4: when the platform config
 // file cannot be read or written, PUT /api/computer leaves the file untouched
