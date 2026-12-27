@@ -1,10 +1,12 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 
 	"cmd184psu/unified-webapp/internal/agentflow/computer"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
+	"cmd184psu/unified-webapp/internal/platform/config"
 )
 
 // ComputerView is how much of this computer is in use, and the owner's limits on what AF adds to that.
@@ -48,7 +50,53 @@ func (a *API) getComputer(w http.ResponseWriter, r *http.Request) {
 		}
 		view.Limits = append(view.Limits, ComputerLimit{Tunable: limit, Value: set.Tuned(limit.Key)})
 	}
+	view.BiggestCommand = a.biggestTrackedCommand()
+	view.MemoryPerCommandGB = a.memoryPerCommandGB()
 	writeJSON(w, http.StatusOK, view)
 }
 
-func (a *API) putComputer(w http.ResponseWriter, r *http.Request) {}
+// biggestTrackedCommand returns the tracked command with the largest process tree memory now.
+func (a *API) biggestTrackedCommand() *CommandMemory {
+	var biggest *CommandMemory
+	var most uint64
+	for _, c := range a.deps.Engine.TrackedCommands() {
+		mem := computer.ProcessTreeMemory(c.PID)
+		if biggest == nil || mem > most {
+			most = mem
+			biggest = &CommandMemory{Memory: mem, Kind: c.Kind, Project: c.Project, Task: c.Task, Role: c.Role, Command: c.Command}
+		}
+	}
+	return biggest
+}
+
+// memoryPerCommandGB reads the per-command memory limit from the platform config, defaulting to 6.
+func (a *API) memoryPerCommandGB() int {
+	cfg, err := config.Load(a.deps.ConfigPath)
+	if err != nil {
+		return config.DefaultConfig().Agentflow.MemoryPerCommandGB
+	}
+	return cfg.Agentflow.MemoryPerCommandGB
+}
+
+func (a *API) putComputer(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		MemoryPerCommandGB int `json:"memory_per_command_gb"`
+	}
+	if !decodeBody(w, r, &body, false) {
+		return
+	}
+	gb := body.MemoryPerCommandGB
+	if gb < 1 {
+		badRequest(w, "memory_per_command_gb", "memory_per_command_gb must be at least 1 GB")
+		return
+	}
+	if totalGB := int(a.deps.Engine.InUse().MemoryTotal >> 30); totalGB > 0 && gb > totalGB {
+		badRequest(w, "memory_per_command_gb", fmt.Sprintf("memory_per_command_gb must be at most %d GB, the memory of this computer", totalGB))
+		return
+	}
+	if err := config.SpliceAgentflowMemoryPerCommandGB(a.deps.ConfigPath, gb); err != nil {
+		writeErr(w, err)
+		return
+	}
+	a.getComputer(w, r)
+}

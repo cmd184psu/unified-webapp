@@ -244,6 +244,7 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		SSEMaxSubscribers:           cfg.SSEMaxSubscribers,
 		UnconfinedVerificationOwner: cfg.UnconfinedVerificationOwner,
 		DataDir:                     dataDir,
+		ConfigPath:                  cfg.ConfigPath,
 		PeerKeySink:                 peerKeySink(hooks),
 		PeerKeyDelete:               peerKeyDelete(hooks),
 		SeatManager:                 seatMgr,

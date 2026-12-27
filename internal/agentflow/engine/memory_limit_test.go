@@ -201,7 +201,6 @@ func TestShortFreeMemoryEndsBiggestCommand(t *testing.T) {
 	e.TrackCommand(TrackedCommand{PID: big.pid, Project: run.slug, Task: key, Role: "worker", Command: "big", Cancel: bigCancel})
 	e.TrackCommand(TrackedCommand{PID: small.pid, Project: run.slug, Task: key, Role: "worker", Command: "small", Cancel: smallCancel})
 	run.memoryFree(1)
-	e.EnforceMemory(time.Now())
 	e.guardMemory(ctx)
 
 	stopped := memoryStoppedCause(t, context.Cause(bigCtx))
@@ -396,8 +395,12 @@ func TestProjectCardMemoryNotice(t *testing.T) {
 		}
 		return 0
 	}
+	ef, err := f.st.GetEffort(ctx, f.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, cancel := context.WithCancelCause(ctx)
-	e.TrackCommand(TrackedCommand{PID: proc.pid, Project: f.slug, Task: "T1", Role: "worker", Command: "over limit", Cancel: cancel})
+	e.TrackCommand(TrackedCommand{PID: proc.pid, Project: f.slug, Build: ef.Title, Task: "T1", Role: "worker", Command: "over limit", Cancel: cancel})
 	e.EnforceMemory(time.Now())
 
 	otherRepo := t.TempDir()
@@ -439,5 +442,27 @@ func TestProjectCardMemoryNotice(t *testing.T) {
 	}
 	if len(board.MemoryNotices) != 1 || board.MemoryNotices[0].Project != f.slug {
 		t.Errorf("board memory notices = %+v, want the one notice of %s", board.MemoryNotices, f.slug)
+	}
+}
+
+// TestWorkboardLatestNoticeWithoutBuild checks that a notice without a build matches a card of its project, and
+// that a notice for another build or project does not.
+func TestWorkboardLatestNoticeWithoutBuild(t *testing.T) {
+	notices := []MemoryLimitNotice{
+		{Time: 1, Project: "p", Build: "", Command: "no build"},
+		{Time: 2, Project: "p", Build: "other", Command: "other build"},
+		{Time: 3, Project: "q", Build: "b", Command: "other project"},
+		{Time: 4, Project: "p", Build: "b", Command: "this build"},
+	}
+	got := workboardLatestNotice(notices, "p", "b")
+	if got == nil || got.Command != "this build" {
+		t.Errorf("latest notice = %+v, want the newest notice of build b", got)
+	}
+	got = workboardLatestNotice(notices[:1], "p", "b")
+	if got == nil || got.Command != "no build" {
+		t.Errorf("latest notice = %+v, want the notice without a build", got)
+	}
+	if got = workboardLatestNotice(notices[1:3], "p", "b"); got != nil {
+		t.Errorf("latest notice = %+v, want nil for another build or project", got)
 	}
 }
