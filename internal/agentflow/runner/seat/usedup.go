@@ -3,8 +3,6 @@ package seat
 import (
 	"context"
 	"fmt"
-	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -39,25 +37,6 @@ func detectRefusal(prof Profile, screen string) (seatRefusal, bool) {
 	return seatRefusal{}, false
 }
 
-// usedupAboutReset matches "resets in about N hours" or "resets in about N minutes".
-var usedupAboutResetRe = regexp.MustCompile(`resets in about (\d+)\s*(hours?|minutes?)`)
-
-// usedupResetTime parses the time a daily refusal names on screen ("resets in about N hours" or minutes).
-func usedupResetTime(screen string, now time.Time) (time.Time, bool) {
-	m := usedupAboutResetRe.FindStringSubmatch(strings.ToLower(screen))
-	if m == nil {
-		return time.Time{}, false
-	}
-	n, err := strconv.Atoi(m[1])
-	if err != nil || n <= 0 {
-		return time.Time{}, false
-	}
-	if strings.HasPrefix(m[2], "h") {
-		return now.Add(time.Duration(n) * time.Hour), true
-	}
-	return now.Add(time.Duration(n) * time.Minute), true
-}
-
 // refusalResetTime returns when the refusal's limit is over: the time its screen names, the model
 // menu's reset time, or one hour from now when neither shows a time.
 func refusalResetTime(ctx context.Context, m mux.Multiplexer, session string, prof Profile, screen string, ref seatRefusal, now time.Time) time.Time {
@@ -68,9 +47,6 @@ func refusalResetTime(ctx context.Context, m mux.Multiplexer, session string, pr
 		if at, ok := hoursReset(ctx, m, session, prof, now); ok {
 			return at
 		}
-	}
-	if at, ok := usedupResetTime(screen, now); ok {
-		return at
 	}
 	return now.Add(time.Hour)
 }
@@ -140,7 +116,7 @@ func (a *Adapter) handleRefusal(ctx context.Context, m mux.Multiplexer, req runn
 	if a.Board != nil {
 		a.Board.Clear(req.Job.Stage)
 	}
-	return runner.Result{Incomplete: true}, &runner.Error{Class: runner.ErrSeatBusy, Msg: fmt.Sprintf("%s: %s It resets %s", st.Session, ref.Said, until.UTC().Format(time.RFC3339))}
+	return runner.Result{Incomplete: true}, &runner.Error{Class: runner.ErrUsageTapped, Msg: fmt.Sprintf("%s: %s It resets %s", st.Session, ref.Said, until.UTC().Format(time.RFC3339))}
 }
 
 // defaultUsedUpTexts is what a profile without UsedUpTexts treats as "the account has too little left for the model".
