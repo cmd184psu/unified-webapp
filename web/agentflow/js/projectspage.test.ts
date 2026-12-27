@@ -95,6 +95,10 @@ function noticeIn(host: FakeEl): FakeEl | null {
   return matches[matches.length - 1];
 }
 
+function isDetailsControl(e: FakeEl): boolean {
+  return (e.tagName === 'SUMMARY' || e.tagName === 'BUTTON') && e.textContent.trim() === 'Details';
+}
+
 function isNoticeControl(e: FakeEl): boolean {
   return e.tagName === 'BUTTON' || e.tagName === 'A' || e.tagName === 'SUMMARY' || e.tagName === 'INPUT' || e.tagName === 'SELECT' || e.tagName === 'TEXTAREA';
 }
@@ -104,7 +108,7 @@ test('testMemoryNoticeDetails', async () => {
   try {
     const el = noticeIn(host);
     if (el === null) throw new Error('the project card shows the memory notice');
-    const details = findAll(el, (e) => (e.tagName === 'SUMMARY' || e.tagName === 'BUTTON') && e.textContent.trim() === 'Details');
+    const details = findAll(el, isDetailsControl);
     eq(details.length, 1, 'one Details control');
     const controls = findAll(el, isNoticeControl);
     eq(controls.length, 1, 'the notice asks nothing of the owner except Details');
