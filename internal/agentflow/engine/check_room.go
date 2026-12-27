@@ -36,7 +36,7 @@ type RunningCheck struct {
 type checkPlace struct {
 	room   *checkRoom
 	what   RunningCheck
-	stop   context.CancelFunc
+	stop   context.CancelCauseFunc
 	turned int // how often the check had to leave
 }
 
@@ -60,7 +60,7 @@ func (p *checkPlace) Enter(ctx context.Context) (context.Context, error) {
 	if p.turned >= turnsOut {
 		return nil, fmt.Errorf("this check was stopped %d times because the computer ran short of memory", p.turned)
 	}
-	inRoom, stop := context.WithCancel(ctx)
+	inRoom, stop := context.WithCancelCause(ctx)
 	p.stop = stop
 	for {
 		set, err := p.room.e.deps.Store.GetSettings(ctx)
@@ -71,14 +71,14 @@ func (p *checkPlace) Enter(ctx context.Context) (context.Context, error) {
 			err = pauseFor(ctx, roomAsk)
 		}
 		if err != nil {
-			stop()
+			stop(nil)
 			return nil, err
 		}
 	}
 }
 
 func (p *checkPlace) Leave() {
-	p.stop()
+	p.stop(nil)
 	p.room.mu.Lock()
 	defer p.room.mu.Unlock()
 	delete(p.room.running, p)
@@ -99,7 +99,7 @@ func (r *checkRoom) clearOne() (RunningCheck, bool) {
 	}
 	what := r.running[newest]
 	newest.turned++
-	newest.stop()
+	newest.stop(nil)
 	delete(r.running, newest)
 	return what, true
 }
