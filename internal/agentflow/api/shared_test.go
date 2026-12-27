@@ -126,23 +126,27 @@ func (n *clusterNode) untilHomeUsedUp(want int, nodes ...*clusterNode) []store.H
 	return list
 }
 
+// wantHomeUsedUp checks that list is exactly one record for home and model, back at until.
+func wantHomeUsedUp(t *testing.T, list []store.HomeUsedUp, home, model string, until int64) {
+	t.Helper()
+	if len(list) != 1 || list[0].Home != home || list[0].Model != model || list[0].Until != until {
+		t.Fatalf("used-up records are %+v, want only %s %s until %d", list, home, model, until)
+	}
+}
+
 func TestLimitHomeUsedUpSurvivesNodeMove(t *testing.T) {
 	freebuffStandIn(t)
+	ctx := t.Context()
 	mac, box := newClusterNode(t, "mac", "9", "home-1", "home-2"), newClusterNode(t, "box", "1")
 	pairNodes(t, mac, box)
 	mac.until("home-1 home-2", mac, box)
-	until := time.Now().Add(2 * time.Hour).UnixMilli()
-	moveMust(t, mac.st.NoteHomeUsedUp(t.Context(), "home-2", "DeepSeek", until, store.RefusalHours, time.Now()))
-	moveMust(t, box.api.moveHome(t.Context(), "home-2", "box", cluster.Moving{}))
+	now := time.Now()
+	until := now.Add(2 * time.Hour).UnixMilli()
+	moveMust(t, mac.st.NoteHomeUsedUp(ctx, "home-2", "DeepSeek", until, store.RefusalHours, now))
+	moveMust(t, box.api.moveHome(ctx, "home-2", "box", cluster.Moving{}))
 	box.until("home-2", box, mac)
-	onBox := box.untilHomeUsedUp(1, mac, box)
-	if onBox[0].Home != "home-2" || onBox[0].Model != "DeepSeek" || onBox[0].Until != until {
-		t.Fatalf("box has used-up records %+v, want home-2 DeepSeek until %d", onBox, until)
-	}
-	_, err := box.st.ClearHomeUsedUp(t.Context(), "home-2", "DeepSeek")
+	wantHomeUsedUp(t, box.untilHomeUsedUp(1, mac, box), "home-2", "DeepSeek", until)
+	_, err := box.st.ClearHomeUsedUp(ctx, "home-2", "DeepSeek")
 	moveMust(t, err)
-	onMac := mac.untilHomeUsedUp(0, mac, box)
-	if len(onMac) != 0 {
-		t.Fatalf("mac still has used-up records %+v after box cleared them", onMac)
-	}
+	mac.untilHomeUsedUp(0, mac, box)
 }
