@@ -171,15 +171,6 @@ func (m *SeatManager) homeFor(ctx context.Context, callsign string) string {
 	return callsign
 }
 
-func seatHaltText(prof seat.Profile, screen string) string {
-	for _, t := range prof.HaltTexts {
-		if t != "" && strings.Contains(screen, t) {
-			return t
-		}
-	}
-	return ""
-}
-
 func (m *SeatManager) seatState(ctx context.Context, s store.Seat, mx mux.Multiplexer) ManagedSeat {
 	ms := ManagedSeat{Seat: s}
 	ms.AccountEmail, ms.AccountName = m.seatAccount(ctx, s.Callsign)
@@ -215,7 +206,7 @@ func (m *SeatManager) seatState(ctx context.Context, s store.Seat, mx mux.Multip
 						break
 					}
 					prof := m.profileFor(ctx, s.Profile)
-					if seatHaltText(prof, screen) != "" {
+					if seat.Halted(prof, screen) != "" {
 						break
 					}
 					if strings.TrimSpace(screen) != "" {
@@ -225,7 +216,7 @@ func (m *SeatManager) seatState(ctx context.Context, s store.Seat, mx mux.Multip
 				}
 				if err == nil {
 					prof := m.profileFor(ctx, s.Profile)
-					if seatHaltText(prof, screen) != "" {
+					if seat.Halted(prof, screen) != "" {
 						ms.State = "needs_attention"
 						ms.Status = ms.State
 						ms.NeedsAttention = true
