@@ -19,13 +19,21 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 )
 
 // APIType is the backend api type this adapter serves.
 const APIType = "claude"
+
+// CommandTracker watches the commands AF starts for memory use.
+type CommandTracker interface {
+	TrackCommand(engine.TrackedCommand)
+	UntrackCommand(pid int)
+}
 
 // Adapter is the Claude Code CLI runner.Runner.
 type Adapter struct {
@@ -35,6 +43,8 @@ type Adapter struct {
 	PathFunc func() string
 	// ParentEnv is where PATH, HOME and LANG are taken from; nil means os.Environ.
 	ParentEnv []string
+	// Engine, when set, tracks each started claude command for memory use.
+	Engine CommandTracker
 }
 
 var _ runner.Runner = (*Adapter)(nil)
@@ -171,6 +181,20 @@ func (a *Adapter) Argv(path string, req runner.Request) []string {
 	return argv
 }
 
+// commandGroup kills the command's whole process group on cancel.
+type commandGroup struct{ cmd *exec.Cmd }
+
+func (g commandGroup) cancel() error {
+	if err := g.cmd.Process.Signal(syscall.Signal(0)); err != nil {
+		return err
+	}
+	err := syscall.Kill(-g.cmd.Process.Pid, syscall.SIGKILL)
+	if err == syscall.ESRCH {
+		return os.ErrProcessDone
+	}
+	return err
+}
+
 // Run executes one model call and classifies its failures.
 func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, error) {
 	var res runner.Result
@@ -193,10 +217,14 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	defer events.Close()
 
 	argv := a.Argv(path, req)
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	runCtx, cancelRun := context.WithCancelCause(ctx)
+	defer cancelRun(nil)
+	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
 	cmd.Dir = req.Workdir
 	cmd.Env = a.env(req)
 	cmd.Stdin = prompt
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = commandGroup{cmd: cmd}.cancel
 	tail := &tailBuffer{max: 4 << 10}
 	cmd.Stderr = tail
 	cmd.WaitDelay = 5 * time.Second
@@ -207,11 +235,21 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	if err := cmd.Start(); err != nil {
 		return res, &runner.Error{Class: runner.ErrCrash, Msg: "start: " + err.Error(), Cause: err}
 	}
+	tracked := a.Engine != nil
+	if tracked {
+		a.Engine.TrackCommand(engine.TrackedCommand{
+			PID: cmd.Process.Pid, Kind: "model", Project: req.Job.Project, Task: req.Job.Task,
+			Role: req.Role, Command: strings.Join(argv, " "), Started: time.Now(), Cancel: cancelRun,
+		})
+	}
 	out, parseErr := parseStream(stdout, events, req.OnEvent)
 	if parseErr != nil {
 		_, _ = io.Copy(io.Discard, stdout)
 	}
 	waitErr := cmd.Wait()
+	if tracked {
+		a.Engine.UntrackCommand(cmd.Process.Pid)
+	}
 
 	res = runner.Result{Final: out.final(), Events: out.events, Usage: out.usage, SessionID: out.sessionID}
 	fail := func(class runner.ErrClass, msg string, cause error) (runner.Result, error) {
@@ -223,6 +261,8 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 		return fail(runner.ErrTimeout, "deadline exceeded", ctx.Err())
 	case ctx.Err() != nil:
 		return res, ctx.Err()
+	case context.Cause(runCtx) != nil:
+		return res, context.Cause(runCtx)
 	case parseErr != nil:
 		return fail(runner.ErrCrash, "read events: "+parseErr.Error(), parseErr)
 	case out.errMsg != "":
