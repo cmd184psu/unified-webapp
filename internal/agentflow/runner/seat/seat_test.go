@@ -978,3 +978,107 @@ func TestFreebuffProfileRecognisesAnEndedSession(t *testing.T) {
 		t.Fatalf("endedCount on an ordinary screen = %d, want 0", got)
 	}
 }
+
+// Halting, resting, refusal and session-ended texts count only when Freebuff itself shows them in its own
+// boxes or input area. The same words inside the agent's output or inside file contents on screen do nothing.
+func TestLimitScreenTextsOnlyFreebuff(t *testing.T) {
+	prof := Freebuff()
+	const (
+		inUse    = "in use elsewhere"
+		takeOver = "Take over to move it here"
+		login    = "Press ENTER to login"
+		strike   = "Freebuff did not send this message"
+		hours    = "Not enough hours for"
+		daily    = "You've reached the daily limit on free-model requests. It resets in about 5 hours."
+		ended    = "Your free session ended, so the agent stopped here."
+		released = "This session was released"
+	)
+	texts := []string{inUse, takeOver, login, strike, hours, daily, ended, released}
+	for _, text := range texts {
+		t.Run(text, func(t *testing.T) {
+			workScreens := []struct {
+				name   string
+				screen string
+			}{
+				{"thinking", "• Thinking\n  The task says to look for \"" + text + "\" in the seat package.\n• Answer\n  I found " + text + " in the code.\nEnter a coding task\n"},
+				{"read", "• Read internal/agentflow/runner/seat/seat.go\n  42  const s = \"" + text + "\"\nEnter a coding task\n"},
+				{"cat", "• Bash\n$ cat internal/agentflow/runner/seat/seat.go\n" + text + "\nEnter a coding task\n"},
+				{"numbered", "• Read notes.txt\n  1  " + text + "\n  2  end\nEnter a coding task\n"},
+				{"quoted", "• Answer\n  The task quotes the message: \"" + text + "\".\nEnter a coding task\n"},
+				{"diff", "• Bash\n$ git diff\n--- a/a.go\n+++ b/a.go\n-\told := \"" + text + "\"\n+\tnew := \"" + text + "\"\nEnter a coding task\n"},
+			}
+			for _, ws := range workScreens {
+				if freebuffBox(prof, ws.screen, text) {
+					t.Errorf("%s: %q in agent output matched Freebuff's own text", ws.name, text)
+				}
+				if got := freebuffMatchLine(prof, ws.screen, text); got != "" {
+					t.Errorf("%s: %q in agent output matched line %q", ws.name, text, got)
+				}
+				if got := halted(prof, ws.screen); got != "" {
+					t.Errorf("%s: %q in agent output halted the seat on %q", ws.name, text, got)
+				}
+				if inUseHalt(prof, ws.screen) {
+					t.Errorf("%s: %q in agent output read as in use elsewhere", ws.name, text)
+				}
+				if got := usedUpText(prof, ws.screen); got != "" {
+					t.Errorf("%s: %q in agent output read as used up: %q", ws.name, text, got)
+				}
+				if retryShown(prof, ws.screen) {
+					t.Errorf("%s: %q in agent output read as released", ws.name, text)
+				}
+				if sessionEnded(prof, ws.screen) {
+					t.Errorf("%s: %q in agent output read as a session end", ws.name, text)
+				}
+				if refusedScreen(prof, ws.screen) {
+					t.Errorf("%s: %q in agent output read as a refusal screen", ws.name, text)
+				}
+				if ref, ok := detectRefusal(prof, ws.screen); ok {
+					t.Errorf("%s: %q in agent output read as a refusal %+v", ws.name, text, ref)
+				}
+			}
+			box := "Enter a coding task or / for commands\n│ " + text + " │\n"
+			input := "Enter a coding task or / for commands\n> " + text + "\n"
+			for name, screen := range map[string]string{"box": box, "input": input} {
+				if !freebuffBox(prof, screen, text) {
+					t.Errorf("%s: %q in Freebuff's own %s did not match", name, text, name)
+				}
+				if freebuffMatchLine(prof, screen, text) == "" {
+					t.Errorf("%s: %q in Freebuff's own %s gave no line", name, text, name)
+				}
+			}
+			switch text {
+			case inUse, takeOver, login:
+				if got := halted(prof, box); got == "" {
+					t.Errorf("%q in Freebuff's box did not halt the seat", text)
+				}
+				if got := inUseHalt(prof, box); got != (text != login) {
+					t.Errorf("inUseHalt on %q in Freebuff's box = %v, want %v", text, got, text != login)
+				}
+			case strike:
+				if !refusedScreen(prof, box) {
+					t.Errorf("%q in Freebuff's box did not read as a refusal screen", text)
+				}
+			case hours:
+				box = "Enter a coding task or / for commands\n│ Not enough hours for Fake Model Fast: an hour on it takes 3 hours. │\n│ Enter: choose another model  Esc: back to draft │\n"
+				if got := usedUpText(prof, box); got == "" {
+					t.Errorf("%q in Freebuff's box gave no used-up text", text)
+				}
+				if _, ok := detectRefusal(prof, box); !ok {
+					t.Errorf("%q in Freebuff's box did not read as a refusal", text)
+				}
+			case daily:
+				if _, ok := detectRefusal(prof, box); !ok {
+					t.Errorf("%q in Freebuff's box did not read as a refusal", text)
+				}
+			case ended:
+				if !sessionEnded(prof, box) {
+					t.Errorf("%q in Freebuff's box did not read as a session end", text)
+				}
+			case released:
+				if !retryShown(prof, box) {
+					t.Errorf("%q in Freebuff's box did not read as a retry screen", text)
+				}
+			}
+		})
+	}
+}
