@@ -52,6 +52,8 @@ type Deps struct {
 	Jobs JobRunner
 	// DataDir is agentflow's data directory (for peer key files).
 	DataDir string
+	// ConfigPath is the platform config file that holds agentflow.memory_per_command_gb.
+	ConfigPath string
 	// PeerKeySink mirrors an inbound peer key's hash into the platform auth
 	// config (auth.api_keys, module agentflow) and reloads the gate. Nil in
 	// tests; agentflow still validates against its own peer_inbound table.
