@@ -1,8 +1,8 @@
-import { test, run, eq } from './testkit';
-import { cardState, columnOf, movedOrder, needOwner, quietProjects } from './projectspage';
+import { test, run, eq, ok, installFakeDom, FakeEl, asEl, findAll, flush } from './testkit';
+import { ProjectsPage, cardState, columnOf, movedOrder, needOwner, quietProjects } from './projectspage';
 import { agoText, durationText } from './bits';
 import { parseRoute, routeTo } from './route';
-import type { Need, WorkCard } from './workapi';
+import type { MemoryLimitNotice, Need, WorkBoard, WorkCard } from './workapi';
 
 function card(over: Partial<WorkCard>): WorkCard {
   return { project: 'p', effort: 1, title: 't', phase: 'building', percent: 0, minutes_left: 0, busy: 1, needs: [], ...over };
@@ -59,6 +59,69 @@ test('the address names the page, the project and the effort', () => {
   eq(parseRoute(routeTo('build', 'tool shelf', 150)), { page: 'build', project: 'tool shelf', effort: 150 });
   eq(parseRoute('#nonsense/x'), { page: 'projects', project: '', effort: 0 });
   eq(parseRoute(''), { page: 'projects', project: '', effort: 0 });
+});
+
+installFakeDom();
+
+let board: WorkBoard = { needs: [], cards: [] };
+(globalThis as unknown as { fetch: unknown }).fetch = (path: string) => {
+  if (path === '/api/work') return Promise.resolve({ ok: true, status: 200, statusText: 'OK', json: () => Promise.resolve(board) });
+  return Promise.reject(new Error(`unexpected fetch: ${path}`));
+};
+
+async function showBoard(work: WorkBoard): Promise<{ page: ProjectsPage; host: FakeEl }> {
+  board = work;
+  const host = new FakeEl('DIV');
+  const page = new ProjectsPage();
+  page.mount(asEl(host));
+  for (let n = 0; n < 8; n++) await flush();
+  return { page, host };
+}
+
+const memoryNotice: MemoryLimitNotice = {
+  time: new Date(2026, 0, 1, 21, 31).getTime(),
+  amount: 6 * 2 ** 30,
+  limit: 6 * 2 ** 30,
+  project: 'unified-webapp',
+  build: 'Burn down: days, names and layout',
+  task: 'T5',
+  role: 'worker',
+  command: 'node --test web/issuetracker/.runner.cjs',
+};
+
+function noticeIn(host: FakeEl): FakeEl | null {
+  const matches = findAll(host, (e) => e.textContent.includes('Stopped a command that reached') && e.textContent.includes(memoryNotice.command) && e.textContent.includes('Details'));
+  if (matches.length === 0) return null;
+  return matches[matches.length - 1];
+}
+
+test('testMemoryNoticeDetails', async () => {
+  const { page, host } = await showBoard({ needs: [], cards: [card({ project: 'unified-webapp', title: memoryNotice.build, phase: 'building', percent: 50, memory_notice: memoryNotice })] });
+  try {
+    const el = noticeIn(host);
+    if (el === null) throw new Error('the project card shows the memory notice');
+    const details = findAll(el, (e) => (e.tagName === 'SUMMARY' || e.tagName === 'BUTTON') && e.textContent.trim() === 'Details');
+    eq(details.length, 1, 'one Details control');
+  } finally {
+    page.dispose();
+  }
+});
+
+test('testMemoryNoticeMockup', async () => {
+  const { page, host } = await showBoard({ needs: [], cards: [card({ project: 'unified-webapp', title: memoryNotice.build, phase: 'building', percent: 50, memory_notice: memoryNotice })] });
+  try {
+    const el = noticeIn(host);
+    if (el === null) throw new Error('the project card shows the memory notice');
+    const text = el.textContent;
+    ok(text.includes('Stopped a command that reached 6 GB (limit 6 GB)'), 'the warning with the amount and the limit');
+    ok(text.includes('21:31'), 'the time of the stop');
+    ok(text.includes('Burn down: days, names and layout · task T5 · worker'), 'the build, the task and the role');
+    ok(text.includes('node --test web/issuetracker/.runner.cjs'), 'the command');
+    ok(text.includes('The worker was told and is carrying on.'), 'what happens next');
+    ok(text.includes('Details'), 'the Details control');
+  } finally {
+    page.dispose();
+  }
 });
 
 void run('projectspage');
