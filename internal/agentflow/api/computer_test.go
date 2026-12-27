@@ -42,7 +42,7 @@ func overLimitProcessMemory(pid int) uint64 {
 func TestSavedMemoryLimitApplies(t *testing.T) {
 	old := testProcessMemory
 	testProcessMemory = overLimitProcessMemory
-	defer restoreTestProcessMemory(old)
+	t.Cleanup(func() { testProcessMemory = old })
 
 	e, path, _ := newComputerConfigEnv(t)
 	e.api.deps.ConfigPath = path
@@ -122,11 +122,6 @@ func testComputerConfigUnwritableDirectory(t *testing.T) {
 	if len(entries) != 1 || entries[0].Name() != "unified-webapp.json" {
 		t.Errorf("config directory entries = %v, want only the config file", entries)
 	}
-}
-
-// restoreTestProcessMemory puts back the memory measurement the test replaced.
-func restoreTestProcessMemory(old func(pid int) uint64) {
-	testProcessMemory = old
 }
 
 // restoreComputerMode sets a file or directory back to its normal mode.
