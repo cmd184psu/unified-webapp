@@ -211,14 +211,9 @@ func approvedModelEntry(prof Profile, family string) (string, bool) {
 	return "", false
 }
 
-// modelMenuOpen reports whether the screen shows the model menu.
+// modelMenuOpen reports whether the program region of the screen shows the model menu.
 func modelMenuOpen(prof Profile, screen string) bool {
-	for _, t := range modelMenuTexts(prof) {
-		if t != "" && strings.Contains(screen, t) {
-			return true
-		}
-	}
-	return false
+	return ProgramSays(prof, screen, programMessageLines, modelMenuTexts(prof))
 }
 
 // modelHighlight is the entry on the line marked with the profile's model cursor, or "".
