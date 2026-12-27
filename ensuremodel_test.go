@@ -40,10 +40,9 @@ func (m *idleMux) Tag(context.Context, string, string) (string, error)  { return
 func (m *idleMux) Kill(context.Context, string) error                   { return nil }
 func (m *idleMux) AttachCommand(string) string                          { return "idle mux" }
 
-// TestModelMenuIgnoresScrollback: a /model menu scrolled up into the chat history is not an
-// open menu, while one at the bottom is. The model-menu check uses the shared program region,
-// so EnsureModel on an idle seat that already runs its approved model sends nothing.
-func TestModelMenuIgnoresScrollback(t *testing.T) {
+// modelTestProfile returns the Freebuff profile and its approved deepseek entry.
+func modelTestProfile(t *testing.T) (seat.Profile, string) {
+	t.Helper()
 	prof := seat.Freebuff()
 	if len(prof.ModelMenuTexts) == 0 {
 		t.Fatal("the Freebuff profile has no model-menu texts")
@@ -57,15 +56,24 @@ func TestModelMenuIgnoresScrollback(t *testing.T) {
 	if target == "" {
 		t.Fatal("the Freebuff profile has no approved deepseek entry")
 	}
+	return prof, target
+}
 
+// modelTestScrollback is chat history that shows a /model menu far above the bottom.
+func modelTestScrollback(target string) []string {
 	scrollback := append(programTestFiller(3), "choose model")
 	scrollback = append(scrollback, " │ › "+target+" │")
-	scrollback = append(scrollback, programTestFiller(20)...)
+	return append(scrollback, programTestFiller(20)...)
+}
+
+// modelTestMenuScreens checks the shared region: menu text in scrollback is ignored, while a
+// menu in the program region counts.
+func modelTestMenuScreens(t *testing.T, prof seat.Profile, target string, scrollback []string) {
+	t.Helper()
 	old := programTestScreen(scrollback, []string{"Enter a coding task"})
 	if seat.ProgramSays(prof, old, 0, prof.ModelMenuTexts) {
 		t.Fatalf("model-menu text in scrollback was found: %q", old)
 	}
-
 	open := programTestScreen(scrollback, []string{
 		" choose model ",
 		" │ › " + target + " │",
@@ -75,7 +83,12 @@ func TestModelMenuIgnoresScrollback(t *testing.T) {
 	if !seat.ProgramSays(prof, open, 0, prof.ModelMenuTexts) {
 		t.Fatalf("the open menu was missed: %q", open)
 	}
+}
 
+// modelTestEnsureModelIdle checks that EnsureModel on an idle seat already on its approved
+// model sends nothing, even when the scrollback holds model-menu text.
+func modelTestEnsureModelIdle(t *testing.T, prof seat.Profile, target string, scrollback []string) {
+	t.Helper()
 	idle := programTestScreen(scrollback, []string{
 		target + " · /model to change · Chat: New chat",
 		"Enter a coding task",
@@ -95,4 +108,14 @@ func TestModelMenuIgnoresScrollback(t *testing.T) {
 	if !strings.Contains(res.Banner, target) {
 		t.Fatalf("banner %q does not name %q", res.Banner, target)
 	}
+}
+
+// TestModelMenuIgnoresScrollback: a /model menu scrolled up into the chat history is not an
+// open menu, while one at the bottom is. The model-menu check uses the shared program region,
+// so EnsureModel on an idle seat that already runs its approved model sends nothing.
+func TestModelMenuIgnoresScrollback(t *testing.T) {
+	prof, target := modelTestProfile(t)
+	scrollback := modelTestScrollback(target)
+	modelTestMenuScreens(t, prof, target, scrollback)
+	modelTestEnsureModelIdle(t, prof, target, scrollback)
 }
