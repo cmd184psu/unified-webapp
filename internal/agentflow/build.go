@@ -175,6 +175,8 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		Tracker:                        tracker,
 		Containers:                     containers,
 		DockerProxy:                    os.Getenv("AGENTFLOW_DOCKER_PROXY"),
+		MemoryPerCommand:               func() int { return memoryPerCommandGB(cfg.ConfigPath) },
+		ProcessMemory:                  computer.ProcessTreeMemory,
 		PublishRun:                     later.publishRun,
 		Kick:                           later.notify,
 		CheckAway:                      later.checkAway,
@@ -324,6 +326,17 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		}
 		return st.Close()
 	}}, nil
+}
+
+// memoryPerCommandGB reads the per-command memory limit from the platform
+// config file now, so a saved value needs no restart. An unreadable or
+// malformed file falls back to the default of 6 GB.
+func memoryPerCommandGB(path string) int {
+	loaded, err := config.Load(path)
+	if err != nil {
+		return config.DefaultConfig().Agentflow.MemoryPerCommandGB
+	}
+	return loaded.Agentflow.MemoryPerCommandGB
 }
 
 func peerKeySink(h *Hooks) func(string, string) error {
