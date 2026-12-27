@@ -61,7 +61,7 @@ func (p *checkPlace) Enter(ctx context.Context) (context.Context, error) {
 		return nil, fmt.Errorf("this check was stopped %d times because the computer ran short of memory", p.turned)
 	}
 	inRoom, stop := context.WithCancelCause(ctx)
-	p.stop = stop
+	p.room.setStop(p, stop)
 	for {
 		set, err := p.room.e.deps.Store.GetSettings(ctx)
 		if err == nil && p.room.take(p, set) {
@@ -82,6 +82,23 @@ func (p *checkPlace) Leave() {
 	p.room.mu.Lock()
 	defer p.room.mu.Unlock()
 	delete(p.room.running, p)
+}
+
+// setStop keeps the place's room context cancel func where the memory watch can find it.
+func (r *checkRoom) setStop(p *checkPlace, stop context.CancelCauseFunc) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p.stop = stop
+}
+
+// stopCheck ends the place's room context with cause, so the check fails with that cause and does not run again.
+func (p *checkPlace) stopCheck(cause error) {
+	p.room.mu.Lock()
+	stop := p.stop
+	p.room.mu.Unlock()
+	if stop != nil {
+		stop(cause)
+	}
 }
 
 // clearOne makes the newest check leave, and says which one that was.

@@ -337,6 +337,40 @@ func TestCheckFailsWithStoppedMessage(t *testing.T) {
 	}
 }
 
+// TestCheckCommandOverLimitEndsTheCheck checks that AF watches the commands of a check: one over the per-command
+// limit ends with the stopped message, and the check is not run again.
+func TestCheckCommandOverLimitEndsTheCheck(t *testing.T) {
+	run, c, cfg := unfinishedWork(t)
+	ctx, e := t.Context(), run.eng
+	e.deps.Meter = computer.NewMeter()
+	run.memoryFree(16)
+	e.deps.MemoryPerCommand = func() int { return 1 }
+	e.deps.ProcessMemory = func(pid int) uint64 { return 2 * gib }
+	place := cfg.Room.(*checkPlace)
+	cfg.Track = e.checkTracker(c, place)
+	done := make(chan error, 1)
+	go func() {
+		_, err := verify.RunFeedback(ctx, cfg, []verify.Argv{{"/bin/sh", "-c", "sleep 300"}})
+		done <- err
+	}()
+	memoryWait(t, "the check command to be tracked", 5*time.Second, func() bool {
+		tracked := e.TrackedCommands()
+		return len(tracked) == 1 && tracked[0].Kind == "check" && tracked[0].Project == c.proj.Slug && tracked[0].Task == c.task.Key
+	})
+	e.EnforceMemory(time.Now())
+	err := <-done
+	want := MemoryStopped{Amount: 2 * gib, Limit: 1 * gib}.Error()
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("the check error = %v, want the stopped message %q", err, want)
+	}
+	if tracked := e.TrackedCommands(); len(tracked) != 0 {
+		t.Errorf("the stopped check command is still watched: %+v", tracked)
+	}
+	if _, err := place.Enter(ctx); err == nil {
+		t.Error("the stopped check can enter the room again; it must not run again")
+	}
+}
+
 // TestTaskNeedsAttentionAfterThreeLimits checks that a task needs attention only after three per-command hits,
 // not after two.
 func TestTaskNeedsAttentionAfterThreeLimits(t *testing.T) {
