@@ -396,8 +396,12 @@ func TestProjectCardMemoryNotice(t *testing.T) {
 		}
 		return 0
 	}
+	ef, err := f.st.GetEffort(ctx, f.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, cancel := context.WithCancelCause(ctx)
-	e.TrackCommand(TrackedCommand{PID: proc.pid, Project: f.slug, Task: "T1", Role: "worker", Command: "over limit", Cancel: cancel})
+	e.TrackCommand(TrackedCommand{PID: proc.pid, Project: f.slug, Build: ef.Title, Task: "T1", Role: "worker", Command: "over limit", Cancel: cancel})
 	e.EnforceMemory(time.Now())
 
 	otherRepo := t.TempDir()
