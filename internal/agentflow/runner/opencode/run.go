@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/sandbox"
 )
@@ -26,8 +27,17 @@ import (
 // SandboxCommand; a nil Adapter.Command runs argv directly in req.Workdir.
 type CommandFactory func(ctx context.Context, req runner.Request, argv, env []string) (*exec.Cmd, error)
 
+// Engine tracks the runner's own process for the memory limit. The engine
+// cannot import this adapter, so the composition root sets it.
+type Engine interface {
+	TrackCommand(engine.TrackedCommand)
+	UntrackCommand(pid int)
+}
+
 // Adapter is the opencode runner.Runner.
 type Adapter struct {
+	// Engine, when set, watches each running command for memory use.
+	Engine Engine
 	// Path is the opencode binary: an absolute path or a name on PATH (OC1).
 	// It must be the real binary, not a HOME-relative shim (spike findings).
 	Path string
@@ -273,6 +283,22 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	if err := cmd.Start(); err != nil {
 		return res, &runner.Error{Class: runner.ErrCrash, Msg: "start: " + err.Error(), Cause: err}
 	}
+	// Track only the process this run started; commands AF did not start are
+	// never tracked.
+	if a.Engine != nil {
+		pid := cmd.Process.Pid
+		a.Engine.TrackCommand(engine.TrackedCommand{
+			PID:     pid,
+			Kind:    "run",
+			Project: req.Job.Project,
+			Task:    req.Job.Task,
+			Role:    req.Role,
+			Command: strings.Join(argv, " "),
+			Started: time.Now(),
+			Cancel:  cancelRun,
+		})
+		defer a.Engine.UntrackCommand(pid)
+	}
 	var keys []string
 	for _, kv := range env {
 		name, value, ok := strings.Cut(kv, "=")
@@ -335,6 +361,7 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 		res.ErrClass = class
 		return res, &runner.Error{Class: class, Msg: msg, Cause: cause}
 	}
+	stop := stopCause(runCtx)
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return fail(runner.ErrTimeout, "deadline exceeded", ctx.Err())
@@ -343,6 +370,10 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	case errors.Is(context.Cause(runCtx), errBackgroundDrain):
 		cause := context.Cause(runCtx)
 		return fail(runner.ErrTimeout, cause.Error(), cause)
+	case stop != nil && !errors.Is(stop, parseErr):
+		// The memory limit stopped the run: return its cause so the
+		// MemoryStopped message reaches the caller.
+		return res, stop
 	case parseErr != nil:
 		return fail(runner.ErrCrash, "read events: "+parseErr.Error(), parseErr)
 	case out.hasError:
@@ -372,6 +403,16 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 		res.Incomplete = true
 	}
 	return res, nil
+}
+
+// stopCause is the cause a cancellation other than the parent context and the
+// background drain gave the run, or nil when the run was not stopped.
+func stopCause(runCtx context.Context) error {
+	cause := context.Cause(runCtx)
+	if cause == nil || errors.Is(cause, errBackgroundDrain) {
+		return nil
+	}
+	return cause
 }
 
 func exitMsg(err error, stderr string) string {
