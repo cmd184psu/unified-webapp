@@ -22,8 +22,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/seatkit"
@@ -48,6 +50,13 @@ const (
 	TaskFile   = "TASK.md"
 	ResultFile = "RESULT.json"
 	stateFile  = "seat.json"
+)
+
+// The seat shell wrapper and the folder where it records the commands it runs, in the stage home.
+const (
+	seatShellFile   = "seat-shell.sh"
+	seatCommandsDir = "seat-cmds"
+	seatCommandsEnv = "AGENTFLOW_SEAT_COMMANDS"
 )
 
 // Duration is a time.Duration that reads "8s" style text from JSON.
@@ -418,6 +427,8 @@ type Sandboxer func(req runner.Request, o SandboxOpts) (Launch, error)
 
 // Adapter is the interactive seat runner.
 type Adapter struct {
+	// Engine, when set, watches the commands run inside a seat's terminal for memory use.
+	Engine *engine.Engine
 	heldMu sync.Mutex
 	held   map[string][]int64 // the stages and jobs running on each queue session
 	// GuardEvery is how often a review's files are checked; 0 is ten seconds.
@@ -899,6 +910,13 @@ func (a *Adapter) start(ctx context.Context, m mux.Multiplexer, name string, req
 	if err := writeTask(req, home, l.Home); err != nil {
 		return state{}, err
 	}
+	if a.Engine != nil {
+		if err := writeSeatShell(home); err != nil {
+			return state{}, &runner.Error{Class: runner.ErrCrash, Msg: "seat: " + err.Error(), Cause: err}
+		}
+		l.Env = appendEnv(l.Env, "SHELL", filepath.Join(l.Home, seatShellFile))
+		l.Env = appendEnv(l.Env, seatCommandsEnv, filepath.Join(l.Home, seatCommandsDir))
+	}
 	if err := m.Create(ctx, mux.Spec{Name: name, Dir: l.Dir, Argv: l.Argv, Env: l.Env, ScriptDir: req.StageDir,
 		Tags: map[string]string{tagInstance: a.Instance, tagStage: strconv.FormatInt(req.Job.Stage, 10), tagStageDir: req.StageDir}}); err != nil {
 		return state{}, err
@@ -932,6 +950,125 @@ func (a *Adapter) start(ctx context.Context, m mux.Multiplexer, name string, req
 		}
 	}
 	return st, nil
+}
+
+// seatShellScript is the shell the seat's commands run through: it starts each command in its
+// own process group and records its PID, so the memory limiter can stop the command alone.
+const seatShellScript = `#!/bin/sh
+case "$1" in
+  -c|-lc|-cl) cmd="$2" ;;
+  *) exec /bin/sh "$@" ;;
+esac
+dir="$AGENTFLOW_SEAT_COMMANDS"
+if [ -z "$dir" ]; then exec /bin/sh -c "$cmd"; fi
+mkdir -p "$dir" || exit 1
+if command -v setsid >/dev/null 2>&1; then
+  setsid /bin/sh -c "$cmd" &
+elif command -v perl >/dev/null 2>&1; then
+  perl -e 'setpgrp(0,0); exec "/bin/sh", "-c", $ARGV[0]' "$cmd" &
+else
+  /bin/sh -c "$cmd" &
+fi
+pid=$!
+printf '%s' "$cmd" > "$dir/$pid.cmd.tmp" && mv "$dir/$pid.cmd.tmp" "$dir/$pid.cmd"
+wait "$pid"
+code=$?
+rm -f "$dir/$pid.cmd"
+if [ -f "$dir/$pid.stopped" ]; then
+  cat "$dir/$pid.stopped" >&2
+  rm -f "$dir/$pid.stopped"
+  exit 137
+fi
+exit $code
+`
+
+// writeSeatShell installs the seat shell wrapper and an empty command folder in the stage home.
+func writeSeatShell(home string) error {
+	dir := filepath.Join(home, seatCommandsDir)
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("seat commands: %w", err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("seat commands: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(home, seatShellFile), []byte(seatShellScript), 0o700); err != nil {
+		return fmt.Errorf("seat shell: %w", err)
+	}
+	return nil
+}
+
+// appendEnv sets key=value in an environment list, replacing an earlier value for key.
+func appendEnv(env []string, key, value string) []string {
+	out := env[:0]
+	for _, kv := range env {
+		if k, _, ok := strings.Cut(kv, "="); ok && k == key {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, key+"="+value)
+}
+
+// seatCommand is one command running inside a seat's terminal.
+type seatCommand struct {
+	pid         int
+	commandsDir string
+}
+
+// cancel ends the command's whole process group, never the seat's terminal program, and
+// leaves the reason where the seat shell wrapper prints it to the seat.
+func (c seatCommand) cancel(cause error) {
+	if cause != nil {
+		_ = os.WriteFile(filepath.Join(c.commandsDir, strconv.Itoa(c.pid)+".stopped"), []byte(cause.Error()), 0o600)
+	}
+	if err := syscall.Kill(-c.pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		_ = syscall.Kill(c.pid, syscall.SIGKILL)
+	}
+}
+
+// pollSeatCommands tracks each command the seat shell has recorded and untracks commands that
+// have ended. Each command has its own cancel that ends only its own process group.
+func (a *Adapter) pollSeatCommands(req runner.Request, tracked map[int]seatCommand) {
+	cmdsDir := filepath.Join(HomeDir(req.StageDir), seatCommandsDir)
+	entries, err := os.ReadDir(cmdsDir)
+	if err == nil {
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".cmd") {
+				continue
+			}
+			pid, perr := strconv.Atoi(strings.TrimSuffix(e.Name(), ".cmd"))
+			if perr != nil || pid <= 0 {
+				continue
+			}
+			if _, ok := tracked[pid]; ok {
+				continue
+			}
+			b, _ := os.ReadFile(filepath.Join(cmdsDir, e.Name()))
+			command := seatCommand{pid: pid, commandsDir: cmdsDir}
+			tracked[pid] = command
+			a.Engine.TrackCommand(engine.TrackedCommand{
+				PID: pid, Kind: "seat", Project: req.Job.Project, Task: req.Job.Task, Role: req.Role,
+				Command: strings.TrimSpace(string(b)), Started: a.now(), Cancel: command.cancel,
+			})
+		}
+	}
+	for pid := range tracked {
+		if _, err := os.Stat(filepath.Join(cmdsDir, strconv.Itoa(pid)+".cmd")); errors.Is(err, os.ErrNotExist) {
+			a.Engine.UntrackCommand(pid)
+			delete(tracked, pid)
+		}
+	}
+}
+
+// untrackSeatCommands stops watching the commands that were still running when a call ended.
+func (a *Adapter) untrackSeatCommands(tracked map[int]seatCommand) {
+	if a.Engine == nil {
+		return
+	}
+	for pid := range tracked {
+		a.Engine.UntrackCommand(pid)
+	}
+	clear(tracked)
 }
 
 // writeTask writes TASK.md: the stage prompt and how to finish, in the stage home.
@@ -1043,12 +1180,17 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 	// answered, so a file that survives a poll (or is polled more than once) is not answered
 	// again; it is cleared when a later poll reads an accepted (or no) result file.
 	reportedWrongShape := false
+	seatTracked := map[int]seatCommand{}
+	defer a.untrackSeatCommands(seatTracked)
 	defer func() {
 		if ctx.Err() == nil && !refused && !inUse {
 			board.Clear(stage)
 		}
 	}()
 	for {
+		if a.Engine != nil {
+			a.pollSeatCommands(req, seatTracked)
+		}
 		if rep, ok, err := readReport(home); err != nil {
 			lastChange = a.now()
 			if n, ok := board.Get(stage); ok && n.Kind == runner.SeatBlocked {
