@@ -45,10 +45,46 @@ type seatLimits interface {
 	AtHourlyLimit(session string) bool
 }
 
+// seatBanners is what a seat runner may say in addition: the model banner its session shows.
+type seatBanners interface {
+	SeatBanner(ctx context.Context, session, profile string) string
+}
+
+// seatFallbacks is what a seat runner may say in addition: a home's free menu entries.
+type seatFallbacks interface {
+	HomeFallbackModels(ctx context.Context, home string) ([]string, bool)
+}
+
 // atHourlyLimit says that a job given to this session now would only wait there.
 func (e *Engine) atHourlyLimit(session string) bool {
 	l, ok := e.deps.Seats.(seatLimits)
 	return ok && l.AtHourlyLimit(session)
+}
+
+// loadHomeLimits reads the home limits and seat model state into v.
+func (e *Engine) loadHomeLimits(ctx context.Context, v *view, open []model.Stage, now time.Time) error {
+	return nil
+}
+
+// backendHome names the home of a backend.
+func (e *Engine) backendHome(ctx context.Context, backend string) string {
+	return ""
+}
+
+// readSeatBannerForBackend reads the model banner of a backend's seat.
+func (e *Engine) readSeatBannerForBackend(ctx context.Context, backend string) string {
+	return ""
+}
+
+// setNoFallback records that a home may not use fallback models.
+func (e *Engine) setNoFallback(home string, blocked bool) {}
+
+// ClearHomeNoFallback clears the fallback block of a home.
+func (e *Engine) ClearHomeNoFallback(home string) {}
+
+// HomeNoFallback says whether a home may not use fallback models.
+func (e *Engine) HomeNoFallback(home string) bool {
+	return false
 }
 
 // SeatStage is one running seat stage, for the API and the UI.

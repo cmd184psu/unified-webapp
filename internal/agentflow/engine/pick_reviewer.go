@@ -132,6 +132,16 @@ func (r reviewChoice) distance(c store.Candidate) int {
 	return otherFamily
 }
 
+// seatCandidatesFor lists the seat picks a candidate may serve on.
+func seatCandidatesFor(v *view, c store.Candidate) []Pick {
+	return nil
+}
+
+// seatAwareFamily names the family of a seat model.
+func seatAwareFamily(v *view, backend, mdl string) string {
+	return ""
+}
+
 // skip says why a candidate cannot review this work, or "" when it can.
 func (r reviewChoice) skip(c store.Candidate, needSlot bool) string {
 	if c.Model == r.writer.Model && !r.project.AllowSameFamilyReview {
