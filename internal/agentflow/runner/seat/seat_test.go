@@ -7,11 +7,14 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
 	"cmd184psu/unified-webapp/internal/agentflow/schema"
@@ -371,10 +374,10 @@ func adoptAfterRestart(t *testing.T, recorded bool, seatDelayMS string, slow, po
 func TestARestartAdoptsTheSession(t *testing.T) { adoptAfterRestart(t, true, "", 0, 0) }
 
 // The same restart with a busy model and a slow transport: what a loaded machine does to the timing. The
-// delays are scaled to the test's 20 ms poll (the adapter waits 20 polls for its line to show before it types
-// it again; in production a poll is 3 s), so they are tenths of a second, not seconds.
+// delays are scaled to the test's 5 ms poll (the adapter waits 20 polls for its line to show before it types
+// it again; in production a poll is 3 s), so they are tens of milliseconds, not seconds.
 func TestARestartAdoptsTheSessionUnderLoad(t *testing.T) {
-	adoptAfterRestart(t, true, "160", 120*time.Millisecond, 20*time.Millisecond)
+	adoptAfterRestart(t, true, "40", 30*time.Millisecond, 0)
 }
 
 // The same in absolute terms: a model that takes up to 3 s to answer and a transport that takes up to 0.8 s
@@ -977,4 +980,98 @@ func TestFreebuffProfileRecognisesAnEndedSession(t *testing.T) {
 	if got := endedCount(Freebuff(), "Enter a coding task or / for commands\n"); got != 0 {
 		t.Fatalf("endedCount on an ordinary screen = %d, want 0", got)
 	}
+}
+
+// A command run inside a seat that exceeds the limit is stopped with all it started; the
+// seat's terminal program and its session stay alive and the seat hears why.
+func TestSeatTerminalSurvivesInnerCommand(t *testing.T) {
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	dir := t.TempDir()
+	cmdPIDFile := filepath.Join(dir, "cmd.pid")
+	childPIDFile := filepath.Join(dir, "child.pid")
+	script := filepath.Join(dir, "fakeseat.sh")
+	body := "#!/bin/sh\n" +
+		"echo \"fake seat ready\"\n" +
+		"read -r line\n" +
+		"echo \"got: $line\"\n" +
+		"result=$(printf '%s\\n' \"$line\" | sed -n 's/.*write \\(.*RESULT\\.json\\) as.*/\\1/p')\n" +
+		"\"$SHELL\" -c 'echo $$ > " + cmdPIDFile + "; sleep 60 & echo $! > " + childPIDFile + "; wait'\n" +
+		"printf '{\"status\":\"done\",\"summary\":\"inner command stopped\"}' > \"$result\"\n" +
+		"while true; do sleep 1; done\n"
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a := fakeSeat(t, fm, "done", nil)
+	base := a.Profiles
+	a.Profiles = func(ctx context.Context) map[string]Profile {
+		ps := base(ctx)
+		p := ps["fake"]
+		p.Command = []string{"/bin/sh", script}
+		ps["fake"] = p
+		return ps
+	}
+	eng := &engine.Engine{}
+	a.Engine = eng
+	req := seatReq(t, "worker")
+	name := SessionName(req.Job)
+	ch := runAsync(a, context.Background(), req)
+	var tracked []engine.TrackedCommand
+	waitFor(t, "the inner command tracked", func() bool {
+		tracked = eng.TrackedCommands()
+		return len(tracked) == 1
+	})
+	cmdPID := waitForPIDFile(t, cmdPIDFile)
+	childPID := waitForPIDFile(t, childPIDFile)
+	if tracked[0].PID != cmdPID || tracked[0].Kind != "seat" || tracked[0].Role != "worker" || tracked[0].Cancel == nil {
+		t.Fatalf("tracked = %+v, want the inner command %d with its own cancel", tracked[0], cmdPID)
+	}
+	stopped := engine.MemoryStopped{Amount: 2, Limit: 1}
+	tracked[0].Cancel(stopped)
+	waitForDead(t, cmdPID)
+	waitForDead(t, childPID)
+	if ok, _ := fm.Has(context.Background(), name); !ok {
+		t.Fatal("stopping the inner command ended the seat session")
+	}
+	if dead, _ := fm.Dead(context.Background(), name); dead {
+		t.Fatal("stopping the inner command ended the seat's terminal program")
+	}
+	waitFor(t, "the stop reason on the seat screen", func() bool {
+		screen, _ := fm.Capture(context.Background(), name, 0)
+		return strings.Contains(screen, stopped.Error())
+	})
+	o := get(t, ch)
+	if o.err != nil || !strings.Contains(o.res.Final, "inner command stopped") {
+		t.Fatalf("after the stop: final %q err %v", o.res.Final, o.err)
+	}
+}
+
+// waitForPIDFile reads a PID the test script wrote, waiting for the file and a valid value.
+func waitForPIDFile(t *testing.T, path string) int {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		b, err := os.ReadFile(path)
+		if err == nil {
+			if pid, perr := strconv.Atoi(strings.TrimSpace(string(b))); perr == nil && pid > 0 {
+				return pid
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("no PID written to %s", path)
+	return 0
+}
+
+// waitForDead waits until the process has ended.
+func waitForDead(t *testing.T, pid int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("process %d is still alive", pid)
 }

@@ -32,6 +32,8 @@ export interface WorkCard {
   finished?: number;
   /** The other node that builds it. */
   node?: string;
+  /** The command that went over the memory limit on this card's build, when one did. */
+  memory_notice?: MemoryLimitNotice | null;
 }
 
 /** WorkElsewhere is the work of its own that another node has under way. */
@@ -389,6 +391,22 @@ export interface ComputerView {
   limits: ComputerLimit[];
   /** Which limit keeps AF from starting something now, empty when none does. */
   busy: string;
+  /** The watched command that uses the most memory now, null when there is none. Memory is in bytes. */
+  biggest_command?: { memory: number; kind: string; project: string; task: string; role: string; command: string } | null;
+  /** The memory limit for one command a stage starts, in GB. */
+  memory_per_command_gb?: number;
+}
+
+/** MemoryLimitNotice is one report of a command that went over the limit. Amount and limit are bytes and time is Unix ms. */
+export interface MemoryLimitNotice {
+  time: number;
+  amount: number;
+  limit: number;
+  project: string;
+  build: string;
+  task: string;
+  role: string;
+  command: string;
 }
 
 export type ProviderProgram = 'grok' | 'codex';
@@ -404,6 +422,10 @@ export interface ProviderLogin {
 export const workApi = {
   computer(): Promise<ComputerView> {
     return apiFetch('/api/computer', { quiet: true });
+  },
+  /** saveComputerMemoryLimit stores the memory limit for one command, in GB. */
+  saveComputerMemoryLimit(gb: number): Promise<void> {
+    return apiFetch('/api/computer', { method: 'PUT', body: { memory_per_command_gb: gb }, quiet: true });
   },
   /** firstView is the view of the build screen that the settings name. */
   async firstView(): Promise<string> {
