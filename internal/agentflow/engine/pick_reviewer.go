@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
@@ -187,7 +188,7 @@ func seatOpenSessionPick(v *view, c store.Candidate) *Pick {
 	if st.Reclaim {
 		return nil
 	}
-	if st.RefusedModel != "" && store.HomeModelMatches(st.RefusedModel, banner) {
+	if pickSeatSelfRefused(banner, st, time.Now()) {
 		return nil
 	}
 	return &Pick{Backend: c.Backend, Model: banner, SeatModel: banner, KeepSession: true}
