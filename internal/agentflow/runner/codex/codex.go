@@ -20,16 +20,26 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 )
 
 // APIType is the backend api type this adapter serves.
 const APIType = "codex"
 
+// CommandTracker is the engine's command tracker the adapter reports its running command to.
+type CommandTracker interface {
+	TrackCommand(engine.TrackedCommand)
+	UntrackCommand(pid int)
+}
+
 // Adapter is the Codex CLI runner.Runner.
 type Adapter struct {
+	// Engine, when set, watches the started command for memory use.
+	Engine CommandTracker
 	// Path is the codex binary: an absolute path or a name on PATH.
 	Path string
 	// PathFunc, when set, is asked on every run and replaces Path.
@@ -194,7 +204,20 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	defer events.Close()
 
 	argv := a.Argv(path, req)
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	runCtx, cancelRun := context.WithCancelCause(ctx)
+	defer cancelRun(nil)
+	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
+			return err
+		}
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if err == syscall.ESRCH {
+			return os.ErrProcessDone
+		}
+		return err
+	}
 	cmd.Dir = req.Workdir
 	cmd.Env = a.env(req)
 	cmd.Stdin = prompt
@@ -207,6 +230,19 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	}
 	if err := cmd.Start(); err != nil {
 		return res, &runner.Error{Class: runner.ErrCrash, Msg: "start: " + err.Error(), Cause: err}
+	}
+	if a.Engine != nil {
+		a.Engine.TrackCommand(engine.TrackedCommand{
+			PID:     cmd.Process.Pid,
+			Kind:    "runner",
+			Project: req.Job.Project,
+			Task:    req.Job.Task,
+			Role:    req.Role,
+			Command: strings.Join(argv, " "),
+			Started: time.Now(),
+			Cancel:  cancelRun,
+		})
+		defer a.Engine.UntrackCommand(cmd.Process.Pid)
 	}
 	out, parseErr := parseStream(stdout, events, req.OnEvent)
 	if parseErr != nil {
@@ -222,8 +258,8 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return fail(runner.ErrTimeout, "deadline exceeded", ctx.Err())
-	case ctx.Err() != nil:
-		return res, ctx.Err()
+	case runCtx.Err() != nil:
+		return res, context.Cause(runCtx)
 	case parseErr != nil:
 		return fail(runner.ErrCrash, "read events: "+parseErr.Error(), parseErr)
 	case out.errMsg != "" && !out.completed: // an error event before a finished turn is a failure; a retry notice in a finished one is not
