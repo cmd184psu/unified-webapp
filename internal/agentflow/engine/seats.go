@@ -303,6 +303,7 @@ func (e *Engine) seatApplyNoFallback(v *view) {
 			continue
 		}
 		e.setNoFallback(home, true)
+		v.noFallback[home] = true
 	}
 }
 
