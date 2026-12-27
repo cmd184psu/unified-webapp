@@ -1039,9 +1039,16 @@ func TestProviderLoginOpenCodeStandInPrintsAddressAndCode(t *testing.T) {
 
 func TestProviderLoginStateReadsOpenCodeAuthJSON(t *testing.T) {
 	t.Run("opencode signed in", func(t *testing.T) {
-		sm, homesRoot := newProviderLoginManager(t)
-		body := `{"opencode":{"email":"opencode@example.com","token":"TOKEN-OPENCODE-SECRET"}}`
-		writeProviderFile(t, filepath.Join(homesRoot, "home-1", ".opencode", "auth.json"), body)
+		sm, _ := newProviderLoginManager(t)
+		body := `if [ "$1" = "auth" ] && [ "$2" = "list" ]; then
+  printf '[{"id":"opencode","name":"opencode","connections":[{"label":"opencode@example.com"}]}]\n'
+  exit 0
+fi
+printf 'https://opencode.ai/device\n'
+sleep 1
+`
+		script := providerScript(t, body)
+		sm.FindLoginProgram = func(program string) (string, error) { return script, nil }
 		got, err := sm.ProviderLoginState(context.Background(), "opencode", "home-1")
 		if err != nil {
 			t.Fatal(err)
@@ -1056,8 +1063,16 @@ func TestProviderLoginStateReadsOpenCodeAuthJSON(t *testing.T) {
 	})
 
 	t.Run("opencode signed out", func(t *testing.T) {
-		sm, homesRoot := newProviderLoginManager(t)
-		writeProviderFile(t, filepath.Join(homesRoot, "home-1", ".opencode", "auth.json"), `{}`)
+		sm, _ := newProviderLoginManager(t)
+		body := `if [ "$1" = "auth" ] && [ "$2" = "list" ]; then
+  printf '[]\n'
+  exit 0
+fi
+printf 'https://opencode.ai/device\n'
+sleep 1
+`
+		script := providerScript(t, body)
+		sm.FindLoginProgram = func(program string) (string, error) { return script, nil }
 		got, err := sm.ProviderLoginState(context.Background(), "opencode", "home-1")
 		if err != nil {
 			t.Fatal(err)
@@ -1102,7 +1117,22 @@ func TestProviderLoginOpenCodeStopsTheProgram(t *testing.T) {
 	t.Run("recorded failure stops the program", func(t *testing.T) {
 		sm, _ := newProviderLoginManager(t)
 		beats := filepath.Join(t.TempDir(), "beats.txt")
-		script := providerHeartbeatScript(t, beats, "printf 'https://opencode.ai/device\\n'", "printf 'Enter code: XXXX-XXXX\\n'")
+		body := `if [ "$1" = "auth" ] && [ "$2" = "list" ]; then
+  printf '[]\n'
+  exit 0
+fi
+i=0
+while [ $i -lt 100 ]; do
+  echo x >> '` + beats + `'
+  if [ $i -eq 0 ]; then
+    printf 'https://opencode.ai/device\n'
+    printf 'Enter code: XXXX-XXXX\n'
+  fi
+  sleep 0.05
+  i=$((i+1))
+done
+`
+		script := providerScript(t, body)
 		sm.FindLoginProgram = func(program string) (string, error) { return script, nil }
 		if got := startProviderLogin(t, sm, "opencode", "home-1"); got.State != "waiting" {
 			t.Fatalf("start = %+v, want waiting", got)
@@ -1122,7 +1152,22 @@ func TestProviderLoginOpenCodeStopsTheProgram(t *testing.T) {
 		sm.LoginLife = 800 * time.Millisecond
 		sm.LoginTick = 15 * time.Millisecond
 		beats := filepath.Join(t.TempDir(), "beats.txt")
-		script := providerHeartbeatScript(t, beats, "printf 'https://opencode.ai/device\\n'", "printf 'Enter code: XXXX-XXXX\\n'")
+		body := `if [ "$1" = "auth" ] && [ "$2" = "list" ]; then
+  printf '[]\n'
+  exit 0
+fi
+i=0
+while [ $i -lt 100 ]; do
+  echo x >> '` + beats + `'
+  if [ $i -eq 0 ]; then
+    printf 'https://opencode.ai/device\n'
+    printf 'Enter code: XXXX-XXXX\n'
+  fi
+  sleep 0.05
+  i=$((i+1))
+done
+`
+		script := providerScript(t, body)
 		sm.FindLoginProgram = func(program string) (string, error) { return script, nil }
 		if got := startProviderLogin(t, sm, "opencode", "home-1"); got.State != "waiting" {
 			t.Fatalf("start = %+v, want waiting", got)
@@ -1164,7 +1209,22 @@ func TestProviderLoginOpenCode(t *testing.T) {
 		sm.LoginLife = 800 * time.Millisecond
 		sm.LoginTick = 15 * time.Millisecond
 		beats := filepath.Join(t.TempDir(), "beats.txt")
-		script := providerHeartbeatScript(t, beats, "printf 'https://opencode.ai/device\\n'", "printf 'Enter code: XXXX-XXXX\\n'")
+		body := `if [ "$1" = "auth" ] && [ "$2" = "list" ]; then
+  printf '[]\n'
+  exit 0
+fi
+i=0
+while [ $i -lt 100 ]; do
+  echo x >> '` + beats + `'
+  if [ $i -eq 0 ]; then
+    printf 'https://opencode.ai/device\n'
+    printf 'Enter code: XXXX-XXXX\n'
+  fi
+  sleep 0.05
+  i=$((i+1))
+done
+`
+		script := providerScript(t, body)
 		sm.FindLoginProgram = func(program string) (string, error) { return script, nil }
 		if got := startProviderLogin(t, sm, "opencode", "home-1"); got.State != "waiting" {
 			t.Fatalf("start = %+v, want waiting", got)
@@ -1178,7 +1238,22 @@ func TestProviderLoginOpenCode(t *testing.T) {
 	t.Run("opencode stops the program", func(t *testing.T) {
 		sm, _ := newProviderLoginManager(t)
 		beats := filepath.Join(t.TempDir(), "beats.txt")
-		script := providerHeartbeatScript(t, beats, "printf 'https://opencode.ai/device\\n'", "printf 'Enter code: XXXX-XXXX\\n'")
+		body := `if [ "$1" = "auth" ] && [ "$2" = "list" ]; then
+  printf '[]\n'
+  exit 0
+fi
+i=0
+while [ $i -lt 100 ]; do
+  echo x >> '` + beats + `'
+  if [ $i -eq 0 ]; then
+    printf 'https://opencode.ai/device\n'
+    printf 'Enter code: XXXX-XXXX\n'
+  fi
+  sleep 0.05
+  i=$((i+1))
+done
+`
+		script := providerScript(t, body)
 		sm.FindLoginProgram = func(program string) (string, error) { return script, nil }
 		if got := startProviderLogin(t, sm, "opencode", "home-1"); got.State != "waiting" {
 			t.Fatalf("start = %+v, want waiting", got)
