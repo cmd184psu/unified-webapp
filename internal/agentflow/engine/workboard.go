@@ -81,7 +81,7 @@ func (e *Engine) WorkBoard(ctx context.Context) (WorkBoard, error) {
 		}
 	}
 	for _, c := range inSeatOrder(open) {
-		card, err := e.workCard(ctx, efforts[c.effort], needs)
+		card, err := e.workCard(ctx, efforts[c.effort], needs, board.MemoryNotices)
 		if err != nil {
 			return board, err
 		}
@@ -109,7 +109,25 @@ func isShown(ef model.Effort) bool { return ef.Status != model.EffortAbandoned }
 
 func newestFirst(a, b model.Effort) int { return int(b.ID - a.ID) }
 
-func (e *Engine) workCard(ctx context.Context, ef model.Effort, needs []Need) (WorkCard, error) {
+func (e *Engine) workCard(ctx context.Context, ef model.Effort, needs []Need, notices []MemoryLimitNotice) (WorkCard, error) {
 	v, err := e.buildViewOf(ctx, ef.Project, ef, needsOf(needs, ef.ID))
-	return v.Card(), err
+	card := v.Card()
+	card.MemoryNotice = workboardLatestNotice(notices, ef.Project, ef.Title)
+	return card, err
+}
+
+// workboardLatestNotice picks the newest memory notice for one project build, or nil when there is none. A notice
+// without a build belongs to the project and matches any of its cards.
+func workboardLatestNotice(notices []MemoryLimitNotice, project, build string) *MemoryLimitNotice {
+	var latest *MemoryLimitNotice
+	for i := range notices {
+		n := &notices[i]
+		if n.Project != project || (n.Build != "" && n.Build != build) {
+			continue
+		}
+		if latest == nil || n.Time >= latest.Time {
+			latest = n
+		}
+	}
+	return latest
 }

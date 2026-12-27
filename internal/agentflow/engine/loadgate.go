@@ -52,7 +52,7 @@ func (g *gateMemory) shutLately(now time.Time) string {
 const gib = 1 << 30
 
 // whyBusy says which limit of the owner is reached, "" when none is. What could not be measured limits nothing.
-// Nothing that runs is stopped for it, except a check when memory gets short (guardMemory).
+// Nothing that runs is stopped for it, except a command over a limit or a check when memory gets short (guardMemory).
 func whyBusy(set store.Settings, use computer.Use, freeDiskGB float64) string {
 	if most := set.Tuned(store.TuneProcessors); use.Processors > float64(most) {
 		return fmt.Sprintf("%.0f%% of the processors are in use, and the limit is %d%%.", use.Processors, most)
@@ -120,8 +120,10 @@ func (e *Engine) WatchComputer(ctx context.Context) {
 	}
 }
 
-// guardMemory stops the newest check when memory gets short. The check runs again once there is room.
+// guardMemory enforces the memory limit, which ends the commands that went over it, and stops the newest check when
+// memory gets short. The check runs again once there is room.
 func (e *Engine) guardMemory(ctx context.Context) {
+	e.EnforceMemory(e.deps.Clock())
 	set, err := e.deps.Store.GetSettings(ctx)
 	if err != nil || !shortOfMemory(set, e.InUse(), 0) {
 		return
