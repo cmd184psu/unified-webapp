@@ -13,6 +13,20 @@ type ComputerView struct {
 	Limits []ComputerLimit `json:"limits"`
 	// Busy says which limit keeps AF from starting something now, "" when none does.
 	Busy string `json:"busy"`
+	// BiggestCommand is the watched command that uses the most memory now, nil when there is none.
+	BiggestCommand *CommandMemory `json:"biggest_command"`
+	// MemoryPerCommandGB is the memory limit for one command a stage starts.
+	MemoryPerCommandGB int `json:"memory_per_command_gb"`
+}
+
+// CommandMemory is a watched command and how much memory it uses.
+type CommandMemory struct {
+	Memory  uint64 `json:"memory"`
+	Kind    string `json:"kind"`
+	Project string `json:"project"`
+	Task    string `json:"task"`
+	Role    string `json:"role"`
+	Command string `json:"command"`
 }
 
 // ComputerLimit is one of the sliders.
@@ -36,3 +50,5 @@ func (a *API) getComputer(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, view)
 }
+
+func (a *API) putComputer(w http.ResponseWriter, r *http.Request) {}
