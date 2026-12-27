@@ -28,14 +28,11 @@ func testComputerConfigUnreadableFile(t *testing.T) {
 	if err := os.Chmod(path, 0o000); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
 	e.api.deps.ConfigPath = path
 
 	assertComputerPutRefused(t, e)
 
-	if err := os.Chmod(path, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	restoreComputerMode(t, path, 0o600)
 	assertComputerConfigUnchanged(t, path, original)
 }
 
@@ -45,7 +42,7 @@ func testComputerConfigUnwritableDirectory(t *testing.T) {
 	if err := os.Chmod(dir, 0o555); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	defer restoreComputerMode(t, dir, 0o755)
 	e.api.deps.ConfigPath = path
 
 	assertComputerPutRefused(t, e)
@@ -57,6 +54,14 @@ func testComputerConfigUnwritableDirectory(t *testing.T) {
 	}
 	if len(entries) != 1 || entries[0].Name() != "unified-webapp.json" {
 		t.Errorf("config directory entries = %v, want only the config file", entries)
+	}
+}
+
+// restoreComputerMode sets a file or directory back to its normal mode.
+func restoreComputerMode(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
 	}
 }
 
