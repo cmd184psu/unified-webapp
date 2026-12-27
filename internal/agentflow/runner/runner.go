@@ -141,6 +141,22 @@ type Usage struct {
 	TotalTokens  int64
 }
 
+// TrackedCommand is one command the seat runs that AF watches for memory use.
+// It lives here so an adapter can build one without importing the engine, which
+// would close the engine test import cycle; the engine holds this shape too.
+type TrackedCommand struct {
+	PID     int                     `json:"pid"`
+	Kind    string                  `json:"kind"`
+	Project string                  `json:"project"`
+	Task    string                  `json:"task"`
+	Role    string                  `json:"role"`
+	Command string                  `json:"command"`
+	Build   string                  `json:"build"`
+	Started time.Time               `json:"started"`
+	Place   any                     `json:"-"`
+	Cancel  context.CancelCauseFunc `json:"-"`
+}
+
 // Result is the outcome of a call. When Run returns a non-nil error, Final and
 // Events may still hold partial output. Result.ErrClass mirrors the class of
 // the returned *Error, which is the source of truth.
