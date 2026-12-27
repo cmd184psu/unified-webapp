@@ -319,7 +319,7 @@ DROP TABLE efforts;
 ALTER TABLE efforts_new RENAME TO efforts;
 CREATE UNIQUE INDEX idx_efforts_one_active ON efforts(project) WHERE status NOT IN ('complete', 'abandoned');
 ALTER TABLE projects ADD COLUMN base_branch TEXT NOT NULL DEFAULT '';
-ALTER TABLE projects ADD COLUMN max_running_efforts INTEGER NOT NULL DEFAULT 1 CHECK (max_running_efforts >= 1);
+ALTER TABLE projects ADD COLUMN max_running_efforts INTEGER NOT NULL DEFAULT 2 CHECK (max_running_efforts >= 1);
 INSERT OR IGNORE INTO settings (key, value) VALUES ('min_running_efforts', '0');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('plan_revise_limit', '3');
 `
