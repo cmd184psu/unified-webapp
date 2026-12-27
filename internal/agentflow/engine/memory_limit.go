@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"syscall"
 	"time"
-
-	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 // defaultMemoryPerCommandGB is the memory one command and its programs may use when no limit is set.
@@ -235,7 +233,6 @@ func (e *Engine) memoryEnforceShortFree(now time.Time, limit uint64) {
 	if !shortOfMemory(set, use, 0) {
 		return
 	}
-	shortfall := uint64(set.Tuned(store.TuneMemoryFree))*gib - use.MemoryFree
 	var biggest TrackedCommand
 	var biggestUsed uint64
 	found := false
@@ -245,7 +242,7 @@ func (e *Engine) memoryEnforceShortFree(now time.Time, limit uint64) {
 			biggest, biggestUsed, found = c, used, true
 		}
 	}
-	if !found || biggestUsed < shortfall {
+	if !found {
 		return
 	}
 	tracked, ok := e.memoryClaim(biggest.PID)

@@ -201,7 +201,6 @@ func TestShortFreeMemoryEndsBiggestCommand(t *testing.T) {
 	e.TrackCommand(TrackedCommand{PID: big.pid, Project: run.slug, Task: key, Role: "worker", Command: "big", Cancel: bigCancel})
 	e.TrackCommand(TrackedCommand{PID: small.pid, Project: run.slug, Task: key, Role: "worker", Command: "small", Cancel: smallCancel})
 	run.memoryFree(1)
-	e.EnforceMemory(time.Now())
 	e.guardMemory(ctx)
 
 	stopped := memoryStoppedCause(t, context.Cause(bigCtx))
@@ -396,8 +395,12 @@ func TestProjectCardMemoryNotice(t *testing.T) {
 		}
 		return 0
 	}
+	ef, err := f.st.GetEffort(ctx, f.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, cancel := context.WithCancelCause(ctx)
-	e.TrackCommand(TrackedCommand{PID: proc.pid, Project: f.slug, Task: "T1", Role: "worker", Command: "over limit", Cancel: cancel})
+	e.TrackCommand(TrackedCommand{PID: proc.pid, Project: f.slug, Build: ef.Title, Task: "T1", Role: "worker", Command: "over limit", Cancel: cancel})
 	e.EnforceMemory(time.Now())
 
 	otherRepo := t.TempDir()
