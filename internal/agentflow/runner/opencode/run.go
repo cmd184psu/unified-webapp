@@ -289,7 +289,7 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 		pid := cmd.Process.Pid
 		a.Engine.TrackCommand(engine.TrackedCommand{
 			PID:     pid,
-			Kind:    "run",
+			Kind:    "runner",
 			Project: req.Job.Project,
 			Task:    req.Job.Task,
 			Role:    req.Role,
