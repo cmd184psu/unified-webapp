@@ -35,7 +35,7 @@ export class LimitsPanel {
   private command: CommandSlider | null = null;
 
   constructor() {
-    this.host.addEventListener('input', this);
+    this.host.addEventListener('input', this.handleEvent.bind(this));
   }
 
   async load(): Promise<void> {
