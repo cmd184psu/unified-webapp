@@ -2,11 +2,13 @@
 // day route and every control, rendered in jsdom with a stubbed global fetch.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import * as React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import App from "../App";
+import { DATE_TICK_MIN_GAP } from "../burndownChart";
 import { DataProvider } from "../DataContext";
 import { BurndownPage } from "./BurndownPage";
 import type {
@@ -1224,6 +1226,76 @@ test("svg chart draws lines, legend and day values", async () => {
     const keysTwo = Array.from(legendTwo.querySelectorAll("li")).map((item) => normalize(item.textContent));
     assert.ok(!keysTwo.some((key) => key.includes("bugs")), "unselected bugs line is not in legend");
     await unmount(second);
+  } finally {
+    globalThis.fetch = originalFetch;
+    dom.close();
+  }
+});
+
+test("chart labels and ticks stay readable at a narrow width", async () => {
+  const dom = installDom();
+  const originalFetch = globalThis.fetch;
+  try {
+    // A narrow window of 320px. jsdom has no layout, so the check reads the
+    // chart's own pixel size and the chart's wrapper rule in styles.css.
+    Object.defineProperty(window, "innerWidth", { value: 320, configurable: true });
+    const points: BurnDownPoint[] = [];
+    for (let offset = -40; offset <= 0; offset++) {
+      points.push({ date: utcDate(offset), counts: { open: 90 + offset }, ideal: 90 + offset });
+    }
+    createBackend({
+      charts: [makeChart({ id: 1, lines: ["open", "ideal"] })],
+      days: { "1": points },
+    });
+
+    const page = await mountPage(
+      `/burndown?chart=1&day=${today}`,
+      React.createElement(BurndownPage)
+    );
+    const svg = await waitFor(() => chartSvg(), "burn down chart svg");
+
+    // The svg keeps its own pixel size, so one viewBox unit is one pixel and the
+    // labels do not shrink with a narrow container.
+    const viewBox = (svg.getAttribute("viewBox") ?? "").split(/\s+/).map(Number);
+    assert.equal(Number(svg.getAttribute("width")), viewBox[2], "svg pixel width matches its viewBox width");
+    assert.equal(Number(svg.getAttribute("height")), viewBox[3], "svg pixel height matches its viewBox height");
+    const svgTexts = Array.from(svg.querySelectorAll("text"));
+    assert.ok(svgTexts.length > 0, "the chart labels its axes");
+    for (const text of svgTexts) {
+      assert.equal(text.getAttribute("font-size"), "11", "every label keeps the 11px font size");
+    }
+
+    // Date ticks keep at least the minimum pixel gap between them.
+    const dateLabels = new Set(points.map((point) => point.date));
+    const tickPositions = svgTexts
+      .filter((text) => dateLabels.has(normalize(text.textContent)))
+      .map((text) => Number(text.getAttribute("x")))
+      .sort((a, b) => a - b);
+    assert.ok(tickPositions.length >= 2, "dates are ticked across the bottom");
+    for (let i = 1; i < tickPositions.length; i++) {
+      assert.ok(
+        tickPositions[i] - tickPositions[i - 1] >= DATE_TICK_MIN_GAP,
+        "date ticks keep at least the minimum pixel gap"
+      );
+    }
+
+    // A narrow window scrolls the chart sideways instead of shrinking it.
+    const wrapper = svg.closest(".burndown-chart-scroll");
+    assert.ok(wrapper, "the chart sits in a scrollable wrapper");
+    const canvas = wrapper!.firstElementChild;
+    assert.ok(canvas && canvas.className === "burndown-chart-canvas", "the chart has a fixed-width canvas");
+    assert.equal(
+      findButton(`Day ${today}`)?.parentElement,
+      canvas,
+      "the day buttons line up with the chart's pixel width"
+    );
+    const styles = readFileSync("web/issuetracker/src/styles.css", "utf8");
+    assert.match(
+      styles,
+      /\.burndown-chart-scroll\s*{[^}]*overflow-x:\s*auto/,
+      "the chart wrapper scrolls sideways"
+    );
+    await unmount(page);
   } finally {
     globalThis.fetch = originalFetch;
     dom.close();

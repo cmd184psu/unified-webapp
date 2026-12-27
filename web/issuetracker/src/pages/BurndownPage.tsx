@@ -109,138 +109,137 @@ function BurndownPageChart({
 
   return (
     <div>
-      <div
-        style={{
-          position: "relative",
-          width: "100%",
-          maxWidth: geometry.width,
-          marginTop: 12,
-        }}
-      >
-        <svg
-          viewBox={`0 0 ${geometry.width} ${geometry.height}`}
-          role="img"
-          aria-label="Burn down chart"
-          style={{ display: "block", width: "100%", height: "auto" }}
+      <div className="burndown-chart-scroll">
+        <div
+          className="burndown-chart-canvas"
+          style={{ width: geometry.width }}
         >
-          {geometry.lines.map((line, lineIndex) =>
-            line.segments.map((segment, segmentIndex) => (
-              <g key={`${line.key}-${segmentIndex}`}>
-                <polyline
-                  points={burndownPagePolyline(segment)}
-                  fill="none"
-                  stroke={burndownPageColor(line.key, lineIndex)}
-                  strokeWidth={2}
-                />
-                {segment.length === 1 && (
-                  <circle
-                    cx={segment[0].x}
-                    cy={segment[0].y}
-                    r={3}
-                    fill={burndownPageColor(line.key, lineIndex)}
+          <svg
+            viewBox={`0 0 ${geometry.width} ${geometry.height}`}
+            width={geometry.width}
+            height={geometry.height}
+            role="img"
+            aria-label="Burn down chart"
+          >
+            {geometry.lines.map((line, lineIndex) =>
+              line.segments.map((segment, segmentIndex) => (
+                <g key={`${line.key}-${segmentIndex}`}>
+                  <polyline
+                    points={burndownPagePolyline(segment)}
+                    fill="none"
+                    stroke={burndownPageColor(line.key, lineIndex)}
+                    strokeWidth={2}
                   />
-                )}
+                  {segment.length === 1 && (
+                    <circle
+                      cx={segment[0].x}
+                      cy={segment[0].y}
+                      r={3}
+                      fill={burndownPageColor(line.key, lineIndex)}
+                    />
+                  )}
+                </g>
+              ))
+            )}
+            {geometry.ideal !== null && (
+              <polyline
+                points={burndownPagePolyline(geometry.ideal)}
+                fill="none"
+                stroke={burndownPageColor("ideal", 0)}
+                strokeWidth={2}
+                strokeDasharray="5 4"
+              />
+            )}
+            <line
+              x1={geometry.plot.left}
+              y1={geometry.plot.bottom}
+              x2={geometry.plot.right}
+              y2={geometry.plot.bottom}
+              stroke="var(--color-text-muted)"
+              strokeWidth={1}
+            />
+            {geometry.yTicks.map((tick) => (
+              <g key={`y-${tick.label}`}>
+                <line
+                  x1={geometry.plot.left - 4}
+                  y1={tick.position}
+                  x2={geometry.plot.left}
+                  y2={tick.position}
+                  stroke="var(--color-text-muted)"
+                  strokeWidth={1}
+                />
+                <text
+                  x={geometry.plot.left - 6}
+                  y={tick.position}
+                  textAnchor="end"
+                  dominantBaseline="middle"
+                  fontSize={11}
+                  fill="var(--color-text-muted)"
+                >
+                  {tick.label}
+                </text>
               </g>
-            ))
-          )}
-          {geometry.ideal !== null && (
-            <polyline
-              points={burndownPagePolyline(geometry.ideal)}
-              fill="none"
-              stroke={burndownPageColor("ideal", 0)}
-              strokeWidth={2}
-              strokeDasharray="5 4"
-            />
-          )}
-          <line
-            x1={geometry.plot.left}
-            y1={geometry.plot.bottom}
-            x2={geometry.plot.right}
-            y2={geometry.plot.bottom}
-            stroke="var(--color-text-muted)"
-            strokeWidth={1}
-          />
-          {geometry.yTicks.map((tick) => (
-            <g key={`y-${tick.label}`}>
-              <line
-                x1={geometry.plot.left - 4}
-                y1={tick.position}
-                x2={geometry.plot.left}
-                y2={tick.position}
-                stroke="var(--color-text-muted)"
-                strokeWidth={1}
+            ))}
+            {geometry.dateTicks.map((tick) => (
+              <g key={`date-${tick.label}`}>
+                <line
+                  x1={tick.position}
+                  y1={geometry.plot.bottom}
+                  x2={tick.position}
+                  y2={geometry.plot.bottom + 4}
+                  stroke="var(--color-text-muted)"
+                  strokeWidth={1}
+                />
+                <text
+                  x={tick.position}
+                  y={geometry.plot.bottom + 18}
+                  textAnchor="middle"
+                  fontSize={11}
+                  fill="var(--color-text-muted)"
+                >
+                  {tick.label}
+                </text>
+              </g>
+            ))}
+          </svg>
+          {points.map((point, index) => {
+            if (point.counts === null || point.date > today) return null;
+            const x = scalePosition(geometry.scales.x, index);
+            const left = (x / geometry.width) * 100;
+            return (
+              <button
+                key={point.date}
+                type="button"
+                tabIndex={0}
+                aria-label={`Day ${point.date}`}
+                title={point.date}
+                style={{
+                  position: "absolute",
+                  left: `${left}%`,
+                  top: 0,
+                  bottom: 0,
+                  width: `${columnWidth}%`,
+                  transform: "translateX(-50%)",
+                  background: "transparent",
+                  border: "none",
+                  padding: 0,
+                  cursor: "pointer",
+                }}
+                onMouseOver={() => onHover(point.date)}
+                onMouseOut={() => onHover(null)}
+                onFocus={() => onHover(point.date)}
+                onBlur={() => onHover(null)}
+                onClick={() => onChoose(point.date)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    onChoose(point.date);
+                  }
+                }}
               />
-              <text
-                x={geometry.plot.left - 6}
-                y={tick.position}
-                textAnchor="end"
-                dominantBaseline="middle"
-                fontSize={11}
-                fill="var(--color-text-muted)"
-              >
-                {tick.label}
-              </text>
-            </g>
-          ))}
-          {geometry.dateTicks.map((tick) => (
-            <g key={`date-${tick.label}`}>
-              <line
-                x1={tick.position}
-                y1={geometry.plot.bottom}
-                x2={tick.position}
-                y2={geometry.plot.bottom + 4}
-                stroke="var(--color-text-muted)"
-                strokeWidth={1}
-              />
-              <text
-                x={tick.position}
-                y={geometry.plot.bottom + 18}
-                textAnchor="middle"
-                fontSize={11}
-                fill="var(--color-text-muted)"
-              >
-                {tick.label}
-              </text>
-            </g>
-          ))}
-        </svg>
-        {points.map((point, index) => {
-          if (point.counts === null || point.date > today) return null;
-          const x = scalePosition(geometry.scales.x, index);
-          const left = (x / geometry.width) * 100;
-          return (
-            <button
-              key={point.date}
-              type="button"
-              tabIndex={0}
-              aria-label={`Day ${point.date}`}
-              title={point.date}
-              style={{
-                position: "absolute",
-                left: `${left}%`,
-                top: 0,
-                bottom: 0,
-                width: `${columnWidth}%`,
-                transform: "translateX(-50%)",
-                background: "transparent",
-                border: "none",
-                padding: 0,
-                cursor: "pointer",
-              }}
-              onMouseOver={() => onHover(point.date)}
-              onMouseOut={() => onHover(null)}
-              onFocus={() => onHover(point.date)}
-              onBlur={() => onHover(null)}
-              onClick={() => onChoose(point.date)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  onChoose(point.date);
-                }
-              }}
-            />
-          );
-        })}
+            );
+          })}
+        </div>
       </div>
       <ul
         aria-label="Legend"

@@ -328,6 +328,20 @@ select:focus {
   color: var(--color-text-faint);
 }
 
+/* ---------- burn down chart ---------- */
+/* The chart is drawn at its own pixel size, so its labels keep their size at
+   any window width. A narrow window scrolls the chart sideways. */
+.burndown-chart-scroll {
+  overflow-x: auto;
+  margin-top: 12px;
+}
+.burndown-chart-canvas {
+  position: relative;
+}
+.burndown-chart-canvas svg {
+  display: block;
+}
+
 /* ---------- board ---------- */
 .board {
   display: flex;
