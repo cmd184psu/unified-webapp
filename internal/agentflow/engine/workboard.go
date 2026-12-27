@@ -116,12 +116,13 @@ func (e *Engine) workCard(ctx context.Context, ef model.Effort, needs []Need, no
 	return card, err
 }
 
-// workboardLatestNotice picks the newest memory notice for one project build, or nil when there is none.
+// workboardLatestNotice picks the newest memory notice for one project build, or nil when there is none. A notice
+// without a build belongs to the project and matches any of its cards.
 func workboardLatestNotice(notices []MemoryLimitNotice, project, build string) *MemoryLimitNotice {
 	var latest *MemoryLimitNotice
 	for i := range notices {
 		n := &notices[i]
-		if n.Project != project || n.Build != build {
+		if n.Project != project || (n.Build != "" && n.Build != build) {
 			continue
 		}
 		if latest == nil || n.Time >= latest.Time {

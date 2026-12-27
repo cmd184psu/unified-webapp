@@ -444,3 +444,25 @@ func TestProjectCardMemoryNotice(t *testing.T) {
 		t.Errorf("board memory notices = %+v, want the one notice of %s", board.MemoryNotices, f.slug)
 	}
 }
+
+// TestWorkboardLatestNoticeWithoutBuild checks that a notice without a build matches a card of its project, and
+// that a notice for another build or project does not.
+func TestWorkboardLatestNoticeWithoutBuild(t *testing.T) {
+	notices := []MemoryLimitNotice{
+		{Time: 1, Project: "p", Build: "", Command: "no build"},
+		{Time: 2, Project: "p", Build: "other", Command: "other build"},
+		{Time: 3, Project: "q", Build: "b", Command: "other project"},
+		{Time: 4, Project: "p", Build: "b", Command: "this build"},
+	}
+	got := workboardLatestNotice(notices, "p", "b")
+	if got == nil || got.Command != "this build" {
+		t.Errorf("latest notice = %+v, want the newest notice of build b", got)
+	}
+	got = workboardLatestNotice(notices[:1], "p", "b")
+	if got == nil || got.Command != "no build" {
+		t.Errorf("latest notice = %+v, want the notice without a build", got)
+	}
+	if got = workboardLatestNotice(notices[1:3], "p", "b"); got != nil {
+		t.Errorf("latest notice = %+v, want nil for another build or project", got)
+	}
+}
