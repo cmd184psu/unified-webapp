@@ -600,8 +600,8 @@ func providerLoginOpenCodeName(output string) (string, bool) {
 			continue
 		}
 		fields := strings.Fields(line)
-		if len(fields) == 0 || strings.Contains(fields[0], "://") {
-			continue // an address is never an account name
+		if len(fields) == 0 {
+			continue
 		}
 		return fields[0], true
 	}
