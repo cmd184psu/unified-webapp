@@ -371,10 +371,10 @@ func adoptAfterRestart(t *testing.T, recorded bool, seatDelayMS string, slow, po
 func TestARestartAdoptsTheSession(t *testing.T) { adoptAfterRestart(t, true, "", 0, 0) }
 
 // The same restart with a busy model and a slow transport: what a loaded machine does to the timing. The
-// delays are scaled to the test's 5 ms poll (the adapter waits 20 polls for its line to show before it types
-// it again; in production a poll is 3 s), so they are tens of milliseconds, not seconds.
+// delays are scaled to the test's 20 ms poll (the adapter waits 20 polls for its line to show before it types
+// it again; in production a poll is 3 s), so they are tenths of a second, not seconds.
 func TestARestartAdoptsTheSessionUnderLoad(t *testing.T) {
-	adoptAfterRestart(t, true, "40", 30*time.Millisecond, 0)
+	adoptAfterRestart(t, true, "160", 120*time.Millisecond, 20*time.Millisecond)
 }
 
 // The same in absolute terms: a model that takes up to 3 s to answer and a transport that takes up to 0.8 s
