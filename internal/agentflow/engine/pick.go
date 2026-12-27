@@ -22,42 +22,60 @@ import (
 // reaches stuck instead of waiting for ever.
 func pickWorker(v *view, p store.Project, cands []store.Candidate, avoid map[string]int, maxTier int, required workerRequirements) (Pick, string) {
 	var reasons []string
-	skipExecution := func(c store.Candidate) string {
+	now := time.Now()
+	skipExecution := func(c store.Candidate, pk Pick) string {
 		if required.dotnet && sandboxedBackend(v, c) {
 			return fmt.Sprintf("backend %s runs in the sandbox and this task needs an unconfined worker (dotnet)", c.Backend)
 		}
 		if required.hostVerification && !hostVerificationCandidate(v, c) {
-			return fmt.Sprintf("%s / %s is not approved for unconfined verification", c.Backend, c.Model)
+			return fmt.Sprintf("%s / %s is not approved for unconfined verification", c.Backend, pk.Model)
 		}
 		return ""
 	}
-	tierOK := func(c store.Candidate) bool {
-		return maxTier == 0 || effectiveTier(v.snap, c.Backend, c.Model) <= maxTier
+	tierOK := func(c store.Candidate, pk Pick) bool {
+		return maxTier == 0 || effectiveTier(v.snap, c.Backend, pk.Model) <= maxTier
 	}
 	for _, c := range cands {
-		if why := skipReason(v, p, c, true); why != "" {
+		pk := Pick{Backend: c.Backend, Model: c.Model}
+		if v.seatHome[c.Backend] != "" {
+			var seatWhy string
+			pk, seatWhy, _ = resolveSeatPick(v, c, true, now)
+			if seatWhy != "" {
+				reasons = append(reasons, seatWhy)
+				continue
+			}
+		}
+		if why := skipReasonAt(v, p, c, true, now); why != "" {
 			reasons = append(reasons, why)
 			continue
 		}
-		if why := skipExecution(c); why != "" {
+		if why := skipExecution(c, pk); why != "" {
 			reasons = append(reasons, why)
 			continue
 		}
-		if n := avoid[c.Model]; n > 0 {
-			reasons = append(reasons, fmt.Sprintf("model %s just failed this task the same way (%d in a row)", c.Model, n))
+		if n := avoid[pk.Model]; n > 0 {
+			reasons = append(reasons, fmt.Sprintf("model %s just failed this task the same way (%d in a row)", pk.Model, n))
 			continue
 		}
-		if !tierOK(c) {
-			reasons = append(reasons, fmt.Sprintf("model %s (tier %d) is not stronger than the tier-%d model that failed this task twice", c.Model, effectiveTier(v.snap, c.Backend, c.Model), maxTier+1))
+		if !tierOK(c, pk) {
+			reasons = append(reasons, fmt.Sprintf("model %s (tier %d) is not stronger than the tier-%d model that failed this task twice", pk.Model, effectiveTier(v.snap, c.Backend, pk.Model), maxTier+1))
 			continue
 		}
-		if _, why := reviewerFor(v, p, v.candidates("reviewer", p.Slug), Pick{Backend: c.Backend, Model: c.Model}, false); why != "" {
+		if _, why := reviewerFor(v, p, v.candidates("reviewer", p.Slug), pk, false); why != "" {
 			return Pick{}, why
 		}
-		return Pick{Backend: c.Backend, Model: c.Model}, ""
+		return pk, ""
 	}
 	for _, c := range cands {
-		if avoid[c.Model] == 0 && tierOK(c) && skipReason(v, p, c, false) == "" && skipExecution(c) == "" {
+		pk := Pick{Backend: c.Backend, Model: c.Model}
+		if v.seatHome[c.Backend] != "" {
+			var seatWhy string
+			pk, seatWhy, _ = resolveSeatPick(v, c, false, now)
+			if seatWhy != "" {
+				continue
+			}
+		}
+		if avoid[pk.Model] == 0 && tierOK(c, pk) && skipReasonAt(v, p, c, false, now) == "" && skipExecution(c, pk) == "" {
 			return Pick{}, noneFree("worker", reasons)
 		}
 	}
@@ -134,12 +152,25 @@ func (e *Engine) pickBackend(ctx context.Context, role string, t model.Task, p s
 	}
 	var reasons []string
 	word := noEligible
+	now := e.deps.Clock()
 	for _, c := range v.candidates(role, p.Slug) {
-		why := skipReason(v, p, c, true)
-		if why == "" {
-			return Pick{Backend: c.Backend, Model: c.Model}, "", nil
+		pk := Pick{Backend: c.Backend, Model: c.Model}
+		if v.seatHome[c.Backend] != "" {
+			var seatWhy string
+			pk, seatWhy, _ = resolveSeatPick(v, c, true, now)
+			if seatWhy != "" {
+				if _, why, _ := resolveSeatPick(v, c, false, now); why == "" {
+					word = noneFree
+				}
+				reasons = append(reasons, seatWhy)
+				continue
+			}
 		}
-		if skipReason(v, p, c, false) == "" {
+		why := skipReasonAt(v, p, c, true, now)
+		if why == "" {
+			return pk, "", nil
+		}
+		if skipReasonAt(v, p, c, false, now) == "" {
 			word = noneFree
 		}
 		reasons = append(reasons, why)
@@ -164,6 +195,11 @@ func (v *view) candidateBackend(name string) *store.Backend {
 // could ever serve, so a transient lack (no free slot, in its unreachable
 // cooldown) does not count against it.
 func skipReason(v *view, p store.Project, c store.Candidate, needSlot bool) string {
+	return skipReasonAt(v, p, c, needSlot, time.Now())
+}
+
+// skipReasonAt is skipReason with the time the seat home limits are checked at.
+func skipReasonAt(v *view, p store.Project, c store.Candidate, needSlot bool, now time.Time) string {
 	b := v.candidateBackend(c.Backend)
 	switch {
 	case b == nil || b.Retired && v.elsewhere[c.Backend] == "":
@@ -172,10 +208,22 @@ func skipReason(v *view, p store.Project, c store.Candidate, needSlot bool) stri
 		return "Claude is ineligible for the coordinator role"
 	case b.Hosted && p.ModelScope == "local":
 		return "hosted under local scope"
-	case v.panelAvoid[c.Model]:
-		return fmt.Sprintf("model %s is already represented in the review panel", c.Model)
-	case v.avoid[c.Model]:
-		return fmt.Sprintf("model %s's last reply could not be read", c.Model)
+	}
+	mdl := c.Model
+	if v.seatHome[c.Backend] != "" {
+		pk, why, _ := resolveSeatPick(v, c, needSlot, now)
+		if why != "" {
+			return why
+		}
+		if pk.Model != "" {
+			mdl = pk.Model
+		}
+	}
+	switch {
+	case v.panelAvoid[mdl]:
+		return fmt.Sprintf("model %s is already represented in the review panel", mdl)
+	case v.avoid[mdl]:
+		return fmt.Sprintf("model %s's last reply could not be read", mdl)
 	case v.strikes[store.StrikeKey{Backend: c.Backend, Model: c.Model, Role: c.Role}] >= store.StrikeLimit:
 		return fmt.Sprintf("model %s is benched for %s: %d strikes (clear them on the Stats tab)", c.Model, c.Role, store.StrikeLimit)
 	case v.failing[modelKey(c.Backend, c.Model)].Model != "":
@@ -276,7 +324,14 @@ func effectiveTier(snap store.Snapshot, backend, mdl string) int {
 			}
 			t := m.Tier
 			if t == 0 {
-				t = unratedTier(b.Hosted)
+				switch {
+				case store.IsApprovedSeatModel(mdl):
+					t = defaultTier
+				case b.APIType == seatType:
+					t = localDefaultTier
+				default:
+					t = unratedTier(b.Hosted)
+				}
 			}
 			// the hardware behind a local model is weaker than a datacenter's, so
 			// whatever its rating it never counts as stronger than a capable
@@ -341,37 +396,155 @@ func noneFree(role string, reasons []string) string {
 
 // isHomeModelUsedUp says whether home is recorded used up for mdl.
 func (v *view) isHomeModelUsedUp(home, mdl string) bool {
+	for _, r := range v.homeUsedUp[home] {
+		if store.HomeModelMatches(r.Model, mdl) {
+			return true
+		}
+	}
 	return false
+}
+
+// pickSeatSelfRefused says whether the seat itself refused its banner model and
+// the refusal is still in force.
+func pickSeatSelfRefused(banner string, st store.SeatModelState, now time.Time) bool {
+	return banner != "" && st.RefusedModel != "" && st.RefusedUntil > now.UnixMilli() &&
+		(store.HomeModelMatches(st.RefusedModel, banner) || store.HomeModelMatches(banner, st.RefusedModel))
 }
 
 // otherOpenSolarCount counts the home's other seats with an open Solar session.
 func (v *view) otherOpenSolarCount(home, excludeBackend string) int {
-	return 0
+	now := time.Now()
+	n := 0
+	for backend, h := range v.seatHome {
+		if backend == excludeBackend || h != home {
+			continue
+		}
+		banner := store.BannerModelName(v.seatBanner[backend])
+		st := v.seatState[backend]
+		if banner != "" && !st.Reclaim && !pickSeatSelfRefused(banner, st, now) && store.IsSolarModel(banner) {
+			n++
+			continue
+		}
+		if store.IsSolarModel(v.openSeatModel[backend]) {
+			n++
+		}
+	}
+	return n
 }
 
 // allThreeAllowedUsedUp says whether all three primary allowed models are used up for home.
 func (v *view) allThreeAllowedUsedUp(home string) bool {
-	return false
+	for _, m := range store.AllowedSeatModels(v.fastHome[home]) {
+		if !v.isHomeModelUsedUp(home, m) {
+			return false
+		}
+	}
+	return true
 }
 
 // usedUpModelNames lists the models recorded used up for home.
 func (v *view) usedUpModelNames(home string) []string {
-	return nil
+	var out []string
+	for _, r := range v.homeUsedUp[home] {
+		if !slices.Contains(out, r.Model) {
+			out = append(out, r.Model)
+		}
+	}
+	return out
 }
 
 // earliestHomeBack is the earliest time any model of home is back, in unix ms.
 func (v *view) earliestHomeBack(home string) int64 {
-	return 0
+	var earliest int64
+	for _, r := range v.homeUsedUp[home] {
+		if earliest == 0 || r.Until < earliest {
+			earliest = r.Until
+		}
+	}
+	return earliest
+}
+
+// pickDefaultHomeFallback is the fallback model used when a home's fallback menu is not known.
+const pickDefaultHomeFallback = "Flint 1.1"
+
+// pickFlintFirst orders a home's fallback menu with its Flint entries first.
+func pickFlintFirst(list []string) []string {
+	out := make([]string, 0, len(list))
+	for _, m := range list {
+		if strings.HasPrefix(m, "Flint") {
+			out = append(out, m)
+		}
+	}
+	for _, m := range list {
+		if !strings.HasPrefix(m, "Flint") {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // resolveSeatPick chooses the model for a seat candidate.
 func resolveSeatPick(v *view, c store.Candidate, needSlot bool, now time.Time) (Pick, string, bool) {
-	return Pick{}, "", false
+	home := v.seatHome[c.Backend]
+	if home == "" {
+		return Pick{}, "", false
+	}
+	banner := store.BannerModelName(v.seatBanner[c.Backend])
+	st := v.seatState[c.Backend]
+	if banner != "" && !pickSeatSelfRefused(banner, st, now) && !st.Reclaim {
+		return Pick{Backend: c.Backend, Model: banner, SeatModel: banner, KeepSession: true, UsedUpModels: v.usedUpModelNames(home)}, "", true
+	}
+	allowed := store.AllowedSeatModels(v.fastHome[home])
+	for _, m := range allowed {
+		if v.isHomeModelUsedUp(home, m) || (store.IsSolarModel(m) && v.otherOpenSolarCount(home, c.Backend) >= 1) {
+			continue
+		}
+		return Pick{Backend: c.Backend, Model: m, SeatModel: m, UsedUpModels: v.usedUpModelNames(home)}, "", true
+	}
+	if !v.allThreeAllowedUsedUp(home) {
+		if !needSlot {
+			return Pick{Backend: c.Backend, Model: allowed[2]}, "", true
+		}
+		return Pick{}, "Solar Pro 4 is at its one open session limit on " + home, true
+	}
+	if !v.noFallback[home] {
+		fallbacks := []string{pickDefaultHomeFallback}
+		if v.homeFallbacksKnown[home] {
+			fallbacks = pickFlintFirst(v.homeFallbacks[home])
+		}
+		for _, fb := range fallbacks {
+			if v.isHomeModelUsedUp(home, fb) {
+				continue
+			}
+			return Pick{Backend: c.Backend, Model: fb, SeatModel: fb, FallbackAllowed: true, UsedUpModels: v.usedUpModelNames(home)}, "", true
+		}
+	}
+	earliest := v.earliestHomeBack(home)
+	if !needSlot {
+		return Pick{Backend: c.Backend, Model: c.Model}, "", true
+	}
+	return Pick{}, fmt.Sprintf("home %s is resting until %s (all models used up)", home, time.UnixMilli(earliest).Format("15:04")), true
 }
 
 // seatModelTier is the tier of a seat model.
 func seatModelTier(snap store.Snapshot, backend, mdl string) int {
-	return 0
+	for _, b := range snap.Backends {
+		if backend != "" && b.Name != backend {
+			continue
+		}
+		for _, m := range b.Models {
+			if m.Model == mdl && m.Tier != 0 {
+				return m.Tier
+			}
+		}
+		if b.APIType == seatType && !store.IsApprovedSeatModel(mdl) {
+			return localDefaultTier
+		}
+	}
+	if store.IsApprovedSeatModel(mdl) {
+		return defaultTier
+	}
+	return effectiveTier(snap, backend, mdl)
 }
 
 // noEligible words the reason a role has no usable candidate; when every
