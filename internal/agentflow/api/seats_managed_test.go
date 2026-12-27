@@ -776,3 +776,35 @@ func TestSeatsManagedStartRefusesAccountLiveOnAnyOfSeveralPeers(t *testing.T) {
 		t.Fatal("a refused seat was started")
 	}
 }
+
+// errorAfterCreateMux starts the session through Fake.Create and then reports a create failure.
+type errorAfterCreateMux struct {
+	*mux.Fake
+}
+
+func (m *errorAfterCreateMux) Create(ctx context.Context, s mux.Spec) error {
+	if err := m.Fake.Create(ctx, s); err != nil {
+		return err
+	}
+	return errors.New("simulated create failure")
+}
+
+// A start that fails after the session was launched must stop that session, not leave it running.
+func TestSeatsManagedStartStopsSessionWhenCreateFails(t *testing.T) {
+	st, _ := store.Open(t.TempDir() + "/t.db")
+	defer st.Close()
+	fake := &mux.Fake{}
+	defer fake.KillAll()
+	mx := &errorAfterCreateMux{Fake: fake}
+	sm := &SeatManager{Store: st, Mux: func(context.Context) (mux.Multiplexer, error) { return mx, nil }, Backoff: 0}
+	seat := store.Seat{Callsign: "fb-9", Provider: "p", Command: []string{"/bin/sleep", "30"}, Workdir: t.TempDir(), Backend: "b-9", Profile: "freebuff", Session: "sess-9", DesiredState: "stopped", Node: "local"}
+	if _, err := sm.Create(context.Background(), "local", seat); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sm.Start(context.Background(), "local", "fb-9"); err == nil {
+		t.Fatal("expected Start to fail when Create fails")
+	}
+	if ok, _ := fake.Has(context.Background(), "sess-9"); ok {
+		t.Fatal("a session launched by a failed start was left running")
+	}
+}
