@@ -186,6 +186,14 @@ func (s *Store) EffortsHere(ctx context.Context, project string) ([]model.Effort
 		AND d.direction = 'out' AND d.status IN ('draining', 'sending', 'running')) ORDER BY id DESC`, project)
 }
 
+// ActiveEfforts returns the efforts of a project that are not complete, abandoned or ready, in id order:
+// not those that were sent to another node or are on their way there.
+func (s *Store) ActiveEfforts(ctx context.Context, project string) ([]model.Effort, error) {
+	return s.listEfforts(ctx, `WHERE project = ? AND status NOT IN ('complete', 'abandoned', 'ready')
+		AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.effort = efforts.id
+		AND d.direction = 'out' AND d.status IN ('draining', 'sending', 'running')) ORDER BY id ASC`, project)
+}
+
 func (s *Store) listEfforts(ctx context.Context, where string, args ...any) ([]model.Effort, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+effortCols+` FROM efforts `+where, args...)
 	if err != nil {
