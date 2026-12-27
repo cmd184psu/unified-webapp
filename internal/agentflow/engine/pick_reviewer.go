@@ -97,20 +97,24 @@ type reviewChoice struct {
 func (r reviewChoice) pick() (Pick, string) {
 	best := noReviewer
 	for _, c := range r.candidates {
-		if r.skip(c, false) == "" {
-			best = min(best, r.distance(c))
+		for _, p := range reviewOptions(r.view, c) {
+			if r.skip(c, p, false) == "" {
+				best = min(best, r.distance(p))
+			}
 		}
 	}
 	var reasons []string
 	for _, c := range r.candidates {
-		if best < noReviewer && r.distance(c) != best && (r.project.AllowSameFamilyReview || c.Model != r.writer.Model) {
-			continue
+		for _, p := range reviewOptions(r.view, c) {
+			if best < noReviewer && r.distance(p) != best && (r.project.AllowSameFamilyReview || reviewModel(p) != reviewModel(r.writer)) {
+				continue
+			}
+			why := r.skip(c, p, r.needSlot)
+			if why == "" {
+				return p, ""
+			}
+			reasons = append(reasons, why)
 		}
-		why := r.skip(c, r.needSlot)
-		if why == "" {
-			return Pick{Backend: c.Backend, Model: c.Model}, ""
-		}
-		reasons = append(reasons, why)
 	}
 	if best < noReviewer {
 		return Pick{}, noneFree("reviewer", reasons)
@@ -118,15 +122,31 @@ func (r reviewChoice) pick() (Pick, string) {
 	return Pick{}, noEligible("reviewer", reasons)
 }
 
+// reviewOptions lists the picks a candidate can serve on: its seat models for a home seat, else its one pick.
+func reviewOptions(v *view, c store.Candidate) []Pick {
+	if v.seatHome[c.Backend] != "" {
+		return seatCandidatesFor(v, c)
+	}
+	return []Pick{{Backend: c.Backend, Model: c.Model}}
+}
+
+// reviewModel names the model a pick runs on: the seat model of a seat pick, else its model.
+func reviewModel(p Pick) string {
+	if p.SeatModel != "" {
+		return p.SeatModel
+	}
+	return p.Model
+}
+
 // distance says how independent of the writer a candidate is.
-func (r reviewChoice) distance(c store.Candidate) int {
-	families := r.view.familyLabels()
+func (r reviewChoice) distance(p Pick) int {
+	writer, candidate := reviewModel(r.writer), reviewModel(p)
 	switch {
-	case r.writer.Model == "":
+	case writer == "":
 		return otherFamily
-	case c.Model == r.writer.Model:
+	case candidate == writer:
 		return sameModel
-	case families.SameFamily(c.Backend, c.Model, r.writer.Backend, r.writer.Model):
+	case seatAwareFamily(r.view, p.Backend, candidate) == seatAwareFamily(r.view, r.writer.Backend, writer):
 		return otherModel
 	}
 	return otherFamily
@@ -134,22 +154,74 @@ func (r reviewChoice) distance(c store.Candidate) int {
 
 // seatCandidatesFor lists the seat picks a candidate may serve on.
 func seatCandidatesFor(v *view, c store.Candidate) []Pick {
-	return nil
+	home := v.seatHome[c.Backend]
+	if home == "" {
+		return nil
+	}
+	if open := seatOpenSessionPick(v, c); open != nil {
+		return []Pick{*open}
+	}
+	var picks []Pick
+	for _, mdl := range store.AllowedSeatModels(v.fastHome[home]) {
+		if seatModelEligible(v, c, home, mdl) {
+			picks = append(picks, Pick{Backend: c.Backend, Model: mdl, SeatModel: mdl})
+		}
+	}
+	if v.allThreeAllowedUsedUp(home) && !v.noFallback[home] {
+		for _, mdl := range v.homeFallbacks[home] {
+			if seatModelEligible(v, c, home, mdl) {
+				picks = append(picks, Pick{Backend: c.Backend, Model: mdl, SeatModel: mdl})
+			}
+		}
+	}
+	return picks
+}
+
+// seatOpenSessionPick is the pick that keeps the seat's active unrefused, unreclaimed open session.
+func seatOpenSessionPick(v *view, c store.Candidate) *Pick {
+	banner := store.BannerModelName(v.seatBanner[c.Backend])
+	if banner == "" {
+		return nil
+	}
+	st := v.seatState[c.Backend]
+	if st.Reclaim {
+		return nil
+	}
+	if st.RefusedModel != "" && store.HomeModelMatches(st.RefusedModel, banner) {
+		return nil
+	}
+	return &Pick{Backend: c.Backend, Model: banner, SeatModel: banner, KeepSession: true}
+}
+
+// seatModelEligible says whether a seat of home may take mdl: not used up, and under the one-open-Solar cap.
+func seatModelEligible(v *view, c store.Candidate, home, mdl string) bool {
+	if mdl == "" || v.isHomeModelUsedUp(home, mdl) {
+		return false
+	}
+	return !store.IsSolarModel(mdl) || v.otherOpenSolarCount(home, c.Backend) == 0
 }
 
 // seatAwareFamily names the family of a seat model.
 func seatAwareFamily(v *view, backend, mdl string) string {
-	return ""
+	if v.familyLabels().Has(backend, mdl) {
+		return v.familyLabels().Of(backend, mdl)
+	}
+	if v.seatHome[backend] != "" || store.IsApprovedSeatModel(mdl) {
+		return store.SeatModelFamily(mdl)
+	}
+	return v.familyLabels().Of(backend, mdl)
 }
 
 // skip says why a candidate cannot review this work, or "" when it can.
-func (r reviewChoice) skip(c store.Candidate, needSlot bool) string {
-	if c.Model == r.writer.Model && !r.project.AllowSameFamilyReview {
+func (r reviewChoice) skip(c store.Candidate, p Pick, needSlot bool) string {
+	writer, candidate := reviewModel(r.writer), reviewModel(p)
+	if candidate == writer && !r.project.AllowSameFamilyReview {
 		return "reviewer model equals worker model"
 	}
-	writerTier, tier := effectiveTier(r.view.snap, "", r.writer.Model), effectiveTier(r.view.snap, c.Backend, c.Model)
+	writerTier, tier := seatModelTier(r.view.snap, r.writer.Backend, writer), seatModelTier(r.view.snap, p.Backend, candidate)
 	if r.notWeaker && tier > writerTier {
-		return fmt.Sprintf("reviewer model %s (tier %d) is weaker than the worker %s (tier %d)", c.Model, tier, r.writer.Model, writerTier)
+		return fmt.Sprintf("reviewer model %s (tier %d) is weaker than the worker %s (tier %d)", candidate, tier, writer, writerTier)
 	}
+	c.Model = candidate
 	return skipReason(r.view, r.project, c, needSlot)
 }
