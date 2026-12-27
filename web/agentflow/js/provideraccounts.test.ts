@@ -250,6 +250,33 @@ test('an OpenCode not-signed-in line says it works without an account', async ()
   }
 });
 
+test('a signed-in OpenCode line shows the integration name with no expected account', async () => {
+  const nodes = ['n1'];
+  const timer = makeTimer();
+  const { deps } = makeDeps(nodes, timer, {
+    state: async (p) => p === 'opencode' ? { state: 'signed_in', email: 'opencode' } : { state: 'none' },
+    start: async () => ({ state: 'waiting', url: 'http://addr' }),
+    poll: async () => ({ state: 'waiting', url: 'http://addr' }),
+  });
+  const pa = new ProviderAccounts(deps);
+  pa.setExpected(expectedAccounts(homes));
+  const root = pa.element as unknown as FakeEl;
+  timer.setTabVis(true);
+  for (const cb of timer.watchVisibleCbs) cb(true);
+  await flush();
+  const opencode = sections(root)[2];
+  const acc = accounts(opencode)[0];
+  for (const ln of lines(acc)) {
+    eq(statusText(ln), 'signed in as opencode');
+    ok(!ln.textContent.includes('expected'), ln.textContent);
+  }
+  for (const card of accounts(opencode)) {
+    const expectedEl = findAll(card, (e) => e.className === 'provider-card-expected');
+    eq(expectedEl.length, 1);
+    eq(expectedEl[0].textContent, '');
+  }
+});
+
 test('the Codex section shows address and one-time code with Copy buttons and replaces a run-out address', async () => {
   const nodes = ['n1'];
   const timer = makeTimer();

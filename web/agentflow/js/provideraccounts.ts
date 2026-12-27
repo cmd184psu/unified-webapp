@@ -426,6 +426,10 @@ export class ProviderAccounts {
 
   private renderExpected(): void {
     for (const card of this.cards) {
+      if (card.program === 'opencode') {
+        card.expectedEl.textContent = '';
+        continue;
+      }
       const account = this.expected[card.home] ?? '';
       card.expectedEl.textContent = account ? `expected ${account}` : 'no account expected';
     }
@@ -436,6 +440,7 @@ export class ProviderAccounts {
       case 'starting': return 'starting';
       case 'waiting': return line.program === 'opencode' ? providerOpenCodeNote : 'waiting';
       case 'signed_in': {
+        if (line.program === 'opencode') return `signed in as ${line.email}`;
         const expected = this.expected[line.home] ?? '';
         if (expected && line.email.toLowerCase() !== expected.toLowerCase()) {
           return `signed in as ${line.email}, expected ${expected}`;
