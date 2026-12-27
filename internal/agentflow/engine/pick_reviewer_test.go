@@ -2,7 +2,6 @@ package engine
 
 import (
 	"testing"
-	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
@@ -64,5 +63,4 @@ func TestLimitSeatFamilyAttribution(t *testing.T) {
 	if got := seatAwareFamily(v, pk.Backend, pk.SeatModel); got != "beam" {
 		t.Fatalf("reviewer family = %q, want beam", got)
 	}
-	_ = time.Now
 }
