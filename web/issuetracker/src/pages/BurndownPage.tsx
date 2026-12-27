@@ -416,7 +416,10 @@ export function BurndownPage(_props?: {}) {
 
   const chartParam = searchParams.get("chart");
   const dayParam = searchParams.get("day");
-  const chosenDay = dayParam && dayParam !== "" ? dayParam : todayUtc;
+  const chosenDay =
+    dayParam && dayParam !== "" && !(dayParam > todayUtc)
+      ? dayParam
+      : todayUtc;
   const selectedChart =
     charts.find((chart) => String(chart.id) === chartParam) ?? charts[0];
 
@@ -476,9 +479,12 @@ export function BurndownPage(_props?: {}) {
       next.set("chart", String(charts[0].id));
       changed = true;
     }
-    if (charts.length > 0 && !next.get("day")) {
-      next.set("day", todayUtc);
-      changed = true;
+    if (charts.length > 0) {
+      const currentDay = next.get("day");
+      if (!currentDay || currentDay > todayUtc) {
+        next.set("day", todayUtc);
+        changed = true;
+      }
     }
     if (changed) setSearchParams(next, { replace: true });
   }, [chartsLoaded, charts, searchParams, todayUtc, setSearchParams]);
