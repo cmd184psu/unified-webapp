@@ -145,6 +145,256 @@ func TestAUsedUpSeatSaysWhenItIsBack(t *testing.T) {
 	}
 }
 
+// grokHomeEmail is the sign-in email of a Grok home.
+func grokHomeEmail(home string) string { return home + "@example.com" }
+
+// signInGrokHome writes the sign-in file of a Grok home into the homes folder under root.
+func signInGrokHome(t *testing.T, root, home, email string) {
+	t.Helper()
+	writeProviderFile(t, filepath.Join(root, "homes", home, ".grok", "auth.json"), `{"account":{"email":"`+email+`"}}`)
+}
+
+// signOutGrokHome removes the sign-in file of a Grok home.
+func signOutGrokHome(t *testing.T, root, home string) {
+	t.Helper()
+	if err := os.Remove(filepath.Join(root, "homes", home, ".grok", "auth.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// signInGrokHomes signs all four Grok homes in under root.
+func signInGrokHomes(t *testing.T, root string) {
+	t.Helper()
+	for _, home := range providerHomes {
+		signInGrokHome(t, root, home, grokHomeEmail(home))
+	}
+}
+
+// grokHome finds a home by name in a view.
+func grokHome(t *testing.T, view HomesView, name string) Home {
+	t.Helper()
+	for _, h := range view.Homes {
+		if h.Name == name {
+			return h
+		}
+	}
+	t.Fatalf("no home %s in %+v", name, view.Homes)
+	return Home{}
+}
+
+// grokHomesFlow is a service with the four Grok homes of two seats each, all signed in. It returns the homes root.
+func grokHomesFlow(t *testing.T) (*flow, string) {
+	t.Helper()
+	f := newFlow(t, envOpt{widthZero: true})
+	root := t.TempDir()
+	ctx := context.Background()
+	if err := f.st.UpdateSettings(ctx, "t", map[string]string{"seat_mux": "termsvc:" + filepath.Join(root, "termd.sock")}); err != nil {
+		t.Fatal(err)
+	}
+	fake := &mux.Fake{}
+	t.Cleanup(fake.KillAll)
+	sm := &SeatManager{Store: f.st, Mux: func(context.Context) (mux.Multiplexer, error) { return fake, nil }, Actor: "t"}
+	f.api.deps.SeatManager = sm
+	signInGrokHomes(t, root)
+	if err := f.api.ProvisionGrokHomes(ctx, "local"); err != nil {
+		t.Fatal(err)
+	}
+	return f, root
+}
+
+// grokClusterNode is a cluster node with its four Grok homes, all signed in.
+func grokClusterNode(t *testing.T, name, rank string) *clusterNode {
+	t.Helper()
+	n := newClusterNode(t, name, rank)
+	signInGrokHomes(t, n.dataDir)
+	if err := n.api.ProvisionGrokHomes(n.t.Context(), "local"); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestGrokHomesProvisioned(t *testing.T) {
+	f, _ := grokHomesFlow(t)
+	view := decode[HomesView](t, f.ok("GET", "/api/homes", nil, http.StatusOK))
+	if len(view.Homes) != len(providerHomes) {
+		t.Fatalf("homes = %+v, want the four Grok homes", view.Homes)
+	}
+	for i, h := range view.Homes {
+		want := providerHomes[i]
+		if h.Name != want || h.Provider != "grok" || len(h.Seats) != 2 {
+			t.Errorf("home = %+v, want %s with provider grok and two seats", h, want)
+		}
+		if h.State != HomeReady || h.SignedIn != grokHomeEmail(want) {
+			t.Errorf("home %s = state %s signed in as %q, want ready as %q", h.Name, h.State, h.SignedIn, grokHomeEmail(want))
+		}
+	}
+	if len(view.Terminals) != 0 {
+		t.Errorf("terminals = %+v, want none: Grok seats belong to homes", view.Terminals)
+	}
+}
+
+func TestGrokHomeSwitchOnOff(t *testing.T) {
+	f, root := grokHomesFlow(t)
+	view := decode[HomesView](t, f.ok("PUT", "/api/homes/home-2", map[string]any{"on": false}, http.StatusOK))
+	if h := grokHome(t, view, "home-2"); h.State != HomeOff {
+		t.Errorf("a Grok home that was switched off = %+v", h)
+	}
+	view = decode[HomesView](t, f.ok("PUT", "/api/homes/home-2", map[string]any{"on": true}, http.StatusOK))
+	if h := grokHome(t, view, "home-2"); h.State != HomeReady {
+		t.Errorf("a Grok home that was switched on again = %+v", h)
+	}
+
+	signOutGrokHome(t, root, "home-4")
+	view = decode[HomesView](t, f.ok("GET", "/api/homes", nil, http.StatusOK))
+	if h := grokHome(t, view, "home-4"); h.State != HomeSignedOut {
+		t.Fatalf("a Grok home without a sign-in = %+v, want signed out", h)
+	}
+	board := decode[engine.WorkBoard](t, f.ok("GET", "/api/work", nil, http.StatusOK))
+	if len(board.Needs) != 1 || board.Needs[0].Message != "Home 4 needs you to sign in." {
+		t.Errorf("needs = %+v, want the sign-in of home 4", board.Needs)
+	}
+	view = decode[HomesView](t, f.ok("PUT", "/api/homes/home-4", map[string]any{"on": false}, http.StatusOK))
+	if h := grokHome(t, view, "home-4"); h.State != HomeOff {
+		t.Errorf("a signed-out Grok home that was switched off = %+v", h)
+	}
+	board = decode[engine.WorkBoard](t, f.ok("GET", "/api/work", nil, http.StatusOK))
+	if len(board.Needs) != 0 {
+		t.Errorf("a Grok home that is off needs nobody: %+v", board.Needs)
+	}
+	view = decode[HomesView](t, f.ok("PUT", "/api/homes/home-4", map[string]any{"on": true}, http.StatusOK))
+	if h := grokHome(t, view, "home-4"); h.State != HomeSignedOut {
+		t.Errorf("a signed-out Grok home that was switched on again = %+v", h)
+	}
+}
+
+func TestGrokUsedUpPropagates(t *testing.T) {
+	alpha, beta := grokClusterNode(t, "alpha", "1"), grokClusterNode(t, "beta", "2")
+	pairNodes(t, alpha, beta)
+	until := time.Now().Add(time.Hour).Truncate(time.Millisecond)
+	if err := alpha.api.RestGrokHome(t.Context(), "home-1", store.RestUsedUp, until); err != nil {
+		t.Fatal(err)
+	}
+	view := decode[HomesView](t, alpha.ok("GET", "/api/homes", nil, http.StatusOK))
+	h := grokHome(t, view, "home-1")
+	if h.State != HomeResting || h.Until != until.UnixMilli() || len(h.Seats) != 2 {
+		t.Fatalf("home-1 on alpha = %+v, want resting until %d with two seats", h, until.UnixMilli())
+	}
+	for _, seat := range h.Seats {
+		if seat.Until != until.UnixMilli() {
+			t.Errorf("seat %s on alpha is back at %d, want %d: the used-up home blocks both seats", seat.Callsign, seat.Until, until.UnixMilli())
+		}
+	}
+	view = decode[HomesView](t, beta.ok("GET", "/api/homes", nil, http.StatusOK))
+	h = grokHome(t, view, "home-1")
+	if h.State != HomeResting || h.Until != until.UnixMilli() {
+		t.Fatalf("home-1 on beta = %+v, want it resting until %d as on alpha", h, until.UnixMilli())
+	}
+	for _, seat := range h.Seats {
+		if seat.Until != until.UnixMilli() {
+			t.Errorf("seat %s on beta is back at %d, want %d", seat.Callsign, seat.Until, until.UnixMilli())
+		}
+	}
+	if err := alpha.api.ClearGrokHomeRest(t.Context(), "home-1"); err != nil {
+		t.Fatal(err)
+	}
+	view = decode[HomesView](t, beta.ok("GET", "/api/homes", nil, http.StatusOK))
+	h = grokHome(t, view, "home-1")
+	if h.State != HomeReady || h.Until != 0 {
+		t.Fatalf("home-1 on beta after alpha cleared the rest = %+v, want ready", h)
+	}
+	for _, seat := range h.Seats {
+		if seat.Until != 0 {
+			t.Errorf("seat %s on beta still waits until %d after alpha cleared the rest", seat.Callsign, seat.Until)
+		}
+	}
+}
+
+func TestGrokUsedUpAsksNothing(t *testing.T) {
+	f, root := grokHomesFlow(t)
+	signOutGrokHome(t, root, "home-2")
+	if err := f.api.RestGrokHome(context.Background(), "home-1", store.RestUsedUp, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	board := decode[engine.WorkBoard](t, f.ok("GET", "/api/work", nil, http.StatusOK))
+	if len(board.Needs) != 1 || board.Needs[0].Kind != engine.NeedSeat || board.Needs[0].Message != "Home 2 needs you to sign in." {
+		t.Errorf("needs = %+v, want only the sign-in of home 2: a used-up home asks nothing", board.Needs)
+	}
+}
+
+func TestGrokTwoSeatsPerHomePerComputer(t *testing.T) {
+	alpha, beta := grokClusterNode(t, "alpha", "1"), grokClusterNode(t, "beta", "2")
+	pairNodes(t, alpha, beta)
+	for _, n := range []*clusterNode{alpha, beta} {
+		view := decode[HomesView](t, n.ok("GET", "/api/homes", nil, http.StatusOK))
+		if len(view.Homes) != len(providerHomes) {
+			t.Fatalf("%s has homes %+v, want all four Grok accounts", n.name, view.Homes)
+		}
+		for i, h := range view.Homes {
+			want := providerHomes[i]
+			if h.Name != want || h.Provider != "grok" || len(h.Seats) != 2 {
+				t.Errorf("%s: home = %+v, want %s with provider grok and two seats", n.name, h, want)
+			}
+			if h.State != HomeReady || h.Node != "" {
+				t.Errorf("%s: home %s = state %s on node %q, want ready on this computer", n.name, h.Name, h.State, h.Node)
+			}
+		}
+		if len(view.Terminals) != 0 {
+			t.Errorf("%s: terminals = %+v, want none", n.name, view.Terminals)
+		}
+	}
+}
+
+func TestGrokHomeLimitBelongsToAccount(t *testing.T) {
+	alpha, beta := grokClusterNode(t, "alpha", "1"), grokClusterNode(t, "beta", "2")
+	pairNodes(t, alpha, beta)
+	until := time.Now().Add(2 * time.Hour).Truncate(time.Millisecond)
+	if err := beta.api.RestGrokHome(t.Context(), "home-3", store.RestUsedUp, until); err != nil {
+		t.Fatal(err)
+	}
+	view := decode[HomesView](t, alpha.ok("GET", "/api/homes", nil, http.StatusOK))
+	if h := grokHome(t, view, "home-3"); h.State != HomeResting || h.Until != until.UnixMilli() {
+		t.Fatalf("home-3 on alpha = %+v, want it resting until %d as on beta: the limit belongs to the account", h, until.UnixMilli())
+	}
+	for _, name := range []string{"home-1", "home-2", "home-4"} {
+		if h := grokHome(t, view, name); h.State != HomeReady {
+			t.Errorf("home %s on alpha = %+v, want ready: only the used-up account rests", name, h)
+		}
+	}
+}
+
+func TestGrokUsedUpGetsNothing(t *testing.T) {
+	f, _ := grokHomesFlow(t)
+	until := time.Now().Add(150 * time.Millisecond).Truncate(time.Millisecond)
+	if err := f.api.RestGrokHome(context.Background(), "home-1", store.RestUsedUp, until); err != nil {
+		t.Fatal(err)
+	}
+	view := decode[HomesView](t, f.ok("GET", "/api/homes", nil, http.StatusOK))
+	h := grokHome(t, view, "home-1")
+	if h.State != HomeResting || h.Until != until.UnixMilli() {
+		t.Fatalf("home-1 = %+v, want resting until %d", h, until.UnixMilli())
+	}
+	for _, seat := range h.Seats {
+		if seat.Until != until.UnixMilli() {
+			t.Errorf("seat %s is back at %d, want %d: a used-up home gets nothing until it is back", seat.Callsign, seat.Until, until.UnixMilli())
+		}
+	}
+	board := decode[engine.WorkBoard](t, f.ok("GET", "/api/work", nil, http.StatusOK))
+	if len(board.Needs) != 0 {
+		t.Errorf("needs = %+v, want none: a used-up home asks nothing", board.Needs)
+	}
+	waitFor(t, "home-1 to be back", func() bool {
+		v := decode[HomesView](t, f.ok("GET", "/api/homes", nil, http.StatusOK))
+		back := grokHome(t, v, "home-1")
+		return back.State == HomeReady && back.Until == 0
+	})
+	view = decode[HomesView](t, f.ok("GET", "/api/homes", nil, http.StatusOK))
+	for _, seat := range grokHome(t, view, "home-1").Seats {
+		if seat.Until != 0 {
+			t.Errorf("seat %s still waits until %d after home-1 is back", seat.Callsign, seat.Until)
+		}
+	}
+}
+
 // An account with too few hours for the fast model may have enough for the one that costs less.
 func TestAUsedUpSeatWorksAgainWhenItsHomeIsNoLongerFast(t *testing.T) {
 	f := homesFlow(t)

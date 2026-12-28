@@ -634,7 +634,7 @@ func TestProviderLoginValidatesHomeAndCreatesFolders(t *testing.T) {
 	t.Run("refuses other homes and programs and creates nothing", func(t *testing.T) {
 		sm, homesRoot := newProviderLoginManager(t)
 		started := 0
-		script := providerScript(t, grokAddressLine+"sleep 1\n")
+		script := providerScript(t, grokAddressLine+"\nsleep 1\n")
 		sm.FindLoginProgram = func(program string) (string, error) {
 			started++
 			return script, nil
@@ -681,7 +681,7 @@ func TestProviderLoginValidatesHomeAndCreatesFolders(t *testing.T) {
 
 	t.Run("creates a missing home and program folder with mode 0700", func(t *testing.T) {
 		sm, homesRoot := newProviderLoginManager(t)
-		script := providerScript(t, grokAddressLine+"sleep 1\n")
+		script := providerScript(t, grokAddressLine+"\nsleep 1\n")
 		sm.FindLoginProgram = func(program string) (string, error) { return script, nil }
 		got := startProviderLogin(t, sm, "grok", "home-3")
 		if got.State != "waiting" {
@@ -703,7 +703,7 @@ func TestProviderLoginValidatesHomeAndCreatesFolders(t *testing.T) {
 
 	t.Run("accepts the four homes and both programs", func(t *testing.T) {
 		sm, _ := newProviderLoginManager(t)
-		script := providerScript(t, grokAddressLine+"sleep 1\n")
+		script := providerScript(t, grokAddressLine+"\nsleep 1\n")
 		sm.FindLoginProgram = func(program string) (string, error) { return script, nil }
 		ctx := context.Background()
 		for _, program := range []string{"grok", "codex", "opencode"} {
@@ -781,7 +781,7 @@ func TestProviderLoginGrokAndCodexWithStandInScripts(t *testing.T) {
 
 	t.Run("grok stand-in prints the address", func(t *testing.T) {
 		sm, _ := newProviderLoginManager(t)
-		script := providerScript(t, grokAddressLine+"sleep 1\n")
+		script := providerScript(t, grokAddressLine+"\nsleep 1\n")
 		sm.FindLoginProgram = func(program string) (string, error) { return script, nil }
 		got := startProviderLogin(t, sm, "grok", "home-1")
 		if got.State != "waiting" || got.URL != grokAddress || got.Code != "" {
@@ -809,7 +809,7 @@ func TestProviderLoginGrokAndCodexWithStandInScripts(t *testing.T) {
 
 	t.Run("grok stand-in fails", func(t *testing.T) {
 		sm, _ := newProviderLoginManager(t)
-		script := providerScript(t, grokAddressLine+"sleep 0.2\nexit 1\n")
+		script := providerScript(t, grokAddressLine+"\nsleep 0.2\nexit 1\n")
 		sm.FindLoginProgram = func(program string) (string, error) { return script, nil }
 		got := startProviderLogin(t, sm, "grok", "home-1")
 		if got.State == "waiting" {

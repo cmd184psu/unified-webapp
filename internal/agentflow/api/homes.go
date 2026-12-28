@@ -34,6 +34,7 @@ const (
 type Home struct {
 	Name     string     `json:"name"`
 	Title    string     `json:"title"`
+	Provider string     `json:"provider,omitempty"`
 	Account  string     `json:"account"`   // the account that belongs to it
 	SignedIn string     `json:"signed_in"` // the account it is signed in with, empty for none
 	State    HomeState  `json:"state"`
@@ -216,17 +217,20 @@ func (a *API) homes(ctx context.Context) (HomesView, error) {
 		if job, ok := jobs[s.Backend]; ok {
 			seat.Job = &job
 		}
-		if !isFreebuffSeat(s.Seat) {
+		if !isTerminalSeat(s.Seat) {
 			view.Terminals = append(view.Terminals, seat)
 			continue
 		}
 		name := sm.homeFor(ctx, s.Callsign)
 		if byName[name] == nil {
-			byName[name] = &Home{Name: name, Title: homeTitle(name), Account: cmp.Or(set.HomeAccounts[name], s.AccountEmail), SignedIn: s.AccountEmail}
+			byName[name] = &Home{Name: name, Title: homeTitle(name), Provider: s.Provider, Account: cmp.Or(set.HomeAccounts[name], s.AccountEmail), SignedIn: s.AccountEmail}
 		}
 		byName[name].Seats = append(byName[name].Seats, seat)
 	}
 	for _, h := range byName {
+		if err := a.homeGrokSignedIn(ctx, sm, h); err != nil {
+			return view, err
+		}
 		if err := a.homeState(ctx, h); err != nil {
 			return view, err
 		}
@@ -234,6 +238,19 @@ func (a *API) homes(ctx context.Context) (HomesView, error) {
 	}
 	slices.SortFunc(view.Homes, byHomeName)
 	return view, nil
+}
+
+// homeGrokSignedIn sets who a Grok home is signed in as from its own login file.
+func (a *API) homeGrokSignedIn(ctx context.Context, sm *SeatManager, h *Home) error {
+	if h.Provider != "grok" {
+		return nil
+	}
+	login, err := sm.ProviderLoginState(ctx, "grok", h.Name)
+	if err != nil {
+		return err
+	}
+	h.SignedIn = login.Email
+	return nil
 }
 
 // usedUpUntil is when each used-up provider is tried again, by its name.
