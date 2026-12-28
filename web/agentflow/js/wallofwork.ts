@@ -11,13 +11,8 @@ import { workApi, type HomesView, type SeatJob } from './workapi.js';
 /** What a seat's role says the job does, as the first word of its card. */
 const WALL_ROLE_WORD: Record<string, string> = { worker: 'Writing', planner: 'Planning', plan_reviewer: 'Reviewing the plan', reviewer: 'Checking', merger: 'Merging' };
 
-/** MAKER_LABEL names each maker as the Wall of work shows it, by the name a home or provider gives. */
-const MAKER_LABEL: Record<string, string> = { freebuff: 'Freebuff', grok: 'Grok', codex: 'Codex', beam: 'Beam' };
-
-/** makerOf is the maker of a home or provider: the known name, or the name with a capital letter. */
+/** makerOf names the maker of a home or provider: the name it gives with a capital first letter. */
 function makerOf(name: string): string {
-  const known = MAKER_LABEL[name.toLowerCase()];
-  if (known) return known;
   return name.charAt(0).toUpperCase() + name.slice(1);
 }
 
