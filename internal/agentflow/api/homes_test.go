@@ -227,7 +227,7 @@ func grokHomesFlow(t *testing.T) (*flow, string) {
 	f := newFlow(t, envOpt{widthZero: true})
 	root := t.TempDir()
 	ctx := context.Background()
-	if err := f.st.UpdateSettings(ctx, "t", map[string]string{"seat_mux": "termsvc:" + filepath.Join(root, "termd.sock")}); err != nil {
+	if err := f.st.UpdateSettings(ctx, "t", map[string]string{"seat_mux": "termsvc:" + filepath.Join(root, "termd.sock"), store.TuneGrokSeats: "2"}); err != nil {
 		t.Fatal(err)
 	}
 	fake := &mux.Fake{}
@@ -247,6 +247,9 @@ func grokClusterNode(t *testing.T, name, rank string) *clusterNode {
 	withoutGrok(t)
 	n := newClusterNode(t, name, rank)
 	signInGrokHomes(t, n.dataDir)
+	if err := n.st.UpdateSettings(n.t.Context(), "t", map[string]string{store.TuneGrokSeats: "2"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := n.api.ProvisionGrokHomes(n.t.Context(), "local"); err != nil {
 		t.Fatal(err)
 	}

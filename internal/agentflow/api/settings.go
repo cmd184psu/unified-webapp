@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -158,6 +159,9 @@ func (a *API) putSettings(w http.ResponseWriter, r *http.Request) {
 	if before.OpencodePath != after.OpencodePath {
 		changed["opencode_path"] = ""
 	}
+	if before.Tuned(store.TuneGrokSeats) != after.Tuned(store.TuneGrokSeats) {
+		changed[store.TuneGrokSeats] = ""
+	}
 	a.applySettings(r.Context(), changed)
 	a.emit("settings.update", nil)
 	a.getSettings(w, r)
@@ -188,6 +192,11 @@ func (a *API) applySettings(ctx context.Context, patch map[string]string) {
 	}
 	if _, ok := patch["opencode_path"]; ok {
 		a.probe(ctx)
+	}
+	if _, ok := patch[store.TuneGrokSeats]; ok && a.managedSeatManager() != nil {
+		if err := a.ProvisionGrokHomes(ctx, "local"); err != nil {
+			log.Printf("agentflow: the number of Grok seats could not be changed: %v", err)
+		}
 	}
 }
 

@@ -38,6 +38,7 @@ const (
 	TuneProcessors = "processors_most"
 	TuneMemoryFree = "min_free_mem_gb"
 	TuneDiskBusy   = "disk_busy_most"
+	TuneGrokSeats  = "grok_seats_per_home"
 )
 
 // Tunables lists them in the order the settings page shows them.
@@ -74,6 +75,8 @@ var Tunables = []Tunable{
 		Help: "How many checks this computer runs at once for builds on other computers, when it has room. 0 for a computer you work on yourself."},
 	{Key: TuneUsageCheck, Group: groupAccounts, Label: "Minutes between checks of an account that does not answer", Default: 15, Min: 1, Max: 1440,
 		Help: "While an account is used up or a model does not answer, AF asks it something tiny this often and carries on as soon as it answers."},
+	{Key: TuneGrokSeats, Group: groupAccounts, Label: "Grok seats per home", Default: 1, Min: 1, Max: 6,
+		Help: "How many Grok seats each home has on each computer. They share one account and its usage, so more seats use it up faster. A seat that is working stays until AF starts again."},
 }
 
 func (t Tunable) info() SettingInfo {

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,32 +12,6 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/runner/seat"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
-
-// ProvisionGrokHomes gives a node its four Grok homes, each with two seats. Calling it again only brings the profiles of
-// the seats up to date.
-func (a *API) ProvisionGrokHomes(ctx context.Context, node string) error {
-	sm := a.managedSeatManager()
-	if sm == nil || sm.Store == nil {
-		return fmt.Errorf("provision Grok homes: no seat manager configured")
-	}
-	for _, home := range providerHomes {
-		for _, side := range []string{"a", "b"} {
-			callsign := "grok-" + home + "-" + side
-			if _, err := sm.Store.GetSeat(ctx, callsign); err == nil {
-				if err := sm.saveGrokProfile(ctx, home, callsign); err != nil {
-					return err
-				}
-				continue
-			} else if !errors.Is(err, store.ErrNotFound) {
-				return fmt.Errorf("provision Grok home %s: %w", home, err)
-			}
-			if err := sm.seatHomeCreateGrokSeat(ctx, node, home, callsign); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
 
 // saveGrokProfile gives a Grok seat the built-in profile, in its home.
 func (m *SeatManager) saveGrokProfile(ctx context.Context, home, callsign string) error {
@@ -54,7 +27,7 @@ func (m *SeatManager) saveGrokProfile(ctx context.Context, home, callsign string
 
 // seatHomeCreateGrokSeat creates one Grok seat, its profile and its backend. The seat runs as a
 // queue seat in the callsign session of its home, like the Freebuff homes.
-func (m *SeatManager) seatHomeCreateGrokSeat(ctx context.Context, node, home, callsign string) error {
+func (m *SeatManager) seatHomeCreateGrokSeat(ctx context.Context, node, home, callsign, state string) error {
 	if err := m.saveGrokProfile(ctx, home, callsign); err != nil {
 		return err
 	}
@@ -65,7 +38,7 @@ func (m *SeatManager) seatHomeCreateGrokSeat(ctx context.Context, node, home, ca
 		Command:      []string{"grok"},
 		Backend:      "b-" + callsign,
 		Profile:      callsign,
-		DesiredState: "running",
+		DesiredState: state,
 	}
 	if _, err := m.Create(ctx, node, s); err != nil {
 		return fmt.Errorf("provision Grok home %s: create seat %s: %w", home, callsign, err)

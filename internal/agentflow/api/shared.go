@@ -230,6 +230,13 @@ func (a *API) useSharedSettings(ctx context.Context, actor string, theirs map[st
 	if _, err := a.deps.Store.SetSharedSettings(ctx, actor, theirs); err != nil {
 		return err
 	}
+	after, err := a.deps.Store.GetSettings(ctx)
+	if err != nil {
+		return err
+	}
+	if before.Tuned(store.TuneGrokSeats) != after.Tuned(store.TuneGrokSeats) {
+		a.applySettings(ctx, map[string]string{store.TuneGrokSeats: ""})
+	}
 	return a.wakeSlowedHomes(ctx, before.FastHomes)
 }
 

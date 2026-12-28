@@ -109,7 +109,7 @@ func TestAGrokSeatStageIsQueuedIntoItsCallsignSession(t *testing.T) {
 	sm, fake := seatHomeTestManager(t, "")
 	sm.QueueDir = t.TempDir()
 	ctx := context.Background()
-	if err := sm.seatHomeCreateGrokSeat(ctx, "local", "home-1", "grok-home-1-a"); err != nil {
+	if err := sm.seatHomeCreateGrokSeat(ctx, "local", "home-1", "grok-home-1-a", "running"); err != nil {
 		t.Fatal(err)
 	}
 	prof := sm.profileFor(ctx, "grok-home-1-a")

@@ -93,10 +93,12 @@ type API struct {
 	copies  projectCopies
 	// grokCopiedRests records, per peer, the Grok homes whose rest this node copied from it.
 	grokCopiedRests map[string]map[string]bool
-	checks          guestJobs // for other nodes
-	steps           guestJobs // for other nodes
-	resultCursor    [2]string
-	resultPollMu    sync.Mutex
+	// grokHomes lets one change of the number of Grok seats run at a time.
+	grokHomes    sync.Mutex
+	checks       guestJobs // for other nodes
+	steps        guestJobs // for other nodes
+	resultCursor [2]string
+	resultPollMu sync.Mutex
 
 	// providerAskFor is how long a page waits for another node's provider sign-in state; zero is 2 s.
 	providerAskFor time.Duration
