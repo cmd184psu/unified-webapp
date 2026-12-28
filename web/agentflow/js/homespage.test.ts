@@ -1,4 +1,4 @@
-import { test, run, eq, installFakeDom, FakeEl, asEl, findAll, flush } from './testkit';
+import { test, run, eq, ok, installFakeDom, FakeEl, asEl, byAttr, findAll, flush } from './testkit';
 import { SeatsPage, checkNote, homeNote, seatsHeadline, seatShares, seatWord } from './homespage';
 import { movedLine } from './openinglines';
 import type { Home, HomeSeat, Provider } from './workapi';
@@ -120,6 +120,275 @@ test('the Seats page shows an Open link with the live address in a new tab, and 
     (globalThis as unknown as { fetch: unknown }).fetch = prevFetch;
     (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver = prevObserver;
   }
+});
+
+interface FakePlace {
+  location: { search: string; hash: string; href: string; pathname: string; origin: string; protocol: string; host: string };
+  close: () => void;
+}
+
+function queryOf(url: string): string {
+  const at = url.indexOf('?');
+  return at >= 0 ? url.slice(at) : '';
+}
+
+function installPlace(initialSearch = ''): FakePlace {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const prevWindow = g.window;
+  const prevLocation = g.location;
+  let search = initialSearch;
+  const location = {
+    get search() { return search; },
+    set search(v: string) { search = v === '' || v.startsWith('?') ? v : `?${v}`; },
+    get href() { return `http://localhost/${search}`; },
+    set href(v: string) { search = queryOf(v); },
+    hash: '', pathname: '/', origin: 'http://localhost', protocol: 'http:', host: 'localhost',
+  };
+  const apply = (_data: unknown, _title: string, url?: string): void => {
+    if (typeof url === 'string') search = queryOf(url);
+  };
+  const history = { replaceState: apply, pushState: apply };
+  g.window = { location, history, addEventListener: () => {}, removeEventListener: () => {} };
+  g.location = location;
+  return {
+    location,
+    close: () => {
+      g.window = prevWindow;
+      g.location = prevLocation;
+    },
+  };
+}
+
+function fakeHomesFetch(view: unknown): (path: string) => Promise<unknown> {
+  return (path: string) => {
+    let body: unknown = {};
+    if (path === '/api/homes') body = view;
+    else if (path.startsWith('/api/provider-logins/')) body = { state: 'none' };
+    return Promise.resolve({ ok: true, status: 200, statusText: 'OK', json: () => Promise.resolve(body) });
+  };
+}
+
+interface SeatsHarness {
+  host: FakeEl;
+  page: SeatsPage;
+  place: FakePlace;
+  reload: () => Promise<SeatsHarness>;
+  close: () => void;
+}
+
+async function openSeats(view: unknown, search = ''): Promise<SeatsHarness> {
+  installFakeDom();
+  const place = installPlace(search);
+  const g = globalThis as unknown as Record<string, unknown>;
+  const prevFetch = g.fetch;
+  g.fetch = fakeHomesFetch(view);
+  let page = new SeatsPage();
+  let host = new FakeEl('DIV');
+  const mount = async (): Promise<void> => {
+    page = new SeatsPage();
+    host = new FakeEl('DIV');
+    page.mount(asEl(host));
+    for (let n = 0; n < 8; n++) await flush();
+  };
+  await mount();
+  let closed = false;
+  const harness: SeatsHarness = {
+    get host() { return host; },
+    get page() { return page; },
+    place,
+    async reload() {
+      page.dispose();
+      await mount();
+      return harness;
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      page.dispose();
+      g.fetch = prevFetch;
+      place.close();
+    },
+  };
+  return harness;
+}
+
+function tabBar(host: FakeEl): FakeEl | null {
+  const bars = findAll(host, (e) => e.getAttribute('role') === 'tablist' || e.className.split(' ').includes('tab-bar'));
+  return bars[0] ?? null;
+}
+
+function tabButtons(host: FakeEl): FakeEl[] {
+  const bar = tabBar(host);
+  return bar ? findAll(bar, (e) => e.tagName === 'BUTTON' && e.getAttribute('role') === 'tab') : [];
+}
+
+function tabButton(host: FakeEl, id: string): FakeEl {
+  const found = findAll(host, (e) => e.tagName === 'BUTTON' && e.getAttribute('data-tab') === id);
+  if (found.length === 0) throw new Error(`no sub-tab for ${id}`);
+  return found[0];
+}
+
+function tabActive(el: FakeEl): boolean {
+  return el.getAttribute('aria-selected') === 'true' || el.className.split(' ').includes('active');
+}
+
+async function pressTab(page: SeatsPage, el: FakeEl): Promise<void> {
+  el.click();
+  page.handleEvent({ type: 'click', target: el } as unknown as Event);
+  for (let n = 0; n < 8; n++) await flush();
+}
+
+function tabParam(place: FakePlace): string {
+  return new URLSearchParams(place.location.search).get('tab') ?? '';
+}
+
+function computerGroup(host: FakeEl, computer: string): FakeEl {
+  const found = findAll(host, (e) => e.getAttribute('data-computer') === computer);
+  if (found.length === 0) throw new Error(`no computer group ${computer}`);
+  return found[0];
+}
+
+function elShape(el: FakeEl): unknown {
+  const attrs: Array<[string, string | null]> = [];
+  for (const key of el.attrs.keys()) {
+    if (key === 'data-seat' || key === 'data-peer' || key === 'title' || key === 'data-home-card') continue;
+    attrs.push([key, el.getAttribute(key)]);
+  }
+  attrs.sort((a, b) => a[0].localeCompare(b[0]));
+  const children: unknown[] = [];
+  for (const child of el.childNodes) if (child instanceof FakeEl) children.push(elShape(child));
+  return { tag: el.tagName, class: el.className, attrs, children };
+}
+
+function seatHome(over: Partial<Home>): Home {
+  return { name: 'home-2', title: 'Home 2', account: 'a@example.com', signed_in: 'a@example.com', state: 'ready', provider: 'grok', seats: [seat('gk-2a')], ...over };
+}
+
+// Shows: Seats page has one sub-tab per provider.
+test('TestSeatsSubTabsPerProvider', async () => {
+  const view = { homes: [], terminals: [], checks: [], providers: [] };
+  const h = await openSeats(view, '');
+  try {
+    const bar = tabBar(h.host);
+    ok(bar !== null, 'the Seats page has a sub-tab bar');
+    const tabs = tabButtons(h.host);
+    eq(tabs.map((t) => t.getAttribute('data-tab')), ['freebuff', 'grok', 'codex', 'api'], 'one sub-tab per provider');
+    eq(tabs.map((t) => t.textContent), ['Freebuff', 'Grok', 'Codex', 'API providers'], 'sub-tab names');
+    eq(tabs.filter(tabActive).length, 1, 'exactly one sub-tab is open');
+    eq(tabActive(tabs[0]), true, 'the Freebuff sub-tab is open first');
+  } finally { h.close(); }
+});
+
+// Shows: Sub-tabs persist after reload and are nameable by link.
+test('TestSeatsSubTabsPersistAndLinkable', async () => {
+  const homes = [home({ name: 'home-1', provider: 'freebuff' }), seatHome({ node: 'laptop' })];
+  const providers = [{ name: 'opencode', models: ['m'], seats: 1, jobs: [] }];
+  const view = { homes, terminals: [], checks: [], providers };
+  const h = await openSeats(view, '');
+  try {
+    eq(tabActive(tabButton(h.host, 'freebuff')), true, 'Freebuff is open by default');
+    await pressTab(h.page, tabButton(h.host, 'grok'));
+    eq(tabParam(h.place), 'grok', 'the address names the open tab');
+    eq(tabActive(tabButton(h.host, 'grok')), true, 'the Grok tab is open');
+    ok(byAttr(h.host, 'data-home-card', 'home-2').length === 1, 'the Grok home is shown');
+    await h.reload();
+    eq(tabActive(tabButton(h.host, 'grok')), true, 'the Grok tab is open again after reload');
+    eq(tabParam(h.place), 'grok', 'the address still names the Grok tab');
+    ok(byAttr(h.host, 'data-home-card', 'home-2').length === 1, 'the Grok home is shown after reload');
+    eq(byAttr(h.host, 'data-home-card', 'home-1').length, 0, 'the Freebuff home is not on the Grok tab');
+    await pressTab(h.page, tabButton(h.host, 'api'));
+    eq(tabParam(h.place), 'api', 'the address names the API providers tab');
+    ok(byAttr(h.host, 'data-provider-card', 'opencode').length === 1, 'the API providers tab shows provider cards');
+  } finally { h.close(); }
+  const linked = await openSeats(view, '?tab=grok');
+  try {
+    eq(tabActive(tabButton(linked.host, 'grok')), true, 'a link with ?tab=grok opens the Grok tab');
+    ok(byAttr(linked.host, 'data-home-card', 'home-2').length === 1, 'the Grok home is shown from the link');
+    eq(byAttr(linked.host, 'data-home-card', 'home-1').length, 0, 'the Freebuff home is not on the linked Grok tab');
+  } finally { linked.close(); }
+});
+
+// Shows: Grok tab shows homes like Freebuff without Fast/Efficient choice.
+test('TestGrokTabCardsLikeFreebuffNoPace', async () => {
+  const free = home({ name: 'home-1', provider: 'freebuff', fast: true });
+  const grokA = seatHome({ name: 'home-2', title: 'Home 2', node: 'laptop', fast: true, seats: [seat('gk-2a'), seat('gk-2b', true)] });
+  const grokB = seatHome({ name: 'home-3', title: 'Home 3', node: 'desktop', seats: [seat('gk-3a')] });
+  const view = { homes: [free, grokA, grokB], terminals: [], checks: [] };
+  const h = await openSeats(view, '?tab=grok');
+  try {
+    eq(byAttr(h.host, 'data-home-card', 'home-1').length, 0, 'the Freebuff home is not on the Grok tab');
+    const card = byAttr(h.host, 'data-home-card', 'home-2')[0];
+    ok(card !== undefined, 'the Grok home card is shown');
+    ok(card.className.split(' ').includes('ui-card') && card.className.split(' ').includes('home-card'), `the Grok card uses the Freebuff card class: ${card.className}`);
+    ok(byAttr(card, 'data-seat', 'gk-2a').length === 1 && byAttr(card, 'data-seat', 'gk-2b').length === 1, 'the Grok seats are in the card');
+    eq(byAttr(h.host, 'data-do', 'pace').length, 0, 'the Grok tab shows no Fast/Efficient choice');
+    eq(findAll(card, (e) => e.className.split(' ').includes('pace-choice')).length, 0, 'the Grok card has no pace choice');
+    const laptop = computerGroup(h.host, 'laptop');
+    const desktop = computerGroup(h.host, 'desktop');
+    ok(findAll(laptop, (e) => e.getAttribute('data-home-card') === 'home-2').length === 1, 'home-2 is in the laptop group');
+    ok(findAll(laptop, (e) => e.getAttribute('data-home-card') === 'home-3').length === 0, 'home-3 is not in the laptop group');
+    ok(findAll(desktop, (e) => e.getAttribute('data-home-card') === 'home-3').length === 1, 'home-3 is in the desktop group');
+    ok(laptop.textContent.includes('laptop') && desktop.textContent.includes('desktop'), 'each group names its computer');
+  } finally { h.close(); }
+  const fb = await openSeats(view, '?tab=freebuff');
+  try {
+    const freeCard = byAttr(fb.host, 'data-home-card', 'home-1')[0];
+    ok(freeCard !== undefined, 'the Freebuff home card is shown');
+    eq(byAttr(freeCard, 'data-do', 'pace').length, 2, 'the Freebuff card keeps Fast and Efficient');
+    eq(byAttr(fb.host, 'data-home-card', 'home-2').length, 0, 'the Grok home is not on the Freebuff tab');
+  } finally { fb.close(); }
+});
+
+// Shows: Grok seats look like Freebuff seats.
+test('TestGrokSeatsLookLikeFreebuff', async () => {
+  const free = home({ name: 'home-1', provider: 'freebuff', seats: [seat('fb-1a'), seat('fb-1b', true)] });
+  const grok = seatHome({ name: 'home-2', title: 'Home 2', node: 'laptop', seats: [seat('gk-2a'), seat('gk-2b', true)] });
+  const view = { homes: [free, grok], terminals: [], checks: [] };
+  const fb = await openSeats(view, '?tab=freebuff');
+  let freeIdle: FakeEl = new FakeEl('DIV');
+  let freeBusy: FakeEl = new FakeEl('DIV');
+  try {
+    const freeCard = byAttr(fb.host, 'data-home-card', 'home-1')[0];
+    ok(freeCard !== undefined, 'the Freebuff home card is shown');
+    freeIdle = byAttr(freeCard, 'data-seat', 'fb-1a')[0];
+    freeBusy = byAttr(freeCard, 'data-seat', 'fb-1b')[0];
+    ok(freeIdle !== undefined && freeBusy !== undefined, 'the Freebuff seats are shown');
+    eq(byAttr(fb.host, 'data-home-card', 'home-2').length, 0, 'the Grok home is not on the Freebuff tab');
+  } finally { fb.close(); }
+  const gk = await openSeats(view, '?tab=grok');
+  try {
+    eq(tabActive(tabButton(gk.host, 'grok')), true, 'the Grok tab is open');
+    eq(byAttr(gk.host, 'data-home-card', 'home-1').length, 0, 'the Freebuff home is not on the Grok tab');
+    const grokCard = byAttr(gk.host, 'data-home-card', 'home-2')[0];
+    ok(grokCard !== undefined, 'the Grok home card is shown');
+    const grokIdle = byAttr(grokCard, 'data-seat', 'gk-2a')[0];
+    const grokBusy = byAttr(grokCard, 'data-seat', 'gk-2b')[0];
+    ok(grokIdle !== undefined && grokBusy !== undefined, 'the Grok seats are shown');
+    eq(grokIdle.tagName, 'BUTTON', 'a Grok seat is a button');
+    eq(grokIdle.className, freeIdle.className, 'a Grok seat has the Freebuff seat class');
+    eq(grokBusy.className, freeBusy.className, 'a busy Grok seat has the Freebuff busy seat class');
+    eq(elShape(grokIdle), elShape(freeIdle), 'a Grok seat has the Freebuff seat look');
+    eq(elShape(grokBusy), elShape(freeBusy), 'a busy Grok seat has the Freebuff seat look');
+  } finally { gk.close(); }
+});
+
+// Shows: A Grok seat's output can be watched live.
+test('TestGrokSeatTerminalWatchable', async () => {
+  const grok = seatHome({ name: 'home-2', title: 'Home 2', seats: [seat('gk-2a', true)] });
+  const view = { homes: [grok], terminals: [], checks: [] };
+  const h = await openSeats(view, '?tab=grok');
+  try {
+    eq(tabActive(tabButton(h.host, 'grok')), true, 'the Grok tab is open');
+    const tiles = byAttr(h.host, 'data-seat', 'gk-2a');
+    eq(tiles.length, 1, 'one tile for the Grok seat');
+    const tile = tiles[0];
+    eq(tile.tagName, 'BUTTON', 'the Grok seat is a button');
+    ok(tile.className.split(' ').includes('seat-tile'), `the Grok seat uses the seat tile class: ${tile.className}`);
+    eq(tile.getAttribute('data-do'), 'watch', 'the Grok seat opens its live terminal');
+    eq(tile.getAttribute('data-peer'), '', 'the Grok seat is on this computer by default');
+    eq(tile.hasAttribute('disabled'), false, 'an open Grok seat can be watched');
+    eq(tile.getAttribute('title'), 'Open the terminal of gk-2a', 'the tooltip names the terminal');
+  } finally { h.close(); }
 });
 
 void run('homespage');
