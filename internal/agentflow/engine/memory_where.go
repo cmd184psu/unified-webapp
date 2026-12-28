@@ -48,14 +48,14 @@ type hasKey string
 
 func (k hasKey) match(t model.Task) bool { return t.Key == string(k) }
 
-// SeatWork says what the seat with this callsign is working on now: the project, build, task and role of the
+// SeatWork says what the seat with this backend is working on now: the project, build, task and role of the
 // running stage it holds. ok is false when it holds none.
-func (e *Engine) SeatWork(ctx context.Context, callsign string) (TrackedCommand, bool) {
+func (e *Engine) SeatWork(ctx context.Context, backend string) (TrackedCommand, bool) {
 	stages, err := e.deps.Store.OpenStages(ctx)
 	if err != nil {
 		return TrackedCommand{}, false
 	}
-	i := slices.IndexFunc(stages, runningOn(callsign).match)
+	i := slices.IndexFunc(stages, runningOn(backend).match)
 	if i < 0 {
 		return TrackedCommand{}, false
 	}
@@ -137,4 +137,20 @@ func agentsLast(a, b TrackedCommand) int {
 		return 1
 	}
 	return -1
+}
+
+// biggestCommand is the tracked command using the most memory. An agent program is chosen only when no command runs.
+func biggestCommand(cs []TrackedCommand, memoryOf func(pid int) uint64) (TrackedCommand, uint64, bool) {
+	var biggest TrackedCommand
+	var biggestUsed uint64
+	found := false
+	for _, c := range commandsFirst(cs) {
+		if found && IsAgentProgram(c) && !IsAgentProgram(biggest) {
+			break
+		}
+		if used := memoryOf(c.PID); !found || used > biggestUsed {
+			biggest, biggestUsed, found = c, used, true
+		}
+	}
+	return biggest, biggestUsed, found
 }

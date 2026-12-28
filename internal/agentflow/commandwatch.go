@@ -128,7 +128,11 @@ func (w *commandWatch) seatLabels(ctx context.Context, callsign string) runner.T
 	if callsign == "" {
 		return runner.TrackedCommand{}
 	}
-	labels, _ := w.engine.SeatWork(ctx, callsign)
+	record, err := w.store.GetSeat(ctx, callsign)
+	if err != nil {
+		return runner.TrackedCommand{}
+	}
+	labels, _ := w.engine.SeatWork(ctx, record.Backend)
 	return labels
 }
 

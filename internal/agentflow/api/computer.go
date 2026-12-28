@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"cmd184psu/unified-webapp/internal/agentflow/computer"
+	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 	"cmd184psu/unified-webapp/internal/platform/config"
 )
@@ -62,6 +63,9 @@ func (a *API) biggestTrackedCommand() *CommandMemory {
 	var biggest *CommandMemory
 	var most uint64
 	for _, c := range a.deps.Engine.TrackedCommands() {
+		if engine.IsAgentProgram(c) {
+			continue // the page shows the biggest command, not the biggest worker
+		}
 		mem := computer.ProcessTreeMemory(c.PID)
 		if biggest == nil || mem > most {
 			most = mem

@@ -207,16 +207,7 @@ func (e *Engine) memoryEnforceShortFree(now time.Time, limit uint64) {
 	if !shortOfMemory(set, use, 0) {
 		return
 	}
-	var biggest TrackedCommand
-	var biggestUsed uint64
-	found := false
-	for _, c := range commandsFirst(e.TrackedCommands()) {
-		used := e.deps.ProcessMemory(c.PID)
-		// An agent program is chosen only when there is no command to end.
-		if !found || used > biggestUsed && !IsAgentProgram(c) {
-			biggest, biggestUsed, found = c, used, true
-		}
-	}
+	biggest, biggestUsed, found := biggestCommand(e.TrackedCommands(), e.deps.ProcessMemory)
 	if !found {
 		return
 	}
