@@ -224,7 +224,9 @@ export class SeatsPage extends Page {
   private async setPace(home: Home, fast: boolean): Promise<void> {
     if (fast === (home.fast === true)) return;
     await this.show(workApi.setFast(home.name, fast, home.provider));
-    showToast(`${home.title} works on ${paceWord(fast)} from its next job.`);
+    if (typeof document !== 'undefined' && document.body) {
+      showToast(`${home.title} works on ${paceWord(fast)} from its next job.`);
+    }
   }
 
   /** flip switches a home on or off, after asking when that stops work. */

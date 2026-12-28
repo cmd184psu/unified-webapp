@@ -1,4 +1,4 @@
-import { test, run, eq, ok, installFakeDom, FakeEl, asEl, byAttr, button, findAll, flush } from './testkit';
+import { test, run, eq, ok, installFakeDom, FakeEl, asEl, byAttr, button, findAll, flush, modalStub } from './testkit';
 import { checkNote, homeNote, seatsHeadline, seatShares, seatWord, SeatsPage } from './homespage';
 import { movedLine } from './openinglines';
 import type { Home, HomeSeat, Provider } from './workapi';
@@ -565,6 +565,7 @@ test('two providers with the same home name show only their own seats and sign-i
 test('a pace change on a provider home names its provider', async () => {
   const free = home({ name: 'home-1', provider: 'freebuff', fast: false });
   const view = { homes: [free], terminals: [], checks: [] };
+  const stub = modalStub();
   const { sent, restore } = stubFetch(() => view);
   try {
     const { page, host } = await mountSeats();
@@ -576,7 +577,7 @@ test('a pace change on a provider home names its provider', async () => {
       await settle();
       eq(sent.filter((s) => s.method === 'PUT'), [{ method: 'PUT', path: '/api/homes/home-1?provider=freebuff', body: { fast: true } }], 'the pace request names the provider');
     } finally { page.dispose(); }
-  } finally { restore(); }
+  } finally { restore(); stub.restore(); }
 });
 
 void run('homespage');
