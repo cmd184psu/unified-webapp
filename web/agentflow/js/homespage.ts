@@ -10,7 +10,7 @@ import { Page } from './page.js';
 import { SignInDialog } from './signin.js';
 import { ProviderAccounts, providerAccountsDeps, expectedAccounts } from './provideraccounts.js';
 import { openWorker } from './watch.js';
-import { workApi, type Home, type HomeSeat, type HomesView, type NodeCheck, type Provider, type SeatJob } from './workapi.js';
+import { workApi, type Home, type HomeSeat, type HomesView, type NodeCheck, type Provider, type ProviderProgram, type SeatJob } from './workapi.js';
 
 const ROLE_WORD: Record<string, string> = { worker: 'Writing', planner: 'Planning', plan_reviewer: 'Reviewing the plan', reviewer: 'Checking', merger: 'Merging' };
 
@@ -27,6 +27,11 @@ export const seatTabs: Array<{ id: SeatTab; label: string }> = [
 
 /** seatTabQuery is the query parameter that names the open Seats sub-tab. */
 export const seatTabQuery = 'tab';
+
+/** TAB_ACCOUNT_PROGRAM names the provider whose accounts and sign-ins a sub-tab shows; Freebuff has none. */
+const TAB_ACCOUNT_PROGRAM: Record<SeatTab, ProviderProgram | null> = {
+  freebuff: null, grok: 'grok', codex: 'codex', api: 'opencode',
+};
 
 /** seatComputerAttr marks a Grok home group on the Grok sub-tab, with the computer (Home.node) as its value. */
 export const seatComputerAttr = 'data-computer';
@@ -77,11 +82,12 @@ function seatTabBar(open: SeatTab): HTMLElement {
 
 export class SeatsPage extends Page {
   private view: HomesView = { homes: [], terminals: [], checks: [] };
-  private providerAccounts: ProviderAccounts | null = null;
+  private accounts = new Map<ProviderProgram, ProviderAccounts>();
   private tab: SeatTab = seatTabFromSearch(typeof window === 'undefined' ? '' : window.location.search);
 
   dispose(): void {
-    this.providerAccounts?.dispose();
+    for (const accounts of this.accounts.values()) accounts.dispose();
+    this.accounts.clear();
     super.dispose();
   }
 
@@ -91,14 +97,28 @@ export class SeatsPage extends Page {
   }
 
   protected draw(host: HTMLElement): void {
-    if (!this.providerAccounts) {
-      this.providerAccounts = new ProviderAccounts(providerAccountsDeps(this.view.homes, this.view.nodes ?? []));
-    }
-    this.providerAccounts.setExpected(expectedAccounts(this.view.homes));
+    this.buildAccounts();
+    const expected = expectedAccounts(this.view.homes);
+    for (const accounts of this.accounts.values()) accounts.setExpected(expected);
     const { homes, terminals, checks, providers = [] } = this.view;
     replace(host, pageHead('Seats', symbolButton('edit', 'The lines AF starts a job with', 'lines', { word: 'Opening lines' })),
-      statusOf(homes, providers), seatTabBar(this.tab), this.tabContent(), this.providerAccounts.element,
+      statusOf(homes, providers), seatTabBar(this.tab), this.tabContent(), this.accountsOf(this.tab)?.element,
       checks.length > 0 ? checksNow(checks) : null, terminals.length > 0 ? ownTerminals(terminals) : null);
+  }
+
+  /** buildAccounts makes the account section of each provider once, so a sign-in in progress survives a tab change. */
+  private buildAccounts(): void {
+    if (this.accounts.size > 0) return;
+    for (const tab of seatTabs) {
+      const program = TAB_ACCOUNT_PROGRAM[tab.id];
+      if (program) this.accounts.set(program, new ProviderAccounts(providerAccountsDeps(this.view.homes, this.view.nodes ?? []), [program]));
+    }
+  }
+
+  /** accountsOf is the accounts and sign-ins of the open sub-tab's provider, or none for Freebuff. */
+  private accountsOf(tab: SeatTab): ProviderAccounts | undefined {
+    const program = TAB_ACCOUNT_PROGRAM[tab];
+    return program ? this.accounts.get(program) : undefined;
   }
 
   /** tabContent is what the open sub-tab shows: its homes, or its provider cards. */
