@@ -36,10 +36,13 @@ func (a *API) ProvisionGrokHomes(ctx context.Context, node string) error {
 	return nil
 }
 
-// seatHomeCreateGrokSeat creates one Grok seat, its profile and its backend.
+// seatHomeCreateGrokSeat creates one Grok seat, its profile and its backend. The seat runs as a
+// queue seat in the callsign session of its home, like the Freebuff homes.
 func (m *SeatManager) seatHomeCreateGrokSeat(ctx context.Context, node, home, callsign string) error {
 	p := seat.Grok()
 	p.Home = home
+	p.TmuxSession = callsign
+	p.QueueFile = filepath.Join(m.QueueDir, callsign+".md")
 	if err := m.seatHomeSaveProfile(ctx, callsign, p); err != nil {
 		return fmt.Errorf("provision Grok home %s: save profile %s: %w", home, callsign, err)
 	}
