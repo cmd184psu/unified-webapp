@@ -35,18 +35,17 @@ func TestATaskWithTwoFilesDoesNotStopTheBuild(t *testing.T) {
 	}
 }
 
-// A test's file that the planner forgot to list belongs to the task that delivers the requirement, or to the setup of
-// its group. Nothing else is added.
+// A test's file that the planner forgot to list belongs to the task that delivers the requirement. Nothing else is added.
 func TestAForgottenTestFileIsAddedToItsTask(t *testing.T) {
-	task := func(id, cluster string, setup bool, files ...string) schema.PlanTask {
-		return schema.PlanTask{ID: id, Cluster: cluster, Setup: setup, FilesTouched: files}
+	task := func(id, cluster string, files ...string) schema.PlanTask {
+		return schema.PlanTask{ID: id, Cluster: cluster, FilesTouched: files}
 	}
 	plan := schema.PlanOut{Tasks: []schema.PlanTask{
-		task("T1", "", false, "loans.go"), task("T2", "fines", true, "fines_test.go"), task("T3", "fines", false, "fines.go"),
-		{ID: "T4", Kind: model.KindResearch, FilesTouched: []string{"notes.md"}}, task("T5", "", false, "page.js"),
+		task("T1", "", "loans.go"), task("T2", "fines", "rates.go"), task("T3", "fines", "fines.go"),
+		{ID: "T4", Kind: model.KindResearch, FilesTouched: []string{"notes.md"}}, task("T5", "", "page.js"),
 	}, Tests: []schema.PlanTest{
 		{Requirement: "1", Task: "T1", File: "loans_test.go"}, {Requirement: "2", Task: "T1", File: "loans_test.go"},
-		{Requirement: "3", Task: "T3", File: "rates_test.go"}, {Requirement: "4", Task: "T4", File: "notes_test.go"},
+		{Requirement: "3", Task: "T3", File: "fines_test.go"}, {Requirement: "4", Task: "T4", File: "notes_test.go"},
 		{Requirement: "5", Task: "T5", File: "page.js"}, {Requirement: "6", Task: "T5", File: "page.test.js", CannotTest: "it needs a person"},
 		{Requirement: "7", Task: "T9", File: "x_test.go"},
 	}}
@@ -55,7 +54,7 @@ func TestAForgottenTestFileIsAddedToItsTask(t *testing.T) {
 	for _, x := range tidyTests(plan).Tasks {
 		got = append(got, x.ID+":"+strings.Join(x.FilesTouched, ","))
 	}
-	want := "T1:loans.go,loans_test.go T2:fines_test.go,rates_test.go T3:fines.go T4:notes.md T5:page.js"
+	want := "T1:loans.go,loans_test.go T2:rates.go T3:fines.go,fines_test.go T4:notes.md T5:page.js"
 	if s := strings.Join(got, " "); s != want {
 		t.Errorf("files = %s\nwant    %s", s, want)
 	}

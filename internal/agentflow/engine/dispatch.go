@@ -515,6 +515,9 @@ func (e *Engine) placeTask(ctx context.Context, v *view, w *openWork, t model.Ta
 		return false, errNotAdmitted
 	}
 	defer done()
+	if t.ChecksOnBranch() {
+		return e.closeCheck(ctx, w.eff, w.hash, w.proj, t)
+	}
 	var err error
 	if t.ClosesCluster() {
 		err = e.closeCluster(ctx, w.eff, w.hash, w.proj, t)

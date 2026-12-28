@@ -20,12 +20,14 @@ var Roles = []string{"worker", "reviewer", "planner", "plan_reviewer", "second_r
 const Resume = "resume"
 
 // Sections are parts of a prompt that only some tasks or plans get: about groups of files, and about research.
-var Sections = []string{GroupSetup, GroupFile, GroupRepair, GroupPlan, GroupReview, ResearchPlan, ResearchReview, ResearchCheck, BuildsOnNote, Researcher, NoteReviewer}
+var Sections = []string{GroupSetup, GroupFile, GroupRepair, FileWriter, FileMend, GroupPlan, GroupReview, ResearchPlan, ResearchReview, ResearchCheck, BuildsOnNote, Researcher, NoteReviewer}
 
 const (
 	GroupSetup  = "group_setup"  // for the worker that sets a group up
 	GroupFile   = "group_file"   // for a worker that writes one file of it
 	GroupRepair = "group_repair" // for a worker that mends it
+	FileWriter  = "file_writer"  // for the writer of a file, all files on one branch
+	FileMend    = "file_mend"    // for another round of that writer
 	GroupPlan   = "group_plan"   // for the planner
 	GroupReview = "group_review" // for the plan reviewer
 

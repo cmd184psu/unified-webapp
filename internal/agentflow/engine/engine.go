@@ -218,6 +218,7 @@ type Engine struct {
 	advMu         sync.Mutex
 	prepMu        sync.Mutex
 	clusterMu     sync.Mutex            // one change at a time to the branches of groups (clusters.go)
+	branchMu      sync.Mutex            // one file at a time goes onto an effort's branch
 	baselineMu    sync.Mutex            // guards baselineTurns
 	baselineTurns map[int64]*sync.Mutex // one measurement at a time of what failed before a build (baseline.go)
 	joins         joins                 // the merges whose checks still run (joins.go)

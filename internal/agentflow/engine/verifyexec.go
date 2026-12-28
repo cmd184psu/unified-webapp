@@ -63,6 +63,9 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 	if err != nil {
 		return StageResult{}, err
 	}
+	if c.task.ChecksOnBranch() {
+		return e.checkGroup(ctx, c, st, p, set)
+	}
 	// Every command has the time limit of its own (RunFeedback): waiting for room counts for nobody.
 	admin, err := e.deps.Git.AdminGitDir(ctx, c.proj.RepoPath, c.att.Worktree)
 	if err != nil {
@@ -77,10 +80,12 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 			return StageResult{}, err
 		}
 	}
-	if res, err := e.refreshBase(ctx, c, st, p, admin); err != nil {
-		return StageResult{}, err
-	} else if res != nil {
-		return *res, nil
+	if !c.task.WritesOnBranch() { // a writer needs nothing of the others (C6)
+		if res, err := e.refreshBase(ctx, c, st, p, admin); err != nil {
+			return StageResult{}, err
+		} else if res != nil {
+			return *res, nil
+		}
 	}
 	base, err := os.ReadFile(e.baseCommitFile(c.task.ID))
 	if err != nil {
@@ -119,6 +124,19 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 		if err := e.addKeptTestsCheck(ctx, c, &rep, strings.TrimSpace(string(base))); err != nil {
 			return StageResult{}, err
 		}
+	}
+	if c.task.WritesOnBranch() {
+		if rep.Pass {
+			if err := e.addPlannedTestsCheck(ctx, c, &rep); err != nil {
+				return StageResult{}, err
+			}
+			rep.Checks = append(rep.Checks, readsAsItsLanguage(c.att.Worktree, model.WritableFiles(c.task.TaskDef)))
+			if err := e.commitForChecks(ctx, c, st); err != nil {
+				return StageResult{}, err
+			}
+		}
+		rep.Finalize()
+		return e.reportResult(ctx, p, rep, false, sandbox.UnconfinedResult{})
 	}
 	toolchains := model.MergeToolchains(c.proj.Toolchains, model.TaskToolchains(c.task.TaskDef))
 	dotnet := model.HasToolchain(c.task.TaskDef, model.ToolchainDotnet)

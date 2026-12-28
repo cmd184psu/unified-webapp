@@ -79,7 +79,7 @@ func (e *Engine) partsOf(ctx context.Context, j *judgment, out schema.JudgeOut) 
 		d := model.TaskDef{Key: nextTaskKey(tasks, j.task.Key, "S"), Phase: j.task.Phase, Title: part.Title, Prompt: part.Prompt,
 			Acceptance: part.Acceptance, FilesTouched: part.FilesTouched, Toolchains: j.task.Toolchains,
 			Cluster: j.task.Cluster, Part: addedPart(j.task)}
-		if i > 0 {
+		if i > 0 && !onOneBranch(j.task) {
 			d.DependsOn = []string{defs[i-1].Key}
 		}
 		defs = append(defs, d)

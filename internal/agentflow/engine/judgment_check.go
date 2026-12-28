@@ -177,6 +177,9 @@ func (e *Engine) checkJudgment(ctx context.Context, j *judgment, out schema.Judg
 		if strings.TrimSpace(out.Prompt) == "" {
 			return errors.New("a rewrite needs the whole new text of the task in prompt")
 		}
+		if j.task.ChecksOnBranch() {
+			return errors.New("nobody writes for this task: use split, with one part for each file to correct")
+		}
 	case judgeSplit:
 		if err := checkSplit(j.task, out); err != nil {
 			return err
@@ -194,6 +197,11 @@ func checkSplit(t model.Task, out schema.JudgeOut) error {
 	if len(out.Tasks) == 0 {
 		return errors.New("the split has no parts")
 	}
+	if onOneBranch(t) {
+		if err := oneTaskForEachFile(t, out); err != nil {
+			return err
+		}
+	}
 	for i, part := range out.Tasks {
 		if strings.TrimSpace(part.Title) == "" || strings.TrimSpace(part.Prompt) == "" || len(part.Acceptance) == 0 {
 			return fmt.Errorf("part %d needs a title, a prompt and an acceptance", i+1)
@@ -208,6 +216,31 @@ func checkSplit(t model.Task, out schema.JudgeOut) error {
 		}
 	}
 	return nil
+}
+
+// oneTaskForEachFile holds a split to one writer for each file (C3).
+func oneTaskForEachFile(t model.Task, out schema.JudgeOut) error {
+	defs := make([]model.TaskDef, len(out.Tasks))
+	for i, part := range out.Tasks {
+		defs[i] = model.TaskDef{Key: fmt.Sprintf("part %d", i+1), FilesTouched: part.FilesTouched}
+	}
+	if twice := model.FilesWithTwoTasks(defs); len(twice) > 0 {
+		return errors.New(strings.Join(twice, " "))
+	}
+	if t.WritesOnBranch() && len(ownFilesOf(t.FilesTouched)) < 2 {
+		return errors.New("this task writes one file, and a file is never split: use rewrite")
+	}
+	return nil
+}
+
+func ownFilesOf(files []string) []string {
+	var out []string
+	for _, f := range files {
+		if isCodeFile(f) {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // checkOverrule holds an overruled finding to one the last review made.

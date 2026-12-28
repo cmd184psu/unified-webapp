@@ -22,6 +22,11 @@ func (e *Engine) oldCodeWarnings(ctx context.Context, c *chain, stage int64, bas
 	if c.task.Cluster != "" || needsRegression(c.task) {
 		return nil // their proof is made already
 	}
+	return e.passOnOldCode(ctx, c, stage, base, set, toolchains)
+}
+
+// passOnOldCode names the planned Go tests of the work that pass on the code of the commit base as well.
+func (e *Engine) passOnOldCode(ctx context.Context, c *chain, stage int64, base string, set store.Settings, toolchains []string) []string {
 	tests, err := e.testsPlannedFor(ctx, c)
 	if err != nil {
 		log.Printf("agentflow: tests planned for %s: %v", c.task.Key, err)

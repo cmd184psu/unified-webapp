@@ -450,7 +450,7 @@ func (e *Engine) submitReview(ctx context.Context, c *chain, last model.Stage) (
 			}
 		}
 	}
-	if c.task.JoinsCluster() { // a part is reviewed with its whole group (C8)
+	if c.task.JoinsCluster() || c.task.WritesOnBranch() { // a file is reviewed with its whole group (C9)
 		return e.commitAndMerge(ctx, c, last)
 	}
 	if handled, ok, err := e.waivedReview(ctx, c, last); handled {
@@ -481,6 +481,9 @@ func verifyPassed(st model.Stage) bool {
 // commitAndMerge commits the reviewed worktree as the engine (GIT3) and queues
 // the serialized merge (PX3).
 func (e *Engine) commitAndMerge(ctx context.Context, c *chain, last model.Stage) (bool, error) {
+	if c.task.ChecksOnBranch() { // what was checked and reviewed is on the branch already
+		return true, e.completeAttempt(ctx, c)
+	}
 	err := e.commitTask(ctx, c, c.commitMessage())
 	switch {
 	case errors.Is(err, gitsvc.ErrNothingToCommit):
@@ -654,6 +657,9 @@ func (e *Engine) prepareEffort(ctx context.Context, proj store.Project, effort i
 func (e *Engine) prepareTask(ctx context.Context, proj store.Project, att model.Attempt, task model.Task, p StagePayload) error {
 	e.prepMu.Lock()
 	defer e.prepMu.Unlock()
+	if onOneBranch(task) {
+		return e.prepareCopy(ctx, proj, p.Effort, task)
+	}
 	g := e.deps.Git
 	from, err := e.joinPlace(ctx, proj, p.Effort, task)
 	if err != nil {

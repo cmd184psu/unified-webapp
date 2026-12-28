@@ -26,24 +26,21 @@ func (e *Engine) planProblems(ctx context.Context, p store.Project, effort int64
 	if err != nil {
 		return nil, err
 	}
-	if probs := clusterProblems(plan, limit); len(probs) > 0 {
-		return probs, nil
-	}
-	plan = tidyClusters(plan)
-	if probs := orderProblems(f, plan); len(probs) > 0 {
+	if probs := slices.Concat(groupProblems(plan, limit), waitProblems(plan), model.FilesWithTwoTasks(plainTasks(f, plan))); len(probs) > 0 {
 		return probs, nil
 	}
 	defs := tasksOfPlan(f, plan)
+	if err := model.ValidateTasks(defs); err != nil {
+		return []string{err.Error()}, nil
+	}
 	dir, err := e.planFolder(ctx, p, effort)
 	if err != nil {
 		return nil, err
 	}
 	probs := fileProblems(dir, plan)
 	probs = append(probs, testProblems(f, plan)...)
-	probs = append(probs, loneTestProblems(plan)...)
 	probs = append(probs, researchProblems(p.Research, plan)...)
 	probs = append(probs, model.QueueOrderProblems(defs)...)
-	probs = append(probs, firstBuildProblems(dir, defs)...)
 	probs = append(probs, model.QueueTestShapeProblems(defs)...)
 	probs = append(probs, model.QueueFileNameProblems(defs)...)
 	v, err := e.newView(ctx)
@@ -57,15 +54,6 @@ func (e *Engine) planProblems(ctx context.Context, p store.Project, effort int64
 func (e *Engine) groupLimit(ctx context.Context, p store.Project) (int, error) {
 	set, err := e.deps.Store.EffectiveSettings(ctx, p.Slug)
 	return set.Tuned(store.TuneGroupFiles), err
-}
-
-// firstBuildProblems finds a new Go program that cannot build after its first task. A project that has
-// main.go already builds whichever task comes first.
-func firstBuildProblems(repo string, defs []model.TaskDef) []string {
-	if _, err := os.Stat(filepath.Join(repo, "main.go")); err == nil {
-		return nil
-	}
-	return model.MainComesLate(defs)
 }
 
 // setupFiles are small files that come with the first code of a project and need no task of their own.
@@ -92,21 +80,19 @@ func fileProblems(repo string, plan schema.PlanOut) []string {
 
 // wideTasks are the tasks that write more than one file and its test (T3).
 func (e *Engine) wideTasks(ctx context.Context, p store.Project, effort int64, plan schema.PlanOut) ([]string, error) {
-	limit, err := e.groupLimit(ctx, p)
+	dir, err := e.planFolder(ctx, p, effort)
 	if err != nil {
 		return nil, err
 	}
-	dir, err := e.planFolder(ctx, p, effort)
-	return tooWide(dir, plan, limit), err
+	return tooWide(dir, plan), nil
 }
 
-// tooWide says of each task that writes several files how to split it. The setup task of a group starts all of its
-// files. limit is the most files a group may have, 0 for no groups.
-func tooWide(repo string, plan schema.PlanOut, limit int) []string {
+// tooWide says of each task that writes several files how to split it.
+func tooWide(repo string, plan schema.PlanOut) []string {
 	var out []string
 	for _, t := range plan.Tasks {
-		if own := ownFiles(repo, t); len(own) > 1 && !t.Setup {
-			out = append(out, fmt.Sprintf("Task %s writes %d files (%s). %s", t.ID, len(own), strings.Join(own, ", "), waysToSplit(limit)))
+		if own := ownFiles(repo, t); len(own) > 1 {
+			out = append(out, fmt.Sprintf("Task %s writes %d files (%s). %s", t.ID, len(own), strings.Join(own, ", "), wayToSplit))
 		}
 	}
 	return out
@@ -131,32 +117,10 @@ func ownFiles(repo string, t schema.PlanTask) []string {
 	return code
 }
 
-// loneTestProblems finds tasks that only write a test for a mistake which another task corrects. The test fails until
-// then, and nothing that fails is merged, so such a task could never end.
-func loneTestProblems(plan schema.PlanOut) []string {
-	var out []string
-	for _, t := range plan.Tasks {
-		marked := strings.Contains(strings.Join(t.Acceptance, "\n"), model.GoRegressionMarker)
-		if marked && t.Cluster == "" && !slices.ContainsFunc(t.FilesTouched, isCodeFile) {
-			out = append(out, fmt.Sprintf("Task %s only writes a test that fails until another task corrects the code. It can never be merged. "+
-				"Put the test into the task that corrects the code: AF itself runs it on the code as it was, and there it must fail. "+
-				"When several files have to change for it, make them a group, whose setup task writes the test.", t.ID))
-		}
-	}
-	return out
-}
-
 func isCodeFile(p string) bool { return !model.IsTestFile(p) && !model.IsTestData(p) }
 
-// waysToSplit tells the planner what to do with a task that writes several files.
-func waysToSplit(limit int) string {
-	alone := "Give each file its own task: one file and its test."
-	if limit == 0 {
-		return alone
-	}
-	return "When these files use names from each other, make them a group: one task with \"setup\": true and one task for each file, " +
-		"all with the same `cluster`. When they do not: " + strings.ToLower(alone[:1]) + alone[1:]
-}
+// wayToSplit tells the planner what to do with a task that writes several files.
+const wayToSplit = "Give each file its own task: one file and its test. Name in `uses` the tasks whose names a file needs."
 
 // renameProblems checks that a rename names both names and a file that uses the old one.
 func renameProblems(repo string, t schema.PlanTask) []string {
@@ -183,12 +147,8 @@ func usesOldName(repo, file string, r *schema.PlanRename) bool {
 // testProblems finds requirements without a test, and tests that do not fit the plan.
 func testProblems(f model.FRD, plan schema.PlanOut) []string {
 	files := map[string][]string{}
-	setups := setupOf(plan.Tasks)
 	for _, t := range plan.Tasks {
 		files[t.ID] = t.FilesTouched
-		if t.Cluster != "" { // the tests of a group are its setup task's
-			files[t.ID] = setups[t.Cluster].FilesTouched
-		}
 	}
 	var out []string
 	covered := map[string]bool{}
@@ -225,7 +185,12 @@ func hasCriterion(f model.FRD, id string) bool {
 // tasksOfPlan turns a plan into the task queue (F9). Each task gets, as acceptance, the requirements it
 // delivers with the test that shows each one, so nothing depends on a model repeating them.
 func tasksOfPlan(f model.FRD, plan schema.PlanOut) []model.TaskDef {
-	return model.FormClusters(plainTasks(f, tidyClusters(plan)))
+	defs := plainTasks(f, plan)
+	files := make([]model.PlannedFile, len(defs))
+	for i, d := range defs {
+		files[i] = model.PlannedFile{TaskDef: d, Uses: plan.Tasks[i].Uses}
+	}
+	return model.FormGroups(files)
 }
 
 // plainTasks are the tasks as the planner gave them, before the groups are formed.
@@ -234,7 +199,7 @@ func plainTasks(f model.FRD, plan schema.PlanOut) []model.TaskDef {
 	for i, t := range plan.Tasks {
 		defs[i] = model.TaskDef{
 			Key: t.ID, Title: t.Title, Prompt: t.Prompt, FilesTouched: t.FilesTouched, DependsOn: t.DependsOn,
-			Toolchains: t.Toolchains, Reference: strings.TrimSpace(t.Reference), Cluster: t.Cluster, Part: partOf(t),
+			Toolchains: t.Toolchains, Reference: strings.TrimSpace(t.Reference), Cluster: t.Cluster,
 			Kind: t.Kind, Read: t.Read,
 			Acceptance: append(testLines(plan.Tests, t.ID), t.Acceptance...),
 		}
@@ -243,9 +208,7 @@ func plainTasks(f model.FRD, plan schema.PlanOut) []model.TaskDef {
 		}
 		defs[i].Toolchains = model.TaskToolchains(defs[i])
 	}
-	orderSharedFiles(defs)
 	defs, _ = model.RepairCoverage(f, defs)
-	addGroupTests(defs, plan.Tests)
 	return defs
 }
 
@@ -294,7 +257,7 @@ func (e *Engine) buildQueue(ctx context.Context, p store.Project, ef model.Effor
 	}
 	defs := e.AutoRiskTasks(ctx, tasksOfPlan(f, plan.PlanOut))
 	for i := range defs {
-		if defs[i].Reference == "" && !defs[i].ClosesCluster() {
+		if defs[i].Reference == "" && !defs[i].ClosesCluster() && !defs[i].ChecksOnBranch() {
 			defs[i].Reference = nearestSimilarCode(dir, defs[i])
 		}
 	}

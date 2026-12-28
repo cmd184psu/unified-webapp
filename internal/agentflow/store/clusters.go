@@ -16,7 +16,7 @@ import (
 // joinClosing makes the closing tasks of a queue wait for new parts and take over their files.
 func joinClosing(ctx context.Context, tx *sql.Tx, queue int64, defs []model.TaskDef) error {
 	for _, d := range defs {
-		if !d.JoinsCluster() {
+		if d.Cluster == "" || d.ClosesCluster() {
 			continue
 		}
 		closing, err := closingTask(ctx, tx, queue, d.Cluster)
@@ -36,7 +36,7 @@ func joinClosing(ctx context.Context, tx *sql.Tx, queue int64, defs []model.Task
 // closingTask is the id of the task that closes a group, or 0 when the queue has none.
 func closingTask(ctx context.Context, tx *sql.Tx, queue int64, cluster string) (int64, error) {
 	var id int64
-	err := tx.QueryRowContext(ctx, `SELECT id FROM tasks WHERE queue = ? AND task_key = ? AND part = ?`, queue, cluster, model.PartClose).Scan(&id)
+	err := tx.QueryRowContext(ctx, `SELECT id FROM tasks WHERE queue = ? AND task_key = ? AND part IN (?, ?)`, queue, cluster, model.PartClose, model.PartCheck).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -50,7 +50,7 @@ func closingOf(ctx context.Context, tx *sql.Tx, task int64) (int64, error) {
 	if err := tx.QueryRowContext(ctx, `SELECT queue, cluster, part FROM tasks WHERE id = ?`, task).Scan(&queue, &cluster, &part); err != nil {
 		return 0, err
 	}
-	if cluster == "" || part == model.PartClose {
+	if cluster == "" || part == model.PartClose || part == model.PartCheck {
 		return 0, nil
 	}
 	return closingTask(ctx, tx, queue, cluster)

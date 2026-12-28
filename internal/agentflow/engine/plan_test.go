@@ -509,7 +509,7 @@ func TestFileProblems(t *testing.T) {
 		"a text beside the code":     {one("loans.go", "loans_test.go", "docs/loans.md", "README.md"), ""},
 		"two texts":                  {one("docs/loans.md", "docs/fines.md"), "writes 2 files"},
 	} {
-		got := strings.Join(append(fileProblems(repo, tc.plan), tooWide(repo, tc.plan, 0)...), "|")
+		got := strings.Join(append(fileProblems(repo, tc.plan), tooWide(repo, tc.plan)...), "|")
 		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
 		}
@@ -534,61 +534,9 @@ func TestFilesOfARename(t *testing.T) {
 		"a name that is not there":      {[]string{"page.js"}, "none of its files uses that name"},
 	} {
 		plan := schema.PlanOut{Tasks: []schema.PlanTask{{ID: "T1", FilesTouched: tc.files, Rename: &schema.PlanRename{From: "OldName", To: "NewName"}}}}
-		got := strings.Join(append(fileProblems(repo, plan), tooWide(repo, plan, 0)...), "|")
+		got := strings.Join(append(fileProblems(repo, plan), tooWide(repo, plan)...), "|")
 		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
-		}
-	}
-}
-
-// T4: tasks that write the same file are put in the planner's order; an order that is there is kept.
-func TestTasksThatShareAFileAreOrdered(t *testing.T) {
-	var plan schema.PlanOut
-	for _, x := range []struct{ id, file, dep string }{{"T1", "q.go", ""}, {"T2", "other.go", ""}, {"T3", "q.go", ""}, {"T4", "q.go", "T3"}} {
-		task := schema.PlanTask{ID: x.id, Title: x.id, Prompt: "p", FilesTouched: []string{x.file}}
-		if x.dep != "" {
-			task.DependsOn = []string{x.dep}
-		}
-		plan.Tasks = append(plan.Tasks, task)
-	}
-	got := ""
-	for _, d := range tasksOfPlan(model.FRD{}, plan) {
-		got += d.Key + ":" + strings.Join(d.DependsOn, ",") + " "
-	}
-	if got != "T1: T2: T3:T1 T4:T3 " {
-		t.Errorf("order = %q", got)
-	}
-}
-
-// A new program needs its main function first. One that has main.go already builds without that.
-func TestMainFirstIsOnlyForANewProgram(t *testing.T) {
-	repo := t.TempDir()
-	defs := []model.TaskDef{{Key: "T1", FilesTouched: []string{"laps.go"}}, {Key: "T2", FilesTouched: []string{"main.go"}}}
-	if got := firstBuildProblems(repo, defs); len(got) != 1 || !strings.Contains(got[0], "main.go comes later in T2") {
-		t.Fatalf("new program: %q", got)
-	}
-	if err := os.WriteFile(filepath.Join(repo, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if got := firstBuildProblems(repo, defs); len(got) != 0 {
-		t.Fatalf("a program that has main.go already: %q", got)
-	}
-}
-
-// A test that fails until another task is done can never be merged alone, so it belongs to that task or to a group.
-func TestATestThatFailsFirstHasNoTaskOfItsOwn(t *testing.T) {
-	first := []string{"R2 " + model.GoRegressionMarker + " TestLoan fails today"}
-	for name, tc := range map[string]struct {
-		task schema.PlanTask
-		bad  bool
-	}{
-		"only the test":            {schema.PlanTask{ID: "T1", FilesTouched: []string{"loans_test.go", "testdata/loans.json"}, Acceptance: first}, true},
-		"with the correction":      {schema.PlanTask{ID: "T1", FilesTouched: []string{"loans.go", "loans_test.go"}, Acceptance: first}, false},
-		"the setup of a group":     {schema.PlanTask{ID: "T1", FilesTouched: []string{"loans_test.go"}, Acceptance: first, Cluster: "loans", Setup: true}, false},
-		"a test that passes today": {schema.PlanTask{ID: "T1", FilesTouched: []string{"loans_test.go"}, Acceptance: []string{"R2 is shown"}}, false},
-	} {
-		if got := loneTestProblems(schema.PlanOut{Tasks: []schema.PlanTask{tc.task}}); (len(got) > 0) != tc.bad {
-			t.Errorf("%s: %q", name, got)
 		}
 	}
 }

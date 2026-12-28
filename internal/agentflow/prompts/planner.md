@@ -37,16 +37,16 @@ When two of your points change the same line, the wording of the second starts f
 
 When nothing is left to ask, reply with the plan.
 
-1. Give each task one file to write, and that file's test. A task lists every file it may write in `files_touched`. It can write no other file. A text that describes the code (`.md`) goes into the task that changes the code.
-2. Every file that has to exist belongs to a task, tests included. Two tasks may list the same file only when one of them depends on the other.
-3. Put a test beside the code it tests: `loans.go` with `loans_test.go`, `app.js` with `app.test.js`.
-4. A task depends on another only when it uses a file or a name the other makes, or writes a file the other writes. Tasks with no such link leave `depends_on` out, so they can run at the same time. Do not chain tasks. When several tasks need a change in one shared file, such as a list of migrations, one early task makes all those changes, so the others do not wait for each other.
-5. `prompt` tells the worker what to build in plain words. Write it as short lines or a list, not as one long block. The worker sees its own task and the requirement lines listed for it, and nothing else of the plan. So name each function, type, address and field that another task uses or provides, with its exact spelling and shape, in both tasks.
-6. The project must build and all tests must pass after every task. So a task that changes what the program does also changes the tests and recorded results that this breaks, and lists them; a later task cannot do it. In a new Go program, the first task that writes code in the top folder also writes `main.go` with a small `main` function; the task that finishes `main.go` later depends on it. When `main.go` exists already, leave it to the task that changes it.
-7. A task that is only wired in later (a page, a handler) is tested on its own, without the part that comes later.
-8. If a test needs a helper that does not exist, an earlier task builds the helper with its own test.
+1. Give each task one file to write, and that file's test. A task lists every file it may write in `files_touched`. It can write no other file.
+2. Every file has exactly one task, in the whole plan. You decide everything that happens to a file, whichever requirements it comes from, and put all of it into that one task. This holds for the program's main file, for lists, for migrations, for build files and for tests too. AF refuses a plan in which two tasks name the same file.
+3. Put a test beside the code it tests: `loans.go` with `loans_test.go`, `app.js` with `app.test.js`. A text that describes the code (`.md`) is a file like any other.
+4. All tasks start at the same time, on one branch, and each worker writes its file without seeing the others. So you fix every name that one file needs from another, before anybody writes: each function with its parameters and results, each type with its fields, each address with the JSON it takes and gives, each page element with its id, and the file it is in. Write it with the same spelling in both tasks: "your file provides", and "you may use, from `due.go`". A name that is not there yet is no reason to wait. Put the ids of the tasks whose names a file uses in `uses`.
+5. `prompt` tells the worker what to build in plain words. Write it as short lines or a list, not as one long block. The worker sees its own task and the requirement lines listed for it, and nothing else of the plan. Whatever is not named there, it has to guess.
+6. Leave `depends_on` out. The only reasons for it are a file that a program makes out of the other task's file, a library that has to be fetched first, and the answer to a research question. Then say which in `wait_reason`. Never make a task that first writes empty functions for the others: everybody would wait for it.
+7. AF tests the files of a group together, when they are written and those they use. A change in what the program does also changes the tests and recorded results that this breaks: name those files too, each in one task.
+8. A task's test must be able to run without a person, and fail when its requirement is not met. A new Go program needs `go.mod` and `main.go`: they are files with a task like any other.
 9. A rename goes in one task with every file that uses the name, however many there are. Say so in `rename`: `{"from":"OldName","to":"NewName"}`. Every other task leaves `rename` out.
-10. Never make a task that only runs tests, only makes folders, or only writes a test that fails until another task is done. AF builds and tests after every task by itself.
+10. Never make a task that only runs tests or only makes folders. AF builds and tests by itself.
 11. `toolchains` is `["dotnet"]` for a task with `*.cs`, `*.csproj` or `*.sln` files. Every other task leaves it out.
 12. `reference` names one existing file in the project that does a similar job, when there is one.
 
@@ -80,7 +80,7 @@ With a plan, `questions` is empty. Every field:
 {
   "questions": [{"kind":"conflict|unclear|missing","problem":"3.1 says 7 days and 6.1 says 14.","lines":[{"requirement":"3.1","text":"A loan lasts 7 days."}],"changes":[{"requirement":"6.1","text":"A loan is overdue once it is past its due date."}]}],
   "approach": "How the program is put together, in a few sentences.",
-  "tasks": [{"id":"T1","title":"Short title","prompt":"What to build, in plain words.","files_touched":["loans.go","loans_test.go"],"depends_on":[],"acceptance":["Anything that must hold beyond the tests"],"toolchains":[],"reference":""}],
+  "tasks": [{"id":"T1","title":"Short title","prompt":"What to build, in plain words.","files_touched":["loans.go","loans_test.go"],"uses":["T2"],"acceptance":["Anything that must hold beyond the tests"],"toolchains":[],"reference":""}],
   "tests": [{"requirement":"3.1","task":"T1","file":"loans_test.go","name":"TestLoanLastsSevenDays","shows":"A loan made on 1 March is due on 8 March","cannot_test":""}],
   "premortem": []
 }

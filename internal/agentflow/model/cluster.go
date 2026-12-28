@@ -21,15 +21,19 @@ const (
 )
 
 // JoinsCluster says whether the task's work is merged into its cluster's branch, not into the effort's.
-func (t TaskDef) JoinsCluster() bool { return t.Cluster != "" && t.Part != PartClose }
+func (t TaskDef) JoinsCluster() bool {
+	return t.Part == PartSetup || t.Part == PartFile || t.Part == PartRepair
+}
 
 // WritesForCluster says whether a task writes the code of a group: a file of it, or a repair.
 func (t TaskDef) WritesForCluster() bool {
-	return t.Cluster != "" && (t.Part == PartFile || t.Part == PartRepair)
+	return t.Cluster != "" && (t.Part == PartFile || t.Part == PartRepair || t.WritesOnBranch())
 }
 
-// ClosesCluster says whether the task tests, reviews and merges a finished cluster. Nobody writes for it.
-func (t TaskDef) ClosesCluster() bool { return t.Cluster != "" && t.Part == PartClose }
+// ClosesCluster says whether the task tests and reviews a finished group. Nobody writes for it.
+func (t TaskDef) ClosesCluster() bool {
+	return t.Cluster != "" && (t.Part == PartClose || t.ChecksOnBranch())
+}
 
 // cluster is one group of a plan while its waits are worked out.
 type cluster struct {

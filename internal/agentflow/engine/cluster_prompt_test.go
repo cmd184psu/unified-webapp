@@ -37,28 +37,21 @@ func section(t *testing.T, task model.Task) string {
 	return text
 }
 
-// Files that use each other's names belong together, and in a new program somebody has to write main.go.
-func TestTheGroupRulesSayWhenAndHow(t *testing.T) {
-	text, err := prompts.Load(prompts.GroupPlan)
+// The owner's ruling: one task for each file, no task that everybody waits for, and every name fixed by the plan.
+func TestThePlannerIsToldOneTaskForEachFile(t *testing.T) {
+	text, err := prompts.Load(rolePlanner)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"uses names", "go before rules 1 to 4", "`main.go`"} {
+	for _, want := range []string{"Every file has exactly one task, in the whole plan", "All tasks start at the same time, on one branch",
+		"you fix every name that one file needs from another", "Never make a task that first writes empty functions"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the planner is not told %q", want)
 		}
 	}
-}
-
-// Emptying a function that is already there breaks what works, so everybody who has a say in the names is told not to.
-func TestTheGroupRulesKeepWhatIsAlreadyThere(t *testing.T) {
-	for _, name := range []string{prompts.GroupPlan, prompts.GroupSetup, prompts.GroupReview} {
-		text, err := prompts.Load(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(text, "already there keeps its body") {
-			t.Errorf("%s does not say what happens to a function that is already there", name)
+	for _, name := range []string{rolePlanner, prompts.GroupPlan, prompts.GroupReview, rolePlanReviewer} {
+		if text, err := prompts.Load(name); err != nil || strings.Contains(text, `"setup"`) {
+			t.Errorf("%s still speaks of a setup task (%v)", name, err)
 		}
 	}
 }

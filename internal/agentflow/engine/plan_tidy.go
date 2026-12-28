@@ -20,19 +20,13 @@ func tidyTests(plan schema.PlanOut) schema.PlanOut {
 	return plan
 }
 
-// testWriter is the index of the task that writes the tests of a task: the task itself, or the setup of its group.
-// It is -1 for a task that does not exist and for research, which writes a note and no test.
+// testWriter is the index of the task that writes the tests of a task: the task itself. It is -1 for a task that does
+// not exist and for research, which writes a note and no test.
 func testWriter(tasks []schema.PlanTask, id string) int {
 	for i, t := range tasks {
-		if t.ID != id || t.Kind == model.KindResearch {
-			continue
+		if t.ID == id && t.Kind != model.KindResearch {
+			return i
 		}
-		for _, g := range planGroups(tasks) {
-			if g.name == t.Cluster && len(g.setup) == 1 {
-				return g.setup[0]
-			}
-		}
-		return i
 	}
 	return -1
 }

@@ -208,7 +208,12 @@ type faultFinder struct {
 func newFaultFinder(tasks []model.Task, closing model.Task, planned []schema.PlanTest, repo string) *faultFinder {
 	f := &faultFinder{tasks: tasks, closing: closing, planned: planned, repo: repo, faults: map[string][]string{}}
 	for _, t := range tasks {
-		if t.Cluster == closing.Key && t.JoinsCluster() && t.Part != model.PartRepair {
+		if t.Cluster == closing.Key && (t.Part == model.PartSetup || t.Part == model.PartFile || t.Part == model.PartWrite) {
+			f.parts = append(f.parts, t)
+		}
+	}
+	for _, t := range tasks { // on one branch the fault can be in a file of another group
+		if closing.ChecksOnBranch() && t.Cluster != closing.Key && t.Part == model.PartWrite {
 			f.parts = append(f.parts, t)
 		}
 	}
@@ -374,6 +379,8 @@ func addedPart(t model.Task) string {
 	switch {
 	case t.Cluster == "":
 		return ""
+	case onOneBranch(t):
+		return model.PartMend
 	case t.ClosesCluster() || t.Part == model.PartRepair:
 		return model.PartRepair
 	}

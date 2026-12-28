@@ -53,12 +53,12 @@ func TestATaskReachesTheWorkerInShortLines(t *testing.T) {
 // A plan that goes back to a seat keeps every field; its long texts stand below it, in lines the seat can read.
 func TestAnEarlierPlanCanBeRead(t *testing.T) {
 	long := strings.Repeat("Write the type Loan with its fields. ", 200)
-	plan := schema.PlanOut{Tasks: []schema.PlanTask{{ID: "T1", Title: "Set up", Prompt: long, Cluster: "loans", Setup: true}, {ID: "T2", Title: "Loans", Prompt: "Write loans.go."}}}
+	plan := schema.PlanOut{Tasks: []schema.PlanTask{{ID: "T1", Title: "Set up", Prompt: long, Cluster: "loans", Uses: []string{"T2"}}, {ID: "T2", Title: "Loans", Prompt: "Write loans.go."}}}
 	got := planToRead(plan)
 	if longestIn(got) > longestLine {
 		t.Errorf("the longest line has %d characters", longestIn(got))
 	}
-	for _, want := range []string{`"cluster": "loans"`, `"setup": true`, "Write loans.go.", "## Prompt of T1", "Write the type Loan with its fields."} {
+	for _, want := range []string{`"cluster": "loans"`, `"uses"`, "Write loans.go.", "## Prompt of T1", "Write the type Loan with its fields."} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the plan to read lacks %q", want)
 		}
