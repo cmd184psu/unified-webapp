@@ -435,6 +435,10 @@ func (r *run) loop(ctx context.Context, msgs *[]message, temp float64) (string, 
 		}
 		r.emit("step_finish", map[string]any{"reason": ch.FinishReason, "tokens": resp.Usage.TotalTokens})
 		r.setState("idle", "between steps")
+		if ch.Message.ReasoningContent != "" && !r.reasoningSeen {
+			r.reasoningSeen = true
+			adapterBackfillReasoning(*msgs)
+		}
 		cut := ch.FinishReason == "length" || ch.FinishReason == finishCircles
 		if cut && !asked {
 			asked = true
@@ -444,10 +448,6 @@ func (r *run) loop(ctx context.Context, msgs *[]message, temp float64) (string, 
 		if cut {
 			return "", &runner.Error{Class: runner.ErrContext, Tokens: resp.Usage.TotalTokens,
 				Msg: "the reply was cut off (finish reason " + ch.FinishReason + ")"}
-		}
-		if ch.Message.ReasoningContent != "" && !r.reasoningSeen {
-			r.reasoningSeen = true
-			adapterBackfillReasoning(*msgs)
 		}
 		asst := message{Role: "assistant", ToolCalls: ch.Message.ToolCalls}
 		if r.reasoningSeen {
