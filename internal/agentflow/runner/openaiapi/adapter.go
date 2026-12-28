@@ -84,6 +84,8 @@ type run struct {
 	res    runner.Result
 	usage  runner.Usage
 
+	reasoningSeen bool
+
 	mu               sync.Mutex
 	state            string
 	stateSince       time.Time
@@ -407,7 +409,10 @@ func (r *run) loop(ctx context.Context, msgs *[]message, temp float64) (string, 
 			return "", &runner.Error{Class: runner.ErrContext, Tokens: resp.Usage.TotalTokens,
 				Msg: "the reply was cut off (finish reason " + ch.FinishReason + ")"}
 		}
-		asst := message{Role: "assistant", ToolCalls: ch.Message.ToolCalls, ReasoningContent: ch.Message.ReasoningContent}
+		asst := message{Role: "assistant", ToolCalls: ch.Message.ToolCalls}
+		if ch.Message.ReasoningContent != "" {
+			asst.ReasoningContent = str(ch.Message.ReasoningContent)
+		}
 		if content != "" || len(ch.Message.ToolCalls) == 0 {
 			asst.Content = str(content)
 		}
