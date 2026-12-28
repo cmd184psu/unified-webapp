@@ -135,19 +135,22 @@ func (r *RunControl) List(ctx context.Context) ([]ProjectRun, error) {
 	return out, nil
 }
 
-// approvedEffort returns the project's active effort, or ErrConflict unless
-// its queue is approved (QA1).
+// approvedEffort returns the effort, or ErrConflict unless it belongs to the
+// project and its queue is approved (QA1).
 func (r *RunControl) approvedEffort(ctx context.Context, project string, effort int64) (model.Effort, error) {
 	s := r.e.deps.Store
 	if _, err := s.GetProject(ctx, project); err != nil {
 		return model.Effort{}, err
 	}
-	ef, err := s.ActiveEffort(ctx, project)
+	ef, err := s.GetEffort(ctx, effort)
 	if errors.Is(err, store.ErrNotFound) {
 		return ef, fmt.Errorf("project %q has no active effort: %w", project, store.ErrConflict)
 	}
 	if err != nil {
 		return ef, err
+	}
+	if ef.Project != project {
+		return ef, fmt.Errorf("effort %d is not in project %q: %w", effort, project, store.ErrConflict)
 	}
 	if _, err := s.ApprovedQueueHash(ctx, ef.ID); errors.Is(err, store.ErrNotFound) {
 		return ef, fmt.Errorf("queue of effort %d is not approved: %w", ef.ID, store.ErrConflict)
@@ -298,7 +301,7 @@ func (r *RunControl) admit(ctx context.Context, project string, effort int64) (f
 	}
 	r.mu.Lock()
 	en := r.entry(project)
-	if en.effort != effort || en.state != model.RunRunning || (en.oneShot && en.budget <= 0) {
+	if en.state != model.RunRunning || (en.oneShot && en.budget <= 0) {
 		r.mu.Unlock()
 		return nil, false
 	}
@@ -312,7 +315,7 @@ func (r *RunControl) admit(ctx context.Context, project string, effort int64) (f
 	}
 	r.mu.Unlock()
 	if spent {
-		_ = r.record(ctx, SystemActor, "run.pausing", project, r.effortID(ctx, project), model.RunPausing)
+		_ = r.record(ctx, SystemActor, "run.pausing", project, effort, model.RunPausing)
 	}
 	return func() {
 		r.mu.Lock()
