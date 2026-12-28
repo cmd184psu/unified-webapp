@@ -25,7 +25,7 @@ type message struct {
 	Content *string `json:"content"`
 	// ReasoningContent is what a reasoning model thought before this message; Beam
 	// refuses the next request unless every earlier assistant message carries it back.
-	ReasoningContent string     `json:"reasoning_content,omitempty"`
+	ReasoningContent *string    `json:"reasoning_content,omitempty"`
 	ToolCalls        []wireCall `json:"tool_calls,omitempty"`
 	ToolCallID       string     `json:"tool_call_id,omitempty"`
 }
