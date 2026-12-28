@@ -1,0 +1,14 @@
+  main ~/start/grok-home-2-b [Click here to Upgrade]  19k / 256k │ [Dashboard]
+     ❯ That command is not allowed here. Go on with the task in      4:28 PM
+       another way, and write the result file as the task says.
+    ◆ Running Write `/opt/unified-webapp/data/age… 1m29s   1m36s ⇣19.3k [stop]
+  [Click here to Upgrade]
+  ┃
+  ┃  ›  Allow Edit to /opt/unified-webapp/data/agentflow/worktree…/hello.sh?
+  ┃
+  ┃  2 (○) Yes, allow edits in grok-home-2-b/ and memory for this session
+  ┃  3 (●) Yes
+  ┃  4 (○) No, reject (type to add feedback)
+  ┃    (○) Yes, and don't ask again for anything (always-approve mode)
+  ┃
+  2/4:select  │  Tab:next option  │  Ctrl+c:cancel  │  Esc:scrollback

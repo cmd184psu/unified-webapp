@@ -14,21 +14,34 @@ import (
 // maxPermissionsRefused is how often a job is told to go on without a command before the seat is given up.
 const maxPermissionsRefused = 5
 
-const (
-	keyRejectPermission = "3" // it rejects at once, with no Enter
-	goOnWithoutCommand  = "That command is not allowed here. Go on with the task in another way, and write the result file as the task says."
-)
+const goOnWithoutCommand = "That command is not allowed here. Go on with the task in another way, and write the result file as the task says."
 
-var rejectPermissionRE = regexp.MustCompile(`(?m)^\W*3 \(.\) No, reject`)
+// rejectPermissionRE finds the answer "No" and its number, which differs from question to question.
+var rejectPermissionRE = regexp.MustCompile(`(?m)^\W*(\d) \(.\) No, reject`)
 
-// asksPermission says that Grok waits for an answer about a command.
-func asksPermission(prof Profile, screen string) bool {
-	return isGrokProfile(prof) && rejectPermissionRE.MatchString(lastLines(screen, grokMessageLines))
+// permissionNo is the key that says no to a question of Grok about a command or a file, empty when it asks nothing. The
+// key answers at once, with no Enter.
+func permissionNo(prof Profile, screen string) string {
+	if !isGrokProfile(prof) {
+		return ""
+	}
+	if found := rejectPermissionRE.FindStringSubmatch(lastLines(screen, grokMessageLines)); found != nil {
+		return found[1]
+	}
+	return ""
 }
+
+// asksPermission says that Grok waits for an answer.
+func asksPermission(prof Profile, screen string) bool { return permissionNo(prof, screen) != "" }
 
 // refusePermission rejects the command, which ends Grok's turn, and has it go on with the task.
 func refusePermission(ctx context.Context, m mux.Multiplexer, session string, prof Profile) error {
-	if err := m.SendText(ctx, session, keyRejectPermission); err != nil {
+	screen, err := m.Capture(ctx, session, 0)
+	no := permissionNo(prof, screen)
+	if err != nil || no == "" {
+		return err
+	}
+	if err := m.SendText(ctx, session, no); err != nil {
 		return err
 	}
 	if ready, err := waitForPrompt(ctx, m, session, prof); err != nil || !ready {
