@@ -29,6 +29,21 @@ func (e *Engine) WaitsItsTurn(ctx context.Context, ef model.Effort) (bool, error
 	return false, err
 }
 
+// buildsInFront are the earlier efforts of the same folder that are not finished or abandoned, oldest first.
+func (e *Engine) buildsInFront(ctx context.Context, ef model.Effort) ([]model.Effort, error) {
+	return nil, nil
+}
+
+// effortFiles are the files the effort's plan will touch.
+func (e *Engine) effortFiles(ctx context.Context, ef model.Effort) ([]string, error) {
+	return nil, nil
+}
+
+// canBuildNow says whether the effort can build beside the builds in front of it.
+func (e *Engine) canBuildNow(ctx context.Context, ef model.Effort, plan *planRec) (bool, model.Effort, string, error) {
+	return false, model.Effort{}, "", nil
+}
+
 // advanceTurns takes the next step for every effort of a project that waits its turn, oldest first.
 func (e *Engine) advanceTurns(ctx context.Context, p store.Project) error {
 	efforts, err := e.deps.Store.EffortsHere(ctx, p.Slug)
@@ -133,7 +148,7 @@ func (e *Engine) lastEventID(ctx context.Context, effort int64, action string) (
 }
 
 // waitForTurn says what an effort with cleared up requirements waits for.
-func (e *Engine) waitForTurn(ctx context.Context, ef model.Effort) error {
+func (e *Engine) waitForTurn(ctx context.Context, ef model.Effort, blocker model.Effort, reason string) error {
 	efforts, err := e.deps.Store.ListEfforts(ctx, ef.Project)
 	if err != nil {
 		return err
