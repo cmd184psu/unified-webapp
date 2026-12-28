@@ -95,9 +95,11 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 	if err != nil {
 		return StageResult{}, err
 	}
-	if release, err := e.releaseToBringIn(ctx, c.eff.ID, c.task.Key); err != nil {
+	release, err := e.releaseToBringIn(ctx, c.eff.ID, c.task.Key)
+	if err != nil {
 		return StageResult{}, err
-	} else if release != "" {
+	}
+	if release != "" {
 		rep.Warnings = withoutScopeWarnings(rep.Warnings)
 	}
 	rep.Warnings = append(rep.Warnings, leftOutWarnings(leftOut)...)
@@ -111,6 +113,11 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 		return e.reportResult(ctx, p, rep, false, sandbox.UnconfinedResult{})
 	}
 	unchanged := rep.Pass && len(rep.Checks) == 1 && rep.Checks[0].Name == verify.CheckNoChanges
+	if rep.Pass && !unchanged && release == "" {
+		if err := e.addKeptTestsCheck(ctx, c, &rep, strings.TrimSpace(string(base))); err != nil {
+			return StageResult{}, err
+		}
+	}
 	toolchains := model.MergeToolchains(c.proj.Toolchains, model.TaskToolchains(c.task.TaskDef))
 	dotnet := model.HasToolchain(c.task.TaskDef, model.ToolchainDotnet)
 	var hostOutput sandbox.UnconfinedResult
