@@ -627,6 +627,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 	silent := false
 	grok := isGrokProfile(prof) // a Grok home rests and wakes from its seat's own screen
 	usageRested := false        // the home rested once because its account is out of usage
+	refused := 0                // the commands of Grok that AF said no to
 	sessionRested := false      // the home rested once after the seat's session went
 	var choiceSince time.Time   // since when the program shows its model menu instead of working
 	var turn turnWatch
@@ -722,6 +723,19 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			}
 			if grok {
 				a.restUsedUpGrokHome(ctx, prof, req, screen, &usageRested)
+			}
+			if asksPermission(prof, screen) {
+				if refused++; refused > maxPermissionsRefused {
+					a.stopSeat(ctx, m, st.Session, prof)
+					st.Cancelled = true
+					_ = writeQueueState(req.StageDir, st)
+					return gaveUp("seat %s keeps asking for commands that are not allowed", st.Session)
+				}
+				tell(req, "seat.permission_refused", st.Session+" asked to run a command that its own check held back; AF said no")
+				if err := refusePermission(ctx, m, st.Session, prof); err != nil {
+					traceNote(m, "refuse a permission: "+err.Error())
+				}
+				break
 			}
 			if inUseHalt(prof, screen) {
 				login := a.seatInUseLogin(ctx, req, prof, HomeDir(req.StageDir))
@@ -1431,7 +1445,7 @@ func (a *Adapter) stopSeat(ctx context.Context, m mux.Multiplexer, session strin
 	if err != nil || halted(prof, screen) != "" || inUseHalt(prof, screen) || ReadScreenState(prof, screen) != ScreenStateWorking {
 		return
 	}
-	_ = m.SendKeys(ctx, session, "Escape")
+	_ = m.SendKeys(ctx, session, stopKey(prof))
 }
 
 // stopCancelled stops the seat of a cancelled stage: cancelling only agentflow's side would leave

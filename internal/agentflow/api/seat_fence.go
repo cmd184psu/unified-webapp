@@ -16,7 +16,7 @@ func (m *SeatManager) fenced(ctx context.Context, s store.Seat, home string) ([]
 	}
 	fence := sandbox.Fence{
 		Closed: []string{m.DataDir},
-		Open:   []string{s.Workdir, filepath.Join(m.DataDir, "stages"), filepath.Join(m.DataDir, "worktrees")},
+		Open:   []string{s.Workdir, filepath.Join(m.DataDir, "stages"), filepath.Join(m.DataDir, "jobs"), filepath.Join(m.DataDir, "worktrees")},
 	}
 	if homes := m.seatHomesRoot(ctx); homes != "" {
 		fence.Closed = append(fence.Closed, filepath.Dir(homes)) // with the socket that drives every terminal

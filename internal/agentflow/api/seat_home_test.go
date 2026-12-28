@@ -193,7 +193,7 @@ func TestASeatStartsInsideAFence(t *testing.T) {
 	started := fake.Created["sess-1"]
 	want, err := sandbox.Fence{
 		Closed: []string{sm.DataDir, root},
-		Open:   []string{started.Dir, filepath.Join(sm.DataDir, "stages"), filepath.Join(sm.DataDir, "worktrees"), filepath.Join(root, "homes", "home-1")},
+		Open:   []string{started.Dir, filepath.Join(sm.DataDir, "stages"), filepath.Join(sm.DataDir, "jobs"), filepath.Join(sm.DataDir, "worktrees"), filepath.Join(root, "homes", "home-1")},
 	}.Wrap([]string{"/bin/sleep", "30"})
 	if err != nil {
 		t.Fatal(err)

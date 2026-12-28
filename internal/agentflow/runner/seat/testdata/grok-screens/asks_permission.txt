@@ -1,0 +1,14 @@
+  main ~/start/grok-home-2-a [Click here to Upgrade]  16k / 256k │ [Dashboard]
+     ❯ Run exactly this one shell command and nothing else, then     4:26 PM
+       stop: echo hi > hi2.txt
+    ◆ Write hi to hi2.txt… 0.1s                          1.0s ⇣16.6k [↓][stop]
+  [Click here to Upgrade]
+  ┃
+  ┃  ›  Write hi to hi2.txt
+  ┃  │ echo hi > hi2.txt
+  ┃  → narrow scope
+  ┃  2 (●) Yes, proceed
+  ┃  3 (○) No, reject (type to add feedback)
+  ┃  4 (○) Never allow: echo
+  ┃    (○) Yes, and don't ask again for anything (always-approve mode)
+  2/4:select  │  Tab:next option  │  →:scope  │  Ctrl+c:cancel
