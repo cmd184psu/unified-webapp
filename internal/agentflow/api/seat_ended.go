@@ -47,6 +47,9 @@ func (m *SeatManager) startEnded(ctx context.Context, s store.Seat, mx mux.Multi
 	if why == "" || len(s.Command) == 0 {
 		return
 	}
+	if b, err := m.Store.GetBackend(ctx, s.Backend); err == nil && b.Retired {
+		return // its home is switched off
+	}
 	if m.endedStarts == nil {
 		m.endedStarts = map[string]time.Time{}
 	}

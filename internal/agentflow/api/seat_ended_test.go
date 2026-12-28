@@ -55,4 +55,10 @@ func TestASeatWhoseProgramEndedSaysSoAndIsStartedAgain(t *testing.T) {
 	now = now.Add(endedAgainAfter)
 	watchSeat(t, m, &now, 1)
 	ended(3)
+	if err := st.RetireBackend(ctx, "t", seat.Backend); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(endedAgainAfter)
+	watchSeat(t, m, &now, 1)
+	ended(3) // its home is switched off
 }
