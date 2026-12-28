@@ -397,7 +397,7 @@ func TestNoChangesDeclaredFailsWhenNamedFilesAreMissing(t *testing.T) {
 
 func TestNoChangesReasonIgnoredWhenFilesChanged(t *testing.T) {
 	dir, base := newRepo(t)
-	write(t, dir, "a.go", "package a\n\nfunc F() {}\n")
+	write(t, dir, "a.go", "package a\n\nvar changed = true\n")
 	rep, err := Structural(context.Background(), Input{Worktree: dir, GitDir: filepath.Join(dir, ".git"), BaseCommit: base, FilesTouched: []string{"a.go"}, NoChangesReason: "x"})
 	if err != nil || !rep.Pass || len(rep.Warnings) != 0 {
 		t.Fatalf("got %+v %v", rep, err)
