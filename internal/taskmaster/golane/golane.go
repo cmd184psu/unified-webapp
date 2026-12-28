@@ -27,6 +27,9 @@ var (
 	ErrUnknownKind     = errors.New("kind not registered on this lane")
 	ErrKindRegistered  = errors.New("kind already registered")
 	ErrLaneRegistered  = errors.New("lane already registered in this process")
+	// ErrShutdown is the cause (context.Cause) of a job context that ended because the engine closed, not because
+	// somebody cancelled the job.
+	ErrShutdown = errors.New("taskmaster: shutting down")
 	ErrInvalidSettings = errors.New("invalid lane settings")
 	// ErrSucceeded is returned by Lane.Rerun (and surfaced as HTTP 409 on
 	// both rerun routes) for a one-shot job whose latest execution already

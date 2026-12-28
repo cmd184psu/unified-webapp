@@ -61,7 +61,7 @@ type Engine struct {
 	router   http.Handler
 
 	stopGC      func()
-	cancelCtx   context.CancelFunc
+	cancelCtx   context.CancelCauseFunc
 	workerDone  chan struct{}
 	pruneCancel context.CancelFunc
 	pruneDone   chan struct{}
@@ -206,7 +206,7 @@ func Open(cfg config.TaskmasterConfig, opts OpenOptions) (*Engine, error) {
 	e.pruneCancel = pruneCancel
 	e.pruneDone = pruneDone
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancelCause(context.Background())
 	workerDone := make(chan struct{})
 	go func() {
 		defer close(workerDone)
@@ -236,7 +236,7 @@ func (e *Engine) Handler() http.Handler { return e.router }
 // more than once (only the first call does anything).
 func (e *Engine) Close() error {
 	e.closeOnce.Do(func() {
-		e.cancelCtx()
+		e.cancelCtx(golane.ErrShutdown)
 		<-e.workerDone
 		e.worker.Wait()
 		e.pruneCancel()

@@ -52,6 +52,11 @@ func (e *Engine) runStage(ctx context.Context, rc golane.RunContext, p StagePayl
 		// calls failed on the dead context, which is a cancel, not a crash.
 		res.Outcome = OutcomeInfraCancel
 	}
+	if res.Outcome == OutcomeInfraCancel && errors.Is(context.Cause(ctx), golane.ErrShutdown) {
+		// A restart cut it off, nobody stopped it: a check, review or merge is repeated instead of
+		// the finished work being written again (handleInfra).
+		res.Outcome = OutcomeInfraLost
+	}
 	if !IsInfra(res.Outcome) && res.Outcome != OutcomeDiscarded {
 		if stale, _ := e.stale(ctx, p); stale {
 			res.Outcome = OutcomeDiscarded
