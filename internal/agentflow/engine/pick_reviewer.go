@@ -30,6 +30,7 @@ func (e *Engine) pickTaskReviewer(ctx context.Context, t model.Task, p store.Pro
 	if err != nil {
 		return Pick{}, "", err
 	}
+	e.noteSeatWant(v, p, "reviewer")
 	pk, reason := reviewerFor(v, p, v.reviewers(p, t), writer, true)
 	if reason != "" {
 		return Pick{}, reason, e.setWaiting(ctx, t, reason)

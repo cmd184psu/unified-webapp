@@ -18,6 +18,9 @@ type Node struct {
 	Draining bool                 // it takes no new work
 	Checks   int                  // how many checks it runs at once for other nodes
 	Free     []string             // the seats that could write a task for another node now
+	Idle     []string             // the homes it has open and ready, with no work in them; none while it lacks a seat itself
+	On       map[string]bool      // whether each home it works in is switched on
+	Closed   bool                 // its computer is shutting down, and it has closed its homes; Idle are then those it leaves behind
 }
 
 // Home is one Freebuff account with its seats, and the node it belongs on. Only one node works in it at a

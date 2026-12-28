@@ -200,7 +200,7 @@ func CloseHomesAfterLongStop(ctx context.Context, s *store.Store, now time.Time)
 		if !isFreebuffSeat(seat) {
 			continue
 		}
-		if err := errors.Join(s.SeatLeaves(ctx, seat.Backend), s.SeatIsAway(ctx, seat.Backend), s.RetireBackend(ctx, "system", seat.Backend)); err != nil {
+		if err := closeSeatHere(ctx, s, seat); err != nil {
 			return err
 		}
 	}

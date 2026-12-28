@@ -44,6 +44,8 @@ type clusterState struct {
 	ownIssue nodeIssue  // what this node could not do as the others do
 
 	checks atomic.Int64 // how many checks the others take, as last heard
+
+	left atomic.Pointer[[]string] // the homes it has closed because the computer is shutting down
 }
 
 // nodeIssue is why a node was not heard. One that is away is announced only when it stays away (M23).
@@ -117,8 +119,14 @@ func (a *API) localNode(ctx context.Context) (cluster.Node, error) {
 
 func (a *API) clusterMessage(ctx context.Context) (clusterMessage, error) {
 	n, err := a.localNode(ctx)
+	if err == nil {
+		err = a.sayHomes(ctx, &n)
+	}
 	if err != nil {
 		return clusterMessage{}, err
+	}
+	if left := a.cluster.left.Load(); left != nil {
+		n.Closed, n.Idle = true, *left
 	}
 	set, err := a.sharedSet(ctx)
 	return clusterMessage{Time: time.Now().UnixMilli(), Node: n, Shared: set.SharedMark}, err
@@ -181,7 +189,8 @@ func (a *API) hearNode(ctx context.Context, peer string, said clusterMessage) er
 	}
 	a.heardMark(peer, said.Shared)
 	now := time.Now()
-	return a.deps.Store.SaveClusterReport(ctx, peer, said.Node.Arrived(now, time.UnixMilli(said.Time)), now)
+	err = a.deps.Store.SaveClusterReport(ctx, peer, said.Node.Arrived(now, time.UnixMilli(said.Time)), now)
+	return errors.Join(err, a.followSwitches(ctx, said.Node))
 }
 
 func sharedHomes(mine, theirs []string) []string {
@@ -267,7 +276,11 @@ func (a *API) clusterRound(ctx context.Context) (bool, error) {
 	now := time.Now()
 	self := a.cluster.self
 	self.Name, self.Homes = me.Name, me.Homes
-	self, orders := self.Round(append([]cluster.Node{me}, others...), now, set.ClusterWaits)
+	nodes := append([]cluster.Node{me}, others...)
+	self, orders := self.Round(nodes, now, set.ClusterWaits)
+	if self.Homes, err = a.claimHome(ctx, self, nodes, now, set.ClusterWaits); err != nil {
+		return false, err
+	}
 	a.cluster.self = self
 	if err := a.deps.Store.SaveClusterSelf(ctx, self, now); err != nil {
 		return false, err
@@ -310,6 +323,9 @@ func (a *API) RunCluster(ctx context.Context) {
 		case <-a.cluster.wake:
 		case <-time.After(time.Until(next)):
 		}
+	}
+	if computerStops() {
+		a.leaveCluster()
 	}
 }
 

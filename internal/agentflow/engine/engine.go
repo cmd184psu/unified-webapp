@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/computer"
@@ -179,6 +180,8 @@ type Engine struct {
 	jobs jobBook
 	// lent are the seats here that write for another node now (step_away.go).
 	lent lentSeats
+	// seatWanted is when work last found no free seat of this node, Unix ms (seat_want.go).
+	seatWanted atomic.Int64
 	// holding keeps every lane paused until Resume (RC4).
 	holding bool
 

@@ -932,21 +932,22 @@ func (m *SeatManager) AdoptExisting(ctx context.Context, args ...interface{}) er
 	if m.Store == nil {
 		return fmt.Errorf("no store configured")
 	}
+	seated, err := m.seatedBackends(ctx)
+	if err != nil {
+		return err
+	}
 	set, _ := m.Store.GetSettings(ctx)
 	backends, err := m.Store.ListBackends(ctx)
 	if err != nil {
 		return err
 	}
 	for _, b := range backends {
-		if b.APIType != "freebuff_seat" {
+		if b.APIType != "freebuff_seat" || seated[b.Name] {
 			continue
 		}
 		for _, model := range b.Models {
 			prof := m.profileFromSettings(set, model.Model)
 			if strings.TrimSpace(prof.TmuxSession) == "" {
-				continue
-			}
-			if _, err := m.Store.GetSeat(ctx, b.Name); err == nil {
 				continue
 			}
 			s := store.Seat{

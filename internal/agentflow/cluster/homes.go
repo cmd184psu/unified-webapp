@@ -71,9 +71,12 @@ func holderOf(h Home, nodes []Node, leads, now time.Time, w Waits) Home {
 		return h
 	}
 	next, known := NodeNamed(nodes, h.Node)
-	if known && !silent(next, now, w.Silence) && (h.Forced || nobodyMissing(nodes, leads, now, w)) {
+	if known && !next.Closed && !silent(next, now, w.Silence) && (h.Forced || closedBy(h, nodes, now, w) || nobodyMissing(nodes, leads, now, w)) {
 		h.Forced = false
 		return h.givenTo(next.Name, now)
+	}
+	if closedBy(h, nodes, now, w) {
+		return h // the next node is not there yet; the one that closed the home still vouches for it
 	}
 	return h.givenTo("", now)
 }
@@ -88,6 +91,9 @@ func (h Home) givenTo(node string, now time.Time) Home {
 // hasLetGo says whether a node that was given a home, and does not work in it, never will: it knows that the
 // home belongs elsewhere now, or it has been silent for so long that it must have stopped.
 func hasLetGo(n Node, h Home, nodes []Node, leads, now time.Time, w Waits) bool {
+	if n.Closed {
+		return true
+	}
 	if silent(n, now, w.Silence) {
 		return h.Forced || released(n, nodes, leads, now, w.Release)
 	}
@@ -95,10 +101,16 @@ func hasLetGo(n Node, h Home, nodes []Node, leads, now time.Time, w Waits) bool 
 	return h.Node != n.Name && ok && known.Changed >= h.Changed
 }
 
+// closedBy says that the node which had a home answers. It has let go then, and no other node was given the home.
+func closedBy(h Home, nodes []Node, now time.Time, w Waits) bool {
+	holder, known := NodeNamed(nodes, h.Holder)
+	return known && !silent(holder, now, w.Silence)
+}
+
 // nobodyMissing says whether no silent node could still have been given a home by an earlier master.
 func nobodyMissing(nodes []Node, leads, now time.Time, w Waits) bool {
 	for _, n := range nodes {
-		if silent(n, now, w.Silence) && !released(n, nodes, leads, now, w.Release) {
+		if !n.Closed && silent(n, now, w.Silence) && !released(n, nodes, leads, now, w.Release) {
 			return false
 		}
 	}
@@ -120,6 +132,17 @@ func released(n Node, nodes []Node, leads, now time.Time, after time.Duration) b
 		}
 	}
 	return now.Sub(last) > after
+}
+
+// LeftBy is the list after a node has closed all its homes: they still belong to it, and nobody works in them.
+func LeftBy(homes []Home, node string, now time.Time) []Home {
+	out := slices.Clone(homes)
+	for i := range out {
+		if out[i].Holder == node {
+			out[i] = out[i].givenTo("", now)
+		}
+	}
+	return out
 }
 
 // Orders is what a node has to do to match the list.

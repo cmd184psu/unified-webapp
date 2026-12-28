@@ -161,6 +161,21 @@ func (s *Store) SeatIsAway(ctx context.Context, backend string) error {
 	return err
 }
 
+// DropAdoptedSeat removes a second seat of a backend, and the mark that kept the backend away with the wrong home.
+func (s *Store) DropAdoptedSeat(ctx context.Context, actor string, seat Seat) error {
+	if err := s.DeleteSeat(ctx, actor, seat.Callsign); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, "DELETE FROM cluster_away WHERE backend=?", seat.Backend)
+	return err
+}
+
+// SeatWasOn follows the switch of a seat that is away, so that it comes back as it is there.
+func (s *Store) SeatWasOn(ctx context.Context, backend string, on bool) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE cluster_away SET was_on=? WHERE backend=? AND state='away'", on, backend)
+	return err
+}
+
 // SeatReturns takes the mark away and switches the seat on again if it was on when it left.
 func (s *Store) SeatReturns(ctx context.Context, backend string) error {
 	return s.WithTx(ctx, func(tx *sql.Tx) error {

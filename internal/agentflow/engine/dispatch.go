@@ -516,6 +516,7 @@ func (e *Engine) placeTask(ctx context.Context, v *view, w *openWork, t model.Ta
 		var reason string
 		pk, reason = pickWorker(v, w.proj, v.writers(w.proj, t), avoid, maxTier, e.workerRequirements(w.proj.Slug, w.eff.ID, t))
 		v.need = 0
+		e.noteSeatWant(v, w.proj, "worker")
 		if reason != "" && v.shut {
 			return false, nil // it waits for this computer, which the pages say already
 		}

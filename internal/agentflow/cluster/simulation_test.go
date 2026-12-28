@@ -23,6 +23,9 @@ type simulation struct {
 	now      time.Time
 	rnd      *rand.Rand
 	moves    int
+	claims   int
+	closed   int
+	quiet    bool // nobody needs a seat any more
 	takes    int
 	clash    map[string]time.Time // when a home was last used twice by nodes out of touch
 	accepted int
@@ -61,8 +64,16 @@ func (s *simulation) tick(n *simNode) {
 			all = append(all, p)
 		}
 	}
+	n.Idle = slices.Clone(n.Holds)
 	var o Orders
 	n.self, o = n.self.Round(all, s.clock(n), waits)
+	if !s.quiet && !n.self.Lost && s.rnd.Intn(40) == 0 { // it has work and no free seat
+		home := Claim(n.Name, n.self.Homes, all, []string{"home-1", "home-2", "home-3"}, s.clock(n), waits)
+		if homes, found := Move(n.self.Homes, home, n.Name, Moving{}, s.clock(n)); found {
+			n.self.Homes = homes
+			s.claims++
+		}
+	}
 	for _, h := range o.GiveUp {
 		i := slices.Index(n.Holds, h)
 		n.Holds = slices.Delete(n.Holds, i, i+1)
@@ -75,7 +86,7 @@ func (s *simulation) clock(n *simNode) time.Time { return s.now.Add(n.ahead) }
 
 // told is what one node hears from another.
 func (s *simulation) told(hears, says *simNode) Node {
-	said := Node{Name: says.Name, Rank: says.Rank, Holds: slices.Clone(says.Holds), Homes: slices.Clone(says.self.Homes), Met: says.met()}
+	said := Node{Name: says.Name, Rank: says.Rank, Closed: says.Closed, Idle: slices.Clone(says.Idle), Holds: slices.Clone(says.Holds), Homes: slices.Clone(says.self.Homes), Met: says.met()}
 	return said.Arrived(s.clock(hears), s.clock(says))
 }
 
@@ -90,8 +101,11 @@ func (n *simNode) met() map[string]time.Time {
 // surprise lets something happen: a node goes off or comes back, loses the others, or the owner moves a home.
 func (s *simulation) surprise() {
 	n := s.nodes[s.rnd.Intn(len(s.nodes))]
-	switch s.rnd.Intn(4) {
+	switch s.rnd.Intn(5) {
+	case 4:
+		s.shutDown(n)
 	case 0:
+		n.Closed = false
 		n.on = !n.on
 		n.self.Leads, n.Holds = time.Time{}, nil // a start begins with nothing; the list says what it may use
 	case 1:
@@ -107,11 +121,28 @@ func (s *simulation) surprise() {
 	}
 }
 
+// shutDown switches a node off in order: it closes its homes and tells the others.
+func (s *simulation) shutDown(n *simNode) {
+	if !n.on {
+		return
+	}
+	n.self.Homes = LeftBy(n.self.Homes, n.Name, s.clock(n))
+	n.Holds, n.Closed = nil, true
+	for _, o := range s.nodes {
+		if o != n && s.reaches(n, o) {
+			o.peers[n.Name] = s.told(o, n)
+		}
+	}
+	n.on, n.self.Leads = false, time.Time{}
+	s.closed++
+}
+
 // calm has every node on and in touch for a while.
 func (s *simulation) calm(t *testing.T, seed int64) {
 	t.Helper()
+	s.quiet = true
 	for _, n := range s.nodes {
-		n.on, n.cutOff = true, false
+		n.on, n.cutOff, n.Closed = true, false, false
 	}
 	for step := 0; step < 30; step++ {
 		s.now = s.now.Add(20 * time.Second)
@@ -138,7 +169,7 @@ func (s *simulation) all() []Node {
 // Whatever goes wrong, no home is ever worked in on two nodes at once (H1), and when all is well again each is used
 // where the owner wants it.
 func TestNoHomeIsEverUsedTwice(t *testing.T) {
-	moves, takes, accepted := 0, 0, 0
+	moves, takes, accepted, claims, closed := 0, 0, 0, 0, 0
 	for seed := int64(1); seed <= 200; seed++ {
 		s := newSimulation(seed)
 		for step := 0; step < 3000; step++ {
@@ -153,11 +184,12 @@ func TestNoHomeIsEverUsedTwice(t *testing.T) {
 		}
 		s.calm(t, seed)
 		moves, takes, accepted = moves+s.moves, takes+s.takes, accepted+s.accepted
+		claims, closed = claims+s.claims, closed+s.closed
 	}
 	if takes < 1000 {
 		t.Fatalf("only %d homes changed hands in %d moves: the simulation proves little", takes, moves)
 	}
-	t.Logf("%d moves by the owner, %d homes changed hands, %d rounds of the accepted case", moves, takes, accepted)
+	t.Logf("%d moves by the owner, %d claims, %d shutdowns, %d homes changed hands, %d rounds of the accepted case", moves, claims, closed, takes, accepted)
 }
 
 // check fails when a home is used on two nodes. One case is accepted (M7): the node that outranks all others

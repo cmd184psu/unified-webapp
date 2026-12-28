@@ -56,6 +56,7 @@ func (e *Engine) pickEffortStage(ctx context.Context, p store.Project, role stri
 	if err != nil {
 		return Pick{}, "", "", err
 	}
+	e.noteSeatWant(v, p, role)
 	var reasons []string
 	var fallback *Pick
 	for _, c := range v.candidates(role, p.Slug) {
