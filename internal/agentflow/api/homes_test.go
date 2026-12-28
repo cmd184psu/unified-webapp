@@ -394,18 +394,33 @@ func TestGrokUsedUpAsksNothing(t *testing.T) {
 func TestGrokTwoSeatsPerHomePerComputer(t *testing.T) {
 	alpha, beta := grokClusterNode(t, "alpha", "1"), grokClusterNode(t, "beta", "2")
 	pairNodes(t, alpha, beta)
-	for _, n := range []*clusterNode{alpha, beta} {
+	step(alpha, beta)
+	for _, paired := range []struct {
+		here, there *clusterNode
+	}{{alpha, beta}, {beta, alpha}} {
+		n := paired.here
 		view := decode[HomesView](t, n.ok("GET", "/api/homes", nil, http.StatusOK))
-		if len(view.Homes) != len(providerHomes) {
-			t.Fatalf("%s has homes %+v, want all four Grok accounts", n.name, view.Homes)
+		if len(view.Homes) != 2*len(providerHomes) {
+			t.Fatalf("%s has homes %+v, want all four Grok accounts on each of the two computers", n.name, view.Homes)
 		}
-		for i, h := range view.Homes {
-			want := providerHomes[i]
-			if h.Name != want || h.Provider != "grok" || len(h.Seats) != 2 {
-				t.Errorf("%s: home = %+v, want %s with provider grok and two seats", n.name, h, want)
-			}
-			if h.State != HomeReady || h.Node != "" {
-				t.Errorf("%s: home %s = state %s on node %q, want ready on this computer", n.name, h.Name, h.State, h.Node)
+		for _, want := range providerHomes {
+			for _, on := range []struct{ node string }{{""}, {paired.there.name}} {
+				var found []Home
+				for _, h := range view.Homes {
+					if h.Name == want && h.Provider == "grok" && h.Node == on.node {
+						found = append(found, h)
+					}
+				}
+				if len(found) != 1 {
+					t.Errorf("%s: found %d homes %s on node %q, want one", n.name, len(found), want, on.node)
+					continue
+				}
+				if h := found[0]; len(h.Seats) != 2 {
+					t.Errorf("%s: home = %+v, want %s on node %q with two seats", n.name, h, want, on.node)
+				}
+				if h := found[0]; h.State != HomeReady {
+					t.Errorf("%s: home %s on node %q = state %s, want ready", n.name, h.Name, on.node, h.State)
+				}
 			}
 		}
 		if len(view.Terminals) != 0 {

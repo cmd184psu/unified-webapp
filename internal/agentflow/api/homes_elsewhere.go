@@ -480,7 +480,8 @@ func (a *API) askHomes(ctx context.Context, peer string) (HomesView, error) {
 }
 
 // withHomeElsewhere puts in a home as the node that uses it sees it. A home that is in use here stays as it is.
-// A Grok home is used by every computer at once: it is grouped under its computer and not marked away.
+// A Grok home is used by every computer at once: it is grouped under its computer and not marked away, and each
+// computer's Grok home is kept apart from the local one of the same name.
 func withHomeElsewhere(homes []Home, h Home, node, peer string) []Home {
 	if h.Provider == "grok" {
 		h.Node = node
@@ -488,9 +489,6 @@ func withHomeElsewhere(homes []Home, h Home, node, peer string) []Home {
 		for i := range homes {
 			if homes[i].Name != h.Name || homes[i].Provider != h.Provider {
 				continue
-			}
-			if homes[i].Node == "" {
-				return homes
 			}
 			if homes[i].Node == node {
 				homes[i] = h
