@@ -125,8 +125,12 @@ func isQueue(stageDir string) bool {
 	return ok
 }
 
+// jobStageFloor matches engine.jobStageBase: the start of the synthetic stage ids jobs use, keeping
+// real stage ids (which count up from 1) apart from the synthetic ids jobs use.
+const jobStageFloor = int64(1) << 50
+
 // isJob says whether req is an engine job call.
-func isJob(req runner.Request) bool { return false }
+func isJob(req runner.Request) bool { return req.Job.Stage >= jobStageFloor }
 
 // expandPath resolves "~/x" against the server user's home; other paths must be absolute.
 func expandPath(p string) (string, error) {
@@ -539,7 +543,11 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			msg := fmt.Sprintf("seat: the task is %d KiB, over the %d KiB that the settings allow for a seat", len(prompt)>>10, a.longestTask(ctx)>>10)
 			return failed(runner.ErrContext, msg, errors.New(msg))
 		}
-		if screen, err := m.Capture(ctx, prof.TmuxSession, 200); err == nil {
+		screen, err := m.Capture(ctx, prof.TmuxSession, 200)
+		if isJob(req) && (err != nil || strings.TrimSpace(screen) == "") {
+			return gaveUp("seat %s screen could not be read", prof.TmuxSession)
+		}
+		if err == nil {
 			if ReadScreenState(prof, screen) == ScreenStateWorking {
 				// A working seat takes no task: write nothing (no block, no state) so the
 				// engine re-picks the stage later.
@@ -681,6 +689,9 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 		case err == nil:
 			clearOwn("is not running")
 			screen, cerr := m.Capture(ctx, st.Session, 200)
+			if isJob(req) && (cerr != nil || strings.TrimSpace(screen) == "") {
+				return gaveUp("seat %s screen could not be read", prof.TmuxSession)
+			}
 			if cerr != nil {
 				break
 			}
@@ -800,7 +811,14 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 					if req.OnEvent != nil {
 						req.OnEvent(runner.Event{Type: "seat.session_retried", Text: fmt.Sprintf("%s was waiting to retry; pressed Enter and submitted the stage again (%d of %d)", st.Session, retries, maxEndedRestarts)})
 					}
-					if s, err := m.Capture(ctx, st.Session, 200); err == nil {
+					if s, err := m.Capture(ctx, st.Session, 200); err != nil {
+						if isJob(req) {
+							return gaveUp("seat %s screen could not be read", prof.TmuxSession)
+						}
+					} else {
+						if isJob(req) && strings.TrimSpace(s) == "" {
+							return gaveUp("seat %s screen could not be read", prof.TmuxSession)
+						}
 						screen = s
 						lastScreen, lastChange = stillView(prof, s), a.now()
 					}
@@ -827,7 +845,14 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 						if req.OnEvent != nil {
 							req.OnEvent(runner.Event{Type: "seat.session_recovered", Text: fmt.Sprintf("%s refused the message; asked it to recover (%d of %d)", st.Session, recovers, maxEndedRestarts)})
 						}
-						if s, err := m.Capture(ctx, st.Session, 200); err == nil {
+						if s, err := m.Capture(ctx, st.Session, 200); err != nil {
+							if isJob(req) {
+								return gaveUp("seat %s screen could not be read", prof.TmuxSession)
+							}
+						} else {
+							if isJob(req) && strings.TrimSpace(s) == "" {
+								return gaveUp("seat %s screen could not be read", prof.TmuxSession)
+							}
 							screen = s
 							lastScreen, lastChange = stillView(prof, s), a.now()
 						}
@@ -857,7 +882,14 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 						if req.OnEvent != nil {
 							req.OnEvent(runner.Event{Type: "seat.session_restarted", Text: fmt.Sprintf("%s's session ended; asked it to go on in the same chat (%d of %d)", st.Session, endedRestarts, maxEndedRestarts)})
 						}
-						if s, err := m.Capture(ctx, st.Session, 200); err == nil {
+						if s, err := m.Capture(ctx, st.Session, 200); err != nil {
+							if isJob(req) {
+								return gaveUp("seat %s screen could not be read", prof.TmuxSession)
+							}
+						} else {
+							if isJob(req) && strings.TrimSpace(s) == "" {
+								return gaveUp("seat %s screen could not be read", prof.TmuxSession)
+							}
 							screen = s
 							lastScreen, lastChange = stillView(prof, s), a.now()
 						}
@@ -892,8 +924,14 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 					if ctx.Err() != nil {
 						return a.queueStopped(ctx, req.StageDir)
 					}
-				} else if s, err := m.Capture(ctx, st.Session, 200); err == nil {
-					screen = s
+				} else {
+					s, err := m.Capture(ctx, st.Session, 200)
+					if isJob(req) && (err != nil || strings.TrimSpace(s) == "") {
+						return gaveUp("seat %s screen could not be read", prof.TmuxSession)
+					}
+					if err == nil {
+						screen = s
+					}
 				}
 			}
 			view := stillView(prof, screen)
@@ -1015,7 +1053,14 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				req.OnEvent(runner.Event{Type: "seat.nudged", Text: fmt.Sprintf("nudged %s (%d of %d)", st.Session, st.Nudges, maxNudges)})
 			}
 			// What the nudge itself put on the screen is the new baseline.
-			if s, err := m.Capture(ctx, st.Session, 200); err == nil {
+			if s, err := m.Capture(ctx, st.Session, 200); err != nil {
+				if isJob(req) {
+					return gaveUp("seat %s screen could not be read", prof.TmuxSession)
+				}
+			} else {
+				if isJob(req) && strings.TrimSpace(s) == "" {
+					return gaveUp("seat %s screen could not be read", prof.TmuxSession)
+				}
 				lastScreen, lastChange = stillView(prof, s), a.now()
 			}
 		}
