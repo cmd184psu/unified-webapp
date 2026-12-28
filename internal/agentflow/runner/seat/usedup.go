@@ -92,10 +92,15 @@ func (a *Adapter) refusalSeatModel(ctx context.Context, req runner.Request, scre
 	return strings.TrimSpace(req.Family)
 }
 
-// clearRefusal gets the seat back to an empty prompt and tells when its account has usage again. Grok gets no key: its
-// message leaves with the next /new, and it names no time.
+// clearRefusal gets the seat back to an empty prompt and tells when its account has usage again. Grok
+// covers its prompt with an offer to upgrade, which is dismissed without a choice, and it names no time.
 func (a *Adapter) clearRefusal(ctx context.Context, m mux.Multiplexer, session string, prof Profile, screen string, ref seatRefusal) time.Time {
 	if isGrokProfile(prof) {
+		if strings.Contains(screen, grokOfferOpen) {
+			if err := m.SendText(ctx, session, keyDismissOffer); err != nil {
+				traceNote(m, "dismiss the offer to upgrade: "+err.Error())
+			}
+		}
 		return a.now().Add(grokOutOfUsageRest)
 	}
 	var err error

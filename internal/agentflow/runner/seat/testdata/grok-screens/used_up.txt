@@ -1,0 +1,24 @@
+  master ~/start/grok-home-1-a [Click here to Upgrade]                                                                              85k / 256k │ [Dashboard]
+     Session 01a2be9a-f370-7ee1-bbc7-d71cfeb3181c, use /dashboard to switch between sessions
+     ❯ please take a look at /opt/unified-webapp/data/agentflow/stages/465/queue/TASK-6ca8dbb2.md /opt/unified-webapp/data/agentflow/stages/465/   4:42 PM
+       queue/RESULT.json
+     ◆ Thought for 0.1s
+     I'll read both files and summarize what they contain.                                                                                         4:42 PM
+     ◈ Explored 2 files
+     The task is to implement resume Build and startup reconciliation in the T27 worktree. I'll read the reference and the files this task owns.   4:42 PM
+     ◈ Explored 2 directories, 20 files, 13 searches, ran 3 commands
+  Help improve Grok                                                                                                                       [Opt out] [Opt in]
+  Off by default. Opt-in to allow SpaceXSI to retain coding data, e.g., prompts, traces, & metrics, for training and debugging purposes.
+  Change anytime via settings.
+  Read Terms and Privacy Policy.
+  ┃
+  ┃  You hit your free usage limit.
+  ┃
+  ┃
+  ┃  1 (○) Upgrade to SuperGrok        For everyday coding and productivity tasks
+  ┃  2 (○) Upgrade to SuperGrok Plus   Significantly higher usage and rate limits
+  ┃  3 (○) Upgrade to SuperGrok Heavy  Get the most out of Grok Build. Highest usage limits.
+  ┃
+  ┃  ↑/↓ navigate · y copy                                                                                                                  Enter:submit
+  ┃
+  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss  │  Ctrl+e:expand thinking

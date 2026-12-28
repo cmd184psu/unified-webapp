@@ -16,6 +16,12 @@ const (
 	grokOutOfUsageRest   = time.Hour
 )
 
+// The offer to upgrade that a used-up Grok shows over its prompt, and the key that takes it away.
+const (
+	grokOfferOpen   = "Shift+x:dismiss"
+	keyDismissOffer = "X"
+)
+
 // grokMessageLines is how far above the bottom a message of Grok can stand: its input box, its key line and its notice
 // about training data take ten lines.
 const grokMessageLines = 24

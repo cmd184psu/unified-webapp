@@ -4,7 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
+	"slices"
 	"testing"
 	"time"
 
@@ -43,17 +43,7 @@ func TestGrokScreensAreRead(t *testing.T) {
 	}
 }
 
-func usedUpGrokScreen(t *testing.T) string {
-	t.Helper()
-	said := "You've reached your free Grok Build usage limit for now. Get SuperGrok"
-	screen := strings.Replace(grokScreen(t, "idle_with_history.txt"), "Worked for 6.3s", said, 1)
-	if !strings.Contains(screen, said) {
-		t.Fatal("the message is not on the screen")
-	}
-	return screen
-}
-
-// A used-up Grok account rests in all of its home for an hour, once, and the seat gets no key.
+// A used-up Grok account rests in all of its home for an hour, once. The offer to upgrade goes away without a choice.
 func TestAUsedUpGrokHomeRestsForAnHour(t *testing.T) {
 	now := time.Date(2026, 12, 28, 16, 0, 0, 0, time.UTC)
 	var rests []time.Time
@@ -71,7 +61,7 @@ func TestAUsedUpGrokHomeRestsForAnHour(t *testing.T) {
 	if len(rests) != 0 {
 		t.Fatal("a home with usage left was rested")
 	}
-	screen := usedUpGrokScreen(t)
+	screen := grokScreen(t, "used_up.txt")
 	a.restUsedUpGrokHome(t.Context(), prof, runner.Request{}, screen, &rested)
 	a.restUsedUpGrokHome(t.Context(), prof, runner.Request{}, screen, &rested)
 	if len(rests) != 1 || !rests[0].Equal(now.Add(time.Hour)) {
@@ -81,8 +71,12 @@ func TestAUsedUpGrokHomeRestsForAnHour(t *testing.T) {
 	if !ok {
 		t.Fatal("the job of a used-up seat does not go to another one")
 	}
-	if at := a.clearRefusal(t.Context(), nil, "grok-home-2-a", prof, screen, ref); !at.Equal(rests[0]) {
+	g := &askingGrok{}
+	if at := a.clearRefusal(t.Context(), g, "grok-home-2-a", prof, screen, ref); !at.Equal(rests[0]) {
 		t.Errorf("the seat rests until %s, its home until %s", at, rests[0])
+	}
+	if !slices.Equal(g.typed, []string{"X"}) {
+		t.Errorf("typed %q at the offer to upgrade", g.typed)
 	}
 }
 
