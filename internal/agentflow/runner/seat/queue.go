@@ -692,10 +692,15 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			clearOwn("needs the owner")
 			// A refusal is not nudged, blocked or struck: the refusal is recorded and the job goes back to the queue.
 			if ref, ok := detectRefusal(prof, screen); ok {
-				if st.Nudges == 0 && ref.Kind == store.RefusalHours {
-					_ = backToPrompt(ctx, m, st.Session, prof) // left there by somebody else
+				// A refusal that also offers a model choice ("choose another model") is the
+				// model-menu path: it is dismissed and the task is given back as usage tapped,
+				// not recorded as a home/model refusal.
+				if !strings.Contains(screen, "choose another model") && !strings.Contains(screen, "back to draft") {
+					if st.Nudges == 0 && ref.Kind == store.RefusalHours {
+						_ = backToPrompt(ctx, m, st.Session, prof) // left there by somebody else
+					}
+					return a.handleRefusal(ctx, m, req, st, prof, screen, ref)
 				}
-				return a.handleRefusal(ctx, m, req, st, prof, screen, ref)
 			}
 			// The free session ended: not a refusal. The job is re-queued and the seat is claimed fresh by the next run.
 			if sessionEnded(prof, screen) {
