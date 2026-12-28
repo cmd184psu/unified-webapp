@@ -555,6 +555,30 @@ func TestGrokCopiedRestStaysWhenPeerDoesNotAnswer(t *testing.T) {
 	}
 }
 
+// A copied rest is cleared once its recorded until has passed, even when the peer that found it does not answer:
+// the account is used up only until that time, so a later sync may release it.
+func TestGrokCopiedRestClearsWhenRecordedUntilPassed(t *testing.T) {
+	alpha, beta := grokClusterNode(t, "alpha", "1"), grokClusterNode(t, "beta", "2")
+	pairNodes(t, alpha, beta)
+	until := time.Now().Add(100 * time.Millisecond).Truncate(time.Millisecond)
+	if err := beta.api.RestGrokHome(t.Context(), "home-3", store.RestUsedUp, until); err != nil {
+		t.Fatal(err)
+	}
+	view := decode[HomesView](t, alpha.ok("GET", "/api/homes", nil, http.StatusOK))
+	if h := grokHome(t, view, "home-3"); h.State != HomeResting || h.Until != until.UnixMilli() {
+		t.Fatalf("home-3 on alpha = %+v, want resting until %d as on beta", h, until.UnixMilli())
+	}
+	time.Sleep(time.Until(until.Add(20 * time.Millisecond)))
+	beta.cutOff.Store(true)
+	view = decode[HomesView](t, alpha.ok("GET", "/api/homes", nil, http.StatusOK))
+	if h := grokHome(t, view, "home-3"); h.State != HomeReady || h.Until != 0 {
+		t.Fatalf("home-3 on alpha after recorded until passed while beta does not answer = %+v, want ready", h)
+	}
+	if got := homeRestedUntil(t, alpha, "home-3"); got != 0 {
+		t.Fatalf("home-3 on alpha is rested until %d, want 0", got)
+	}
+}
+
 func TestGrokUsedUpGetsNothing(t *testing.T) {
 	f, _ := grokHomesFlow(t)
 	until := time.Now().Add(3 * time.Second).Truncate(time.Millisecond)
