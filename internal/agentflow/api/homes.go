@@ -261,7 +261,8 @@ func (a *API) homes(ctx context.Context) (HomesView, error) {
 	return view, nil
 }
 
-// homeGrokSignedIn sets who a Grok home is signed in as from its own login file.
+// homeGrokSignedIn sets who a Grok home is signed in as from its own login file. A signed-in Grok home's
+// account is its sign-in, since its seats carry no account.
 func (a *API) homeGrokSignedIn(ctx context.Context, sm *SeatManager, h *Home) error {
 	if h.Provider != "grok" {
 		return nil
@@ -271,6 +272,9 @@ func (a *API) homeGrokSignedIn(ctx context.Context, sm *SeatManager, h *Home) er
 		return err
 	}
 	h.SignedIn = login.Email
+	if login.Email != "" {
+		h.Account = login.Email
+	}
 	return nil
 }
 
