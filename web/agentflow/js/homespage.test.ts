@@ -80,18 +80,40 @@ test('a running check says which computer runs it, and for which project', () =>
   eq(checkNote({ node: 'builder', project: 'game', name: 'The score page', for: 'laptop', since: 0 }), 'on builder · game · started ');
 });
 
-test('the Seats page shows an Open link with the live address in a new tab, and none before an address exists', async () => {
+interface Watched {
+  cb: (entries: { isIntersecting: boolean }[]) => void;
+  target: FakeEl;
+}
+
+function isInside(el: FakeEl, root: FakeEl): boolean {
+  let node: FakeEl | null = el;
+  while (node) {
+    if (node === root) return true;
+    node = node.parentNode;
+  }
+  return false;
+}
+
+// showWatched tells each watcher whether its element is on the page, as a browser does.
+function showWatched(watched: Watched[], host: FakeEl): void {
+  for (const w of watched) w.cb([{ isIntersecting: isInside(w.target, host) }]);
+}
+
+test('the open sub-tab shows an Open link with the live address in a new tab, and none before an address exists', async () => {
   installFakeDom();
-  const prevFetch = (globalThis as unknown as { fetch: unknown }).fetch;
-  const prevObserver = (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver;
-  const observer: { cb: ((entries: { isIntersecting: boolean }[]) => void) | null } = { cb: null };
-  (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver = class {
-    constructor(cb: (entries: { isIntersecting: boolean }[]) => void) { observer.cb = cb; }
-    observe(): void {}
+  const place = installPlace('?tab=grok');
+  const g = globalThis as unknown as Record<string, unknown>;
+  const prevFetch = g.fetch;
+  const prevObserver = g.IntersectionObserver;
+  const watched: Watched[] = [];
+  g.IntersectionObserver = class {
+    private readonly cb: (entries: { isIntersecting: boolean }[]) => void;
+    constructor(cb: (entries: { isIntersecting: boolean }[]) => void) { this.cb = cb; }
+    observe(el: FakeEl): void { watched.push({ cb: this.cb, target: el }); }
     disconnect(): void {}
   };
   const login = { state: 'waiting', url: 'https://login.example/auth' };
-  (globalThis as unknown as { fetch: unknown }).fetch = (path: string) => {
+  g.fetch = (path: string) => {
     let body: unknown = login;
     if (path === '/api/homes') body = { homes: [], terminals: [], checks: [], nodes: ['n1'] };
     else if (path.includes('?node=') && !path.includes('/poll')) body = { state: 'none' };
@@ -103,13 +125,13 @@ test('the Seats page shows an Open link with the live address in a new tab, and 
     page.mount(asEl(host));
     for (let n = 0; n < 8; n++) await flush();
     const programSections = findAll(host, (e) => e.className === 'provider-accounts-section');
-    eq(programSections.map((s) => s.getAttribute('data-program')), ['grok', 'codex', 'opencode'], 'account sections');
+    eq(programSections.map((s) => s.getAttribute('data-program')), ['grok'], 'only the Grok accounts are on the Grok sub-tab');
     const openLinks = () => findAll(host, (e) => e.tagName === 'A' && e.getAttribute('data-role') === 'open');
     eq(openLinks().length, 0, 'no Open link before the section is shown');
-    observer.cb?.([{ isIntersecting: true }]);
+    showWatched(watched, host);
     for (let n = 0; n < 12; n++) await flush();
     const links = openLinks();
-    eq(links.length, 12, 'one Open link for every line with an address');
+    eq(links.length, 4, 'one Open link for every line with an address');
     for (const a of links) {
       eq(a.getAttribute('href'), 'https://login.example/auth', 'Open href');
       eq(a.getAttribute('target'), '_blank', 'Open uses a new tab');
@@ -117,8 +139,9 @@ test('the Seats page shows an Open link with the live address in a new tab, and 
     }
     page.dispose();
   } finally {
-    (globalThis as unknown as { fetch: unknown }).fetch = prevFetch;
-    (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver = prevObserver;
+    g.fetch = prevFetch;
+    g.IntersectionObserver = prevObserver;
+    place.close();
   }
 });
 
@@ -277,6 +300,30 @@ test('TestSeatsSubTabsPerProvider', async () => {
     eq(tabs.filter(tabActive).length, 1, 'exactly one sub-tab is open');
     eq(tabActive(tabs[0]), true, 'the Freebuff sub-tab is open first');
   } finally { h.close(); }
+});
+
+// Shows: each sub-tab shows what the page shows today for its provider, accounts and sign-ins included.
+test('TestSeatsSubTabShowsItsProviderAccounts', async () => {
+  const free = home({ name: 'home-1', provider: 'freebuff' });
+  const grok = seatHome({ name: 'home-2', node: 'laptop' });
+  const providers = [{ name: 'opencode', models: ['m'], seats: 1, jobs: [] }];
+  const view = { homes: [free, grok], terminals: [], checks: [], providers, nodes: [] };
+  const s = await openSeats(view, '');
+  try {
+    const programs = (): Array<string | null> =>
+      findAll(s.host, (e) => e.className === 'provider-accounts-section').map((e) => e.getAttribute('data-program'));
+    eq(programs(), [], 'the Freebuff sub-tab shows no Grok, Codex or OpenCode sign-ins');
+    eq(byAttr(s.host, 'data-home-card', 'home-1').length, 1, 'the Freebuff tab shows the Freebuff home');
+    await pressTab(s.page, tabButton(s.host, 'grok'));
+    eq(programs(), ['grok'], 'the Grok sub-tab shows the Grok accounts');
+    eq(byAttr(s.host, 'data-home-card', 'home-2').length, 1, 'the Grok sub-tab shows the Grok home');
+    await pressTab(s.page, tabButton(s.host, 'codex'));
+    eq(programs(), ['codex'], 'the Codex sub-tab shows the Codex accounts');
+    await pressTab(s.page, tabButton(s.host, 'api'));
+    eq(programs(), ['opencode'], 'the API providers sub-tab shows the OpenCode accounts');
+    eq(byAttr(s.host, 'data-provider-card', 'opencode').length, 1, 'the API providers sub-tab keeps its provider cards');
+    eq(byAttr(s.host, 'data-home-card', 'home-1').length, 0, 'no Freebuff home is on the API providers tab');
+  } finally { s.close(); }
 });
 
 // Shows: Sub-tabs persist after reload and are nameable by link.
