@@ -343,10 +343,15 @@ test('a provider without terminals has a card with its jobs and its free seats',
   const providers = [{ name: 'opencode', models: ['deepseek'], seats: 2, jobs: [job] }, { name: 'beam', models: ['beam'], seats: 1, until: Date.now(), jobs: [] },
     { name: 'other', models: [], seats: 1, jobs: [] }];
   answers = { '/api/homes': { homes: [], terminals: [], checks: [], providers } };
-  const host = await shown(new SeatsPage());
+  const page = new SeatsPage();
+  const host = new FakeEl('DIV');
+  page.mount(asEl(host));
+  for (let n = 0; n < 8; n++) await flush();
+  await press(page, button(host, 'API providers'));
+  page.dispose();
   const words = (name: string): string => byAttr(host, 'data-provider-card', name)[0].textContent;
-  const button = byAttr(host, 'data-do', 'output')[0];
-  eq([button.getAttribute('data-stage'), button.getAttribute('data-task')], ['41', 'T3']);
+  const output = byAttr(host, 'data-do', 'output')[0];
+  eq([output.getAttribute('data-stage'), output.getAttribute('data-task')], ['41', 'T3']);
   ok(words('opencode').includes('Writing src/a.go') && words('opencode').includes('Free'), words('opencode'));
   ok(words('beam').includes('Used up. Asked again at '), words('beam'));
   ok(words('other').includes('No role is given to it') && !words('other').includes('Free'), words('other'));

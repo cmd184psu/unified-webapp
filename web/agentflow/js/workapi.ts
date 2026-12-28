@@ -222,6 +222,8 @@ export type HomeState = 'ready' | 'off' | 'signed_out' | 'resting' | 'leaving' |
 export interface Home {
   name: string;
   title: string;
+  /** Which provider the home belongs to, for example freebuff, grok or codex. */
+  provider?: string;
   account: string;
   signed_in: string;
   state: HomeState;
