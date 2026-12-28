@@ -28,6 +28,17 @@ func TestAFencedProgramCannotReachWhatIsClosed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Some computers keep the owner's files elsewhere, with links to them in the home.
+	kept := filepath.Join(root, "kept")
+	if err := os.MkdirAll(kept, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(kept+"/claude.json", []byte("a login"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(kept+"/claude.json", root+"/user/.claude.json"); err != nil {
+		t.Fatal(err)
+	}
 	fence := Fence{Closed: []string{root + "/data", root + "/homes"}, Open: []string{root + "/data/stages", root + "/homes/one"}}
 	for _, c := range []fenceCase{
 		{"AF's database", "cat data/agentflow.db", ""},
@@ -36,6 +47,8 @@ func TestAFencedProgramCannotReachWhatIsClosed(t *testing.T) {
 		{"the owner's key", "cat user/.ssh/id", ""},
 		{"the owner's API key", "cat user/.some_api_key", ""},
 		{"the owner's documents", "cat user/Documents/letter", ""},
+		{"the owner's login behind a link", "cat user/.claude.json", ""},
+		{"the file that link points to", "cat kept/claude.json", ""},
 		{"writing beside AF's database", "echo x > data/new", ""},
 		{"its task", "cat data/stages/7/queue/TASK.md", "text of data/stages/7/queue/TASK.md"},
 		{"its result", "echo done > data/stages/7/queue/RESULT.json && cat data/stages/7/queue/RESULT.json", "done"},

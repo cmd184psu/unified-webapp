@@ -218,6 +218,12 @@ export interface HomeSeat {
 
 export type HomeState = 'ready' | 'off' | 'signed_out' | 'resting' | 'leaving' | 'away';
 
+/** HomeUsedUp is a model that a home used up, and when it is asked again. */
+export interface HomeUsedUp {
+  model: string;
+  until: number;
+}
+
 /** Home is one account with the seats that share it. */
 export interface Home {
   name: string;
@@ -230,6 +236,8 @@ export interface Home {
   /** For a home that is away: what it can do there, as far as that node has said. */
   there?: HomeState;
   until?: number;
+  /** The models it used up, and when each is asked again. */
+  used_up?: HomeUsedUp[];
   strikes?: number;
   /** Its seats work on the fast form of their model, not on the one that costs less. */
   fast?: boolean;
@@ -485,6 +493,10 @@ export const workApi = {
   },
   setFast(name: string, fast: boolean): Promise<HomesView> {
     return apiFetch(`/api/homes/${encodeURIComponent(name)}`, { method: 'PUT', body: { fast } });
+  },
+  /** clearUsedUp puts a used-up model of a home back to work at once (R8). */
+  clearUsedUp(name: string, model: string): Promise<HomesView> {
+    return apiFetch(`/api/homes/${encodeURIComponent(name)}/used-up/clear`, { method: 'POST', body: { model } });
   },
   /** signIn starts a sign-in on a seat of the home, or with poll asks how the one that is going stands. */
   signIn(seat: string, poll: boolean): Promise<SignIn> {

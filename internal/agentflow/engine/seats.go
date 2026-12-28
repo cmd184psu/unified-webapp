@@ -45,10 +45,382 @@ type seatLimits interface {
 	AtHourlyLimit(session string) bool
 }
 
+// seatBanners is what a seat runner may say in addition: the model banner its session shows.
+type seatBanners interface {
+	SeatBanner(ctx context.Context, session, profile string) string
+}
+
+// seatFallbacks is what a seat runner may say in addition: a home's free menu entries.
+type seatFallbacks interface {
+	HomeFallbackModels(ctx context.Context, home string) ([]string, bool)
+}
+
 // atHourlyLimit says that a job given to this session now would only wait there.
 func (e *Engine) atHourlyLimit(session string) bool {
 	l, ok := e.deps.Seats.(seatLimits)
 	return ok && l.AtHourlyLimit(session)
+}
+
+// seatNoFallbackStore holds the homes of one engine that may not use fallback models.
+// mu protects blocked.
+type seatNoFallbackStore struct {
+	mu      sync.Mutex
+	blocked map[string]bool
+}
+
+// seatNoFallbackByEngine maps an *Engine to its *seatNoFallbackStore.
+var seatNoFallbackByEngine sync.Map
+
+func (e *Engine) seatNoFallback() *seatNoFallbackStore {
+	if v, ok := seatNoFallbackByEngine.Load(e); ok {
+		return v.(*seatNoFallbackStore)
+	}
+	st := &seatNoFallbackStore{blocked: map[string]bool{}}
+	actual, _ := seatNoFallbackByEngine.LoadOrStore(e, st)
+	return actual.(*seatNoFallbackStore)
+}
+
+// seatNoFallbackFlags copies the blocked homes of this engine.
+func (e *Engine) seatNoFallbackFlags() map[string]bool {
+	out := map[string]bool{}
+	v, ok := seatNoFallbackByEngine.Load(e)
+	if !ok {
+		return out
+	}
+	st := v.(*seatNoFallbackStore)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for home := range st.blocked {
+		out[home] = true
+	}
+	return out
+}
+
+// loadHomeLimits reads the home limits and seat model state into v.
+func (e *Engine) loadHomeLimits(ctx context.Context, v *view, open []model.Stage, now time.Time) error {
+	v.seatHome = map[string]string{}
+	v.fastHome = map[string]bool{}
+	v.homeUsedUp = map[string][]store.HomeUsedUp{}
+	v.seatBanner = map[string]string{}
+	v.seatState = map[string]store.SeatModelState{}
+	v.openSeatModel = map[string]string{}
+	v.homeFallbacks = map[string][]string{}
+	v.homeFallbacksKnown = map[string]bool{}
+	v.noFallback = map[string]bool{}
+	for _, home := range v.snap.Settings.FastHomes {
+		v.fastHome[home] = true
+	}
+	if err := e.seatLoadHomeUsedUp(ctx, v, now); err != nil {
+		return err
+	}
+	states, err := e.deps.Store.SeatModelStates(ctx)
+	if err != nil {
+		return fmt.Errorf("load seat model states: %w", err)
+	}
+	if states != nil {
+		v.seatState = states
+	}
+	e.seatLoadManagedSeats(ctx, v)
+	seatOpenModels(v, open)
+	e.seatLoadFallbacks(ctx, v)
+	for home := range e.seatNoFallbackFlags() {
+		v.noFallback[home] = true
+	}
+	seatRegisterFamilies(v)
+	e.seatApplyNoFallback(v)
+	return nil
+}
+
+// seatLoadHomeUsedUp loads the active home refusals and clears a stale fallback block
+// when the home's three allowed models are no longer all used up.
+func (e *Engine) seatLoadHomeUsedUp(ctx context.Context, v *view, now time.Time) error {
+	list, err := e.deps.Store.ListHomeUsedUp(ctx)
+	if err != nil {
+		return fmt.Errorf("load home used up: %w", err)
+	}
+	touched := map[string]bool{}
+	for _, r := range list {
+		touched[r.Home] = true
+		if r.Until > now.UnixMilli() {
+			v.homeUsedUp[r.Home] = append(v.homeUsedUp[r.Home], r)
+		}
+	}
+	for home := range e.seatNoFallbackFlags() {
+		touched[home] = true
+	}
+	for home := range touched {
+		if !seatUsedUpCoversAllModels(v, home) {
+			e.ClearHomeNoFallback(home)
+		}
+	}
+	return nil
+}
+
+// seatLoadManagedSeats finds the home-managed Freebuff seat backends and reads their banners.
+func (e *Engine) seatLoadManagedSeats(ctx context.Context, v *view) {
+	profiles := seatProfileNames(v.snap.Settings.SeatProfiles)
+	seatsByBackend := map[string]store.Seat{}
+	for _, s := range v.snap.Seats {
+		if s.Backend != "" {
+			seatsByBackend[s.Backend] = s
+		}
+	}
+	homesWithState := map[string]bool{}
+	for backend := range v.seatState {
+		homesWithState[store.SeatHome(v.snap.Seats, v.snap.Settings.SeatProfiles, backend)] = true
+	}
+	banners, _ := e.deps.Seats.(seatBanners)
+	for _, b := range v.snap.Backends {
+		if b.APIType != seatType {
+			continue
+		}
+		home := store.SeatHome(v.snap.Seats, v.snap.Settings.SeatProfiles, b.Name)
+		banner := seatBannerFor(ctx, banners, b.Name, seatsByBackend)
+		_, hasSeat := seatsByBackend[b.Name]
+		managed := hasSeat || profiles[b.Name] || len(v.homeUsedUp[home]) > 0 || homesWithState[home] || banner != ""
+		if !managed {
+			continue
+		}
+		v.seatHome[b.Name] = home
+		if banner != "" {
+			v.seatBanner[b.Name] = banner
+		}
+	}
+}
+
+// seatBannerFor reads the model banner of a seat backend; a backend with no seat row
+// is asked with its own name as session and profile.
+func seatBannerFor(ctx context.Context, banners seatBanners, backend string, seatsByBackend map[string]store.Seat) string {
+	if banners == nil {
+		return ""
+	}
+	session, profile := backend, backend
+	if s, ok := seatsByBackend[backend]; ok {
+		session, profile = s.Session, s.Profile
+	}
+	return banners.SeatBanner(ctx, session, profile)
+}
+
+// seatProfileNames lists the profile names in the seat_profiles JSON setting.
+func seatProfileNames(raw string) map[string]bool {
+	out := map[string]bool{}
+	if raw == "" {
+		return out
+	}
+	var profiles map[string]json.RawMessage
+	if json.Unmarshal([]byte(raw), &profiles) != nil {
+		return out
+	}
+	for name := range profiles {
+		out[name] = true
+	}
+	return out
+}
+
+// seatOpenModels records the model of each open stage on a home seat.
+func seatOpenModels(v *view, open []model.Stage) {
+	for _, st := range open {
+		if st.Model == "" {
+			continue
+		}
+		if _, ok := v.seatHome[st.Backend]; ok {
+			v.openSeatModel[st.Backend] = st.Model
+		}
+	}
+}
+
+// seatLoadFallbacks reads the free fallback models of each seat home.
+func (e *Engine) seatLoadFallbacks(ctx context.Context, v *view) {
+	fb, ok := e.deps.Seats.(seatFallbacks)
+	if !ok {
+		return
+	}
+	for home := range seatHomesOf(v) {
+		models, known := fb.HomeFallbackModels(ctx, home)
+		v.homeFallbacks[home] = models
+		v.homeFallbacksKnown[home] = known
+	}
+}
+
+// seatHomesOf lists the homes of the seat backends in v.
+func seatHomesOf(v *view) map[string]bool {
+	out := map[string]bool{}
+	for _, home := range v.seatHome {
+		out[home] = true
+	}
+	for home := range v.homeUsedUp {
+		out[home] = true
+	}
+	return out
+}
+
+// seatUsedUpCoversAllModels says whether the active refusals of home cover its three allowed models.
+func seatUsedUpCoversAllModels(v *view, home string) bool {
+	records := v.homeUsedUp[home]
+	for _, mdl := range store.AllowedSeatModels(v.fastHome[home]) {
+		covered := false
+		for _, r := range records {
+			if store.HomeModelMatches(r.Model, mdl) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			return false
+		}
+	}
+	return true
+}
+
+// seatHomeHasFreeFallback says whether any fallback model of home is free of active refusals.
+func seatHomeHasFreeFallback(v *view, home string) bool {
+	for _, entry := range v.homeFallbacks[home] {
+		if store.BannerModelName(entry) == "" {
+			continue
+		}
+		used := false
+		for _, r := range v.homeUsedUp[home] {
+			if store.HomeModelMatches(r.Model, entry) {
+				used = true
+				break
+			}
+		}
+		if !used {
+			return true
+		}
+	}
+	return false
+}
+
+// seatApplyNoFallback blocks fallback on a home whose three allowed models are used up
+// and that has no known fallback model free to answer.
+func (e *Engine) seatApplyNoFallback(v *view) {
+	for home := range seatHomesOf(v) {
+		if !seatUsedUpCoversAllModels(v, home) || !v.homeFallbacksKnown[home] {
+			continue
+		}
+		if seatHomeHasFreeFallback(v, home) {
+			continue
+		}
+		e.setNoFallback(home, true)
+		v.noFallback[home] = true
+	}
+}
+
+// seatRegisterFamilies labels the models of Freebuff seats and home seats with their family.
+func seatRegisterFamilies(v *view) {
+	fams := v.families
+	if fams == nil {
+		fams = v.Families
+	}
+	if fams == nil {
+		fams = &model.Families{}
+	}
+	v.families = fams
+	if v.Families == nil {
+		v.Families = fams
+	}
+	for _, b := range v.snap.Backends {
+		if b.APIType != seatType {
+			continue
+		}
+		for _, m := range b.Models {
+			seatRegisterFamily(fams, b.Name, m.Model)
+		}
+	}
+	for backend, home := range v.seatHome {
+		seatRegisterFamily(fams, backend, v.seatBanner[backend])
+		if st, ok := v.seatState[backend]; ok {
+			seatRegisterFamily(fams, backend, st.Model)
+			seatRegisterFamily(fams, backend, st.RefusedModel)
+		}
+		seatRegisterFamily(fams, backend, v.openSeatModel[backend])
+		for _, mdl := range store.AllowedSeatModels(v.fastHome[home]) {
+			seatRegisterFamily(fams, backend, mdl)
+		}
+		for _, entry := range v.homeFallbacks[home] {
+			seatRegisterFamily(fams, backend, entry)
+		}
+	}
+}
+
+// seatRegisterFamily labels one model with its family unless a label already exists.
+func seatRegisterFamily(fams *model.Families, backend, mdl string) {
+	name := store.BannerModelName(mdl)
+	if backend == "" || name == "" || fams.Has(backend, name) {
+		return
+	}
+	fams.Set(backend, name, store.SeatModelFamily(name))
+}
+
+// backendHome names the home of a backend.
+func (e *Engine) backendHome(ctx context.Context, backend string) string {
+	seats, err := e.deps.Store.ListSeats(ctx)
+	if err != nil {
+		return ""
+	}
+	set, err := e.deps.Store.GetSettings(ctx)
+	if err != nil {
+		return ""
+	}
+	return store.SeatHome(seats, set.SeatProfiles, backend)
+}
+
+// readSeatBannerForBackend reads the model banner of a backend's seat.
+func (e *Engine) readSeatBannerForBackend(ctx context.Context, backend string) string {
+	banners, ok := e.deps.Seats.(seatBanners)
+	if !ok {
+		return ""
+	}
+	seats, err := e.deps.Store.ListSeats(ctx)
+	if err != nil {
+		return ""
+	}
+	byBackend := map[string]store.Seat{}
+	for _, s := range seats {
+		if s.Backend != "" {
+			byBackend[s.Backend] = s
+		}
+	}
+	return seatBannerFor(ctx, banners, backend, byBackend)
+}
+
+// setNoFallback records that a home may not use fallback models.
+func (e *Engine) setNoFallback(home string, blocked bool) {
+	if home == "" {
+		return
+	}
+	st := e.seatNoFallback()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if blocked {
+		st.blocked[home] = true
+	} else {
+		delete(st.blocked, home)
+	}
+}
+
+// ClearHomeNoFallback clears the fallback block of a home.
+func (e *Engine) ClearHomeNoFallback(home string) {
+	if home == "" {
+		return
+	}
+	st := e.seatNoFallback()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	delete(st.blocked, home)
+}
+
+// HomeNoFallback says whether a home may not use fallback models.
+func (e *Engine) HomeNoFallback(home string) bool {
+	v, ok := seatNoFallbackByEngine.Load(e)
+	if !ok {
+		return false
+	}
+	st := v.(*seatNoFallbackStore)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.blocked[home]
 }
 
 // SeatStage is one running seat stage, for the API and the UI.

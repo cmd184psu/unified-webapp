@@ -368,6 +368,32 @@ func TestEnsureModelClosesTheMenuWhenGivenUp(t *testing.T) {
 	}
 }
 
+// model-menu text in the scrollback above the program region is not an open menu; a menu in
+// the program region is.
+func TestModelMenuIgnoresScrollback(t *testing.T) {
+	prof := Freebuff()
+	scrollback := append(programTestFiller(3), "choose model")
+	scrollback = append(scrollback, programTestFiller(20)...)
+	old := programTestScreen(scrollback, []string{"Enter a coding task"})
+	if modelMenuOpen(prof, old) {
+		t.Fatalf("modelMenuOpen found the menu in scrollback: %q", old)
+	}
+	open := programTestScreen(scrollback, []string{
+		" choose model ",
+		" │ › DeepSeek V4.1 Flash Efficient │",
+		" ↑↓ choose model · Enter select · Esc cancel",
+		"Enter a coding task",
+	})
+	if !modelMenuOpen(prof, open) {
+		t.Fatalf("modelMenuOpen missed the open menu: %q", open)
+	}
+	// A working screen has no program region, so a menu text there is not an open menu.
+	working := programTestScreen(scrollback, []string{"choose model", "working..."})
+	if modelMenuOpen(prof, working) {
+		t.Fatalf("modelMenuOpen found a menu on a working screen: %q", working)
+	}
+}
+
 // A seat found with its menu open has it closed before the reset command is typed.
 func TestClaimSeatClosesAnOpenMenuFirst(t *testing.T) {
 	ctx := context.Background()
@@ -384,5 +410,37 @@ func TestClaimSeatClosesAnOpenMenuFirst(t *testing.T) {
 	}
 	if in := fm.Inputs()[before:]; len(in) == 0 || in[0] != "<Escape>" || !strings.HasPrefix(fm.Banner(), "Beam") {
 		t.Fatalf("inputs %v, banner %q", in, fm.Banner())
+	}
+}
+
+// tallMenu is the menu as freebuff drew it on 27 December 2026 in a terminal of 24 lines.
+const tallMenu = ` │ ⎘ Copy invite link  Learn More ↵                                 │
+ └──────────────────────────────────────────────────────────────────┘          █
+ ↑↓ choose model · Tab reasoning · Enter select · Esc cancel
+ PREMIUM · Strongest price-to-performance models
+ ┌──────────────────────────────────────────────────────────────────────────┐
+ │ › DeepSeek V4.1 Flash Fast • Balanced · Fastest · Images                 │
+ │                             3x · Recommended                             │
+ └──────────────────────────────────────────────────────────────────────────┘
+ ┌──────────────────────────────────────────────────────────────────────────┐
+ │   DeepSeek V4.1 Flash • Balanced · Steady speed · Images                 │
+ │                                    2x                                    │
+ └──────────────────────────────────────────────────────────────────────────┘
+
+ POWERFUL · Frontier models like GPT-6.1 Sol and more
+ ┌──────────────────────────────────────────────────────────────────────────┐
+ DeepSeek V4.1 Flash Fast • Balanced · ~/start/fb-3c · /model to change · Chat:
+ New chat
+ ← for history · ? for help
+`
+
+func TestModelMenuTallerThanTheProgramRegionIsOpen(t *testing.T) {
+	prof := Freebuff()
+	if !modelMenuOpen(prof, tallMenu) {
+		t.Error("the open menu is not seen")
+	}
+	closed := tallMenu + "╭───╮\n│  ▍Enter a coding task or / for commands │\n╰───╯\n"
+	if modelMenuOpen(prof, closed) {
+		t.Error("a menu above the input box is taken for an open one")
 	}
 }

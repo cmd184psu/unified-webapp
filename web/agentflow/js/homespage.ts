@@ -10,7 +10,7 @@ import { Page } from './page.js';
 import { SignInDialog } from './signin.js';
 import { ProviderAccounts, providerAccountsDeps, expectedAccounts } from './provideraccounts.js';
 import { openWorker } from './watch.js';
-import { workApi, type Home, type HomeSeat, type HomesView, type NodeCheck, type Provider, type ProviderProgram, type SeatJob } from './workapi.js';
+import { workApi, type Home, type HomeSeat, type HomeUsedUp, type HomesView, type NodeCheck, type Provider, type ProviderProgram, type SeatJob } from './workapi.js';
 
 const ROLE_WORD: Record<string, string> = { worker: 'Writing', planner: 'Planning', plan_reviewer: 'Reviewing the plan', reviewer: 'Checking', merger: 'Merging' };
 
@@ -179,6 +179,7 @@ export class SeatsPage extends Page {
     else if (home && action === 'account') return this.changeAccount(home);
     else if (home && action === 'pace') return this.setPace(home, el.getAttribute('data-fast') === 'true');
     else if (home && action === 'accept') return this.show(workApi.setAccount(home.name, home.signed_in));
+    else if (home && action === 'clear-used-up') return this.show(workApi.clearUsedUp(home.name, el.getAttribute('data-model') ?? ''));
   }
 
   /** selectTab opens a sub-tab and puts its name in the address, so a reload opens it again. */
@@ -215,6 +216,7 @@ export class SeatsPage extends Page {
       card.appendChild(h('div', { class: 'button-row' }, symbolButton('retry', 'Sign in again', 'signin', { word: 'Sign in again', data }), symbolButton('approve', 'Use this account', 'accept', { word: 'Use it anyway', data })));
     }
     if (on || !here) for (const seat of home.seats) card.appendChild(seatTile(seat, seatWord(home, seat)));
+    for (const item of home.used_up ?? []) card.appendChild(usedUpRow(home, item));
     return card;
   }
 
@@ -256,6 +258,11 @@ export class SeatsPage extends Page {
 
 function paceWord(fast: boolean): string {
   return fast ? 'Fast' : 'Efficient';
+}
+
+/** usedUpRow shows one model that a home used up and when it is back, with a Clear button (R7, R8). */
+export function usedUpRow(home: Home, item: HomeUsedUp): HTMLElement {
+  return h('div', { class: 'button-row used-up-row', attrs: { 'data-used-up-model': item.model } }, h('span', { class: 'ui-tile-note', text: `${item.model} used up until ${clock(item.until)}` }), home.state === 'off' ? null : symbolButton('retry', `Clear ${item.model}`, 'clear-used-up', { word: 'Clear', data: { home: home.name, model: item.model } }));
 }
 
 /** paceChoice shows both forms of the model a home's seats can use, and marks the one they do use. */

@@ -25,5 +25,9 @@ func ownersFiles() ([]string, error) {
 	for _, name := range personalFolders {
 		out = append(out, filepath.Join(resolved(home), name))
 	}
+	// bwrap refuses to cover a link, and closing only the link would leave the file open.
+	for i, path := range out {
+		out[i] = resolved(path)
+	}
 	return out, nil
 }

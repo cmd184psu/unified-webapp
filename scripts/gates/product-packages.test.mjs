@@ -37,6 +37,8 @@ function put(root, name, contents) {
 function fixture(makefileContents) {
   const root = mkdtempSync(path.join(tmpdir(), 'product-packages-'));
   put(root, 'Makefile', makefileContents);
+  // make check asks for the web tools' inputs, though this test never installs them.
+  for (const f of ['package.json', 'package-lock.json', 'web/botchat/package.json', 'web/botchat/package-lock.json']) put(root, f, '{}\n');
   put(root, 'go.mod', 'module fixture\n\ngo 1.20\n');
   put(root, 'cmd/app/main.go', 'package main\nfunc main() {}\n');
   put(root, 'internal/ready/ready.go', 'package ready\n');

@@ -152,6 +152,75 @@ func TestResetToIdleWaitsForTheSeatToActOnTheReset(t *testing.T) {
 	}
 }
 
+// retryShown reads only the program region at the bottom of the screen: the retry words
+// quoted in scrollback are not the program asking to retry, while the real prompt is.
+func TestRetryIgnoresScrollback(t *testing.T) {
+	prof := Freebuff()
+	scrollback := append([]string{"This session was released. Enter: retry"}, programTestFiller(20)...)
+	cases := []struct {
+		name   string
+		screen string
+		want   bool
+	}{
+		{"scrollback", programTestScreen(scrollback, []string{"Enter a coding task"}), false},
+		{"real message", programTestScreen(programTestFiller(20), []string{"This session was released. Enter: retry", "Enter a coding task"}), true},
+	}
+	for _, tc := range cases {
+		if got := retryShown(prof, tc.screen); got != tc.want {
+			t.Fatalf("%s: retryShown = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// recoverCount reads only the program region at the bottom of the screen: the recover words
+// quoted in scrollback are not the program's error, while the real message is.
+func TestRecoverIgnoresScrollback(t *testing.T) {
+	prof := Freebuff()
+	recoverLine := "Your session ended before this request started. Send your message again to start a new one."
+	scrollback := append([]string{recoverLine}, programTestFiller(20)...)
+	ignored := programTestScreen(scrollback, []string{"Enter a coding task"})
+	if got := recoverCount(prof, ignored); got != 0 {
+		t.Fatalf("recoverCount = %d for scrollback words, want 0", got)
+	}
+	real := programTestScreen(programTestFiller(20), []string{recoverLine, "Enter a coding task"})
+	if got := recoverCount(prof, real); got != 1 {
+		t.Fatalf("recoverCount = %d for the real message, want 1", got)
+	}
+}
+
+// endedCount keeps the 8-line tail and the working-screen plus atPrompt guards: a real ended
+// session is detected and the words quoted in scrollback are ignored.
+func TestEndedCountStillWorksAsBefore(t *testing.T) {
+	prof := Freebuff()
+	scrollback := append([]string{"Your free session ended, so the agent stopped here."}, programTestFiller(20)...)
+	ignored := programTestScreen(scrollback, []string{"Enter a coding task"})
+	if got := endedCount(prof, ignored); got != 0 {
+		t.Fatalf("endedCount = %d for scrollback words, want 0", got)
+	}
+	real := programTestScreen(programTestFiller(20), []string{
+		"Your free session ended, so the agent stopped here. Send a message to start a new session and continue.",
+		"Enter a coding task",
+	})
+	if got := endedCount(prof, real); got != 1 {
+		t.Fatalf("endedCount = %d for the real message, want 1", got)
+	}
+}
+
+// atPrompt keeps its current logic: a real idle prompt at the bottom is detected and idle
+// words quoted in scrollback are ignored.
+func TestAtPromptStillWorksAsBefore(t *testing.T) {
+	prof := Freebuff()
+	scrollback := append([]string{"Enter a coding task"}, programTestFiller(20)...)
+	ignored := programTestScreen(scrollback, []string{"the agent stopped here"})
+	if atPrompt(prof, ignored) {
+		t.Fatal("idle prompt words in scrollback were detected as the prompt")
+	}
+	real := programTestScreen(programTestFiller(20), []string{"Enter a coding task"})
+	if !atPrompt(prof, real) {
+		t.Fatal("a real idle prompt at the bottom was not detected")
+	}
+}
+
 // Freebuff keeps the chat on screen: "• Thinking" blocks and the words of its own replies
 // ("the working tree") stay visible after a task ends. An idle seat with that history on screen
 // was classified as working, so a new stage was refused as "seat busy" and cancelled, and since a

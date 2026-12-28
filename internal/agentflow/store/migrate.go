@@ -150,6 +150,7 @@ var migrations = []migration{
 	{99, migration99SQL},
 	{100, migration100SQL},
 	{101, migration101SQL},
+	{102, migration102SQL},
 }
 
 // migration78SQL (AF-??) adds the effort review-dry-spell column: the family

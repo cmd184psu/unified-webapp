@@ -16,12 +16,10 @@ run:
 
 # web-gen generates every git-ignored web file (idempotent). build needs it: the server embeds them.
 node_modules/.web-stamp: package.json package-lock.json $(wildcard shared/ts/package.json web/termsvc/js/package.json)
-	npm ci
-	touch $@
+	scripts/install-web-tools.sh . .web-stamp
 
 web/botchat/node_modules/.stamp: web/botchat/package.json web/botchat/package-lock.json
-	npm ci --prefix web/botchat
-	touch $@
+	scripts/install-web-tools.sh web/botchat .stamp
 
 # The JavaScript tools every web build and check needs (tsc, vite, esbuild). Installs only what is missing.
 install-web-tools: node_modules/.web-stamp web/botchat/node_modules/.stamp
@@ -70,8 +68,7 @@ clean:
 clean-local-test-db:
 	rm -f local-test/data/taskmaster/taskmaster.db local-test/data/taskmaster/taskmaster.db-wal local-test/data/taskmaster/taskmaster.db-shm
 
-web:
-	npm ci
+web: install-web-tools
 	npm run build
 
 typecheck: install-web-tools
@@ -98,8 +95,7 @@ gates:
 	node scripts/gates/import-cycles.mjs
 	node scripts/check-shared-barrel.mjs
 
-test-web:
-	npm ci
+test-web: install-web-tools
 	npm run typecheck
 	npm run test:web
 

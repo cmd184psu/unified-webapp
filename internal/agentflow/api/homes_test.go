@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,7 +17,14 @@ import (
 // homesFlow is a service with two homes of two seats each; only home-1 has a sign-in.
 func homesFlow(t *testing.T) *flow {
 	t.Helper()
-	f := newFlow(t, envOpt{widthZero: true})
+	return homesFlowWith(t, envOpt{})
+}
+
+// homesFlowWith is homesFlow with engine options.
+func homesFlowWith(t *testing.T, opt envOpt) *flow {
+	t.Helper()
+	opt.widthZero = true
+	f := newFlow(t, opt)
 	root := t.TempDir()
 	ctx := context.Background()
 	st := f.st
@@ -441,7 +449,7 @@ func TestGrokRestReachesPeersWithoutAPageLoad(t *testing.T) {
 
 func TestGrokUsedUpGetsNothing(t *testing.T) {
 	f, _ := grokHomesFlow(t)
-	until := time.Now().Add(150 * time.Millisecond).Truncate(time.Millisecond)
+	until := time.Now().Add(3 * time.Second).Truncate(time.Millisecond)
 	if err := f.api.RestGrokHome(context.Background(), "home-1", store.RestUsedUp, until); err != nil {
 		t.Fatal(err)
 	}
@@ -470,6 +478,117 @@ func TestGrokUsedUpGetsNothing(t *testing.T) {
 			t.Errorf("seat %s still waits until %d after home-1 is back", seat.Callsign, seat.Until)
 		}
 	}
+}
+
+// noFallbackSeats is a seat control whose home has no known free fallback model.
+type noFallbackSeats struct{ *recordingSeatControl }
+
+func (*noFallbackSeats) HomeFallbackModels(context.Context, string) ([]string, bool) {
+	return nil, true
+}
+
+// noteHomeUsedUp records that a home is used up on a model until a time.
+func noteHomeUsedUp(t *testing.T, st *store.Store, home, model string, until time.Time) {
+	t.Helper()
+	if err := st.NoteHomeUsedUp(context.Background(), home, model, until.UnixMilli(), store.RefusalHours, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestLimitHomesAPIUsedUp checks the used-up list of a home and when the whole home rests.
+func TestLimitHomesAPIUsedUp(t *testing.T) {
+	f := homesFlow(t)
+	now := time.Now().Truncate(time.Millisecond)
+	deepseekUntil := now.Add(time.Hour)
+	beamUntil := now.Add(2 * time.Hour)
+	noteHomeUsedUp(t, f.st, "home-1", "DeepSeek", deepseekUntil)
+	noteHomeUsedUp(t, f.st, "home-1", "Beam 1.0", beamUntil)
+	h := decode[HomesView](t, f.ok("GET", "/api/homes", nil, http.StatusOK)).Homes[0]
+	if h.State != HomeReady {
+		t.Errorf("partial used-up home state = %q, want %q", h.State, HomeReady)
+	}
+	wantPartial := []HomeUsedUpItem{{Model: "DeepSeek", Until: deepseekUntil.UnixMilli()}, {Model: "Beam 1.0", Until: beamUntil.UnixMilli()}}
+	if !slices.Equal(h.UsedUp, wantPartial) {
+		t.Errorf("partial used_up = %+v, want %+v", h.UsedUp, wantPartial)
+	}
+
+	solarUntil := now.Add(3 * time.Hour)
+	noteHomeUsedUp(t, f.st, "home-1", "Solar Pro 4", solarUntil)
+	h = decode[HomesView](t, f.ok("GET", "/api/homes", nil, http.StatusOK)).Homes[0]
+	if h.State != HomeReady {
+		t.Errorf("all used-up home with fallback available state = %q, want %q", h.State, HomeReady)
+	}
+	wantAll := []HomeUsedUpItem{
+		{Model: "DeepSeek", Until: deepseekUntil.UnixMilli()},
+		{Model: "Beam 1.0", Until: beamUntil.UnixMilli()},
+		{Model: "Solar Pro 4", Until: solarUntil.UnixMilli()},
+	}
+	if !slices.Equal(h.UsedUp, wantAll) {
+		t.Errorf("all used_up = %+v, want %+v", h.UsedUp, wantAll)
+	}
+
+	f2 := homesFlowWith(t, envOpt{seats: &noFallbackSeats{recordingSeatControl: &recordingSeatControl{}}})
+	now2 := time.Now().Truncate(time.Millisecond)
+	earliest := now2.Add(time.Hour)
+	noteHomeUsedUp(t, f2.st, "home-1", "Beam 1.0", now2.Add(2*time.Hour))
+	noteHomeUsedUp(t, f2.st, "home-1", "Solar Pro 4", now2.Add(3*time.Hour))
+	noteHomeUsedUp(t, f2.st, "home-1", "DeepSeek", earliest)
+	if err := f2.eng.DispatchOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !f2.eng.HomeNoFallback("home-1") {
+		t.Fatal("engine did not block fallback for home-1")
+	}
+	h2 := decode[HomesView](t, f2.ok("GET", "/api/homes", nil, http.StatusOK)).Homes[0]
+	if h2.State != HomeResting || h2.Until != earliest.UnixMilli() {
+		t.Errorf("all used-up home with no fallback = state %q until %d, want %q until %d", h2.State, h2.Until, HomeResting, earliest.UnixMilli())
+	}
+	if len(h2.UsedUp) != 3 {
+		t.Errorf("used_up = %+v, want three models", h2.UsedUp)
+	}
+}
+
+// TestLimitClearUsedUpAPI checks that clearing one model at once returns the home's seats to it.
+func TestLimitClearUsedUpAPI(t *testing.T) {
+	f := homesFlow(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Millisecond)
+	noteHomeUsedUp(t, f.st, "home-1", "DeepSeek", now.Add(time.Hour))
+	noteHomeUsedUp(t, f.st, "home-1", "Beam 1.0", now.Add(2*time.Hour))
+	noteHomeUsedUp(t, f.st, "home-1", "Solar Pro 4", now.Add(3*time.Hour))
+	for _, backend := range []string{"b-fb-1a", "b-fb-1b"} {
+		if err := f.st.SetSeatLastModel(ctx, backend, "DeepSeek"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	view := decode[HomesView](t, f.ok("POST", "/api/homes/home-1/used-up/clear", map[string]string{"model": "DeepSeek"}, http.StatusOK))
+	h := view.Homes[0]
+	if len(h.UsedUp) != 2 {
+		t.Fatalf("used_up after clear = %+v, want two models", h.UsedUp)
+	}
+	for _, item := range h.UsedUp {
+		if item.Model == "DeepSeek" {
+			t.Errorf("used_up still lists the cleared model: %+v", h.UsedUp)
+		}
+	}
+	active, err := f.st.ActiveHomeUsedUp(ctx, "home-1", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(active) != 2 {
+		t.Errorf("active used_up = %+v, want two models", active)
+	}
+	for _, backend := range []string{"b-fb-1a", "b-fb-1b"} {
+		state, err := f.st.GetSeatModelState(ctx, backend)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !state.Reclaim {
+			t.Errorf("seat %s reclaim = false, want true", backend)
+		}
+	}
+	f.ok("POST", "/api/homes/home-1/used-up/clear", map[string]string{"model": "   "}, http.StatusBadRequest)
+	f.ok("POST", "/api/homes/home-9/used-up/clear", map[string]string{"model": "Beam 1.0"}, http.StatusNotFound)
 }
 
 // An account with too few hours for the fast model may have enough for the one that costs less.
