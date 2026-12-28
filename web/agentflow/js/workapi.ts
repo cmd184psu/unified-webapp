@@ -458,7 +458,7 @@ export const workApi = {
   },
   /** clearUsedUp puts a used-up model of a home back to work at once (R8). */
   clearUsedUp(name: string, model: string): Promise<HomesView> {
-    return Promise.resolve({ homes: [], terminals: [], checks: [] });
+    return apiFetch(`/api/homes/${encodeURIComponent(name)}/used-up/clear`, { method: 'POST', body: { model } });
   },
   /** signIn starts a sign-in on a seat of the home, or with poll asks how the one that is going stands. */
   signIn(seat: string, poll: boolean): Promise<SignIn> {
