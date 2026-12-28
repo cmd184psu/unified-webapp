@@ -661,7 +661,10 @@ func (e *Engine) prepareTask(ctx context.Context, proj store.Project, att model.
 	}
 	name, tname := effortName(p.Effort), taskName(task)
 	if _, err := g.ReuseWorktree(ctx, proj.RepoPath, proj.Slug, name, tname); err == nil {
-		return e.catchUp(ctx, p)
+		if err := e.catchUp(ctx, p); err != nil {
+			return err
+		}
+		return e.bringInRelease(ctx, proj, p.Effort, task, att.Worktree)
 	}
 	start, err := e.acceptedCommit(ctx, proj.RepoPath, from.branch)
 	if err != nil {
@@ -674,7 +677,10 @@ func (e *Engine) prepareTask(ctx context.Context, proj store.Project, att model.
 	if wt.Path != att.Worktree {
 		return fmt.Errorf("worktree %s does not match the attempt's %s", wt.Path, att.Worktree)
 	}
-	return e.writeBaseCommit(task.ID, start)
+	if err := e.writeBaseCommit(task.ID, start); err != nil {
+		return err
+	}
+	return e.bringInRelease(ctx, proj, p.Effort, task, wt.Path)
 }
 
 // ensureIntegration creates the effort's integration branch at the project's

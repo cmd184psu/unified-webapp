@@ -121,6 +121,32 @@ func releaseExit(err error, code int) bool {
 	return errors.As(err, &ee) && ee.ExitCode() == code
 }
 
+// ReleaseConflictError says which files the release branch and the build changed differently, and the commit of the
+// release branch that was tried.
+type ReleaseConflictError struct {
+	Base  string
+	Files []string
+}
+
+func (e *ReleaseConflictError) Error() string {
+	return "gitsvc: the release branch conflicts in " + strings.Join(e.Files, ", ")
+}
+
+func (e *ReleaseConflictError) Is(target error) bool { return target == ErrReleaseConflict }
+
+// releaseConflict reads the files from what merge-tree printed: the tree first, then each file in conflict.
+func releaseConflict(base string, err error) error {
+	var ge *GitError
+	if !errors.As(err, &ge) {
+		return ErrReleaseConflict
+	}
+	out := splitPaths(ge.Stdout)
+	if len(out) < 2 {
+		return ErrReleaseConflict
+	}
+	return &ReleaseConflictError{Base: base, Files: out[1:]}
+}
+
 // releaseCommit uses the repository's object database but none of its config,
 // attributes overrides, replacement refs, merge drivers, hooks or signing settings.
 func (s *Service) releaseCommit(ctx context.Context, repo, branch, source string, c ReleaseCandidate) (string, error) {
@@ -150,13 +176,14 @@ func (s *Service) releaseCommit(ctx context.Context, repo, branch, source string
 	} else if !releaseExit(err, 1) {
 		return "", err
 	}
-	tree, err := run("merge-tree", "--write-tree", "--no-messages", c.Base, c.Source)
+	out, err := run("merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", c.Base, c.Source)
 	if releaseExit(err, 1) {
-		return "", ErrReleaseConflict
+		return "", releaseConflict(c.Base, err)
 	}
 	if err != nil {
 		return "", err
 	}
+	tree := strings.TrimRight(out, "\x00")
 	if !peerObjectID(tree) {
 		return "", errors.New("gitsvc: invalid release merge tree")
 	}

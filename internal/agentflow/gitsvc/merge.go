@@ -169,6 +169,10 @@ func (s *Service) mergeCommit(ctx context.Context, repo, integrationWT, integrat
 	// Dropped-line guard: a merge that removes target lines the task did not
 	// remove is refused and the integration branch is restored. Artifact paths
 	// are generated, not merged textually, so they are skipped.
+	// Work that already holds the whole target cannot drop anything of it by merging.
+	if base == strings.TrimSpace(preHead) {
+		taskChanged = nil
+	}
 	for _, file := range taskChanged {
 		if isArtifact[file] {
 			continue

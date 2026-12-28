@@ -95,6 +95,11 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 	if err != nil {
 		return StageResult{}, err
 	}
+	if release, err := e.releaseToBringIn(ctx, c.eff.ID, c.task.Key); err != nil {
+		return StageResult{}, err
+	} else if release != "" {
+		rep.Warnings = withoutScopeWarnings(rep.Warnings)
+	}
 	rep.Warnings = append(rep.Warnings, leftOutWarnings(leftOut)...)
 	if c.task.IsResearch() {
 		if rep.Pass {

@@ -16,8 +16,12 @@ import (
 // in progress with markers for the model to resolve by editing files only; the engine completes the merge
 // on the next verify once no marker remains. It returns a stage result only when the stage ends here.
 func (e *Engine) refreshBase(ctx context.Context, c *chain, st model.Stage, p StagePayload, admin string) (*StageResult, error) {
+	release, err := e.releaseToBringIn(ctx, c.eff.ID, c.task.Key)
+	if err != nil {
+		return nil, err
+	}
 	tip := e.newerTip(ctx, c, p.Effort)
-	if tip == "" {
+	if tip == "" && (release == "" || !mergeInProgress(admin)) {
 		return nil, nil
 	}
 	if c.task.ClosesCluster() { // nobody writes in its copy, so no clash is left there to solve
@@ -27,7 +31,6 @@ func (e *Engine) refreshBase(ctx context.Context, c *chain, st model.Stage, p St
 		return nil, e.recordTree(ctx, p.Project, st)
 	}
 	var res *StageResult
-	var err error
 	if mergeInProgress(admin) {
 		res, err = e.finishEarlierRefresh(ctx, c, admin)
 	} else {

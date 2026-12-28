@@ -188,6 +188,9 @@ func (e *Engine) sizeOutlierFigure(ctx context.Context, task model.Task) string 
 	if err != nil {
 		return ""
 	}
+	if release, err := e.releaseToBringIn(ctx, ef.ID, task.Key); err != nil || release != "" {
+		return "" // seen from the release branch it holds the whole build
+	}
 	middle := e.middleSize(ctx, p.Slug, ef.ID, tasks, atts)
 	lines := e.taskAddedDiffLines(ctx, p.Slug, ef.ID, task, newestAttempt(atts[task.ID]))
 	if !isOutlier(lines, middle) {

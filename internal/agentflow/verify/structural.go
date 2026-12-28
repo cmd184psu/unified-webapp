@@ -64,6 +64,9 @@ type Input struct {
 	LintMode string
 }
 
+// OutsideFiles begins the warning about a file that the task does not name.
+const OutsideFiles = "changed file outside files_touched: "
+
 // Structural runs the in-process checks over the worktree diff. It returns an
 // error only when git itself cannot report the changed files; check failures
 // are carried in the report.
@@ -137,7 +140,7 @@ func Structural(ctx context.Context, in Input) (VerifyReport, error) {
 	}
 	for _, f := range outOfScope(files, in.FilesTouched, false) {
 		if !taken[f] {
-			rep.Warnings = append(rep.Warnings, "changed file outside files_touched: "+f)
+			rep.Warnings = append(rep.Warnings, OutsideFiles+f)
 		}
 	}
 	rep.Checks = append(rep.Checks, scope)

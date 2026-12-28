@@ -39,6 +39,7 @@ var (
 type GitError struct {
 	Args   []string
 	Stderr string
+	Stdout string // what git printed before it failed: merge-tree names the files in conflict there
 	Err    error
 }
 
@@ -226,7 +227,7 @@ func (s *Service) exec(ctx context.Context, cfg, env []string, dir string, pre [
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		return "", &GitError{Args: append(append([]string{}, pre...), args...), Stderr: errb.String(), Err: err}
+		return "", &GitError{Args: append(append([]string{}, pre...), args...), Stderr: errb.String(), Stdout: out.String(), Err: err}
 	}
 	return strings.TrimRight(out.String(), "\n"), nil
 }

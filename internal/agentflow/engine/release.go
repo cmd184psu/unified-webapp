@@ -312,7 +312,7 @@ func (e *Engine) completeRelease(ctx context.Context, p store.Project, ef model.
 	plan.Candidate, err = g.PrepareRelease(ctx, p.RepoPath, plan.Branch, plan.SourceBranch)
 	switch {
 	case errors.Is(err, gitsvc.ErrReleaseConflict):
-		return block("The effort conflicts with the current release branch. Reconcile the two branches before release.")
+		return e.settleReleaseConflict(ctx, ef, plan, err)
 	case err != nil:
 		return block("Could not prepare a release candidate: " + clip(err.Error(), 400))
 	}

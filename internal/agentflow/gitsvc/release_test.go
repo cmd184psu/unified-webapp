@@ -136,7 +136,7 @@ func TestReleaseConflictAndConfiguredDriver(t *testing.T) {
 	// A configured external merge driver must never run against the checkout.
 	marker := filepath.Join(t.TempDir(), "driver-ran")
 	tgit(t, repo, "config", "merge.local-driver.driver", "touch "+marker)
-	if _, err := s.PrepareRelease(bg, repo, target, source); !errors.Is(err, ErrReleaseConflict) {
+	if _, err := s.PrepareRelease(bg, repo, target, source); !errors.Is(err, ErrReleaseConflict) || !namesFiles(err) {
 		t.Fatalf("expected conflict, got %v", err)
 	}
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
@@ -373,4 +373,10 @@ func TestReleaseReservationPreservesUnexpectedFiles(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(wt, "operator-note")); err != nil || string(b) != "keep" {
 		t.Fatalf("data changed: %q %v", b, err)
 	}
+}
+
+// namesFiles says whether a release conflict tells which files clash and against which commit.
+func namesFiles(err error) bool {
+	var c *ReleaseConflictError
+	return errors.As(err, &c) && len(c.Files) > 0 && peerObjectID(c.Base)
 }

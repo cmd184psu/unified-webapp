@@ -81,6 +81,9 @@ func (e *Engine) retryClean(ctx context.Context, task int64) error {
 		if err := e.abortStaleBaseRefresh(ctx, proj, t.ID, wt, start); err != nil {
 			return e.needsRepair(ctx, task, "the task worktree's stale base-refresh merge could not be ended: "+err.Error())
 		}
+		if err := e.dropReleaseMerge(ctx, proj, ef.ID, t, wt); err != nil {
+			return e.needsRepair(ctx, task, "the merge in the task worktree could not be ended: "+err.Error())
+		}
 		if reason := e.taskWorktreeIssue(ctx, proj, wt); reason != "" {
 			return e.needsRepair(ctx, task, reason)
 		}
