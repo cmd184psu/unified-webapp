@@ -1146,7 +1146,7 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 		prof, _ := a.profile(ctx, st.Profile)
 		blockedNow := ""
 		if screen, err := m.Capture(ctx, name, 200); err == nil {
-			screenState := ProgramState(prof, screen)
+			screenState := ReadScreenState(prof, screen)
 			// Report the seat's screen state on every poll.
 			noResult := true
 			if _, err := os.Stat(filepath.Join(home, ResultFile)); err == nil {
@@ -1167,7 +1167,7 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 				req.OnEvent(runner.Event{Type: "seat.state", Text: text})
 			}
 			// A refused screen cancels this stage, records the rest, and re-picks.
-			if screenState == ScreenStateRefused {
+			if ProgramState(prof, screen) == ScreenStateRefused {
 				strike := RefusedStrike(screen)
 				if strike <= 0 {
 					strike = 1

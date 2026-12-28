@@ -272,6 +272,40 @@ func TestQuietLinesLetASpinnerGoSilent(t *testing.T) {
 	}
 }
 
+// State reporting: an interactive seat showing a working sign reports "working for N minutes".
+func TestInteractiveSeatReportsWorkingState(t *testing.T) {
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	a := fakeSeat(t, fm, "spinner", nil)
+	base := a.Profiles
+	a.Profiles = func(ctx context.Context) map[string]Profile {
+		ps := base(ctx)
+		p := ps["fake"]
+		p.ScreenTexts = map[ScreenState][]string{ScreenStateWorking: {"working"}}
+		ps["fake"] = p
+		return ps
+	}
+	events := &eventList{}
+	req := seatReq(t, "worker")
+	req.OnEvent = func(e runner.Event) {
+		if e.Type == "seat.state" {
+			events.add(e.Text)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := runAsync(a, ctx, req)
+	waitFor(t, "the working-for state event", func() bool {
+		for _, e := range events.snapshot() {
+			if strings.HasPrefix(e, "working for ") && strings.HasSuffix(e, " minutes") {
+				return true
+			}
+		}
+		return false
+	})
+	cancel()
+	get(t, ch)
+}
+
 func TestStillViewDropsOnlyQuietLines(t *testing.T) {
 	p := Profile{QuietLines: []string{`elapsed [0-9:]+`, "("}} // a bad pattern is skipped
 	got := stillView(p, "hello\n⠋ elapsed 0:12\nworld")
