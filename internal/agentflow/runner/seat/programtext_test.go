@@ -2,6 +2,7 @@ package seat
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -122,6 +123,41 @@ func programTestDefaultSize(t *testing.T, prof Profile) {
 	below := programTestScreen(programTestFiller(20), []string{"This session was released", "Enter a coding task"})
 	if got, want := ProgramRegion(prof, below, 0), lastLines(below, programMessageLines); got != want {
 		t.Fatalf("default region %q, want the last %d lines %q", got, programMessageLines, want)
+	}
+}
+
+func TestProgramMatchesDeadTextNeedsProgramRegion(t *testing.T) {
+	prof := Freebuff()
+	dead := regexp.MustCompile(`(?i)session.*(ended|expired|dead)|free session|disconnected`)
+
+	// Agent output with the words on a working screen is not the program's message.
+	working := programTestScreen(programTestFiller(5), []string{
+		"agent output: free session ended",
+		"working...",
+		"Enter a coding task",
+	})
+	if ProgramMatches(prof, working, dead) {
+		t.Fatal("working screen: dead text in agent output was detected")
+	}
+
+	// The words in scrollback, above the idle prompt, are not the program's message.
+	scrollback := append([]string{"Your free session ended, so the agent stopped here."}, programTestFiller(20)...)
+	old := programTestScreen(scrollback, []string{"Enter a coding task"})
+	if ProgramMatches(prof, old, dead) {
+		t.Fatal("scrollback: dead text was detected")
+	}
+
+	// The real message at the idle prompt is detected.
+	real := programTestScreen(programTestFiller(20), []string{
+		"Your free session ended, so the agent stopped here. Send a message to start a new session and continue.",
+		"Enter a coding task",
+	})
+	if !ProgramMatches(prof, real, dead) {
+		t.Fatal("idle prompt: the program's own dead message was not detected")
+	}
+
+	if ProgramMatches(prof, real, nil) {
+		t.Fatal("nil regex matched")
 	}
 }
 

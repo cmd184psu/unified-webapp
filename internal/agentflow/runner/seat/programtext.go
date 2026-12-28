@@ -1,6 +1,9 @@
 package seat
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // programMessageLines is the default size of the program region: the last non-empty lines of the
 // screen, where the program puts its own prompt, status or message box.
@@ -37,4 +40,17 @@ func ProgramSays(prof Profile, screen string, lines int, texts []string) bool {
 		}
 	}
 	return false
+}
+
+// ProgramMatches reports whether re matches the program region of screen. It returns false while
+// the program region is empty, so a working screen never matches.
+func ProgramMatches(prof Profile, screen string, re *regexp.Regexp) bool {
+	if re == nil {
+		return false
+	}
+	region := ProgramRegion(prof, screen, programMessageLines)
+	if region == "" {
+		return false
+	}
+	return re.MatchString(region)
 }
