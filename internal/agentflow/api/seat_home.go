@@ -51,7 +51,6 @@ func (m *SeatManager) seatHomeCreateGrokSeat(ctx context.Context, node, home, ca
 		Node:         node,
 		Provider:     "grok",
 		Command:      []string{"grok"},
-		Workdir:      m.QueueDir,
 		Backend:      "b-" + callsign,
 		Profile:      callsign,
 		DesiredState: "running",
@@ -71,7 +70,7 @@ func (m *SeatManager) createHome(ctx context.Context, home string, callsigns []s
 		if err := m.saveHomeProfile(ctx, home, callsign); err != nil {
 			return err
 		}
-		seat := store.Seat{Callsign: callsign, Provider: "freebuff", Workdir: m.QueueDir, DesiredState: "running"}
+		seat := store.Seat{Callsign: callsign, Provider: "freebuff", DesiredState: "running"}
 		if _, err := m.Create(ctx, "local", seat); err != nil {
 			return err
 		}

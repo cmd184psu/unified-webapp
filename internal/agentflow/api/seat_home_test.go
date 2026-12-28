@@ -105,6 +105,7 @@ func TestSeatAccountSharedHomeReportsSameEmail(t *testing.T) {
 // A stage on a Grok backend is queued into the seat's own callsign session, the session the
 // Seats page watches; agentflow starts no session of its own for it.
 func TestAGrokSeatStageIsQueuedIntoItsCallsignSession(t *testing.T) {
+	withoutGrok(t)
 	sm, fake := seatHomeTestManager(t, "")
 	sm.QueueDir = t.TempDir()
 	ctx := context.Background()
@@ -114,6 +115,9 @@ func TestAGrokSeatStageIsQueuedIntoItsCallsignSession(t *testing.T) {
 	prof := sm.profileFor(ctx, "grok-home-1-a")
 	if prof.TmuxSession != "grok-home-1-a" || prof.Home != "home-1" {
 		t.Fatalf("profile tmux_session = %q home = %q, want the callsign grok-home-1-a and home-1", prof.TmuxSession, prof.Home)
+	}
+	if s, err := sm.Store.GetSeat(ctx, "grok-home-1-a"); err != nil || s.Workdir != "/" {
+		t.Fatalf("seat = %+v, %v; want / as its folder, which stands for one of its own", s, err)
 	}
 	if want := filepath.Join(sm.QueueDir, "grok-home-1-a.md"); prof.QueueFile != want {
 		t.Fatalf("profile queue_file = %q, want %q", prof.QueueFile, want)

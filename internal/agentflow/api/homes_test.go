@@ -213,9 +213,16 @@ func grokHome(t *testing.T, view HomesView, name string) Home {
 	return Home{}
 }
 
+// withoutGrok hides the computer's own grok, which a new Grok seat would start.
+func withoutGrok(t *testing.T) {
+	t.Helper()
+	t.Setenv("PATH", "/usr/bin:/bin")
+}
+
 // grokHomesFlow is a service with the four Grok homes of two seats each, all signed in. It returns the homes root.
 func grokHomesFlow(t *testing.T) (*flow, string) {
 	t.Helper()
+	withoutGrok(t)
 	f := newFlow(t, envOpt{widthZero: true})
 	root := t.TempDir()
 	ctx := context.Background()
@@ -236,6 +243,7 @@ func grokHomesFlow(t *testing.T) (*flow, string) {
 // grokClusterNode is a cluster node with its four Grok homes, all signed in.
 func grokClusterNode(t *testing.T, name, rank string) *clusterNode {
 	t.Helper()
+	withoutGrok(t)
 	n := newClusterNode(t, name, rank)
 	signInGrokHomes(t, n.dataDir)
 	if err := n.api.ProvisionGrokHomes(n.t.Context(), "local"); err != nil {
