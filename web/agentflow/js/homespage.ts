@@ -14,9 +14,71 @@ import { workApi, type Home, type HomeSeat, type HomesView, type NodeCheck, type
 
 const ROLE_WORD: Record<string, string> = { worker: 'Writing', planner: 'Planning', plan_reviewer: 'Reviewing the plan', reviewer: 'Checking', merger: 'Merging' };
 
+/** SeatTab is the provider sub-tab of the Seats page; the open one is kept in the URL as ?tab=<id>. */
+export type SeatTab = 'freebuff' | 'grok' | 'codex' | 'api';
+
+/** seatTabs lists the Seats page sub-tabs in order, with the words their buttons show. */
+export const seatTabs: Array<{ id: SeatTab; label: string }> = [
+  { id: 'freebuff', label: 'Freebuff' },
+  { id: 'grok', label: 'Grok' },
+  { id: 'codex', label: 'Codex' },
+  { id: 'api', label: 'API providers' },
+];
+
+/** seatTabQuery is the query parameter that names the open Seats sub-tab. */
+export const seatTabQuery = 'tab';
+
+/** seatComputerAttr marks a Grok home group on the Grok sub-tab, with the computer (Home.node) as its value. */
+export const seatComputerAttr = 'data-computer';
+
+// The tab bar is a .tab-bar element with role="tablist"; each tab is a button with class "tab-btn" (and
+// "active" when open), role="tab", data-tab=<id>, data-do="tab" and aria-selected. The Grok tab groups its
+// homes by computer in sections marked with seatComputerAttr and shows no Fast/Efficient pace choice.
+
+/** The name a Grok home's computer gets when neither the home nor the page says which one it is. */
+const THIS_COMPUTER = 'this computer';
+
+/** seatTabFromSearch reads the open sub-tab from a query string; a name it does not know is Freebuff. */
+export function seatTabFromSearch(search: string): SeatTab {
+  const wanted = new URLSearchParams(search).get(seatTabQuery) ?? '';
+  for (const tab of seatTabs) if (tab.id === wanted) return tab.id;
+  return 'freebuff';
+}
+
+/** seatTabAddress is the address of a sub-tab: this page, with ?tab=<id>, and the page route kept. */
+function seatTabAddress(tab: SeatTab): string {
+  const { pathname, hash } = window.location;
+  return `${pathname}?${seatTabQuery}=${tab}${hash}`;
+}
+
+/** keepSeatTab puts the open sub-tab in the address, so a reload opens it and a link can name it. */
+function keepSeatTab(tab: SeatTab): void {
+  if (typeof window === 'undefined' || typeof window.history?.replaceState !== 'function') return;
+  window.history.replaceState(null, '', seatTabAddress(tab));
+}
+
+/** homesOfTab is the homes a sub-tab shows: those of its provider, Freebuff taking the homes that name none. */
+function homesOfTab(homes: Home[], tab: SeatTab): Home[] {
+  const out: Home[] = [];
+  for (const home of homes) if (tab !== 'api' && (home.provider || 'freebuff') === tab) out.push(home);
+  return out;
+}
+
+/** seatTabBar is the row of sub-tabs, with the open one marked. */
+function seatTabBar(open: SeatTab): HTMLElement {
+  const bar = h('div', { class: 'tab-bar', attrs: { role: 'tablist' } });
+  for (const tab of seatTabs) {
+    const isOpen = tab.id === open;
+    bar.appendChild(h('button', { class: isOpen ? 'tab-btn active' : 'tab-btn', text: tab.label,
+      attrs: { type: 'button', role: 'tab', 'data-tab': tab.id, 'data-do': 'tab', 'aria-selected': String(isOpen) } }));
+  }
+  return bar;
+}
+
 export class SeatsPage extends Page {
   private view: HomesView = { homes: [], terminals: [], checks: [] };
   private providerAccounts: ProviderAccounts | null = null;
+  private tab: SeatTab = seatTabFromSearch(typeof window === 'undefined' ? '' : window.location.search);
 
   dispose(): void {
     this.providerAccounts?.dispose();
@@ -34,16 +96,64 @@ export class SeatsPage extends Page {
     }
     this.providerAccounts.setExpected(expectedAccounts(this.view.homes));
     const { homes, terminals, checks, providers = [] } = this.view;
-    const columns = h('div', { class: 'ui-columns homes' });
-    for (const home of homes) columns.appendChild(this.homeCard(home));
-    for (const provider of providers) columns.appendChild(providerCard(provider));
     replace(host, pageHead('Seats', symbolButton('edit', 'The lines AF starts a job with', 'lines', { word: 'Opening lines' })),
-      statusOf(homes, providers), columns, this.providerAccounts.element, checks.length > 0 ? checksNow(checks) : null, terminals.length > 0 ? ownTerminals(terminals) : null);
+      statusOf(homes, providers), seatTabBar(this.tab), this.tabContent(), this.providerAccounts.element,
+      checks.length > 0 ? checksNow(checks) : null, terminals.length > 0 ? ownTerminals(terminals) : null);
+  }
+
+  /** tabContent is what the open sub-tab shows: its homes, or its provider cards. */
+  private tabContent(): HTMLElement {
+    if (this.tab === 'grok') return this.grokComputers();
+    const columns = h('div', { class: 'ui-columns homes' });
+    for (const home of homesOfTab(this.view.homes, this.tab)) columns.appendChild(this.homeCard(home, true));
+    if (this.tab === 'api') for (const provider of this.view.providers ?? []) columns.appendChild(providerCard(provider));
+    return columns;
+  }
+
+  /** grokComputers shows the Grok homes of each computer in the Freebuff cards, under the computer's name. */
+  private grokComputers(): HTMLElement {
+    const homes = homesOfTab(this.view.homes, 'grok');
+    const wrap = h('div', { class: 'homes' });
+    for (const computer of this.computersOf(homes)) {
+      const columns = h('div', { class: 'ui-columns homes' });
+      for (const home of homes) if (this.computerOf(home) === computer) columns.appendChild(this.homeCard(home, false));
+      wrap.appendChild(h('section', { class: 'idle-projects', attrs: { [seatComputerAttr]: computer } },
+        h('h3', { class: 'ui-column-title', text: computer }), columns));
+    }
+    return wrap;
+  }
+
+  /** computersOf names each computer once, in the order its first home comes. */
+  private computersOf(homes: Home[]): string[] {
+    const names: string[] = [];
+    for (const home of homes) {
+      const computer = this.computerOf(home);
+      if (!names.includes(computer)) names.push(computer);
+    }
+    return names;
+  }
+
+  /** computerOf names the computer a Grok home belongs to: its node, or this one when it names none. */
+  private computerOf(home: Home): string {
+    return home.node || this.localNode() || THIS_COMPUTER;
+  }
+
+  /** localNode is this computer, which the view names first. */
+  private localNode(): string {
+    return this.view.nodes?.[0] ?? '';
+  }
+
+  /** maySwitch says whether the page may switch a home off: a Grok home only on this computer. */
+  private maySwitch(home: Home): boolean {
+    if (home.provider !== 'grok') return true;
+    if (home.node !== undefined) return home.node === this.localNode();
+    return this.localNode() !== '';
   }
 
   protected press(action: string, el: HTMLElement): void | Promise<void> {
     const home = this.homeNamed(el.getAttribute('data-home') ?? '');
-    if (action === 'lines') void new OpeningLines().open();
+    if (action === 'tab') this.selectTab(el.getAttribute('data-tab'));
+    else if (action === 'lines') void new OpeningLines().open();
     else if (action === 'watch' || action === 'output') openWorker(el);
     else if (home && action === 'signin') this.signIn(home);
     else if (home && action === 'account') return this.changeAccount(home);
@@ -51,21 +161,32 @@ export class SeatsPage extends Page {
     else if (home && action === 'accept') return this.show(workApi.setAccount(home.name, home.signed_in));
   }
 
+  /** selectTab opens a sub-tab and puts its name in the address, so a reload opens it again. */
+  private selectTab(id: string | null): void {
+    const tab = seatTabs.find((t) => t.id === id);
+    if (!tab || tab.id === this.tab) return;
+    this.tab = tab.id;
+    keepSeatTab(tab.id);
+    this.redraw();
+  }
+
   private homeNamed(name: string): Home | undefined {
     for (const home of this.view.homes) if (home.name === name) return home;
     return undefined;
   }
 
-  private homeCard(home: Home): HTMLElement {
+  /** homeCard shows a home and its seats; pace is false where the provider has no Fast/Efficient choice. */
+  private homeCard(home: Home, pace: boolean): HTMLElement {
     const data = { home: home.name };
     const here = home.state !== 'away' && home.state !== 'leaving';
     const change = symbolButton('edit', 'Change the account', 'account', { data });
     const on = here && home.state !== 'off';
-    const toggle = here ? createToggle({ checked: on, label: on ? 'On' : 'Off', onChange: this.flip.bind(this, home) }) : null;
+    const switching = here && this.maySwitch(home);
+    const toggle = switching ? createToggle({ checked: on, label: on ? 'On' : 'Off', onChange: this.flip.bind(this, home) }) : null;
     const card = h('section', { class: 'ui-card home-card', attrs: { 'data-home-card': home.name } },
       h('div', { class: 'home-head' }, h('h3', { text: home.title }), toggle),
       h('div', { class: 'home-account' }, h('span', { text: home.account || 'No account yet', attrs: { title: home.account } }), here ? change : null),
-      home.state === 'off' ? null : paceChoice(home));
+      !pace || home.state === 'off' ? null : paceChoice(home));
     if (home.strikes) card.appendChild(h('span', { class: 'strikes', text: counted(home.strikes, 'strike') }));
     const note = homeNote(home);
     if (note) card.appendChild(h('p', { class: 'ui-tile-note', text: note }));
