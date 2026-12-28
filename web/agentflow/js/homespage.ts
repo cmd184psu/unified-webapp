@@ -14,6 +14,27 @@ import { workApi, type Home, type HomeSeat, type HomesView, type NodeCheck, type
 
 const ROLE_WORD: Record<string, string> = { worker: 'Writing', planner: 'Planning', plan_reviewer: 'Reviewing the plan', reviewer: 'Checking', merger: 'Merging' };
 
+/** SeatTab is the provider sub-tab of the Seats page; the open one is kept in the URL as ?tab=<id>. */
+export type SeatTab = 'freebuff' | 'grok' | 'codex' | 'api';
+
+/** seatTabs lists the Seats page sub-tabs in order, with the words their buttons show. */
+export const seatTabs: Array<{ id: SeatTab; label: string }> = [
+  { id: 'freebuff', label: 'Freebuff' },
+  { id: 'grok', label: 'Grok' },
+  { id: 'codex', label: 'Codex' },
+  { id: 'api', label: 'API providers' },
+];
+
+/** seatTabQuery is the query parameter that names the open Seats sub-tab. */
+export const seatTabQuery = 'tab';
+
+/** seatComputerAttr marks a Grok home group on the Grok sub-tab, with the computer (Home.node) as its value. */
+export const seatComputerAttr = 'data-computer';
+
+// The tab bar is a .tab-bar element with role="tablist"; each tab is a button with class "tab-btn" (and
+// "active" when open), role="tab", data-tab=<id>, data-do="tab" and aria-selected. The Grok tab groups its
+// homes by computer in sections marked with seatComputerAttr and shows no Fast/Efficient pace choice.
+
 export class SeatsPage extends Page {
   private view: HomesView = { homes: [], terminals: [], checks: [] };
   private providerAccounts: ProviderAccounts | null = null;
