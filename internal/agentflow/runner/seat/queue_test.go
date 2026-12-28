@@ -1084,6 +1084,63 @@ func TestQueueSeatRefusedRestsAndCancels(t *testing.T) {
 	}
 }
 
+// Refused words only in scrollback above an idle prompt are not a refusal: the stage is not
+// cancelled and the seat is not rested.
+func TestQueueSeatRefusedWordsInScrollbackAreNotRefused(t *testing.T) {
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	queue := filepath.Join(t.TempDir(), "seat.md")
+	if err := os.WriteFile(queue, []byte("# The owner's brief\n\nKeep this.\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(t.TempDir(), "q.sh")
+	body := "#!/bin/sh\necho 'the agent cannot do that; the request was refused.'\n" +
+		"i=0\nwhile [ $i -lt 20 ]; do echo \"earlier line $i\"; i=$((i+1)); done\n" +
+		"echo 'owner seat idle'\nwhile read -r line; do :; done\n"
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := fm.Create(context.Background(), mux.Spec{Name: ownerSession, Argv: []string{"/bin/sh", script},
+		Env: []string{"QUEUE_FILE=" + queue, "PATH=/usr/bin:/bin"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the owner's session", func() bool {
+		s, _ := fm.Capture(context.Background(), ownerSession, 0)
+		return strings.Contains(s, "owner seat idle")
+	})
+	a := &Adapter{
+		Mux: func(context.Context) (mux.Multiplexer, error) { return fm, nil },
+		Profiles: func(context.Context) map[string]Profile {
+			return map[string]Profile{"q": {TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(150 * time.Millisecond),
+				ScreenTexts: map[ScreenState][]string{
+					ScreenStateIdle:    {"owner seat idle"},
+					ScreenStateRefused: {"refused", "cannot"},
+				},
+				HaltTexts: []string{"in use elsewhere"}}}
+		},
+		Instance: "test-instance",
+		Board:    &runner.SeatBoard{},
+		Poll:     5 * time.Millisecond,
+		NudgeGap: time.Millisecond,
+	}
+	req := queueReq(t, "worker")
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := runAsync(a, ctx, req)
+	waitFor(t, "the seat to be nudged", func() bool { return len(fm.TypedInto(ownerSession)) > 0 })
+	time.Sleep(50 * time.Millisecond)
+	if info := a.refusalRest(ownerSession); info != nil {
+		t.Fatalf("scrollback words rested the seat: %+v", info)
+	}
+	if st, ok := readQueueState(req.StageDir); ok && st.Cancelled {
+		t.Fatal("scrollback words cancelled the queue task")
+	}
+	if n, ok := a.Board.Get(42); ok && n.Kind == runner.SeatBlocked && strings.Contains(n.Message, "refused") {
+		t.Fatalf("scrollback words raised a refusal notice: %+v", n)
+	}
+	cancel()
+	get(t, ch)
+}
+
 // A refused screen with a strike count of 1 and a future reset time rests the seat
 // until that reset time, and the notice and event carry both the strike count and it.
 func TestQueueSeatRefusedStrikeOneRestsUntilResetTime(t *testing.T) {
