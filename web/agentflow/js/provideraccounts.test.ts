@@ -1,7 +1,7 @@
 import { test, run, eq, ok, installFakeDom, FakeEl, asEl, byAttr, findAll, flush } from './testkit';
 import { ProviderAccounts, providerHomes, providerAccountsPollMs, providerAccountsRetryMs, providerAccountsMaxTries, providerAccountsStartWaitMs, expectedAccounts, type ProviderAccountsDeps } from './provideraccounts';
 import { workApi } from './workapi';
-import type { Home, ProviderLogin } from './workapi';
+import type { Home, ProviderLogin, ProviderProgram } from './workapi';
 
 installFakeDom();
 
@@ -11,6 +11,8 @@ function home(name: string, account: string): Home {
 }
 
 const homes = providerHomes.map((n, i) => home(n, i === 0 ? 'a@example.com' : ''));
+
+const allPrograms: ProviderProgram[] = ['grok', 'codex', 'opencode'];
 
 function makeTimer() {
   let now = 0;
@@ -81,7 +83,7 @@ test('all three sections list four accounts, each with one line per node', () =>
     start: async () => ({ state: 'none' }),
     poll: async () => ({ state: 'none' }),
   });
-  const pa = new ProviderAccounts(deps);
+  const pa = new ProviderAccounts(deps, allPrograms);
   pa.setExpected(expectedAccounts(homes));
   const root = pa.element as unknown as FakeEl;
   const secs = sections(root);
@@ -120,7 +122,7 @@ test('every line not signed in shows its address and Copy button without a click
     start: async () => ({ state: 'waiting', url: 'http://addr' }),
     poll: async () => { pollN++; return pollN >= 1 ? { state: 'signed_in', email: 'a@example.com' } : { state: 'waiting', url: 'http://addr' }; },
   });
-  const pa = new ProviderAccounts(deps);
+  const pa = new ProviderAccounts(deps, allPrograms);
   pa.setExpected(expectedAccounts(homes));
   const root = pa.element as unknown as FakeEl;
   timer.setTabVis(true);
@@ -163,7 +165,7 @@ test('no Open link exists before an address, and the link opens the live address
       return { state: 'waiting', url: 'http://first' };
     },
   });
-  const pa = new ProviderAccounts(deps);
+  const pa = new ProviderAccounts(deps, allPrograms);
   pa.setExpected(expectedAccounts(homes));
   const root = pa.element as unknown as FakeEl;
   const openLinks = (from: FakeEl) => findAll(from, (e) => e.tagName === 'A' && e.getAttribute('data-role') === 'open');
@@ -202,7 +204,7 @@ test('the OpenCode section shows address and one-time code with Copy buttons', a
     },
     poll: async () => ({ state: 'waiting', url: 'http://other' }),
   });
-  const pa = new ProviderAccounts(deps);
+  const pa = new ProviderAccounts(deps, allPrograms);
   pa.setExpected(expectedAccounts(homes));
   const root = pa.element as unknown as FakeEl;
   timer.setTabVis(true);
@@ -236,7 +238,7 @@ test('an OpenCode not-signed-in line says it works without an account', async ()
     start: async () => ({ state: 'waiting', url: 'http://addr', code: 'CODE1' }),
     poll: async () => ({ state: 'waiting', url: 'http://addr', code: 'CODE1' }),
   });
-  const pa = new ProviderAccounts(deps);
+  const pa = new ProviderAccounts(deps, allPrograms);
   pa.setExpected(expectedAccounts(homes));
   const root = pa.element as unknown as FakeEl;
   timer.setTabVis(true);
@@ -258,7 +260,7 @@ test('a signed-in OpenCode line shows the integration name with no expected acco
     start: async () => ({ state: 'waiting', url: 'http://addr' }),
     poll: async () => ({ state: 'waiting', url: 'http://addr' }),
   });
-  const pa = new ProviderAccounts(deps);
+  const pa = new ProviderAccounts(deps, allPrograms);
   pa.setExpected(expectedAccounts(homes));
   const root = pa.element as unknown as FakeEl;
   timer.setTabVis(true);
@@ -292,7 +294,7 @@ test('the Codex section shows address and one-time code with Copy buttons and re
     },
     poll: async () => ({ state: 'failed', reason: 'ran out after 15 minutes' }),
   });
-  const pa = new ProviderAccounts(deps);
+  const pa = new ProviderAccounts(deps, allPrograms);
   pa.setExpected(expectedAccounts(homes));
   const root = pa.element as unknown as FakeEl;
   timer.setTabVis(true);
@@ -331,7 +333,7 @@ test('an address that ran out is replaced by a new one after ten seconds', async
     },
     poll: async () => ({ state: 'failed', reason: 'ran out after 15 minutes' }),
   });
-  const pa = new ProviderAccounts(deps);
+  const pa = new ProviderAccounts(deps, allPrograms);
   pa.setExpected(expectedAccounts(homes));
   const root = pa.element as unknown as FakeEl;
   timer.setTabVis(true);
@@ -363,7 +365,7 @@ test('the same account signed in on several nodes is accepted on each', async ()
     start: async () => ({ state: 'waiting', url: 'http://addr' }),
     poll: async () => ({ state: 'signed_in', email: 'a@example.com' }),
   });
-  const pa = new ProviderAccounts(deps);
+  const pa = new ProviderAccounts(deps, allPrograms);
   pa.setExpected(expectedAccounts(homes));
   const root = pa.element as unknown as FakeEl;
   timer.setTabVis(true);
@@ -392,7 +394,7 @@ test('a failed line shows its reason', async () => {
     start: async () => ({ state: 'failed', reason: 'program not found' }),
     poll: async () => ({ state: 'failed', reason: 'program not found' }),
   });
-  const pa = new ProviderAccounts(deps);
+  const pa = new ProviderAccounts(deps, allPrograms);
   pa.setExpected(expectedAccounts(homes));
   const root = pa.element as unknown as FakeEl;
   timer.setTabVis(true);
@@ -411,7 +413,7 @@ test('a failed line starts again after 10 seconds and stops after five failures 
     start: async () => { starts++; return { state: 'failed', reason: 'no address printed' }; },
     poll: async () => ({ state: 'failed', reason: 'no address printed' }),
   });
-  const pa = new ProviderAccounts(deps);
+  const pa = new ProviderAccounts(deps, allPrograms);
   pa.setExpected(expectedAccounts(homes));
   const root = pa.element as unknown as FakeEl;
   timer.setTabVis(true);
@@ -449,7 +451,7 @@ test('a different signed-in email is shown with the expected account and no sign
     start: async () => ({ state: 'waiting', url: 'http://addr' }),
     poll: async () => ({ state: 'signed_in', email: 'b@example.com' }),
   });
-  const pa = new ProviderAccounts(deps);
+  const pa = new ProviderAccounts(deps, allPrograms);
   pa.setExpected({ 'home-1': 'a@example.com' });
   const root = pa.element as unknown as FakeEl;
   timer.setTabVis(true);
@@ -459,7 +461,7 @@ test('a different signed-in email is shown with the expected account and no sign
   ok(ln.textContent.includes('signed in as b@example.com, expected a@example.com'), ln.textContent);
   eq(calls.start.length, 0);
   // no expected account accepts any
-  const pa2 = new ProviderAccounts(deps);
+  const pa2 = new ProviderAccounts(deps, allPrograms);
   pa2.setExpected({ 'home-1': '' });
   // not re-render? skip
 });
@@ -473,7 +475,7 @@ test('no sign-in starts and no polling runs while the section or tab is hidden',
     start: async () => ({ state: 'waiting', url: 'http://addr' }),
     poll: async () => ({ state: 'none' }),
   });
-  const pa = new ProviderAccounts(deps);
+  const pa = new ProviderAccounts(deps, allPrograms);
   pa.setExpected(expectedAccounts(homes));
   const root = pa.element as unknown as FakeEl;
   // section hidden
@@ -501,7 +503,7 @@ test('a slow paired node shows starting while other lines keep working and is po
     start: async (_p, _h, n) => n === 'n2' ? n2Promise : { state: 'waiting', url: 'http://addr' },
     poll: async (_p, _h, n) => n === 'n2' ? { state: 'signed_in', email: 'x@example.com' } : { state: 'none' },
   });
-  const pa = new ProviderAccounts(deps);
+  const pa = new ProviderAccounts(deps, allPrograms);
   pa.setExpected(expectedAccounts(homes));
   const root = pa.element as unknown as FakeEl;
   timer.setTabVis(true);

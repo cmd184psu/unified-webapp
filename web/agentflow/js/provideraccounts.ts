@@ -13,6 +13,11 @@ export const providerAccountsMaxTries = 5;
 export const providerAccountsStartWaitMs = 20_000;
 const providerOpenCodeNote = 'works without an account at a smaller allowance';
 
+/** programTitles names the account section of each program. */
+const programTitles: Record<ProviderProgram, string> = {
+  grok: 'Grok accounts', codex: 'Codex accounts', opencode: 'OpenCode accounts',
+};
+
 export interface ProviderAccountsDeps {
   nodes: string[]; // this node first, then paired nodes
   state(program: ProviderProgram, home: string, node: string): Promise<ProviderLogin>;
@@ -131,10 +136,10 @@ export class ProviderAccounts {
   private stopVisible?: () => void;
   private stopTab?: () => void;
 
-  constructor(deps: ProviderAccountsDeps) {
+  constructor(deps: ProviderAccountsDeps, programs: ProviderProgram[]) {
     this.deps = deps;
     this.element = h('div', { class: 'provider-accounts', on: { click: (ev: Event) => this.handleClick(ev) } });
-    this.buildSections();
+    this.buildSections(programs);
     this.renderExpected();
     for (const line of this.lines) this.renderLine(line);
     this.stopVisible = deps.watchVisible(this.element, (visible) => this.setVisible(visible));
@@ -159,11 +164,10 @@ export class ProviderAccounts {
     this.stopTab = undefined;
   }
 
-  private buildSections(): void {
-    const programs: Array<[ProviderProgram, string]> = [['grok', 'Grok accounts'], ['codex', 'Codex accounts'], ['opencode', 'OpenCode accounts']];
-    for (const [program, title] of programs) {
+  private buildSections(programs: ProviderProgram[]): void {
+    for (const program of programs) {
       const section = h('section', { class: 'provider-accounts-section', attrs: { 'data-program': program } },
-        h('h3', { class: 'ui-column-title', text: title }));
+        h('h3', { class: 'ui-column-title', text: programTitles[program] }));
       for (const home of providerHomes) {
         const expectedEl = h('span', { class: 'provider-card-expected' });
         const card = h('div', { class: 'provider-account', attrs: { 'data-program': program, 'data-home': home } },

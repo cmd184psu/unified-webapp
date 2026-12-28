@@ -1085,6 +1085,193 @@ func waitForDead(t *testing.T, pid int) {
 	t.Fatalf("process %d is still alive", pid)
 }
 
+// writeSeatScript writes a fake grok program for a test and returns its path.
+func writeSeatScript(t *testing.T, body string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "grok")
+	if err := os.WriteFile(p, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// grokSeat is an adapter with one Grok profile that runs script, recording home rest calls.
+func grokSeat(t *testing.T, fm *mux.Fake, prof Profile, a *Adapter) *Adapter {
+	t.Helper()
+	if a == nil {
+		a = &Adapter{}
+	}
+	a.Mux = func(context.Context) (mux.Multiplexer, error) { return fm, nil }
+	a.Profiles = func(context.Context) map[string]Profile { return map[string]Profile{"grok-home-1-a": prof} }
+	a.Instance = "test-instance"
+	a.Board = &runner.SeatBoard{}
+	a.Poll = 5 * time.Millisecond
+	return a
+}
+
+func TestGrokProfileIsSelectable(t *testing.T) {
+	prof, err := (&Adapter{}).profile(context.Background(), "grok")
+	if err != nil {
+		t.Fatalf("profile grok: %v", err)
+	}
+	if len(prof.Command) == 0 || prof.Command[0] != "grok" {
+		t.Fatalf("Command = %v, want grok", prof.Command)
+	}
+	if prof.ConfigDir != "~/.grok" {
+		t.Fatalf("ConfigDir = %q, want ~/.grok", prof.ConfigDir)
+	}
+	if len(prof.CopyFiles) == 0 || len(prof.LinkFiles) == 0 {
+		t.Fatalf("CopyFiles = %v, LinkFiles = %v; want login copy and binary link", prof.CopyFiles, prof.LinkFiles)
+	}
+	if prof.ResetCommand != "/new" || prof.ModelCommand != "/model" {
+		t.Fatalf("ResetCommand = %q, ModelCommand = %q; want /new and /model", prof.ResetCommand, prof.ModelCommand)
+	}
+	if len(prof.HaltTexts) != 0 {
+		t.Fatalf("HaltTexts = %v; one sign-in runs two sessions", prof.HaltTexts)
+	}
+	got := Grok()
+	if got.OutOfUsageText != "You've hit your usage limit" || got.BackAgainText != "Type a message" {
+		t.Fatalf("out-of-usage = %q, back-again = %q; want Grok Build's real screen texts", got.OutOfUsageText, got.BackAgainText)
+	}
+	b, err := json.Marshal(Profile{OutOfUsageText: "x", BackAgainText: "y"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"out_of_usage_text":"x"`) || !strings.Contains(string(b), `"back_again_text":"y"`) {
+		t.Fatalf("profile JSON = %s; want out_of_usage_text and back_again_text", b)
+	}
+}
+
+func TestGrokOutOfUsageRestsAndClears(t *testing.T) {
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	goOut := filepath.Join(t.TempDir(), "go-out")
+	goAgain := filepath.Join(t.TempDir(), "go-again")
+	script := writeSeatScript(t, `#!/bin/sh
+echo "grok ready"
+read -r line
+echo "got: $line"
+while [ ! -f "$SEAT_GO" ]; do sleep 0.01; done
+echo "  ┃  You've hit your usage limit"
+echo "  ┃"
+echo "  ┃  Premium gives you more Agent usage, plus Grok Bot, Grok, and X."
+echo "  ┃"
+echo "  ┃  1 (○) View Usage          www.cursor.com/dashboard?tab=usage"
+echo "  ┃  2 (○) Upgrade to Premium"
+echo "  ┃  3 (○) Try Again           Resubmit the last prompt once you have usage again"
+while [ ! -f "$SEAT_GO2" ]; do sleep 0.01; done
+printf '\f'
+echo "Type a message"
+while true; do sleep 1; done
+`)
+	grok := Grok()
+	prof := Profile{
+		Command:        []string{script},
+		StartupWait:    Duration(2 * time.Second),
+		ReadyText:      "grok ready",
+		SubmitKeys:     []string{"Enter"},
+		Home:           "shared",
+		OutOfUsageText: grok.OutOfUsageText,
+		BackAgainText:  grok.BackAgainText,
+		Env:            map[string]string{"SEAT_GO": goOut, "SEAT_GO2": goAgain},
+	}
+	type restCall struct {
+		home, reason string
+		until        time.Time
+	}
+	restCh := make(chan restCall, 4)
+	clearCh := make(chan string, 4)
+	a := grokSeat(t, fm, prof, nil)
+	a.RestHome = func(_ context.Context, home, reason string, until time.Time) error {
+		restCh <- restCall{home, reason, until}
+		return nil
+	}
+	a.ClearHomeRest = func(_ context.Context, home string) error {
+		clearCh <- home
+		return nil
+	}
+	req := seatReq(t, "worker")
+	req.Model = "grok-home-1-a"
+	req.Backend.Name = "grok"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch := runAsync(a, ctx, req)
+	if err := os.WriteFile(goOut, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-restCh:
+		if r.home != "shared" || r.reason != "out of usage" {
+			t.Fatalf("rest = %+v, want home shared and reason out of usage", r)
+		}
+		if !r.until.After(time.Now().AddDate(50, 0, 0)) {
+			t.Fatalf("out-of-usage rest until %s; want far in the future", r.until)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("out-of-usage screen did not rest the home")
+	}
+	if err := os.WriteFile(goAgain, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case home := <-clearCh:
+		if home != "shared" {
+			t.Fatalf("cleared home = %q, want shared", home)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("back-again screen did not clear the home rest")
+	}
+	cancel()
+	get(t, ch)
+}
+
+func TestGrokFailureRestsHome30m(t *testing.T) {
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	script := writeSeatScript(t, `#!/bin/sh
+echo "grok ready"
+read -r line
+echo "got: $line"
+echo "session closing"
+exit 3
+`)
+	prof := Profile{
+		Command:     []string{script},
+		StartupWait: Duration(2 * time.Second),
+		ReadyText:   "grok ready",
+		SubmitKeys:  []string{"Enter"},
+		Home:        "home-1",
+	}
+	now := time.Unix(1700000000, 0).UTC()
+	type restCall struct {
+		home, reason string
+		until        time.Time
+	}
+	restCh := make(chan restCall, 4)
+	a := grokSeat(t, fm, prof, nil)
+	a.Clock = func() time.Time { return now }
+	a.RestHome = func(_ context.Context, home, reason string, until time.Time) error {
+		restCh <- restCall{home, reason, until}
+		return nil
+	}
+	req := seatReq(t, "worker")
+	req.Model = "grok-home-1-a"
+	req.Backend.Name = "grok"
+	get(t, runAsync(a, context.Background(), req))
+	select {
+	case r := <-restCh:
+		if r.home != "home-1" || r.reason != "failed" || !r.until.Equal(now.Add(30*time.Minute)) {
+			t.Fatalf("rest = %+v, want home-1, reason failed, until %s", r, now.Add(30*time.Minute))
+		}
+	default:
+		t.Fatal("a Grok seat ending without a result did not rest the home")
+	}
+	screen, err := os.ReadFile(filepath.Join(req.StageDir, "seat-screen.txt"))
+	if err != nil || !strings.Contains(string(screen), "session closing") {
+		t.Fatalf("seat-screen.txt = %q (%v); want the last screen", screen, err)
+	}
+}
+
 // seatBusyTestScreen puts a busy sign above the given number of filler lines.
 func seatBusyTestScreen(linesBelow int) string {
 	return "compacting...\n" + strings.Repeat("filler line\n", linesBelow)

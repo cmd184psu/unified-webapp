@@ -256,6 +256,84 @@ func TestSeatsManagedCreateDefaultsKeepsGivenProfileAndCommand(t *testing.T) {
 
 // The seats page shows who each seat is signed in as: the email in the login file of the seat's
 // own home. Only the email and name are read; the token never leaves the file.
+func TestSeatsManagedCreateGrokDefaultsProfileAndCommand(t *testing.T) {
+	st, _ := store.Open(t.TempDir() + "/t.db")
+	defer st.Close()
+	fake := &mux.Fake{}
+	defer fake.KillAll()
+	sm := &SeatManager{Store: st, Mux: func(context.Context) (mux.Multiplexer, error) { return fake, nil }, Backoff: 0}
+	ctx := context.Background()
+	if _, err := sm.Create(ctx, "local", store.Seat{Callsign: "gr-1", Provider: "grok"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetSeat(ctx, "gr-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Profile != "grok" {
+		t.Fatalf("profile = %q, want grok", got.Profile)
+	}
+	if len(got.Command) != 1 || got.Command[0] != "grok" {
+		t.Fatalf("command = %v, want [grok]", got.Command)
+	}
+	backend, err := st.GetBackend(ctx, got.Backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if backend.APIType != "freebuff_seat" {
+		t.Fatalf("backend api_type = %q, want freebuff_seat", backend.APIType)
+	}
+}
+
+func TestSeatsManagedUpdateGrokDefaultsProfileAndCommand(t *testing.T) {
+	st, _ := store.Open(t.TempDir() + "/t.db")
+	defer st.Close()
+	fake := &mux.Fake{}
+	defer fake.KillAll()
+	sm := &SeatManager{Store: st, Mux: func(context.Context) (mux.Multiplexer, error) { return fake, nil }, Backoff: 0}
+	ctx := context.Background()
+	if err := st.CreateSeat(ctx, "t", store.Seat{Callsign: "gr-2", Provider: "grok", Command: []string{}, Workdir: "/", Backend: "gr-2", Session: "gr-2"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sm.Update(ctx, "local", store.Seat{Callsign: "gr-2", Provider: "grok", Command: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetSeat(ctx, "gr-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Profile != "grok" {
+		t.Fatalf("profile = %q, want grok", got.Profile)
+	}
+	if len(got.Command) != 1 || got.Command[0] != "grok" {
+		t.Fatalf("command = %v, want [grok]", got.Command)
+	}
+}
+
+func TestSeatsManagedProfileForGrokUsesGrokDefaults(t *testing.T) {
+	ctx := context.Background()
+	if got := (&SeatManager{}).profileFor(ctx, "grok"); len(got.Command) != 1 || got.Command[0] != "grok" {
+		t.Fatalf("no-store profileFor(grok) command = %v, want [grok]", got.Command)
+	}
+	st, sm := newProfileSeatManager(t, "")
+	if got := sm.profileFor(ctx, "grok"); len(got.Command) != 1 || got.Command[0] != "grok" {
+		t.Fatalf("profileFor(grok) command = %v, want [grok]", got.Command)
+	}
+	if err := st.UpdateSettings(ctx, "t", map[string]string{"seat_profiles": `{"grok":{"startup_wait":"1s"}}`}); err != nil {
+		t.Fatal(err)
+	}
+	got := sm.profileFor(ctx, "grok")
+	if len(got.Command) != 1 || got.Command[0] != "grok" {
+		t.Fatalf("stored grok profile with no command = %v, want the grok defaults", got.Command)
+	}
+	if got.StartupWait != seat.Duration(time.Second) {
+		t.Fatalf("startup_wait = %v, want the stored override 1s", got.StartupWait)
+	}
+	if got.ReadyText != seat.Grok().ReadyText {
+		t.Fatalf("ready_text = %q, want the grok default %q", got.ReadyText, seat.Grok().ReadyText)
+	}
+}
+
 func TestSeatsManagedShowTheAccountOfTheSeatsHome(t *testing.T) {
 	st, _ := store.Open(t.TempDir() + "/t.db")
 	defer st.Close()
