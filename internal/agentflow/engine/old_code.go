@@ -16,6 +16,8 @@ import (
 // A test that passes on the code as it was shows no change (S9). It can still be right: a requirement may say that
 // something stays as it is. So AF runs the task's planned Go tests on the old code and gives the work reviewer the fact.
 
+const checkOwnTests = "own_tests"
+
 // oldCodeWarnings names the task's planned Go tests that pass on the old code too. base is the commit the task started
 // from. A run that gives no answer, such as old code that lacks a name the test uses, warns of nothing.
 func (e *Engine) oldCodeWarnings(ctx context.Context, c *chain, stage int64, base string, set store.Settings, toolchains []string) []string {
@@ -50,6 +52,46 @@ func (e *Engine) passOnOldCode(ctx context.Context, c *chain, stage int64, base 
 	}
 	slices.Sort(out)
 	return out
+}
+
+// addOwnTestsCheck runs the planned Go tests of a group by their names. The project's own checks may not cover them, and
+// then nobody would notice that they fail (UNIFIED-262).
+func (e *Engine) addOwnTestsCheck(ctx context.Context, c *chain, stage int64, set store.Settings, toolchains []string, rep *verify.VerifyReport) {
+	tests, err := e.testsPlannedFor(ctx, c)
+	if err != nil || len(tests) == 0 {
+		return
+	}
+	check := verify.Check{Name: checkOwnTests, Pass: true}
+	for dir, names := range goTestsByFolder(tests) {
+		run := goTestRun{stage: stage, side: "head", args: verify.GoTestArgs(dir, names), set: set, toolchains: toolchains}
+		result, err := e.runGoTests(ctx, c, c.att.Worktree, run)
+		if err != nil {
+			log.Printf("agentflow: the tests of %s: %v", c.task.Key, err)
+		}
+		failed, silent := ownTestResults(result, names)
+		check.Details = append(check.Details, failed...)
+		for _, name := range silent {
+			rep.Warnings = append(rep.Warnings, "AF could not see "+name+" run")
+		}
+	}
+	slices.Sort(check.Details)
+	check.Pass = len(check.Details) == 0
+	rep.Checks = append(rep.Checks, check)
+	rep.Finalize()
+}
+
+// ownTestResults are the tests that failed, with what they said, and those that did not run at all.
+func ownTestResults(result verify.CommandResult, names []string) (failed, silent []string) {
+	ended, printed := verify.HowGoTestsEnded(result)
+	for _, name := range names {
+		switch ended[name] {
+		case "":
+			silent = append(silent, name)
+		case "fail":
+			failed = append(failed, name+" fails:\n"+clip(strings.TrimSpace(printed[name]), maxEntryDetail))
+		}
+	}
+	return failed, silent
 }
 
 // writtenTests are the tests and the test data that the task wrote, by file.

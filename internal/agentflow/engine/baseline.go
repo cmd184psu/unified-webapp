@@ -38,6 +38,15 @@ func (e *Engine) saveBaseline(ctx context.Context, effort int64, b verify.Baseli
 	return e.deps.Store.SaveBaseline(ctx, effort, b.Commit, string(js))
 }
 
+// uselessChecks are the project's commands that cannot judge the work of an effort.
+func (e *Engine) uselessChecks(ctx context.Context, effort int64) []string {
+	base, err := e.loadBaseline(ctx, effort)
+	if err != nil {
+		return nil
+	}
+	return base.FailedVaguely()
+}
+
 // ensureBaseline sees to it that the baseline is there before code is written. tree is where the project's checks are
 // looked up.
 func (e *Engine) ensureBaseline(ctx context.Context, proj store.Project, effort int64, tree string) error {

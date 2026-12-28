@@ -57,7 +57,7 @@ func (b Baseline) Accepts(r CommandResult) bool {
 func (b Baseline) newFailures(r CommandResult) []Failure {
 	var out []Failure
 	for _, f := range r.Failures {
-		if !b.Has(f.Sig) {
+		if !b.had(f) {
 			out = append(out, f)
 		}
 	}
@@ -70,7 +70,7 @@ func (r *CommandResult) forgive(base Baseline, worktree string, touched []string
 	var kept []Failure
 	for _, f := range r.Failures {
 		switch {
-		case base.Has(f.Sig):
+		case base.had(f):
 			kept = append(kept, f)
 		case f.standsIn(worktree, touched):
 			f.Shown = strings.TrimSpace("It " + notSteady + ". " + f.evidence())

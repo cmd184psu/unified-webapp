@@ -158,6 +158,9 @@ func (e *Engine) checkGroup(ctx context.Context, c *chain, st model.Stage, p Sta
 		}
 	}
 	if rep.Pass {
+		e.addOwnTestsCheck(ctx, c, st.ID, set, tools, &rep)
+	}
+	if rep.Pass {
 		e.addOldCodeCheck(ctx, c, st.ID, set, tools, &rep)
 	}
 	rep.Finalize()

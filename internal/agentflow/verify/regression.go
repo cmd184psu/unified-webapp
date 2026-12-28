@@ -34,6 +34,24 @@ func PassedGoTests(r CommandResult, names []string) []string {
 	return out
 }
 
+// HowGoTestsEnded says for each test that ran how it ended (pass, fail or skip) and what it printed.
+func HowGoTestsEnded(r CommandResult) (ended, printed map[string]string) {
+	ended, printed = map[string]string{}, map[string]string{}
+	for _, line := range strings.Split(r.Output, "\n") {
+		var event struct{ Action, Test, Output string }
+		if json.Unmarshal([]byte(line), &event) != nil || event.Test == "" {
+			continue
+		}
+		switch event.Action {
+		case "pass", "fail", "skip":
+			ended[event.Test] = event.Action
+		case "output":
+			printed[event.Test] += event.Output
+		}
+	}
+	return ended, printed
+}
+
 // CheckGoRegression requires the named test to fail on base for any reason
 // (a compile error or any failure text) and to run and pass on the task branch.
 // The optional failure text is informational and never matched.

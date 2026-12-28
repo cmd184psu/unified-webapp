@@ -26,6 +26,9 @@ type Failure struct {
 	Text string `json:"text,omitempty"`
 
 	Shown string `json:"shown,omitempty"`
+
+	// Vague is the command whose output names no test and no file. Then only its words tell one failure from another.
+	Vague string `json:"vague,omitempty"`
 }
 
 // evidence is the most that is known about what went wrong.
@@ -177,7 +180,7 @@ func genericFailure(name string, r CommandResult) Failure {
 	if text == "" {
 		text = fmt.Sprintf("exit %d", r.ExitCode)
 	}
-	return Failure{Sig: name + "|" + normalise(text), Text: text, Shown: linesAround(lines, at)}
+	return Failure{Sig: name + "|" + normalise(text), Vague: name, Text: text, Shown: linesAround(lines, at)}
 }
 
 // linesAround are the lines of an output around the one that says that it went wrong. Scripts name the files and lines
@@ -267,6 +270,23 @@ func (b Baseline) Has(sig string) bool {
 	return false
 }
 
+// had says whether the failure was there before. A command that named no test and no file and failed before the work
+// says nothing about the work when it fails with other words.
+func (b Baseline) had(f Failure) bool {
+	return b.Has(f.Sig) || f.Vague != "" && slices.Contains(b.FailedVaguely(), f.Vague)
+}
+
+// FailedVaguely are the commands that fail without the work and do not say where. They cannot judge it.
+func (b Baseline) FailedVaguely() []string {
+	var out []string
+	for _, f := range b.Failures {
+		if f.Vague != "" && !slices.Contains(out, f.Vague) {
+			out = append(out, f.Vague)
+		}
+	}
+	return out
+}
+
 // RecordBaseline runs the feedback commands in cfg.Spec's worktree, which the
 // caller has checked out at commit, and records every failure. The engine calls
 // it at run start and again after each merged pass.
@@ -288,7 +308,7 @@ func Compare(rep *VerifyReport, results []CommandResult, base Baseline, touched 
 		check := Check{Name: CheckFeedbackPrefix + r.Argv.String(), Pass: true}
 		for _, f := range r.Failures {
 			switch {
-			case !base.Has(f.Sig):
+			case !base.had(f):
 				rep.NewFailures = append(rep.NewFailures, f.Sig)
 				check.Pass = false
 				check.Details = append(check.Details, f.Sig)
