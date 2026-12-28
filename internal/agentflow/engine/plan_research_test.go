@@ -179,7 +179,7 @@ func TestAGapTaskBuildsOnTheNotes(t *testing.T) {
 		{Requirement: "R2", Problem: "p", Fix: "f", Files: []string{"b.txt"}},
 		{Requirement: "R3", Problem: "p", Fix: "f", Files: []string{"notes/prices.md"}},
 	})
-	for i, want := range []string{"Q1", "A1-1,Q1", "A1-2"} {
+	for i, want := range []string{"Q1", "Q1", ""} {
 		if got := strings.Join(defs[i].DependsOn, ","); got != want {
 			t.Errorf("%s waits for %q, want %q", defs[i].Key, got, want)
 		}

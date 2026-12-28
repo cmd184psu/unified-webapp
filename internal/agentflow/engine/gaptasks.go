@@ -24,12 +24,59 @@ func (e *Engine) gapTasks(ctx context.Context, p store.Project, ef model.Effort,
 	if files, err := e.deps.Git.FilesAt(ctx, p.RepoPath, branch); err == nil {
 		addOwnTests(defs, files)
 	}
-	if tasks, err := e.deps.Store.ListTasks(ctx, ef.ID); err == nil {
+	tasks, err := e.deps.Store.ListTasks(ctx, ef.ID)
+	if err == nil {
 		askAgain(defs, tasks)
 		buildOnAnswers(defs, tasks)
 	}
+	if slices.ContainsFunc(tasks, onOneBranch) {
+		return e.AutoRiskTasks(ctx, gapsOnBranch(defs))
+	}
 	orderBySharedFiles(defs)
 	return e.AutoRiskTasks(ctx, defs)
+}
+
+// gapsOnBranch puts everything that has to change in a file into one task (C3), and gives each task its check.
+func gapsOnBranch(defs []model.TaskDef) []model.TaskDef {
+	var joined []model.TaskDef
+	for _, d := range defs {
+		joined = joinSharers(joined, d)
+	}
+	orderBySharedFiles(joined) // only a task that names no file still waits
+	files := make([]model.PlannedFile, len(joined))
+	for i, d := range joined {
+		files[i] = model.PlannedFile{TaskDef: d}
+	}
+	return model.FormGroups(files)
+}
+
+// joinSharers adds a task to the list, together with those in it that change one of its files.
+func joinSharers(list []model.TaskDef, d model.TaskDef) []model.TaskDef {
+	var out []model.TaskDef
+	for _, o := range list {
+		if len(o.FilesTouched) == 0 || len(d.FilesTouched) == 0 || o.Kind != d.Kind || !mayShareAFile(o, d) {
+			out = append(out, o)
+			continue
+		}
+		d = joinTasks(o, d)
+	}
+	return append(out, d)
+}
+
+func joinTasks(a, b model.TaskDef) model.TaskDef {
+	a.Prompt += "\n\nThis is asked of the same file too:\n\n" + b.Prompt
+	a.Acceptance = append(slices.Clone(a.Acceptance), b.Acceptance...)
+	for _, f := range b.FilesTouched {
+		if !slices.Contains(a.FilesTouched, f) {
+			a.FilesTouched = append(slices.Clone(a.FilesTouched), f)
+		}
+	}
+	for _, key := range b.DependsOn {
+		if !slices.Contains(a.DependsOn, key) {
+			a.DependsOn = append(slices.Clone(a.DependsOn), key)
+		}
+	}
+	return a
 }
 
 // addOwnTests gives each task the tests that the project has for the files the task changes (T3).

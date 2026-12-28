@@ -450,7 +450,7 @@ func (e *Engine) submitReview(ctx context.Context, c *chain, last model.Stage) (
 			}
 		}
 	}
-	if c.task.JoinsCluster() || c.task.WritesOnBranch() { // a file is reviewed with its whole group (C9)
+	if c.task.JoinsCluster() || c.task.WritesOnBranch() && !c.task.IsResearch() { // a file is reviewed with its whole group (C9)
 		return e.commitAndMerge(ctx, c, last)
 	}
 	if handled, ok, err := e.waivedReview(ctx, c, last); handled {

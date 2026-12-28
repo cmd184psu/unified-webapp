@@ -106,3 +106,18 @@ func TestARequestGoesToTheTaskOfThatFile(t *testing.T) {
 		t.Errorf("b.txt = %q", text)
 	}
 }
+
+// Two gaps in one file are one task, and two files are written side by side.
+func TestGapsInOneFileAreOneTask(t *testing.T) {
+	gap := func(key, file string) model.TaskDef {
+		return model.TaskDef{Key: key, Phase: acceptancePhase, Title: key, Prompt: "close " + key, Acceptance: []string{key}, FilesTouched: []string{file}}
+	}
+	var got []string
+	for _, d := range gapsOnBranch([]model.TaskDef{gap("A1-1", "a.go"), gap("A1-2", "b.go"), gap("A1-3", "a.go")}) {
+		got = append(got, d.Key+"("+d.Part+"):"+strings.Join(d.DependsOn, ",")+":"+strings.Join(d.Acceptance, ","))
+	}
+	want := "A1-2(write)::A1-2 A1-1(write)::A1-1,A1-3 check-a1-2(check):A1-2:A1-2 check-a1-1(check):A1-1:A1-1,A1-3"
+	if s := strings.Join(got, " "); s != want {
+		t.Errorf("tasks = %s\nwant    %s", s, want)
+	}
+}

@@ -57,11 +57,24 @@ func (e *Engine) putOnBranch(ctx context.Context, c *chain) (StageResult, error)
 	if err != nil {
 		return StageResult{}, err
 	}
-	commit, err := e.deps.Git.PutFiles(ctx, c.proj.RepoPath, dir, branch, work.Commit, model.WritableFiles(c.task.TaskDef), c.commitMessage(), c.trailers())
+	files, err := e.filesToPut(ctx, c, work.Commit)
+	if err != nil {
+		return StageResult{}, err
+	}
+	commit, err := e.deps.Git.PutFiles(ctx, c.proj.RepoPath, dir, branch, work.Commit, files, c.commitMessage(), c.trailers())
 	if err != nil {
 		return StageResult{}, err
 	}
 	return onBranch("on the branch as "+commit, commit)
+}
+
+// filesToPut are the files that a task names. One that names none, because the final check could not say which file is
+// wrong, works alone, and all it changed goes onto the branch.
+func (e *Engine) filesToPut(ctx context.Context, c *chain, work string) ([]string, error) {
+	if files := model.WritableFiles(c.task.TaskDef); len(files) > 0 {
+		return files, nil
+	}
+	return e.deps.Git.ChangedFiles(ctx, c.proj.RepoPath, e.notedBase(c.task.ID), work)
 }
 
 // noteGoodCommit records the commit of the branch that a group was checked and reviewed on.

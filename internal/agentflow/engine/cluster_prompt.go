@@ -11,6 +11,9 @@ import (
 
 // clusterSection tells a worker what its part of a group is. A task on its own hears nothing about groups.
 func clusterSection(t model.Task) (string, error) {
+	if t.IsResearch() {
+		return "", nil
+	}
 	switch t.Part {
 	case model.PartWrite:
 		return prompts.Load(prompts.FileWriter)

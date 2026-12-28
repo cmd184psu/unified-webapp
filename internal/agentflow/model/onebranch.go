@@ -36,7 +36,7 @@ type PlannedFile struct {
 const LoneCheck = "check-"
 
 // FormGroups turns a plan into the tasks of a build with one branch: a writer for each file, and one check for each
-// group. A file without a group is checked alone. Research has its own way and stays as it is.
+// group. A file without a group is checked alone. The note of a question is a file like any other, with a check of its own kind.
 func FormGroups(plan []PlannedFile) []TaskDef {
 	groups := namedGroups(plan)
 	uses := usedBy(plan)
@@ -51,9 +51,6 @@ func FormGroups(plan []PlannedFile) []TaskDef {
 }
 
 func writerOf(d TaskDef, group string) TaskDef {
-	if d.IsResearch() {
-		return d
-	}
 	d.Cluster, d.Part = group, PartWrite
 	return d
 }
@@ -114,6 +111,7 @@ func checkOf(name string, plan []PlannedFile, groups map[string]string, uses map
 			continue
 		}
 		keys = append(keys, p.Key)
+		d.Phase = p.Phase
 		d.FilesTouched = addNew(d.FilesTouched, p.FilesTouched...)
 		d.Toolchains = addNew(d.Toolchains, p.Toolchains...)
 		d.Acceptance = addNew(d.Acceptance, p.Acceptance...)
