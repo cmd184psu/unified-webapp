@@ -11,14 +11,21 @@ import { workApi, type HomesView, type SeatJob } from './workapi.js';
 /** What a seat's role says the job does, as the first word of its card. */
 const WALL_ROLE_WORD: Record<string, string> = { worker: 'Writing', planner: 'Planning', plan_reviewer: 'Reviewing the plan', reviewer: 'Checking', merger: 'Merging' };
 
+/** makerOf names the maker of a home or provider: the name it gives with a capital first letter. */
+function makerOf(name: string): string {
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
 /** WallCard is one running job as the Wall of work shows it. */
 export interface WallCard {
   /** What the job does, such as "Writing a.go". */
   what: string;
   /** The seat that does the job; the provider's name for a job without a seat. */
   seat: string;
-  /** The home or provider that the job works for. */
-  provider: string;
+  /** Who makes the seat's model: Freebuff, Grok, Codex or Beam. */
+  maker: string;
+  /** The home or account that the job works for. */
+  account: string;
   /** The computer that runs the job, "local" for this one. */
   computer: string;
   project: string;
@@ -39,22 +46,23 @@ export function wallCards(view: HomesView): WallCard[] {
   const cards: WallCard[] = [];
   for (const home of view.homes) {
     for (const seat of home.seats) {
-      if (seat.job) cards.push(wallCardOf(seat.job, seat.callsign, home.title, seat.peer ?? '', 'watch'));
+      if (seat.job) cards.push(wallCardOf(seat.job, seat.callsign, home.title, makerOf(home.provider ?? 'freebuff'), seat.peer ?? '', 'watch'));
     }
   }
   for (const provider of view.providers ?? []) {
     const peer = provider.node ?? '';
-    for (const job of provider.jobs) cards.push(wallCardOf(job, provider.name, provider.name, peer, 'output'));
+    for (const job of provider.jobs) cards.push(wallCardOf(job, provider.name, provider.name, makerOf(provider.name), peer, 'output'));
   }
   return cards;
 }
 
 /** wallCardOf makes the card of one running job. A job on a peer node opens that node's terminal. */
-function wallCardOf(job: SeatJob, seat: string, provider: string, peer: string, action: WallCard['action']): WallCard {
+function wallCardOf(job: SeatJob, seat: string, account: string, maker: string, peer: string, action: WallCard['action']): WallCard {
   return {
     what: `${WALL_ROLE_WORD[job.role] ?? 'Working on'} ${job.name ?? job.project}`,
     seat,
-    provider,
+    maker,
+    account,
     computer: peer || 'local',
     project: job.project,
     last_output: job.last_output,
@@ -65,16 +73,22 @@ function wallCardOf(job: SeatJob, seat: string, provider: string, peer: string, 
   };
 }
 
+/** makerBadge is the maker's name as a coloured label, in the project's existing badge style. */
+function makerBadge(maker: string): HTMLElement {
+  return h('span', { class: `badge maker-${maker.toLowerCase()}`, text: maker, attrs: { 'data-maker': maker } });
+}
+
 /** wallCardEl is one closed card; pressing it opens the job's live output through openWorker. */
 function wallCardEl(card: WallCard): HTMLElement {
   const attrs = {
     type: 'button', title: `Open the live output of ${card.seat}`,
     'data-wall-card': '', 'data-do': card.action, 'data-seat': card.seat, 'data-peer': card.peer,
-    'data-stage': card.stage, 'data-task': card.task,
+    'data-stage': card.stage, 'data-task': card.task, 'data-maker': card.maker,
   };
   return h('button', { class: 'ui-tile seat-tile ui-tile-open', attrs },
     h('span', {}, h('strong', { text: card.what }), h('br', {}),
-      h('small', { text: `${card.seat} · ${card.provider} · ${card.project} · ${card.computer}` }), h('br', {}),
+      h('small', {}, makerBadge(card.maker),
+        h('span', { text: ` ${card.seat} · ${card.account} · ${card.project} · ${card.computer}` })), h('br', {}),
       h('small', {}, ago(card.last_output))),
     icon(card.action === 'watch' ? 'terminal' : 'log'));
 }
