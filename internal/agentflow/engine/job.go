@@ -92,6 +92,8 @@ type jobLease struct {
 // jobBook tracks the jobs running in this process, so a job left "running" on disk by an earlier
 // process is reported as interrupted instead of running for ever.
 type jobBook struct {
+	// mu protects the bookkeeping maps below: live, leases, builds, stage,
+	// fromQueue, cancel, apiType and cancelled.
 	mu   sync.Mutex
 	live map[string]chan struct{}
 	// leases maps a running job to the seat and account it occupies.
@@ -453,8 +455,25 @@ func (e *Engine) jobLeaseSeat(id string) string {
 	return e.jobs.leases[id].seat
 }
 
-// jobLeases must return a copy of e.jobs.leases taken under e.jobs.mu.
-func (e *Engine) jobLeases() map[string]jobLease { return nil }
+// jobLeases returns a copy of e.jobs.leases taken under e.jobs.mu.
+func (e *Engine) jobLeases() map[string]jobLease {
+	e.jobs.mu.Lock()
+	defer e.jobs.mu.Unlock()
+	out := make(map[string]jobLease, len(e.jobs.leases))
+	for id, l := range e.jobs.leases {
+		out[id] = l
+	}
+	return out
+}
+
+// clearJobQueueState removes the queue seat state left in dir by a job.
+func clearJobQueueState(dir string) error {
+	path := filepath.Join(dir, "queue-seat.json")
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("clear job queue state %s: %w", path, err)
+	}
+	return nil
+}
 
 func (e *Engine) jobRunningCount() int {
 	e.jobs.mu.Lock()
@@ -640,6 +659,7 @@ func (e *Engine) runJob(ctx context.Context, p store.Project, st JobStatus, sp J
 	stage := e.jobs.stage[st.ID]
 	e.jobs.mu.Unlock()
 	dir := e.jobDir(st.ID)
+	var lastInfra error
 	for {
 		busy := 0
 		for _, c := range cands {
@@ -679,13 +699,31 @@ func (e *Engine) runJob(ctx context.Context, p store.Project, st JobStatus, sp J
 				finish(st, errors.New("cancelled"))
 				return
 			}
+			st.Backend, st.Model = c.Backend, c.Model
 			if seatTaken(err) {
 				e.releaseJobLease(st.ID)
+				if cerr := clearJobQueueState(dir); cerr != nil {
+					finish(st, cerr)
+					return
+				}
 				busy++
 				continue
 			}
-			st.Backend, st.Model = c.Backend, c.Model
 			if err != nil {
+				outcome := classifyRun(ctx, role, err)
+				if ctx.Err() != nil {
+					finish(st, err)
+					return
+				}
+				if IsInfra(outcome) {
+					e.releaseJobLease(st.ID)
+					if cerr := clearJobQueueState(dir); cerr != nil {
+						finish(st, cerr)
+						return
+					}
+					lastInfra = fmt.Errorf("%s/%s: %w", c.Backend, c.Model, err)
+					continue
+				}
 				finish(st, fmt.Errorf("%s/%s: %w", c.Backend, c.Model, err))
 				return
 			}
@@ -706,12 +744,20 @@ func (e *Engine) runJob(ctx context.Context, p store.Project, st JobStatus, sp J
 			return
 		}
 		if busy == 0 {
-			finish(st, errors.New("no candidate could run the job"))
+			if lastInfra != nil {
+				finish(st, lastInfra)
+			} else {
+				finish(st, errors.New("no candidate could run the job"))
+			}
 			return
 		}
 		select {
 		case <-ctx.Done():
-			finish(st, fmt.Errorf("every matching seat stayed busy: %w", ctx.Err()))
+			if lastInfra != nil {
+				finish(st, lastInfra)
+			} else {
+				finish(st, fmt.Errorf("every matching seat stayed busy: %w", ctx.Err()))
+			}
 			return
 		case <-time.After(jobRetryEvery):
 		}
