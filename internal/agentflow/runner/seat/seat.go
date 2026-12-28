@@ -1244,8 +1244,10 @@ const (
 	grokHomeClear  = "cleared"
 )
 
-// isGrokProfile reports whether the profile name is the built-in Grok profile.
-func isGrokProfile(name string) bool { return strings.TrimSpace(name) == "grok" }
+// isGrokProfile reports whether the resolved profile runs the grok program.
+func isGrokProfile(prof Profile) bool {
+	return len(prof.Command) > 0 && filepath.Base(prof.Command[0]) == "grok"
+}
 
 // restHome rests the whole home: through RestHome when set, otherwise through the store for
 // the current backend and model.
@@ -1300,11 +1302,7 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 		board = &runner.SeatBoard{}
 	}
 	prof, _ := a.profile(ctx, st.Profile)
-	profileName := strings.TrimSpace(st.Profile)
-	if profileName == "" {
-		profileName = req.Model
-	}
-	grok := isGrokProfile(profileName)
+	grok := isGrokProfile(prof)
 	homeRestState := ""
 	lastScreen, lastChange := "", a.now()
 	silent, haltedNow := false, false
