@@ -1130,8 +1130,8 @@ func TestGrokProfileIsSelectable(t *testing.T) {
 		t.Fatalf("HaltTexts = %v; one sign-in runs two sessions", prof.HaltTexts)
 	}
 	got := Grok()
-	if got.OutOfUsageText != "" || got.BackAgainText != "" {
-		t.Fatalf("out-of-usage = %q, back-again = %q; want both empty by default", got.OutOfUsageText, got.BackAgainText)
+	if got.OutOfUsageText != "You've hit your usage limit" || got.BackAgainText != "Type a message" {
+		t.Fatalf("out-of-usage = %q, back-again = %q; want Grok Build's real screen texts", got.OutOfUsageText, got.BackAgainText)
 	}
 	b, err := json.Marshal(Profile{OutOfUsageText: "x", BackAgainText: "y"})
 	if err != nil {
@@ -1152,20 +1152,27 @@ echo "grok ready"
 read -r line
 echo "got: $line"
 while [ ! -f "$SEAT_GO" ]; do sleep 0.01; done
-echo "You are out of usage for now"
+echo "  ┃  You've hit your usage limit"
+echo "  ┃"
+echo "  ┃  Premium gives you more Agent usage, plus Grok Bot, Grok, and X."
+echo "  ┃"
+echo "  ┃  1 (○) View Usage          www.cursor.com/dashboard?tab=usage"
+echo "  ┃  2 (○) Upgrade to Premium"
+echo "  ┃  3 (○) Try Again           Resubmit the last prompt once you have usage again"
 while [ ! -f "$SEAT_GO2" ]; do sleep 0.01; done
 printf '\f'
-echo "You have usage again"
+echo "Type a message"
 while true; do sleep 1; done
 `)
+	grok := Grok()
 	prof := Profile{
 		Command:        []string{script},
 		StartupWait:    Duration(2 * time.Second),
 		ReadyText:      "grok ready",
 		SubmitKeys:     []string{"Enter"},
 		Home:           "shared",
-		OutOfUsageText: "out of usage",
-		BackAgainText:  "usage again",
+		OutOfUsageText: grok.OutOfUsageText,
+		BackAgainText:  grok.BackAgainText,
 		Env:            map[string]string{"SEAT_GO": goOut, "SEAT_GO2": goAgain},
 	}
 	type restCall struct {

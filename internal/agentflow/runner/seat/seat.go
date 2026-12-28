@@ -210,10 +210,10 @@ type Profile struct {
 	// and the stage goes to another one. Empty uses defaultUsedUpTexts.
 	UsedUpTexts []string `json:"used_up_texts,omitempty"`
 	// OutOfUsageText, when set, is screen text that means the account is out of usage: the whole home rests
-	// (see Adapter.RestHome) until a seat shows BackAgainText. Empty by default: the wording is not yet known.
+	// (see Adapter.RestHome) until a seat shows BackAgainText. Empty means a seat does not rest the home.
 	OutOfUsageText string `json:"out_of_usage_text,omitempty"`
 	// BackAgainText, when set, is screen text that means the account has usage again: the whole home rest is
-	// cleared (see Adapter.ClearHomeRest). Empty by default: the wording is not yet known.
+	// cleared (see Adapter.ClearHomeRest). Empty means a seat does not clear the home rest.
 	BackAgainText string `json:"back_again_text,omitempty"`
 	// RetryTexts are screen texts that mean the program stopped and waits for one Enter to start
 	// again (freebuff: "This session was released ... Enter: retry"). Agentflow presses Enter once
@@ -343,7 +343,8 @@ func Freebuff() Profile {
 
 // Grok is the built-in profile: the Grok CLI in the worktree, given the network.
 // Assume one sign-in runs two sessions at once (proof 4.1), so it has no in-use halt texts.
-// Its out-of-usage and back-again screen texts are not yet known and stay empty.
+// Grok Build 2.0.25 draws "You've hit your usage limit" in place of its prompt when the
+// account is out of usage; the prompt ("Type a message") returns when usage is back.
 func Grok() Profile {
 	return Profile{
 		Command:        []string{"grok"},
@@ -362,6 +363,8 @@ func Grok() Profile {
 		ModelCursor:    "›",
 		ModelWait:      Duration(15 * time.Second),
 		Idle:           Duration(5 * time.Minute),
+		OutOfUsageText: "You've hit your usage limit",
+		BackAgainText:  "Type a message",
 		ScreenTexts: map[ScreenState][]string{
 			ScreenStateIdle:       {"Type a message", "Ask Grok"},
 			ScreenStateWorking:    {"working...", "thinking...", "generating..."},
