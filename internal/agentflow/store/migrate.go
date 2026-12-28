@@ -150,7 +150,18 @@ var migrations = []migration{
 	{99, migration99SQL},
 	{100, migration100SQL},
 	{101, migration101SQL},
+	{102, migration102SQL},
 }
+
+// migration102SQL drops the partial unique index that allowed a project only one
+// open effort. A project now holds several at once: an effort parked in the ready
+// backlog waits for the one before it, and efforts whose files do not overlap are
+// planned and built together, so the index made taking a turn for a ready effort
+// fail. A plain index on the project column keeps the per-project lookups fast.
+const migration102SQL = `
+DROP INDEX IF EXISTS idx_efforts_one_active;
+CREATE INDEX idx_efforts_project ON efforts(project);
+`
 
 // migration78SQL (AF-??) adds the effort review-dry-spell column: the family
 // that blocks review on the effort, empty when there is none.
