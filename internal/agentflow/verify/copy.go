@@ -82,5 +82,13 @@ func copyFile(src, dst string) error {
 		out.Close()
 		return err
 	}
-	return out.Close()
+	if err := out.Close(); err != nil {
+		return err
+	}
+	// Keep the source's last-change time: a check runs this copy with no
+	// network, and make takes a tool whose time moved for out of date.
+	if err := os.Chtimes(dst, fi.ModTime(), fi.ModTime()); err != nil {
+		return fmt.Errorf("verify: set time on %s: %w", dst, err)
+	}
+	return nil
 }

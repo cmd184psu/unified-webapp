@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func writeCopyFixture(t *testing.T, src string) {
@@ -43,6 +44,32 @@ func TestCopyWorktreeSkipsGitAndBuildOutput(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dst, gone)); !os.IsNotExist(err) {
 			t.Errorf("%s must not be copied (err = %v)", gone, err)
 		}
+	}
+}
+
+// TestCopyWorktreePreservesModTime: a copied file keeps its source's
+// last-change time, so make does not take an installed tool for out of date
+// (2.1).
+func TestCopyWorktreePreservesModTime(t *testing.T) {
+	src := t.TempDir()
+	path := filepath.Join(src, "Main.cs")
+	if err := os.WriteFile(path, []byte("class A {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := time.Date(2020, time.March, 4, 5, 6, 7, 0, time.UTC)
+	if err := os.Chtimes(path, want, want); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "copy")
+	if err := CopyWorktree(dst, src); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(filepath.Join(dst, "Main.cs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.ModTime(); !got.Equal(want) {
+		t.Errorf("ModTime = %v, want %v", got, want)
 	}
 }
 
