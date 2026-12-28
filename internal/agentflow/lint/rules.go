@@ -2,6 +2,7 @@
 package lint
 
 import (
+	"fmt"
 	"strings"
 	"unicode"
 )
@@ -46,7 +47,7 @@ func ruleLongFunction(f FileFacts) []Violation {
 				File:    f.Path,
 				Line:    fn.StartLine,
 				Rule:    "long-function",
-				Message: "function spans too many lines",
+				Message: fmt.Sprintf("the function has %d lines, %d are allowed; split it by job", lines, MaxFunctionLines),
 			})
 		}
 	}

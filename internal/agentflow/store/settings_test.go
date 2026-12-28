@@ -11,8 +11,8 @@ func TestLintModeDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.LintMode != LintWarn {
-		t.Fatalf("default LintMode = %q, want %q", got.LintMode, LintWarn)
+	if got.LintMode != LintEnforce {
+		t.Fatalf("default LintMode = %q, want %q", got.LintMode, LintEnforce)
 	}
 }
 
@@ -45,7 +45,7 @@ func runLintModeCase(t *testing.T, s *Store, c lintModeCase) {
 		got, _ := s.GetSettings(ctx)
 		want := c.value
 		if want == "" {
-			want = LintWarn
+			want = LintEnforce
 		}
 		if got.LintMode != want {
 			t.Fatalf("LintMode = %q, want %q", got.LintMode, want)

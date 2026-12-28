@@ -497,7 +497,7 @@ func parseSettings(m map[string]string) (Settings, error) {
 	}
 	s.LintMode = strings.TrimSpace(m[lintModeKey])
 	if s.LintMode == "" {
-		s.LintMode = LintWarn
+		s.LintMode = LintEnforce
 	}
 	if s.LintMode != LintOff && s.LintMode != LintWarn && s.LintMode != LintEnforce {
 		return s, Invalid(lintModeKey, "must be off, warn or enforce")

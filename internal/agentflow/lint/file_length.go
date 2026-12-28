@@ -2,6 +2,7 @@ package lint
 
 import (
 	"bytes"
+	"fmt"
 	"path"
 	"slices"
 	"strings"
@@ -29,4 +30,14 @@ func CountLines(data []byte) int {
 func Generated(data []byte) bool {
 	head := data[:min(len(data), 500)]
 	return bytes.Contains(head, []byte("Code generated")) || bytes.Contains(head, []byte("DO NOT EDIT"))
+}
+
+// TooLong says what is wrong with the length of a changed file, or nothing. A file that was too long before and does not
+// get longer is let through, so that it can be mended and taken apart.
+func TooLong(file string, before, after []byte) string {
+	lines, had := CountLines(after), CountLines(before)
+	if !HasLineLimit(file) || lines <= MaxFileLines || lines <= had || Generated(after) {
+		return ""
+	}
+	return fmt.Sprintf("%s has %d lines, it had %d, and a file may have %d", file, lines, had, MaxFileLines)
 }

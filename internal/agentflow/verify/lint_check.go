@@ -3,15 +3,17 @@ package verify
 import (
 	"context"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	agentflowlint "cmd184psu/unified-webapp/internal/agentflow/lint"
 )
 
-// LintCheck runs the diff lint over the changed files, applies the worktree's
-// exceptions list, checks for stale exception entries and unapproved added
-// entries, and honours mode. It returns the lint check, any warnings produced
-// for warn mode, and whether it ran at all (off mode does not run).
+// LintCheck holds a change to the code rules (S1, S2). With mode enforce, a change that brings in what a binding rule
+// forbids, a file that is too long, or an exception nobody approved fails. With warn that is only noted. The other rules
+// guess, and an exception that is not needed any more does no harm: both are noted in either mode. It returns the check,
+// the notes, and whether it ran at all (off does not).
 func LintCheck(ctx context.Context, root, gitDir, base string, files []string, mode string) (Check, []string, bool) {
 	mode = strings.TrimSpace(mode)
 	if mode == "" {
@@ -33,21 +35,12 @@ func LintCheck(ctx context.Context, root, gitDir, base string, files []string, m
 		reported = agentflowlint.ApplyExceptions(violations, worktreeExceptions)
 	}
 
-	var details []string
+	details := brokenRules(ctx, root, gitDir, base, files, worktreeExceptions)
 	var warnings []string
-	carry := func(msg string) {
-		details = append(details, msg)
-		if mode == "warn" {
-			warnings = append(warnings, msg)
-		}
-	}
-
 	for _, v := range reported {
-		f := v.File
-		if f == "" {
-			f = v.Path
+		if text := violationText(v); !agentflowlint.IsBinding(v.Rule) && !slices.Contains(details, text) {
+			warnings = append(warnings, text)
 		}
-		carry(fmt.Sprintf("%s:%d: %s (%s)", f, v.Line, v.Rule, v.Message))
 	}
 	if len(relevantList) > 0 {
 		alreadyStale := map[string]bool{}
@@ -58,7 +51,7 @@ func LintCheck(ctx context.Context, root, gitDir, base string, files []string, m
 			if alreadyStale[e.Identity()] {
 				continue
 			}
-			carry("stale exception entry: " + e.Raw)
+			warnings = append(warnings, "stale exception entry: "+e.Raw)
 		}
 	}
 	if agentflowlint.RejectsAddedEntries(baseList, worktreeExceptions) {
@@ -66,20 +59,46 @@ func LintCheck(ctx context.Context, root, gitDir, base string, files []string, m
 		if err := agentflowlint.CheckExceptionChanges(violations, baseList, worktreeExceptions); err != nil {
 			msg = err.Error()
 		}
-		carry(msg)
+		details = append(details, msg)
 	}
 
 	if mode == "warn" {
-		lintCheck.Pass = true
-		lintCheck.Details = nil
-	} else {
-		if len(details) > 0 {
-			lintCheck.Pass = false
-			lintCheck.Details = details
-		} else {
-			lintCheck.Pass = true
-			lintCheck.Details = nil
+		return lintCheck, append(details, warnings...), true
+	}
+	lintCheck.Pass, lintCheck.Details = len(details) == 0, details
+	return lintCheck, warnings, true
+}
+
+// brokenRules compares every changed file as a whole with what it was before, and says which binding rules the change breaks.
+func brokenRules(ctx context.Context, root, gitDir, base string, files []string, allowed agentflowlint.Exceptions) []string {
+	var out []string
+	for _, f := range files {
+		after, ok, _ := readCapped(filepath.Join(root, filepath.FromSlash(f)))
+		if !ok {
+			continue
+		}
+		before, err := git(ctx, gitDir, root, "show", base+":"+f)
+		if err != nil {
+			before = nil // a new file
+		}
+		added := agentflowlint.Added(f, before, after)
+		if len(allowed) > 0 {
+			added = agentflowlint.ApplyExceptions(added, allowed)
+		}
+		for _, v := range added {
+			out = append(out, violationText(v))
+		}
+		if text := agentflowlint.TooLong(f, before, after); text != "" {
+			out = append(out, text+". Make it shorter. When that cannot be done, ask in `needs_files` for a new file and say which part of this one it takes over.")
 		}
 	}
-	return lintCheck, warnings, true
+	return out
+}
+
+func violationText(v agentflowlint.Violation) string {
+	f := v.File
+	if f == "" {
+		f = v.Path
+	}
+	return fmt.Sprintf("%s:%d: %s (%s)", f, v.Line, v.Rule, v.Message)
 }

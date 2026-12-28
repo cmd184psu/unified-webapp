@@ -54,7 +54,7 @@ var fixedSettings = []SettingInfo{
 	{"risky_words", groupWork, "Risky words", "Separated by commas, looked for in a task's title and text.", KindText, strings.Join(DefaultRiskyWords, ", "), nil},
 
 	{houseRulesKey, groupRules, "House rules", "Every writer and work reviewer gets the parts that fit its task. A heading starts a part: rules under \"Go\" only go to Go work.", KindLong, "", nil},
-	{lintModeKey, groupRules, "Rule check by code", "off: not run. warn: findings are shown. enforce: findings fail the task.", KindChoice, LintWarn, []string{LintOff, LintWarn, LintEnforce}},
+	{lintModeKey, groupRules, "Rule check by code", "off: not run. warn: broken rules are shown. enforce: work that breaks one goes back.", KindChoice, LintEnforce, []string{LintOff, LintWarn, LintEnforce}},
 	{"rulings_file", groupRules, "Rulings file", "Where a project keeps its owner's rulings, inside the project.", KindText, "docs/rulings/RULINGS.md", nil},
 	{"rulings_file_area_map", groupRules, "Areas of the rulings", "Which folders belong to which area, as JSON.", KindText, "{}", nil},
 

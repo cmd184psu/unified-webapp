@@ -182,7 +182,7 @@ func Structural(ctx context.Context, in Input) (VerifyReport, error) {
 			markers.Details = append(markers.Details, fmt.Sprintf("%s:%d", f, line))
 		}
 	}
-	rep.Checks = append(rep.Checks, parse, markers, fileLengths(ctx, in.GitDir, root, in.BaseCommit, files))
+	rep.Checks = append(rep.Checks, parse, markers)
 
 	mode := in.LintMode
 	if mode == "" {
