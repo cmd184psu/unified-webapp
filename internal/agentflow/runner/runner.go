@@ -75,12 +75,6 @@ type Request struct {
 	Family string
 	// SeatModel is the target model name selected for a terminal seat stage.
 	SeatModel string
-	// KeepSession is true when the seat must keep its open session without /new or /model.
-	KeepSession bool
-	// FallbackAllowed is true when all three primary allowed models are recorded used up for the seat's home.
-	FallbackAllowed bool
-	// UsedUpModels lists the models recorded used up for the seat's home.
-	UsedUpModels []string
 	// Workdir is the directory the agent works in (the task worktree).
 	Workdir string
 	// Damaged, set for a stage that may only read, lists the files changed or deleted since it

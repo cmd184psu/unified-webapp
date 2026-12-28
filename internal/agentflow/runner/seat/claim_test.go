@@ -45,7 +45,7 @@ func menuSeat(t *testing.T, opts ...menuOpt) (*Adapter, *fakeMenu) {
 	return a, fm
 }
 
-// H6: a job gets a fresh session on the model it asks for, before the seat hears of the job.
+// H6: a job gets the model it asks for and then a fresh session, before the seat hears of the job.
 func TestAJobClaimsItsSeatForItsModel(t *testing.T) {
 	a, fm := menuSeat(t)
 	req := queueReq(t, "worker")
@@ -59,8 +59,8 @@ func TestAJobClaimsItsSeatForItsModel(t *testing.T) {
 	in := fm.Inputs()
 	reset, model := slices.Index(in, "/new"), slices.Index(in, "/model")
 	task := slices.IndexFunc(in, namesATaskFile)
-	if reset < 0 || model < reset || task < model {
-		t.Errorf("inputs = %q, want /new, then /model, then the job", in)
+	if model < 0 || reset < model || task < reset {
+		t.Errorf("inputs = %q, want /model, then /new, then the job", in)
 	}
 	screen, _ := fm.Capture(context.Background(), ownerSession, 0)
 	if got := ApprovedFamily(Freebuff(), ModelBanner(screen)); got != "deepseek" {
@@ -97,165 +97,22 @@ func seatBanner(t *testing.T, fm *fakeMenu) string {
 	return ModelBanner(screen)
 }
 
-// R4/R5: open sessions are kept, and a claim reads the model menu and picks Flint then other free entries.
-func TestLimitClaimMenuFallback(t *testing.T) {
-	ctx := context.Background()
-
-	t.Run("open session is kept without /new or /model", func(t *testing.T) {
-		a, fm := menuSeat(t)
-		prof := menuProf(t, a)
-		req := claimReq(t)
-		req.KeepSession = true
-		req.SeatModel = "Beam 1.0"
-		req.Family = "beam"
-		fm.inputs = nil
-		reset, err := claimForJob(ctx, fm, prof, req)
-		if err != nil || reset {
-			t.Fatalf("claimForJob = (%v, %v), want (false, nil)", reset, err)
-		}
-		if got := fm.Inputs(); len(got) != 0 {
-			t.Errorf("inputs = %q, want nothing typed", got)
-		}
-		if !strings.Contains(seatBanner(t, fm), "Beam 1.0") {
-			t.Errorf("the kept session lost its banner: %q", seatBanner(t, fm))
-		}
-	})
-
-	t.Run("open session ended on a used-up model gets no job", func(t *testing.T) {
-		a, fm := menuSeat(t)
-		prof := menuProf(t, a)
-		// Open the model menu: no banner shows while it is open, as after a session ended.
-		_ = fm.SendText(ctx, ownerSession, "/model")
-		_ = fm.SendKeys(ctx, ownerSession, "Enter")
-		_, _ = fm.Capture(ctx, ownerSession, 0)
-		_, _ = fm.Capture(ctx, ownerSession, 0)
-		if !fm.MenuOpen() {
-			t.Fatal("the menu should be open")
-		}
-		req := claimReq(t)
-		req.KeepSession = true
-		req.SeatModel = "Beam 1.0"
-		req.UsedUpModels = []string{"Beam 1.0"}
-		reset, err := claimForJob(ctx, fm, prof, req)
-		var re *runner.Error
-		if reset || !errors.As(err, &re) || re.Class != runner.ErrSeatBusy || re.Msg != "open session ended on used-up model" {
-			t.Fatalf("claimForJob = (%v, %v), want (false, seat_busy open session ended on used-up model)", reset, err)
-		}
-	})
-
-	t.Run("menu classification keeps free entries and drops paid and primary ones", func(t *testing.T) {
-		a, fm := menuSeat(t)
-		prof := menuProf(t, a)
-		got, err := ReadFallbackModels(ctx, fm, ownerSession, prof, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := []string{
-			"Flint 1.1 · Recursive · coding",
-			"Nemotron 3.5 Lightning · Fast",
-			"Glyph Cluster · Stealth preview",
-			"Solar Mini 4.5 · Fast and light · Promotional",
-		}
-		if !slices.Equal(got, want) {
-			t.Errorf("fallback entries = %q, want %q", got, want)
-		}
-	})
-
-	t.Run("menu with a FREE section offers only entries marked FREE or under it", func(t *testing.T) {
-		screen := strings.Join([]string{
-			" choose model ",
-			" │ › GPT-6 Luna • High · Strong all-around │",
-			" │   Flint 1.1 · Recursive · coding │",
-			" FREE ",
-			" │   Gemini Free · FREE · fast │",
-			" │   Qwen Free · fast │",
-			" │   Paid One • Balanced │",
-			" │   $ Cheap Paid │",
-			" ↑↓ choose model · Enter select · Esc cancel",
-		}, "\n")
-		entries, freeMenu := menuEntryLines(Freebuff(), screen)
-		got := freeFallbackEntries(entries, freeMenu, nil)
-		want := []string{"Gemini Free · FREE · fast", "Qwen Free · fast"}
-		if !slices.Equal(got, want) {
-			t.Errorf("FREE menu entries = %q, want %q", got, want)
-		}
-	})
-
-	t.Run("Flint is picked first then other free entries", func(t *testing.T) {
-		a, fm := menuSeat(t)
-		prof := menuProf(t, a)
-		req := claimReq(t)
-		req.FallbackAllowed = true
-		req.SeatModel = "Flint 1.1"
-		req.UsedUpModels = []string{"DeepSeek", "Beam 1.0", "Solar Pro 4"}
-		reset, err := claimForJob(ctx, fm, prof, req)
-		if err != nil || !reset {
-			t.Fatalf("claimForJob = (%v, %v), want (true, nil)", reset, err)
-		}
-		if banner := seatBanner(t, fm); !strings.Contains(banner, "Flint 1.1") {
-			t.Errorf("banner = %q, want Flint 1.1", banner)
-		}
-		in := fm.Inputs()
-		if slices.Index(in, "/new") != 0 {
-			t.Errorf("inputs = %q, want the reset first", in)
-		}
-	})
-
-	t.Run("used-up Flint falls to the next free entry", func(t *testing.T) {
-		a, fm := menuSeat(t)
-		prof := menuProf(t, a)
-		req := claimReq(t)
-		req.FallbackAllowed = true
-		req.SeatModel = "Flint 1.1"
-		req.UsedUpModels = []string{"Flint 1.1"}
-		reset, err := claimForJob(ctx, fm, prof, req)
-		if err != nil || !reset {
-			t.Fatalf("claimForJob = (%v, %v), want (true, nil)", reset, err)
-		}
-		if banner := seatBanner(t, fm); !strings.Contains(banner, "Nemotron 3.5 Lightning") {
-			t.Errorf("banner = %q, want Nemotron 3.5 Lightning", banner)
-		}
-	})
-
-	t.Run("no fallback when the menu yields no free entry", func(t *testing.T) {
-		a, fm := menuSeat(t)
-		prof := menuProf(t, a)
-		req := claimReq(t)
-		req.FallbackAllowed = true
-		req.SeatModel = "Flint 1.1"
-		req.UsedUpModels = []string{"Flint 1.1", "Nemotron 3.5 Lightning", "Glyph Cluster", "Solar Mini 4.5"}
-		reset, err := claimForJob(ctx, fm, prof, req)
-		var re *runner.Error
-		if !reset || !errors.As(err, &re) || re.Class != runner.ErrUsageTapped || re.Msg != "no fallback model available" {
-			t.Fatalf("claimForJob = (%v, %v), want (true, usage_tapped no fallback model available)", reset, err)
-		}
-		_, _ = fm.Capture(ctx, ownerSession, 0)
-		_, _ = fm.Capture(ctx, ownerSession, 0)
-		if fm.MenuOpen() {
-			t.Error("the model menu should be closed when no fallback is available")
-		}
-	})
-
-	t.Run("no fallback when the menu cannot be read", func(t *testing.T) {
-		old := resetSettle
-		resetSettle = 20 * time.Millisecond
-		t.Cleanup(func() { resetSettle = old })
-		fm := newFakeMenu(withMenuIgnoreModel())
-		if err := fm.Create(ctx, muxSpec(ownerSession)); err != nil {
-			t.Fatal(err)
-		}
-		prof := Freebuff()
-		prof.TmuxSession = ownerSession
-		prof.ModelWait = Duration(100 * time.Millisecond)
-		req := claimReq(t)
-		req.FallbackAllowed = true
-		req.SeatModel = ""
-		reset, err := claimForJob(ctx, fm, prof, req)
-		var re *runner.Error
-		if !reset || !errors.As(err, &re) || re.Class != runner.ErrUsageTapped || re.Msg != "no fallback model available" {
-			t.Fatalf("claimForJob = (%v, %v), want (true, usage_tapped no fallback model available)", reset, err)
-		}
-	})
+// H6: also a seat that shows the right model already gets both steps, in this order.
+func TestEveryJobStartsWithModelThenNew(t *testing.T) {
+	a, fm := menuSeat(t)
+	req := claimReq(t)
+	req.Family, req.SeatModel = "beam", "Beam 1.0"
+	touched, err := claimForJob(context.Background(), fm, menuProf(t, a), req)
+	if err != nil || !touched {
+		t.Fatalf("claimForJob = (%v, %v), want (true, nil)", touched, err)
+	}
+	in := fm.Inputs()
+	if model, reset := slices.Index(in, "/model"), slices.Index(in, "/new"); model < 0 || reset < model {
+		t.Errorf("inputs = %q, want /model, then /new", in)
+	}
+	if banner := seatBanner(t, fm); !strings.Contains(banner, "Beam 1.0") {
+		t.Errorf("the seat shows %q", banner)
+	}
 }
 
 func TestRecordClaimedModelStoresBanner(t *testing.T) {

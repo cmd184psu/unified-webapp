@@ -24,7 +24,7 @@ func TestAGroupIsNotReviewedByTheSeatThatWroteIt(t *testing.T) {
 }
 
 func TestLimitSeatFamilyAttribution(t *testing.T) {
-	v := limitView("home-1", "fb-1a", "fb-1b")
+	v := limitView("home-1", "fb-1a", "fb-1b", "fb-1-beam")
 	families := []struct {
 		model  string
 		family string
@@ -44,9 +44,9 @@ func TestLimitSeatFamilyAttribution(t *testing.T) {
 		}
 	}
 
-	v.seatBanner["fb-1a"] = "DeepSeek V4.1 Flash"
 	v.snap.Candidates = []store.Candidate{
 		{Scope: "global", Role: "reviewer", Position: 1, Backend: "fb-1b", Model: "freebuff"},
+		{Scope: "global", Role: "reviewer", Position: 2, Backend: "fb-1-beam", Model: "freebuff"},
 	}
 	writer := Pick{Backend: "fb-1a", Model: seatModelDeepSeek, SeatModel: seatModelDeepSeek}
 	project := store.Project{Slug: "proj", AllowSameFamilyReview: false}
@@ -54,8 +54,8 @@ func TestLimitSeatFamilyAttribution(t *testing.T) {
 	if reason != "" {
 		t.Fatalf("reviewerFor = %q, want a reviewer seat from the pool", reason)
 	}
-	if pk.Backend != "fb-1b" {
-		t.Fatalf("reviewer backend = %q, want fb-1b", pk.Backend)
+	if pk.Backend != "fb-1-beam" {
+		t.Fatalf("reviewer backend = %q, want fb-1-beam", pk.Backend)
 	}
 	if pk.SeatModel != seatModelBeam {
 		t.Fatalf("reviewer seat model = %q, want %s (a different allowed family from the writer)", pk.SeatModel, seatModelBeam)

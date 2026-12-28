@@ -156,16 +156,10 @@ func TestLimitHomeUsedUpPersists(t *testing.T) {
 		t.Fatalf("missing state = %+v, %v", missing, err)
 	}
 
-	if got := AllowedSeatModels(true); len(got) != 3 || got[0] != "DeepSeek V4.1 Flash Fast" {
-		t.Fatalf("fast models = %v", got)
-	}
-	if got := AllowedSeatModels(false); len(got) != 3 || got[0] != "DeepSeek V4.1 Flash" {
-		t.Fatalf("models = %v", got)
-	}
 	if !IsApprovedSeatModel("DeepSeek V4.1 Flash Efficient") || !IsApprovedSeatModel("Beam 1.0") || IsApprovedSeatModel("Other 2.0") {
 		t.Fatal("approved model check is wrong")
 	}
-	if !IsSolarModel("Solar Pro 4") || SeatModelFamily("Beam 1.0") != "beam" || SeatModelFamily("Unknown 1") != "Unknown 1" {
+	if SeatModelFamily("Solar Pro 4") != "solar" || SeatModelFamily("Beam 1.0") != "beam" || SeatModelFamily("Unknown 1") != "Unknown 1" {
 		t.Fatal("model family check is wrong")
 	}
 }

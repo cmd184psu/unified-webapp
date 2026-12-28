@@ -157,12 +157,18 @@ func (a *API) closeAwaySeats(ctx context.Context) error {
 // openHome lets a home's seats work here again. A home this node has never had gets its seats first.
 func (a *API) openHome(ctx context.Context, home string, seats []homeSeat) error {
 	if len(seats) == 0 {
-		return a.createHome(ctx, home)
+		if err := a.createHome(ctx, home); err != nil {
+			return err
+		}
+		return a.AddModelSeats(ctx)
 	}
 	for _, s := range seats {
 		if err := a.deps.Store.SeatReturns(ctx, s.Backend); err != nil {
 			return err
 		}
+	}
+	if err := a.addModelSeats(ctx, home, seats); err != nil {
+		return err
 	}
 	return a.deps.Engine.SyncLanes(ctx)
 }

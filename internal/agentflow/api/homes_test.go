@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -657,13 +658,6 @@ func TestGrokUsedUpGetsNothing(t *testing.T) {
 	}
 }
 
-// noFallbackSeats is a seat control whose home has no known free fallback model.
-type noFallbackSeats struct{ *recordingSeatControl }
-
-func (*noFallbackSeats) HomeFallbackModels(context.Context, string) ([]string, bool) {
-	return nil, true
-}
-
 // noteHomeUsedUp records that a home is used up on a model until a time.
 func noteHomeUsedUp(t *testing.T, st *store.Store, home, model string, until time.Time) {
 	t.Helper()
@@ -672,56 +666,29 @@ func noteHomeUsedUp(t *testing.T, st *store.Store, home, model string, until tim
 	}
 }
 
-// TestLimitHomesAPIUsedUp checks the used-up list of a home and when the whole home rests.
+// A model without hours rests only the seats that work on it; the home rests when that is all of them.
 func TestLimitHomesAPIUsedUp(t *testing.T) {
 	f := homesFlow(t)
-	now := time.Now().Truncate(time.Millisecond)
-	deepseekUntil := now.Add(time.Hour)
-	beamUntil := now.Add(2 * time.Hour)
-	noteHomeUsedUp(t, f.st, "home-1", "DeepSeek", deepseekUntil)
-	noteHomeUsedUp(t, f.st, "home-1", "Beam 1.0", beamUntil)
-	h := decode[HomesView](t, f.ok("GET", "/api/homes", nil, http.StatusOK)).Homes[0]
-	if h.State != HomeReady {
-		t.Errorf("partial used-up home state = %q, want %q", h.State, HomeReady)
-	}
-	wantPartial := []HomeUsedUpItem{{Model: "DeepSeek", Until: deepseekUntil.UnixMilli()}, {Model: "Beam 1.0", Until: beamUntil.UnixMilli()}}
-	if !slices.Equal(h.UsedUp, wantPartial) {
-		t.Errorf("partial used_up = %+v, want %+v", h.UsedUp, wantPartial)
-	}
-
-	solarUntil := now.Add(3 * time.Hour)
-	noteHomeUsedUp(t, f.st, "home-1", "Solar Pro 4", solarUntil)
-	h = decode[HomesView](t, f.ok("GET", "/api/homes", nil, http.StatusOK)).Homes[0]
-	if h.State != HomeReady {
-		t.Errorf("all used-up home with fallback available state = %q, want %q", h.State, HomeReady)
-	}
-	wantAll := []HomeUsedUpItem{
-		{Model: "DeepSeek", Until: deepseekUntil.UnixMilli()},
-		{Model: "Beam 1.0", Until: beamUntil.UnixMilli()},
-		{Model: "Solar Pro 4", Until: solarUntil.UnixMilli()},
-	}
-	if !slices.Equal(h.UsedUp, wantAll) {
-		t.Errorf("all used_up = %+v, want %+v", h.UsedUp, wantAll)
-	}
-
-	f2 := homesFlowWith(t, envOpt{seats: &noFallbackSeats{recordingSeatControl: &recordingSeatControl{}}})
-	now2 := time.Now().Truncate(time.Millisecond)
-	earliest := now2.Add(time.Hour)
-	noteHomeUsedUp(t, f2.st, "home-1", "Beam 1.0", now2.Add(2*time.Hour))
-	noteHomeUsedUp(t, f2.st, "home-1", "Solar Pro 4", now2.Add(3*time.Hour))
-	noteHomeUsedUp(t, f2.st, "home-1", "DeepSeek", earliest)
-	if err := f2.eng.DispatchOnce(context.Background()); err != nil {
+	if err := f.api.AddModelSeats(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !f2.eng.HomeNoFallback("home-1") {
-		t.Fatal("engine did not block fallback for home-1")
+	now := time.Now().Truncate(time.Millisecond)
+	first, last := now.Add(time.Hour), now.Add(2*time.Hour)
+	noteHomeUsedUp(t, f.st, "home-1", "DeepSeek", first)
+	h := decode[HomesView](t, f.ok("GET", "/api/homes", nil, http.StatusOK)).Homes[0]
+	if h.State != HomeReady || !slices.Equal(h.UsedUp, []HomeUsedUpItem{{Model: "DeepSeek", Until: first.UnixMilli()}}) {
+		t.Errorf("home without DeepSeek hours = %q, used up %+v", h.State, h.UsedUp)
 	}
-	h2 := decode[HomesView](t, f2.ok("GET", "/api/homes", nil, http.StatusOK)).Homes[0]
-	if h2.State != HomeResting || h2.Until != earliest.UnixMilli() {
-		t.Errorf("all used-up home with no fallback = state %q until %d, want %q until %d", h2.State, h2.Until, HomeResting, earliest.UnixMilli())
+	for _, s := range h.Seats {
+		if rests := s.Until == first.UnixMilli(); rests != strings.HasPrefix(s.Model, "DeepSeek") {
+			t.Errorf("%s on %s rests: %v", s.Callsign, s.Model, rests)
+		}
 	}
-	if len(h2.UsedUp) != 3 {
-		t.Errorf("used_up = %+v, want three models", h2.UsedUp)
+	noteHomeUsedUp(t, f.st, "home-1", "Beam 1.0", last)
+	noteHomeUsedUp(t, f.st, "home-1", "Solar Pro 4", last)
+	h = decode[HomesView](t, f.ok("GET", "/api/homes", nil, http.StatusOK)).Homes[0]
+	if h.State != HomeResting || h.Until != first.UnixMilli() {
+		t.Errorf("home without any hours = %q until %d, want %q until %d", h.State, h.Until, HomeResting, first.UnixMilli())
 	}
 }
 

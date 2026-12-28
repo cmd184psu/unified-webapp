@@ -117,7 +117,7 @@ func (e *Engine) noteRest(ctx context.Context, stage int64, outcome string) erro
 	case OutcomeInfraUsageTapped:
 		b, gerr := e.deps.Store.GetBackend(ctx, st.Backend)
 		if gerr == nil && b.APIType == "freebuff_seat" {
-			err = e.restSeatRefused(ctx, st, b, now)
+			err = e.restSeatRefused(ctx, st, now)
 		} else {
 			e.noteBackend(ctx, eventUsedUp, st.Backend)
 			err = e.noteUsedUp(ctx, st.Backend, st.Model, st.RawOutput)
@@ -200,34 +200,16 @@ func restSeatWait(msg string) (time.Duration, bool) {
 	return d, true
 }
 
-// restSeatModel resolves the model to record for a Freebuff seat refusal: the
-// banner's model, else the seat's model when it is not a free menu entry, else
-// the last model AF put on the seat.
-func (e *Engine) restSeatModel(ctx context.Context, st model.Stage, b store.Backend) string {
-	if name := store.BannerModelName(e.readSeatBannerForBackend(ctx, st.Backend)); name != "" {
-		return name
-	}
-	if st.Model != "" && (len(b.Models) == 0 || st.Model != b.Models[0].Model || store.IsApprovedSeatModel(st.Model)) {
-		return st.Model
-	}
-	state, _ := e.deps.Store.GetSeatModelState(ctx, st.Backend)
-	return state.Model
-}
-
 // restSeatRefused records a Freebuff seat refusal for its home and model without
 // resting the seat's backend. An active record already in place is left alone,
 // because the seat adapter wrote it with its exact reset time.
-func (e *Engine) restSeatRefused(ctx context.Context, st model.Stage, b store.Backend, now time.Time) error {
+func (e *Engine) restSeatRefused(ctx context.Context, st model.Stage, now time.Time) error {
 	home := e.backendHome(ctx, st.Backend)
-	if strings.Contains(st.RawOutput, "no fallback model available") {
-		e.setNoFallback(home, true)
-		return nil
-	}
 	kind := store.RefusalDailyLimit
 	if strings.Contains(strings.ToLower(st.RawOutput), "not enough hours") {
 		kind = store.RefusalHours
 	}
-	recorded := store.RefusedRecordModel(e.restSeatModel(ctx, st, b), kind)
+	recorded := store.RefusedRecordModel(st.Model, kind)
 	if recorded == "" {
 		return nil
 	}

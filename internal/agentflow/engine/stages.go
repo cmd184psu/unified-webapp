@@ -455,39 +455,10 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 		},
 	}
 	if b.APIType == "freebuff_seat" {
-		home := e.backendHome(ctx, st.Backend)
-		fast := slices.Contains(set.FastHomes, home)
-		now := d.Clock()
-		active, _ := d.Store.ActiveHomeUsedUp(ctx, home, now)
-		stState, _ := d.Store.GetSeatModelState(ctx, st.Backend)
-		usedUp := []string{}
-		for _, r := range active {
-			usedUp = append(usedUp, r.Model)
-		}
-		allThree := true
-		for _, m := range store.AllowedSeatModels(fast) {
-			matched := false
-			for _, r := range active {
-				if store.HomeModelMatches(r.Model, m) {
-					matched = true
-					break
-				}
-			}
-			if !matched {
-				allThree = false
-				break
-			}
-		}
-		banner := store.BannerModelName(e.readSeatBannerForBackend(ctx, st.Backend))
-		selfRefused := banner != "" && stState.RefusedModel != "" && stState.RefusedUntil > now.UnixMilli() &&
-			(store.HomeModelMatches(stState.RefusedModel, banner) || store.HomeModelMatches(banner, stState.RefusedModel))
 		req.SeatModel = st.Model
-		req.UsedUpModels = usedUp
-		req.FallbackAllowed = allThree
 		if store.IsApprovedSeatModel(st.Model) {
 			req.Family = store.SeatModelFamily(st.Model)
 		}
-		req.KeepSession = banner != "" && !stState.Reclaim && !selfRefused && store.HomeModelMatches(banner, st.Model)
 	}
 	limitReader(&req, set)
 	if file := e.fileGuard(st.ID); readsOnly(st.Role) && d.Git != nil {
@@ -597,7 +568,7 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 	if outcome != "" {
 		return failed(res, outcome, err)
 	}
-	e.stageNoteSeatModel(ctx, rc, b.APIType, st, req.FallbackAllowed)
+	e.stageNoteSeatModel(ctx, rc, b.APIType, st)
 	parsed, verdict, perr := parse(res.Final)
 	if perr == nil {
 		// AF-22: a reviewer repair that contradicts an injected ruling is
@@ -665,7 +636,7 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 	if outcome != "" {
 		return failed(res2, outcome, err)
 	}
-	e.stageNoteSeatModel(ctx, rc, b.APIType, st, retry.FallbackAllowed)
+	e.stageNoteSeatModel(ctx, rc, b.APIType, st)
 	parsed, verdict, perr2 := parse(res2.Final)
 	if perr2 != nil {
 		return failed(res2, OutcomeInfraUnparseable, perr2)
@@ -675,8 +646,8 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 
 // stageNoteSeatModel records the model a successful seat call used, so a
 // refusal can later return the seat to it.
-func (e *Engine) stageNoteSeatModel(ctx context.Context, rc golane.RunContext, apiType string, st model.Stage, fallbackAllowed bool) {
-	if apiType != "freebuff_seat" || st.Model == "" || !(store.IsApprovedSeatModel(st.Model) || fallbackAllowed) {
+func (e *Engine) stageNoteSeatModel(ctx context.Context, rc golane.RunContext, apiType string, st model.Stage) {
+	if apiType != "freebuff_seat" || st.Model == "" || !store.IsApprovedSeatModel(st.Model) {
 		return
 	}
 	if err := e.deps.Store.SetSeatLastModel(context.WithoutCancel(ctx), st.Backend, st.Model); err != nil {

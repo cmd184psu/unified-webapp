@@ -39,7 +39,7 @@ func pickWorker(v *view, p store.Project, cands []store.Candidate, avoid map[str
 		pk := Pick{Backend: c.Backend, Model: c.Model}
 		if v.seatHome[c.Backend] != "" {
 			var seatWhy string
-			pk, seatWhy, _ = resolveSeatPick(v, c, true, now)
+			pk, seatWhy = resolveSeatPick(v, c, true)
 			if seatWhy != "" {
 				reasons = append(reasons, seatWhy)
 				continue
@@ -70,7 +70,7 @@ func pickWorker(v *view, p store.Project, cands []store.Candidate, avoid map[str
 		pk := Pick{Backend: c.Backend, Model: c.Model}
 		if v.seatHome[c.Backend] != "" {
 			var seatWhy string
-			pk, seatWhy, _ = resolveSeatPick(v, c, false, now)
+			pk, seatWhy = resolveSeatPick(v, c, false)
 			if seatWhy != "" {
 				continue
 			}
@@ -157,9 +157,9 @@ func (e *Engine) pickBackend(ctx context.Context, role string, t model.Task, p s
 		pk := Pick{Backend: c.Backend, Model: c.Model}
 		if v.seatHome[c.Backend] != "" {
 			var seatWhy string
-			pk, seatWhy, _ = resolveSeatPick(v, c, true, now)
+			pk, seatWhy = resolveSeatPick(v, c, true)
 			if seatWhy != "" {
-				if _, why, _ := resolveSeatPick(v, c, false, now); why == "" {
+				if _, why := resolveSeatPick(v, c, false); why == "" {
 					word = noneFree
 				}
 				reasons = append(reasons, seatWhy)
@@ -211,7 +211,7 @@ func skipReasonAt(v *view, p store.Project, c store.Candidate, needSlot bool, no
 	}
 	mdl := c.Model
 	if v.seatHome[c.Backend] != "" {
-		pk, why, _ := resolveSeatPick(v, c, needSlot, now)
+		pk, why := resolveSeatPick(v, c, needSlot)
 		if why != "" {
 			return why
 		}
@@ -394,138 +394,26 @@ func noneFree(role string, reasons []string) string {
 	return noOneFree + role + " now: " + strings.Join(why, "; ")
 }
 
-// isHomeModelUsedUp says whether home is recorded used up for mdl.
-func (v *view) isHomeModelUsedUp(home, mdl string) bool {
+// noHoursUntil is when a home has hours again for a model, in unix ms, or 0 when it has some.
+func (v *view) noHoursUntil(home, mdl string) int64 {
+	var until int64
 	for _, r := range v.homeUsedUp[home] {
 		if store.HomeModelMatches(r.Model, mdl) {
-			return true
+			until = max(until, r.Until)
 		}
 	}
-	return false
+	return until
 }
 
-// pickSeatSelfRefused says whether the seat itself refused its banner model and
-// the refusal is still in force.
-func pickSeatSelfRefused(banner string, st store.SeatModelState, now time.Time) bool {
-	return banner != "" && st.RefusedModel != "" && st.RefusedUntil > now.UnixMilli() &&
-		(store.HomeModelMatches(st.RefusedModel, banner) || store.HomeModelMatches(banner, st.RefusedModel))
-}
-
-// otherOpenSolarCount counts the home's other seats with an open Solar session.
-func (v *view) otherOpenSolarCount(home, excludeBackend string) int {
-	now := time.Now()
-	n := 0
-	for backend, h := range v.seatHome {
-		if backend == excludeBackend || h != home {
-			continue
-		}
-		banner := store.BannerModelName(v.seatBanner[backend])
-		st := v.seatState[backend]
-		if banner != "" && !st.Reclaim && !pickSeatSelfRefused(banner, st, now) {
-			if store.IsSolarModel(banner) {
-				n++
-			}
-			continue
-		}
-		if store.IsSolarModel(v.openSeatModel[backend]) {
-			n++
-		}
-	}
-	return n
-}
-
-// allThreeAllowedUsedUp says whether all three primary allowed models are used up for home.
-func (v *view) allThreeAllowedUsedUp(home string) bool {
-	for _, m := range store.AllowedSeatModels(v.fastHome[home]) {
-		if !v.isHomeModelUsedUp(home, m) {
-			return false
-		}
-	}
-	return true
-}
-
-// usedUpModelNames lists the models recorded used up for home.
-func (v *view) usedUpModelNames(home string) []string {
-	var out []string
-	for _, r := range v.homeUsedUp[home] {
-		if !slices.Contains(out, r.Model) {
-			out = append(out, r.Model)
-		}
-	}
-	return out
-}
-
-// earliestHomeBack is the earliest time any model of home is back, in unix ms.
-func (v *view) earliestHomeBack(home string) int64 {
-	var earliest int64
-	for _, r := range v.homeUsedUp[home] {
-		if earliest == 0 || r.Until < earliest {
-			earliest = r.Until
-		}
-	}
-	return earliest
-}
-
-// pickDefaultHomeFallback is the fallback model used when a home's fallback menu is not known.
-const pickDefaultHomeFallback = "Flint 1.1"
-
-// pickFlintFirst orders a home's fallback menu with its Flint entries first.
-func pickFlintFirst(list []string) []string {
-	out := make([]string, 0, len(list))
-	for _, m := range list {
-		if strings.HasPrefix(m, "Flint") {
-			out = append(out, m)
-		}
-	}
-	for _, m := range list {
-		if !strings.HasPrefix(m, "Flint") {
-			out = append(out, m)
-		}
-	}
-	return out
-}
-
-// resolveSeatPick chooses the model for a seat candidate.
-func resolveSeatPick(v *view, c store.Candidate, needSlot bool, now time.Time) (Pick, string, bool) {
+// resolveSeatPick is the pick of a Freebuff seat: always its own model (H2). When its home has no hours left for
+// that model, only the seats with it rest.
+func resolveSeatPick(v *view, c store.Candidate, needSlot bool) (Pick, string) {
 	home := v.seatHome[c.Backend]
-	if home == "" {
-		return Pick{}, "", false
+	mdl := store.FixedSeatModel(c.Backend, v.fastHome[home])
+	if until := v.noHoursUntil(home, mdl); needSlot && until > 0 {
+		return Pick{}, fmt.Sprintf("%s has no hours left for %s until %s", home, mdl, time.UnixMilli(until).Format("15:04"))
 	}
-	banner := store.BannerModelName(v.seatBanner[c.Backend])
-	st := v.seatState[c.Backend]
-	if banner != "" && !pickSeatSelfRefused(banner, st, now) && !st.Reclaim {
-		return Pick{Backend: c.Backend, Model: banner, SeatModel: banner, KeepSession: true, UsedUpModels: v.usedUpModelNames(home)}, "", true
-	}
-	allowed := store.AllowedSeatModels(v.fastHome[home])
-	for _, m := range allowed {
-		if v.isHomeModelUsedUp(home, m) || (store.IsSolarModel(m) && v.otherOpenSolarCount(home, c.Backend) >= 1) {
-			continue
-		}
-		return Pick{Backend: c.Backend, Model: m, SeatModel: m, UsedUpModels: v.usedUpModelNames(home)}, "", true
-	}
-	if !v.allThreeAllowedUsedUp(home) {
-		if !needSlot {
-			return Pick{Backend: c.Backend, Model: allowed[2]}, "", true
-		}
-		return Pick{}, "Solar Pro 4 is at its one open session limit on " + home, true
-	}
-	if !v.noFallback[home] {
-		fallbacks := []string{pickDefaultHomeFallback}
-		if v.homeFallbacksKnown[home] {
-			fallbacks = pickFlintFirst(v.homeFallbacks[home])
-		}
-		for _, fb := range fallbacks {
-			if v.isHomeModelUsedUp(home, fb) {
-				continue
-			}
-			return Pick{Backend: c.Backend, Model: fb, SeatModel: fb, FallbackAllowed: true, UsedUpModels: v.usedUpModelNames(home)}, "", true
-		}
-	}
-	earliest := v.earliestHomeBack(home)
-	if !needSlot {
-		return Pick{Backend: c.Backend, Model: c.Model}, "", true
-	}
-	return Pick{}, fmt.Sprintf("home %s is resting until %s (all models used up)", home, time.UnixMilli(earliest).Format("15:04")), true
+	return Pick{Backend: c.Backend, Model: mdl, SeatModel: mdl}, ""
 }
 
 // seatModelTier is the tier of a seat model.

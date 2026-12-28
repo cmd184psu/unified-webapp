@@ -35,12 +35,26 @@ type SeatModelState struct {
 	Reclaim      bool   `json:"reclaim,omitempty"`
 }
 
-// AllowedSeatModels lists the models a seat may choose from its menu.
-func AllowedSeatModels(fast bool) []string {
-	if fast {
-		return []string{"DeepSeek V4.1 Flash Fast", "Beam 1.0", "Solar Pro 4"}
+// The models of the seats of a Freebuff home (H2).
+const (
+	deepSeekSeat     = "DeepSeek V4.1 Flash"
+	deepSeekFastSeat = "DeepSeek V4.1 Flash Fast"
+	beamSeat         = "Beam 1.0"
+	solarSeat        = "Solar Pro 4"
+)
+
+// FixedSeatModel is the one model a Freebuff seat works on, which its name tells: fb-4-beam, fb-4-solar, and
+// DeepSeek for all others, in the form that its home is set to.
+func FixedSeatModel(seat string, fast bool) string {
+	switch {
+	case strings.HasSuffix(seat, "-beam"):
+		return beamSeat
+	case strings.HasSuffix(seat, "-solar"):
+		return solarSeat
+	case fast:
+		return deepSeekFastSeat
 	}
-	return []string{"DeepSeek V4.1 Flash", "Beam 1.0", "Solar Pro 4"}
+	return deepSeekSeat
 }
 
 // BannerModelName is the model a banner or menu entry names, with its
@@ -81,11 +95,6 @@ func IsApprovedSeatModel(mdl string) bool {
 		return true
 	}
 	return lower == "beam 1.0" || lower == "solar pro 4"
-}
-
-// IsSolarModel says whether a model belongs to the Solar family.
-func IsSolarModel(mdl string) bool {
-	return SeatModelFamily(mdl) == "solar"
 }
 
 // RefusedRecordModel is the model to record for a refusal: an hours refusal is

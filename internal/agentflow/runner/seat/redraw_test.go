@@ -43,7 +43,7 @@ func claimsCut(t *testing.T, comesBack bool) (*cutSeat, error) {
 	c := &cutSeat{fakeMenu: fm, cut: true, comesBack: comesBack}
 	prof := Freebuff()
 	prof.TmuxSession = ownerSession
-	return c, putOnModel(context.Background(), c, prof, runner.Request{Family: "deepseek"})
+	return c, putOnModel(context.Background(), c, prof, runner.Request{}, "deepseek")
 }
 
 func TestASeatThatHidesItsModelDrawsItsScreenAgain(t *testing.T) {

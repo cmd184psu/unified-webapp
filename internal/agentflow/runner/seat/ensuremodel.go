@@ -49,7 +49,7 @@ const maxModelSteps = 60
 // entry, or when a halt text shows (ErrHalted). Otherwise it opens the menu, steps Down until
 // the highlighted entry starts with the approved entry, presses Enter only on that entry, and
 // confirms the banner names it.
-func EnsureModel(ctx context.Context, m mux.Multiplexer, session string, prof Profile, family string) (res EnsureResult, err error) {
+func EnsureModel(ctx context.Context, m mux.Multiplexer, session string, prof Profile, family string) (EnsureResult, error) {
 	target, ok := approvedModelEntry(prof, family)
 	if !ok {
 		return EnsureResult{}, ErrModelNotApproved
@@ -63,6 +63,22 @@ func EnsureModel(ctx context.Context, m mux.Multiplexer, session string, prof Pr
 	}
 	if !modelMenuOpen(prof, screen) && strings.Contains(ModelBanner(screen), target) {
 		return EnsureResult{Banner: ModelBanner(screen)}, nil
+	}
+	return SelectModel(ctx, m, session, prof, family)
+}
+
+// SelectModel does the same without looking first which model the seat shows: it always opens the menu.
+func SelectModel(ctx context.Context, m mux.Multiplexer, session string, prof Profile, family string) (res EnsureResult, err error) {
+	target, ok := approvedModelEntry(prof, family)
+	if !ok {
+		return EnsureResult{}, ErrModelNotApproved
+	}
+	screen, err := modelScreen(ctx, m, session, prof)
+	if err != nil {
+		return EnsureResult{}, err
+	}
+	if halted(prof, screen) != "" {
+		return EnsureResult{}, ErrHalted
 	}
 
 	// A switch that fails leaves no menu open. Nothing is typed at a halt text.

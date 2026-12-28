@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
@@ -124,7 +123,7 @@ func (r reviewChoice) pick() (Pick, string) {
 	return Pick{}, noEligible("reviewer", reasons)
 }
 
-// reviewOptions lists the picks a candidate can serve on: its seat models for a home seat, else its one pick.
+// reviewOptions lists the picks a candidate can serve on: the one model of a home seat, else its one pick.
 func reviewOptions(v *view, c store.Candidate) []Pick {
 	if v.seatHome[c.Backend] != "" {
 		return seatCandidatesFor(v, c)
@@ -154,53 +153,13 @@ func (r reviewChoice) distance(p Pick) int {
 	return otherFamily
 }
 
-// seatCandidatesFor lists the seat picks a candidate may serve on.
+// seatCandidatesFor is the pick of a seat, or none while its home has no hours left for its model.
 func seatCandidatesFor(v *view, c store.Candidate) []Pick {
-	home := v.seatHome[c.Backend]
-	if home == "" {
+	pk, why := resolveSeatPick(v, c, true)
+	if why != "" {
 		return nil
 	}
-	if open := seatOpenSessionPick(v, c); open != nil {
-		return []Pick{*open}
-	}
-	var picks []Pick
-	for _, mdl := range store.AllowedSeatModels(v.fastHome[home]) {
-		if seatModelEligible(v, c, home, mdl) {
-			picks = append(picks, Pick{Backend: c.Backend, Model: mdl, SeatModel: mdl})
-		}
-	}
-	if v.allThreeAllowedUsedUp(home) && !v.noFallback[home] {
-		for _, mdl := range v.homeFallbacks[home] {
-			if seatModelEligible(v, c, home, mdl) {
-				picks = append(picks, Pick{Backend: c.Backend, Model: mdl, SeatModel: mdl})
-			}
-		}
-	}
-	return picks
-}
-
-// seatOpenSessionPick is the pick that keeps the seat's active unrefused, unreclaimed open session.
-func seatOpenSessionPick(v *view, c store.Candidate) *Pick {
-	banner := store.BannerModelName(v.seatBanner[c.Backend])
-	if banner == "" {
-		return nil
-	}
-	st := v.seatState[c.Backend]
-	if st.Reclaim {
-		return nil
-	}
-	if pickSeatSelfRefused(banner, st, time.Now()) {
-		return nil
-	}
-	return &Pick{Backend: c.Backend, Model: banner, SeatModel: banner, KeepSession: true}
-}
-
-// seatModelEligible says whether a seat of home may take mdl: not used up, and under the one-open-Solar cap.
-func seatModelEligible(v *view, c store.Candidate, home, mdl string) bool {
-	if mdl == "" || v.isHomeModelUsedUp(home, mdl) {
-		return false
-	}
-	return !store.IsSolarModel(mdl) || v.otherOpenSolarCount(home, c.Backend) == 0
+	return []Pick{pk}
 }
 
 // seatAwareFamily names the family of a seat model.

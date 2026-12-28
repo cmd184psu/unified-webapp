@@ -56,8 +56,9 @@ type HomeUsedUpItem struct {
 // HomeSeat is one terminal of a home, with the work it is doing.
 type HomeSeat struct {
 	Callsign string          `json:"callsign"`
-	Open     bool            `json:"open"`           // its terminal exists
-	Peer     string          `json:"peer,omitempty"` // the paired node its terminal is on, empty for this one
+	Model    string          `json:"model,omitempty"` // the one model of a Freebuff seat
+	Open     bool            `json:"open"`            // its terminal exists
+	Peer     string          `json:"peer,omitempty"`  // the paired node its terminal is on, empty for this one
 	Job      *engine.SeatJob `json:"job,omitempty"`
 	// Until is when a seat whose account is used up has hours again, Unix ms; zero for a seat that can work.
 	Until   int64 `json:"until,omitempty"`
@@ -242,6 +243,9 @@ func (a *API) homes(ctx context.Context) (HomesView, error) {
 		if job, ok := jobs[s.Backend]; ok {
 			seat.Job = &job
 		}
+		if isFreebuffSeat(s.Seat) {
+			seat.Model = store.FixedSeatModel(s.Backend, slices.Contains(set.FastHomes, sm.homeFor(ctx, s.Callsign)))
+		}
 		if !isTerminalSeat(s.Seat) {
 			view.Terminals = append(view.Terminals, seat)
 			continue
@@ -376,51 +380,35 @@ func (a *API) homeRest(ctx context.Context, h *Home) error {
 	return a.homeRestUsedUp(ctx, h, now)
 }
 
-// homeRestUsedUp lists the models a home is used up on, and rests the whole home only when all three allowed
-// models are used up and no fallback model can answer.
+// homeRestUsedUp lists the models that a home has no hours left for, and rests the seats with them. The whole home
+// rests when that is all of them.
 func (a *API) homeRestUsedUp(ctx context.Context, h *Home, now int64) error {
-	list, err := a.deps.Store.ListHomeUsedUp(ctx)
-	if err != nil {
-		return err
-	}
-	for _, r := range list {
-		if r.Home != h.Name || r.Until <= now {
-			continue
-		}
-		h.UsedUp = append(h.UsedUp, HomeUsedUpItem{Model: r.Model, Until: r.Until})
-	}
-	slices.SortFunc(h.UsedUp, func(x, y HomeUsedUpItem) int {
-		if c := cmp.Compare(x.Until, y.Until); c != 0 {
-			return c
-		}
-		return cmp.Compare(x.Model, y.Model)
-	})
-	if len(h.UsedUp) == 0 || !a.homeNoFallback(h.Name) {
+	if !isFreebuffHome(*h) {
 		return nil
 	}
-	set, err := a.deps.Store.GetSettings(ctx)
-	if err != nil {
+	list, err := a.deps.Store.ActiveHomeUsedUp(ctx, h.Name, time.UnixMilli(now))
+	if err != nil || len(list) == 0 {
 		return err
 	}
-	for _, mdl := range store.AllowedSeatModels(slices.Contains(set.FastHomes, h.Name)) {
-		if !slices.ContainsFunc(h.UsedUp, func(item HomeUsedUpItem) bool {
-			return store.HomeModelMatches(item.Model, mdl)
-		}) {
-			return nil
+	resting, first := 0, int64(0)
+	for _, r := range list {
+		h.UsedUp = append(h.UsedUp, HomeUsedUpItem{Model: r.Model, Until: r.Until})
+		for i := range h.Seats {
+			if store.HomeModelMatches(r.Model, h.Seats[i].Model) && h.Seats[i].Until < r.Until {
+				h.Seats[i].Until = r.Until
+			}
 		}
 	}
-	h.State = HomeResting
-	h.Until = h.UsedUp[0].Until
-	return nil
-}
-
-// homeNoFallback reports whether the engine says the home may not use fallback models.
-func (a *API) homeNoFallback(home string) bool {
-	if a.deps.Engine == nil {
-		return false
+	for _, s := range h.Seats {
+		if s.Until > now {
+			resting++
+			first = min(cmp.Or(first, s.Until), s.Until)
+		}
 	}
-	eng, ok := any(a.deps.Engine).(interface{ HomeNoFallback(string) bool })
-	return ok && eng.HomeNoFallback(home)
+	if resting > 0 && resting == len(h.Seats) {
+		h.State, h.Until = HomeResting, first
+	}
+	return nil
 }
 
 // clearHomeUsedUp ends a home's used-up record for one model early, so its seats go back to it.
@@ -456,9 +444,6 @@ func (a *API) clearHomeUsedUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.deps.Engine != nil {
-		if eng, ok := any(a.deps.Engine).(interface{ ClearHomeNoFallback(string) }); ok {
-			eng.ClearHomeNoFallback(name)
-		}
 		a.deps.Engine.Wake()
 	}
 	a.tellSoon()
