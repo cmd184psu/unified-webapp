@@ -82,6 +82,7 @@ func brokenRules(ctx context.Context, root, gitDir, base string, files []string,
 			before = nil // a new file
 		}
 		added := agentflowlint.Added(f, before, after)
+		added = append(added, agentflowlint.Untested(f, after, folderAround(ctx, root, gitDir, base, f, files))...)
 		if len(allowed) > 0 {
 			added = agentflowlint.ApplyExceptions(added, allowed)
 		}
