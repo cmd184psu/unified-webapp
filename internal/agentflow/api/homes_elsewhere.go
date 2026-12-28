@@ -296,8 +296,8 @@ func (a *API) addHomesElsewhere(ctx context.Context, view *HomesView) error {
 }
 
 // syncGrokRestsWithPeers copies the rests of the Grok homes that the enabled peers report, and clears copied rests
-// that are gone. view holds this computer's homes, with Node set on those of other nodes. asked holds the views the
-// page already fetched, by peer name; nil asks every enabled peer.
+// that a peer that answered no longer reports. view holds this computer's homes, with Node set on those of other
+// nodes. asked holds the views the page already fetched, by peer name; nil asks every enabled peer.
 func (a *API) syncGrokRestsWithPeers(ctx context.Context, view HomesView, asked map[string]HomesView) error {
 	if err := a.ensureGrokCopiedRests(ctx); err != nil {
 		return err
@@ -323,6 +323,7 @@ func (a *API) syncGrokRestsWithPeers(ctx context.Context, view HomesView, asked 
 	}
 	now := time.Now().UnixMilli()
 	reports := map[string]map[string]int64{}
+	answered := map[string]bool{}
 	for _, p := range peers {
 		if !p.Enabled {
 			continue
@@ -334,9 +335,10 @@ func (a *API) syncGrokRestsWithPeers(ctx context.Context, view HomesView, asked 
 				continue
 			}
 		}
+		answered[p.Name] = true
 		collectGrokReports(there, p.Name, localGrok, originResting, now, reports)
 	}
-	return a.syncGrokRestsFromPeers(ctx, reports)
+	return a.syncGrokRestsFromPeers(ctx, reports, answered)
 }
 
 // RunGrokRestSync copies the Grok rests of the enabled peers until ctx ends, so a limit found on one computer
@@ -381,8 +383,9 @@ func collectGrokReports(there HomesView, peer string, localGrok, originResting m
 	}
 }
 
-// syncGrokRestsFromPeers clears copied rests that their peer no longer reports and copies the rests it does.
-func (a *API) syncGrokRestsFromPeers(ctx context.Context, reports map[string]map[string]int64) error {
+// syncGrokRestsFromPeers clears copied rests that their peer answered without reporting, keeps those of peers that
+// did not answer, and copies the rests the peers report.
+func (a *API) syncGrokRestsFromPeers(ctx context.Context, reports map[string]map[string]int64, answered map[string]bool) error {
 	records, err := a.grokCopiedRestRecords(ctx)
 	if err != nil {
 		return err
@@ -395,6 +398,9 @@ func (a *API) syncGrokRestsFromPeers(ctx context.Context, reports map[string]map
 	for _, peer := range peers {
 		for _, home := range records[peer] {
 			if _, ok := reports[peer][home]; ok {
+				continue
+			}
+			if !answered[peer] {
 				continue
 			}
 			if err := a.ClearGrokHomeRest(ctx, home); err != nil {

@@ -524,6 +524,37 @@ func TestGrokRestReachesPeersWithoutAPageLoad(t *testing.T) {
 	})
 }
 
+// A copied rest stays while the peer that found it does not answer: a network failure or a restart must not let
+// this computer dispatch work to the used-up account.
+func TestGrokCopiedRestStaysWhenPeerDoesNotAnswer(t *testing.T) {
+	alpha, beta := grokClusterNode(t, "alpha", "1"), grokClusterNode(t, "beta", "2")
+	pairNodes(t, alpha, beta)
+	until := time.Now().Add(2 * time.Hour).Truncate(time.Millisecond)
+	if err := beta.api.RestGrokHome(t.Context(), "home-3", store.RestUsedUp, until); err != nil {
+		t.Fatal(err)
+	}
+	view := decode[HomesView](t, alpha.ok("GET", "/api/homes", nil, http.StatusOK))
+	if h := grokHome(t, view, "home-3"); h.State != HomeResting || h.Until != until.UnixMilli() {
+		t.Fatalf("home-3 on alpha = %+v, want resting until %d as on beta", h, until.UnixMilli())
+	}
+	beta.cutOff.Store(true)
+	view = decode[HomesView](t, alpha.ok("GET", "/api/homes", nil, http.StatusOK))
+	if h := grokHome(t, view, "home-3"); h.State != HomeResting || h.Until != until.UnixMilli() {
+		t.Fatalf("home-3 on alpha while beta does not answer = %+v, want it resting until %d", h, until.UnixMilli())
+	}
+	if got := homeRestedUntil(t, alpha, "home-3"); got != until.UnixMilli() {
+		t.Fatalf("home-3 on alpha is rested until %d while beta does not answer, want %d", got, until.UnixMilli())
+	}
+	beta.cutOff.Store(false)
+	if err := beta.api.ClearGrokHomeRest(t.Context(), "home-3"); err != nil {
+		t.Fatal(err)
+	}
+	view = decode[HomesView](t, alpha.ok("GET", "/api/homes", nil, http.StatusOK))
+	if h := grokHome(t, view, "home-3"); h.State != HomeReady || h.Until != 0 {
+		t.Fatalf("home-3 on alpha after beta answered without the rest = %+v, want ready", h)
+	}
+}
+
 func TestGrokUsedUpGetsNothing(t *testing.T) {
 	f, _ := grokHomesFlow(t)
 	until := time.Now().Add(3 * time.Second).Truncate(time.Millisecond)
