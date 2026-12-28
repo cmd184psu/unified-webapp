@@ -15,6 +15,7 @@ type Provider struct {
 	Seats  int              `json:"seats"`           // how many jobs it does at once
 	Until  int64            `json:"until,omitempty"` // when a used-up one is asked again, Unix ms
 	Jobs   []engine.SeatJob `json:"jobs"`
+	Node   string           `json:"node,omitempty"` // which node runs a peer provider
 }
 
 // providers are the accounts without terminals that are switched on.

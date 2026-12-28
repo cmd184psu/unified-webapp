@@ -306,6 +306,8 @@ export interface Provider {
   seats: number;
   /** When a used-up one is asked again. */
   until?: number;
+  /** The other node whose jobs this provider collects, when that is not this one. */
+  node?: string;
   jobs: SeatJob[];
 }
 
