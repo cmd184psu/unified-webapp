@@ -1144,10 +1144,10 @@ func waitForDead(t *testing.T, pid int) {
 	t.Fatalf("process %d is still alive", pid)
 }
 
-// writeSeatScript writes a fake seat script for a test and returns its path.
+// writeSeatScript writes a fake grok program for a test and returns its path.
 func writeSeatScript(t *testing.T, body string) string {
 	t.Helper()
-	p := filepath.Join(t.TempDir(), "grokseat.sh")
+	p := filepath.Join(t.TempDir(), "grok")
 	if err := os.WriteFile(p, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -1161,7 +1161,7 @@ func grokSeat(t *testing.T, fm *mux.Fake, prof Profile, a *Adapter) *Adapter {
 		a = &Adapter{}
 	}
 	a.Mux = func(context.Context) (mux.Multiplexer, error) { return fm, nil }
-	a.Profiles = func(context.Context) map[string]Profile { return map[string]Profile{"grok": prof} }
+	a.Profiles = func(context.Context) map[string]Profile { return map[string]Profile{"grok-home-1-a": prof} }
 	a.Instance = "test-instance"
 	a.Board = &runner.SeatBoard{}
 	a.Poll = 5 * time.Millisecond
@@ -1218,7 +1218,7 @@ echo "You have usage again"
 while true; do sleep 1; done
 `)
 	prof := Profile{
-		Command:        []string{"/bin/sh", script},
+		Command:        []string{script},
 		StartupWait:    Duration(2 * time.Second),
 		ReadyText:      "grok ready",
 		SubmitKeys:     []string{"Enter"},
@@ -1243,7 +1243,7 @@ while true; do sleep 1; done
 		return nil
 	}
 	req := seatReq(t, "worker")
-	req.Model = "grok"
+	req.Model = "grok-home-1-a"
 	req.Backend.Name = "grok"
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1288,7 +1288,7 @@ echo "session closing"
 exit 3
 `)
 	prof := Profile{
-		Command:     []string{"/bin/sh", script},
+		Command:     []string{script},
 		StartupWait: Duration(2 * time.Second),
 		ReadyText:   "grok ready",
 		SubmitKeys:  []string{"Enter"},
@@ -1307,7 +1307,7 @@ exit 3
 		return nil
 	}
 	req := seatReq(t, "worker")
-	req.Model = "grok"
+	req.Model = "grok-home-1-a"
 	req.Backend.Name = "grok"
 	get(t, runAsync(a, context.Background(), req))
 	select {
