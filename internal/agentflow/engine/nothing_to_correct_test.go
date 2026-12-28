@@ -40,6 +40,23 @@ func TestACorrectionOnTheBranchMayChangeNothing(t *testing.T) {
 	correctsNothing(t, newGroupRun(t, pairDefs()), w, "T1-R1", []string{"worker pass", "verify pass", "merge pass"})
 }
 
+// byHandFirst is a set of writers beside whom somebody puts files on the branch by hand, while one of them works.
+type byHandFirst struct {
+	writers
+	c     *chainRun
+	while string
+	files map[string]string
+}
+
+func (b byHandFirst) write(r runner.Request) error {
+	if filepath.Base(r.Workdir) == b.while {
+		if err := b.c.putByHand(b.files); err != nil {
+			return err
+		}
+	}
+	return b.writers.write(r)
+}
+
 // putByHand commits files to the effort's branch, as a person who merges by hand does.
 func (c *chainRun) putByHand(files map[string]string) error {
 	dir, err := c.eng.deps.Git.IntegrationPath(c.slug, effortName(c.effort))
@@ -59,14 +76,8 @@ func (c *chainRun) putByHand(files map[string]string) error {
 // A group whose work is on the build branch already is checked and reviewed there, and nobody writes anything for it.
 func TestAGroupThatIsOnTheBuildBranchAlready(t *testing.T) {
 	c := newGroupRun(t, groupDefs())
-	c.work(3, func(r runner.Request) error {
-		if filepath.Base(r.Workdir) == "T3" {
-			if err := c.putByHand(map[string]string{"a.txt": "done\n", "b.txt": "done\n", "group_test.txt": "both are done\n"}); err != nil {
-				return err
-			}
-		}
-		return goodWriters().write(r)
-	})
+	byHand := map[string]string{"a.txt": "done\n", "b.txt": "done\n", "group_test.txt": "both are done\n"}
+	c.work(3, byHandFirst{goodWriters(), c, "T3", byHand}.write)
 	c.review(reviewPass)
 	c.run()
 	c.waitComplete()
@@ -86,14 +97,7 @@ func TestAGroupThatIsOnTheBuildBranchAlready(t *testing.T) {
 func TestAWriterDoesNotTakeAFileOffTheBranch(t *testing.T) {
 	c := newGroupRun(t, pairDefs())
 	w := writers{"T1": {"a.txt": "done\n"}, "T2": {"b.txt": "done\n"}}
-	c.work(2, func(r runner.Request) error {
-		if filepath.Base(r.Workdir) == "T1" {
-			if err := c.putByHand(map[string]string{"group_test.txt": "both\n"}); err != nil {
-				return err
-			}
-		}
-		return w.write(r)
-	})
+	c.work(2, byHandFirst{w, c, "T1", map[string]string{"group_test.txt": "both\n"}}.write)
 	c.review(reviewPass)
 	c.run()
 	ef := c.waitComplete()

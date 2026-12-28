@@ -13,18 +13,35 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/verify"
 )
 
-// A test that passes on the code as it was shows no change (S9). It can still be right: a requirement may say that
-// something stays as it is. So AF runs the task's planned Go tests on the old code and gives the work reviewer the fact.
+// Tests come first, red then green (S9). A test that passes on the code as it was shows no change, so AF runs the planned
+// Go tests on the old code itself, and work with a test that was never red goes back. The plan can say that a test is for
+// something that stays as it is.
 
-const checkOwnTests = "own_tests"
+const (
+	checkOwnTests = "own_tests"
+	checkRedFirst = "red_first"
+)
 
-// oldCodeWarnings names the task's planned Go tests that pass on the old code too. base is the commit the task started
-// from. A run that gives no answer, such as old code that lacks a name the test uses, warns of nothing.
-func (e *Engine) oldCodeWarnings(ctx context.Context, c *chain, stage int64, base string, set store.Settings, toolchains []string) []string {
-	if c.task.Cluster != "" || needsRegression(c.task) {
-		return nil // their proof is made already
+// needsRedCheck says whether a task's tests run on the old code when the task is checked. Those of a group run when the
+// group is checked, and a marked mistake has a run of its own.
+func needsRedCheck(t model.Task) bool { return t.Cluster == "" && !needsRegression(t) }
+
+// mustBeRed are the tests that have to fail on the old code: all but those for something that stays as it is.
+func mustBeRed(tests []schema.PlanTest) []schema.PlanTest {
+	var out []schema.PlanTest
+	for _, t := range tests {
+		if strings.TrimSpace(t.Keeps) == "" {
+			out = append(out, t)
+		}
 	}
-	return e.passOnOldCode(ctx, c, stage, base, set, toolchains)
+	return out
+}
+
+// redCheck fails when a planned test passes on the code of the commit base too. A run that gives no answer, such as old
+// code that lacks a name the test uses, counts as red.
+func (e *Engine) redCheck(ctx context.Context, c *chain, stage int64, base string, set store.Settings, toolchains []string) verify.Check {
+	found := e.passOnOldCode(ctx, c, stage, base, set, toolchains)
+	return verify.Check{Name: checkRedFirst, Pass: len(found) == 0, Details: found}
 }
 
 // passOnOldCode names the planned Go tests of the work that pass on the code of the commit base as well.
@@ -34,12 +51,12 @@ func (e *Engine) passOnOldCode(ctx context.Context, c *chain, stage int64, base 
 		log.Printf("agentflow: tests planned for %s: %v", c.task.Key, err)
 		return nil
 	}
-	if !slices.ContainsFunc(c.touchedFiles(), isCodeFile) && c.eff.BaseCommit != "" {
+	if !slices.ContainsFunc(c.task.FilesTouched, isCodeFile) && c.eff.BaseCommit != "" {
 		base = c.eff.BaseCommit // the change it tests was there before the task
 	}
 	files := writtenTests(c)
 	var out []string
-	for dir, names := range goTestsByFolder(tests) {
+	for dir, names := range goTestsByFolder(mustBeRed(tests)) {
 		run := goTestRun{stage: stage, side: "base", args: verify.GoTestArgs(dir, names), set: set, toolchains: toolchains}
 		result, _, err := e.runOnOldCode(ctx, c, base, files, run)
 		if err != nil {
@@ -47,7 +64,7 @@ func (e *Engine) passOnOldCode(ctx context.Context, c *chain, stage int64, base 
 			continue
 		}
 		for _, name := range verify.PassedGoTests(result, names) {
-			out = append(out, name+" also passes on the code as it was before the change, so it does not show the change")
+			out = append(out, name+" also passes on the code as it was before the change, so it does not show the change. Let it check something that the old code gets wrong")
 		}
 	}
 	slices.Sort(out)

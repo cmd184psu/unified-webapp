@@ -58,6 +58,8 @@ When nothing is left to ask, reply with the plan.
 
 Some requirements cannot be shown by a test, such as "the server is written in Go". For those, leave out `file` and `name` and say why in `cannot_test`. Use this only when a test really is impossible: a page can be tested by what it sends and shows.
 
+Tests are red first: AF runs every planned Go test on the code from before the build, and work whose test passes there goes back. The one exception is a requirement that says something stays as it is. For its test, and for no other, say in `keeps` what stays.
+
 AF runs only these commands, so every test must run in one of them:
 
 {{CHECK_SCOPE}}
@@ -81,6 +83,6 @@ With a plan, `questions` is empty. Every field:
   "questions": [{"kind":"conflict|unclear|missing","problem":"3.1 says 7 days and 6.1 says 14.","lines":[{"requirement":"3.1","text":"A loan lasts 7 days."}],"changes":[{"requirement":"6.1","text":"A loan is overdue once it is past its due date."}]}],
   "approach": "How the program is put together, in a few sentences.",
   "tasks": [{"id":"T1","title":"Short title","prompt":"What to build, in plain words.","files_touched":["loans.go","loans_test.go"],"uses":["T2"],"acceptance":["Anything that must hold beyond the tests"],"toolchains":[],"reference":""}],
-  "tests": [{"requirement":"3.1","task":"T1","file":"loans_test.go","name":"TestLoanLastsSevenDays","shows":"A loan made on 1 March is due on 8 March","cannot_test":""}],
+  "tests": [{"requirement":"3.1","task":"T1","file":"loans_test.go","name":"TestLoanLastsSevenDays","shows":"A loan made on 1 March is due on 8 March","cannot_test":"","keeps":""}],
   "premortem": []
 }

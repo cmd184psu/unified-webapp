@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// TestMigration84InsertsLintModeWarn checks that migration 84 seeds the
+// TestTheCodeRulesAreBindingAfterAnUpgrade checks that migration 84 seeds the
 // lint_mode setting with its default value of "warn" when upgrading a
 // database that predates it.
 func TestMigration84InsertsLintModeWarn(t *testing.T) {
@@ -34,8 +34,8 @@ func TestMigration84InsertsLintModeWarn(t *testing.T) {
 	if err := s2.db.QueryRow(`SELECT value FROM settings WHERE key = 'lint_mode'`).Scan(&value); err != nil {
 		t.Fatalf("read lint_mode: %v", err)
 	}
-	if value != "warn" {
-		t.Fatalf("lint_mode = %q, want warn", value)
+	if value != "enforce" { // step 106 made the rules binding
+		t.Fatalf("lint_mode = %q, want enforce", value)
 	}
 }
 

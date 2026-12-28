@@ -222,7 +222,11 @@ func testLines(tests []schema.PlanTest, task string) []string {
 			out = append(out, fmt.Sprintf("%s: %s (no test can show this: %s)", t.Requirement, t.Shows, t.CannotTest))
 			continue
 		}
-		out = append(out, fmt.Sprintf("%s: %s (%s: %s)", t.Requirement, t.Shows, t.File, t.Name))
+		line := fmt.Sprintf("%s: %s (%s: %s)", t.Requirement, t.Shows, t.File, t.Name)
+		if t.Keeps != "" {
+			line += " - stays as it is: " + t.Keeps
+		}
+		out = append(out, line)
 	}
 	return out
 }

@@ -135,7 +135,9 @@ func (v *tsVisit) handleNode(n *gts.Node, nodeType string, startLine, endLine in
 	case "function_declaration", "generator_function_declaration", "method_definition":
 		openedFn = v.openFunction(n, startLine, endLine)
 	case "arrow_function", "function_expression", "function":
-		v.addClosure(n, startLine, endLine)
+		if n.ChildCount() > 0 { // the word "function" is a node of its own
+			v.addClosure(n, startLine, endLine)
+		}
 	case "type_alias_declaration":
 		v.addTypeAlias(n)
 	case "export_specifier":

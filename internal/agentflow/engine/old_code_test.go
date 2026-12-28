@@ -2,11 +2,11 @@ package engine
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
-	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/schema"
 )
 
@@ -18,8 +18,11 @@ func TestBeakersArePositive(t *testing.T) {
 }
 `
 
-func writeTheFix(t *testing.T, r runner.Request) {
-	writeFile(t, filepath.Join(r.Workdir, "commerce.go"), "package finance\nfunc beakers() int { return 1 }\n")
+const beakersSet = "package finance\nfunc beakers() int { return 1 }\n"
+
+func beakerPlan(writer, keeps string) []schema.PlanTest {
+	return []schema.PlanTest{{Requirement: "R1", Task: writer, File: "commerce_test.go", Name: "TestDisorderBeakers"},
+		{Requirement: "R2", Task: writer, File: "commerce_test.go", Name: "TestBeakersArePositive/one city", Keeps: keeps}}
 }
 
 // newBeakerRun is a build for a project whose beakers() is wrong. Its plan names two tests: one that shows the
@@ -32,60 +35,24 @@ func newBeakerRun(t *testing.T, writer string, defs []model.TaskDef) *chainRun {
 	writeFile(t, filepath.Join(c.repo, "commerce.go"), "package finance\nfunc beakers() int { return 2 }\n")
 	gitT(t, c.repo, "add", "-A")
 	gitT(t, c.repo, "commit", "-qm", "finance base")
-	c.plannedTests(schema.PlanTest{Requirement: "R1", Task: writer, File: "commerce_test.go", Name: "TestDisorderBeakers"},
-		schema.PlanTest{Requirement: "R2", Task: writer, File: "commerce_test.go", Name: "TestBeakersArePositive/one city"})
+	c.plannedTests(beakerPlan(writer, "")...)
 	return c
-}
-
-// toldAboutOldCode checks that the work reviewer of the last task hears of the test that proves nothing, and only of it.
-func toldAboutOldCode(t *testing.T, c *chainRun) {
-	t.Helper()
-	calls := c.fake.CallsFor("reviewer")
-	if len(calls) == 0 {
-		t.Fatal("no work review")
-	}
-	prompt := calls[len(calls)-1].Prompt
-	if !strings.Contains(prompt, "TestBeakersArePositive also passes on the code as it was") {
-		t.Error("the work reviewer does not hear that a test passes without the change")
-	}
-	if strings.Contains(prompt, "TestDisorderBeakers also passes") {
-		t.Error("a test that fails on the old code is reported too")
-	}
-}
-
-// S9: a test that passes on the old code shows no change. The work reviewer is told which one does.
-func TestTheWorkReviewerHearsWhichTestPassesOnTheOldCode(t *testing.T) {
-	c := newBeakerRun(t, "T1", []model.TaskDef{{Key: "T1", Phase: "P1", Title: "Fix beakers", Prompt: "Fix beakers.", Acceptance: []string{"R1"},
-		FilesTouched: []string{"commerce.go", "commerce_test.go"}}})
-	c.fake.Script("worker", runner.Step{Reply: `{"summary":"fixed","files_changed":["commerce.go","commerce_test.go"],"learnings":[]}`,
-		Edit: func(r runner.Request) error {
-			writeTheFix(t, r)
-			writeFile(t, filepath.Join(r.Workdir, "commerce_test.go"), twoBeakerTests)
-			return nil
-		}})
-	c.fake.Script("reviewer", runner.Step{Reply: reviewPass})
-	c.run()
-	waitFor(t, "task to pass", func() bool { return c.taskStatus() == model.StatusPassed })
-	toldAboutOldCode(t, c)
 }
 
 // A task that only adds a test starts after the change is there. Its tests run on the code from before the build.
 func TestATestThatComesAfterTheChangeRunsOnTheCodeBeforeTheBuild(t *testing.T) {
 	c := newBeakerRun(t, "T2", []model.TaskDef{
-		{Key: "T1", Phase: "P1", Title: "Fix beakers", Prompt: "Fix beakers.", Acceptance: []string{"R1"}, FilesTouched: []string{"commerce.go"}},
+		{Key: "T1", Phase: "P1", Title: "Set beakers", Prompt: "Set beakers.", Acceptance: []string{"R1"}, FilesTouched: []string{"commerce.go"}},
 		{Key: "T2", Phase: "P1", Title: "Test beakers", Prompt: "Test beakers.", Acceptance: []string{"R1"}, DependsOn: []string{"T1"}, FilesTouched: []string{"commerce_test.go"}},
 	})
-	c.fake.Script("worker",
-		runner.Step{Reply: `{"summary":"fixed","files_changed":["commerce.go"],"learnings":[]}`, Edit: func(r runner.Request) error {
-			writeTheFix(t, r)
-			return nil
-		}},
-		runner.Step{Reply: `{"summary":"tested","files_changed":["commerce_test.go"],"learnings":[]}`, Edit: func(r runner.Request) error {
-			writeFile(t, filepath.Join(r.Workdir, "commerce_test.go"), twoBeakerTests)
-			return nil
-		}})
-	c.fake.Script("reviewer", runner.Step{Reply: reviewPass}, runner.Step{Reply: reviewPass})
+	c.work(1, writers{"T1": {"commerce.go": beakersSet}}.write)
+	c.work(1, writers{"T2": {"commerce_test.go": twoBeakerTests}}.write)
+	c.work(1, writers{"T2": {"commerce_test.go": strings.Replace(twoBeakerTests, "beakers() < 1", "beakers() != 1", 1)}}.write)
+	c.review(reviewPass, reviewPass)
 	c.run()
-	waitFor(t, "both work reviews", func() bool { return len(c.fake.CallsFor("reviewer")) >= 2 })
-	toldAboutOldCode(t, c)
+	c.waitComplete()
+	want := []string{"worker pass", "verify repair", "worker pass", "verify pass", "reviewer pass", "merge pass"}
+	if got := c.stagesOf("T2"); !slices.Equal(got, want) {
+		t.Errorf("T2 went through %v, want %v", got, want)
+	}
 }

@@ -21,10 +21,27 @@ func (c *chainRun) commitFile(name, text string) {
 }
 
 func lookOften(t *testing.T) {
-	old := commandLookEvery
-	commandLookEvery = 100 * time.Millisecond
-	t.Cleanup(func() { commandLookEvery = old })
+	t.Cleanup(lookAgainEvery(commandLookEvery).set)
+	lookAgainEvery(100 * time.Millisecond).set()
 }
+
+type lookAgainEvery time.Duration
+
+func (d lookAgainEvery) set() { commandLookEvery = time.Duration(d) }
+
+// writesOwnName is a writer whose file has the name of its task.
+func writesOwnName(r runner.Request) error {
+	return os.WriteFile(filepath.Join(r.Workdir, filepath.Base(r.Workdir)+".txt"), []byte("x\n"), 0o644)
+}
+
+// writesRun is a writer of the script that a check runs.
+type writesRun string
+
+func (text writesRun) write(r runner.Request) error {
+	return os.WriteFile(filepath.Join(r.Workdir, "run.sh"), []byte(text), 0o644)
+}
+
+func (c *chainRun) saysWhatIsMissing() bool { return len(c.told("check_missing")) > 0 }
 
 func (c *chainRun) told(kind string) []string {
 	c.t.Helper()
@@ -47,15 +64,13 @@ func TestABuildWaitsForACommandThatIsNotThere(t *testing.T) {
 	tool := filepath.Join(t.TempDir(), "tool")
 	c := newChainRun(t, []string{"sh run.sh"}, []model.TaskDef{chainDefs()[0], chainDefs()[2]})
 	c.commitFile("run.sh", tool+"\n")
-	c.work(2, func(r runner.Request) error {
-		return os.WriteFile(filepath.Join(r.Workdir, filepath.Base(r.Workdir)+".txt"), []byte("x\n"), 0o644)
-	})
+	c.work(2, writesOwnName)
 	c.review(reviewPass, reviewPass)
 	c.run()
 	if ok, err := c.st.UpdateEffortStatusIf(context.Background(), "t", c.effort, model.EffortDraft, model.EffortRunning); err != nil || !ok {
 		t.Fatalf("start the build: %v, %v", ok, err)
 	}
-	waitFor(t, "AF to say what is missing", func() bool { return len(c.told("check_missing")) > 0 })
+	waitFor(t, "AF to say what is missing", c.saysWhatIsMissing)
 	time.Sleep(time.Second) // several looks
 	if said := c.told("check_missing"); len(said) != 1 || !strings.Contains(said[0], "sh run.sh") || !strings.Contains(said[0], "tool") {
 		t.Errorf("AF says %q, want it once, with the command and what it lacks", said)
@@ -87,9 +102,7 @@ func TestAWriterThatBreaksACommandGetsItBack(t *testing.T) {
 	c := newChainRun(t, []string{"sh run.sh"}, []model.TaskDef{def})
 	c.commitFile("run.sh", "exit 0\n")
 	for _, text := range []string{"no-such-program-here\n", "true\n"} {
-		c.work(1, func(r runner.Request) error {
-			return os.WriteFile(filepath.Join(r.Workdir, "run.sh"), []byte(text), 0o644)
-		})
+		c.work(1, writesRun(text).write)
 	}
 	c.review(reviewPass)
 	c.run()

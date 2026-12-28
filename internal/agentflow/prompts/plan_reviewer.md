@@ -30,7 +30,7 @@ Then the plan, one requirement at a time:
 
 1. Would the tasks, as written, build what the line says? Compare every number, name and rule.
 2. Would the named test fail if the line were not met? A test that passes either way proves nothing.
-3. Is `cannot_test` true, or could a test show it?
+3. Is `cannot_test` true, or could a test show it? Is `keeps` true? It excuses a test from failing before the work, so it is right only where the line says that something stays as it is.
 4. Do two tasks that share a name, an address or a data shape spell it the same way?
 5. Can each worker do its task from its own `prompt` and its requirement lines, with nothing left to ask?
 6. All files are written at the same time by workers who cannot see each other's work. Does each task name what its file provides and what it may use from another file, with parameters, results, fields, ids and the file it is in, spelled the same in both? A name that is missing or differs is a fault. A task that waits (`depends_on`) needs a real reason in `wait_reason`: using another file's names is none. A change in what the program does also changes the tests and recorded results that this breaks: are those files in the plan?

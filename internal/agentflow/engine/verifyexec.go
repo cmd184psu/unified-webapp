@@ -178,8 +178,8 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 		rep.Checks = append(rep.Checks, check)
 		rep.Finalize()
 	}
-	if rep.Pass && !unchanged && !landed {
-		rep.Warnings = append(rep.Warnings, e.oldCodeWarnings(ctx, c, st.ID, strings.TrimSpace(string(base)), set, toolchains)...)
+	if rep.Pass && !unchanged && !landed && needsRedCheck(c.task) {
+		rep.Checks = append(rep.Checks, e.redCheck(ctx, c, st.ID, strings.TrimSpace(string(base)), set, toolchains))
 	}
 	rep.Finalize()
 	return e.reportResult(ctx, p, rep, requested, hostOutput)

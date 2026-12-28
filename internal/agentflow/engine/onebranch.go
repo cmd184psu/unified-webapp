@@ -161,21 +161,10 @@ func (e *Engine) checkGroup(ctx context.Context, c *chain, st model.Stage, p Sta
 		e.addOwnTestsCheck(ctx, c, st.ID, set, tools, &rep)
 	}
 	if rep.Pass {
-		e.addOldCodeCheck(ctx, c, st.ID, set, tools, &rep)
+		rep.Checks = append(rep.Checks, e.redCheck(ctx, c, st.ID, c.eff.BaseCommit, set, tools))
 	}
 	rep.Finalize()
 	return e.reportResult(ctx, p, rep, false, sandbox.UnconfinedResult{})
-}
-
-// addOldCodeCheck runs the group's tests on the code from before the build. A test that passes there shows nothing: for a
-// mistake that must be fixed the check fails, for anything else the reviewer is told.
-func (e *Engine) addOldCodeCheck(ctx context.Context, c *chain, stage int64, set store.Settings, tools []string, rep *verify.VerifyReport) {
-	found := e.passOnOldCode(ctx, c, stage, c.eff.BaseCommit, set, tools)
-	if !model.RequiresGoRegression(c.task.Prompt, c.task.Acceptance, c.task.FilesTouched) {
-		rep.Warnings = append(rep.Warnings, found...)
-		return
-	}
-	rep.Checks = append(rep.Checks, verify.Check{Name: goRegressionCheck, Pass: len(found) == 0, Details: found})
 }
 
 // closeCheck takes the next step of a group whose files are written. It says whether something was started.

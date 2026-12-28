@@ -63,7 +63,8 @@ type PlanRename struct {
 }
 
 // PlanTest ties a requirement to the task that delivers it and the test that shows it. CannotTest says
-// why no test can show it; such a requirement is read by the final check instead (F13).
+// why no test can show it; such a requirement is read by the final check instead (F13). Keeps says what stays as it is:
+// only a test for that may pass before the work (S9).
 type PlanTest struct {
 	Requirement string `json:"requirement"`
 	Task        string `json:"task"`
@@ -71,6 +72,7 @@ type PlanTest struct {
 	Name        string `json:"name,omitempty"`
 	Shows       string `json:"shows,omitempty"`
 	CannotTest  string `json:"cannot_test,omitempty"`
+	Keeps       string `json:"keeps,omitempty"`
 }
 
 // PlanReviewOut is the plan reviewer's final message.

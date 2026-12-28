@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,17 +21,25 @@ func pairDefs() []model.TaskDef {
 	return model.FormGroups([]model.PlannedFile{{TaskDef: a, Uses: []string{"T2"}}, {TaskDef: b, Uses: []string{"T1"}}})
 }
 
+// meetingWriters write only when all of them are at work at the same time.
+type meetingWriters struct {
+	writers
+	*meeting
+}
+
+func (m meetingWriters) write(r runner.Request) error {
+	if key := filepath.Base(r.Workdir); !m.arrive(key) {
+		return fmt.Errorf("%s was not written at the same time as the other", key)
+	}
+	return m.writers.write(r)
+}
+
 func TestTwoFilesThatNeedEachOtherAreBuiltOnOneBranch(t *testing.T) {
 	c := newGroupRun(t, pairDefs())
 	c.moreSlots(2)
 	m := &meeting{here: map[string]bool{}, both: make(chan struct{})}
 	w := writers{"T1": {"a.txt": "done\n", "group_test.txt": "both\n"}, "T2": {"b.txt": "done\n"}}
-	c.work(2, func(r runner.Request) error {
-		if !m.arrive(filepath.Base(r.Workdir)) {
-			t.Error("the two were not written at the same time")
-		}
-		return w.write(r)
-	})
+	c.work(2, meetingWriters{w, m}.write)
 	c.review(reviewPass)
 	c.run()
 	c.waitComplete()
@@ -86,16 +95,28 @@ func TestAFileIsReadBeforeItGoesOnTheBranch(t *testing.T) {
 	}
 }
 
+// asker is T1, which asks for a change in another file the first time and writes its own the second time.
+type asker struct{ asked bool }
+
+func (a *asker) ask(runner.Request) error {
+	a.asked = true
+	return nil
+}
+
+func (a *asker) asksNow(r runner.Request) bool { return !a.asked && filepath.Base(r.Workdir) == "T1" }
+
+func (a *asker) writesNow(r runner.Request) bool { return !a.asksNow(r) }
+
 // A writer that needs a change in another file does not wait for it: the request goes to that file's own task.
 func TestARequestGoesToTheTaskOfThatFile(t *testing.T) {
 	c := newGroupRun(t, pairDefs())
 	w := writers{"T1": {"a.txt": "done\n", "group_test.txt": "both\n"}, "T2": {"b.txt": "wrong\n"}, "T1-F1": {"b.txt": "done\n"}}
 	asks := strings.Replace(workerOK, `"learnings"`, `"blocked":"b.txt lacks a name","needs_files":[{"path":"b.txt","reason":"it must say done"}],"learnings"`, 1)
-	asked := false
+	first := &asker{}
 	for i := 0; i < 4; i++ {
-		c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: w.write, Match: func(r runner.Request) bool { return asked || filepath.Base(r.Workdir) != "T1" }})
+		c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: w.write, Match: first.writesNow})
 	}
-	c.fake.Script("worker", runner.Step{Reply: asks, Edit: func(runner.Request) error { asked = true; return nil }, Match: func(r runner.Request) bool { return !asked && filepath.Base(r.Workdir) == "T1" }})
+	c.fake.Script("worker", runner.Step{Reply: asks, Edit: first.ask, Match: first.asksNow})
 	c.review(reviewPass)
 	c.run()
 	c.waitComplete()
@@ -107,13 +128,14 @@ func TestARequestGoesToTheTaskOfThatFile(t *testing.T) {
 	}
 }
 
+func gapIn(key, file string) model.TaskDef {
+	return model.TaskDef{Key: key, Phase: acceptancePhase, Title: key, Prompt: "close " + key, Acceptance: []string{key}, FilesTouched: []string{file}}
+}
+
 // Two gaps in one file are one task, and two files are written side by side.
 func TestGapsInOneFileAreOneTask(t *testing.T) {
-	gap := func(key, file string) model.TaskDef {
-		return model.TaskDef{Key: key, Phase: acceptancePhase, Title: key, Prompt: "close " + key, Acceptance: []string{key}, FilesTouched: []string{file}}
-	}
 	var got []string
-	for _, d := range gapsOnBranch([]model.TaskDef{gap("A1-1", "a.go"), gap("A1-2", "b.go"), gap("A1-3", "a.go")}) {
+	for _, d := range gapsOnBranch([]model.TaskDef{gapIn("A1-1", "a.go"), gapIn("A1-2", "b.go"), gapIn("A1-3", "a.go")}) {
 		got = append(got, d.Key+"("+d.Part+"):"+strings.Join(d.DependsOn, ",")+":"+strings.Join(d.Acceptance, ","))
 	}
 	want := "A1-2(write)::A1-2 A1-1(write)::A1-1,A1-3 check-a1-2(check):A1-2:A1-2 check-a1-1(check):A1-1:A1-1,A1-3"

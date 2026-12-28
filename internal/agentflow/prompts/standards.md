@@ -2,12 +2,12 @@ Engineering standards, shown to every planner, worker and reviewer:
 1. Reuse before you write. Find the existing code that does a similar job and follow it; name what you reused.
 2. One name per thing: one button per action, one input per field, one function per job, one route per operation. Never add a second name, alias, synonym or variant of something that exists.
 3. The smallest code that meets the requirement. Delete before you add. Add no behaviour the task did not ask for. A condition, copy or fallback that can be taken out without any test failing gets a test, or it is not there.
-4. Tests come first. Write the test, see it fail because of what it checks, then write the code that makes it pass. Never bend the code to make a test easier.
+4. Every function you build has its own test, and the test comes first: write it, see it fail because of what it checks (red), then write the function that makes it pass (green). Where you cannot run it, write it first all the same: AF runs the planned Go tests on the code from before the work, and one that passes there sends the work back. Never bend the code to make a test easier.
 5. Read the function you call and call it one way. Never accept or send several argument shapes.
 6. Fail loudly. No silent fallback that hides an error.
 7. If a task cannot be done simply, say so in the summary; do not do it in a complicated way.
 8. Names say what a thing is; comments say why.
-9. A bug fix starts with a test that fails because of the bug (red) and ends with that test passing (green); report both.
+9. For a bug fix, the red test of rule 4 fails because of the bug. Report both runs.
 15. Do not repeat yourself: when the same logic appears twice, make it one function and call it.
 16. Keep files short: no source file over 1000 lines; split by job before adding to a long one.
 17. Do not inline: no style attributes, scripts or long strings embedded in markup or code; keep styles, templates and data in their own files where an agent can edit them.
