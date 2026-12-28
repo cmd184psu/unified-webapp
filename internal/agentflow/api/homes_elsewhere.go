@@ -282,25 +282,37 @@ func (a *API) addHomesElsewhere(ctx context.Context, view *HomesView) error {
 			originResting[h.Name] = true
 		}
 	}
-	now := time.Now().UnixMilli()
-	reports := map[string]map[string]int64{}
+	asked := map[string]HomesView{}
 	for _, n := range nodes {
 		there, err := a.askHomes(ctx, n.peer.Name)
 		if err != nil {
 			continue
 		}
+		asked[n.peer.Name] = there
 		for _, h := range there.Homes {
 			view.Homes = withHomeElsewhere(view.Homes, h, n.name, n.peer.Name)
-			if h.Provider != "grok" || h.State != HomeResting || h.Until <= now || !localGrok[h.Name] || originResting[h.Name] {
-				continue
-			}
-			if reports[n.peer.Name] == nil {
-				reports[n.peer.Name] = map[string]int64{}
-			}
-			reports[n.peer.Name][h.Name] = max(reports[n.peer.Name][h.Name], h.Until)
 		}
 		view.Terminals = append(view.Terminals, seatsAt(there.Terminals, n.peer.Name)...)
 		view.Checks = append(view.Checks, there.Checks...)
+	}
+	peers, err := a.deps.Store.ListPeers(ctx)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UnixMilli()
+	reports := map[string]map[string]int64{}
+	for _, p := range peers {
+		if !p.Enabled {
+			continue
+		}
+		there, ok := asked[p.Name]
+		if !ok {
+			there, err = a.askHomes(ctx, p.Name)
+			if err != nil {
+				continue
+			}
+		}
+		collectGrokReports(there, p.Name, localGrok, originResting, now, reports)
 	}
 	if err := a.syncGrokRestsFromPeers(ctx, reports); err != nil {
 		return err
@@ -310,6 +322,19 @@ func (a *API) addHomesElsewhere(ctx context.Context, view *HomesView) error {
 	}
 	slices.SortFunc(view.Homes, byHomeName)
 	return nil
+}
+
+// collectGrokReports notes the rests of a peer's Grok homes that this computer's accounts do not already rest on.
+func collectGrokReports(there HomesView, peer string, localGrok, originResting map[string]bool, now int64, reports map[string]map[string]int64) {
+	for _, h := range there.Homes {
+		if h.Provider != "grok" || h.State != HomeResting || h.Until <= now || !localGrok[h.Name] || originResting[h.Name] {
+			continue
+		}
+		if reports[peer] == nil {
+			reports[peer] = map[string]int64{}
+		}
+		reports[peer][h.Name] = max(reports[peer][h.Name], h.Until)
+	}
 }
 
 // syncGrokRestsFromPeers clears copied rests that their peer no longer reports and copies the rests it does.
