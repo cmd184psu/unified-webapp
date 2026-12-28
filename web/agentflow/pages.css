@@ -110,7 +110,7 @@
 .maker.codex { color: #5b9cf6; }
 .maker.beam { color: #b79cf2; }
 .works-on { display: flex; flex-direction: column; gap: var(--space-1); }
-.works-on select { width: 100%; }
+.works-on select { width: 100%; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-2); color: var(--color-text); font: inherit; font-size: var(--text-sm); }
 .works-on small, .on-computer small { color: var(--color-text-muted); }
 .moving { display: flex; flex-direction: column; gap: var(--space-2); border-left: 3px solid var(--color-primary); padding-left: var(--space-3); }
 .moving.warn { border-color: var(--color-warning); }
