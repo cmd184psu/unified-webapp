@@ -131,6 +131,12 @@ type Deps struct {
 	LoadGate func(ctx context.Context) bool
 	// Meter measures the computer. Without one, only the disk space is known.
 	Meter *computer.Meter
+	// MemoryPerCommand gives the memory limit for one command a stage starts,
+	// in GB (T3).
+	MemoryPerCommand func() int
+	// ProcessMemory measures the memory of a started process and its children,
+	// in bytes (T3).
+	ProcessMemory func(pid int) uint64
 }
 
 // StagePayload is what a lane job carries: IDs only (TM2).

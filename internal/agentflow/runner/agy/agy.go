@@ -20,14 +20,22 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/schema"
 )
 
 // APIType is the backend api type this adapter serves.
 const APIType = "agy"
+
+// CommandTracker is the part of the engine that watches a started command for memory use.
+type CommandTracker interface {
+	TrackCommand(engine.TrackedCommand)
+	UntrackCommand(pid int)
+}
 
 // Adapter is the Antigravity CLI runner.Runner.
 type Adapter struct {
@@ -37,6 +45,8 @@ type Adapter struct {
 	PathFunc func() string
 	// ParentEnv is where PATH, HOME and LANG are taken from; nil means os.Environ.
 	ParentEnv []string
+	// Engine, when set, tracks the started agy command for memory use.
+	Engine CommandTracker
 }
 
 var _ runner.Runner = (*Adapter)(nil)
@@ -217,9 +227,22 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	defer events.Close()
 
 	argv := a.Argv(path, req, text, settingsJSON(req.Role, req.Workdir, readable))
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	runCtx, cancelRun := context.WithCancelCause(ctx)
+	defer cancelRun(nil)
+	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
 	cmd.Dir = req.Workdir
 	cmd.Env = a.env(req)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
+			return err
+		}
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
 	tail := &tailBuffer{max: 4 << 10}
 	cmd.Stderr = tail
 	cmd.WaitDelay = 5 * time.Second
@@ -230,11 +253,21 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	if err := cmd.Start(); err != nil {
 		return res, &runner.Error{Class: runner.ErrCrash, Msg: "start: " + err.Error(), Cause: err}
 	}
+	pid := cmd.Process.Pid
+	if a.Engine != nil {
+		a.Engine.TrackCommand(engine.TrackedCommand{
+			PID: pid, Kind: "model", Project: req.Job.Project, Task: req.Job.Task, Role: req.Role,
+			Command: "agy", Started: time.Now(), Cancel: cancelRun,
+		})
+	}
 	out, parseErr := parseStream(stdout, events, req.OnEvent)
 	if parseErr != nil {
 		_, _ = io.Copy(io.Discard, stdout)
 	}
 	waitErr := cmd.Wait()
+	if a.Engine != nil {
+		a.Engine.UntrackCommand(pid)
+	}
 
 	res = runner.Result{Final: out.final(), Events: out.events, Usage: out.usage, SessionID: out.sessionID}
 	fail := func(class runner.ErrClass, msg string, cause error) (runner.Result, error) {
@@ -246,6 +279,8 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 		return fail(runner.ErrTimeout, "deadline exceeded", ctx.Err())
 	case ctx.Err() != nil:
 		return res, ctx.Err()
+	case context.Cause(runCtx) != nil:
+		return res, context.Cause(runCtx)
 	case parseErr != nil:
 		return fail(runner.ErrCrash, "read events: "+parseErr.Error(), parseErr)
 	case out.errMsg != "":

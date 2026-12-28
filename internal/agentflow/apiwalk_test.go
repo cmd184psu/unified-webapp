@@ -78,7 +78,9 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 		}})
 		fake.Script("reviewer", runner.Step{Reply: e2eReview})
 	}
-	cfg := config.AgentflowConfig{StaticDir: t.TempDir(), DataDir: filepath.Join(t.TempDir(), "af"), SSEMaxSubscribers: 8}
+	cfgPath := filepath.Join(t.TempDir(), "unified-webapp.json")
+	e2eWrite(t, cfgPath, "{\n  \"agentflow\": {\n    \"memory_per_command_gb\": 6\n  }\n}\n")
+	cfg := config.AgentflowConfig{StaticDir: t.TempDir(), DataDir: filepath.Join(t.TempDir(), "af"), SSEMaxSubscribers: 8, ConfigPath: cfgPath}
 	e := newE2E(t, cfg, fake)
 	fake.Script("plan_reviewer", runner.Step{Reply: e2eApprove}, runner.Step{Reply: e2eApprove}) // the second reading, then the plan
 	srv := httptest.NewServer(e.api)
@@ -326,6 +328,9 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("DELETE", "/api/projects/demo/roles/reviewer", "", 200)
 	ok("GET", "/api/homes", "", 200)
 	ok("GET", "/api/computer", "", 200)
+	ok("PUT", "/api/computer", `{"memory_per_command_gb": 8}`, 200)
+	ok("GET", "/api/clean/go-cache", "", 200)
+	ok("POST", "/api/clean/go-cache", "", 200)
 	ok("PUT", "/api/homes/none", `{"on":true}`, 404)
 	ok("PUT", "/api/work/order", `{"efforts":[`+id+`]}`, 200)
 	ok("GET", base+"/build", "", 200)
@@ -573,6 +578,15 @@ func TestAPIWalk_EveryRouteIsExercised(t *testing.T) {
 	ok("POST", "/api/seats/managed/walk-seat/rename", `{"to":"walk-seat-b"}`, 200) // a stopped seat takes a new callsign
 	ok("POST", "/api/seats/managed/walk-seat-b/rename", `{"to":"walk-seat"}`, 200)
 	ok("DELETE", "/api/seats/managed/walk-seat", "", 204)
+
+	// Provider sign-in for seat homes: state and poll answer, an unknown program is refused,
+	// and the peer routes refuse a call without a peer key.
+	ok("GET", "/api/provider-logins/grok/home-1", "", 200)
+	ok("POST", "/api/provider-logins/nope/home-1/start", `{}`, 400)
+	ok("GET", "/api/provider-logins/grok/home-1/poll", "", 200)
+	for _, path := range []string{"/api/peer/provider-logins/state", "/api/peer/provider-logins/start", "/api/peer/provider-logins/poll"} {
+		ok("POST", path, `{}`, 401)
+	}
 
 	var missing []string
 	for _, p := range api.Patterns() {

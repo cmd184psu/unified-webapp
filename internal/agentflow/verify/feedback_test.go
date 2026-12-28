@@ -543,7 +543,7 @@ func TestACheckEndsWhatItLeftRunning(t *testing.T) {
 	f := newFB(t)
 	cfg := f.worktree(t, time.Minute)
 	nap := fmt.Sprintf("47.%09d", time.Now().Nanosecond()) // to find it by: on Linux it has another number inside
-	res, err := runOne(context.Background(), cfg.Spec, Argv{"/bin/sh", "-c", "sleep " + nap + " >/dev/null 2>&1 & echo started"}, time.Minute, false)
+	res, err := runOne(context.Background(), cfg.Spec, Argv{"/bin/sh", "-c", "sleep " + nap + " >/dev/null 2>&1 & echo started"}, time.Minute, false, nil)
 	if err != nil || res.Failed() {
 		t.Fatalf("result %+v, err %v", res, err)
 	}

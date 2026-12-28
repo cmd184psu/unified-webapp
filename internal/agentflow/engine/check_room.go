@@ -16,9 +16,12 @@ import (
 // checkRoom is the room for checks on this computer: as many run at once as the owner allows (verify_slots). Checks
 // that other nodes run take none of it, and those this computer runs for other nodes have a limit of their own.
 type checkRoom struct {
-	e       *Engine
-	mu      sync.Mutex
-	running map[*checkPlace]RunningCheck
+	e         *Engine
+	mu        sync.Mutex
+	running   map[*checkPlace]RunningCheck
+	tracked   map[int]TrackedCommand
+	notices   []MemoryLimitNotice
+	limitHits map[string]int
 }
 
 // RunningCheck is a check that this computer runs now.
@@ -33,7 +36,7 @@ type RunningCheck struct {
 type checkPlace struct {
 	room   *checkRoom
 	what   RunningCheck
-	stop   context.CancelFunc
+	stop   context.CancelCauseFunc
 	turned int // how often the check had to leave
 }
 
@@ -57,8 +60,8 @@ func (p *checkPlace) Enter(ctx context.Context) (context.Context, error) {
 	if p.turned >= turnsOut {
 		return nil, fmt.Errorf("this check was stopped %d times because the computer ran short of memory", p.turned)
 	}
-	inRoom, stop := context.WithCancel(ctx)
-	p.stop = stop
+	inRoom, stop := context.WithCancelCause(ctx)
+	p.room.setStop(p, stop)
 	for {
 		set, err := p.room.e.deps.Store.GetSettings(ctx)
 		if err == nil && p.room.take(p, set) {
@@ -68,37 +71,34 @@ func (p *checkPlace) Enter(ctx context.Context) (context.Context, error) {
 			err = pauseFor(ctx, roomAsk)
 		}
 		if err != nil {
-			stop()
+			stop(nil)
 			return nil, err
 		}
 	}
 }
 
 func (p *checkPlace) Leave() {
-	p.stop()
+	p.stop(nil)
 	p.room.mu.Lock()
 	defer p.room.mu.Unlock()
 	delete(p.room.running, p)
 }
 
-// clearOne makes the newest check leave, and says which one that was.
-func (r *checkRoom) clearOne() (RunningCheck, bool) {
+// setStop keeps the place's room context cancel func where the memory watch can find it.
+func (r *checkRoom) setStop(p *checkPlace, stop context.CancelCauseFunc) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var newest *checkPlace
-	for p, what := range r.running {
-		if newest == nil || olderCheck(r.running[newest], what) < 0 {
-			newest = p
-		}
+	p.stop = stop
+}
+
+// stopCheck ends the place's room context with cause, so the check fails with that cause and does not run again.
+func (p *checkPlace) stopCheck(cause error) {
+	p.room.mu.Lock()
+	stop := p.stop
+	p.room.mu.Unlock()
+	if stop != nil {
+		stop(cause)
 	}
-	if newest == nil {
-		return RunningCheck{}, false
-	}
-	what := r.running[newest]
-	newest.turned++
-	newest.stop()
-	delete(r.running, newest)
-	return what, true
 }
 
 func (r *checkRoom) take(p *checkPlace, set store.Settings) bool {
