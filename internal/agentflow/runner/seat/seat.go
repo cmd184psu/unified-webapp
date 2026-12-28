@@ -335,6 +335,39 @@ func Freebuff() Profile {
 	}
 }
 
+// Grok is the built-in profile: the Grok CLI in the worktree, given the network.
+// Assume one sign-in runs two sessions at once (proof 4.1), so it has no in-use halt texts.
+// Its out-of-usage and back-again screen texts are not yet known and stay empty.
+func Grok() Profile {
+	return Profile{
+		Command:        []string{"grok"},
+		StartupWait:    Duration(60 * time.Second),
+		ReadyText:      "Type a message",
+		SubmitKeys:     []string{"Enter"},
+		Net:            true,
+		Env:            map[string]string{"TERM": "xterm-256color", "COLORTERM": "truecolor"},
+		ConfigDir:      "~/.grok",
+		CopyFiles:      []string{"auth.json"},
+		LinkFiles:      []string{"bin/grok"},
+		HideDirs:       []string{"~/.grok"},
+		ResetCommand:   "/new",
+		ModelCommand:   "/model",
+		ModelMenuTexts: []string{"choose model"},
+		ModelCursor:    "›",
+		ModelWait:      Duration(15 * time.Second),
+		Idle:           Duration(5 * time.Minute),
+		ScreenTexts: map[ScreenState][]string{
+			ScreenStateIdle:       {"Type a message", "Ask Grok"},
+			ScreenStateWorking:    {"working...", "thinking...", "generating..."},
+			ScreenStateRefused:    {"refused", "I can't", "cannot"},
+			ScreenStateNeedsLogin: {"login", "Sign in"},
+			ScreenStateAdOrBanner: {"ad", "banner", "sponsor"},
+			ScreenStateError:      {"error", "Error"},
+			ScreenStateUnknown:    {"unknown"},
+		},
+	}
+}
+
 // halted returns the halt text on the screen, or "".
 // stillView is the screen as silence detection compares it: without the profile's quiet
 // lines. A pattern that does not compile is skipped (the setting refuses one on save).
@@ -736,6 +769,9 @@ func (a *Adapter) profile(ctx context.Context, name string) (Profile, error) {
 	}
 	if name == "freebuff" {
 		return Freebuff(), nil
+	}
+	if name == "grok" {
+		return Grok(), nil
 	}
 	return Profile{}, fmt.Errorf("no seat profile %q", name)
 }
@@ -1705,14 +1741,18 @@ func installConfig(prof Profile, stageHome string) ([]string, error) {
 	}
 	var read []string
 	for _, f := range prof.LinkFiles {
-		if f != filepath.Base(f) {
-			return nil, fmt.Errorf("link file %q must be a plain name in %s", f, prof.ConfigDir)
+		rel, err := linkFileRel(f, prof.ConfigDir)
+		if err != nil {
+			return nil, err
 		}
-		src := filepath.Join(host, f)
+		src := filepath.Join(host, rel)
 		if _, err := os.Stat(src); err != nil {
 			continue // an optional tool the program may not have installed
 		}
-		dst := filepath.Join(stage, f)
+		dst := filepath.Join(stage, rel)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+			return nil, err
+		}
 		_ = os.Remove(dst)
 		if err := os.Symlink(src, dst); err != nil {
 			return nil, err
@@ -1720,6 +1760,16 @@ func installConfig(prof Profile, stageHome string) ([]string, error) {
 		read = append(read, src)
 	}
 	return read, nil
+}
+
+// linkFileRel checks a LinkFiles entry and returns it relative to ConfigDir: a plain name
+// or a relative path that stays inside ConfigDir (such as "bin/grok").
+func linkFileRel(f, configDir string) (string, error) {
+	rel := filepath.Clean(f)
+	if rel == "." || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, "../") {
+		return "", fmt.Errorf("link file %q must stay inside %s", f, configDir)
+	}
+	return rel, nil
 }
 
 // removeLogin deletes the stage's copy of the login files once the stage is over.
