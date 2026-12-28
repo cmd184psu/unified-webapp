@@ -340,20 +340,21 @@ test('a home shows Efficient and Fast, marks the one it uses, and a press on the
 
 test('a provider without terminals has a card with its jobs and its free seats', async () => {
   const job = { stage: 41, project: 'game', effort: 7, task: 'T3', name: 'src/a.go', role: 'worker', last_output: Date.now() };
-  const providers = [{ name: 'opencode', models: ['deepseek'], seats: 2, jobs: [job] }, { name: 'beam', models: ['beam'], seats: 1, until: Date.now(), jobs: [] },
+  const providers = [{ name: 'opencode', models: ['deepseek'], seats: 2, jobs: [job] }, { name: 'beam', models: ['beam'], seats: 1, until: Date.now(), jobs: [], beam: true },
     { name: 'other', models: [], seats: 1, jobs: [] }];
   answers = { '/api/homes': { homes: [], terminals: [], checks: [], providers } };
   const page = new SeatsPage();
   const host = new FakeEl('DIV');
   page.mount(asEl(host));
   for (let n = 0; n < 8; n++) await flush();
-  await press(page, button(host, 'API providers'));
-  page.dispose();
   const words = (name: string): string => byAttr(host, 'data-provider-card', name)[0].textContent;
+  await press(page, byAttr(host, 'data-tab', 'beam')[0]);
+  ok(words('beam').includes('Used up. AF asks again at '), words('beam'));
+  await press(page, byAttr(host, 'data-tab', 'others')[0]);
+  page.dispose();
   const output = byAttr(host, 'data-do', 'output')[0];
   eq([output.getAttribute('data-stage'), output.getAttribute('data-task')], ['41', 'T3']);
   ok(words('opencode').includes('Writing src/a.go') && words('opencode').includes('Free'), words('opencode'));
-  ok(words('beam').includes('Used up. Asked again at '), words('beam'));
   ok(words('other').includes('No role is given to it') && !words('other').includes('Free'), words('other'));
 });
 

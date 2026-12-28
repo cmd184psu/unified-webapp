@@ -33,6 +33,7 @@ type Home struct {
 	Forced  bool   `json:"forced,omitempty"` // taken from a node that does not answer, without the wait (M7)
 	Holder  string `json:"holder"`           // the node that may work in it, by the master's word; empty for none
 	Given   int64  `json:"given,omitempty"`  // when a master decided that, Unix ms; the newest decision counts
+	Pinned  bool   `json:"pinned,omitempty"` // the owner chose the node: no other one takes it, also when it is idle
 }
 
 // Waits are the times the owner can set.

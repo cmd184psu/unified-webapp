@@ -12,6 +12,8 @@ func TestANodeWithoutAFreeSeatTakesAnIdleHome(t *testing.T) {
 	quiet, closed := mac, mac
 	quiet.Heard = noon.Add(-time.Hour)
 	closed.Heard, closed.Holds, closed.Closed = quiet.Heard, nil, true
+	pinned := append([]Home{}, list...)
+	pinned[1].Pinned = true
 	coming := append([]Home{{Name: "home-0", Node: "box", Holder: "mac"}}, list...)
 	cases := []struct {
 		what   string
@@ -21,6 +23,7 @@ func TestANodeWithoutAFreeSeatTakesAnIdleHome(t *testing.T) {
 		want   string
 	}{
 		{"the idle one, not the busy one", list, mac, []string{"home-1", "home-2"}, "home-2"},
+		{"the owner chose its node", pinned, mac, []string{"home-1", "home-2"}, ""},
 		{"not signed in here", list, mac, []string{"home-1"}, ""},
 		{"another is on its way already", coming, mac, []string{"home-2"}, ""},
 		{"its node is silent", list, quiet, []string{"home-2"}, ""},

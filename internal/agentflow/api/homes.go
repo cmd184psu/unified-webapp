@@ -41,8 +41,9 @@ type Home struct {
 	There    HomeState        `json:"there,omitempty"` // for a home that is away: what it can do there
 	Until    int64            `json:"until,omitempty"` // when a resting home comes back, Unix ms
 	Strikes  int              `json:"strikes,omitempty"`
-	Fast     bool             `json:"fast,omitempty"` // its seats work on the fast form of their model
-	Node     string           `json:"node,omitempty"` // where a home that is leaving or away belongs
+	Fast     bool             `json:"fast,omitempty"`  // its seats work on the fast form of their model
+	Node     string           `json:"node,omitempty"`  // where a home that is leaving or away belongs
+	Place    *HomePlace       `json:"place,omitempty"` // where a Freebuff home is and where it works
 	UsedUp   []HomeUsedUpItem `json:"used_up,omitempty"`
 	Seats    []HomeSeat       `json:"seats"`
 }
@@ -61,7 +62,9 @@ type HomeSeat struct {
 	Peer     string          `json:"peer,omitempty"`  // the paired node its terminal is on, empty for this one
 	Job      *engine.SeatJob `json:"job,omitempty"`
 	// Until is when a seat whose account is used up has hours again, Unix ms; zero for a seat that can work.
-	Until   int64 `json:"until,omitempty"`
+	Until int64 `json:"until,omitempty"`
+	// Stuck says why a seat with a terminal cannot work now, empty for one that can.
+	Stuck   string `json:"stuck,omitempty"`
 	backend string
 	away    store.SeatState
 }
@@ -78,6 +81,8 @@ type HomesView struct {
 	// Nodes are the names of the nodes whose provider sign-in lines the page shows: this one first,
 	// then each enabled paired node.
 	Nodes []string `json:"nodes,omitempty"`
+	// Computers are all nodes, so that a home or an account can be given to one.
+	Computers []Computer `json:"computers,omitempty"`
 }
 
 // NodeCheck is a check that runs on a node.
@@ -91,6 +96,7 @@ func (a *API) registerHomes(mux muxer) {
 	mux.HandleFunc("PUT /api/homes/{name}", a.putHome)
 	mux.HandleFunc("POST /api/homes/{name}/used-up/clear", a.clearHomeUsedUp)
 	mux.HandleFunc("POST /api/peer/homes", a.receiveHomesAsked)
+	mux.HandleFunc("POST /api/peer/home-switch", a.receiveHomeSwitch)
 }
 
 func (a *API) getHomes(w http.ResponseWriter, r *http.Request) {
@@ -105,6 +111,9 @@ func (a *API) getHomes(w http.ResponseWriter, r *http.Request) {
 		var local []Provider
 		local, err = a.providers(r.Context())
 		view.Providers = append(local, view.Providers...)
+	}
+	if err == nil {
+		err = a.addPlaces(r.Context(), &view)
 	}
 	if err == nil {
 		view.Nodes, err = a.providerLoginNodes(r.Context())
@@ -123,12 +132,21 @@ func (a *API) putHome(w http.ResponseWriter, r *http.Request) {
 		On      *bool   `json:"on"`
 		Account *string `json:"account"`
 		Fast    *bool   `json:"fast"`
+		Node    string  `json:"node"` // the computer whose Grok or Codex home is meant, empty for this one
 	}
 	if !decodeBody(w, r, &body, false) {
 		return
 	}
 	if body.Fast != nil {
 		a.putHomeFast(w, r, *body.Fast)
+		return
+	}
+	if body.On != nil && body.Node != "" && body.Node != a.nodeName() {
+		if err := a.askNode(r.Context(), body.Node, "home-switch", homeSwitch{Name: r.PathValue("name"), Provider: homeProviderQuery(r), On: *body.On}, &struct{}{}); err != nil {
+			writeErr(w, err)
+			return
+		}
+		a.getHomes(w, r)
 		return
 	}
 	home, err := a.homeNamed(r.Context(), r.PathValue("name"), homeProviderQuery(r))
@@ -139,7 +157,7 @@ func (a *API) putHome(w http.ResponseWriter, r *http.Request) {
 		err = a.switchHome(r.Context(), actorOf(r), home, *body.On)
 	}
 	if err == nil && body.Account != nil {
-		err = a.setHomeAccount(r.Context(), actorOf(r), home.Name, *body.Account)
+		err = a.setHomeAccount(r.Context(), actorOf(r), home.Provider, home.Name, *body.Account)
 	}
 	if err != nil {
 		writeErr(w, err)
@@ -172,12 +190,12 @@ func homeProviderQuery(r *http.Request) string {
 	return strings.TrimSpace(r.URL.Query().Get("provider"))
 }
 
-func (a *API) setHomeAccount(ctx context.Context, actor, home, account string) error {
+func (a *API) setHomeAccount(ctx context.Context, actor, provider, home, account string) error {
 	set, err := a.deps.Store.GetSettings(ctx)
 	if err != nil {
 		return err
 	}
-	key, text := set.WithHomeAccount(home, account)
+	key, text := set.WithHomeAccount(provider, home, account)
 	return a.deps.Store.UpdateSettings(ctx, actor, map[string]string{key: text})
 }
 
@@ -239,7 +257,7 @@ func (a *API) homes(ctx context.Context) (HomesView, error) {
 	}
 	byKey := map[homeKey]*Home{}
 	for _, s := range seats {
-		seat := HomeSeat{Callsign: s.Callsign, Open: s.State == "running", Until: usedUp[s.Backend], backend: s.Backend, away: away[s.Backend]}
+		seat := HomeSeat{Callsign: s.Callsign, Open: hasTerminal(s), Stuck: stuckWord(s.Halt), Until: usedUp[s.Backend], backend: s.Backend, away: away[s.Backend]}
 		if job, ok := jobs[s.Backend]; ok {
 			seat.Job = &job
 		}
@@ -253,7 +271,7 @@ func (a *API) homes(ctx context.Context) (HomesView, error) {
 		name := sm.homeFor(ctx, s.Callsign)
 		key := homeKey{name: name, provider: s.Provider}
 		if byKey[key] == nil {
-			byKey[key] = &Home{Name: name, Title: homeTitle(name), Provider: s.Provider, Account: cmp.Or(set.HomeAccounts[name], s.AccountEmail), SignedIn: s.AccountEmail}
+			byKey[key] = &Home{Name: name, Title: homeTitle(name), Provider: s.Provider, Account: cmp.Or(set.HomeAccount(s.Provider, name), s.AccountEmail), SignedIn: s.AccountEmail}
 		}
 		byKey[key].Seats = append(byKey[key].Seats, seat)
 	}

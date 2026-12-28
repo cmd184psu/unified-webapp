@@ -141,6 +141,8 @@ type Settings struct {
 	RoleSources map[string][]string
 	// HomeAccounts is the account that belongs to each home.
 	HomeAccounts map[string]string
+	// ProvidersOff are the providers that do no work for this computer.
+	ProvidersOff map[string]bool
 	// FastHomes are the homes whose seats work on the fast form of their model.
 	FastHomes []string
 	// RemovedNodes says when the owner took a node out of the cluster, in Unix ms by its name.
@@ -545,6 +547,9 @@ func parseSettings(m map[string]string) (Settings, error) {
 		return s, err
 	}
 	if s.HomeAccounts, err = parseHomeAccounts(m[homeAccountsKey]); err != nil {
+		return s, err
+	}
+	if s.ProvidersOff, err = parseProvidersOff(m[providersOffKey]); err != nil {
 		return s, err
 	}
 	if s.FastHomes, err = parseFastHomes(m[fastHomesKey]); err != nil {

@@ -208,6 +208,8 @@ func skipReasonAt(v *view, p store.Project, c store.Candidate, needSlot bool, no
 		return "Claude is ineligible for the coordinator role"
 	case b.Hosted && p.ModelScope == "local":
 		return "hosted under local scope"
+	case v.snap.Settings.ProvidersOff[c.Backend]:
+		return "provider " + c.Backend + " is switched off on this computer"
 	}
 	mdl := c.Model
 	if v.seatHome[c.Backend] != "" {

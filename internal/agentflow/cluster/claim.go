@@ -6,7 +6,8 @@ import (
 )
 
 // Claim names the home that a node without a free seat takes for its work: a whole home that another node has open
-// with no work in it, and that this node can use (M41). It takes one at a time. Empty when there is none.
+// with no work in it, that this node can use (M41), and that the owner has not given to a node for
+// good. It takes one at a time. Empty when there is none.
 func Claim(self string, homes []Home, nodes []Node, usable []string, now time.Time, w Waits) string {
 	me, _ := NodeNamed(nodes, self)
 	for _, h := range homes {
@@ -16,7 +17,7 @@ func Claim(self string, homes []Home, nodes []Node, usable []string, now time.Ti
 	}
 	for _, h := range homes {
 		at, known := NodeNamed(nodes, h.Node)
-		if known && at.Name != self && (at.Closed || !silent(at, now, w.Silence)) && slices.Contains(at.Idle, h.Name) && slices.Contains(usable, h.Name) {
+		if known && !h.Pinned && at.Name != self && (at.Closed || !silent(at, now, w.Silence)) && slices.Contains(at.Idle, h.Name) && slices.Contains(usable, h.Name) {
 			return h.Name
 		}
 	}

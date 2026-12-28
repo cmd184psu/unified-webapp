@@ -26,6 +26,7 @@ type NodeView struct {
 	Leads    bool                     `json:"leads"`
 	Rank     int                      `json:"rank"`
 	Silent   bool                     `json:"silent"`
+	Closed   bool                     `json:"closed"`          // its computer was shut down, and it closed its homes
 	Heard    int64                    `json:"heard"`           // when it last reported, Unix ms
 	Issue    string                   `json:"issue,omitempty"` // why it was not heard
 	Draining bool                     `json:"draining"`
@@ -42,6 +43,7 @@ type NodeHome struct {
 	Node   string `json:"node"`
 	Holder string `json:"holder"`
 	Moving bool   `json:"moving"` // it is not yet used where it belongs
+	Pinned bool   `json:"pinned"` // the owner chose its node; otherwise AF does
 }
 
 // NodesView is everything the Nodes page shows.
@@ -101,13 +103,13 @@ func (a *API) nodesView(ctx context.Context) (NodesView, error) {
 	view.Lost = view.On && cluster.Lost(me.Name, all, now, set.ClusterWaits.Grace)
 	for _, n := range all {
 		view.Nodes = append(view.Nodes, NodeView{Name: n.Name, Here: n.Name == me.Name, Leads: view.On && n.Name == leader, Rank: n.Rank,
-			Silent: now.Sub(n.Heard) > set.ClusterWaits.Silence, Heard: n.Heard.UnixMilli(), Issue: a.issueOf(peers[n.Name]).text, away: a.issueOf(peers[n.Name]).away,
+			Silent: now.Sub(n.Heard) > set.ClusterWaits.Silence, Closed: n.Closed, Heard: n.Heard.UnixMilli(), Issue: a.issueOf(peers[n.Name]).text, away: a.issueOf(peers[n.Name]).away,
 			Draining: n.Draining, Homes: append([]string{}, n.Holds...), Host: a.hostOf(ctx, n.Name == me.Name, peers[n.Name])})
 	}
 	slices.SortFunc(view.Nodes, byNodeRank)
 	for _, h := range me.Homes {
 		at, _ := cluster.NodeNamed(all, h.Node)
-		view.Homes = append(view.Homes, NodeHome{Name: h.Name, Title: homeTitle(h.Name), Node: h.Node, Holder: h.Holder,
+		view.Homes = append(view.Homes, NodeHome{Name: h.Name, Title: homeTitle(h.Name), Node: h.Node, Holder: h.Holder, Pinned: h.Pinned,
 			Moving: h.Holder != h.Node || !slices.Contains(at.Holds, h.Name)})
 	}
 	return view, nil
@@ -156,12 +158,13 @@ func (a *API) hostOf(ctx context.Context, here bool, peer string) *peerclient.Ho
 	return nil
 }
 
-// putNodeHome moves a home to a node.
+// putNodeHome moves a home to a node, and says whether it stays there. Without a node the home stays where it is.
 func (a *API) putNodeHome(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Node  string `json:"node"`
 		Now   bool   `json:"now"`
 		Force bool   `json:"force"`
+		Pin   *bool  `json:"pin"` // true keeps it on the node, false leaves the place to AF again
 	}
 	if !decodeBody(w, r, &body, false) {
 		return
@@ -171,16 +174,28 @@ func (a *API) putNodeHome(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if body.Node == "" && body.Pin != nil {
+		body.Node = nodeOfHome(view, r.PathValue("name"))
+	}
 	if !hasNode(view, body.Node) {
 		badRequest(w, "node", fmt.Sprintf("there is no node called %q", body.Node))
 		return
 	}
-	if err := a.moveHome(r.Context(), r.PathValue("name"), body.Node, cluster.Moving{Now: body.Now, Forced: body.Force}); err != nil {
+	if err := a.moveHome(r.Context(), r.PathValue("name"), body.Node, cluster.Moving{Now: body.Now, Forced: body.Force, Pin: body.Pin}); err != nil {
 		writeErr(w, err)
 		return
 	}
 	a.clusterDecided()
 	a.getNodes(w, r)
+}
+
+func nodeOfHome(view NodesView, name string) string {
+	for _, h := range view.Homes {
+		if h.Name == name {
+			return h.Node
+		}
+	}
+	return ""
 }
 
 func hasNode(view NodesView, name string) bool {

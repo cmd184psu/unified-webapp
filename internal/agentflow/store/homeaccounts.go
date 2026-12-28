@@ -19,15 +19,29 @@ func parseHomeAccounts(v string) (map[string]string, error) {
 	return out, nil
 }
 
+// HomeAccount is the account that belongs to a home, empty when nobody said. The makers use the same names for their
+// homes; only those of Freebuff are kept under the plain name.
+func (s Settings) HomeAccount(provider, home string) string {
+	return s.HomeAccounts[homeAccountKey(provider, home)]
+}
+
+func homeAccountKey(provider, home string) string {
+	if provider == "" || provider == "freebuff" {
+		return home
+	}
+	return provider + "/" + home
+}
+
 // WithHomeAccount is the setting's text with one home's account changed; an empty account takes it out.
-func (s Settings) WithHomeAccount(home, account string) (key, text string) {
+func (s Settings) WithHomeAccount(provider, home, account string) (key, text string) {
+	key = homeAccountKey(provider, home)
 	next := map[string]string{}
 	for h, a := range s.HomeAccounts {
 		next[h] = a
 	}
-	next[home] = strings.TrimSpace(account)
-	if next[home] == "" {
-		delete(next, home)
+	next[key] = strings.TrimSpace(account)
+	if next[key] == "" {
+		delete(next, key)
 	}
 	raw, _ := json.Marshal(next)
 	return homeAccountsKey, string(raw)

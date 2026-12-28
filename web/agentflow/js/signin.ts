@@ -45,7 +45,7 @@ export class SignInDialog {
   /** ask starts the sign-in, or finds out how it stands. */
   async ask(poll: boolean): Promise<void> {
     try {
-      this.show(await workApi.signIn(this.home.seats[0].callsign, poll));
+      this.show(await workApi.signIn(this.home.seats[0].callsign, poll, this.home.seats[0].peer ? this.home.node : undefined));
     } catch (err) {
       this.note.textContent = err instanceof Error ? err.message : String(err);
     }

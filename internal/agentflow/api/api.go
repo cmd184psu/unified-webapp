@@ -204,6 +204,7 @@ func (a *API) Register(m muxer) {
 	a.registerEfforts(mux)
 	a.registerWork(mux)
 	a.registerHomes(mux)
+	a.registerProviderSwitch(mux)
 	a.registerProviderLogins(mux)
 	a.registerCluster(mux)
 	a.registerNodes(mux)

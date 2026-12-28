@@ -139,5 +139,5 @@ func (a *API) keepAccount(ctx context.Context, home string, seats []homeSeat) er
 	if account = cmp.Or(set.HomeAccounts[home], account); account == set.HomeAccounts[home] {
 		return nil
 	}
-	return a.setHomeAccount(ctx, "system", home, account)
+	return a.setHomeAccount(ctx, "system", "freebuff", home, account)
 }

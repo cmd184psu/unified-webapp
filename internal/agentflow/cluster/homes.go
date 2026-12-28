@@ -42,8 +42,9 @@ func after(last int64, now time.Time) int64 { return max(last+1, now.UnixMilli()
 
 // Moving is how the owner wants a home moved.
 type Moving struct {
-	Now    bool // stop its running jobs, which are then done again
-	Forced bool // do not wait for a node that does not answer (M7)
+	Now    bool  // stop its running jobs, which are then done again
+	Forced bool  // do not wait for a node that does not answer (M7)
+	Pin    *bool // whether it stays there until the owner says otherwise; nil keeps what was said before
 }
 
 // Move is the owner's decision that a home belongs on another node. It says whether the home is known.
@@ -52,6 +53,9 @@ func Move(homes []Home, name, node string, how Moving, now time.Time) ([]Home, b
 	for i := range out {
 		if out[i].Name == name {
 			out[i].Node, out[i].Now, out[i].Forced = node, how.Now, how.Forced
+			if how.Pin != nil {
+				out[i].Pinned = *how.Pin
+			}
 			out[i].Changed = after(out[i].Changed, now)
 			return out, true
 		}
@@ -183,7 +187,7 @@ func Merge(mine, theirs []Home) []Home {
 			continue
 		}
 		if newer(h.Changed, h.Node, out[i].Changed, out[i].Node) {
-			out[i].Node, out[i].Changed, out[i].Now, out[i].Forced = h.Node, h.Changed, h.Now, h.Forced
+			out[i].Node, out[i].Changed, out[i].Now, out[i].Forced, out[i].Pinned = h.Node, h.Changed, h.Now, h.Forced, h.Pinned
 		}
 		if newer(h.Given, h.Holder, out[i].Given, out[i].Holder) {
 			out[i].Holder, out[i].Given = h.Holder, h.Given

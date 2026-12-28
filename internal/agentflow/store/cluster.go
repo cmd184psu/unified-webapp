@@ -12,7 +12,7 @@ import (
 
 // ClusterSelf reads the list of homes and when this node did its last round, the zero time for never.
 func (s *Store) ClusterSelf(ctx context.Context) ([]cluster.Home, time.Time, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT name,node,changed,now,forced,holder,given FROM cluster_homes ORDER BY name")
+	rows, err := s.db.QueryContext(ctx, "SELECT name,node,changed,now,forced,holder,given,pinned FROM cluster_homes ORDER BY name")
 	if err != nil {
 		return nil, time.Time{}, err
 	}
@@ -20,7 +20,7 @@ func (s *Store) ClusterSelf(ctx context.Context) ([]cluster.Home, time.Time, err
 	homes := []cluster.Home{}
 	for rows.Next() {
 		var h cluster.Home
-		if err := rows.Scan(&h.Name, &h.Node, &h.Changed, &h.Now, &h.Forced, &h.Holder, &h.Given); err != nil {
+		if err := rows.Scan(&h.Name, &h.Node, &h.Changed, &h.Now, &h.Forced, &h.Holder, &h.Given, &h.Pinned); err != nil {
 			return nil, time.Time{}, err
 		}
 		homes = append(homes, h)
@@ -43,8 +43,8 @@ func (s *Store) SaveClusterSelf(ctx context.Context, self cluster.Self, at time.
 			return err
 		}
 		for _, h := range self.Homes {
-			if _, err := tx.ExecContext(ctx, "INSERT INTO cluster_homes(name,node,changed,now,forced,holder,given) VALUES(?,?,?,?,?,?,?)",
-				h.Name, h.Node, h.Changed, h.Now, h.Forced, h.Holder, h.Given); err != nil {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO cluster_homes(name,node,changed,now,forced,holder,given,pinned) VALUES(?,?,?,?,?,?,?,?)",
+				h.Name, h.Node, h.Changed, h.Now, h.Forced, h.Holder, h.Given, h.Pinned); err != nil {
 				return err
 			}
 		}

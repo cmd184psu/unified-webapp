@@ -60,6 +60,7 @@ type ManagedSeat struct {
 	State          string `json:"state"`
 	Status         string `json:"status"`
 	NeedsAttention bool   `json:"needs_attention"`
+	Halt           string `json:"halt,omitempty"` // the text on its screen that keeps it from working
 	Terminal       string `json:"terminal"`
 	TerminalLink   string `json:"terminal_link"`
 	TerminalURL    string `json:"terminal_url"`
@@ -227,7 +228,8 @@ func (m *SeatManager) seatState(ctx context.Context, s store.Seat, mx mux.Multip
 				}
 				if err == nil {
 					prof := m.profileFor(ctx, s.Profile)
-					if seat.Halted(prof, screen) != "" {
+					if halt := seat.Halted(prof, screen); halt != "" {
+						ms.Halt = halt
 						ms.State = "needs_attention"
 						ms.Status = ms.State
 						ms.NeedsAttention = true

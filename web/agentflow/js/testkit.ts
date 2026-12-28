@@ -46,6 +46,9 @@ export class FakeText {
 }
 
 export class FakeEl {
+  contains(el: FakeEl): boolean {
+    return el === this || descendants(this).includes(el);
+  }
   readonly dataset: Record<string, string> = {};
   readonly nodeType = 1;
   className = '';

@@ -208,12 +208,16 @@ export interface SeatJob {
 
 export interface HomeSeat {
   callsign: string;
+  /** The one model a Freebuff seat works on. */
+  model?: string;
   open: boolean;
   /** The other node its terminal is on. */
   peer?: string;
   job?: SeatJob;
   /** When its account has hours again, for a seat that has none left. */
   until?: number;
+  /** Why it cannot work although its terminal is there. */
+  stuck?: string;
 }
 
 export type HomeState = 'ready' | 'off' | 'signed_out' | 'resting' | 'leaving' | 'away';
@@ -222,6 +226,25 @@ export type HomeState = 'ready' | 'off' | 'signed_out' | 'resting' | 'leaving' |
 export interface HomeUsedUp {
   model: string;
   until: number;
+}
+
+/** HomePlace is the computer a Freebuff home is on, and the one it belongs on. */
+export interface HomePlace {
+  at: string;
+  to: string;
+  /** The owner chose the computer; otherwise AF does. */
+  pinned: boolean;
+  moving: boolean;
+  /** The computer that has it does not answer; the home is taken from it at free. */
+  silent?: boolean;
+  free?: number;
+}
+
+/** Computer is a node that a home can be given to. */
+export interface Computer {
+  name: string;
+  here: boolean;
+  off: boolean;
 }
 
 /** Home is one account with the seats that share it. */
@@ -243,6 +266,8 @@ export interface Home {
   fast?: boolean;
   /** Where a home that is leaving or away belongs. */
   node?: string;
+  /** Where a Freebuff home is and where it goes, when there are several computers. */
+  place?: HomePlace;
   seats: HomeSeat[];
 }
 
@@ -300,6 +325,12 @@ export interface NodeCheck {
 /** Provider is an account that works without terminals: a key, or a program that AF starts for each job. */
 export interface Provider {
   name: string;
+  /** Whose key it is, as the owner named it. */
+  account?: string;
+  /** It is an account for Beam. */
+  beam?: boolean;
+  /** It may work for its computer. */
+  on?: boolean;
   /** What it works with; empty while no role is given to it. */
   models: string[];
   /** How many jobs it does at once. */
@@ -318,6 +349,8 @@ export interface HomesView {
   checks: NodeCheck[];
   /** Nodes whose provider sign-in lines the page shows: this node first, then paired nodes. */
   nodes?: string[];
+  /** All computers, so that a home or an account can be given to one. */
+  computers?: Computer[];
 }
 
 export interface SignIn {
@@ -433,9 +466,9 @@ export interface ProviderLogin {
   reason?: string;
 }
 
-/** homePath names one home; provider is given when two providers use the same home name. */
-function homePath(name: string, provider?: string): string {
-  const path = `/api/homes/${encodeURIComponent(name)}`;
+/** homePath names one home, or what is done with it; provider is given when two providers use the same home name. */
+function homePath(name: string, provider?: string, doing = ''): string {
+  const path = `/api/homes/${encodeURIComponent(name)}${doing}`;
   return provider ? `${path}?provider=${encodeURIComponent(provider)}` : path;
 }
 
@@ -480,8 +513,9 @@ export const workApi = {
   useNodes(): Promise<unknown> {
     return apiFetch('/api/settings', { method: 'PUT', body: { peers_enabled: 'on' }, quiet: true });
   },
-  /** moveHome gives a home to a node: now stops its running jobs, force does not wait for a silent node. */
-  moveHome(home: string, node: string, how: { now?: boolean; force?: boolean }): Promise<NodesView> {
+  /** moveHome gives a home to a node: now stops its running jobs, force does not wait for a silent node, pin
+   *  keeps it there or leaves the place to AF again. */
+  moveHome(home: string, node: string, how: { now?: boolean; force?: boolean; pin?: boolean }): Promise<NodesView> {
     return apiFetch(`/api/nodes/homes/${encodeURIComponent(home)}`, { method: 'PUT', body: { node, ...how } });
   },
   changeNode(node: string, change: { rank?: number; draining?: boolean }): Promise<NodesView> {
@@ -493,8 +527,8 @@ export const workApi = {
   homes(): Promise<HomesView> {
     return apiFetch('/api/homes', { quiet: true });
   },
-  switchHome(name: string, on: boolean, provider?: string): Promise<HomesView> {
-    return apiFetch(homePath(name, provider), { method: 'PUT', body: { on } });
+  switchHome(name: string, on: boolean, provider?: string, node?: string): Promise<HomesView> {
+    return apiFetch(homePath(name, provider), { method: 'PUT', body: { on, node } });
   },
   setAccount(name: string, account: string, provider?: string): Promise<HomesView> {
     return apiFetch(homePath(name, provider), { method: 'PUT', body: { account } });
@@ -504,11 +538,18 @@ export const workApi = {
   },
   /** clearUsedUp puts a used-up model of a home back to work at once (R8). */
   clearUsedUp(name: string, model: string, provider?: string): Promise<HomesView> {
-    return apiFetch(`${homePath(name, provider)}/used-up/clear`, { method: 'POST', body: { model } });
+    return apiFetch(homePath(name, provider, '/used-up/clear'), { method: 'POST', body: { model } });
+  },
+  /** switchProvider lets a provider work for a computer, or not. */
+  switchProvider(name: string, node: string, on: boolean): Promise<HomesView> {
+    return apiFetch(`/api/providers/${encodeURIComponent(name)}/switch`, { method: 'PUT', body: { node, on } });
+  },
+  nameProvider(name: string, account: string): Promise<unknown> {
+    return apiFetch(`/api/backends/${encodeURIComponent(name)}`, { method: 'PATCH', body: { account } });
   },
   /** signIn starts a sign-in on a seat of the home, or with poll asks how the one that is going stands. */
-  signIn(seat: string, poll: boolean): Promise<SignIn> {
-    return apiFetch(`/api/seats/managed/${encodeURIComponent(seat)}/login`, { method: 'POST', body: { poll }, quiet: poll });
+  signIn(seat: string, poll: boolean, node?: string): Promise<SignIn> {
+    return apiFetch(`/api/seats/managed/${encodeURIComponent(seat)}/login`, { method: 'POST', body: { poll, node }, quiet: poll });
   },
   setOrder(efforts: number[]): Promise<WorkBoard> {
     return apiFetch('/api/work/order', { method: 'PUT', body: { efforts } });

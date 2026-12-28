@@ -16,6 +16,7 @@ func (a *API) registerSeatsManaged(mux muxer) {
 	mux.HandleFunc("POST /api/seats/managed/{callsign}/restart", a.restartManagedSeat)
 	mux.HandleFunc("POST /api/seats/managed/{callsign}/rename", a.renameManagedSeat)
 	mux.HandleFunc("POST /api/seats/managed/{callsign}/login", a.loginManagedSeat)
+	mux.HandleFunc("POST /api/peer/seat-login", a.receiveSeatLogin)
 	// GET /api/seats/managed/{callsign} conflicts with the terminal route
 	// /api/seats/{callsign}/terminal on Go's ServeMux (both match
 	// /api/seats/managed/terminal). Serve it through the subtree dispatcher
@@ -228,9 +229,14 @@ func (a *API) loginManagedSeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Poll bool `json:"poll"`
+		Poll bool   `json:"poll"`
+		Node string `json:"node"` // the computer to sign in on, empty for this one
 	}
 	if !decodeBody(w, r, &body, true) {
+		return
+	}
+	if body.Node != "" && body.Node != a.nodeName() {
+		a.loginElsewhere(w, r, body.Node, seatLoginAsk{Seat: r.PathValue("callsign"), Poll: body.Poll})
 		return
 	}
 	out, err := sm.Login(r.Context(), r.PathValue("callsign"), body.Poll)
