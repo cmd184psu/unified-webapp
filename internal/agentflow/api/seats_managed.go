@@ -26,6 +26,8 @@ type SeatManager struct {
 	Clock   func() time.Time
 	Backoff time.Duration
 	Actor   string
+	// inUseTries are the restarts of seats that stood at "in use elsewhere" (freeInUse).
+	inUseTries map[string]inUseTry
 
 	// SyncLanes registers the lanes of backends the manager creates, so a new
 	// seat is usable without a restart (UNIFIED-136). Nil skips it.
@@ -1075,6 +1077,7 @@ func (m *SeatManager) Reconcile(ctx context.Context, args ...interface{}) error 
 	if err != nil {
 		return err
 	}
+	resting := m.inUseRests(ctx)
 	for _, s := range seats {
 		if node != "" && s.Node != "" && s.Node != node {
 			continue
@@ -1087,6 +1090,9 @@ func (m *SeatManager) Reconcile(ctx context.Context, args ...interface{}) error 
 			continue
 		}
 		exists, _ := mx.Has(ctx, session)
+		if rest, rests := resting[s.Backend]; rests && exists {
+			m.freeInUse(ctx, s, rest, mx)
+		}
 		if !exists {
 			if m.Backoff > 0 {
 				time.Sleep(m.Backoff)

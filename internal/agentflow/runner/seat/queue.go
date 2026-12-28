@@ -521,9 +521,6 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 	if have && st.Cancelled {
 		return gaveUp("this stage was already given up on seat %s (rejected results or no result)", prof.TmuxSession)
 	}
-	if a.Store != nil {
-		_, _ = a.Store.ClearInUseSeatRest(ctx, req.Backend.Name, req.Model)
-	}
 	a.clearInUseRest(prof.TmuxSession)
 	round := promptRound(req)
 	if have && st.Round != "" && st.Round != round {
@@ -710,14 +707,9 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			}
 			if inUseHalt(prof, screen) {
 				login := a.seatInUseLogin(ctx, req, prof, HomeDir(req.StageDir))
-				now := a.now()
-				until := now.Add(a.seatInUseRestDuration(ctx))
 				st.Cancelled = true
 				_ = writeQueueState(req.StageDir, st)
-				a.recordInUseRest(st.Session, until)
-				if a.Store != nil {
-					_, _ = a.Store.RestSeat(ctx, req.Backend.Name, req.Model, "in use: "+login, 1, now, until)
-				}
+				until := a.restInUse(ctx, req, st.Session, login)
 				return runner.Result{Incomplete: true, ErrClass: runner.ErrSeatInUse}, &runner.Error{Class: runner.ErrSeatInUse, Msg: fmt.Sprintf("seat %s is in use elsewhere (%s); resting until %s, the stage is re-picked", st.Session, login, until.Format(time.RFC3339))}
 			}
 			if h := halted(prof, screen); h != "" {

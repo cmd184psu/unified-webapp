@@ -1076,6 +1076,9 @@ func failed(class runner.ErrClass, msg string, cause error) (runner.Result, erro
 // Run starts or adopts the stage's session and waits for the seat's report.
 func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, error) {
 	res, err := a.run(ctx, req)
+	if err == nil && !res.Incomplete {
+		a.jobFinished(ctx, req)
+	}
 	var re *runner.Error
 	if req.StageDir != "" && !(errors.As(err, &re) && re.Class == runner.ErrDetached) {
 		// The call is over unless it detached (the next process adopts the session and still
@@ -1108,9 +1111,6 @@ func (a *Adapter) run(ctx context.Context, req runner.Request) (runner.Result, e
 	}
 	if until, ok := a.inUseRest(name); ok && a.now().Before(until) {
 		return runner.Result{Incomplete: true, ErrClass: runner.ErrSeatInUse}, &runner.Error{Class: runner.ErrSeatInUse, Msg: fmt.Sprintf("seat %s is resting after being in use elsewhere until %s", name, until.Format(time.RFC3339))}
-	}
-	if a.Store != nil {
-		_, _ = a.Store.ClearInUseSeatRest(ctx, req.Backend.Name, req.Model)
 	}
 	a.clearInUseRest(name)
 	home := HomeDir(req.StageDir)
@@ -1757,14 +1757,9 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 			}
 			if inUseHalt(prof, screen) {
 				login := a.seatInUseLogin(ctx, req, prof, home)
-				now := a.now()
-				until := now.Add(a.seatInUseRestDuration(ctx))
 				_ = m.Kill(context.WithoutCancel(ctx), name)
 				a.forgetLogin(ctx, st, home)
-				a.recordInUseRest(name, until)
-				if a.Store != nil {
-					_, _ = a.Store.RestSeat(ctx, req.Backend.Name, req.Model, "in use: "+login, 1, now, until)
-				}
+				a.restInUse(ctx, req, name, login)
 				inUse = true
 				return runner.Result{Incomplete: true, ErrClass: runner.ErrSeatInUse}, &runner.Error{Class: runner.ErrSeatInUse}
 			}
