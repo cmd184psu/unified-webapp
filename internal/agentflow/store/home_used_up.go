@@ -35,18 +35,21 @@ type SeatModelState struct {
 	Reclaim      bool   `json:"reclaim,omitempty"`
 }
 
-// The models of the seats of a Freebuff home (H2).
+// The models of the seats of a Freebuff home (H2), and the one of all Grok seats.
 const (
 	deepSeekSeat     = "DeepSeek V4.1 Flash"
 	deepSeekFastSeat = "DeepSeek V4.1 Flash Fast"
 	beamSeat         = "Beam 1.0"
 	solarSeat        = "Solar Pro 4"
+	grokSeat         = "Grok"
 )
 
 // FixedSeatModel is the one model a Freebuff seat works on, which its name tells: fb-4-beam, fb-4-solar, and
-// DeepSeek for all others, in the form that its home is set to.
+// DeepSeek for all others, in the form that its home is set to. Grok seats have one of their own.
 func FixedSeatModel(seat string, fast bool) string {
 	switch {
+	case strings.HasPrefix(seat, "b-grok-"):
+		return grokSeat
 	case strings.HasSuffix(seat, "-beam"):
 		return beamSeat
 	case strings.HasSuffix(seat, "-solar"):
@@ -81,6 +84,8 @@ func SeatModelFamily(mdl string) string {
 		return "beam"
 	case lower == "solar", strings.HasPrefix(lower, "solar pro"):
 		return "solar"
+	case lower == "grok":
+		return "grok"
 	}
 	return BannerModelName(mdl)
 }
@@ -89,7 +94,7 @@ func SeatModelFamily(mdl string) string {
 func IsApprovedSeatModel(mdl string) bool {
 	lower := strings.ToLower(BannerModelName(mdl))
 	switch {
-	case lower == "deepseek", lower == "beam", lower == "solar":
+	case lower == "deepseek", lower == "beam", lower == "solar", lower == "grok":
 		return true
 	case strings.HasPrefix(lower, "deepseek v4.1 flash"):
 		return true

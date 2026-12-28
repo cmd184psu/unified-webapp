@@ -1,0 +1,13 @@
+  main ~/start/grok-home-2-a [Click here to Upgrade] 2.0k / 256k │ [Dashboard]
+     ❯ Reply with the single word ready. Do not use any tool.        4:11 PM
+  ┃  tools. This is a straightforward request.
+    ⠙ Thinking… 0.2s                                        6.2s ⇣1.97k [stop]
+  Help improve Grok                                         [Opt out] [Opt in]
+  Off by default. Opt-in to allow SpaceXSI to retain coding
+  data, e.g., prompts, traces, & metrics, for training and
+  debugging purposes. Change anytime via settings.
+  Read Terms and Privacy Policy.
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ ❯                                                                        │
+  ╰────────────────────────────────────────── Grok 4.7 (high) · auto-review ─╯
+  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts

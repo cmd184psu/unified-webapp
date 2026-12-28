@@ -1123,106 +1123,12 @@ func TestGrokProfileIsSelectable(t *testing.T) {
 	if len(prof.CopyFiles) == 0 || len(prof.LinkFiles) == 0 {
 		t.Fatalf("CopyFiles = %v, LinkFiles = %v; want login copy and binary link", prof.CopyFiles, prof.LinkFiles)
 	}
-	if prof.ResetCommand != "/new" || prof.ModelCommand != "/model" {
-		t.Fatalf("ResetCommand = %q, ModelCommand = %q; want /new and /model", prof.ResetCommand, prof.ModelCommand)
+	if prof.ResetCommand != "/new" {
+		t.Fatalf("ResetCommand = %q, want /new", prof.ResetCommand)
 	}
 	if len(prof.HaltTexts) != 0 {
 		t.Fatalf("HaltTexts = %v; one sign-in runs two sessions", prof.HaltTexts)
 	}
-	got := Grok()
-	if got.OutOfUsageText != "You've hit your usage limit" || got.BackAgainText != "Type a message" {
-		t.Fatalf("out-of-usage = %q, back-again = %q; want Grok Build's real screen texts", got.OutOfUsageText, got.BackAgainText)
-	}
-	b, err := json.Marshal(Profile{OutOfUsageText: "x", BackAgainText: "y"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(b), `"out_of_usage_text":"x"`) || !strings.Contains(string(b), `"back_again_text":"y"`) {
-		t.Fatalf("profile JSON = %s; want out_of_usage_text and back_again_text", b)
-	}
-}
-
-func TestGrokOutOfUsageRestsAndClears(t *testing.T) {
-	fm := &mux.Fake{}
-	t.Cleanup(fm.KillAll)
-	goOut := filepath.Join(t.TempDir(), "go-out")
-	goAgain := filepath.Join(t.TempDir(), "go-again")
-	script := writeSeatScript(t, `#!/bin/sh
-echo "grok ready"
-read -r line
-echo "got: $line"
-while [ ! -f "$SEAT_GO" ]; do sleep 0.01; done
-echo "  ┃  You've hit your usage limit"
-echo "  ┃"
-echo "  ┃  Premium gives you more Agent usage, plus Grok Bot, Grok, and X."
-echo "  ┃"
-echo "  ┃  1 (○) View Usage          www.cursor.com/dashboard?tab=usage"
-echo "  ┃  2 (○) Upgrade to Premium"
-echo "  ┃  3 (○) Try Again           Resubmit the last prompt once you have usage again"
-while [ ! -f "$SEAT_GO2" ]; do sleep 0.01; done
-printf '\f'
-echo "Type a message"
-while true; do sleep 1; done
-`)
-	grok := Grok()
-	prof := Profile{
-		Command:        []string{script},
-		StartupWait:    Duration(2 * time.Second),
-		ReadyText:      "grok ready",
-		SubmitKeys:     []string{"Enter"},
-		Home:           "shared",
-		OutOfUsageText: grok.OutOfUsageText,
-		BackAgainText:  grok.BackAgainText,
-		Env:            map[string]string{"SEAT_GO": goOut, "SEAT_GO2": goAgain},
-	}
-	type restCall struct {
-		home, reason string
-		until        time.Time
-	}
-	restCh := make(chan restCall, 4)
-	clearCh := make(chan string, 4)
-	a := grokSeat(t, fm, prof, nil)
-	a.RestHome = func(_ context.Context, home, reason string, until time.Time) error {
-		restCh <- restCall{home, reason, until}
-		return nil
-	}
-	a.ClearHomeRest = func(_ context.Context, home string) error {
-		clearCh <- home
-		return nil
-	}
-	req := seatReq(t, "worker")
-	req.Model = "grok-home-1-a"
-	req.Backend.Name = "grok"
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	ch := runAsync(a, ctx, req)
-	if err := os.WriteFile(goOut, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case r := <-restCh:
-		if r.home != "shared" || r.reason != "out of usage" {
-			t.Fatalf("rest = %+v, want home shared and reason out of usage", r)
-		}
-		if !r.until.After(time.Now().AddDate(50, 0, 0)) {
-			t.Fatalf("out-of-usage rest until %s; want far in the future", r.until)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("out-of-usage screen did not rest the home")
-	}
-	if err := os.WriteFile(goAgain, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case home := <-clearCh:
-		if home != "shared" {
-			t.Fatalf("cleared home = %q, want shared", home)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("back-again screen did not clear the home rest")
-	}
-	cancel()
-	get(t, ch)
 }
 
 func TestGrokFailureRestsHome30m(t *testing.T) {

@@ -626,7 +626,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 	lastScreen, lastChange := "", a.now()
 	silent := false
 	grok := isGrokProfile(prof) // a Grok home rests and wakes from its seat's own screen
-	homeRestState := ""         // the last home rest action taken for this screen
+	usageRested := false        // the home rested once because its account is out of usage
 	sessionRested := false      // the home rested once after the seat's session went
 	var choiceSince time.Time   // since when the program shows its model menu instead of working
 	var turn turnWatch
@@ -721,7 +721,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				break
 			}
 			if grok {
-				a.syncGrokHomeRest(ctx, prof, req, screen, &homeRestState)
+				a.restUsedUpGrokHome(ctx, prof, req, screen, &usageRested)
 			}
 			if inUseHalt(prof, screen) {
 				login := a.seatInUseLogin(ctx, req, prof, HomeDir(req.StageDir))

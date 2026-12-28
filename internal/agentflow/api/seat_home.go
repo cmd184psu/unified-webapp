@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,8 +14,8 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
-// ProvisionGrokHomes gives a node its four Grok homes, each with two seats.
-// Calling it again changes nothing.
+// ProvisionGrokHomes gives a node its four Grok homes, each with two seats. Calling it again only brings the profiles of
+// the seats up to date.
 func (a *API) ProvisionGrokHomes(ctx context.Context, node string) error {
 	sm := a.managedSeatManager()
 	if sm == nil || sm.Store == nil {
@@ -24,6 +25,9 @@ func (a *API) ProvisionGrokHomes(ctx context.Context, node string) error {
 		for _, side := range []string{"a", "b"} {
 			callsign := "grok-" + home + "-" + side
 			if _, err := sm.Store.GetSeat(ctx, callsign); err == nil {
+				if err := sm.saveGrokProfile(ctx, home, callsign); err != nil {
+					return err
+				}
 				continue
 			} else if !errors.Is(err, store.ErrNotFound) {
 				return fmt.Errorf("provision Grok home %s: %w", home, err)
@@ -36,15 +40,23 @@ func (a *API) ProvisionGrokHomes(ctx context.Context, node string) error {
 	return nil
 }
 
-// seatHomeCreateGrokSeat creates one Grok seat, its profile and its backend. The seat runs as a
-// queue seat in the callsign session of its home, like the Freebuff homes.
-func (m *SeatManager) seatHomeCreateGrokSeat(ctx context.Context, node, home, callsign string) error {
+// saveGrokProfile gives a Grok seat the built-in profile, in its home.
+func (m *SeatManager) saveGrokProfile(ctx context.Context, home, callsign string) error {
 	p := seat.Grok()
 	p.Home = home
 	p.TmuxSession = callsign
 	p.QueueFile = filepath.Join(m.QueueDir, callsign+".md")
 	if err := m.seatHomeSaveProfile(ctx, callsign, p); err != nil {
 		return fmt.Errorf("provision Grok home %s: save profile %s: %w", home, callsign, err)
+	}
+	return nil
+}
+
+// seatHomeCreateGrokSeat creates one Grok seat, its profile and its backend. The seat runs as a
+// queue seat in the callsign session of its home, like the Freebuff homes.
+func (m *SeatManager) seatHomeCreateGrokSeat(ctx context.Context, node, home, callsign string) error {
+	if err := m.saveGrokProfile(ctx, home, callsign); err != nil {
+		return err
 	}
 	s := store.Seat{
 		Callsign:     callsign,
@@ -85,7 +97,7 @@ func (m *SeatManager) saveHomeProfile(ctx context.Context, home, callsign string
 	return m.seatHomeSaveProfile(ctx, callsign, p)
 }
 
-// seatHomeSaveProfile writes a seat's profile under its callsign.
+// seatHomeSaveProfile writes a seat's profile under its callsign, unless it is there already.
 func (m *SeatManager) seatHomeSaveProfile(ctx context.Context, callsign string, p seat.Profile) error {
 	set, err := m.Store.GetSettings(ctx)
 	if err != nil {
@@ -100,6 +112,9 @@ func (m *SeatManager) seatHomeSaveProfile(ctx context.Context, callsign string, 
 	raw, err := json.Marshal(p)
 	if err != nil {
 		return err
+	}
+	if bytes.Equal(profiles[callsign], raw) {
+		return nil
 	}
 	profiles[callsign] = raw
 	all, err := json.Marshal(profiles)

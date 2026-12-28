@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"cmd184psu/unified-webapp/internal/agentflow/store"
@@ -24,6 +26,23 @@ func TestASeatStartsInAFolderOfItsOwn(t *testing.T) {
 	for name, want := range map[string]string{"fb-1": filepath.Join(start, "fb-1"), "fb-2": filepath.Join(start, "fb-2"), "fb-3": chosen} {
 		if got := fake.Created[name].Dir; got != want {
 			t.Errorf("%s starts in %q, want %q", name, got, want)
+		}
+	}
+}
+
+// Around a Grok seat stands its own repository: else Grok asks to trust the one AF runs from.
+func TestAGrokSeatStartsInARepositoryOfItsOwn(t *testing.T) {
+	sm, fake := seatHomeTestManager(t, `{"p1":{"home":"home-1"}}`)
+	sm.seatHomesRootForTest(t)
+	for name, want := range map[string]bool{"grok-1": true, "fb-1": false} {
+		seat := store.Seat{Callsign: name, Provider: strings.TrimSuffix(name, "-1"), Command: []string{"/bin/sleep", "30"}, Backend: "b-" + name,
+			Profile: "p1", Session: name, DesiredState: "running"}
+		if _, err := sm.Create(context.Background(), "local", seat); err != nil {
+			t.Fatal(err)
+		}
+		_, err := os.Stat(filepath.Join(fake.Created[name].Dir, ".git"))
+		if got := err == nil; got != want {
+			t.Errorf("%s starts in a repository of its own: %v, want %v", name, got, want)
 		}
 	}
 }

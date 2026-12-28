@@ -24,7 +24,7 @@ func claimForJob(ctx context.Context, m mux.Multiplexer, prof Profile, req runne
 			return true, err
 		}
 	}
-	family := jobFamily(req)
+	family := jobFamily(prof, req)
 	if err := putOnModel(ctx, m, prof, req, family); err != nil {
 		return true, err
 	}
@@ -34,8 +34,11 @@ func claimForJob(ctx context.Context, m mux.Multiplexer, prof Profile, req runne
 	return true, checkModel(ctx, m, prof, family)
 }
 
-// jobFamily is the model family a job needs from its seat, empty when it does not matter.
-func jobFamily(req runner.Request) string {
+// jobFamily is the model family a job needs from its seat, empty when it does not matter. Grok has only one.
+func jobFamily(prof Profile, req runner.Request) string {
+	if isGrokProfile(prof) {
+		return ""
+	}
 	if req.Family == "" && strings.TrimSpace(req.SeatModel) != "" {
 		return store.SeatModelFamily(req.SeatModel)
 	}

@@ -209,12 +209,6 @@ type Profile struct {
 	// UsedUpTexts are screen texts that mean the account has too little left for the seat's model: the seat rests
 	// and the stage goes to another one. Empty uses defaultUsedUpTexts.
 	UsedUpTexts []string `json:"used_up_texts,omitempty"`
-	// OutOfUsageText, when set, is screen text that means the account is out of usage: the whole home rests
-	// (see Adapter.RestHome) until a seat shows BackAgainText. Empty means a seat does not rest the home.
-	OutOfUsageText string `json:"out_of_usage_text,omitempty"`
-	// BackAgainText, when set, is screen text that means the account has usage again: the whole home rest is
-	// cleared (see Adapter.ClearHomeRest). Empty means a seat does not clear the home rest.
-	BackAgainText string `json:"back_again_text,omitempty"`
 	// RetryTexts are screen texts that mean the program stopped and waits for one Enter to start
 	// again (freebuff: "This session was released ... Enter: retry"). Agentflow presses Enter once
 	// and submits the stage again, but never while a halt text shows. Empty uses defaultRetryTexts.
@@ -341,42 +335,6 @@ func Freebuff() Profile {
 	}
 }
 
-// Grok is the built-in profile: the Grok CLI in the worktree, given the network.
-// Assume one sign-in runs two sessions at once (proof 4.1), so it has no in-use halt texts.
-// Grok Build 2.0.25 draws "You've hit your usage limit" in place of its prompt when the
-// account is out of usage; the prompt ("Type a message") returns when usage is back.
-func Grok() Profile {
-	return Profile{
-		Command:        []string{"grok"},
-		StartupWait:    Duration(60 * time.Second),
-		ReadyText:      "Type a message",
-		SubmitKeys:     []string{"Enter"},
-		Net:            true,
-		Env:            map[string]string{"TERM": "xterm-256color", "COLORTERM": "truecolor"},
-		ConfigDir:      "~/.grok",
-		CopyFiles:      []string{"auth.json"},
-		LinkFiles:      []string{"bin/grok"},
-		HideDirs:       []string{"~/.grok"},
-		ResetCommand:   "/new",
-		ModelCommand:   "/model",
-		ModelMenuTexts: []string{"choose model"},
-		ModelCursor:    "›",
-		ModelWait:      Duration(15 * time.Second),
-		Idle:           Duration(5 * time.Minute),
-		OutOfUsageText: "You've hit your usage limit",
-		BackAgainText:  "Type a message",
-		ScreenTexts: map[ScreenState][]string{
-			ScreenStateIdle:       {"Type a message", "Ask Grok"},
-			ScreenStateWorking:    {"working...", "thinking...", "generating..."},
-			ScreenStateRefused:    {"refused", "I can't", "cannot"},
-			ScreenStateNeedsLogin: {"login", "Sign in"},
-			ScreenStateAdOrBanner: {"ad", "banner", "sponsor"},
-			ScreenStateError:      {"error", "Error"},
-			ScreenStateUnknown:    {"unknown"},
-		},
-	}
-}
-
 // halted returns the halt text on the screen, or "".
 // stillView is the screen as silence detection compares it: without the profile's quiet
 // lines. A pattern that does not compile is skipped (the setting refuses one on save).
@@ -493,7 +451,7 @@ func refusedScreen(prof Profile, screen string) bool {
 // the one rule for every message check: none while the seat is working, only the bottom of the screen, and not
 // inside an agent, tool or command block, and not a chat viewport scrollbar.
 func freebuffOwnLines(prof Profile, screen string) []string {
-	if ProgramRegion(prof, screen, programMessageLines) == "" {
+	if ProgramRegion(prof, screen, messageLines(prof)) == "" {
 		return nil
 	}
 	lines := strings.Split(screen, "\n")
@@ -503,7 +461,7 @@ func freebuffOwnLines(prof Profile, screen string) []string {
 			nonEmpty++
 		}
 	}
-	minRank := nonEmpty - programMessageLines
+	minRank := nonEmpty - messageLines(prof)
 	if minRank < 0 {
 		minRank = 0
 	}
@@ -705,12 +663,9 @@ type Adapter struct {
 	// ten minutes when neither is set.
 	SeatInUseRest time.Duration
 	// RestHome, when set, rests a whole home (the profile's Home name) until the given time.
-	// A Grok seat uses it when its profile shows OutOfUsageText; without it the adapter
-	// falls back to Store.RestSeat for the current backend and model.
+	// A Grok seat uses it when its account is out of usage or its program ended; without it the adapter
+	// falls back to Store.RestSeat.
 	RestHome func(ctx context.Context, home, reason string, until time.Time) error
-	// ClearHomeRest, when set, clears a whole home rest. A Grok seat uses it when its profile
-	// shows BackAgainText; without it the adapter falls back to Store.ClearSeatRest.
-	ClearHomeRest func(ctx context.Context, home string) error
 	// OnRefusalRest, when set, is invoked by runQueue's refused branch with the
 	// session, backend, model, strike count and reset time. It may bridge the
 	// refusal to a persistent store.
@@ -1485,66 +1440,6 @@ func (a *Adapter) echoWait() time.Duration {
 	return 500 * time.Millisecond
 }
 
-// Grok home rest settings.
-const (
-	grokReasonOutOfUsage = "out of usage"
-	grokReasonFailed     = "failed"
-	grokFailureRest      = 30 * time.Minute
-	// grokOutOfUsageYears is how far ahead an out-of-usage rest runs: until the seat shows
-	// BackAgainText, not a fixed time.
-	grokOutOfUsageYears = 100
-	// grokHomeState is the last rest action taken for the current screen.
-	grokHomeRested = "rested"
-	grokHomeClear  = "cleared"
-)
-
-// isGrokProfile reports whether the resolved profile runs the grok program.
-func isGrokProfile(prof Profile) bool {
-	return len(prof.Command) > 0 && filepath.Base(prof.Command[0]) == "grok"
-}
-
-// restHome rests the whole home: through RestHome when set, otherwise through the store for
-// the current backend and model.
-func (a *Adapter) restHome(ctx context.Context, prof Profile, req runner.Request, reason string, until time.Time) {
-	if a.RestHome != nil {
-		_ = a.RestHome(ctx, prof.Home, reason, until)
-		return
-	}
-	if a.Store != nil {
-		_, _ = a.Store.RestSeat(ctx, req.Backend.Name, req.Model, reason, 1, a.now(), until)
-	}
-}
-
-// clearHomeRest clears the whole home rest: through ClearHomeRest when set, otherwise
-// through the store for the current backend and model.
-func (a *Adapter) clearHomeRest(ctx context.Context, prof Profile, req runner.Request) {
-	if a.ClearHomeRest != nil {
-		_ = a.ClearHomeRest(ctx, prof.Home)
-		return
-	}
-	if a.Store != nil {
-		_, _ = a.Store.ClearSeatRest(ctx, req.Backend.Name, req.Model)
-	}
-}
-
-// syncGrokHomeRest rests the home when the screen shows the out-of-usage text and clears
-// that rest when the screen shows the back-again text. state holds the last action taken.
-func (a *Adapter) syncGrokHomeRest(ctx context.Context, prof Profile, req runner.Request, screen string, state *string) {
-	if prof.OutOfUsageText != "" && strings.Contains(screen, prof.OutOfUsageText) {
-		if *state != grokHomeRested {
-			a.restHome(ctx, prof, req, grokReasonOutOfUsage, a.now().AddDate(grokOutOfUsageYears, 0, 0))
-			*state = grokHomeRested
-		}
-		return
-	}
-	if prof.BackAgainText != "" && strings.Contains(screen, prof.BackAgainText) {
-		if *state != grokHomeClear {
-			a.clearHomeRest(ctx, prof, req)
-			*state = grokHomeClear
-		}
-	}
-}
-
 // echoConfirmPolls is how many looks at the screen a typed line gets before it is typed
 // again, and echoConfirmWait is the least time those looks take: a fast poll must not cut
 // the wait below what a busy seat needs to echo the line, or the task is typed twice.
@@ -1573,7 +1468,7 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 	}
 	prof, _ := a.profile(ctx, st.Profile)
 	grok := isGrokProfile(prof)
-	homeRestState := ""
+	usageRested := false
 	lastScreen, lastChange := "", a.now()
 	silent, haltedNow := false, false
 	refused := false
@@ -1695,7 +1590,7 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 		blockedNow := ""
 		if screen, err := m.Capture(ctx, name, 200); err == nil {
 			if grok {
-				a.syncGrokHomeRest(ctx, prof, req, screen, &homeRestState)
+				a.restUsedUpGrokHome(ctx, prof, req, screen, &usageRested)
 			}
 			screenState := ReadScreenState(prof, screen)
 			// Report the seat's screen state on every poll.

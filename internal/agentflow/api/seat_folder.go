@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -21,5 +23,20 @@ func (m *SeatManager) startFolder(ctx context.Context, s store.Seat, home string
 		return s.Workdir, nil
 	}
 	dir := filepath.Join(homes, home, "start", s.Callsign)
-	return dir, os.MkdirAll(dir, 0o700)
+	if err := os.MkdirAll(dir, 0o700); err != nil || !isGrokSeat(s) {
+		return dir, err
+	}
+	return dir, ownRepository(ctx, dir)
+}
+
+// ownRepository makes a folder a repository of its own. Grok takes the repository around its folder as its project: that
+// would be the one AF runs from, and it asks the owner to trust all of it before it does anything.
+func ownRepository(ctx context.Context, dir string) error {
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+		return nil
+	}
+	if out, err := exec.CommandContext(ctx, "git", "init", "-q", dir).CombinedOutput(); err != nil {
+		return fmt.Errorf("a repository for %s: %w: %s", dir, err, out)
+	}
+	return nil
 }

@@ -92,19 +92,28 @@ func (a *Adapter) refusalSeatModel(ctx context.Context, req runner.Request, scre
 	return strings.TrimSpace(req.Family)
 }
 
-// handleRefusal rests the seat until the refusal is over and gives the job back to the queue.
-func (a *Adapter) handleRefusal(ctx context.Context, m mux.Multiplexer, req runner.Request, st queueState, prof Profile, screen string, ref seatRefusal) (runner.Result, error) {
+// clearRefusal gets the seat back to an empty prompt and tells when its account has usage again. Grok gets no key: its
+// message leaves with the next /new, and it names no time.
+func (a *Adapter) clearRefusal(ctx context.Context, m mux.Multiplexer, session string, prof Profile, screen string, ref seatRefusal) time.Time {
+	if isGrokProfile(prof) {
+		return a.now().Add(grokOutOfUsageRest)
+	}
 	var err error
 	if asksForAChoice(prof, screen) {
-		err = backToPrompt(ctx, m, st.Session, prof)
+		err = backToPrompt(ctx, m, session, prof)
 	} else {
-		err = clearMessage(ctx, m, st.Session, prof, screen)
+		err = clearMessage(ctx, m, session, prof, screen)
 	}
 	if err != nil {
 		traceNote(m, "back to the prompt: "+err.Error())
 	}
+	return refusalResetTime(ctx, m, session, prof, screen, ref, a.now())
+}
+
+// handleRefusal rests the seat until the refusal is over and gives the job back to the queue.
+func (a *Adapter) handleRefusal(ctx context.Context, m mux.Multiplexer, req runner.Request, st queueState, prof Profile, screen string, ref seatRefusal) (runner.Result, error) {
+	until := a.clearRefusal(ctx, m, st.Session, prof, screen, ref)
 	now := a.now()
-	until := refusalResetTime(ctx, m, st.Session, prof, screen, ref, now)
 	home := a.seatHome(ctx, req, prof)
 	recorded := store.RefusedRecordModel(a.refusalSeatModel(ctx, req, screen), ref.Kind)
 	if a.Store != nil && recorded != "" {
