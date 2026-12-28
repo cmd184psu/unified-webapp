@@ -240,6 +240,14 @@ func (s *seats) Sweep(ctx context.Context, open func(int64) bool) error {
 
 func (s *seats) Notices() []runner.SeatNotice { return s.board.List() }
 
+// SeatBanner returns the model banner of a seat's terminal session, or "" when there is no terminal adapter.
+func (s *seats) SeatBanner(ctx context.Context, session, profile string) string {
+	if s.term == nil {
+		return ""
+	}
+	return s.term.SeatBanner(ctx, session, profile)
+}
+
 // AtHourlyLimit says that a seat takes no more messages this hour.
 func (s *seats) AtHourlyLimit(session string) bool { return s.term.AtHourlyLimit(session) }
 

@@ -1,5 +1,8 @@
 import type {
   Bootstrap,
+  BurnDownChart,
+  BurnDownDayResult,
+  BurnDownPoint,
   Epic,
   Issue,
   Story,
@@ -89,4 +92,27 @@ export const api = {
   createUser: (body: Partial<User>) => req<User>("/api/users", "POST", body),
 
   whoami: () => req<Whoami>("/api/auth/whoami"),
+
+  listBurnDownCharts: (): Promise<BurnDownChart[]> =>
+    req<BurnDownChart[]>("/api/burndown/charts"),
+  createBurnDownChart: (body: Partial<BurnDownChart>): Promise<BurnDownChart> =>
+    req<BurnDownChart>("/api/burndown/charts", "POST", body),
+  updateBurnDownChart: (
+    id: number,
+    body: Partial<BurnDownChart>
+  ): Promise<BurnDownChart> =>
+    req<BurnDownChart>(`/api/burndown/charts/${id}`, "PUT", body),
+  deleteBurnDownChart: (id: number): Promise<void> =>
+    req<void>(`/api/burndown/charts/${id}`, "DELETE"),
+  getBurnDown: (
+    chartId: number,
+    asof?: string
+  ): Promise<BurnDownDayResult> => {
+    const p = new URLSearchParams();
+    p.set("chart", String(chartId));
+    if (asof !== undefined && asof !== "") p.set("asof", asof);
+    return req<BurnDownDayResult>(`/api/burndown?${p.toString()}`);
+  },
+  getBurnDownDays: (chartId: number): Promise<BurnDownPoint[]> =>
+    req<BurnDownPoint[]>("/api/burndown/days?chart=" + chartId),
 };

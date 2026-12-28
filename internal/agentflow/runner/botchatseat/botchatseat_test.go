@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -310,13 +311,22 @@ func TestOldOrForeignReportsDoNotEndTheStage(t *testing.T) {
 func TestSilenceIsANoticeNotATimeout(t *testing.T) {
 	a, f := newSeat(t)
 	a.Board = &runner.SeatBoard{}
+	// The clock is advanced by the test so a busy machine cannot stretch a poll past the budget and
+	// leave the notice unable to clear after the seat answers.
+	var clock atomic.Int64
+	clock.Store(time.Now().UnixNano())
+	a.Clock = func() time.Time { return time.Unix(0, clock.Load()) }
 	req := seatRequest(t, "worker", "Work.")
 	req.Budget = 10 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	ch := runAsync(a, ctx, req)
 	waitFor(t, "the silence notice", func() bool {
 		n, ok := a.Board.Get(17)
-		return ok && n.Kind == runner.SeatSilent
+		if ok && n.Kind == runner.SeatSilent {
+			return true
+		}
+		clock.Add(int64(req.Budget))
+		return false
 	})
 	select {
 	case o := <-ch:

@@ -115,11 +115,16 @@ func (e *Engine) freePlace(v *view, p store.Project, role, avoid string, chosen 
 		if e.sameModel(v, c, chosen) {
 			return Pick{Backend: c.Backend, Model: c.Model}
 		}
-		if role == rolePlanner && next == chosen && v.sameFamilyAs(c, others) == "" {
+		if role == rolePlanner && samePick(next, chosen) && v.sameFamilyAs(c, others) == "" {
 			next = Pick{Backend: c.Backend, Model: c.Model}
 		}
 	}
 	return next
+}
+
+// samePick says whether two picks name the same backend and model.
+func samePick(a, b Pick) bool {
+	return a.Backend == b.Backend && a.Model == b.Model
 }
 
 // sameModel says whether a candidate runs the chosen model. A seat is listed under its own name; AF puts
