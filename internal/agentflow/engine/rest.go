@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -114,8 +115,13 @@ func (e *Engine) noteRest(ctx context.Context, stage int64, outcome string) erro
 	now := e.deps.Clock()
 	switch outcome {
 	case OutcomeInfraUsageTapped:
-		e.noteBackend(ctx, eventUsedUp, st.Backend)
-		err = e.noteUsedUp(ctx, st.Backend, st.Model, st.RawOutput)
+		b, gerr := e.deps.Store.GetBackend(ctx, st.Backend)
+		if gerr == nil && b.APIType == "freebuff_seat" {
+			err = e.restSeatRefused(ctx, st, b, now)
+		} else {
+			e.noteBackend(ctx, eventUsedUp, st.Backend)
+			err = e.noteUsedUp(ctx, st.Backend, st.Model, st.RawOutput)
+		}
 	case OutcomeInfraRateLimit:
 		if until, ok := parseRateLimitRenewal(st.RawOutput, now); ok && until.Sub(now) > rateLimitRestMax {
 			// The provider said when the limit renews and it is further off than the
@@ -143,6 +149,99 @@ func (e *Engine) noteRest(ctx context.Context, stage int64, outcome string) erro
 		e.deps.Kick()
 	}
 	return err
+}
+
+// restResetsInRE finds how long a refusal says it lasts, as in "resets in 2 hours"
+// or "resets in about 45 minutes" or "resets in 2h 4m".
+var restResetsInRE = regexp.MustCompile(`(?i)\bresets?\s+in\s+(?:about\s+)?((?:\d+\s*(?:hours?|minutes?|mins?|seconds?|secs?|h|m|s)\b\s*(?:and\s+)?)+)`)
+
+// restPartRE reads one number and unit out of a wait like "2 hours 30 minutes".
+var restPartRE = regexp.MustCompile(`(\d+)\s*([a-zA-Z]+)`)
+
+// restSeatReset is when a Freebuff seat refusal says it is back: the stated reset
+// time, else the wait it names, else one hour from now.
+func restSeatReset(msg string, now time.Time) time.Time {
+	if at, ok := parseUsageReset(msg, now); ok {
+		return at
+	}
+	if d, ok := restSeatWait(msg); ok {
+		return now.Add(d)
+	}
+	return now.Add(time.Hour)
+}
+
+// restSeatWait reads the wait out of "resets in ..." and clamps a long one.
+func restSeatWait(msg string) (time.Duration, bool) {
+	m := restResetsInRE.FindStringSubmatch(msg)
+	if m == nil {
+		return 0, false
+	}
+	var d time.Duration
+	for _, tok := range restPartRE.FindAllStringSubmatch(m[1], -1) {
+		n, err := strconv.Atoi(tok[1])
+		if err != nil {
+			continue
+		}
+		switch strings.ToLower(tok[2]) {
+		case "h", "hour", "hours":
+			d += time.Duration(n) * time.Hour
+		case "m", "min", "mins", "minute", "minutes":
+			d += time.Duration(n) * time.Minute
+		case "s", "sec", "secs", "second", "seconds":
+			d += time.Duration(n) * time.Second
+		}
+	}
+	if d <= 0 {
+		return 0, false
+	}
+	if d > maxRateLimitRest {
+		d = maxRateLimitRest
+	}
+	return d, true
+}
+
+// restSeatModel resolves the model to record for a Freebuff seat refusal: the
+// banner's model, else the seat's model when it is not a free menu entry, else
+// the last model AF put on the seat.
+func (e *Engine) restSeatModel(ctx context.Context, st model.Stage, b store.Backend) string {
+	if name := store.BannerModelName(e.readSeatBannerForBackend(ctx, st.Backend)); name != "" {
+		return name
+	}
+	if st.Model != "" && (len(b.Models) == 0 || st.Model != b.Models[0].Model || store.IsApprovedSeatModel(st.Model)) {
+		return st.Model
+	}
+	state, _ := e.deps.Store.GetSeatModelState(ctx, st.Backend)
+	return state.Model
+}
+
+// restSeatRefused records a Freebuff seat refusal for its home and model without
+// resting the seat's backend. An active record already in place is left alone,
+// because the seat adapter wrote it with its exact reset time.
+func (e *Engine) restSeatRefused(ctx context.Context, st model.Stage, b store.Backend, now time.Time) error {
+	home := e.backendHome(ctx, st.Backend)
+	if strings.Contains(st.RawOutput, "no fallback model available") {
+		e.setNoFallback(home, true)
+		return nil
+	}
+	kind := store.RefusalDailyLimit
+	if strings.Contains(strings.ToLower(st.RawOutput), "not enough hours") {
+		kind = store.RefusalHours
+	}
+	recorded := store.RefusedRecordModel(e.restSeatModel(ctx, st, b), kind)
+	if recorded == "" {
+		return nil
+	}
+	active, _ := e.deps.Store.ActiveHomeUsedUp(ctx, home, now)
+	for _, r := range active {
+		if store.HomeModelMatches(r.Model, recorded) {
+			return e.deps.Store.NoteSeatRefused(ctx, st.Backend, recorded, r.Until)
+		}
+	}
+	until := restSeatReset(st.RawOutput, now)
+	if err := e.deps.Store.NoteHomeUsedUp(ctx, home, recorded, until.UnixMilli(), kind, now); err != nil {
+		return err
+	}
+	return e.deps.Store.NoteSeatRefused(ctx, st.Backend, recorded, until.UnixMilli())
 }
 
 // crashRest is why a model rests after a crash, or "" when it need not. A model that does not exist crashes every time,

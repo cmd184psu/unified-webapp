@@ -381,12 +381,8 @@ func quietRegexp(p string) *regexp.Regexp {
 }
 
 func halted(prof Profile, screen string) string {
-	region := ProgramRegion(prof, screen, 12)
-	if region == "" {
-		return ""
-	}
 	for _, t := range prof.HaltTexts {
-		if t != "" && strings.Contains(region, t) {
+		if t != "" && freebuffBox(prof, screen, t) {
 			return t
 		}
 	}
@@ -396,15 +392,180 @@ func halted(prof Profile, screen string) string {
 // inUseHalt reports whether the screen shows the in-use-elsewhere prompt.
 // A login prompt is not an in-use halt.
 func inUseHalt(prof Profile, screen string) bool {
-	region := ProgramRegion(prof, screen, 12)
-	if region == "" {
+	lower := strings.ToLower(screen)
+	if freebuffBox(prof, lower, "press enter to login") {
 		return false
 	}
-	lower := strings.ToLower(region)
-	if strings.Contains(lower, "press enter to login") {
+	return freebuffBox(prof, lower, "in use elsewhere") || freebuffBox(prof, lower, "take over to move it here")
+}
+
+var (
+	freebuffNumberedRE   = regexp.MustCompile(`^\s*\d+\s*[:|│]`)
+	freebuffDiffRE       = regexp.MustCompile(`^\s*[+-]{1,3}\s+\S`)
+	freebuffTranscriptRE = regexp.MustCompile(`^\[\d{1,2}:\d{2}`)
+)
+
+var freebuffCodeMarkers = []string{"//", ":=", "[]string{", "func ", "const ", "var "}
+
+// freebuffMatchLine returns the line on which Freebuff itself shows text in its own box or input area, or ""
+// when the text is only part of what the agent reads, prints or writes.
+func freebuffMatchLine(prof Profile, screen, text string) string {
+	if text == "" {
+		return ""
+	}
+	for _, line := range freebuffOwnLines(prof, screen) {
+		if freebuffExcludedLine(line) {
+			continue
+		}
+		if !freebuffHasUnquotedText(line, text) {
+			continue
+		}
+		return line
+	}
+	return ""
+}
+
+// freebuffBox reports whether Freebuff itself shows text in its own box or input area.
+func freebuffBox(prof Profile, screen, text string) bool {
+	return freebuffMatchLine(prof, screen, text) != ""
+}
+
+// refusedScreen reports whether Freebuff itself shows its refusal box ("did not send this message").
+func refusedScreen(prof Profile, screen string) bool {
+	if freebuffBox(prof, screen, "Freebuff refused to send") || freebuffBox(prof, screen, "did not send this message") {
+		return true
+	}
+	for _, t := range prof.ScreenTexts[ScreenStateRefused] {
+		word := strings.TrimSpace(t)
+		if word == "" || strings.EqualFold(word, "cannot") || strings.EqualFold(word, "I can't") {
+			continue
+		}
+		if freebuffBox(prof, screen, word) {
+			return true
+		}
+	}
+	return false
+}
+
+// freebuffOwnLines returns the lines of the program region (see ProgramRegion) that are Freebuff's own. It is
+// the one rule for every message check: none while the seat is working, only the bottom of the screen, and not
+// inside an agent, tool or command block, and not a chat viewport scrollbar.
+func freebuffOwnLines(prof Profile, screen string) []string {
+	if ProgramRegion(prof, screen, programMessageLines) == "" {
+		return nil
+	}
+	lines := strings.Split(screen, "\n")
+	nonEmpty := 0
+	for _, line := range lines {
+		if strings.TrimSpace(line) != "" {
+			nonEmpty++
+		}
+	}
+	minRank := nonEmpty - programMessageLines
+	if minRank < 0 {
+		minRank = 0
+	}
+	var out []string
+	inBlock := false
+	rank := 0
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(trimmed, "┌"), strings.HasPrefix(trimmed, "╭"),
+			strings.HasPrefix(trimmed, "└"), strings.HasPrefix(trimmed, "╰"),
+			strings.HasPrefix(trimmed, "│"),
+			strings.HasPrefix(trimmed, ">"), strings.HasPrefix(trimmed, "❯"):
+			inBlock = false
+		case freebuffBlockStart(trimmed):
+			inBlock = true
+		case freebuffIdleLine(prof, trimmed):
+			inBlock = false
+		}
+		if rank >= minRank && !inBlock && !freebuffScrollbarLine(line) {
+			out = append(out, line)
+		}
+		rank++
+	}
+	return out
+}
+
+// freebuffBlockStart reports whether a line starts an agent, tool or command block.
+func freebuffBlockStart(trimmed string) bool {
+	return strings.HasPrefix(trimmed, "• ") || strings.HasPrefix(trimmed, "$ ") || freebuffTranscriptRE.MatchString(trimmed)
+}
+
+// freebuffIdleLine reports whether a line is Freebuff's idle prompt line.
+func freebuffIdleLine(prof Profile, trimmed string) bool {
+	texts := prof.ScreenTexts[ScreenStateIdle]
+	if len(texts) == 0 {
+		texts = []string{"Enter a coding task", "Type a message"}
+	}
+	norm := normalizeScreen(trimmed)
+	for _, t := range texts {
+		if t != "" && strings.Contains(norm, normalizeScreen(t)) {
+			return true
+		}
+	}
+	return false
+}
+
+// freebuffScrollbarLine reports whether a line ends a chat viewport with its scrollbar.
+func freebuffScrollbarLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	return strings.HasSuffix(trimmed, "█") || strings.HasSuffix(trimmed, "▄")
+}
+
+// freebuffExcludedLine reports whether a line is file content or code rather than Freebuff's own text.
+func freebuffExcludedLine(line string) bool {
+	if freebuffNumberedRE.MatchString(line) || freebuffDiffRE.MatchString(line) {
+		return true
+	}
+	for _, marker := range freebuffCodeMarkers {
+		if strings.Contains(line, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// freebuffHasUnquotedText reports whether text appears on line outside quotes.
+func freebuffHasUnquotedText(line, text string) bool {
+	from := 0
+	for from <= len(line)-len(text) {
+		i := strings.Index(line[from:], text)
+		if i < 0 {
+			return false
+		}
+		start := from + i
+		end := start + len(text)
+		if !freebuffQuotedAt(line, start, end) {
+			return true
+		}
+		from = end
+	}
+	return false
+}
+
+// freebuffQuotedAt reports whether the occurrence from start to end sits inside matching quotes.
+func freebuffQuotedAt(line string, start, end int) bool {
+	if start <= 0 || end >= len(line) {
 		return false
 	}
-	return strings.Contains(lower, "in use elsewhere") || strings.Contains(lower, "take over to move it here")
+	var closing byte
+	switch line[start-1] {
+	case '"':
+		closing = '"'
+	case '`':
+		closing = '`'
+	case '\'':
+		closing = '\''
+	default:
+		return false
+	}
+	return line[end] == closing
 }
 
 // errHalted: the program shows a halt text; nothing may be typed until the owner acts.
@@ -658,16 +819,22 @@ func compactScreen(s string) string {
 // blockedText returns the first profile blocked text present in the screen (raw or
 // compacted), or "" when none matches.
 func blockedText(prof Profile, screen string) string {
-	region := ProgramRegion(prof, screen, 12)
-	if region == "" {
-		return ""
+	var kept []string
+	for _, line := range freebuffOwnLines(prof, screen) {
+		if !freebuffExcludedLine(line) {
+			kept = append(kept, line)
+		}
 	}
-	compacted := compactScreen(region)
+	compacted := compactScreen(strings.Join(kept, " "))
 	for _, bt := range prof.BlockedTexts {
 		if bt == "" {
 			continue
 		}
-		if strings.Contains(region, bt) || strings.Contains(compacted, compactScreen(bt)) {
+		if freebuffBox(prof, screen, bt) {
+			return bt
+		}
+		wanted := compactScreen(bt)
+		if wanted != "" && strings.Contains(compacted, wanted) && freebuffHasUnquotedText(compacted, wanted) {
 			return bt
 		}
 	}
@@ -752,6 +919,74 @@ func (a *Adapter) profile(ctx context.Context, name string) (Profile, error) {
 	return Profile{}, fmt.Errorf("no seat profile %q", name)
 }
 
+// profileForReq returns the name and the profile of the seat that runs the request's stage.
+func (a *Adapter) profileForReq(ctx context.Context, req runner.Request) (string, Profile, error) {
+	name := strings.TrimSpace(req.Model)
+	if name == "" {
+		name = "freebuff"
+	}
+	prof, err := a.profile(ctx, name)
+	if err == nil {
+		return name, prof, nil
+	}
+	if a.Store != nil && strings.TrimSpace(req.Backend.Name) != "" {
+		if seats, serr := a.Store.ListSeats(ctx); serr == nil {
+			for _, s := range seats {
+				if s.Backend != req.Backend.Name || strings.TrimSpace(s.Profile) == "" {
+					continue
+				}
+				if p, perr := a.profile(ctx, s.Profile); perr == nil {
+					return s.Profile, p, nil
+				}
+			}
+		}
+		if b, berr := a.Store.GetBackend(ctx, req.Backend.Name); berr == nil && len(b.Models) > 0 {
+			model := strings.TrimSpace(b.Models[0].Model)
+			if model != "" {
+				if p, perr := a.profile(ctx, model); perr == nil {
+					return model, p, nil
+				}
+			}
+		}
+	}
+	return "", Profile{}, err
+}
+
+// seatHome returns the private home of the seat that runs the request's stage.
+func (a *Adapter) seatHome(ctx context.Context, req runner.Request, prof Profile) string {
+	if home := strings.TrimSpace(prof.Home); home != "" {
+		return home
+	}
+	if a.Store != nil {
+		var profiles string
+		if set, err := a.Store.GetSettings(ctx); err == nil {
+			profiles = set.SeatProfiles
+		}
+		if seats, err := a.Store.ListSeats(ctx); err == nil {
+			if home := store.SeatHome(seats, profiles, req.Backend.Name); home != "" {
+				return home
+			}
+		}
+	}
+	return req.Backend.Name
+}
+
+// SeatBanner returns the banner on the session's screen, naming the model the seat runs on, or "".
+func (a *Adapter) SeatBanner(ctx context.Context, session, profile string) string {
+	if a.Mux == nil {
+		return ""
+	}
+	m, err := a.Mux(ctx)
+	if err != nil {
+		return ""
+	}
+	screen, err := m.Capture(ctx, session, 0)
+	if err != nil {
+		return ""
+	}
+	return ModelBanner(screen)
+}
+
 // state is what the adapter keeps in the stage dir so a later process can adopt the session.
 type state struct {
 	Session    string    `json:"session"`
@@ -807,10 +1042,11 @@ func (a *Adapter) run(ctx context.Context, req runner.Request) (runner.Result, e
 	if err != nil {
 		return failed(runner.ErrCrash, "seat: "+err.Error(), err)
 	}
-	if prof, err := a.profile(ctx, req.Model); err == nil && prof.TmuxSession != "" {
-		return a.runQueue(ctx, m, req, req.Model, prof)
+	profName, prof, profErr := a.profileForReq(ctx, req)
+	if profErr == nil && prof.TmuxSession != "" {
+		return a.runQueue(ctx, m, req, profName, prof)
 	} else if q, ok := readQueueState(req.StageDir); ok {
-		return failed(runner.ErrCrash, fmt.Sprintf("seat: stage was queued to %s but profile %q is no longer a queue seat", q.Session, req.Model), err)
+		return failed(runner.ErrCrash, fmt.Sprintf("seat: stage was queued to %s but profile %q is no longer a queue seat", q.Session, req.Model), profErr)
 	}
 	name := SessionName(req.Job)
 	if info := a.refusalRest(name); info != nil && a.now().Before(info.until) {
@@ -883,7 +1119,7 @@ func (a *Adapter) run(ctx context.Context, req runner.Request) (runner.Result, e
 
 // start creates the session: auth files into the stage home, TASK.md, then the program.
 func (a *Adapter) start(ctx context.Context, m mux.Multiplexer, name string, req runner.Request) (state, error) {
-	prof, err := a.profile(ctx, req.Model)
+	profName, prof, err := a.profileForReq(ctx, req)
 	if err != nil {
 		return state{}, &runner.Error{Class: runner.ErrCrash, Msg: "seat: " + err.Error()}
 	}
@@ -937,7 +1173,7 @@ func (a *Adapter) start(ctx context.Context, m mux.Multiplexer, name string, req
 		Tags: map[string]string{tagInstance: a.Instance, tagStage: strconv.FormatInt(req.Job.Stage, 10), tagStageDir: req.StageDir}}); err != nil {
 		return state{}, err
 	}
-	st := state{Session: name, Created: a.now(), Home: l.Home, Profile: req.Model}
+	st := state{Session: name, Created: a.now(), Home: l.Home, Profile: profName}
 	if err := writeState(req.StageDir, st); err != nil {
 		_ = m.Kill(ctx, name)
 		return state{}, err
@@ -1119,7 +1355,7 @@ func writeTask(req runner.Request, home, seenHome string) error {
 
 // sendPrompt types the one line that points the seat at TASK.md.
 func (a *Adapter) sendPrompt(ctx context.Context, m mux.Multiplexer, name string, req runner.Request, seenHome string) error {
-	prof, err := a.profile(ctx, req.Model)
+	_, prof, err := a.profileForReq(ctx, req)
 	if err != nil {
 		return err
 	}
@@ -1161,6 +1397,7 @@ func (a *Adapter) sendPrompt(ctx context.Context, m mux.Multiplexer, name string
 	}
 	// A TUI that is still drawing can drop what is typed: the line counts as sent once the
 	// screen shows it, and is typed again (at most three times) when it does not.
+	looks := echoConfirmLooks(a.echoWait())
 	for try := 0; try < 3; try++ {
 		if screen, err := m.Capture(ctx, name, 200); err == nil && halted(prof, screen) != "" {
 			return errHalted
@@ -1172,7 +1409,7 @@ func (a *Adapter) sendPrompt(ctx context.Context, m mux.Multiplexer, name string
 		if err := m.SendKeys(ctx, name, prof.SubmitKeys...); err != nil {
 			return err
 		}
-		for wait := 0; wait < 20; wait++ {
+		for wait := 0; wait < looks; wait++ {
 			if screen, err := m.Capture(ctx, name, 200); err == nil && strings.Contains(screen, TaskFile) {
 				return nil
 			}
@@ -1192,6 +1429,22 @@ func (a *Adapter) echoWait() time.Duration {
 		return a.Poll
 	}
 	return 500 * time.Millisecond
+}
+
+// echoConfirmPolls is how many looks at the screen a typed line gets before it is typed
+// again, and echoConfirmWait is the least time those looks take: a fast poll must not cut
+// the wait below what a busy seat needs to echo the line, or the task is typed twice.
+const (
+	echoConfirmPolls = 20
+	echoConfirmWait  = 500 * time.Millisecond
+)
+
+// echoConfirmLooks is how many looks at the screen, spaced every apart, fit echoConfirmWait.
+func echoConfirmLooks(every time.Duration) int {
+	if every <= 0 || every*echoConfirmPolls >= echoConfirmWait {
+		return echoConfirmPolls
+	}
+	return int((echoConfirmWait + every - 1) / every)
 }
 
 // wait polls RESULT.json and the screen until the seat reports, the program dies, or the
@@ -1338,7 +1591,7 @@ func (a *Adapter) wait(ctx context.Context, m mux.Multiplexer, name string, req 
 				req.OnEvent(runner.Event{Type: "seat.state", Text: text})
 			}
 			// A refused screen cancels this stage, records the rest, and re-picks.
-			if ProgramState(prof, screen) == ScreenStateRefused {
+			if refusedScreen(prof, screen) {
 				strike := RefusedStrike(screen)
 				if strike <= 0 {
 					strike = 1

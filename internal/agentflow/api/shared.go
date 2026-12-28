@@ -23,8 +23,9 @@ import (
 
 type sharedSet struct {
 	store.SharedMark
-	Settings  map[string]string     `json:"settings"`
-	Providers []peerBackendSyncItem `json:"providers"`
+	Settings   map[string]string     `json:"settings"`
+	Providers  []peerBackendSyncItem `json:"providers"`
+	HomeUsedUp []store.HomeUsedUp    `json:"home_used_up,omitempty"`
 }
 
 // joining is the date of a node that has just joined. Any other set is newer, so it takes over what the others
@@ -86,6 +87,9 @@ func (a *API) presentSet(ctx context.Context) (sharedSet, error) {
 	if err != nil {
 		return set, err
 	}
+	if set.HomeUsedUp, err = a.deps.Store.ListHomeUsedUp(ctx); err != nil {
+		return set, err
+	}
 	for _, b := range providers {
 		if ownProvider(b) {
 			continue
@@ -100,7 +104,7 @@ func (a *API) presentSet(ctx context.Context) (sharedSet, error) {
 }
 
 func (s sharedSet) print() string {
-	raw, _ := json.Marshal([]any{s.Settings, s.Providers}) // maps and slices of text and numbers always marshal
+	raw, _ := json.Marshal([]any{s.Settings, s.Providers, s.HomeUsedUp}) // maps and slices of text and numbers always marshal
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
@@ -205,6 +209,9 @@ func (a *API) useShared(ctx context.Context, mine, theirs sharedSet) error {
 		}
 	}
 	failed = append(failed, a.useSharedSettings(ctx, actor, theirs.Settings))
+	if err := a.deps.Store.ReplaceHomeUsedUp(ctx, theirs.HomeUsedUp); err != nil {
+		failed = append(failed, fmt.Errorf("home used up: %w", err))
+	}
 	for _, item := range mine.Providers {
 		if !have[item.Name] && mine.Changed != joining {
 			failed = append(failed, a.dropProvider(ctx, actor, item.Name))
