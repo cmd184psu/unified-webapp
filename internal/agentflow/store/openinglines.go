@@ -7,13 +7,14 @@ import (
 )
 
 // DefaultOpeningLines start a seat's job until the owner writes others. The path of the task file follows
-// each line, or stands where the line says {queue}.
+// each line, or stands where the line says {queue}. Every line gives an order: a seat
+// told to "take a look" looked, wrote no result, and asked whether to do the task.
 var DefaultOpeningLines = []string{
 	"do this task: {queue}",
 	"can you do this task? {queue}",
-	"please take a look at {queue}",
-	"could you work through {queue}",
-	"have a go at {queue}",
+	"please do the whole job in {queue}",
+	"work through {queue} from start to end",
+	"please carry out the task in {queue}",
 }
 
 const openingLinesKey = "opening_lines"

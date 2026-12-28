@@ -632,6 +632,8 @@ type Adapter struct {
 	// EngagedStall is how long an engaged queue stage's screen may stand still, with no result, before the
 	// seat is nudged again (0 = never; a seat that is working keeps changing its screen).
 	EngagedStall time.Duration
+	// ReminderAfter overrides reminderAfter (tests).
+	ReminderAfter time.Duration
 	// IdleTimeout is how long an interactive seat may show no screen or report change before a SeatBlocked notice.
 	IdleTimeout time.Duration
 	// Idle is the same threshold (alias).

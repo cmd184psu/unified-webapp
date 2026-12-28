@@ -39,8 +39,10 @@ const (
 	DefaultNudgeText = "do this task: {queue}"
 	defaultNudgeWait = 10 * time.Minute
 	maxNudges        = 3
-	queueStateFile   = "queue-seat.json"
-	queueDirName     = "queue"
+	// reminderAfter is how long an idle seat that took its task and wrote no result waits for its one reminder.
+	reminderAfter  = time.Minute
+	queueStateFile = "queue-seat.json"
+	queueDirName   = "queue"
 	// rejectedResultsKept is how many RESULT.rejected.*.json files a stage keeps.
 	rejectedResultsKept = 2
 )
@@ -54,8 +56,10 @@ type queueState struct {
 	QueueFile string `json:"queue_file"`
 	// TaskFile holds this round's task and nothing else; the nudge names it. The queue file only
 	// points at it.
-	TaskFile  string    `json:"task_file,omitempty"`
-	Result    string    `json:"result"`
+	TaskFile string `json:"task_file,omitempty"`
+	Result   string `json:"result"`
+	// Reminded says the seat stopped without a result once and was told to go on.
+	Reminded  bool      `json:"reminded,omitempty"`
 	Profile   string    `json:"profile"`
 	Nudges    int       `json:"nudges"`
 	LastNudge time.Time `json:"last_nudge"`
@@ -918,6 +922,24 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 				if req.OnEvent != nil {
 					req.OnEvent(runner.Event{Type: "seat.stalled", Text: fmt.Sprintf("%s showed nothing new for %s after a nudge and wrote no result; nudging again", st.Session, a.EngagedStall.Round(time.Second))})
 				}
+			}
+			if still && noResult && blockedNow == "" && !questionOpen && !st.Reminded && st.Engaged && limit > a.reminderWait() &&
+				a.now().Sub(lastChange) >= a.reminderWait() && !seatBusy(prof, screen) {
+				if err := a.remind(ctx, m, st, prof); err != nil {
+					if ctx.Err() != nil {
+						return a.queueStopped(ctx, req.StageDir)
+					}
+					break
+				}
+				st.Reminded, st.LastNudge = true, a.now()
+				_ = saveQueueState(req.StageDir, &st)
+				if req.OnEvent != nil {
+					req.OnEvent(runner.Event{Type: "seat.reminded", Text: st.Session + " stopped without a result; told it to go on"})
+				}
+				if s, err := m.Capture(ctx, st.Session, 200); err == nil {
+					lastScreen, lastChange = stillView(prof, s), a.now()
+				}
+				break
 			}
 			if st.Engaged || questionOpen {
 				// An engaged seat that has had its nudges, reads idle, wrote no result and has stood
