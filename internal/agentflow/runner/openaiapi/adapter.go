@@ -282,6 +282,41 @@ func toolDetail(name, rawArgs string) string {
 
 func sessionPath(stageDir string) string { return filepath.Join(stageDir, "session.json") }
 
+// adapterNormalizeReasoning reports whether any assistant message carries
+// reasoning, and makes every assistant message carry the field when it does:
+// a nil one becomes an empty string. Non-assistant messages always carry nil.
+func adapterNormalizeReasoning(msgs []message) bool {
+	seen := false
+	for i := range msgs {
+		if msgs[i].Role == "assistant" && msgs[i].ReasoningContent != nil {
+			seen = true
+			break
+		}
+	}
+	for i := range msgs {
+		if msgs[i].Role != "assistant" {
+			msgs[i].ReasoningContent = nil
+			continue
+		}
+		if !seen {
+			msgs[i].ReasoningContent = nil
+		} else if msgs[i].ReasoningContent == nil {
+			msgs[i].ReasoningContent = str("")
+		}
+	}
+	return seen
+}
+
+// adapterBackfillReasoning gives earlier assistant messages with no reasoning
+// an empty reasoning_content, now that the model has produced reasoning.
+func adapterBackfillReasoning(msgs []message) {
+	for i := range msgs {
+		if msgs[i].Role == "assistant" && msgs[i].ReasoningContent == nil {
+			msgs[i].ReasoningContent = str("")
+		}
+	}
+}
+
 // Run executes one model call: it sends the role prompt and the prompt file,
 // executes the tool calls the model makes, and returns its final answer.
 func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, error) {
@@ -313,6 +348,7 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 			_ = json.Unmarshal(b, &msgs)
 		}
 	}
+	r.reasoningSeen = adapterNormalizeReasoning(msgs)
 	if len(msgs) == 0 {
 		msgs = append(msgs, message{Role: "system", Content: str(system + whereItIs)})
 	}
@@ -409,8 +445,12 @@ func (r *run) loop(ctx context.Context, msgs *[]message, temp float64) (string, 
 			return "", &runner.Error{Class: runner.ErrContext, Tokens: resp.Usage.TotalTokens,
 				Msg: "the reply was cut off (finish reason " + ch.FinishReason + ")"}
 		}
+		if ch.Message.ReasoningContent != "" && !r.reasoningSeen {
+			r.reasoningSeen = true
+			adapterBackfillReasoning(*msgs)
+		}
 		asst := message{Role: "assistant", ToolCalls: ch.Message.ToolCalls}
-		if ch.Message.ReasoningContent != "" {
+		if r.reasoningSeen {
 			asst.ReasoningContent = str(ch.Message.ReasoningContent)
 		}
 		if content != "" || len(ch.Message.ToolCalls) == 0 {
