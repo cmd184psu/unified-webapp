@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -261,12 +262,23 @@ func (e *Engine) StartJob(ctx context.Context, sp JobSpec) (JobStatus, error) {
 	if !verifyOnly && strings.TrimSpace(sp.Prompt) == "" {
 		return JobStatus{}, store.Invalid("prompt", "a job needs a prompt")
 	}
-	if e.deps.Git == nil {
-		return JobStatus{}, errors.New("job: the git service is not configured")
-	}
-	p, err := e.deps.Store.GetProject(ctx, sp.Project)
-	if err != nil {
-		return JobStatus{}, err
+	var p store.Project
+	if sp.Project == "" {
+		if verifyOnly {
+			return JobStatus{}, store.Invalid("project", "a verify job needs a project")
+		}
+		if strings.TrimSpace(sp.Base) != "" {
+			return JobStatus{}, store.Invalid("base", "a base needs a project")
+		}
+	} else {
+		if e.deps.Git == nil {
+			return JobStatus{}, errors.New("job: the git service is not configured")
+		}
+		var err error
+		p, err = e.deps.Store.GetProject(ctx, sp.Project)
+		if err != nil {
+			return JobStatus{}, err
+		}
 	}
 	if !verifyOnly {
 		if _, err := e.jobTarget(ctx, p, sp, role); err != nil {
@@ -335,28 +347,38 @@ func (e *Engine) beginJob(ctx context.Context, id string, p store.Project, sp Jo
 			}
 		}
 	}
-	base := strings.TrimSpace(sp.Base)
-	if base == "" {
-		if base = p.ReleaseBranch; base == "" {
-			base = "HEAD"
-		}
-	}
 	now := e.deps.Clock()
-	// The checkout is part of the job, so the job's timeout bounds it too: a
-	// stuck fetch or checkout can never hold a job or the queue for ever.
-	prepCtx, cancelPrep := context.WithTimeout(ctx, jobTimeout(sp))
-	defer cancelPrep()
-	// A project's clone lags the repository it was cloned from, so start from the freshly fetched tip.
-	_ = e.deps.Git.Fetch(prepCtx, p.RepoPath)
-	rev := base
-	if tip, terr := e.deps.Git.BranchTip(prepCtx, p.RepoPath, base); terr == nil && base != "HEAD" {
-		rev = tip
+	var wtPath, wtCommit string
+	if p.Slug == "" {
+		// A job with no project runs in a new empty scratch folder, untouched by any repository.
+		wtPath = filepath.Join(e.jobDir(id), "scratch")
+		if err := os.MkdirAll(wtPath, 0o700); err != nil {
+			return JobStatus{}, fmt.Errorf("job scratch folder: %w", err)
+		}
+	} else {
+		base := strings.TrimSpace(sp.Base)
+		if base == "" {
+			if base = p.ReleaseBranch; base == "" {
+				base = "HEAD"
+			}
+		}
+		// The checkout is part of the job, so the job's timeout bounds it too: a
+		// stuck fetch or checkout can never hold a job or the queue for ever.
+		prepCtx, cancelPrep := context.WithTimeout(ctx, jobTimeout(sp))
+		defer cancelPrep()
+		// A project's clone lags the repository it was cloned from, so start from the freshly fetched tip.
+		_ = e.deps.Git.Fetch(prepCtx, p.RepoPath)
+		rev := base
+		if tip, terr := e.deps.Git.BranchTip(prepCtx, p.RepoPath, base); terr == nil && base != "HEAD" {
+			rev = tip
+		}
+		wt, err := e.deps.Git.AddReviewWorktree(prepCtx, p.RepoPath, p.Slug, "job-"+id, rev)
+		if err != nil {
+			return JobStatus{}, fmt.Errorf("job checkout: %w", err)
+		}
+		wtPath, wtCommit = wt.Path, wt.Commit
 	}
-	wt, err := e.deps.Git.AddReviewWorktree(prepCtx, p.RepoPath, p.Slug, "job-"+id, rev)
-	if err != nil {
-		return JobStatus{}, fmt.Errorf("job checkout: %w", err)
-	}
-	st := JobStatus{ID: id, Kind: sp.Kind, Type: jobType(sp.Kind), State: "running", Project: p.Slug, Worktree: wt.Path, Base: wt.Commit, Started: now.UnixMilli()}
+	st := JobStatus{ID: id, Kind: sp.Kind, Type: jobType(sp.Kind), State: "running", Project: p.Slug, Worktree: wtPath, Base: wtCommit, Started: now.UnixMilli()}
 	promptPath := filepath.Join(e.jobDir(id), "prompt.md")
 	if err := os.MkdirAll(e.jobDir(id), 0o700); err != nil {
 		return st, err
@@ -553,11 +575,15 @@ func (e *Engine) jobTick(ctx context.Context) {
 		if e.jobRunningCount() >= set.JobNodeLimit {
 			break
 		}
-		p, err := e.deps.Store.GetProject(ctx, st.Project)
-		if err != nil {
-			st.State, st.Error, st.Finished = "failed", err.Error(), e.deps.Clock().UnixMilli()
-			_ = e.saveJob(st)
-			continue
+		var p store.Project
+		if st.Project != "" {
+			var perr error
+			p, perr = e.deps.Store.GetProject(ctx, st.Project)
+			if perr != nil {
+				st.State, st.Error, st.Finished = "failed", perr.Error(), e.deps.Clock().UnixMilli()
+				_ = e.saveJob(st)
+				continue
+			}
 		}
 		verifyOnly := st.Kind == "verify"
 		if verifyOnly && !e.acquireBuildSlot(st.ID, set.JobBuildLimit) {
@@ -647,7 +673,11 @@ func (e *Engine) runJob(ctx context.Context, p store.Project, st JobStatus, sp J
 		if err != nil {
 			st.State, st.Error = "failed", err.Error()
 		}
-		e.retireJobCheckout(context.WithoutCancel(ctx), p, &st)
+		if p.Slug == "" {
+			e.retireJobScratch(&st)
+		} else {
+			e.retireJobCheckout(context.WithoutCancel(ctx), p, &st)
+		}
 		_ = e.saveJob(st)
 	}
 	set, err := e.deps.Store.GetSettings(ctx)
@@ -762,6 +792,22 @@ func (e *Engine) runJob(ctx context.Context, p store.Project, st JobStatus, sp J
 		case <-time.After(jobRetryEvery):
 		}
 	}
+}
+
+// retireJobScratch ends a job that ran in a scratch folder: its report files are read into
+// JobStatus.Report and the folder is removed. If removal fails the folder is kept (and st still
+// names it), so nothing is lost. It changes st and saves nothing.
+func (e *Engine) retireJobScratch(st *JobStatus) {
+	if st.Worktree == "" {
+		return
+	}
+	wt := st.Worktree
+	st.Report = readJobReport(wt)
+	if _, err := removeCleanPath(wt, nil); err != nil {
+		log.Printf("agentflow: job %s: its scratch folder %s could not be removed: %v", st.ID, wt, err)
+		return
+	}
+	st.Worktree = ""
 }
 
 // runVerifyJob runs the project's feedback commands on the checkout, exactly as a standalone
