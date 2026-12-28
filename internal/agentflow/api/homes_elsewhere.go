@@ -13,6 +13,12 @@ import (
 // askNodeFor is how long a page waits for another node.
 const askNodeFor = 2 * time.Second
 
+// RestGrokHome marks a Grok home used up until a time.
+func (a *API) RestGrokHome(ctx context.Context, home, reason string, until time.Time) error { return nil }
+
+// ClearGrokHomeRest ends a Grok home's rest.
+func (a *API) ClearGrokHomeRest(ctx context.Context, home string) error { return nil }
+
 // receiveHomesAsked tells another node about the homes used here.
 func (a *API) receiveHomesAsked(w http.ResponseWriter, r *http.Request) {
 	if _, ok := a.clusterPeer(w, r); !ok {

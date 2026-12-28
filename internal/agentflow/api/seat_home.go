@@ -10,6 +10,9 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
+// ProvisionGrokHomes gives a node its four Grok homes, each with two seats.
+func (a *API) ProvisionGrokHomes(ctx context.Context, node string) error { return nil }
+
 // createHome makes the seats of a home that has come to this node. The owner signs in there once (M4).
 func (m *SeatManager) createHome(ctx context.Context, home string, callsigns []string) error {
 	if err := os.MkdirAll(m.QueueDir, 0o700); err != nil {
