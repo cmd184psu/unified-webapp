@@ -208,7 +208,7 @@ func (e *Engine) afterPlan(ctx context.Context, p store.Project, ef model.Effort
 		}
 	}
 	if ef.Status == model.EffortReady {
-		return e.waitForTurn(ctx, ef)
+		return e.waitForTurn(ctx, ef, model.Effort{}, "")
 	}
 	limit, err := e.planRoundLimit(ctx, p)
 	if err != nil {
