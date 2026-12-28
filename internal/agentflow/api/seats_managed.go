@@ -831,6 +831,9 @@ func (m *SeatManager) Restart(ctx context.Context, args ...interface{}) (Managed
 	return m.seatState(ctx, got, mx), nil
 }
 
+// SeatNameEnv names the seat in its program's environment, so a command it runs can be traced to the seat.
+const SeatNameEnv = "AGENTFLOW_SEAT"
+
 func (m *SeatManager) startSession(ctx context.Context, s store.Seat, mx mux.Multiplexer) error {
 	if mx == nil || strings.TrimSpace(s.Session) == "" {
 		return fmt.Errorf("missing session")
@@ -853,7 +856,7 @@ func (m *SeatManager) startSession(ctx context.Context, s store.Seat, mx mux.Mul
 		Name: s.Session,
 		Dir:  s.Workdir,
 		Argv: argv,
-		Env:  m.allowlistedEnv(),
+		Env:  append(m.allowlistedEnv(), SeatNameEnv+"="+s.Callsign),
 		Home: home,
 	})
 }

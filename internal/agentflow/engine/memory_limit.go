@@ -109,6 +109,11 @@ func (e *Engine) memoryStop(c TrackedCommand, stopped MemoryStopped, now time.Ti
 		c.Cancel(stopped)
 	}
 	memoryKillGroup(c.PID)
+	if c.Build == "" && c.Task != "" {
+		if where, ok := e.memoryTask(c); ok {
+			c.Build = where.build
+		}
+	}
 	e.room.mu.Lock()
 	e.room.notices = append(e.room.notices, memoryNotice(now, c, stopped.Amount, stopped.Limit))
 	if p, ok := c.Place.(*checkPlace); ok {
@@ -160,27 +165,6 @@ func (e *Engine) memoryHit(project, task string) bool {
 	return e.room.limitHits[key] == 3
 }
 
-// memoryTaskID finds a task by its project slug and task key.
-func (e *Engine) memoryTaskID(project, key string) (int64, bool) {
-	ctx := context.Background()
-	efforts, err := e.deps.Store.ListEfforts(ctx, project)
-	if err != nil {
-		return 0, false
-	}
-	for _, effort := range efforts {
-		tasks, err := e.deps.Store.ListTasks(ctx, effort.ID)
-		if err != nil {
-			continue
-		}
-		for _, t := range tasks {
-			if t.Key == key {
-				return t.ID, true
-			}
-		}
-	}
-	return 0, false
-}
-
 // EnforceMemory stops the commands that went over the limit at this time.
 func (e *Engine) EnforceMemory(now time.Time) {
 	if e.deps.ProcessMemory == nil {
@@ -193,7 +177,7 @@ func (e *Engine) EnforceMemory(now time.Time) {
 
 // memoryEnforcePerCommand stops every tracked command over the per-command limit.
 func (e *Engine) memoryEnforcePerCommand(now time.Time, limit uint64) {
-	for _, c := range e.TrackedCommands() {
+	for _, c := range commandsFirst(e.TrackedCommands()) {
 		used := e.deps.ProcessMemory(c.PID)
 		if used <= limit {
 			continue
@@ -204,10 +188,9 @@ func (e *Engine) memoryEnforcePerCommand(now time.Time, limit uint64) {
 		}
 		stopped := MemoryStopped{Amount: used, Limit: limit}
 		e.memoryStop(tracked, stopped, now, true)
-		if e.memoryHit(tracked.Project, tracked.Task) {
-			if id, ok := e.memoryTaskID(tracked.Project, tracked.Task); ok {
-				_ = e.deps.Store.SetNeedsRepair(context.Background(), id, stopped.Error())
-			}
+		where, found := e.memoryTask(tracked)
+		if e.memoryHit(tracked.Project, where.build+"/"+tracked.Task) && found {
+			_ = e.deps.Store.SetNeedsRepair(context.Background(), where.task, stopped.Error())
 		}
 	}
 }
@@ -227,9 +210,10 @@ func (e *Engine) memoryEnforceShortFree(now time.Time, limit uint64) {
 	var biggest TrackedCommand
 	var biggestUsed uint64
 	found := false
-	for _, c := range e.TrackedCommands() {
+	for _, c := range commandsFirst(e.TrackedCommands()) {
 		used := e.deps.ProcessMemory(c.PID)
-		if !found || used > biggestUsed {
+		// An agent program is chosen only when there is no command to end.
+		if !found || used > biggestUsed && !IsAgentProgram(c) {
 			biggest, biggestUsed, found = c, used, true
 		}
 	}

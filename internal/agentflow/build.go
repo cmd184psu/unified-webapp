@@ -195,6 +195,7 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		return nil, fmt.Errorf("agentflow: %w", err)
 	}
 	if dispatcher != nil {
+		ss.term.Engine = eng
 		dispatcher.Inner = newRunner(git, st, ss, containers, eng)
 	}
 	// Projects boot stopped (RC1): Start reconciles, lifts the lane hold and
@@ -285,6 +286,8 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		defer close(watchDone)
 		eng.WatchComputer(capCtx)
 	}()
+	commandWatchDone := make(chan struct{})
+	go newCommandWatch(eng, st).run(capCtx, commandWatchDone)
 	// Paired nodes keep each other current: live status is polled here.
 	peerDone := make(chan struct{})
 	go func() {
@@ -319,6 +322,7 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		<-relayDone
 		<-notifyDone
 		<-watchDone
+		<-commandWatchDone
 		<-peerDone
 		<-clusterDone
 		<-reconcileDone
@@ -393,12 +397,14 @@ func newOpenAIAPI(git *gitsvc.Service, st *store.Store, containers *dockervm.Man
 // "kilo" is an opencode fork that the same adapter runs with its own binary.
 func newRunner(git *gitsvc.Service, st *store.Store, ss *seats, containers *dockervm.Manager, eng *engine.Engine) runner.Runner {
 	direct := newOpenAIAPI(git, st, containers, eng)
+	oc := newOpencode(git, st, containers)
+	oc.Engine = eng
 	return &runner.Mux{
-		Default: newOpencode(git, st, containers),
+		Default: oc,
 		ByType: map[string]runner.Runner{
 			openaiapi.APIType: direct, openaiapi.OllamaAPIType: direct,
-			grok.APIType: &grok.Adapter{}, codex.APIType: &codex.Adapter{},
-			claude.APIType: &claude.Adapter{}, muse.APIType: &muse.Adapter{}, agy.APIType: &agy.Adapter{},
+			grok.APIType: &grok.Adapter{Engine: eng}, codex.APIType: &codex.Adapter{Engine: eng},
+			claude.APIType: &claude.Adapter{Engine: eng}, muse.APIType: &muse.Adapter{Engine: eng}, agy.APIType: &agy.Adapter{Engine: eng},
 			// A seat costs no tokens: the stage waits for its callsign to report on BotChat,
 			// or for the interactive program agentflow runs in a terminal session.
 			botchatseat.APIType: ss.chat,
