@@ -129,3 +129,27 @@ func TestAStepForANodeThatCannotBeReached(t *testing.T) {
 		t.Errorf("the cause is lost: %v", err)
 	}
 }
+
+func writesHalf(r runner.Request) error {
+	if err := os.WriteFile(filepath.Join(r.Workdir, "half.txt"), []byte("half\n"), 0o644); err != nil {
+		return err
+	}
+	return runner.KeepCutOffNotes(r.StageDir, "half is written")
+}
+
+// What a seat of another node had written comes back although it was cut off, and the step still counts as failed.
+func TestTheWorkOfACutOffSeatElsewhereComesBack(t *testing.T) {
+	mac, box, step1 := lendingNodes(t)
+	box.fake.Script("worker", runner.Step{ErrClass: runner.ErrUsageTapped, EditBeforeBlock: writesHalf})
+	work, err := mac.borrow(step1, nil)
+	var fault *runner.Error
+	if !errors.As(err, &fault) || fault.Class != runner.ErrUsageTapped {
+		t.Errorf("the step ended with %v", err)
+	}
+	if work.Notes != "half is written" || work.Commit == "" {
+		t.Fatalf("mac got %+v", work)
+	}
+	if got := gitIn(t, mac.folderOf("p1"), "show", work.Commit+":half.txt"); strings.TrimSpace(got) != "half" {
+		t.Errorf("the file holds %q", got)
+	}
+}

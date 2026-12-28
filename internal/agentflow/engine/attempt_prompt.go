@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
 )
 
 // The prompt of a stage: the role's own text, then what is known about this task and this try.
@@ -169,7 +170,7 @@ func (e *Engine) addWorkerParts(ctx context.Context, p *taskPrompt) error {
 		if err != nil {
 			return err
 		}
-		p.writeInterrupted(stages)
+		e.writeInterrupted(p, stages)
 	}
 	wc, err := e.WorkerContext(ctx, p.project, p.att.ID)
 	if err != nil {
@@ -186,7 +187,7 @@ func (e *Engine) addWorkerParts(ctx context.Context, p *taskPrompt) error {
 
 // writeInterrupted tells a worker about the worker before it in the same try: a report that left something
 // out, or work that was cut off.
-func (p *taskPrompt) writeInterrupted(stages []model.Stage) {
+func (e *Engine) writeInterrupted(p *taskPrompt, stages []model.Stage) {
 	for i := len(stages) - 1; i >= 0; i-- {
 		prior := stages[i]
 		if prior.ID >= p.st.ID || prior.Role != "worker" {
@@ -195,12 +196,18 @@ func (p *taskPrompt) writeInterrupted(stages []model.Stage) {
 		if prior.Outcome == OutcomePass && regressionMissingIn(p.task, prior) {
 			fmt.Fprintf(p, "\n## Your report left out the regression proof\n\nWorker stage %d finished without the regression field. Do not redo the work: this attempt reuses its worktree. Send the final report again with regression set to {file, test, failure}: the relative _test.go file listed in files_touched, the exact top-level test name you added or changed, and the exact assertion text expected on base (omit failure only when the tree was already correct and you give no_changes_reason).\n", prior.ID)
 		}
+		notes := runner.CutOffNotes(e.StageDir(prior.ID))
 		switch prior.Outcome {
-		case OutcomeInfraRateLimit, OutcomeInfraUsageTapped:
-			// A refused dispatch can intervene between work and its replacement.
-			continue
+		case OutcomeInfraRateLimit, OutcomeInfraUsageTapped, OutcomeInfraSeatBusy, OutcomeInfraSeatInUse, OutcomeInfraRerouted:
+			if notes == "" {
+				continue // a refused dispatch can intervene between work and its replacement
+			}
+			fallthrough
 		case OutcomeInfraTimeout, OutcomeInfraContext, OutcomeInfraLost, OutcomeInfraCrash:
 			fmt.Fprintf(p, "\n## Interrupted worker in this attempt\n\nWorker stage %d ended with %s. This attempt reuses its worktree. Start with git status --short, inspect any existing changes (including untracked files) in the task's allowed paths, and continue valid work. Check it against the original acceptance criteria before reporting completion.\n", prior.ID, prior.Outcome)
+			if notes != "" {
+				p.WriteString("\nThese are the last notes of that worker. They may be wrong or unfinished, so check them against the files before you rely on them.\n\n> " + strings.ReplaceAll(notes, "\n", "\n> ") + "\n")
+			}
 		}
 		return
 	}

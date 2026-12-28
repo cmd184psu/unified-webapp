@@ -68,12 +68,26 @@ func (a *API) StepAway(ctx context.Context, step engine.AwayStep, heard func()) 
 	case err != nil:
 		return engine.AwayWork{}, stepFault(runner.ErrUnreachable, err)
 	case answer.Why != "":
-		return engine.AwayWork{}, stepFault(answer.Class, errors.New(answer.Why))
+		return a.cutOffStep(ctx, peer, step, answer)
 	case answer.Work == nil:
 		return engine.AwayWork{}, stepFault(runner.ErrCrash, errors.New("the other node sent no work"))
 	}
 	defer a.StopStep(context.WithoutCancel(ctx), step.Seat, step.ID)
 	return *answer.Work, a.fetchWork(ctx, peer, step.Project, answer.Work.Commit)
+}
+
+// cutOffStep fetches what a seat of another node had written when it was cut off. The step has failed either way.
+func (a *API) cutOffStep(ctx context.Context, peer string, step engine.AwayStep, answer guestAnswer) (engine.AwayWork, error) {
+	fault := stepFault(answer.Class, errors.New(answer.Why))
+	if answer.Work == nil || answer.Work.Commit == "" {
+		return engine.AwayWork{}, fault
+	}
+	defer a.StopStep(context.WithoutCancel(ctx), step.Seat, step.ID)
+	if err := a.fetchWork(ctx, peer, step.Project, answer.Work.Commit); err != nil {
+		log.Printf("agentflow: the files of the cut-off %s on another node are lost: %v", step.Task, err)
+		return engine.AwayWork{}, fault
+	}
+	return *answer.Work, fault
 }
 
 // StopStep tells the node of a seat that nobody waits for a step any more.

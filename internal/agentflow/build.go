@@ -269,6 +269,7 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 			log.Printf("agentflow: the Beam and Solar seats of a home could not be made: %v", err)
 		}
 		ss.term.RestHome = a.RestGrokHome
+		ss.term.HomesRoot = a.SeatHomesRoot
 	}
 	a.Register(mux)
 	later.Store(a)

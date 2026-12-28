@@ -51,3 +51,11 @@ func (m *SeatManager) seatAccount(ctx context.Context, callsign string) (email, 
 	}
 	return f.Default.Email, f.Default.Name
 }
+
+// SeatHomesRoot is the folder of the seats' private homes, "" when there is none.
+func (a *API) SeatHomesRoot(ctx context.Context) string {
+	if sm := a.managedSeatManager(); sm != nil {
+		return sm.seatHomesRoot(ctx)
+	}
+	return ""
+}

@@ -608,6 +608,8 @@ type Adapter struct {
 	GuardEvery time.Duration
 	// Mux returns the multiplexer (read per call, so the setting needs no restart).
 	Mux func(ctx context.Context) (mux.Multiplexer, error)
+	// HomesRoot is the folder of the seats' private homes, where the chats of a cut-off seat are read. Nil: they are not.
+	HomesRoot func(ctx context.Context) string
 	// Profiles returns the configured profiles; missing names fall back to the built-ins.
 	Profiles func(ctx context.Context) map[string]Profile
 	// Sandbox wraps the program in the stage sandbox. Nil runs it unsandboxed (tests only).
@@ -1034,6 +1036,7 @@ func (a *Adapter) Run(ctx context.Context, req runner.Request) (runner.Result, e
 	if err == nil && !res.Incomplete {
 		a.jobFinished(ctx, req)
 	}
+	a.keepNotes(ctx, req, err)
 	var re *runner.Error
 	if req.StageDir != "" && !(errors.As(err, &re) && re.Class == runner.ErrDetached) {
 		// The call is over unless it detached (the next process adopts the session and still

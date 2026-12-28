@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -43,6 +44,7 @@ type AwayStep struct {
 type AwayWork struct {
 	Final  string `json:"final"`
 	Commit string `json:"commit,omitempty"` // holds the folder afterwards; empty when nothing changed
+	Notes  string `json:"notes,omitempty"`  // of a worker that was cut off; its files are in Commit
 }
 
 // missingFiles begins what a seat of another node is told about the project's files that are not in git. The two that
@@ -212,16 +214,21 @@ func (e *Engine) workAway(ctx context.Context, req runner.Request) (runner.Resul
 	if _, gone := os.Stat(note); isDetached(err) && gone != nil {
 		return runner.Result{}, ctx.Err() // the step was called off, not only left alone
 	}
-	if err != nil {
+	if err = errors.Join(err, e.takeWork(home, proj, req, work)); err != nil {
 		return runner.Result{}, err
 	}
+	return runner.Result{Final: strings.ReplaceAll(work.Final, folderMark, req.Workdir)}, nil
+}
+
+// takeWork puts what a seat of another node wrote into the task's folder, and keeps the notes of one that was cut off.
+func (e *Engine) takeWork(ctx context.Context, proj store.Project, req runner.Request, work AwayWork) error {
 	if work.Commit != "" {
-		defer e.deps.Git.DropAside(home, proj.RepoPath, work.Commit)
-		if err := e.deps.Git.LayDown(home, proj.RepoPath, req.Workdir, work.Commit); err != nil {
-			return runner.Result{}, fmt.Errorf("lay the work of %s into the task's folder: %w", req.Backend.Name, err)
+		defer e.deps.Git.DropAside(ctx, proj.RepoPath, work.Commit)
+		if err := e.deps.Git.LayDown(ctx, proj.RepoPath, req.Workdir, work.Commit); err != nil {
+			return fmt.Errorf("lay the work of %s into the task's folder: %w", req.Backend.Name, err)
 		}
 	}
-	return runner.Result{Final: strings.ReplaceAll(work.Final, folderMark, req.Workdir)}, nil
+	return runner.KeepCutOffNotes(req.StageDir, strings.ReplaceAll(work.Notes, folderMark, req.Workdir))
 }
 
 // awayFile notes in a stage's folder which step another node does for it. Without it nobody waits for the step.
@@ -296,13 +303,27 @@ func (e *Engine) WorkForAnother(ctx context.Context, step AwayStep) (AwayWork, e
 		_ = e.deps.Seats.Cancel(context.WithoutCancel(ctx), req.Backend.APIType, number, req.StageDir)
 	}
 	if err != nil {
-		return AwayWork{}, err
+		return e.cutOffWork(context.WithoutCancel(ctx), proj, req), err
 	}
 	work := AwayWork{Final: strings.ReplaceAll(res.Final, tree.Path, folderMark)}
 	if !readsOnly(step.Role) {
 		work.Commit, err = e.deps.Git.CommitAside(ctx, proj.RepoPath, tree.Path)
 	}
 	return work, err
+}
+
+// cutOffWork is what a worker for another node leaves when it is cut off: its files and its notes. One that had not
+// begun leaves nothing.
+func (e *Engine) cutOffWork(ctx context.Context, proj store.Project, req runner.Request) AwayWork {
+	notes := runner.CutOffNotes(req.StageDir)
+	if notes == "" || readsOnly(req.Role) {
+		return AwayWork{}
+	}
+	commit, err := e.deps.Git.CommitAside(ctx, proj.RepoPath, req.Workdir)
+	if err != nil {
+		log.Printf("agentflow: the files of %s for another node are lost: %v", req.Backend.Name, err)
+	}
+	return AwayWork{Commit: commit, Notes: strings.ReplaceAll(notes, req.Workdir, folderMark)}
 }
 
 // DropWork lets the commit of a finished step go, once the other node has it.
