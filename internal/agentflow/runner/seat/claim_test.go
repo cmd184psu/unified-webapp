@@ -279,7 +279,6 @@ func TestRecordClaimedModelStoresBanner(t *testing.T) {
 	}
 }
 
-
 // H6: a seat that cannot be put on the job's model does not get the job.
 func TestASeatOnTheWrongModelGetsNoJob(t *testing.T) {
 	a, fm := menuSeat(t, withMenuOmitEntry("DeepSeek"))
