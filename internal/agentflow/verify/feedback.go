@@ -248,8 +248,17 @@ func runOne(ctx context.Context, spec sandbox.Spec, argv Argv, timeout time.Dura
 	default:
 		return res, err
 	}
+	// A command given a read-only tree that fails for that reason does not
+	// fault the task: the project needs verify_in_copy or another command.
+	if !writable && res.Failed() && strings.Contains(res.Output, readOnlyFilesystem) {
+		return res, fmt.Errorf("%w: the worktree is read-only (%s); set verify_in_copy for the project, or change the command", ErrFeedbackEnvironment, readOnlyFilesystem)
+	}
 	return res, nil
 }
+
+// readOnlyFilesystem is the system's message when a write to a read-only
+// mount is refused.
+const readOnlyFilesystem = "Read-only file system"
 
 // startFailure reports whether a command's exit status means it never ran: 126
 // (not executable), 127 (not found) or, in a container, 125 (the docker CLI or

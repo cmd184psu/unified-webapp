@@ -158,7 +158,7 @@ func TestRealTrueFalseAndReadOnlyWorktreeAndStageHomeCache(t *testing.T) {
 	f := newFB(t)
 	cfg := f.worktree(t, time.Minute)
 	res, err := RunFeedback(context.Background(), cfg, []Argv{
-		{"true"}, {"false"}, {"touch", "x.txt"}, {"go", "build", "./..."},
+		{"true"}, {"false"}, {"go", "build", "./..."},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -166,14 +166,16 @@ func TestRealTrueFalseAndReadOnlyWorktreeAndStageHomeCache(t *testing.T) {
 	if res[0].Failed() || !res[1].Failed() || len(res[1].Failures) != 1 {
 		t.Fatalf("true/false: %+v %+v", res[0], res[1])
 	}
-	if !res[2].Failed() {
-		t.Fatalf("worktree must be read-only: %+v", res[2])
+	// A write into the read-only worktree fails; the words it uses are the
+	// host's, so only the failure is asserted here.
+	if _, err := runOne(context.Background(), cfg.Spec, Argv{"touch", "x.txt"}, time.Minute, false, nil); err == nil {
+		t.Fatal("worktree must be read-only: touch succeeded")
 	}
 	if _, err := os.Stat(filepath.Join(cfg.Spec.Worktree, "x.txt")); err == nil {
 		t.Fatal("feedback command wrote into the worktree")
 	}
-	if res[3].Failed() {
-		t.Fatalf("go build: %s", res[3].Output)
+	if res[2].Failed() {
+		t.Fatalf("go build: %s", res[2].Output)
 	}
 	if _, err := os.Stat(filepath.Join(cfg.Spec.StageHome, ".cache", "go-build")); err != nil {
 		t.Fatalf("go cache must live in the stage home: %v", err)
@@ -194,6 +196,45 @@ func TestRealTrueFalseAndReadOnlyWorktreeAndStageHomeCache(t *testing.T) {
 		if !errors.Is(err, ErrFeedbackEnvironment) || !strings.Contains(err.Error(), "variable FIXTURE ") || strings.Contains(err.Error(), path) {
 			t.Fatalf("want redacted error naming the unavailable verifier input, got %v", err)
 		}
+	}
+}
+
+// readOnlyFailureArgv prints the system's read-only message and fails, so the
+// classification does not depend on the host's sandbox wording.
+func readOnlyFailureArgv() Argv {
+	return Argv{"/bin/sh", "-c", "printf 'touch a.txt: Read-only file system\\n' >&2; exit 1"}
+}
+
+// A check that fails only because its tree may not be written to is the
+// project's setting, not the task's fault.
+func TestReadOnlyFileSystemIsEnvironmentError(t *testing.T) {
+	f := newFB(t)
+	cfg := f.worktree(t, time.Minute)
+	if _, err := RunFeedback(context.Background(), cfg, []Argv{readOnlyFailureArgv()}); !errors.Is(err, ErrFeedbackEnvironment) {
+		t.Fatalf("want ErrFeedbackEnvironment, got %v", err)
+	}
+}
+
+func TestReadOnlyFileSystemMessageNamesRemedy(t *testing.T) {
+	f := newFB(t)
+	cfg := f.worktree(t, time.Minute)
+	_, err := RunFeedback(context.Background(), cfg, []Argv{readOnlyFailureArgv()})
+	if err == nil || !strings.Contains(err.Error(), "verify_in_copy") || !strings.Contains(err.Error(), "change the command") {
+		t.Fatalf("error must name verify_in_copy and changing the command, got %v", err)
+	}
+}
+
+// The same words from a command that may write are an ordinary failure.
+func TestReadOnlyFileSystemInCopyIsOrdinaryFailure(t *testing.T) {
+	f := newFB(t)
+	cfg := f.worktree(t, time.Minute)
+	cfg.WritableWorktree = true
+	results, err := RunFeedback(context.Background(), cfg, []Argv{readOnlyFailureArgv()})
+	if err != nil {
+		t.Fatalf("a writable command's failure must be a result, got %v", err)
+	}
+	if !results[0].Failed() || results[0].ExitCode != 1 {
+		t.Fatalf("want a failing result, got %+v", results[0])
 	}
 }
 
