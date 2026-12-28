@@ -120,6 +120,7 @@ func TestAnotherAccountInAHomeIsCalledOut(t *testing.T) {
 func TestHomesViewShowsProviderJobsOfPeers(t *testing.T) {
 	alpha, beta := newClusterNode(t, "alpha", "1"), newClusterNode(t, "beta", "2")
 	pairNodes(t, alpha, beta)
+	step(alpha, beta)
 	alpha.provider("cpu", "http://cpu.example", "key-cpu")
 	beta.provider("gpu", "http://gpu.example", "key-gpu")
 	localJob := alpha.busy("cpu")
