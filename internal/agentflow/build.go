@@ -256,6 +256,18 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		PeerKeyDelete:               peerKeyDelete(hooks),
 		SeatManager:                 seatMgr,
 	})
+	if ss != nil {
+		if err := a.ProvisionGrokHomes(context.Background(), "local"); err != nil {
+			eng.Close()
+			if trackerDB != nil {
+				trackerDB.Close()
+			}
+			st.Close()
+			return nil, fmt.Errorf("agentflow: %w", err)
+		}
+		ss.term.RestHome = a.RestGrokHome
+		ss.term.ClearHomeRest = a.ClearGrokHomeRest
+	}
 	a.Register(mux)
 	later.Store(a)
 	a.ResumeAfterRestart(context.Background())
