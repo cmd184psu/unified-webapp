@@ -31,14 +31,21 @@ func (e *Engine) phaseOf(ctx context.Context, ef model.Effort, hasQueue bool) (P
 	return e.runPhase(ctx, ef)
 }
 
-// runPhase is for an effort that has its tasks: only the project's active effort is being built.
+// runPhase is for an effort that has its tasks: it is building when it is one of the project's active efforts and the project is running.
 func (e *Engine) runPhase(ctx context.Context, ef model.Effort) (Phase, error) {
-	active, err := e.deps.Store.ActiveEffort(ctx, ef.Project)
-	if errors.Is(err, store.ErrNotFound) || err == nil && active.ID != ef.ID {
-		return PhaseQueued, nil
-	}
+	active, err := e.deps.Store.ActiveEfforts(ctx, ef.Project)
 	if err != nil {
 		return "", err
+	}
+	found := false
+	for _, a := range active {
+		if a.ID == ef.ID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return PhaseQueued, nil
 	}
 	switch e.Runs().State(ef.Project) {
 	case model.RunRunning:
