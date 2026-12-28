@@ -1,6 +1,7 @@
 package api
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,6 +29,9 @@ func (n *clusterNode) hadHome(home string, on bool) {
 	for _, s := range seatsOf(seats, home) {
 		moveMust(n.t, closeSeatHere(n.t.Context(), n.st, s.Seat))
 		moveMust(n.t, n.st.SeatWasOn(n.t.Context(), s.Backend, on))
+		stopped := s.Seat
+		stopped.DesiredState = "stopped"
+		moveMust(n.t, n.st.UpdateSeat(n.t.Context(), "t", stopped))
 		moveMust(n.t, n.seats.closeTerminal(n.t.Context(), s.Seat))
 	}
 }
@@ -97,5 +101,21 @@ func TestAGrokSeatIsNotAdoptedAsFreebuff(t *testing.T) {
 	moveMust(t, err)
 	if len(after) != len(before) {
 		t.Errorf("%d seats became %d", len(before), len(after))
+	}
+}
+
+func TestAHomeThatIsSwitchedOnOpensItsStoppedSeats(t *testing.T) {
+	freebuffStandIn(t)
+	mac := newClusterNode(t, "mac", "9", "home-1")
+	seats, err := mac.st.ListSeats(t.Context())
+	moveMust(t, err)
+	for _, s := range seats {
+		_, err := mac.seats.Stop(t.Context(), "local", s.Callsign)
+		moveMust(t, err)
+	}
+	mac.ok("PUT", "/api/homes/home-1", map[string]any{"on": true}, http.StatusOK)
+	moveMust(t, mac.seats.Reconcile(t.Context(), "local"))
+	if got := mac.uses(); got != "home-1" {
+		t.Errorf("mac uses %q, want home-1 open again", got)
 	}
 }

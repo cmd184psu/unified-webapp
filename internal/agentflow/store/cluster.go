@@ -170,9 +170,18 @@ func (s *Store) DropAdoptedSeat(ctx context.Context, actor string, seat Seat) er
 	return err
 }
 
-// SeatWasOn follows the switch of a seat that is away, so that it comes back as it is there.
+// SeatWasOn follows the switch of a seat that is away, so that it comes back as it is there: one that is on opens its
+// terminal, also when it was stopped here before.
 func (s *Store) SeatWasOn(ctx context.Context, backend string, on bool) error {
-	_, err := s.db.ExecContext(ctx, "UPDATE cluster_away SET was_on=? WHERE backend=? AND state='away'", on, backend)
+	if _, err := s.db.ExecContext(ctx, "UPDATE cluster_away SET was_on=? WHERE backend=? AND state='away'", on, backend); err != nil || !on {
+		return err
+	}
+	return s.SeatRuns(ctx, backend)
+}
+
+// SeatRuns has the terminal of a seat opened, and kept open, when its home is switched on here.
+func (s *Store) SeatRuns(ctx context.Context, backend string) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE seats SET desired_state='running' WHERE backend=? AND desired_state<>'running'", backend)
 	return err
 }
 

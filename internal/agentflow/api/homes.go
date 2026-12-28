@@ -182,6 +182,11 @@ func (a *API) setHomeAccount(ctx context.Context, actor, home, account string) e
 
 func (a *API) switchHome(ctx context.Context, actor string, home Home, on bool) error {
 	for _, seat := range home.Seats {
+		if on {
+			if err := a.deps.Store.SeatRuns(ctx, seat.backend); err != nil {
+				return err
+			}
+		}
 		b, err := a.deps.Store.GetBackend(ctx, seat.backend)
 		if err != nil {
 			return err
