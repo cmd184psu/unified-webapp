@@ -623,7 +623,10 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 	}
 	lastScreen, lastChange := "", a.now()
 	silent := false
-	var choiceSince time.Time // since when the program shows its model menu instead of working
+	grok := isGrokProfile(prof) // a Grok home rests and wakes from its seat's own screen
+	homeRestState := ""         // the last home rest action taken for this screen
+	sessionRested := false      // the home rested once after the seat's session went
+	var choiceSince time.Time   // since when the program shows its model menu instead of working
 	var turn turnWatch
 	var guarded time.Time
 	for {
@@ -688,6 +691,10 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 		alive, err := m.Has(ctx, st.Session)
 		switch {
 		case err == nil && !alive:
+			if grok && !sessionRested {
+				sessionRested = true
+				a.restHome(ctx, prof, req, grokReasonFailed, a.now().Add(grokFailureRest))
+			}
 			notice(runner.SeatQuestion, fmt.Sprintf("The seat's session %q is not running; agentflow never starts it. Start it, and the seat is nudged.", st.Session))
 		case err == nil:
 			clearOwn("is not running")
@@ -697,6 +704,9 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			}
 			if cerr != nil {
 				break
+			}
+			if grok {
+				a.syncGrokHomeRest(ctx, prof, req, screen, &homeRestState)
 			}
 			if inUseHalt(prof, screen) {
 				login := a.seatInUseLogin(ctx, req, prof, HomeDir(req.StageDir))
