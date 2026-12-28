@@ -50,6 +50,19 @@ func TestBrokenNamesWhatAChangeBreaks(t *testing.T) {
 	}
 }
 
+// The answer is the same when the command is started in a folder of the repository.
+func TestBrokenFromAFolder(t *testing.T) {
+	dir, _ := newRepo(t)
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	from := commit(t, dir, "b_test.go", "package a\n\nvar called = b\n")
+	to := commit(t, dir, "b.go", "package a\n\nfunc b() {}\n")
+	if got, err := broken(change{dir: filepath.Join(dir, "sub"), from: from, to: to}); err != nil || len(got) != 0 {
+		t.Errorf("b has a test: %q (%v)", got, err)
+	}
+}
+
 func TestInFile(t *testing.T) {
 	dir, base := newRepo(t)
 	to := commit(t, dir, "long.go", "package a\n"+strings.Repeat("\n", 1000))

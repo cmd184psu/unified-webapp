@@ -63,8 +63,8 @@ func (c change) inFile(file string) []string {
 // around reads the folder of a file: its code before the change, and its tests after it.
 func (c change) around(file string) lint.Folder {
 	dir, ext := path.Dir(file), path.Ext(file)
-	before, _ := git(c.dir, "grep", "-h", "-I", "-e", "", c.from, "--", ":(glob)"+path.Join(dir, "*"+ext))
-	tests, _ := git(c.dir, "grep", "-h", "-I", "-e", "", c.to, "--", ":(glob)"+path.Join(dir, "*_test"+ext), ":(glob)"+path.Join(dir, "*.test"+ext))
+	before, _ := git(c.dir, "grep", "-h", "-I", "-e", "", c.from, "--", ":(top,glob)"+path.Join(dir, "*"+ext))
+	tests, _ := git(c.dir, "grep", "-h", "-I", "-e", "", c.to, "--", ":(top,glob)"+path.Join(dir, "*_test"+ext), ":(top,glob)"+path.Join(dir, "*.test"+ext))
 	return lint.Folder{Before: before, Tests: tests}
 }
 
