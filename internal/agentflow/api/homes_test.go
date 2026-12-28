@@ -264,6 +264,21 @@ func TestGrokHomesProvisioned(t *testing.T) {
 	}
 }
 
+func TestAGrokHomeAccountIsItsSignIn(t *testing.T) {
+	f, root := grokHomesFlow(t)
+	view := decode[HomesView](t, f.ok("GET", "/api/homes", nil, http.StatusOK))
+	for _, h := range view.Homes {
+		if h.Account != h.SignedIn || h.Account != grokHomeEmail(h.Name) {
+			t.Errorf("home %s = account %q signed in as %q, want both %q", h.Name, h.Account, h.SignedIn, grokHomeEmail(h.Name))
+		}
+	}
+	signOutGrokHome(t, root, "home-4")
+	view = decode[HomesView](t, f.ok("GET", "/api/homes", nil, http.StatusOK))
+	if h := grokHome(t, view, "home-4"); h.SignedIn != "" || h.Account != "" {
+		t.Errorf("a signed-out Grok home = account %q signed in as %q, want both empty", h.Account, h.SignedIn)
+	}
+}
+
 func TestFreebuffAndGrokHomesOfTheSameNameStayApart(t *testing.T) {
 	f, root := grokHomesFlow(t)
 	ctx := context.Background()
