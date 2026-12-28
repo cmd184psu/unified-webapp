@@ -101,7 +101,9 @@ func (a *API) getHomes(w http.ResponseWriter, r *http.Request) {
 		err = a.markFastHomes(r.Context(), &view)
 	}
 	if err == nil {
-		view.Providers, err = a.providers(r.Context())
+		var local []Provider
+		local, err = a.providers(r.Context())
+		view.Providers = append(local, view.Providers...)
 	}
 	if err == nil {
 		view.Nodes, err = a.providerLoginNodes(r.Context())
@@ -201,7 +203,7 @@ func (a *API) switchHome(ctx context.Context, actor string, home Home, on bool) 
 
 // homes reads the seats and puts each with its home of the same provider, in the order of their names.
 func (a *API) homes(ctx context.Context) (HomesView, error) {
-	view := HomesView{Homes: []Home{}, Terminals: []HomeSeat{}, Checks: []NodeCheck{}}
+	view := HomesView{Homes: []Home{}, Providers: []Provider{}, Terminals: []HomeSeat{}, Checks: []NodeCheck{}}
 	for _, c := range a.deps.Engine.RunningChecks() {
 		view.Checks = append(view.Checks, NodeCheck{Node: a.nodeName(), RunningCheck: c})
 	}

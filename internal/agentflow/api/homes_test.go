@@ -116,6 +116,27 @@ func TestAnotherAccountInAHomeIsCalledOut(t *testing.T) {
 	}
 }
 
+// The HomesView shows the running jobs of the providers of the other nodes too, with the node that runs them.
+func TestHomesViewShowsProviderJobsOfPeers(t *testing.T) {
+	alpha, beta := newClusterNode(t, "alpha", "1"), newClusterNode(t, "beta", "2")
+	pairNodes(t, alpha, beta)
+	alpha.provider("cpu", "http://cpu.example", "key-cpu")
+	beta.provider("gpu", "http://gpu.example", "key-gpu")
+	localJob := alpha.busy("cpu")
+	peerJob := beta.busy("gpu")
+	view := decode[HomesView](t, alpha.ok("GET", "/api/homes", nil, http.StatusOK))
+	byName := map[string]Provider{}
+	for _, p := range view.Providers {
+		byName[p.Name] = p
+	}
+	if p, ok := byName["cpu"]; !ok || p.Node != "" || len(p.Jobs) != 1 || p.Jobs[0].Stage != localJob {
+		t.Errorf("the local provider = %+v, want its job %d and no node", p, localJob)
+	}
+	if p, ok := byName["gpu"]; !ok || p.Node != "beta" || len(p.Jobs) != 1 || p.Jobs[0].Stage != peerJob {
+		t.Errorf("the peer provider = %+v, want its job %d on beta", p, peerJob)
+	}
+}
+
 func TestAHomeIsPutOnTheFastModelAndBack(t *testing.T) {
 	f := homesFlow(t)
 	if h := decode[HomesView](t, f.ok("GET", "/api/homes", nil, http.StatusOK)).Homes[0]; h.Fast {
