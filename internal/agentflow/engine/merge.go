@@ -57,7 +57,7 @@ func (x mergeExecutor) Execute(ctx context.Context, rc golane.RunContext, st mod
 	if err != nil {
 		return StageResult{}, err
 	}
-	c.merging = true
+	c.merging, c.log = true, stageLog(rc)
 	to, err := e.joinPlace(ctx, c.proj, p.Effort, c.task)
 	if err != nil {
 		return StageResult{}, err

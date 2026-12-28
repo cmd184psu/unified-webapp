@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -71,6 +72,8 @@ type chain struct {
 	stages []model.Stage
 	// merging is set while the attempt's work is being merged, not checked on its own.
 	merging bool
+	// log is what a page shows of the running stage; nil when there is none.
+	log io.Writer
 }
 
 func (c *chain) payload(queueHash string) StagePayload {

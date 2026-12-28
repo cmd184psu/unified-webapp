@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"io"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -16,7 +17,7 @@ import (
 // verifyRelease verifies the pinned release candidate with the project's
 // explicit feedback commands. Attempt baselines and host verification grants
 // do not transfer to a release: what counts is the branch it goes into.
-func (e *Engine) verifyRelease(ctx context.Context, st model.Stage, p StagePayload) (StageResult, error) {
+func (e *Engine) verifyRelease(ctx context.Context, log io.Writer, st model.Stage, p StagePayload) (StageResult, error) {
 	proj, err := e.deps.Store.GetProject(ctx, p.Project)
 	if err != nil {
 		return StageResult{}, err
@@ -75,7 +76,7 @@ func (e *Engine) verifyRelease(ctx context.Context, st model.Stage, p StagePaylo
 	// RunFeedback enforces the configured timeout per concurrent command and
 	// fingerprints each timeout. A second identical outer timeout would race
 	// that evidence and turn a failed check into a generic cancellation.
-	cfg := verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable, Room: e.room.place(proj.Slug, "The finished build")}
+	cfg := verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable, Room: e.room.place(proj.Slug, "The finished build"), Log: log}
 	results, err := verify.RunFeedback(ctx, cfg, cmds)
 	if err == nil {
 		err = verify.RunAgain(ctx, cfg, results, verify.Baseline{}, nil, set.Tuned(store.TuneCheckAgain))

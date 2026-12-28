@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -39,6 +40,11 @@ func (e *Engine) runChecks(ctx context.Context, c *chain, cfg verify.FeedbackCon
 	results := make([]verify.CommandResult, len(cmds))
 	if e.mayCheckAway(c, cfg) {
 		e.checkAway(ctx, c, tree, AwayCheck{Project: c.proj.Slug, Name: checkName(c.task), Commands: cmds, Toolchains: toolchains}, base, results)
+	}
+	for _, r := range results {
+		if r.Argv != nil && cfg.Log != nil {
+			fmt.Fprintln(cfg.Log, verify.DescribeResult(r)+"\n")
+		}
 	}
 	places := leftToCheck(results, cfg.WritableWorktree)
 	if len(places) == 0 {

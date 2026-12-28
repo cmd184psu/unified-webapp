@@ -20,10 +20,12 @@ type commandJob struct {
 	module   string
 	result   CommandResult
 	err      error
+	progress *progress
 }
 
 func commandJobs(cfg FeedbackConfig, cmds []Argv, timeout time.Duration) []*commandJob {
 	module := modulePath(cfg.Spec.Worktree)
+	tell := &progress{to: cfg.Log}
 	jobs := make([]*commandJob, len(cmds))
 	for i, argv := range cmds {
 		spec := cfg.Spec
@@ -33,7 +35,7 @@ func commandJobs(cfg FeedbackConfig, cmds []Argv, timeout time.Duration) []*comm
 			d.Name = fmt.Sprintf("%s-c%d", d.Name, i)
 			spec.Docker = &d
 		}
-		jobs[i] = &commandJob{argv: argv, spec: spec, timeout: timeout, writable: cfg.WritableWorktree, track: cfg.Track, module: module}
+		jobs[i] = &commandJob{argv: argv, spec: spec, timeout: timeout, writable: cfg.WritableWorktree, track: cfg.Track, module: module, progress: tell}
 	}
 	return jobs
 }
@@ -73,7 +75,10 @@ func runTogether(ctx context.Context, jobs []*commandJob) {
 
 func (j *commandJob) run(ctx context.Context, wg *sync.WaitGroup) {
 	defer wg.Done()
+	j.progress.say("%s started", j.argv)
+	start := time.Now()
 	j.result, j.err = runOne(ctx, j.spec, j.argv, j.timeout, j.writable, j.track)
+	j.progress.ended(j.result, j.err, time.Since(start))
 	if j.err == nil {
 		j.result.Failures = fingerprint(j.result, j.module)
 	}

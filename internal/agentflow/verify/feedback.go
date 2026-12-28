@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -85,6 +86,8 @@ type FeedbackConfig struct {
 	// Track, when set, is called with a started command's process-group id and argv. The func it returns is called
 	// when the command ends. It lets the engine watch the command's memory (1.1).
 	Track TrackFunc
+	// Log, when set, is told which commands run and how they ended, while the check runs.
+	Log io.Writer
 }
 
 // TrackFunc registers one started feedback command for the memory watch. The returned func unregisters it.
@@ -125,6 +128,7 @@ func RunFeedback(ctx context.Context, cfg FeedbackConfig, cmds []Argv) ([]Comman
 		return runFeedback(ctx, cfg, cmds)
 	}
 	for {
+		(&progress{to: cfg.Log}).say("Waiting until this computer has room for the check.")
 		inRoom, err := cfg.Room.Enter(ctx)
 		if err != nil {
 			return nil, err

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -24,7 +25,7 @@ func TestReleaseVerifyRequiresRunnableChecks(t *testing.T) {
 			defs := chainDefs()
 			defs[0].FilesTouched = []string{tt.file}
 			c := newChainRun(t, []string{tt.cmd}, defs)
-			got, err := c.eng.verifyRelease(context.Background(), model.Stage{}, StagePayload{Project: c.slug, Effort: c.effort})
+			got, err := c.eng.verifyRelease(context.Background(), io.Discard, model.Stage{}, StagePayload{Project: c.slug, Effort: c.effort})
 			if err != nil || got.Outcome != OutcomeRepair || !strings.Contains(got.Raw, tt.reason) {
 				t.Fatalf("outcome=%s raw=%q err=%v", got.Outcome, got.Raw, err)
 			}

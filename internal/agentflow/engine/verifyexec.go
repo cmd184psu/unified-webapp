@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -51,12 +52,13 @@ func (e *Engine) loadChain(ctx context.Context, p StagePayload) (*chain, error) 
 func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st model.Stage, p StagePayload) (StageResult, error) {
 	e := x.e
 	if isReleaseVerify(st) {
-		return e.verifyRelease(ctx, st, p)
+		return e.verifyRelease(ctx, stageLog(rc), st, p)
 	}
 	c, err := e.loadChain(ctx, p)
 	if err != nil {
 		return StageResult{}, err
 	}
+	c.log = stageLog(rc)
 	set, err := e.deps.Store.EffectiveSettings(ctx, p.Project)
 	if err != nil {
 		return StageResult{}, err
@@ -406,7 +408,7 @@ func (e *Engine) feedback(ctx context.Context, c *chain, rep *verify.VerifyRepor
 	// (a host-sandbox rule) applies only outside docker.
 	spec.LoopbackNet = loopback && spec.Docker == nil
 	place := e.room.place(c.proj.Slug, checkName(c.task))
-	cfg := verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable, Room: place, Track: e.checkTracker(c, place)}
+	cfg := verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable, Room: place, Track: e.checkTracker(c, place), Log: c.log}
 	if err := e.checkFeedbackInputs(ctx, cfg, c.proj); err != nil {
 		return nil, err
 	}
@@ -534,4 +536,12 @@ func (e *Engine) ownedByOthers(ctx context.Context, c *chain, lim model.Limits) 
 		}
 	}
 	return out, nil
+}
+
+// stageLog is what a page shows of a running stage, nil for one that runs outside a lane.
+func stageLog(rc golane.RunContext) io.Writer {
+	if rc == nil {
+		return nil
+	}
+	return rc.Log()
 }
