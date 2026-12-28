@@ -839,6 +839,11 @@ func (m *SeatManager) startSession(ctx context.Context, s store.Seat, mx mux.Mul
 		return fmt.Errorf("no launch command")
 	}
 	home := m.homeFor(ctx, s.Callsign)
+	folder, err := m.startFolder(ctx, s, home)
+	if err != nil {
+		return err
+	}
+	s.Workdir = folder
 	argv, err := m.fenced(ctx, s, home)
 	if err != nil {
 		return err
