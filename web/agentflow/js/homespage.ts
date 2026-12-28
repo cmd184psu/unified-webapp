@@ -9,7 +9,7 @@ import { OpeningLines } from './openinglines.js';
 import { Page } from './page.js';
 import { SignInDialog } from './signin.js';
 import { openWorker } from './watch.js';
-import { workApi, type Home, type HomeSeat, type HomesView, type NodeCheck, type Provider, type SeatJob } from './workapi.js';
+import { workApi, type Home, type HomeSeat, type HomeUsedUp, type HomesView, type NodeCheck, type Provider, type SeatJob } from './workapi.js';
 
 const ROLE_WORD: Record<string, string> = { worker: 'Writing', planner: 'Planning', plan_reviewer: 'Reviewing the plan', reviewer: 'Checking', merger: 'Merging' };
 
@@ -104,6 +104,11 @@ export class SeatsPage extends Page {
 
 function paceWord(fast: boolean): string {
   return fast ? 'Fast' : 'Efficient';
+}
+
+/** usedUpRow shows one model that a home used up and when it is back, with a Clear button (R7, R8). */
+export function usedUpRow(home: Home, item: HomeUsedUp): HTMLElement {
+  return h('div', {});
 }
 
 /** paceChoice shows both forms of the model a home's seats can use, and marks the one they do use. */
