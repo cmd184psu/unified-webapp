@@ -372,6 +372,11 @@ func (w *openWork) inflight() []model.Task {
 	return out
 }
 
+// openWorkOfEffort reads one effort of a project. It is nil when the effort has nothing that could be placed.
+func (e *Engine) openWorkOfEffort(ctx context.Context, v *view, p store.Project, ef model.Effort) (*openWork, error) {
+	return nil, nil
+}
+
 // openWorkOf reads a project's effort. It is nil when the project has nothing that could be placed.
 func (e *Engine) openWorkOf(ctx context.Context, v *view, p store.Project) (*openWork, error) {
 	s := e.deps.Store

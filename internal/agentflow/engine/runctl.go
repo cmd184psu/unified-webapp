@@ -137,7 +137,7 @@ func (r *RunControl) List(ctx context.Context) ([]ProjectRun, error) {
 
 // approvedEffort returns the project's active effort, or ErrConflict unless
 // its queue is approved (QA1).
-func (r *RunControl) approvedEffort(ctx context.Context, project string) (model.Effort, error) {
+func (r *RunControl) approvedEffort(ctx context.Context, project string, effort int64) (model.Effort, error) {
 	s := r.e.deps.Store
 	if _, err := s.GetProject(ctx, project); err != nil {
 		return model.Effort{}, err
@@ -197,7 +197,7 @@ func (r *RunControl) Start(ctx context.Context, actor, project string) error {
 	if err := r.held(ctx); err != nil {
 		return err
 	}
-	ef, err := r.approvedEffort(ctx, project)
+	ef, err := r.approvedEffort(ctx, project, r.effortID(ctx, project))
 	if err != nil {
 		return err
 	}
@@ -235,7 +235,7 @@ func (r *RunControl) RunOne(ctx context.Context, actor, project string) error {
 	if err := r.held(ctx); err != nil {
 		return err
 	}
-	ef, err := r.approvedEffort(ctx, project)
+	ef, err := r.approvedEffort(ctx, project, r.effortID(ctx, project))
 	if err != nil {
 		return err
 	}
@@ -286,10 +286,14 @@ func (r *RunControl) effortID(ctx context.Context, project string) int64 {
 
 // Admit implements DispatchGate.
 func (r *RunControl) Admit(ctx context.Context, project string) (func(), bool) {
-	return r.admit(ctx, project, r.effortID(ctx, project))
+	efforts, err := r.e.deps.Store.ActiveEfforts(ctx, project)
+	if err != nil || len(efforts) == 0 {
+		return nil, false
+	}
+	return r.admit(ctx, project, efforts[0].ID)
 }
 func (r *RunControl) admit(ctx context.Context, project string, effort int64) (func(), bool) {
-	if _, err := r.approvedEffort(ctx, project); err != nil {
+	if _, err := r.approvedEffort(ctx, project, effort); err != nil {
 		return nil, false
 	}
 	r.mu.Lock()
