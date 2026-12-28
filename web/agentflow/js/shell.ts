@@ -19,6 +19,7 @@ import { mountReviewsPage } from './reviewpage.js';
 import { go, parseRoute, routeTo, type PageName, type Route } from './route.js';
 import { SettingsPage } from './settingspage.js';
 import { mountStats } from './stats.js';
+import { openWallOfWork } from './wallofwork.js';
 import { workApi, type Need } from './workapi.js';
 
 const PAGE_BUTTONS: Array<[PageName, IconName, string]> = [['projects', 'board', 'Projects'], ['seats', 'terminal', 'Seats'], ['backends', 'server', 'Backends']];
@@ -127,6 +128,7 @@ export class Shell {
       { id: 'hold', label: 'Hold everything', icon: 'pause', onSelect: holdService },
       { id: 'restart', label: 'Restart', icon: 'refresh', onSelect: restartService },
       { section: 'More' },
+      { id: 'wall', label: 'Wall of work', icon: 'view', onSelect: openWallOfWork },
       { id: 'nodes', label: 'Nodes', href: routeTo('nodes') },
       { id: 'settings', label: 'All settings', href: routeTo('settings') },
       { id: 'stats', label: 'Numbers', href: routeTo('stats') },

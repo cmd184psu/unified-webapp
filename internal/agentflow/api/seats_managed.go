@@ -115,6 +115,9 @@ func (m *SeatManager) profileFor(ctx context.Context, name string) seat.Profile 
 		if name == "freebuff" {
 			return seat.Freebuff()
 		}
+		if name == "grok" {
+			return seat.Grok()
+		}
 		return seat.Profile{}
 	}
 	set, err := m.Store.GetSettings(ctx)
@@ -132,6 +135,11 @@ func (m *SeatManager) profileFor(ctx context.Context, name string) seat.Profile 
 						_ = json.Unmarshal(r, &base)
 						return base
 					}
+					if len(p.Command) == 0 && name == "grok" {
+						base := seat.Grok()
+						_ = json.Unmarshal(r, &base)
+						return base
+					}
 					return p
 				}
 			}
@@ -139,6 +147,9 @@ func (m *SeatManager) profileFor(ctx context.Context, name string) seat.Profile 
 	}
 	if name == "freebuff" {
 		return seat.Freebuff()
+	}
+	if name == "grok" {
+		return seat.Grok()
 	}
 	return seat.Profile{}
 }
@@ -341,7 +352,11 @@ func (m *SeatManager) Create(ctx context.Context, args ...interface{}) (ManagedS
 		s.Provider = "freebuff"
 	}
 	if strings.TrimSpace(s.Profile) == "" {
-		s.Profile = s.Callsign
+		if strings.TrimSpace(s.Provider) == "grok" {
+			s.Profile = "grok"
+		} else {
+			s.Profile = s.Callsign
+		}
 	}
 	if strings.TrimSpace(s.Backend) == "" {
 		s.Backend = s.Callsign
@@ -356,6 +371,9 @@ func (m *SeatManager) Create(ctx context.Context, args ...interface{}) (ManagedS
 		s.Command = []string{}
 		if strings.TrimSpace(s.Provider) == "freebuff" {
 			s.Command = []string{"freebuff"}
+		}
+		if strings.TrimSpace(s.Provider) == "grok" {
+			s.Command = []string{"grok"}
 		}
 	}
 	if strings.TrimSpace(s.DesiredState) == "" {
@@ -536,7 +554,11 @@ func (m *SeatManager) Update(ctx context.Context, args ...interface{}) (ManagedS
 		s.Provider = "freebuff"
 	}
 	if strings.TrimSpace(s.Profile) == "" {
-		s.Profile = "freebuff"
+		if strings.TrimSpace(s.Provider) == "grok" {
+			s.Profile = "grok"
+		} else {
+			s.Profile = "freebuff"
+		}
 	}
 	if strings.TrimSpace(s.Backend) == "" {
 		s.Backend = s.Callsign
@@ -549,6 +571,9 @@ func (m *SeatManager) Update(ctx context.Context, args ...interface{}) (ManagedS
 	}
 	if s.Command == nil {
 		s.Command = []string{}
+	}
+	if strings.TrimSpace(s.Provider) == "grok" && len(s.Command) == 0 {
+		s.Command = []string{"grok"}
 	}
 	if strings.TrimSpace(s.DesiredState) == "" {
 		s.DesiredState = "stopped"
