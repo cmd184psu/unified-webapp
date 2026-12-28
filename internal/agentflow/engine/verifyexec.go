@@ -126,6 +126,9 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 		}
 	}
 	if c.task.WritesOnBranch() {
+		if c.task.Part == model.PartMend {
+			allowNoChange(&rep)
+		}
 		if rep.Pass {
 			if err := e.addPlannedTestsCheck(ctx, c, &rep); err != nil {
 				return StageResult{}, err

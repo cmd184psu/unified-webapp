@@ -77,6 +77,17 @@ func (e *Engine) filesToPut(ctx context.Context, c *chain, work string) ([]strin
 	return e.deps.Git.ChangedFiles(ctx, c.proj.RepoPath, e.notedBase(c.task.ID), work)
 }
 
+// allowNoChange lets a correction end that found nothing to correct. The group is checked again after it, and when that
+// fails the same way the planner decides. Failing it would push the writer into making something up.
+func allowNoChange(rep *verify.VerifyReport) {
+	if rep.Pass || len(rep.Checks) != 1 || rep.Checks[0].Name != verify.CheckNoChanges {
+		return
+	}
+	rep.Checks[0] = verify.Check{Name: verify.CheckNoChanges, Pass: true}
+	rep.Warnings = append(rep.Warnings, "nothing had to be corrected in this file")
+	rep.Finalize()
+}
+
 // noteGoodCommit records the commit of the branch that a group was checked and reviewed on.
 func (e *Engine) noteGoodCommit(ctx context.Context, c *chain) (StageResult, error) {
 	at, err := e.deps.Git.Head(ctx, c.att.Worktree)

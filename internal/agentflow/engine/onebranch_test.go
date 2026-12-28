@@ -10,6 +10,7 @@ import (
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
+	"cmd184psu/unified-webapp/internal/agentflow/verify"
 )
 
 // a.txt and b.txt use names from each other, and the test passes only when both are done. On 28 December such a pair
@@ -119,5 +120,19 @@ func TestGapsInOneFileAreOneTask(t *testing.T) {
 	want := "A1-2(write)::A1-2 A1-1(write)::A1-1,A1-3 check-a1-2(check):A1-2:A1-2 check-a1-1(check):A1-1:A1-1,A1-3"
 	if s := strings.Join(got, " "); s != want {
 		t.Errorf("tasks = %s\nwant    %s", s, want)
+	}
+}
+
+// A correction that finds nothing wrong is no failed try. Anything else that is wrong with it still counts.
+func TestACorrectionMayChangeNothing(t *testing.T) {
+	idle := verify.VerifyReport{Checks: []verify.Check{{Name: verify.CheckNoChanges, Details: []string{"the worker stage changed no files"}}}}
+	allowNoChange(&idle)
+	if !idle.Pass || len(idle.Warnings) != 1 {
+		t.Errorf("a correction without a change: %+v", idle)
+	}
+	wrong := verify.VerifyReport{Checks: []verify.Check{{Name: verify.CheckNoChanges, Pass: true}, {Name: verify.CheckScope}}}
+	allowNoChange(&wrong)
+	if wrong.Pass {
+		t.Error("a correction that wrote another file passed")
 	}
 }
