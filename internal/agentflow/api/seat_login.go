@@ -32,6 +32,12 @@ func isFreebuffSeat(s store.Seat) bool {
 	return len(s.Command) > 0 && filepath.Base(s.Command[0]) == "freebuff"
 }
 
+// isGrokSeat says the seat runs the Grok program.
+func isGrokSeat(s store.Seat) bool { return false }
+
+// isTerminalSeat says the seat runs a program whose seats share a home.
+func isTerminalSeat(s store.Seat) bool { return isFreebuffSeat(s) || isGrokSeat(s) }
+
 // Login signs a Freebuff seat in. It runs the program's own login command in the seat's home
 // (its profile's home, shared with other seats of the same account, or its callsign) in a
 // terminal session of its own, and

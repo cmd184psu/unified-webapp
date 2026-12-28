@@ -91,6 +91,8 @@ type API struct {
 	restart      restartState
 	cluster      clusterState
 	copies       projectCopies
+	// grokCopiedRests records, per peer, the Grok homes whose rest this node copied from it.
+	grokCopiedRests map[string]map[string]bool
 	checks       guestJobs // for other nodes
 	steps        guestJobs // for other nodes
 	resultCursor [2]string
