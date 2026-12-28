@@ -30,7 +30,8 @@ const seatProcesses = `
   10  864 node /opt/homebrew/bin/freebuff
   11   10 /data/homes/home-1/.config/manicode/freebuff
   12   11 /bin/sh -c cat >/dev/null 2>&1 terminal-reset-watchdog
-  13   11 bash -c go test ./... && echo done
+  16   11 /data/homes/home-1/.config/manicode/freebuff --terminal-command-broker
+  13   16 bash -c go test ./... && echo done
   14   13 /bin/sh -c inner shell
   15   14 go test ./...
   20  864 node /opt/homebrew/bin/freebuff
@@ -50,7 +51,7 @@ func commandsUnderSeats(table []process, socket string) []process {
 
 func TestSeatCommandsAreTheOutermostShellsUnderSeatPrograms(t *testing.T) {
 	table := parseProcessTable(seatProcesses)
-	want := []process{{pid: 13, ppid: 11, command: "bash -c go test ./... && echo done"}}
+	want := []process{{pid: 13, ppid: 16, command: "bash -c go test ./... && echo done"}}
 	if got := commandsUnderSeats(table, "/data/termd.sock"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("seat commands = %+v, want %+v", got, want)
 	}
