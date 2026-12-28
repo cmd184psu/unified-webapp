@@ -28,6 +28,8 @@ type SeatManager struct {
 	Actor   string
 	// inUseTries are the restarts of seats that stood at "in use elsewhere" (freeInUse).
 	inUseTries map[string]inUseTry
+	// endedStarts are the last starts of seats whose program had ended (startEnded).
+	endedStarts map[string]time.Time
 
 	// SyncLanes registers the lanes of backends the manager creates, so a new
 	// seat is usable without a restart (UNIFIED-136). Nil skips it.
@@ -205,6 +207,8 @@ func (m *SeatManager) seatState(ctx context.Context, s store.Seat, mx mux.Multip
 			ms.State = "stopped"
 			ms.Status = ms.State
 			ms.NeedsAttention = false
+		} else if halt := endedHalt(ctx, mx, session); halt != "" {
+			ms.Halt, ms.State, ms.Status, ms.NeedsAttention = halt, "needs_attention", "needs_attention", true
 		} else {
 			ms.State = "running"
 			ms.Status = ms.State
@@ -1092,6 +1096,8 @@ func (m *SeatManager) Reconcile(ctx context.Context, args ...interface{}) error 
 		exists, _ := mx.Has(ctx, session)
 		if rest, rests := resting[s.Backend]; rests && exists {
 			m.freeInUse(ctx, s, rest, mx)
+		} else if exists {
+			m.startEnded(ctx, s, mx)
 		}
 		if !exists {
 			if m.Backoff > 0 {

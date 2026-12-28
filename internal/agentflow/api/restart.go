@@ -258,8 +258,15 @@ const SystemActorName = "system"
 // answered or none carried projects.
 func (a *API) ResumeAfterRestart(ctx context.Context) {
 	h, err := a.deps.Store.ServiceHold(ctx)
-	if err != nil || h.Active && !h.Restart {
-		return // the owner's hold survives the restart: what it paused stays paused until it is lifted
+	if err != nil {
+		return
+	}
+	if h.Active && !h.Restart {
+		// The owner's hold survives the restart: what it paused stays paused until it is lifted.
+		for _, slug := range h.Paused {
+			a.deps.Engine.Runs().KeepHeld(slug)
+		}
+		return
 	}
 	if h.Active {
 		if _, err := a.liftHoldNow(ctx, SystemActorName); err != nil {

@@ -250,7 +250,10 @@ func (e *Engine) askJudge(ctx context.Context, j *judgment, avoid string) error 
 	_, _, err = e.Submit(ctx, BackendLane(pk.Backend),
 		store.StageSpec{Effort: j.eff.ID, Role: "reviewer", Backend: pk.Backend, Model: pk.Model, PromptRef: judgeRefFor(j.task.Key, j.last.ID)},
 		StagePayload{Project: j.proj.Slug, Effort: j.eff.ID})
-	return err
+	if err != nil {
+		return err
+	}
+	return e.deps.Store.SetWaitingReason(ctx, j.task.ID, fmt.Sprintf("its tries failed (%d); the planner (%s) is working out another way", j.last.N, pk.Model))
 }
 
 // nobodysFault are the outcomes of a stage the model never got to answer: it is asked again, as often

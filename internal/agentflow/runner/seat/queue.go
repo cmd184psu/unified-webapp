@@ -545,6 +545,9 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			msg := fmt.Sprintf("seat: the task is %d KiB, over the %d KiB that the settings allow for a seat", len(prompt)>>10, a.longestTask(ctx)>>10)
 			return failed(runner.ErrContext, msg, errors.New(msg))
 		}
+		if dead, err := m.Dead(ctx, prof.TmuxSession); err == nil && dead {
+			return gaveUp("the program of seat %s has ended", prof.TmuxSession)
+		}
 		screen, err := m.Capture(ctx, prof.TmuxSession, 200)
 		if isJob(req) && (err != nil || strings.TrimSpace(screen) == "") {
 			return gaveUp("seat %s screen could not be read", prof.TmuxSession)
@@ -703,6 +706,13 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			notice(runner.SeatQuestion, fmt.Sprintf("The seat's session %q is not running; agentflow never starts it. Start it, and the seat is nudged.", st.Session))
 		case err == nil:
 			clearOwn("is not running")
+			if dead, derr := m.Dead(ctx, st.Session); derr == nil && dead {
+				a.keepBlockedScreen(ctx, m, req, st.Session)
+				board.Clear(stage)
+				st.Cancelled = true
+				_ = writeQueueState(req.StageDir, st)
+				return gaveUp("the program of seat %s has ended", st.Session)
+			}
 			screen, cerr := m.Capture(ctx, st.Session, 200)
 			if isJob(req) && (cerr != nil || strings.TrimSpace(screen) == "") {
 				return gaveUp("seat %s screen could not be read", prof.TmuxSession)

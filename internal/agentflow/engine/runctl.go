@@ -115,6 +115,16 @@ func (r *RunControl) State(project string) string {
 	return r.entry(project).state
 }
 
+// KeepHeld marks a project that the service hold paused, after AF started again under that hold. It is paused and
+// not stopped, so that lifting the hold starts it again, and a stop by a person still counts.
+func (r *RunControl) KeepHeld(project string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if en := r.entry(project); en.state == model.RunStopped {
+		en.state = model.RunPaused
+	}
+}
+
 // List returns every project with its run state, stopped ones included (PJ2).
 func (r *RunControl) List(ctx context.Context) ([]ProjectRun, error) {
 	ps, err := r.e.deps.Store.ListProjects(ctx)

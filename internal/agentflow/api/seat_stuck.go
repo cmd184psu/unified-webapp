@@ -15,6 +15,8 @@ func stuckWord(halt string) string {
 	switch {
 	case halt == "":
 		return ""
+	case strings.HasPrefix(halt, programEnded):
+		return "Its" + strings.TrimPrefix(halt, "its")
 	case strings.Contains(low, "elsewhere"), strings.Contains(low, "take over"):
 		return "Its account is in use elsewhere"
 	case strings.Contains(low, "login"):
