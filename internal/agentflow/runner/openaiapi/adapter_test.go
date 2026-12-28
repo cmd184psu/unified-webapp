@@ -640,6 +640,99 @@ func TestReasoningContentIsSentBackWithTheAssistantMessage(t *testing.T) {
 	}
 }
 
+func reasoningToolCall(id, name, args, reasoning string) reply {
+	b, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"index": 0, "finish_reason": "tool_calls",
+		"message": map[string]any{"role": "assistant", "content": nil, "reasoning_content": reasoning, "tool_calls": []any{map[string]any{
+			"id": id, "type": "function", "function": map[string]any{"name": name, "arguments": args}}}}}},
+		"usage": map[string]any{"prompt_tokens": 20, "completion_tokens": 7, "total_tokens": 27}})
+	return reply{200, string(b)}
+}
+
+// Once reasoning occurred, an earlier assistant message with empty reasoning
+// must still carry reasoning_content, as an empty string.
+func TestReasoningContentEmptyIsSentBackWhenModelReasoned(t *testing.T) {
+	f := newFixture(t,
+		reasoningToolCall("c1", "list", `{"path":"."}`, "I should list first."),
+		reasoningToolCall("c2", "list", `{"path":"."}`, ""),
+		text("done", "stop"))
+	if _, err := f.a.Run(context.Background(), f.req("reviewer", "p")); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.s.reqs) != 3 {
+		t.Fatalf("model calls = %d, want 3", len(f.s.reqs))
+	}
+	var assistants []map[string]any
+	for _, m := range f.s.reqs[2]["messages"].([]any) {
+		mm := m.(map[string]any)
+		if mm["role"] == "assistant" {
+			assistants = append(assistants, mm)
+		}
+	}
+	if len(assistants) != 2 {
+		t.Fatalf("assistant messages in the later request = %d, want 2", len(assistants))
+	}
+	if got := assistants[0]["reasoning_content"]; got != "I should list first." {
+		t.Errorf("first assistant reasoning_content = %v, want %q", got, "I should list first.")
+	}
+	got, ok := assistants[1]["reasoning_content"]
+	if !ok {
+		t.Error("second assistant message has no reasoning_content field; an empty one must be sent back after reasoning occurred")
+	} else if got != "" {
+		t.Errorf("second assistant reasoning_content = %v, want empty string", got)
+	}
+}
+
+// A model that never reasoned gets no reasoning_content field in any message.
+func TestNoReasoningContentWhenModelNeverReasoned(t *testing.T) {
+	f := newFixture(t, toolCall("c1", "list", `{"path":"."}`), text("done", "stop"))
+	if _, err := f.a.Run(context.Background(), f.req("reviewer", "p")); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.s.reqs) != 2 {
+		t.Fatalf("model calls = %d, want 2", len(f.s.reqs))
+	}
+	for i, req := range f.s.reqs {
+		for j, m := range req["messages"].([]any) {
+			mm := m.(map[string]any)
+			if v, ok := mm["reasoning_content"]; ok {
+				t.Errorf("request %d message %d (%v) carries reasoning_content %v, want none", i, j, mm["role"], v)
+			}
+		}
+	}
+}
+
+// When the model reasoned, user, system and tool messages still never carry reasoning_content.
+func TestReasoningContentAbsentOnNonAssistantMessages(t *testing.T) {
+	f := newFixture(t,
+		reasoningToolCall("c1", "list", `{"path":"."}`, "thinking..."),
+		text("done", "stop"))
+	if _, err := f.a.Run(context.Background(), f.req("reviewer", "p")); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.s.reqs) != 2 {
+		t.Fatalf("model calls = %d, want 2", len(f.s.reqs))
+	}
+	roles := map[string]bool{}
+	for i, req := range f.s.reqs {
+		for _, m := range req["messages"].([]any) {
+			mm := m.(map[string]any)
+			role, _ := mm["role"].(string)
+			roles[role] = true
+			if role == "assistant" {
+				continue
+			}
+			if v, ok := mm["reasoning_content"]; ok {
+				t.Errorf("request %d %s message carries reasoning_content %v, want none", i, role, v)
+			}
+		}
+	}
+	for _, want := range []string{"system", "user", "tool"} {
+		if !roles[want] {
+			t.Errorf("no %s message was checked", want)
+		}
+	}
+}
+
 // An ollama host is called at <host>/v1 and needs no key.
 func TestOllamaBackendUsesTheV1EndpointWithoutAKey(t *testing.T) {
 	f := newFixture(t, text("ok", "stop"))
