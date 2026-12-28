@@ -19,6 +19,8 @@ type ComputerView struct {
 	BiggestCommand *CommandMemory `json:"biggest_command"`
 	// MemoryPerCommandGB is the memory limit for one command a stage starts.
 	MemoryPerCommandGB int `json:"memory_per_command_gb"`
+	// MemoryPerCommandError says why that limit could not be read from the config file, "" when it could.
+	MemoryPerCommandError string `json:"memory_per_command_error,omitempty"`
 }
 
 // CommandMemory is a watched command and how much memory it uses.
@@ -51,7 +53,7 @@ func (a *API) getComputer(w http.ResponseWriter, r *http.Request) {
 		view.Limits = append(view.Limits, ComputerLimit{Tunable: limit, Value: set.Tuned(limit.Key)})
 	}
 	view.BiggestCommand = a.biggestTrackedCommand()
-	view.MemoryPerCommandGB = a.memoryPerCommandGB()
+	view.MemoryPerCommandGB, view.MemoryPerCommandError = readMemoryPerCommand(a.deps.ConfigPath)
 	writeJSON(w, http.StatusOK, view)
 }
 
@@ -71,11 +73,17 @@ func (a *API) biggestTrackedCommand() *CommandMemory {
 
 // memoryPerCommandGB reads the per-command memory limit from the platform config, defaulting to 6.
 func (a *API) memoryPerCommandGB() int {
-	cfg, err := config.Load(a.deps.ConfigPath)
+	gb, _ := readMemoryPerCommand(a.deps.ConfigPath)
+	return gb
+}
+
+// readMemoryPerCommand reads the per-command memory limit, defaulting to 6, and says why the config file could not be read.
+func readMemoryPerCommand(path string) (int, string) {
+	cfg, err := config.Load(path)
 	if err != nil {
-		return config.DefaultConfig().Agentflow.MemoryPerCommandGB
+		return config.DefaultConfig().Agentflow.MemoryPerCommandGB, err.Error()
 	}
-	return cfg.Agentflow.MemoryPerCommandGB
+	return cfg.Agentflow.MemoryPerCommandGB, ""
 }
 
 func (a *API) putComputer(w http.ResponseWriter, r *http.Request) {

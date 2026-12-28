@@ -395,6 +395,8 @@ export interface ComputerView {
   biggest_command?: { memory: number; kind: string; project: string; task: string; role: string; command: string } | null;
   /** The memory limit for one command a stage starts, in GB. */
   memory_per_command_gb?: number;
+  /** Why that limit could not be read from the config file, empty when it could. */
+  memory_per_command_error?: string;
 }
 
 /** MemoryLimitNotice is one report of a command that went over the limit. Amount and limit are bytes and time is Unix ms. */
