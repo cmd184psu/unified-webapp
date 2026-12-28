@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -33,6 +34,9 @@ func TestTwoFilesThatNeedEachOtherAreBuiltOnOneBranch(t *testing.T) {
 	c.review(reviewPass)
 	c.run()
 	c.waitComplete()
+	if calls := c.fake.CallsFor("reviewer"); len(calls) != 1 || !strings.Contains(calls[0].Prompt, "It added these files, which the FILES section holds: a.txt, b.txt, group_test.txt") {
+		t.Errorf("%d reviews, and the reviewer has to see the change in both files", len(calls))
+	}
 	if got := c.stagesOf("T1"); !slices.Equal(got, []string{"worker pass", "verify pass", "merge pass"}) {
 		t.Errorf("T1 went through %v", got)
 	}
@@ -79,5 +83,26 @@ func TestAFileIsReadBeforeItGoesOnTheBranch(t *testing.T) {
 	}
 	if text, _ := os.ReadFile(filepath.Join(dir, "good.go")); string(text) != "package a\n\nvar x = 1\n" {
 		t.Errorf("not formatted: %q", text)
+	}
+}
+
+// A writer that needs a change in another file does not wait for it: the request goes to that file's own task.
+func TestARequestGoesToTheTaskOfThatFile(t *testing.T) {
+	c := newGroupRun(t, pairDefs())
+	w := writers{"T1": {"a.txt": "done\n", "group_test.txt": "both\n"}, "T2": {"b.txt": "wrong\n"}, "T1-F1": {"b.txt": "done\n"}}
+	asks := strings.Replace(workerOK, `"learnings"`, `"blocked":"b.txt lacks a name","needs_files":[{"path":"b.txt","reason":"it must say done"}],"learnings"`, 1)
+	asked := false
+	for i := 0; i < 4; i++ {
+		c.fake.Script("worker", runner.Step{Reply: workerOK, Edit: w.write, Match: func(r runner.Request) bool { return asked || filepath.Base(r.Workdir) != "T1" }})
+	}
+	c.fake.Script("worker", runner.Step{Reply: asks, Edit: func(runner.Request) error { asked = true; return nil }, Match: func(r runner.Request) bool { return !asked && filepath.Base(r.Workdir) == "T1" }})
+	c.review(reviewPass)
+	c.run()
+	c.waitComplete()
+	if got := c.task("T1").DependsOn; len(got) != 0 {
+		t.Errorf("the asker waits for %v", got)
+	}
+	if text := gitT(t, c.repo, "show", "af/effort-"+strconv.FormatInt(c.effort, 10)+":b.txt"); text != "done" {
+		t.Errorf("b.txt = %q", text)
 	}
 }

@@ -67,6 +67,12 @@ func (e *Engine) retryClean(ctx context.Context, task int64) error {
 	if t.ClosesCluster() { // its copy holds the finished parts of the group: there is nothing to start over
 		return s.ClearNeedsRepair(ctx, task)
 	}
+	if t.WritesOnBranch() {
+		if err := e.freshCopy(ctx, proj, ef.ID, t); err != nil {
+			return e.needsRepair(ctx, task, "the task's copy could not be made again: "+err.Error())
+		}
+		return s.ClearNeedsRepair(ctx, task)
+	}
 	name, tname := effortName(ef.ID), taskName(t)
 	from, err := e.joinPlace(ctx, proj, ef.ID, t)
 	if err != nil {

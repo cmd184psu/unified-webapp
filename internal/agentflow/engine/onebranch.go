@@ -17,6 +17,9 @@ import (
 // finished file goes straight onto the effort's branch. The tests and the review run on that branch, for a group of
 // files at a time.
 
+// checkedCommit is the line of a report that says which commit of the branch was checked (C24).
+const checkedCommit = "checked_commit"
+
 // onOneBranch says whether the task belongs to a build with one branch.
 func onOneBranch(t model.Task) bool { return t.WritesOnBranch() || t.ChecksOnBranch() }
 
@@ -61,43 +64,44 @@ func (e *Engine) putOnBranch(ctx context.Context, c *chain) (StageResult, error)
 	return mergeResult(OutcomePass, "on the branch as "+commit, mergeReport{Kind: "merged", Commit: commit})
 }
 
-// moveToNewest brings a check's copy to the newest state of the branch, with the generated pages made again. It
-// returns a result only when the pages cannot be built.
-func (e *Engine) moveToNewest(ctx context.Context, c *chain) (*StageResult, error) {
+// moveToNewest brings a check's copy to the newest commit of the branch, with the generated pages made again, and says
+// which one that is. It returns a result only when the pages cannot be built.
+func (e *Engine) moveToNewest(ctx context.Context, c *chain) (string, *StageResult, error) {
 	e.branchMu.Lock()
 	defer e.branchMu.Unlock()
 	branch, dir, err := e.ensureIntegration(ctx, c.proj, c.eff.ID)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	g := e.deps.Git
 	tip, err := g.HeadOfBranch(ctx, c.proj.RepoPath, branch)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	newest, err := e.rebuildPages(ctx, c.proj.RepoPath, dir, c.eff.BaseCommit, tip, c.trailers())
 	var failed *buildFailed
 	if errors.As(err, &failed) {
 		if err := g.ResetIntegration(ctx, c.proj.RepoPath, dir, branch, tip); err != nil {
-			return nil, err
+			return "", nil, err
 		}
 		rep := verify.VerifyReport{Checks: []verify.Check{{Name: "pages", Details: []string{failed.output}}}}
 		res, err := e.reportResult(ctx, c.payload(""), rep, false, sandbox.UnconfinedResult{})
-		return &res, err
+		return "", &res, err
 	}
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	return nil, g.MoveCopy(ctx, c.proj.RepoPath, c.att.Worktree, newest)
+	return newest, nil, g.MoveCopy(ctx, c.proj.RepoPath, c.att.Worktree, newest)
 }
 
 // checkGroup runs the project's checks for a group on the newest state of the branch.
 func (e *Engine) checkGroup(ctx context.Context, c *chain, st model.Stage, p StagePayload, set store.Settings) (StageResult, error) {
-	if res, err := e.moveToNewest(ctx, c); err != nil || res != nil {
-		if res == nil {
-			res = &StageResult{}
-		}
-		return *res, err
+	commit, res, err := e.moveToNewest(ctx, c)
+	if err != nil {
+		return StageResult{}, err
+	}
+	if res != nil {
+		return *res, nil
 	}
 	if err := e.recordTree(ctx, p.Project, st); err != nil {
 		return StageResult{}, err
@@ -106,7 +110,7 @@ func (e *Engine) checkGroup(ctx context.Context, c *chain, st model.Stage, p Sta
 	if err != nil {
 		return StageResult{}, err
 	}
-	rep := verify.VerifyReport{Pass: true, Warnings: []string{}, NewFailures: []string{}, BaselineFailures: []string{}}
+	rep := verify.VerifyReport{Checks: []verify.Check{{Name: checkedCommit, Pass: true, Details: []string{commit}}}, Pass: true, Warnings: []string{}, NewFailures: []string{}, BaselineFailures: []string{}}
 	tools := model.MergeToolchains(c.proj.Toolchains, model.TaskToolchains(c.task.TaskDef))
 	home := filepath.Join(e.StageDir(st.ID), "home")
 	if _, err := e.feedback(ctx, c, &rep, c.att.Worktree, admin, home, st.ID, set, c.touchedFiles(), tools, model.HasToolchain(c.task.TaskDef, model.ToolchainDotnet)); err != nil {
@@ -262,4 +266,36 @@ func keysOf(defs []model.TaskDef) []string {
 		out[i] = d.Key
 	}
 	return out
+}
+
+// groupChange shows the reviewer of a group what the build changed in the group's files, from its beginning.
+func (e *Engine) groupChange(ctx context.Context, proj store.Project, p *taskPrompt) string {
+	effort, err := e.deps.Store.QueueEffort(ctx, p.task.Queue)
+	if err != nil {
+		return ""
+	}
+	ef, err := e.deps.Store.GetEffort(ctx, effort)
+	if err != nil {
+		return ""
+	}
+	at, err := e.deps.Git.Head(ctx, p.att.Worktree)
+	if err != nil {
+		return ""
+	}
+	diff, err := e.deps.Git.DiffOfFiles(ctx, proj.RepoPath, ef.BaseCommit, at.Commit, p.task.FilesTouched)
+	if err != nil {
+		return ""
+	}
+	return changeSection(diff, ef.BaseCommit, p.task.FilesTouched)
+}
+
+// freshCopy throws a task's private copy away and makes a new one from the newest state of the branch.
+func (e *Engine) freshCopy(ctx context.Context, proj store.Project, effort int64, t model.Task) error {
+	g, name := e.deps.Git, effortName(effort)
+	if old, err := g.ReuseCopy(ctx, proj.RepoPath, proj.Slug, name, taskName(t)); err == nil {
+		if err := g.RemoveWorktree(ctx, proj.RepoPath, old.Path); err != nil {
+			return err
+		}
+	}
+	return e.prepareCopy(ctx, proj, effort, t)
 }

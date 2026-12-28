@@ -51,6 +51,9 @@ func (e *Engine) changesForReview(ctx context.Context, p *taskPrompt) string {
 	if err != nil {
 		return ""
 	}
+	if p.task.ChecksOnBranch() {
+		return e.groupChange(ctx, proj, p)
+	}
 	diff, err := e.taskDiff(ctx, proj, p.att, 0)
 	if err != nil {
 		return ""

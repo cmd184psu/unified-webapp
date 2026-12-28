@@ -120,3 +120,12 @@ func (s *Service) putFile(ctx context.Context, dir, from, file string) error {
 	_, err := s.run(ctx, dir, "rm", "--quiet", "--ignore-unmatch", "--", ":(literal)"+file)
 	return err
 }
+
+// DiffOfFiles is what changed in the named files between two commits.
+func (s *Service) DiffOfFiles(ctx context.Context, repo, from, to string, files []string) (string, error) {
+	args := []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", from, to, "--"}
+	for _, f := range files {
+		args = append(args, ":(literal)"+f)
+	}
+	return s.run(ctx, repo, args...)
+}

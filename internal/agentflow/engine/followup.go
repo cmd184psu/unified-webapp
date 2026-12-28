@@ -42,6 +42,12 @@ func (e *Engine) followUp(ctx context.Context, c *chain, f Failure) (bool, error
 	if why := e.offLimits(ctx, c.eff.ID, files); why != "" {
 		return false, e.deps.Store.AppendProgress(ctx, c.task.ID, c.att.ID, why+" Finish the task without it.")
 	}
+	if c.task.WritesOnBranch() {
+		if err := e.passOn(ctx, c, files); err != nil {
+			return false, err
+		}
+		return true, e.finishAttempt(ctx, c, model.OutcomeAbandoned)
+	}
 	asker, err := e.waitingWriter(ctx, c, files)
 	if err != nil {
 		return false, err

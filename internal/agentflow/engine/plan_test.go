@@ -39,8 +39,8 @@ func TestPlanThatPassesReviewStartsAtOnce(t *testing.T) {
 	waitFor(t, "the run to start", func() bool { return f.eng.Runs().State(f.slug) == model.RunRunning })
 
 	q, err := f.st.GetQueue(context.Background(), f.effort)
-	if err != nil || q.Status != model.QueueApproved || len(q.Tasks) != 1 {
-		t.Fatalf("queue = %+v (%v), want one approved task", q, err)
+	if err != nil || q.Status != model.QueueApproved || len(q.Tasks) != 2 || !q.Tasks[1].ChecksOnBranch() {
+		t.Fatalf("queue = %+v (%v), want one approved task and its check", q, err)
 	}
 	if got := strings.Join(q.Tasks[0].Acceptance, "|"); got != "R1: a.txt exists (no test can show this: it is plain text)" {
 		t.Errorf("acceptance = %q", got)
