@@ -54,7 +54,13 @@ type FeedbackConfig struct {
 	Timeout          time.Duration
 	// Room, when set, is waited for before the commands start.
 	Room Room
+	// Track, when set, is called with a started command's process-group id and argv. The func it returns is called
+	// when the command ends. It lets the engine watch the command's memory (1.1).
+	Track TrackFunc
 }
+
+// TrackFunc registers one started feedback command for the memory watch. The returned func unregisters it.
+type TrackFunc func(pid int, argv Argv) (untrack func())
 
 // Room limits how many checks run at once on a computer. Enter waits for a place; the context it returns ends when
 // the check has to give its place back, and then it is repeated.
@@ -96,10 +102,17 @@ func RunFeedback(ctx context.Context, cfg FeedbackConfig, cmds []Argv) ([]Comman
 			return nil, err
 		}
 		results, err := runFeedback(inRoom, cfg, cmds)
-		hadToLeave := inRoom.Err() != nil && ctx.Err() == nil
+		cause := context.Cause(inRoom)
+		hadToLeave := cause != nil && ctx.Err() == nil
 		cfg.Room.Leave()
 		if !hadToLeave || err == nil {
 			return results, err
+		}
+		// A plain cancellation of the room context means the check only gave
+		// its place back and runs again. A cause is a stop, so its message must
+		// reach the caller and the check must not repeat.
+		if !errors.Is(cause, context.Canceled) {
+			return nil, cause
 		}
 	}
 }
@@ -125,15 +138,15 @@ func runFeedback(ctx context.Context, cfg FeedbackConfig, cmds []Argv) ([]Comman
 		}
 		go func() {
 			defer wg.Done()
-			results[i], errs[i] = runOne(ctx, spec, argv, timeout, cfg.WritableWorktree)
+			results[i], errs[i] = runOne(ctx, spec, argv, timeout, cfg.WritableWorktree, cfg.Track)
 			if errs[i] == nil {
 				results[i].Failures = fingerprint(results[i], module)
 			}
 		}()
 	}
 	wg.Wait()
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	if ctx.Err() != nil {
+		return nil, context.Cause(ctx)
 	}
 	for i, err := range errs {
 		if err != nil {
@@ -148,9 +161,9 @@ func runFeedback(ctx context.Context, cfg FeedbackConfig, cmds []Argv) ([]Comman
 			if !result.Failed() {
 				continue
 			}
-			probe, err := runOne(ctx, cfg.Spec, Argv{"/usr/bin/true"}, min(timeout, 5*time.Second), cfg.WritableWorktree)
+			probe, err := runOne(ctx, cfg.Spec, Argv{"/usr/bin/true"}, min(timeout, 5*time.Second), cfg.WritableWorktree, nil)
 			if ctx.Err() != nil {
-				return nil, ctx.Err()
+				return nil, context.Cause(ctx)
 			}
 			if err != nil {
 				return nil, fmt.Errorf("verify: host sandbox readiness: %w", err)
@@ -164,7 +177,7 @@ func runFeedback(ctx context.Context, cfg FeedbackConfig, cmds []Argv) ([]Comman
 	return results, nil
 }
 
-func runOne(ctx context.Context, spec sandbox.Spec, argv Argv, timeout time.Duration, writable bool) (CommandResult, error) {
+func runOne(ctx context.Context, spec sandbox.Spec, argv Argv, timeout time.Duration, writable bool, track TrackFunc) (CommandResult, error) {
 	res := CommandResult{Argv: argv}
 	if len(argv) == 0 {
 		return res, errors.New("empty command")
@@ -179,7 +192,13 @@ func runOne(ctx context.Context, spec sandbox.Spec, argv Argv, timeout time.Dura
 	}
 	out := &limitedBuffer{max: maxOutputBytes}
 	cmd.Stdout, cmd.Stderr = out, out
-	err = cmd.Run()
+	if err := cmd.Start(); err != nil {
+		return res, err
+	}
+	if track != nil {
+		defer track(cmd.Process.Pid, argv)()
+	}
+	err = cmd.Wait()
 	sandbox.EndLeftovers(cmd)
 	res.Output, res.Truncated = out.String(), out.truncated
 	var exit *exec.ExitError

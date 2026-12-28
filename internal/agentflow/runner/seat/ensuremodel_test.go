@@ -368,6 +368,32 @@ func TestEnsureModelClosesTheMenuWhenGivenUp(t *testing.T) {
 	}
 }
 
+// model-menu text in the scrollback above the program region is not an open menu; a menu in
+// the program region is.
+func TestModelMenuIgnoresScrollback(t *testing.T) {
+	prof := Freebuff()
+	scrollback := append(programTestFiller(3), "choose model")
+	scrollback = append(scrollback, programTestFiller(20)...)
+	old := programTestScreen(scrollback, []string{"Enter a coding task"})
+	if modelMenuOpen(prof, old) {
+		t.Fatalf("modelMenuOpen found the menu in scrollback: %q", old)
+	}
+	open := programTestScreen(scrollback, []string{
+		" choose model ",
+		" │ › DeepSeek V4.1 Flash Efficient │",
+		" ↑↓ choose model · Enter select · Esc cancel",
+		"Enter a coding task",
+	})
+	if !modelMenuOpen(prof, open) {
+		t.Fatalf("modelMenuOpen missed the open menu: %q", open)
+	}
+	// A working screen has no program region, so a menu text there is not an open menu.
+	working := programTestScreen(scrollback, []string{"choose model", "working..."})
+	if modelMenuOpen(prof, working) {
+		t.Fatalf("modelMenuOpen found a menu on a working screen: %q", working)
+	}
+}
+
 // A seat found with its menu open has it closed before the reset command is typed.
 func TestClaimSeatClosesAnOpenMenuFirst(t *testing.T) {
 	ctx := context.Background()

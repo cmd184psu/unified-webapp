@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
@@ -184,6 +185,55 @@ func TestSeatsManagedAPILoginNeeded(t *testing.T) {
 		t.Fatalf("get not flagged: %+v", got)
 	}
 	_ = fake
+}
+
+// A halt word in scrollback, or a halt word on a working screen, is not the program's own
+// message and must not set NeedsAttention. seatState uses seat.Halted, which checks only the
+// program region at the bottom of the screen.
+func TestSeatsManagedNeedsAttentionIgnoresScrollback(t *testing.T) {
+	tests := []struct {
+		name   string
+		screen string
+	}{
+		{
+			name:   "halt word only in scrollback",
+			screen: "Press ENTER to login\n" + strings.Repeat("older line\n", 14) + "Enter a coding task\n",
+		},
+		{
+			name:   "halt word on a working screen",
+			screen: "Press ENTER to login\nworking...\n",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, m := newManagedSeatAPI(t)
+			screenFile := filepath.Join(t.TempDir(), "screen.txt")
+			if err := os.WriteFile(screenFile, []byte(tc.screen), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			seat := store.Seat{
+				Callsign:     "cs",
+				Provider:     "p",
+				Command:      []string{"/bin/sh", "-c", `cat "$1"; sleep 30`, "sh", screenFile},
+				Workdir:      t.TempDir(),
+				Backend:      "b",
+				Profile:      "freebuff",
+				Session:      "sess",
+				DesiredState: "running",
+			}
+			code, raw := managedRequest(t, m, "POST", "/api/seats/managed", seat)
+			if code != http.StatusCreated {
+				t.Fatalf("create = %d %s", code, raw)
+			}
+			var ms ManagedSeat
+			if err := json.Unmarshal(raw, &ms); err != nil {
+				t.Fatal(err)
+			}
+			if ms.NeedsAttention || ms.State == "needs_attention" {
+				t.Fatalf("halt detected outside the program region: %+v", ms)
+			}
+		})
+	}
 }
 
 // The seats page starts a Freebuff login from a button: POST .../login hands back the URL, and

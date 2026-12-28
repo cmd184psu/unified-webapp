@@ -64,6 +64,14 @@ while read -r line; do
     *) continue ;;
     esac
   fi
+  if [ "$QSEAT_MODE" = asks ]; then
+    # asks: it reads the task, asks whether to do it, and does it when it is told to go on.
+    case "$line" in
+    "Yes, go on"*) line="do this task: again" ;;
+    "/new") continue ;;
+    *) echo "You only asked me to look. Tell me if you want me to run the task."; echo "owner seat idle"; continue ;;
+    esac
+  fi
   case "$QSEAT_MODE" in deaf|halt) continue ;; esac
   case "$QSEAT_MODE" in
   badresult)

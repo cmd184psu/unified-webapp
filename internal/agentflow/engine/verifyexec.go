@@ -393,7 +393,8 @@ func (e *Engine) feedback(ctx context.Context, c *chain, rep *verify.VerifyRepor
 	// A container has its own loopback whatever its network mode, so LoopbackNet
 	// (a host-sandbox rule) applies only outside docker.
 	spec.LoopbackNet = loopback && spec.Docker == nil
-	cfg := verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable, Room: e.room.place(c.proj.Slug, checkName(c.task))}
+	place := e.room.place(c.proj.Slug, checkName(c.task))
+	cfg := verify.FeedbackConfig{Spec: spec, Timeout: set.VerifyTimeout, WritableWorktree: writable, Room: place, Track: e.checkTracker(c, place)}
 	if err := e.checkFeedbackInputs(ctx, cfg, c.proj); err != nil {
 		return nil, err
 	}
@@ -416,6 +417,19 @@ func (e *Engine) feedback(ctx context.Context, c *chain, rep *verify.VerifyRepor
 		}
 	}
 	return results, e.compareResults(ctx, c, rep, results, base, touched)
+}
+
+// checkTracker watches each command of a check for memory use. A command over the per-command limit ends with the
+// room's cause, so the check fails with that message and is not run again (1.1, 2.2).
+func (e *Engine) checkTracker(c *chain, place *checkPlace) verify.TrackFunc {
+	return func(pid int, argv verify.Argv) func() {
+		e.TrackCommand(TrackedCommand{
+			PID: pid, Kind: "check", Project: c.proj.Slug, Build: c.eff.Title, Task: c.task.Key, Role: "check",
+			Command: argv.String(), Started: e.deps.Clock(), Place: place,
+			Cancel: context.CancelCauseFunc(place.stopCheck),
+		})
+		return func() { e.UntrackCommand(pid) }
+	}
 }
 
 // reviewEvidence is the section of the reviewer's prompt that carries the

@@ -32,6 +32,8 @@ export interface WorkCard {
   finished?: number;
   /** The other node that builds it. */
   node?: string;
+  /** The command that went over the memory limit on this card's build, when one did. */
+  memory_notice?: MemoryLimitNotice | null;
 }
 
 /** WorkElsewhere is the work of its own that another node has under way. */
@@ -216,6 +218,12 @@ export interface HomeSeat {
 
 export type HomeState = 'ready' | 'off' | 'signed_out' | 'resting' | 'leaving' | 'away';
 
+/** HomeUsedUp is a model that a home used up, and when it is asked again. */
+export interface HomeUsedUp {
+  model: string;
+  until: number;
+}
+
 /** Home is one account with the seats that share it. */
 export interface Home {
   name: string;
@@ -226,6 +234,8 @@ export interface Home {
   /** For a home that is away: what it can do there, as far as that node has said. */
   there?: HomeState;
   until?: number;
+  /** The models it used up, and when each is asked again. */
+  used_up?: HomeUsedUp[];
   strikes?: number;
   /** Its seats work on the fast form of their model, not on the one that costs less. */
   fast?: boolean;
@@ -389,6 +399,24 @@ export interface ComputerView {
   limits: ComputerLimit[];
   /** Which limit keeps AF from starting something now, empty when none does. */
   busy: string;
+  /** The watched command that uses the most memory now, null when there is none. Memory is in bytes. */
+  biggest_command?: { memory: number; kind: string; project: string; task: string; role: string; command: string } | null;
+  /** The memory limit for one command a stage starts, in GB. */
+  memory_per_command_gb?: number;
+  /** Why that limit could not be read from the config file, empty when it could. */
+  memory_per_command_error?: string;
+}
+
+/** MemoryLimitNotice is one report of a command that went over the limit. Amount and limit are bytes and time is Unix ms. */
+export interface MemoryLimitNotice {
+  time: number;
+  amount: number;
+  limit: number;
+  project: string;
+  build: string;
+  task: string;
+  role: string;
+  command: string;
 }
 
 export type ProviderProgram = 'grok' | 'codex' | 'opencode';
@@ -404,6 +432,10 @@ export interface ProviderLogin {
 export const workApi = {
   computer(): Promise<ComputerView> {
     return apiFetch('/api/computer', { quiet: true });
+  },
+  /** saveComputerMemoryLimit stores the memory limit for one command, in GB. */
+  saveComputerMemoryLimit(gb: number): Promise<void> {
+    return apiFetch('/api/computer', { method: 'PUT', body: { memory_per_command_gb: gb }, quiet: true });
   },
   /** firstView is the view of the build screen that the settings name. */
   async firstView(): Promise<string> {
@@ -459,6 +491,10 @@ export const workApi = {
   },
   setFast(name: string, fast: boolean): Promise<HomesView> {
     return apiFetch(`/api/homes/${encodeURIComponent(name)}`, { method: 'PUT', body: { fast } });
+  },
+  /** clearUsedUp puts a used-up model of a home back to work at once (R8). */
+  clearUsedUp(name: string, model: string): Promise<HomesView> {
+    return apiFetch(`/api/homes/${encodeURIComponent(name)}/used-up/clear`, { method: 'POST', body: { model } });
   },
   /** signIn starts a sign-in on a seat of the home, or with poll asks how the one that is going stands. */
   signIn(seat: string, poll: boolean): Promise<SignIn> {

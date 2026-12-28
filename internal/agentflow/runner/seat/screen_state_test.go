@@ -58,3 +58,40 @@ func TestScreenStateFixtures(t *testing.T) {
 		t.Errorf("fixture count: got %d, want %d", len(entries), len(expected))
 	}
 }
+
+// ProgramState reads ScreenTexts from the program region only: refused words in agent output on a
+// working screen or in scrollback do not make the seat refused; the real refusal box at an idle
+// screen does.
+func TestProgramStateOnlyReadsProgramRegion(t *testing.T) {
+	prof := Freebuff()
+
+	// The words are only in agent output above the working sign: not refused, and the program
+	// region is empty, so the state is Unknown.
+	working := programTestScreen(append([]string{"the agent cannot do that", "the request was refused"}, programTestFiller(20)...),
+		[]string{"working...", "Enter a coding task"})
+	if got := ProgramState(prof, working); got != ScreenStateUnknown {
+		t.Errorf("working screen with refused words in output: got %s, want %s", got, ScreenStateUnknown)
+	}
+
+	// The words are only in scrollback above the idle prompt: not refused, the seat is idle.
+	scrollback := append([]string{"the agent cannot do that", "the request was refused"}, programTestFiller(20)...)
+	idleWithWords := programTestScreen(scrollback, []string{"Enter a coding task"})
+	if got := ProgramState(prof, idleWithWords); got != ScreenStateIdle {
+		t.Errorf("idle screen with refused words in scrollback: got %s, want %s", got, ScreenStateIdle)
+	}
+
+	// The real refusal box at an idle screen: refused.
+	realRefused := programTestScreen(programTestFiller(20), []string{
+		"Freebuff did not send this message.",
+		"Strike count: 1",
+		"Enter a coding task",
+	})
+	if got := ProgramState(prof, realRefused); got != ScreenStateRefused {
+		t.Errorf("real refusal box at an idle screen: got %s, want %s", got, ScreenStateRefused)
+	}
+
+	// No program region at all: Unknown.
+	if got := ProgramState(prof, ""); got != ScreenStateUnknown {
+		t.Errorf("empty screen: got %s, want %s", got, ScreenStateUnknown)
+	}
+}
