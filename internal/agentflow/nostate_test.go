@@ -55,6 +55,8 @@ var stateWriters = map[string]string{
 	// AF-9/AF-11 seats outlive the process; the next one adopts the stage from these files.
 	"runner/botchatseat/botchatseat.go:writeState": "botchat-seat.json in the stage dir: the stage's BotChat task and read cursor",
 	"runner/seat/seat.go:writeState":               "seat.json in the stage dir: the stage's terminal session",
+	"runner/seat/seat.go:writeSeatShell":           "seat-shell.sh in the stage home: the wrapper that reports the commands a seat runs",
+	"runner/seat/seat.go:cancel":                   "<stage home>/seat-cmds/<pid>.stopped: why a command of a seat was stopped, printed to the seat",
 	"runner/seat/seat.go:writeTask":                "TASK.md in the stage home: the prompt the seat reads",
 	"runner/seat/seat.go:installConfig":            "the seat program's login copied into the stage home (0600, removed when the stage ends)",
 	"runner/seat/seat.go:wait":                     "QUESTION.open and seat-screen.txt in the stage dir: the open question, the seat's last screen",

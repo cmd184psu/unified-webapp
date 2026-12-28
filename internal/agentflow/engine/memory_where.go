@@ -19,16 +19,18 @@ type memoryWhere struct {
 	task  int64
 }
 
-// memoryTask finds the task c runs for. A command that names its build is looked for only there; otherwise the
-// project's running builds are searched.
+// memoryTask finds the task c runs for. A command that names its build is looked for only there. Otherwise a
+// running build is preferred, because task keys repeat from one build to the next.
 func (e *Engine) memoryTask(c TrackedCommand) (memoryWhere, bool) {
 	ctx := context.Background()
 	efforts, err := e.deps.Store.ListEfforts(ctx, c.Project)
 	if err != nil {
 		return memoryWhere{}, false
 	}
+	var where memoryWhere
+	found := false
 	for _, ef := range efforts {
-		if c.Build == "" && ef.Status != model.EffortRunning || c.Build != "" && ef.Title != c.Build {
+		if c.Build != "" && ef.Title != c.Build {
 			continue
 		}
 		tasks, err := e.deps.Store.ListTasks(ctx, ef.ID)
@@ -36,11 +38,11 @@ func (e *Engine) memoryTask(c TrackedCommand) (memoryWhere, bool) {
 			continue
 		}
 		i := slices.IndexFunc(tasks, hasKey(c.Task).match)
-		if i >= 0 {
-			return memoryWhere{build: ef.Title, task: tasks[i].ID}, true
+		if i >= 0 && (!found || ef.Status == model.EffortRunning) {
+			where, found = memoryWhere{build: ef.Title, task: tasks[i].ID}, true
 		}
 	}
-	return memoryWhere{}, false
+	return where, found
 }
 
 // hasKey matches the task with one key.
