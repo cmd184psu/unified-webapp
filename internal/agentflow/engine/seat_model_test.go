@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// UNIFIED-286: the last review of the resume build asked twelve seats for a model with the name of the seat, and each refused.
+// UNIFIED-287: the last review of the resume build asked twelve seats for a model with the name of the seat, and each refused.
 func TestASeatIsAskedForItsOwnModelInEveryStep(t *testing.T) {
 	ctx := context.Background()
 	h, f := newLimitDispatch(t, &fakeSeats{}, time.Now, map[string]string{"fb-1a": "home-1", "fb-1b": "home-1", "fb-1-beam": "home-1"})
