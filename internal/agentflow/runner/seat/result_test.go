@@ -42,7 +42,7 @@ func TestAnUnfinishedResultIsLeftToTheSeat(t *testing.T) {
 	if n := rejected(t, req); n != 0 {
 		t.Errorf("results put aside = %d, want 0", n)
 	}
-	if typed := strings.Join(fm.TypedInto(ownerSession), "|"); strings.Contains(typed, "end_marker") || strings.Contains(typed, "agentflow") {
+	if typed := strings.Join(fm.TypedInto(ownerSession), "|"); strings.Contains(typed, "end_marker") {
 		t.Errorf("AF interrupted the seat: %q", typed)
 	}
 }

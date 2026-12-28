@@ -132,6 +132,33 @@ func TestASeatWithItsModelMenuOpenGivesTheTaskBack(t *testing.T) {
 	checkLeftAsFound(t, c)
 }
 
+// The used-up check counts only the idle program region at the bottom: scrollback words are ignored,
+// a working screen gives nothing, and a real used-up box at the bottom is detected.
+func TestUsedUpIgnoresScrollback(t *testing.T) {
+	prof := Freebuff()
+	scrollback := append([]string{"Not enough hours for Fake Model Fast: an hour on it takes 3 hours."}, programTestFiller(20)...)
+	ignored := programTestScreen(scrollback, []string{"Enter a coding task"})
+	if said := usedUpText(prof, ignored); said != "" {
+		t.Errorf("scrollback words read as the account's message: %q", said)
+	}
+
+	real := programTestScreen(programTestFiller(20), []string{
+		"│ Not enough hours for Fake Model Fast: an hour on it takes 3 hours. │",
+		"│ Enter: choose another model  Esc: back to draft │",
+	})
+	if said := usedUpText(prof, real); !strings.Contains(said, "Not enough hours for") {
+		t.Errorf("real used-up box at the bottom not detected: %q", said)
+	}
+
+	working := programTestScreen(programTestFiller(20), []string{
+		"│ Not enough hours for Fake Model Fast: an hour on it takes 3 hours. │",
+		"working...",
+	})
+	if said := usedUpText(prof, working); said != "" {
+		t.Errorf("working screen read as the account's message: %q", said)
+	}
+}
+
 // The words count only at the bottom of the screen, where the program shows its boxes.
 func TestUsedUpWordsInTheChatMeanNothing(t *testing.T) {
 	screen := "the log says: Not enough hours for Fake Model\n" + strings.Repeat("a line of work\n", 14)

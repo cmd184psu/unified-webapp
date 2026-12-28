@@ -108,6 +108,47 @@ func TestTheWatcherNudgesIdleSeatsAndNeverTypesIntoAHaltScreen(t *testing.T) {
 	}
 }
 
+// The watcher marks a seat Dead only for the program's own message in its program region at an
+// idle prompt. Dead words in agent output on a working screen or in scrollback are not Dead.
+func TestWatcherDeadTextNeedsProgramRegion(t *testing.T) {
+	now := time.Unix(1000, 0)
+	cfg := &Config{Seats: []Seat{{Callsign: "fb", Session: "fb"}}}
+	sc := &fakeScreens{screen: map[string]string{"fb": ""}}
+	w := &Watcher{Cfg: cfg, Screens: sc, Now: func() time.Time { return now }}
+
+	filler := make([]string, 20)
+	for i := range filler {
+		filler[i] = "earlier chat line"
+	}
+
+	// Dead words in agent output on a working screen: not Dead.
+	sc.screen["fb"] = strings.Join([]string{"agent output: free session ended", "working...", "Enter a coding task"}, "\n")
+	if d := w.Pass(context.Background(), true); len(d) != 0 || w.Seats()[0].Dead {
+		t.Fatalf("working screen: decisions %v, dead %v", d, w.Seats()[0].Dead)
+	}
+
+	// Dead words in scrollback, well above the idle prompt: not Dead.
+	scrollback := append([]string{"Your free session ended, so the agent stopped here."}, filler...)
+	scrollback = append(scrollback, "Enter a coding task")
+	sc.screen["fb"] = strings.Join(scrollback, "\n")
+	if d := w.Pass(context.Background(), true); len(d) != 0 || w.Seats()[0].Dead {
+		t.Fatalf("scrollback: decisions %v, dead %v", d, w.Seats()[0].Dead)
+	}
+
+	// The real message at the idle prompt: Dead, with a notify decision.
+	real := append(append([]string{}, filler...),
+		"Your free session ended, so the agent stopped here. Send a message to start a new session and continue.",
+		"Enter a coding task")
+	sc.screen["fb"] = strings.Join(real, "\n")
+	d := w.Pass(context.Background(), true)
+	if !w.Seats()[0].Dead {
+		t.Fatal("idle prompt: real dead message did not mark the seat Dead")
+	}
+	if len(d) != 1 || d[0].Kind != "notify" || d[0].Detail != "session ended" {
+		t.Fatalf("idle prompt: decisions %v, want one notify for session ended", d)
+	}
+}
+
 // AC11: the Watcher method flips an idle seat, returns ErrUnknownSeat for a callsign with no
 // session, passes ErrHalted through, and refuses with a conflict while the seat has a task in
 // its queue file (R6).

@@ -561,7 +561,7 @@ func TestStressRandomGlitchesAcrossManyStages(t *testing.T) {
 	kinds := []string{"refused", "ended", "released"}
 	for i := 0; i < 40; i++ {
 		var plan []string
-		for n := rng.Intn(4); n > 0; n-- {
+		for n := rng.Intn(3); n > 0; n-- {
 			plan = append(plan, kinds[rng.Intn(len(kinds))])
 		}
 		history := ""

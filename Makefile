@@ -9,7 +9,7 @@ CONFIG    := ~/.unified-webapp.json
 BUILD_TIME := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS    := -X cmd184psu/unified-webapp/internal/taskmaster/coordinator.BuildTime=$(BUILD_TIME)
 
-.PHONY: full-test web-gen deploy deploy-local deploy-builder rollback run build build-linux build-rpi test clean clean-local-test-db init-config web typecheck web-verify gates test-web check install verify
+.PHONY: prep install-web-tools full-test web-gen deploy deploy-local deploy-builder rollback run build build-linux build-rpi test clean clean-local-test-db init-config web typecheck web-verify gates test-web check install verify
 
 run:
 	go run $(CMD) -config $(CONFIG)
@@ -22,6 +22,10 @@ node_modules/.web-stamp: package.json package-lock.json $(wildcard shared/ts/pac
 web/botchat/node_modules/.stamp: web/botchat/package.json web/botchat/package-lock.json
 	npm ci --prefix web/botchat
 	touch $@
+
+# The JavaScript tools every web build and check needs (tsc, vite, esbuild). Installs only what is missing.
+install-web-tools: node_modules/.web-stamp web/botchat/node_modules/.stamp
+prep: install-web-tools
 
 web-gen: node_modules/.web-stamp web/botchat/node_modules/.stamp
 	rm -f internal/botchat/server/dist/index.html internal/botchat/server/dist/shell.js internal/botchat/server/dist/assets/*
@@ -70,7 +74,7 @@ web:
 	npm ci
 	npm run build
 
-typecheck:
+typecheck: install-web-tools
 	npm run typecheck
 
 # Every gate below is a script file invoked as ONE process, so its exit code is

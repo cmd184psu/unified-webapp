@@ -37,13 +37,16 @@ import (
 // Queue-mode defaults.
 const (
 	DefaultNudgeText = "do this task: {queue}"
-	defaultNudgeWait = 60 * time.Second
+	defaultNudgeWait = 10 * time.Minute
 	maxNudges        = 3
 	queueStateFile   = "queue-seat.json"
 	queueDirName     = "queue"
 	// rejectedResultsKept is how many RESULT.rejected.*.json files a stage keeps.
 	rejectedResultsKept = 2
 )
+
+// errBusy is returned when a message is not typed because the seat reads busy/working.
+var errBusy = errors.New("seat busy")
 
 // queueState is what a queue seat keeps in the stage dir, so a restart adopts the stage.
 type queueState struct {
@@ -391,6 +394,8 @@ func (a *Adapter) nudgeResult(ctx context.Context, m mux.Multiplexer, session st
 		return NudgeResult{}, err
 	} else if halted(prof, screen) != "" || inUseHalt(prof, screen) {
 		return NudgeResult{}, errHalted
+	} else if ReadScreenState(prof, screen) == ScreenStateWorking || seatBusy(prof, screen) {
+		return NudgeResult{}, errBusy
 	}
 	text := prof.NudgeText
 	if text == "" {
@@ -416,6 +421,8 @@ func (a *Adapter) nudgeResult(ctx context.Context, m mux.Multiplexer, session st
 		return result, err
 	} else if halted(prof, screen) != "" || inUseHalt(prof, screen) {
 		return result, errHalted
+	} else if ReadScreenState(prof, screen) == ScreenStateWorking || seatBusy(prof, screen) {
+		return result, nil // never press a key into a busy/working seat
 	} else if asksForAChoice(prof, screen) {
 		return result, nil // a second Enter would choose a model; the queue loop gives the task to another seat
 	} else if retryShown(prof, screen) {
@@ -731,7 +738,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			}
 			// A refused screen (freebuff declined the message) cancels this queue task, re-picks the
 			// stage without counting against it, records the strike count, and rests the seat.
-			if ReadScreenState(prof, screen) == ScreenStateRefused {
+			if ProgramState(prof, screen) == ScreenStateRefused {
 				strike := RefusedStrike(screen)
 				if strike <= 0 {
 					strike = 1
@@ -802,25 +809,27 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			if n := recoverCount(prof, screen); st.Nudges == 0 || n < recoverHandled {
 				recoverHandled = n
 			} else if n > recoverHandled && noResult {
-				if recovers >= maxEndedRestarts {
-					recoverHandled = n
-					notice(runner.SeatBlocked, fmt.Sprintf("%s refused the message %d times in this stage; attach with `%s`", st.Session, recovers, attach))
-				} else if err := a.recoverSession(ctx, m, st.Session, prof); err != nil {
-					if ctx.Err() != nil {
-						return a.queueStopped(ctx, req.StageDir)
+				if st.LastNudge.IsZero() || a.now().Sub(st.LastNudge) >= nudgeWait(prof) {
+					if recovers >= maxEndedRestarts {
+						recoverHandled = n
+						notice(runner.SeatBlocked, fmt.Sprintf("%s refused the message %d times in this stage; attach with `%s`", st.Session, recovers, attach))
+					} else if err := a.recoverSession(ctx, m, st.Session, prof); err != nil {
+						if ctx.Err() != nil {
+							return a.queueStopped(ctx, req.StageDir)
+						}
+					} else {
+						recovers++
+						st.LastNudge = a.now()
+						_ = saveQueueState(req.StageDir, &st)
+						if req.OnEvent != nil {
+							req.OnEvent(runner.Event{Type: "seat.session_recovered", Text: fmt.Sprintf("%s refused the message; asked it to recover (%d of %d)", st.Session, recovers, maxEndedRestarts)})
+						}
+						if s, err := m.Capture(ctx, st.Session, 200); err == nil {
+							screen = s
+							lastScreen, lastChange = stillView(prof, s), a.now()
+						}
+						recoverHandled = n // the count that was answered: a refusal that comes straight back is a new one
 					}
-				} else {
-					recovers++
-					st.LastNudge = a.now()
-					_ = saveQueueState(req.StageDir, &st)
-					if req.OnEvent != nil {
-						req.OnEvent(runner.Event{Type: "seat.session_recovered", Text: fmt.Sprintf("%s refused the message; asked it to recover (%d of %d)", st.Session, recovers, maxEndedRestarts)})
-					}
-					if s, err := m.Capture(ctx, st.Session, 200); err == nil {
-						screen = s
-						lastScreen, lastChange = stillView(prof, s), a.now()
-					}
-					recoverHandled = n // the count that was answered: a refusal that comes straight back is a new one
 				}
 			}
 			// The seat's session ended under a running stage: it sits at an idle prompt and will never write the
@@ -829,24 +838,26 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			if n := endedCount(prof, screen); st.Nudges == 0 || n < endedHandled {
 				endedHandled = n
 			} else if n > endedHandled && noResult {
-				if endedRestarts >= maxEndedRestarts {
-					endedHandled = n
-					notice(runner.SeatBlocked, fmt.Sprintf("%s's session ended %d times in this stage; attach with `%s`", st.Session, endedRestarts, attach))
-				} else if base, err := a.goOnAfterEnd(ctx, m, st.Session, prof, stage, st.Result); err != nil {
-					if ctx.Err() != nil {
-						return a.queueStopped(ctx, req.StageDir)
-					}
-				} else {
-					endedHandled = base
-					endedRestarts++
-					st.Engaged, st.LastNudge = true, a.now()
-					_ = saveQueueState(req.StageDir, &st)
-					if req.OnEvent != nil {
-						req.OnEvent(runner.Event{Type: "seat.session_restarted", Text: fmt.Sprintf("%s's session ended; asked it to go on in the same chat (%d of %d)", st.Session, endedRestarts, maxEndedRestarts)})
-					}
-					if s, err := m.Capture(ctx, st.Session, 200); err == nil {
-						screen = s
-						lastScreen, lastChange = stillView(prof, s), a.now()
+				if st.LastNudge.IsZero() || a.now().Sub(st.LastNudge) >= nudgeWait(prof) {
+					if endedRestarts >= maxEndedRestarts {
+						endedHandled = n
+						notice(runner.SeatBlocked, fmt.Sprintf("%s's session ended %d times in this stage; attach with `%s`", st.Session, endedRestarts, attach))
+					} else if base, err := a.goOnAfterEnd(ctx, m, st.Session, prof, stage, st.Result); err != nil {
+						if ctx.Err() != nil {
+							return a.queueStopped(ctx, req.StageDir)
+						}
+					} else {
+						endedHandled = base
+						endedRestarts++
+						st.Engaged, st.LastNudge = true, a.now()
+						_ = saveQueueState(req.StageDir, &st)
+						if req.OnEvent != nil {
+							req.OnEvent(runner.Event{Type: "seat.session_restarted", Text: fmt.Sprintf("%s's session ended; asked it to go on in the same chat (%d of %d)", st.Session, endedRestarts, maxEndedRestarts)})
+						}
+						if s, err := m.Capture(ctx, st.Session, 200); err == nil {
+							screen = s
+							lastScreen, lastChange = stillView(prof, s), a.now()
+						}
 					}
 				}
 			}

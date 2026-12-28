@@ -20,16 +20,20 @@ const keyClearMessage = "C-c"
 const maxKeysToPrompt = 6
 
 // usedUpText is the line on which the program says that the account has too little left to start, or "". Only the
-// bottom of the screen counts, since the chat above may hold any words.
+// program region counts: the bottom of the screen while the seat is not working, never the chat above it.
 func usedUpText(prof Profile, screen string) string {
 	if halted(prof, screen) != "" || inUseHalt(prof, screen) {
+		return ""
+	}
+	region := ProgramRegion(prof, screen, 12)
+	if region == "" {
 		return ""
 	}
 	texts := prof.UsedUpTexts
 	if len(texts) == 0 {
 		texts = defaultUsedUpTexts
 	}
-	for _, line := range strings.Split(lastLines(screen, 12), "\n") {
+	for _, line := range strings.Split(region, "\n") {
 		for _, text := range texts {
 			if text != "" && strings.Contains(line, text) {
 				return strings.Trim(line, " │|")

@@ -26,7 +26,15 @@ func atPrompt(prof Profile, screen string) bool {
 	if ReadScreenState(prof, tail) == ScreenStateWorking {
 		return false
 	}
-	for _, t := range prof.ScreenTexts[ScreenStateIdle] {
+	idleTexts := prof.ScreenTexts[ScreenStateIdle]
+	if len(idleTexts) == 0 {
+		if prof.ReadyText != "" {
+			idleTexts = []string{prof.ReadyText}
+		} else {
+			idleTexts = Freebuff().ScreenTexts[ScreenStateIdle]
+		}
+	}
+	for _, t := range idleTexts {
 		if t != "" && strings.Contains(tail, t) {
 			return true
 		}
@@ -152,20 +160,31 @@ func resetToIdle(ctx context.Context, m mux.Multiplexer, session string, prof Pr
 var resetSettle = 1200 * time.Millisecond
 
 // maxEndedRestarts is how many times one stage goes on after an ended session before the seat is blocked.
-const maxEndedRestarts = 5
+const maxEndedRestarts = 2
 
 // defaultEndedTexts is what a profile without SessionEndedTexts treats as "the session ended": a stored
 // per-seat profile carries none, and without this the recovery never ran on a real seat.
 var defaultEndedTexts = []string{"free session ended"}
 
 // endedCount is how many lines of the screen carry one of the profile's session-ended texts.
+//
+// A session counts as ended only when the program itself says so: the screen is not
+// working, the seat is at its idle prompt, and the message is in the last lines of
+// the screen. A working screen is never "ended", and a seat that is merely reading
+// source code or documents containing these words is not either.
 func endedCount(prof Profile, screen string) int {
+	if ReadScreenState(prof, screen) == ScreenStateWorking {
+		return 0
+	}
+	if !atPrompt(prof, screen) {
+		return 0
+	}
 	texts := prof.SessionEndedTexts
 	if len(texts) == 0 {
 		texts = defaultEndedTexts
 	}
 	n := 0
-	for _, line := range normalizedLines(screen) {
+	for _, line := range normalizedLines(lastLines(screen, 8)) {
 		for _, text := range texts {
 			if text != "" && lineContains([]string{line}, normalizeScreen(text)) {
 				n++
@@ -208,12 +227,16 @@ func retryShown(prof Profile, screen string) bool {
 	if halted(prof, screen) != "" || inUseHalt(prof, screen) {
 		return false
 	}
+	region := ProgramRegion(prof, screen, 12)
+	if region == "" {
+		return false
+	}
 	texts := prof.RetryTexts
 	if len(texts) == 0 {
 		texts = defaultRetryTexts
 	}
 	for _, t := range texts {
-		if t != "" && strings.Contains(screen, t) {
+		if t != "" && strings.Contains(region, t) {
 			return true
 		}
 	}
@@ -233,12 +256,16 @@ func recoverCount(prof Profile, screen string) int {
 	if halted(prof, screen) != "" || inUseHalt(prof, screen) {
 		return 0
 	}
+	region := ProgramRegion(prof, screen, 12)
+	if region == "" {
+		return 0
+	}
 	texts := prof.RecoverTexts
 	if len(texts) == 0 {
 		texts = defaultRecoverTexts
 	}
 	n := 0
-	for _, line := range normalizedLines(screen) {
+	for _, line := range normalizedLines(region) {
 		for _, text := range texts {
 			if text != "" && lineContains([]string{line}, normalizeScreen(text)) {
 				n++
