@@ -1,9 +1,11 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"slices"
 	"strings"
@@ -17,6 +19,9 @@ import (
 
 // askNodeFor is how long a page waits for another node.
 const askNodeFor = 2 * time.Second
+
+// grokRestSyncMost is the longest wait between two copies of the peers' Grok rests.
+const grokRestSyncMost = 5 * time.Second
 
 // grokCopiedRestsSetting keeps the peer-to-home map of copied Grok rests across a restart.
 const grokCopiedRestsSetting = "grok_copied_rests"
@@ -267,6 +272,36 @@ func (a *API) addHomesElsewhere(ctx context.Context, view *HomesView) error {
 	if err := a.ensureGrokCopiedRests(ctx); err != nil {
 		return err
 	}
+	asked := map[string]HomesView{}
+	for _, n := range nodes {
+		there, err := a.askHomes(ctx, n.peer.Name)
+		if err != nil {
+			continue
+		}
+		asked[n.peer.Name] = there
+		for _, h := range there.Homes {
+			view.Homes = withHomeElsewhere(view.Homes, h, n.name, n.peer.Name)
+		}
+		view.Terminals = append(view.Terminals, seatsAt(there.Terminals, n.peer.Name)...)
+		view.Checks = append(view.Checks, there.Checks...)
+	}
+	if err := a.syncGrokRestsWithPeers(ctx, *view, asked); err != nil {
+		return err
+	}
+	if err := a.refreshLocalGrokHomes(ctx, view); err != nil {
+		return err
+	}
+	slices.SortFunc(view.Homes, byHomeName)
+	return nil
+}
+
+// syncGrokRestsWithPeers copies the rests of the Grok homes that the enabled peers report, and clears copied rests
+// that are gone. view holds this computer's homes, with Node set on those of other nodes. asked holds the views the
+// page already fetched, by peer name; nil asks every enabled peer.
+func (a *API) syncGrokRestsWithPeers(ctx context.Context, view HomesView, asked map[string]HomesView) error {
+	if err := a.ensureGrokCopiedRests(ctx); err != nil {
+		return err
+	}
 	copiedBefore, err := a.copiedGrokHomeNames(ctx)
 	if err != nil {
 		return err
@@ -281,19 +316,6 @@ func (a *API) addHomesElsewhere(ctx context.Context, view *HomesView) error {
 		if h.State == HomeResting && !copiedBefore[h.Name] {
 			originResting[h.Name] = true
 		}
-	}
-	asked := map[string]HomesView{}
-	for _, n := range nodes {
-		there, err := a.askHomes(ctx, n.peer.Name)
-		if err != nil {
-			continue
-		}
-		asked[n.peer.Name] = there
-		for _, h := range there.Homes {
-			view.Homes = withHomeElsewhere(view.Homes, h, n.name, n.peer.Name)
-		}
-		view.Terminals = append(view.Terminals, seatsAt(there.Terminals, n.peer.Name)...)
-		view.Checks = append(view.Checks, there.Checks...)
 	}
 	peers, err := a.deps.Store.ListPeers(ctx)
 	if err != nil {
@@ -314,14 +336,36 @@ func (a *API) addHomesElsewhere(ctx context.Context, view *HomesView) error {
 		}
 		collectGrokReports(there, p.Name, localGrok, originResting, now, reports)
 	}
-	if err := a.syncGrokRestsFromPeers(ctx, reports); err != nil {
-		return err
+	return a.syncGrokRestsFromPeers(ctx, reports)
+}
+
+// RunGrokRestSync copies the Grok rests of the enabled peers until ctx ends, so a limit found on one computer
+// blocks the home on all of them without a page load, and clears when the home is back.
+func (a *API) RunGrokRestSync(ctx context.Context) {
+	for ctx.Err() == nil {
+		local, err := a.homes(ctx)
+		if err == nil {
+			err = a.syncGrokRestsWithPeers(ctx, local, nil)
+		}
+		if err != nil && ctx.Err() == nil {
+			log.Printf("agentflow: sync Grok rests: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(a.grokRestSyncWait(ctx)):
+		}
 	}
-	if err := a.refreshLocalGrokHomes(ctx, view); err != nil {
-		return err
+}
+
+// grokRestSyncWait is the wait between two copies of the peers' Grok rests: the peer poll interval, at most
+// grokRestSyncMost, so a rest spreads soon.
+func (a *API) grokRestSyncWait(ctx context.Context) time.Duration {
+	set, err := a.deps.Store.GetSettings(ctx)
+	if err != nil {
+		return grokRestSyncMost
 	}
-	slices.SortFunc(view.Homes, byHomeName)
-	return nil
+	return min(cmp.Or(time.Duration(set.PeerPollSeconds)*time.Second, grokRestSyncMost), grokRestSyncMost)
 }
 
 // collectGrokReports notes the rests of a peer's Grok homes that this computer's accounts do not already rest on.

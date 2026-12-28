@@ -362,6 +362,83 @@ func TestGrokHomeLimitBelongsToAccount(t *testing.T) {
 	}
 }
 
+// homeRestedUntil is when the seats of a Grok home on a node are rested until, read from the node's store
+// without loading its homes page. Zero means the home is not rested.
+func homeRestedUntil(t *testing.T, n *clusterNode, home string) int64 {
+	t.Helper()
+	backends, err := n.api.grokHomeBackends(t.Context(), home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{}
+	for _, b := range backends {
+		want[b] = true
+	}
+	modelUntil := map[string]int64{}
+	rests, err := n.st.ModelRests(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rests {
+		if want[r.Backend] && r.Reason == store.RestUsedUp {
+			modelUntil[r.Backend] = max(modelUntil[r.Backend], r.Until)
+		}
+	}
+	seatUntil := map[string]int64{}
+	seatRests, err := n.st.SeatRests(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range seatRests {
+		if want[r.Backend] && r.Reason == store.RestUsedUp {
+			seatUntil[r.Backend] = max(seatUntil[r.Backend], r.Until)
+		}
+	}
+	var until int64
+	for _, b := range backends {
+		if modelUntil[b] == 0 || modelUntil[b] != seatUntil[b] {
+			return 0
+		}
+		until = modelUntil[b]
+	}
+	return until
+}
+
+// A rest found on one computer reaches the others through the background sync, with nobody loading their homes page.
+func TestGrokRestReachesPeersWithoutAPageLoad(t *testing.T) {
+	alpha, beta := grokClusterNode(t, "alpha", "1"), grokClusterNode(t, "beta", "2")
+	pairNodes(t, alpha, beta)
+	alpha.set("peer_poll_seconds", "1")
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		alpha.api.RunGrokRestSync(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	until := time.Now().Add(2 * time.Hour).Truncate(time.Millisecond)
+	if err := beta.api.RestGrokHome(t.Context(), "home-3", store.RestUsedUp, until); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "alpha to rest home-3", func() bool {
+		return homeRestedUntil(t, alpha, "home-3") == until.UnixMilli()
+	})
+	if got := homeRestedUntil(t, alpha, "home-1"); got != 0 {
+		t.Fatalf("home-1 on alpha is rested until %d, want only home-3 rested", got)
+	}
+
+	if err := beta.api.ClearGrokHomeRest(t.Context(), "home-3"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "alpha to clear home-3", func() bool {
+		return homeRestedUntil(t, alpha, "home-3") == 0
+	})
+}
+
 func TestGrokUsedUpGetsNothing(t *testing.T) {
 	f, _ := grokHomesFlow(t)
 	until := time.Now().Add(150 * time.Millisecond).Truncate(time.Millisecond)
