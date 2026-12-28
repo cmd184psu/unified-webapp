@@ -453,6 +453,9 @@ func (e *Engine) jobLeaseSeat(id string) string {
 	return e.jobs.leases[id].seat
 }
 
+// jobLeases must return a copy of e.jobs.leases taken under e.jobs.mu.
+func (e *Engine) jobLeases() map[string]jobLease { return nil }
+
 func (e *Engine) jobRunningCount() int {
 	e.jobs.mu.Lock()
 	defer e.jobs.mu.Unlock()
