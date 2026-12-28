@@ -156,6 +156,14 @@ func (e *Engine) finishRelease(ctx context.Context, p store.Project, ef model.Ef
 			e.changed()
 		}
 	}
+	if !e.landedDue(p) {
+		return false, nil
+	}
+	if why, err := e.notLanded(ctx, p, ef); err != nil {
+		return false, err
+	} else if why != "" {
+		return e.releaseBlocked(ctx, ef.ID, p.ReleaseBranch, why)
+	}
 	// Publish succeeded (or there is no publish remote): finish the effort and
 	// run the full cleanup pass in this same finalization step. Marking the
 	// effort complete first lets cleanEffort's obsolete gate pass.
