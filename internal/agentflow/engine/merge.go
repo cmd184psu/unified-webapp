@@ -61,6 +61,9 @@ func (x mergeExecutor) Execute(ctx context.Context, rc golane.RunContext, st mod
 	if c.task.WritesOnBranch() {
 		return e.putOnBranch(ctx, c)
 	}
+	if c.task.ChecksOnBranch() {
+		return e.noteGoodCommit(ctx, c)
+	}
 	to, err := e.joinPlace(ctx, c.proj, p.Effort, c.task)
 	if err != nil {
 		return StageResult{}, err

@@ -481,8 +481,8 @@ func verifyPassed(st model.Stage) bool {
 // commitAndMerge commits the reviewed worktree as the engine (GIT3) and queues
 // the serialized merge (PX3).
 func (e *Engine) commitAndMerge(ctx context.Context, c *chain, last model.Stage) (bool, error) {
-	if c.task.ChecksOnBranch() { // what was checked and reviewed is on the branch already
-		return true, e.completeAttempt(ctx, c)
+	if c.task.ChecksOnBranch() { // its files are on the branch already; the last step notes which commit was good
+		return true, e.submitMerge(ctx, c, last)
 	}
 	err := e.commitTask(ctx, c, c.commitMessage())
 	switch {

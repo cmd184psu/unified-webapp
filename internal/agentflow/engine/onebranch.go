@@ -61,7 +61,21 @@ func (e *Engine) putOnBranch(ctx context.Context, c *chain) (StageResult, error)
 	if err != nil {
 		return StageResult{}, err
 	}
-	return mergeResult(OutcomePass, "on the branch as "+commit, mergeReport{Kind: "merged", Commit: commit})
+	return onBranch("on the branch as "+commit, commit)
+}
+
+// noteGoodCommit records the commit of the branch that a group was checked and reviewed on.
+func (e *Engine) noteGoodCommit(ctx context.Context, c *chain) (StageResult, error) {
+	at, err := e.deps.Git.Head(ctx, c.att.Worktree)
+	if err != nil {
+		return StageResult{}, err
+	}
+	return onBranch("checked and reviewed on "+at.Commit, at.Commit)
+}
+
+// onBranch is the result of a step that ran no checks of its own: its report is empty.
+func onBranch(text, commit string) (StageResult, error) {
+	return mergeResult(OutcomePass, text, mergeReport{Kind: "merged", Commit: commit, Report: &verify.VerifyReport{}})
 }
 
 // moveToNewest brings a check's copy to the newest commit of the branch, with the generated pages made again, and says

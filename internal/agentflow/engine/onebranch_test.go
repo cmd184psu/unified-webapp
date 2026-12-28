@@ -40,7 +40,7 @@ func TestTwoFilesThatNeedEachOtherAreBuiltOnOneBranch(t *testing.T) {
 	if got := c.stagesOf("T1"); !slices.Equal(got, []string{"worker pass", "verify pass", "merge pass"}) {
 		t.Errorf("T1 went through %v", got)
 	}
-	if got := c.stagesOf("ab"); !slices.Equal(got, []string{"verify pass", "reviewer pass"}) {
+	if got := c.stagesOf("ab"); !slices.Equal(got, []string{"verify pass", "reviewer pass", "merge pass"}) {
 		t.Errorf("the group went through %v", got)
 	}
 	branches := gitT(t, c.repo, "branch", "--format=%(refname:short)")
@@ -65,7 +65,7 @@ func TestOnlyTheFileAtFaultGetsAnotherRound(t *testing.T) {
 	if got := c.stagesOf("T1"); len(got) != 3 {
 		t.Errorf("the good file was done again: %v", got)
 	}
-	if got := c.stagesOf("ab"); !slices.Equal(got, []string{"verify repair", "verify pass", "reviewer pass"}) {
+	if got := c.stagesOf("ab"); !slices.Equal(got, []string{"verify repair", "verify pass", "reviewer pass", "merge pass"}) {
 		t.Errorf("the group went through %v", got)
 	}
 }

@@ -196,7 +196,7 @@ func (e *Engine) buildFiles(ctx context.Context, project string, effort int64) (
 
 func fileOf(t model.Task, status model.Status) BuildFile {
 	f := BuildFile{Task: t.Key, Name: nameOf(t), Title: t.Title, Part: t.Phase, State: FileWaiting, Reason: t.WaitingReason, after: t.DependsOn}
-	if t.Cluster != "" {
+	if t.Cluster != "" && !strings.HasPrefix(t.Cluster, model.LoneCheck) { // a file that is checked alone has no group
 		f.Part = t.Cluster
 	}
 	switch status {
@@ -217,6 +217,9 @@ func fileOf(t model.Task, status model.Status) BuildFile {
 func nameOf(t model.Task) string {
 	switch {
 	case t.ClosesCluster():
+		if strings.HasPrefix(t.Cluster, model.LoneCheck) && len(t.FilesTouched) > 0 {
+			return t.FilesTouched[0] + ": tests and review"
+		}
 		return t.Cluster + ": tests and review"
 	case len(t.FilesTouched) == 0:
 		return t.Key
