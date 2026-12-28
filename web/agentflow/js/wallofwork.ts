@@ -43,7 +43,8 @@ export function wallCards(view: HomesView): WallCard[] {
     }
   }
   for (const provider of view.providers ?? []) {
-    for (const job of provider.jobs) cards.push(wallCardOf(job, provider.name, provider.name, '', 'output'));
+    const peer = provider.node ?? '';
+    for (const job of provider.jobs) cards.push(wallCardOf(job, provider.name, provider.name, peer, 'output'));
   }
   return cards;
 }

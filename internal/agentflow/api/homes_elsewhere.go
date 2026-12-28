@@ -286,6 +286,11 @@ func (a *API) receiveHomesAsked(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view.Homes = slices.DeleteFunc(view.Homes, isAway)
+	view.Providers, err = a.providers(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	copied, err := a.copiedGrokHomeNames(r.Context())
 	if err != nil {
 		writeErr(w, err)
@@ -328,6 +333,10 @@ func (a *API) addHomesElsewhere(ctx context.Context, view *HomesView) error {
 		}
 		view.Terminals = append(view.Terminals, seatsAt(there.Terminals, n.peer.Name)...)
 		view.Checks = append(view.Checks, there.Checks...)
+		for _, p := range there.Providers {
+			p.Node = n.name
+			view.Providers = append(view.Providers, p)
+		}
 	}
 	if err := a.syncGrokRestsWithPeers(ctx, *view, asked); err != nil {
 		return err

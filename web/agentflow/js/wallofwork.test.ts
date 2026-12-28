@@ -24,6 +24,7 @@ const view: HomesView = {
   ],
   providers: [
     { name: 'opencode', models: ['deepseek'], seats: 2, jobs: [job({ stage: 41, project: 'game', task: 'T3', name: 'src/a.go', last_output: 1700000002000 })] },
+    { name: 'gpu', models: ['m'], seats: 1, node: 'builder', jobs: [job({ stage: 42, project: 'laps', task: 'T4', name: 'src/b.go', last_output: 1700000003000 })] },
   ],
   terminals: [],
   checks: [],
@@ -33,6 +34,7 @@ const cardsWanted: WallCard[] = [
   { what: 'Writing a.go', seat: 'fb-1a', provider: 'Home 1', computer: 'local', project: 'shelf', last_output: 1700000000000, action: 'watch', stage: 12, peer: '', task: '' },
   { what: 'Checking main.go', seat: 'fb-2a', provider: 'Home 2', computer: 'builder', project: 'laps', last_output: 1700000001000, action: 'watch', stage: 21, peer: 'builder', task: '' },
   { what: 'Writing src/a.go', seat: 'opencode', provider: 'opencode', computer: 'local', project: 'game', last_output: 1700000002000, action: 'output', stage: 41, peer: '', task: 'T3' },
+  { what: 'Writing src/b.go', seat: 'gpu', provider: 'gpu', computer: 'builder', project: 'laps', last_output: 1700000003000, action: 'output', stage: 42, peer: 'builder', task: 'T4' },
 ];
 
 test('TestWallOfWorkCards', async () => {
@@ -50,7 +52,7 @@ test('TestWallOfWorkCards', async () => {
     page.dispose();
 
     const cards = findAll(host, (e) => e.hasAttribute('data-wall-card'));
-    eq(cards.length, 3, 'one closed card per running job');
+    eq(cards.length, 4, 'one closed card per running job');
     const want = cardsWanted;
     for (let i = 0; i < cards.length; i++) {
       const card = cards[i];
@@ -69,6 +71,8 @@ test('TestWallOfWorkCards', async () => {
     eq(cards[1].getAttribute('data-do'), 'watch', 'a remote card opens the remote seat terminal');
     eq(cards[1].getAttribute('data-peer'), 'builder', 'a remote card uses the peer node');
     eq([cards[2].getAttribute('data-stage'), cards[2].getAttribute('data-task')], ['41', 'T3'], 'a provider card opens its stage stream');
+    eq(cards[3].getAttribute('data-peer'), 'builder', 'a peer provider card names its peer node');
+    ok(cards[3].textContent.includes('builder'), `a peer provider card shows its computer: ${cards[3].textContent}`);
   } finally {
     (globalThis as unknown as { fetch: unknown }).fetch = prevFetch;
   }
