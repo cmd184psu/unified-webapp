@@ -412,3 +412,35 @@ func TestClaimSeatClosesAnOpenMenuFirst(t *testing.T) {
 		t.Fatalf("inputs %v, banner %q", in, fm.Banner())
 	}
 }
+
+// tallMenu is the menu as freebuff drew it on 27 December 2026 in a terminal of 24 lines.
+const tallMenu = ` │ ⎘ Copy invite link  Learn More ↵                                 │
+ └──────────────────────────────────────────────────────────────────┘          █
+ ↑↓ choose model · Tab reasoning · Enter select · Esc cancel
+ PREMIUM · Strongest price-to-performance models
+ ┌──────────────────────────────────────────────────────────────────────────┐
+ │ › DeepSeek V4.1 Flash Fast • Balanced · Fastest · Images                 │
+ │                             3x · Recommended                             │
+ └──────────────────────────────────────────────────────────────────────────┘
+ ┌──────────────────────────────────────────────────────────────────────────┐
+ │   DeepSeek V4.1 Flash • Balanced · Steady speed · Images                 │
+ │                                    2x                                    │
+ └──────────────────────────────────────────────────────────────────────────┘
+
+ POWERFUL · Frontier models like GPT-6.1 Sol and more
+ ┌──────────────────────────────────────────────────────────────────────────┐
+ DeepSeek V4.1 Flash Fast • Balanced · ~/start/fb-3c · /model to change · Chat:
+ New chat
+ ← for history · ? for help
+`
+
+func TestModelMenuTallerThanTheProgramRegionIsOpen(t *testing.T) {
+	prof := Freebuff()
+	if !modelMenuOpen(prof, tallMenu) {
+		t.Error("the open menu is not seen")
+	}
+	closed := tallMenu + "╭───╮\n│  ▍Enter a coding task or / for commands │\n╰───╯\n"
+	if modelMenuOpen(prof, closed) {
+		t.Error("a menu above the input box is taken for an open one")
+	}
+}

@@ -211,9 +211,23 @@ func approvedModelEntry(prof Profile, family string) (string, bool) {
 	return "", false
 }
 
-// modelMenuOpen reports whether the program region of the screen shows the model menu.
+// modelMenuOpen reports whether the screen shows the model menu. The menu takes the place of the input box, and is
+// taller than the program region: its title is far above the last lines, with the marked row somewhere below it.
 func modelMenuOpen(prof Profile, screen string) bool {
-	return ProgramSays(prof, screen, programMessageLines, modelMenuTexts(prof))
+	titles := modelMenuTexts(prof)
+	if ProgramSays(prof, screen, programMessageLines, titles) {
+		return true
+	}
+	if ProgramRegion(prof, screen, programMessageLines) == "" || atPrompt(prof, screen) {
+		return false
+	}
+	for _, title := range titles {
+		at := strings.LastIndex(screen, title)
+		if title != "" && at >= 0 && modelHighlight(prof, screen[at:]) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // modelHighlight is the entry on the line marked with the profile's model cursor, or "".
