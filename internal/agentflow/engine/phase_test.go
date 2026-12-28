@@ -7,9 +7,24 @@ import (
 	"cmd184psu/unified-webapp/internal/agentflow/model"
 )
 
+func turnsWantRunPhaseBuilding(t *testing.T, f *turnsFix, effort int64) {
+	t.Helper()
+	ctx := context.Background()
+	ef, err := f.st.GetEffort(ctx, effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.eng.runPhase(ctx, ef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != PhaseBuilding {
+		t.Errorf("runPhase(%d) = %q, want %q: both builds run beside each other", effort, got, PhaseBuilding)
+	}
+}
+
 // Two builds that run beside each other are both shown as building, not only the first one.
 func TestRunPhaseShowsEachBuildBesideAnotherAsBuilding(t *testing.T) {
-	ctx := context.Background()
 	f := newTurnsFix(t)
 	first := f.addEffort(t, "First", turnsFRD("R1", "a.txt holds a greeting"))
 	second := f.addEffort(t, "Second", turnsFRD("R1", "b.txt holds a greeting"))
@@ -21,20 +36,10 @@ func TestRunPhaseShowsEachBuildBesideAnotherAsBuilding(t *testing.T) {
 	f.planEffort(t, first)
 	workFirst.wait(t, "the first build to start")
 	f.planEffort(t, second)
+	turnsRequireInFront(t, f, second, first)
 	workSecond.wait(t, "the second build to start beside the first")
-	for _, id := range []int64{first, second} {
-		ef, err := f.st.GetEffort(ctx, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := f.eng.runPhase(ctx, ef)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got != PhaseBuilding {
-			t.Errorf("runPhase(%d) = %q, want %q: both builds run beside each other", id, got, PhaseBuilding)
-		}
-	}
+	turnsWantRunPhaseBuilding(t, f, first)
+	turnsWantRunPhaseBuilding(t, f, second)
 	workFirst.open()
 	workSecond.open()
 	f.waitStatusOf(t, first, model.EffortComplete)

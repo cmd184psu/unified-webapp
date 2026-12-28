@@ -431,6 +431,32 @@ func turnsMentionsUnknown(waiting string) bool {
 	return strings.Contains(w, "known") || strings.Contains(w, "no plan") || strings.Contains(w, "plan yet") || strings.Contains(w, "no files")
 }
 
+// turnsRequireInFront fails at once while the scheduling is still a stub: buildsInFront must name every
+// earlier unfinished effort.
+func turnsRequireInFront(t *testing.T, f *turnsFix, effort int64, earlier ...int64) {
+	t.Helper()
+	ctx := context.Background()
+	ef, err := f.st.GetEffort(ctx, effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.eng.buildsInFront(ctx, ef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range earlier {
+		found := false
+		for _, o := range got {
+			if o.ID == id {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("buildsInFront(%d) does not name effort %d: every earlier unfinished effort is a build in front", effort, id)
+		}
+	}
+}
+
 // turnsQuietFor reports whether none of the efforts has started planning or building for a short while.
 func turnsQuietFor(f *turnsFix, efforts ...int64) bool {
 	end := time.Now().Add(300 * time.Millisecond)
@@ -475,6 +501,7 @@ func TestTwoBuildsWithNoSharedFileArePlannedAndBuiltAtTheSameTime(t *testing.T) 
 	f.planEffort(t, first)
 	planFirst.wait(t, "the first plan to start")
 	f.planEffort(t, second)
+	turnsRequireInFront(t, f, second, first)
 	planSecond.wait(t, "the second plan to start while the first is still being read")
 	planFirst.open()
 	planSecond.open()
@@ -515,6 +542,7 @@ func TestTwoBuildsThatShareAFileRunInTurn(t *testing.T) {
 	f.planEffort(t, first)
 	workFirst.wait(t, "the first build to start")
 	f.planEffort(t, second)
+	turnsRequireInFront(t, f, second, first)
 	waitFor(t, "the second build to wait for the first and name the shared file", func() bool {
 		v, err := f.eng.BuildView(ctx, f.slug, second)
 		return err == nil && v.Phase == PhaseQueued && strings.Contains(v.Waiting, "First") && strings.Contains(v.Waiting, "shared.txt")
@@ -572,6 +600,7 @@ func TestWaitingBuildNamesUnknownFiles(t *testing.T) {
 		f.planEffort(t, first)
 		planFirst.wait(t, "the first plan to start and stay open")
 		f.planEffort(t, second)
+		turnsRequireInFront(t, f, second, first)
 		waitFor(t, "the second build to wait because the first has no plan yet", func() bool {
 			v, err := f.eng.BuildView(ctx, f.slug, second)
 			return err == nil && v.Phase == PhaseQueued && strings.Contains(v.Waiting, "First build") && turnsMentionsUnknown(v.Waiting)
@@ -602,8 +631,9 @@ func TestWaitingBuildNamesUnknownFiles(t *testing.T) {
 		f.fake.Script("reviewer", turnsMatched(second, runner.Step{Reply: reviewPass}))
 		f.turnsStart(t)
 		f.planEffort(t, first)
-		workFirst.wait(t, "the first build to start")
 		f.planEffort(t, second)
+		turnsRequireInFront(t, f, second, first)
+		workFirst.wait(t, "the first build to start")
 		waitFor(t, "the second build to wait because the first plan names no files", func() bool {
 			v, err := f.eng.BuildView(ctx, f.slug, second)
 			return err == nil && v.Phase == PhaseQueued && strings.Contains(v.Waiting, "First build") && turnsMentionsUnknown(v.Waiting)
@@ -634,6 +664,7 @@ func TestAWaitingBuildNamesTheOneItWaitsFor(t *testing.T) {
 	f.planEffort(t, first)
 	workFirst.wait(t, "the first build to start")
 	f.planEffort(t, second)
+	turnsRequireInFront(t, f, second, first)
 	waitFor(t, "the build screen to name the build waited for and the shared file", func() bool {
 		v, err := f.eng.BuildView(ctx, f.slug, second)
 		return err == nil && v.Phase == PhaseQueued && strings.Contains(v.Waiting, "First build") && strings.Contains(v.Waiting, "shared.txt")
@@ -669,6 +700,8 @@ func TestTheRunningBuildLimitHolds(t *testing.T) {
 		f.planEffort(t, first)
 		f.planEffort(t, second)
 		f.planEffort(t, third)
+		turnsRequireInFront(t, f, second, first)
+		turnsRequireInFront(t, f, third, first, second)
 		workFirst.wait(t, "the first build to start")
 		workSecond.wait(t, "the second build to start")
 		if !turnsQuietFor(f, third) {
@@ -700,6 +733,7 @@ func TestTheRunningBuildLimitHolds(t *testing.T) {
 		f.planEffort(t, first)
 		workFirst.wait(t, "the first build to start")
 		f.planEffort(t, waiting)
+		turnsRequireInFront(t, f, waiting, first)
 		waitFor(t, "the waiting build to wait for the shared file", func() bool {
 			v, err := f.eng.BuildView(ctx, f.slug, waiting)
 			return err == nil && v.Phase == PhaseQueued && strings.Contains(v.Waiting, "shared.txt")
@@ -734,6 +768,8 @@ func TestTheRunningBuildLimitHolds(t *testing.T) {
 		f.planEffort(t, first)
 		f.planEffort(t, second)
 		f.planEffort(t, third)
+		turnsRequireInFront(t, f, second, first)
+		turnsRequireInFront(t, f, third, first, second)
 		workFirst.wait(t, "the first build to start")
 		if !turnsQuietFor(f, second, third) {
 			t.Errorf("a later build started while the limit of one was taken")
@@ -849,6 +885,8 @@ func TestRestartKeepsTheSameOrder(t *testing.T) {
 	workFirst.wait(t, "the first build to start")
 	f.planEffort(t, second)
 	f.planEffort(t, third)
+	turnsRequireInFront(t, f, second, first)
+	turnsRequireInFront(t, f, third, first, second)
 	waitFor(t, "the later builds to be planned and wait for the shared file", func() bool {
 		_ = f.eng.AdvancePlans(ctx)
 		for _, id := range []int64{second, third} {
