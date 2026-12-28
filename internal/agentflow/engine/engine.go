@@ -226,6 +226,8 @@ type Engine struct {
 	// retryTimers (guarded by mu) hold the pending Advance of each infra
 	// retry waiting out its backoff, by stage id.
 	retryTimers map[int64]*time.Timer
+	// missing (guarded by mu) are the efforts whose checks wait for a command that is not there (no_command.go).
+	missing map[int64]missingCommand
 	// closed (guarded by mu) stops advanceAfter arming timers after Close.
 	closed bool
 

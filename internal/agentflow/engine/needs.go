@@ -34,6 +34,7 @@ var ownerNeeds = map[string]string{
 	"release_blocked":     NeedRelease,
 	"stalled":             NeedBuild,
 	"task_halted":         NeedBuild,
+	"check_missing":       NeedBuild,
 	"task_unassignable":   NeedBuild,
 	"peer_result_blocked": NeedBuild,
 	"seat_in_use":         NeedSeat,

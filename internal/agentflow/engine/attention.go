@@ -29,7 +29,7 @@ type AttentionItem struct {
 	// Backend is the backend an item is about (a metered cap), empty for an effort item.
 	Backend string `json:"backend,omitempty"`
 	// Kind is started_from_backlog, budget_cap, stalled, draft_failed, plan_halted, compile_halted, task_halted,
-	// task_needs_files, task_resolved, task_unassignable, seat_question, seat_in_use, seat_silent, service_hold,
+	// task_needs_files, task_resolved, task_unassignable, check_missing, seat_question, seat_in_use, seat_silent, service_hold,
 	// orphan_worktrees or metered_cap (Project and Effort are then zero).
 	Kind    string `json:"kind"`
 	Message string `json:"message"`
@@ -366,6 +366,9 @@ func (e *Engine) effortAttention(ctx context.Context, project string, ef model.E
 			for _, a := range attsByTask[t.ID] {
 				stageCandidates = append(stageCandidates, stsByAttempt[a.ID]...)
 			}
+		}
+		if m, there := e.missingOf(ef.ID); there {
+			add("check_missing", "", m.text, m.since)
 		}
 		judged := eventsOf(evs, eventTaskJudged)
 		for _, t := range tasks {

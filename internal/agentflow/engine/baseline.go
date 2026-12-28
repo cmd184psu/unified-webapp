@@ -82,7 +82,13 @@ func (e *Engine) baselineWith(ctx context.Context, proj store.Project, effort in
 	}
 	unknown := base.Unknown(cmds)
 	if len(unknown) > 0 || first && len(proj.RequiredFeedbackEnv) > 0 {
+		if err := e.stillMissing(ctx, proj, effort, base.Commit, toolchains); err != nil {
+			return base, err
+		}
 		added, err := e.measureBefore(ctx, proj, effort, base.Commit, unknown, toolchains)
+		if missing := noCommand(err); missing != nil {
+			e.noteMissing(proj, effort, missing, unknown)
+		}
 		if err != nil {
 			return base, err
 		}

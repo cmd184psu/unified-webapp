@@ -231,7 +231,7 @@ func runOne(ctx context.Context, spec sandbox.Spec, argv Argv, timeout time.Dura
 		// baseline hold the broken command and every later run pass silently
 		// (the 11-19 bridge bug). Compare must never see these as results.
 		if startFailure(res.ExitCode, spec.Docker != nil) {
-			return res, fmt.Errorf("command could not start (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Output))
+			return res, &NoCommandError{Argv: argv, Exit: res.ExitCode, Output: strings.TrimSpace(res.Output)}
 		}
 	default:
 		return res, err

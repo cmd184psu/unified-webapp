@@ -444,9 +444,12 @@ func (e *Engine) feedback(ctx context.Context, c *chain, rep *verify.VerifyRepor
 		return nil, err
 	}
 	defer sandbox.EndHome(home)
+	if err := e.lookForMissing(ctx, c, base.Commit, toolchains); err != nil {
+		return nil, err
+	}
 	results, err := e.runChecks(ctx, c, cfg, tree, cmds, base, toolchains)
 	if err != nil {
-		return nil, err
+		return nil, e.whoseFault(ctx, c, rep, err, cmds, base.Commit, toolchains)
 	}
 	if !c.writesTestsFirst() { // new tests have to fail, and that is no accident
 		if err := verify.RunAgain(ctx, cfg, results, base, touched, set.Tuned(store.TuneCheckAgain)); err != nil {

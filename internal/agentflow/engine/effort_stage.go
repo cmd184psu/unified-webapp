@@ -203,6 +203,8 @@ type infraStep struct {
 func (e *Engine) effortInfra(ctx context.Context, p store.Project, stages []model.Stage, last model.Stage) (infraStep, error) {
 	failed := avoidTried(failedRun(stages))
 	switch last.Outcome {
+	case OutcomeInfraNoCommand:
+		return infraStep{Retry: e.waitForCommand(last)}, nil
 	case OutcomeInfraSeatBusy, OutcomeInfraSeatInUse:
 		// No strike, but not the same seat again while another can take it.
 		return infraStep{Retry: true, Avoid: failed}, nil

@@ -84,6 +84,11 @@ func (e *Engine) verifyRelease(ctx context.Context, log io.Writer, st model.Stag
 	if ctx.Err() != nil {
 		return StageResult{}, ctx.Err()
 	}
+	if missing := noCommand(err); missing != nil { // every task passed with it, so it went missing since
+		e.noteMissing(proj, p.Effort, missing, cmds)
+		return StageResult{}, err
+	}
+	e.forgetMissing(p.Effort)
 	if err != nil {
 		return releaseVerificationFailure(err.Error())
 	}

@@ -49,6 +49,9 @@ const (
 	// OutcomeInfraSeatInUse: the seat's screen shows it is in use elsewhere and it
 	// took no stage. Accounted exactly like OutcomeInfraSeatBusy.
 	OutcomeInfraSeatInUse = "infra:seat_in_use"
+	// OutcomeInfraNoCommand: the command of a check could not start, because of the project's setup. No strike, for
+	// the task or for a seat (no_command.go).
+	OutcomeInfraNoCommand = "infra:no_command"
 )
 
 // IsInfra reports whether a stage outcome is an infrastructure failure.
@@ -70,6 +73,9 @@ func classifyRun(parent context.Context, role string, err error) string {
 	}
 	if errors.Is(err, verify.ErrFeedbackEnvironment) {
 		return model.StageVerifyEnvironment
+	}
+	if noCommand(err) != nil {
+		return OutcomeInfraNoCommand
 	}
 	var re *runner.Error
 	class := runner.ErrNone

@@ -334,7 +334,7 @@ func gapSummary(gaps []schema.Gap) string {
 // waitedOutcomes end a stage that only waited: for an account, a seat, or a restart of AF.
 var waitedOutcomes = []string{
 	OutcomeInfraRateLimit, OutcomeInfraUsageTapped, OutcomeInfraCredential, OutcomeInfraSeatBusy, OutcomeInfraSeatInUse,
-	OutcomeInfraCancel, OutcomeInfraLost, OutcomeInfraRerouted,
+	OutcomeInfraCancel, OutcomeInfraLost, OutcomeInfraRerouted, OutcomeInfraNoCommand,
 }
 
 // infraRun counts the infrastructure failures that end the run of stages, without the ones that only waited.

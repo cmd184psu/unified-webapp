@@ -266,6 +266,9 @@ func (e *Engine) advanceAttempt(ctx context.Context, c *chain) (bool, error) {
 		}
 	}
 	last := stages[len(stages)-1]
+	if err := e.commandIsThere(ctx, c, last); err != nil {
+		return false, err
+	}
 	if last.Outcome == OutcomeDiscarded {
 		return true, e.finishAttempt(ctx, c, model.OutcomeAbandoned)
 	}
@@ -527,7 +530,7 @@ func (e *Engine) completeNoChanges(ctx context.Context, c *chain, reason string)
 func (e *Engine) policedStage(ctx context.Context, rc golane.RunContext, st model.Stage, p StagePayload) StageResult {
 	fail := func(err error) StageResult {
 		outcome := OutcomeInfraCrash
-		if errors.Is(err, verify.ErrFeedbackEnvironment) {
+		if errors.Is(err, verify.ErrFeedbackEnvironment) || noCommand(err) != nil {
 			outcome = classifyRun(ctx, st.Role, err)
 		}
 		return StageResult{Outcome: outcome, Raw: err.Error(), cause: err}

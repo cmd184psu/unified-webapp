@@ -190,6 +190,9 @@ func (e *Engine) handleInfra(ctx context.Context, c *chain, last model.Stage) (b
 		// Its backend was retired: not a failure, so no strike and no backoff.
 		return true, e.resubmit(ctx, c, last)
 	}
+	if last.Outcome == OutcomeInfraNoCommand {
+		return e.commandWait(ctx, c, last)
+	}
 	if last.Outcome == OutcomeInfraSeatBusy {
 		// A busy or resting seat is nobody's fault and not the task's: no strike, and the attempt
 		// is kept (a cancel would abandon it and start a fresh one). The stage is submitted again
