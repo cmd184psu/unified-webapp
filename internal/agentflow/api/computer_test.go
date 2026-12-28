@@ -159,6 +159,46 @@ func assertComputerConfigUnchanged(t *testing.T, path string, original []byte) {
 	}
 }
 
+// TestUnreadableConfigShownInComputerView checks requirement 3.4: when the
+// config file cannot be read, GET /api/computer answers with the reason, which
+// the computer page shows.
+func TestUnreadableConfigShownInComputerView(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file and directory permission bits")
+	}
+	e, path, _ := newComputerConfigEnv(t)
+	e.api.deps.ConfigPath = path
+
+	code, out := e.call(nil, http.MethodGet, "/api/computer", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/computer = %d %s, want 200", code, out)
+	}
+	var view ComputerView
+	if err := json.Unmarshal(out, &view); err != nil {
+		t.Fatalf("GET /api/computer body %s: %v", out, err)
+	}
+	if view.MemoryPerCommandError != "" {
+		t.Errorf("readable config memory_per_command_error = %q, want empty", view.MemoryPerCommandError)
+	}
+
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	defer restoreComputerMode(t, path, 0o600)
+
+	code, out = e.call(nil, http.MethodGet, "/api/computer", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/computer = %d %s, want 200", code, out)
+	}
+	view = ComputerView{}
+	if err := json.Unmarshal(out, &view); err != nil {
+		t.Fatalf("GET /api/computer body %s: %v", out, err)
+	}
+	if !strings.Contains(view.MemoryPerCommandError, "config") {
+		t.Errorf("GET /api/computer memory_per_command_error = %q, want the config file failure reason", view.MemoryPerCommandError)
+	}
+}
+
 // assertComputerPutRefused requires PUT /api/computer to answer 500 with the
 // config file failure reason.
 func assertComputerPutRefused(t *testing.T, e *env) {

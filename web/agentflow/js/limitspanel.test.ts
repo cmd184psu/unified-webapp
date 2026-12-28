@@ -91,4 +91,16 @@ test('testSaveFailureShowsReason', async () => {
   ok(row.textContent.includes('Must be 1 to 24 GB.'), 'the reason appears next to the slider');
 });
 
+test('testUnreadableConfigShownWithSlider', async () => {
+  view = { ...baseView(), memory_per_command_error: 'open /etc/unified-webapp.json: permission denied' };
+  refuse = '';
+  sent.length = 0;
+  const panel = new LimitsPanel();
+  await panel.load();
+  const host = panel.host as unknown as FakeEl;
+  const row = rowContaining(host, 'Most one command may use');
+  if (row === null) throw new Error('the Most one command may use slider is shown');
+  ok(row.textContent.includes('open /etc/unified-webapp.json: permission denied'), 'the config read reason appears next to the slider');
+});
+
 void run('limitspanel');

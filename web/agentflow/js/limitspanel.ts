@@ -84,6 +84,7 @@ export class LimitsPanel {
     const command = this.command;
     if (!command) return;
     command.now.textContent = commandNowText(view.biggest_command ?? null);
+    command.wrong.textContent = view.memory_per_command_error ?? '';
     if (document.activeElement === command.input) return; // the owner has it in hand
     const gb = view.memory_per_command_gb ?? 0;
     command.input.value = String(gb);
