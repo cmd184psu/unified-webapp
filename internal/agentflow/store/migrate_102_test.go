@@ -4,8 +4,8 @@ import "testing"
 
 func TestLimitMigrate102(t *testing.T) {
 	s, _ := openTemp(t)
-	if v := schemaVersion(t, s.db); v != 102 {
-		t.Fatalf("schema version = %d, want 102", v)
+	if v := schemaVersion(t, s.db); v < 102 {
+		t.Fatalf("schema version = %d, want 102 or later", v)
 	}
 	checkHomeUsedUp(t, s)
 	checkSeatLastModel(t, s)

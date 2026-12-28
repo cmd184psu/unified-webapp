@@ -180,49 +180,52 @@ func (e *Engine) Advance(ctx context.Context) error {
 	dryErr := e.advanceDryReviews(ctx)
 	errs := []error{recheckErr, peerErr, dryErr}
 	for _, p := range projects {
-		ef, err := s.ActiveEffort(ctx, p.Slug)
-		if errors.Is(err, store.ErrNotFound) {
-			continue
-		}
-		if err != nil {
+		efforts, err := s.ActiveEfforts(ctx, p.Slug)
+		errs = append(errs, err)
+		for _, ef := range efforts {
+			did, err := e.advanceEffort(ctx, p, ef)
+			changed = changed || did
 			errs = append(errs, err)
-			continue
-		}
-		tasks, err := s.ListTasks(ctx, ef.ID)
-		if errors.Is(err, store.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		for _, t := range tasks {
-			atts, err := s.ListAttempts(ctx, t.ID)
-			if err != nil {
-				errs = append(errs, err)
-				continue
-			}
-			for _, a := range atts {
-				if a.Outcome != "" {
-					continue
-				}
-				c := &chain{proj: p, eff: ef, task: t, att: a}
-				did, err := e.advanceAttempt(ctx, c)
-				changed = changed || did
-				if err != nil {
-					errs = append(errs, fmt.Errorf("task %s attempt %d: %w", t.Key, a.N, err))
-				}
-			}
-		}
-		if err := e.completeEffort(ctx, p, ef); err != nil {
-			errs = append(errs, fmt.Errorf("effort %d: %w", ef.ID, err))
-			e.blockFailedRelease(ctx, p, ef, err)
 		}
 	}
 	if changed && e.deps.Kick != nil {
 		e.deps.Kick()
 	}
 	return errors.Join(errs...)
+}
+
+// advanceEffort moves the open attempts of one effort, and the effort itself when its tasks are done. It reports
+// whether it changed an attempt.
+func (e *Engine) advanceEffort(ctx context.Context, p store.Project, ef model.Effort) (bool, error) {
+	s := e.deps.Store
+	tasks, err := s.ListTasks(ctx, ef.ID)
+	if err != nil {
+		return false, ignoreMissing(err)
+	}
+	changed := false
+	var errs []error
+	for _, t := range tasks {
+		atts, err := s.ListAttempts(ctx, t.ID)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, a := range atts {
+			if a.Outcome != "" {
+				continue
+			}
+			did, err := e.advanceAttempt(ctx, &chain{proj: p, eff: ef, task: t, att: a})
+			changed = changed || did
+			if err != nil {
+				errs = append(errs, fmt.Errorf("task %s attempt %d: %w", t.Key, a.N, err))
+			}
+		}
+	}
+	if err := e.completeEffort(ctx, p, ef); err != nil {
+		errs = append(errs, fmt.Errorf("effort %d: %w", ef.ID, err))
+		e.blockFailedRelease(ctx, p, ef, err)
+	}
+	return changed, errors.Join(errs...)
 }
 
 // advanceAttempt takes the next step of one open attempt. It reports whether

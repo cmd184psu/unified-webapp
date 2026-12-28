@@ -254,48 +254,56 @@ func (e *Engine) abandonInterrupted(ctx context.Context, orphans bool) ([]int64,
 	}
 	var out []int64
 	for _, p := range projects {
-		ef, err := s.ActiveEffort(ctx, p.Slug)
-		if errors.Is(err, store.ErrNotFound) {
-			continue
-		}
+		efforts, err := s.ActiveEfforts(ctx, p.Slug)
 		if err != nil {
 			return out, err
 		}
-		tasks, err := s.ListTasks(ctx, ef.ID)
-		if errors.Is(err, store.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return out, err
-		}
-		for _, t := range tasks {
-			atts, err := s.ListAttempts(ctx, t.ID)
+		for _, ef := range efforts {
+			closed, err := e.abandonInterruptedOf(ctx, ef, orphans)
+			out = append(out, closed...)
 			if err != nil {
 				return out, err
 			}
-			for _, a := range atts {
-				if a.Outcome != "" {
-					continue
-				}
-				stages, err := s.ListAttemptStages(ctx, a.ID)
-				if err != nil {
-					return out, err
-				}
-				if orphans && !goesOnAfterRestart(ef) {
-					if !allDone(stages) {
-						continue
-					}
-				} else if len(stages) == 0 && !orphans || len(stages) > 0 && !interrupted(stages) {
-					continue
-				}
-				if err := s.FinishAttempt(ctx, a.ID, model.OutcomeAbandoned, "", ""); err != nil {
-					if errors.Is(err, store.ErrConflict) {
-						continue
-					}
-					return out, err
-				}
-				out = append(out, a.ID)
+		}
+	}
+	return out, nil
+}
+
+// abandonInterruptedOf does the work of abandonInterrupted for one effort.
+func (e *Engine) abandonInterruptedOf(ctx context.Context, ef model.Effort, orphans bool) ([]int64, error) {
+	s := e.deps.Store
+	tasks, err := s.ListTasks(ctx, ef.ID)
+	if err != nil {
+		return nil, ignoreMissing(err)
+	}
+	var out []int64
+	for _, t := range tasks {
+		atts, err := s.ListAttempts(ctx, t.ID)
+		if err != nil {
+			return out, err
+		}
+		for _, a := range atts {
+			if a.Outcome != "" {
+				continue
 			}
+			stages, err := s.ListAttemptStages(ctx, a.ID)
+			if err != nil {
+				return out, err
+			}
+			if orphans && !goesOnAfterRestart(ef) {
+				if !allDone(stages) {
+					continue
+				}
+			} else if len(stages) == 0 && !orphans || len(stages) > 0 && !interrupted(stages) {
+				continue
+			}
+			if err := s.FinishAttempt(ctx, a.ID, model.OutcomeAbandoned, "", ""); err != nil {
+				if errors.Is(err, store.ErrConflict) {
+					continue
+				}
+				return out, err
+			}
+			out = append(out, a.ID)
 		}
 	}
 	return out, nil
@@ -363,18 +371,17 @@ func (e *Engine) Start(ctx context.Context) error {
 		log.Printf("agentflow: list projects at start: %v", err)
 	} else {
 		for _, p := range projects {
-			ef, err := e.deps.Store.ActiveEffort(ctx, p.Slug)
+			efforts, err := e.deps.Store.ActiveEfforts(ctx, p.Slug)
 			if err != nil {
-				if !errors.Is(err, store.ErrNotFound) {
-					log.Printf("agentflow: active effort for %s at start: %v", p.Slug, err)
+				log.Printf("agentflow: active efforts of %s at start: %v", p.Slug, err)
+			}
+			for _, ef := range efforts {
+				if !goesOnAfterRestart(ef) {
+					continue
 				}
-				continue
-			}
-			if !goesOnAfterRestart(ef) {
-				continue
-			}
-			if err := e.runs.Start(ctx, SystemActor, p.Slug); err != nil {
-				log.Printf("agentflow: restore run for %s: %v", p.Slug, err)
+				if err := e.runs.StartEffort(ctx, SystemActor, p.Slug, ef.ID); err != nil {
+					log.Printf("agentflow: restore run for %s: %v", p.Slug, err)
+				}
 			}
 		}
 	}
@@ -414,6 +421,9 @@ func (e *Engine) Start(ctx context.Context) error {
 				return
 			case <-e.look:
 				e.advanceAndLog(bg)
+				if err := e.AdvancePlans(bg); err != nil {
+					log.Printf("agentflow: advance plans: %v", err)
+				}
 			case <-ticks:
 				_, _ = e.Reconcile(bg)
 				e.probeSuspended(bg)

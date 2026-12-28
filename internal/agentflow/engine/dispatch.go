@@ -414,24 +414,21 @@ func (w *openWork) inflight() []model.Task {
 	return out
 }
 
-// openWorkOf reads a project's effort. It is nil when the project has nothing that could be placed.
-func (e *Engine) openWorkOf(ctx context.Context, v *view, p store.Project) (*openWork, error) {
+// openWorkOfEffort reads one effort of a project. It is nil when the effort has nothing that could be placed.
+func (e *Engine) openWorkOfEffort(ctx context.Context, v *view, p store.Project, ef model.Effort) (*openWork, error) {
 	s := e.deps.Store
-	w := &openWork{proj: p}
+	w := &openWork{proj: p, eff: ef}
 	var err error
-	if w.eff, err = s.ActiveEffort(ctx, p.Slug); err != nil {
-		return nil, ignoreMissing(err)
-	}
-	if fenced, err := s.TransferFenced(ctx, w.eff.ID); err != nil || fenced {
+	if fenced, err := s.TransferFenced(ctx, ef.ID); err != nil || fenced {
 		return nil, err
 	}
-	if w.hash, err = s.ApprovedQueueHash(ctx, w.eff.ID); err != nil {
+	if w.hash, err = s.ApprovedQueueHash(ctx, ef.ID); err != nil {
 		return nil, ignoreMissing(err)
 	}
-	if w.tasks, err = s.ListTasks(ctx, w.eff.ID); err != nil {
+	if w.tasks, err = s.ListTasks(ctx, ef.ID); err != nil {
 		return nil, ignoreMissing(err)
 	}
-	w.status, err = s.TaskStatuses(ctx, w.eff.ID, e.limitsFor(v.snap.Effective[p.Slug]))
+	w.status, err = s.TaskStatuses(ctx, ef.ID, e.limitsFor(v.snap.Effective[p.Slug]))
 	return w, err
 }
 
@@ -442,9 +439,37 @@ func ignoreMissing(err error) error {
 	return err
 }
 
-// dispatchOne places the next eligible task of the project. It reports whether one was placed.
+// dispatchOne places the next eligible task of every active effort of the project, one task per
+// effort per round, until no effort places one. It reports whether one was placed.
 func (e *Engine) dispatchOne(ctx context.Context, v *view, p store.Project) (bool, error) {
-	w, err := e.openWorkOf(ctx, v, p)
+	efforts, err := e.deps.Store.ActiveEfforts(ctx, p.Slug)
+	if err != nil {
+		return false, err
+	}
+	var errs []error
+	placed := false
+	for {
+		more := false
+		for _, ef := range efforts {
+			one, err := e.dispatchOneOfEffort(ctx, v, p, ef)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("effort %d: %w", ef.ID, err))
+			}
+			if one {
+				placed = true
+				more = true
+			}
+		}
+		if !more {
+			break
+		}
+	}
+	return placed, errors.Join(errs...)
+}
+
+// dispatchOneOfEffort places the next eligible task of one effort. It reports whether one was placed.
+func (e *Engine) dispatchOneOfEffort(ctx context.Context, v *view, p store.Project, ef model.Effort) (bool, error) {
+	w, err := e.openWorkOfEffort(ctx, v, p, ef)
 	if err != nil || w == nil {
 		return false, err
 	}

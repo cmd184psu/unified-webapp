@@ -874,27 +874,33 @@ func reviewEnsureFamilies(f *model.Families) *model.Families {
 	return f
 }
 
-// setEffortDrySpell records the dry-spell warning on the project's active effort
-// so the UI can show it. The warning text is "only <family> is available for
+// setEffortDrySpell records the dry-spell warning on the effort
+// of the reviewed task so the UI can show it. The warning text is "only <family> is available for
 // review of task X", where X is the task key from the review.
 func (e *Engine) setEffortDrySpell(ctx context.Context, project, family, taskKey string) {
-	ef, err := e.deps.Store.ActiveEffort(ctx, project)
+	_, ef, err := e.coordinatorTask(ctx, project, taskKey)
 	if err != nil {
-		return
+		if ef, err = e.deps.Store.ActiveEffort(ctx, project); err != nil {
+			return
+		}
 	}
 	warn := "only " + family + " is available for review of task " + taskKey
 	w := warn
 	_, _ = e.deps.Store.UpdateEffort(ctx, SystemActor, ef.ID, store.EffortPatch{ReviewDrySpell: &w})
 }
 
-// clearEffortDrySpell clears the dry-spell warning on the project's active effort.
+// clearEffortDrySpell clears the dry-spell warning on the project's active efforts.
 func (e *Engine) clearEffortDrySpell(ctx context.Context, project string) {
-	ef, err := e.deps.Store.ActiveEffort(ctx, project)
+	efforts, err := e.deps.Store.ActiveEfforts(ctx, project)
 	if err != nil {
 		return
 	}
 	empty := ""
-	_, _ = e.deps.Store.UpdateEffort(ctx, SystemActor, ef.ID, store.EffortPatch{ReviewDrySpell: &empty})
+	for _, ef := range efforts {
+		if ef.ReviewDrySpell != "" {
+			_, _ = e.deps.Store.UpdateEffort(ctx, SystemActor, ef.ID, store.EffortPatch{ReviewDrySpell: &empty})
+		}
+	}
 }
 
 // advanceDryReviews resumes any review currently in a dry spell: it runs the

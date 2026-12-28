@@ -179,7 +179,7 @@ func (a *API) projectView(ctx context.Context, p store.Project, attention []engi
 		v.DockerNetwork = "none"
 	}
 	if v.MaxRunningEfforts < 1 {
-		v.MaxRunningEfforts = 1
+		v.MaxRunningEfforts = 2
 	}
 	v.Plugins = []PluginView{}
 	for _, pl := range p.Plugins {

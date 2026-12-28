@@ -536,23 +536,24 @@ func (e *Engine) applyCoordinatorAction(ctx context.Context, actor string, a sch
 	return fmt.Errorf("action %q is not one the coordinator may make", a.Kind)
 }
 
-// coordinatorTask finds a task by its project and key in the project's active
-// effort.
+// coordinatorTask finds a task by its project and key in the project's active efforts, the oldest first.
 func (e *Engine) coordinatorTask(ctx context.Context, project, key string) (model.Task, model.Effort, error) {
-	ef, err := e.deps.Store.ActiveEffort(ctx, project)
+	efforts, err := e.deps.Store.ActiveEfforts(ctx, project)
 	if err != nil {
 		return model.Task{}, model.Effort{}, err
 	}
-	tasks, err := e.deps.Store.ListTasks(ctx, ef.ID)
-	if err != nil {
-		return model.Task{}, model.Effort{}, err
-	}
-	for _, t := range tasks {
-		if t.Key == key {
-			return t, ef, nil
+	for _, ef := range efforts {
+		tasks, err := e.deps.Store.ListTasks(ctx, ef.ID)
+		if ignoreMissing(err) != nil {
+			return model.Task{}, model.Effort{}, err
+		}
+		for _, t := range tasks {
+			if t.Key == key {
+				return t, ef, nil
+			}
 		}
 	}
-	return model.Task{}, model.Effort{}, fmt.Errorf("task %s in %s's active effort: %w", key, project, store.ErrNotFound)
+	return model.Task{}, model.Effort{}, fmt.Errorf("task %s in %s's active efforts: %w", key, project, store.ErrNotFound)
 }
 
 // coordinatorQuestionResolved reports whether a question's exact task reference

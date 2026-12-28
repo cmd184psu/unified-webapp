@@ -264,9 +264,26 @@ func testLines(tests []schema.PlanTest, task string) []string {
 	return out
 }
 
+// planSetAside keeps a sound plan back when a build in front touches the same files (Q3). It says whether it did.
+func (e *Engine) planSetAside(ctx context.Context, ef model.Effort, plan planRec) (bool, error) {
+	ok, blocker, reason, err := e.canBuildNow(ctx, ef, &plan)
+	if err != nil || ok {
+		return false, err
+	}
+	ready := model.EffortReady
+	if _, err := e.deps.Store.UpdateEffort(ctx, SystemActor, ef.ID, store.EffortPatch{Status: &ready}); err != nil {
+		return false, err
+	}
+	e.changed()
+	return true, e.waitForTurn(ctx, ef, blocker, reason)
+}
+
 // buildQueue saves the plan's tasks as the approved queue and starts the run (P1). planMu is held.
 // Repeating it after a stop part-way gives the same queue. open are the faults of the plan that were not mended.
 func (e *Engine) buildQueue(ctx context.Context, p store.Project, ef model.Effort, plan planRec, open []schema.PlanIssue) error {
+	if waits, err := e.planSetAside(ctx, ef, plan); err != nil || waits {
+		return err
+	}
 	f, _, err := e.effortFRDRevision(ctx, ef.ID, plan.FRDRevision)
 	if err != nil {
 		return err
@@ -344,12 +361,40 @@ func (e *Engine) startPlanned(ctx context.Context, ef model.Effort) error {
 	if err != nil || started.ID != 0 {
 		return err // it was started before: when it stands still now, the owner stopped it
 	}
-	if err := e.runs.Start(ctx, SystemActor, ef.Project); err != nil {
+	if held, err := e.ownerHalted(ctx, ef); err != nil {
+		return err
+	} else if held {
+		e.setPlanWaiting(ef.ID, "The build is ready. It starts when the project is started again.")
+		return nil
+	}
+	if err := e.runs.StartEffort(ctx, SystemActor, ef.Project, ef.ID); err != nil {
 		e.setPlanWaiting(ef.ID, "the build has not started: "+err.Error())
 		return nil
 	}
 	e.setPlanWaiting(ef.ID, "")
 	return nil
+}
+
+// ownerHalted says whether the project stands still with another build open that was started before: the owner paused
+// or stopped it, so a new build does not set it going again.
+func (e *Engine) ownerHalted(ctx context.Context, ef model.Effort) (bool, error) {
+	if e.runs.State(ef.Project) == model.RunRunning {
+		return false, nil
+	}
+	active, err := e.deps.Store.ActiveEfforts(ctx, ef.Project)
+	if err != nil {
+		return false, err
+	}
+	for _, o := range active {
+		if o.ID == ef.ID {
+			continue
+		}
+		started, err := e.deps.Store.LatestRunStart(ctx, ef.Project, o.ID)
+		if err != nil || started.ID != 0 {
+			return err == nil, err
+		}
+	}
+	return false, nil
 }
 
 var labelBeforeColon = regexp.MustCompile(`^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*:`)

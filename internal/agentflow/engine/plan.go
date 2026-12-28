@@ -107,16 +107,21 @@ func (e *Engine) AdvancePlans(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// advanceProject moves the project's active effort and then those that wait behind it.
+// advanceProject moves every active effort of the project, oldest first, and then those that wait behind
+// them. More than one effort can be open at a time, so no effort is left to wait for another.
 func (e *Engine) advanceProject(ctx context.Context, p store.Project) error {
-	ef, err := e.deps.Store.ActiveEffort(ctx, p.Slug)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		err = nil
-	case err == nil:
-		err = e.advanceBeforeRun(ctx, p, ef)
+	efforts, err := e.deps.Store.ActiveEfforts(ctx, p.Slug)
+	if err != nil {
+		return err
 	}
-	return errors.Join(err, e.advanceTurns(ctx, p))
+	var errs []error
+	for _, ef := range efforts {
+		if err := e.advanceBeforeRun(ctx, p, ef); err != nil {
+			errs = append(errs, fmt.Errorf("effort %d: %w", ef.ID, err))
+		}
+	}
+	errs = append(errs, e.advanceTurns(ctx, p))
+	return errors.Join(errs...)
 }
 
 func (e *Engine) advanceBeforeRun(ctx context.Context, p store.Project, ef model.Effort) error {
@@ -208,7 +213,7 @@ func (e *Engine) afterPlan(ctx context.Context, p store.Project, ef model.Effort
 		}
 	}
 	if ef.Status == model.EffortReady {
-		return e.waitForTurn(ctx, ef)
+		return nil // its turn decides what happens to the plan (advanceTurns)
 	}
 	limit, err := e.planRoundLimit(ctx, p)
 	if err != nil {

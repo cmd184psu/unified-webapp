@@ -57,7 +57,6 @@ type ProjectRun struct {
 }
 
 type runEntry struct {
-	effort  int64
 	state   string
 	oneShot bool
 	budget  int
@@ -135,19 +134,22 @@ func (r *RunControl) List(ctx context.Context) ([]ProjectRun, error) {
 	return out, nil
 }
 
-// approvedEffort returns the project's active effort, or ErrConflict unless
-// its queue is approved (QA1).
-func (r *RunControl) approvedEffort(ctx context.Context, project string) (model.Effort, error) {
+// approvedEffort returns the effort, or ErrConflict unless it belongs to the
+// project and its queue is approved (QA1).
+func (r *RunControl) approvedEffort(ctx context.Context, project string, effort int64) (model.Effort, error) {
 	s := r.e.deps.Store
 	if _, err := s.GetProject(ctx, project); err != nil {
 		return model.Effort{}, err
 	}
-	ef, err := s.ActiveEffort(ctx, project)
+	ef, err := s.GetEffort(ctx, effort)
 	if errors.Is(err, store.ErrNotFound) {
 		return ef, fmt.Errorf("project %q has no active effort: %w", project, store.ErrConflict)
 	}
 	if err != nil {
 		return ef, err
+	}
+	if ef.Project != project {
+		return ef, fmt.Errorf("effort %d is not in project %q: %w", effort, project, store.ErrConflict)
 	}
 	if _, err := s.ApprovedQueueHash(ctx, ef.ID); errors.Is(err, store.ErrNotFound) {
 		return ef, fmt.Errorf("queue of effort %d is not approved: %w", ef.ID, store.ErrConflict)
@@ -187,28 +189,69 @@ func (r *RunControl) held(ctx context.Context) error {
 	return nil
 }
 
-// Start lets the dispatcher run the project. ErrConflict unless the active
-// effort's queue is approved, or while the service is held. Starting a pausing
-// or paused project resumes it; a running one is left as it is.
+// Start lets the dispatcher run every active effort of the project whose queue is approved. ErrConflict when there
+// is none, or while the service is held. Starting a pausing or paused project resumes it; a running one is left as
+// it is.
 func (r *RunControl) Start(ctx context.Context, actor, project string) error {
-	if _, err := r.e.deps.Store.GetProject(ctx, project); err != nil {
+	efforts, err := r.approvedEfforts(ctx, project)
+	if err != nil {
 		return err
 	}
+	for _, ef := range efforts {
+		if err := r.StartEffort(ctx, actor, project, ef.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// approvedEfforts are the project's active efforts with an approved queue, oldest first; ErrConflict when there is none.
+func (r *RunControl) approvedEfforts(ctx context.Context, project string) ([]model.Effort, error) {
+	if _, err := r.e.deps.Store.GetProject(ctx, project); err != nil {
+		return nil, err
+	}
+	if err := r.held(ctx); err != nil {
+		return nil, err
+	}
+	active, err := r.e.deps.Store.ActiveEfforts(ctx, project)
+	if err != nil {
+		return nil, err
+	}
+	var out []model.Effort
+	refused := fmt.Errorf("project %q has no active effort: %w", project, store.ErrConflict)
+	for _, ef := range active {
+		_, err := r.approvedEffort(ctx, project, ef.ID)
+		switch {
+		case err == nil:
+			out = append(out, ef)
+		case errors.Is(err, store.ErrConflict):
+			refused = err
+		default:
+			return nil, err
+		}
+	}
+	if len(out) == 0 {
+		return nil, refused
+	}
+	return out, nil
+}
+
+// StartEffort lets the dispatcher run one effort of the project, beside those that run already.
+func (r *RunControl) StartEffort(ctx context.Context, actor, project string, effort int64) error {
 	if err := r.held(ctx); err != nil {
 		return err
 	}
-	ef, err := r.approvedEffort(ctx, project)
+	ef, err := r.approvedEffort(ctx, project, effort)
 	if err != nil {
 		return err
 	}
 	r.mu.Lock()
 	en := r.entry(project)
-	if en.effort == ef.ID && en.state == model.RunRunning && !en.oneShot {
+	if ef.RunState == model.RunRunning && en.state == model.RunRunning && !en.oneShot {
 		r.mu.Unlock()
 		return nil
 	}
 	cleared := slices.Contains(en.autoStartCleared, ef.ID)
-	en.effort = ef.ID
 	en.state, en.oneShot, en.budget, en.reason = model.RunRunning, false, 0, ""
 	r.mu.Unlock()
 	if cleared {
@@ -229,16 +272,11 @@ func (r *RunControl) Start(ctx context.Context, actor, project string) error {
 // RunOne lets the dispatcher start exactly one task's next attempt, then the
 // project pauses. Only a stopped or paused project can run one (ErrConflict).
 func (r *RunControl) RunOne(ctx context.Context, actor, project string) error {
-	if _, err := r.e.deps.Store.GetProject(ctx, project); err != nil {
-		return err
-	}
-	if err := r.held(ctx); err != nil {
-		return err
-	}
-	ef, err := r.approvedEffort(ctx, project)
+	efforts, err := r.approvedEfforts(ctx, project)
 	if err != nil {
 		return err
 	}
+	ef := efforts[0]
 	r.mu.Lock()
 	en := r.entry(project)
 	if en.state != model.RunStopped && en.state != model.RunPaused {
@@ -246,7 +284,6 @@ func (r *RunControl) RunOne(ctx context.Context, actor, project string) error {
 		r.mu.Unlock()
 		return fmt.Errorf("project %q is %s: %w", project, st, store.ErrConflict)
 	}
-	en.effort = ef.ID
 	en.state, en.oneShot, en.budget, en.reason = model.RunRunning, true, 1, ""
 	r.mu.Unlock()
 	err = r.record(ctx, actor, "run.one", project, ef.ID, model.RunRunning)
@@ -269,32 +306,60 @@ func (r *RunControl) Pause(ctx context.Context, actor, project string) error {
 	}
 	en.state, en.oneShot, en.budget = model.RunPausing, false, 0
 	r.mu.Unlock()
-	if err := r.record(ctx, actor, "run.pause", project, r.effortID(ctx, project), model.RunPausing); err != nil {
+	if err := r.recordStarted(ctx, actor, "run.pause", project, model.RunPausing, ""); err != nil {
 		return err
 	}
 	return r.settle(ctx, project)
 }
 
-// effortID is the project's active effort id, or 0.
-func (r *RunControl) effortID(ctx context.Context, project string) int64 {
-	ef, err := r.e.deps.Store.ActiveEffort(ctx, project)
+// startedEfforts are the project's active efforts that were started and not stopped since, oldest first.
+func (r *RunControl) startedEfforts(ctx context.Context, project string) ([]model.Effort, error) {
+	active, err := r.e.deps.Store.ActiveEfforts(ctx, project)
 	if err != nil {
-		return 0
+		return nil, err
 	}
-	return ef.ID
+	return slices.DeleteFunc(active, notStarted), nil
 }
 
-// Admit implements DispatchGate.
-func (r *RunControl) Admit(ctx context.Context, project string) (func(), bool) {
-	return r.admit(ctx, project, r.effortID(ctx, project))
+func notStarted(ef model.Effort) bool {
+	return ef.RunState == "" || ef.RunState == model.RunStopped
 }
+
+// recordStarted records a transition on every started effort of the project, or on the project alone when it has none.
+func (r *RunControl) recordStarted(ctx context.Context, actor, action, project, state, reason string) error {
+	efforts, err := r.startedEfforts(ctx, project)
+	if err != nil {
+		return err
+	}
+	if len(efforts) == 0 {
+		return r.recordWhy(ctx, actor, action, project, 0, state, reason)
+	}
+	var errs []error
+	for _, ef := range efforts {
+		errs = append(errs, r.recordWhy(ctx, actor, action, project, ef.ID, state, reason))
+	}
+	return errors.Join(errs...)
+}
+
+// Admit implements DispatchGate for the project's oldest active effort.
+func (r *RunControl) Admit(ctx context.Context, project string) (func(), bool) {
+	efforts, err := r.e.deps.Store.ActiveEfforts(ctx, project)
+	if err != nil || len(efforts) == 0 {
+		return nil, false
+	}
+	return r.admit(ctx, project, efforts[0].ID)
+}
+
+// admit admits one attempt of an effort: its project runs, its queue is approved, and it was started itself. Another
+// effort that runs in the project does not start it.
 func (r *RunControl) admit(ctx context.Context, project string, effort int64) (func(), bool) {
-	if _, err := r.approvedEffort(ctx, project); err != nil {
+	ef, err := r.approvedEffort(ctx, project, effort)
+	if err != nil || ef.RunState != model.RunRunning {
 		return nil, false
 	}
 	r.mu.Lock()
 	en := r.entry(project)
-	if en.effort != effort || en.state != model.RunRunning || (en.oneShot && en.budget <= 0) {
+	if en.state != model.RunRunning || (en.oneShot && en.budget <= 0) {
 		r.mu.Unlock()
 		return nil, false
 	}
@@ -308,7 +373,7 @@ func (r *RunControl) admit(ctx context.Context, project string, effort int64) (f
 	}
 	r.mu.Unlock()
 	if spent {
-		_ = r.record(ctx, SystemActor, "run.pausing", project, r.effortID(ctx, project), model.RunPausing)
+		_ = r.record(ctx, SystemActor, "run.pausing", project, effort, model.RunPausing)
 	}
 	return func() {
 		r.mu.Lock()
@@ -388,9 +453,12 @@ func (r *RunControl) settle(ctx context.Context, project string) error {
 	if waiting {
 		return nil
 	}
-	eff := r.effortID(ctx, project)
-	if eff != 0 {
-		stages, atts, err := r.openWork(ctx, eff)
+	efforts, err := r.e.deps.Store.ActiveEfforts(ctx, project)
+	if err != nil {
+		return err
+	}
+	for _, ef := range efforts {
+		stages, atts, err := r.openWork(ctx, ef.ID)
 		if err != nil || len(stages) > 0 || len(atts) > 0 {
 			return err
 		}
@@ -402,7 +470,7 @@ func (r *RunControl) settle(ctx context.Context, project string) error {
 	}
 	en.state = model.RunPaused
 	r.mu.Unlock()
-	return r.record(ctx, SystemActor, "run.paused", project, eff, model.RunPaused)
+	return r.recordStarted(ctx, SystemActor, "run.paused", project, model.RunPaused, "")
 }
 
 // Stop halts the project: nothing new is dispatched, every in-flight stage is
@@ -428,70 +496,83 @@ func (r *RunControl) stop(ctx context.Context, actor, project, reason string) er
 	r.e.advMu.Lock()
 	r.e.advMu.Unlock() //nolint:staticcheck // barrier, not a critical section
 
-	eff := r.effortID(ctx, project)
-	if eff != 0 {
-		wasAuto := false
-		if ef, err := s.GetEffort(ctx, eff); err == nil {
-			wasAuto = ef.AutoStart
+	active, err := s.ActiveEfforts(ctx, project)
+	if err != nil {
+		return err
+	}
+	if len(active) > 0 {
+		var errs []error
+		for _, ef := range active {
+			errs = append(errs, r.stopEffort(ctx, actor, project, ef, reason))
 		}
-		if wasAuto {
-			off := false
-			if _, err := s.UpdateEffort(ctx, actor, eff, store.EffortPatch{AutoStart: &off}); err != nil {
-				_ = r.recordWhy(ctx, actor, "run.stop", project, eff, model.RunStopped, reason)
-				return err
-			}
-			r.mu.Lock()
-			en := r.entry(project)
-			if !slices.Contains(en.autoStartCleared, eff) {
-				en.autoStartCleared = append(en.autoStartCleared, eff)
-			}
-			r.mu.Unlock()
-		}
-		if err := r.cancelInFlight(ctx, eff); err != nil {
-			_ = r.recordWhy(ctx, actor, "run.stop", project, eff, model.RunStopped, reason)
-			return err
-		}
-	} else {
-		// No active effort (e.g. ready efforts in the backlog): clear
-		// auto_start only on the ready efforts the AutoStartBacklog tick
-		// would actually start, and remember every cleared effort so an
-		// explicit Start can re-enable them all. Draft and queue_approved
-		// efforts keep their auto_start.
-		efforts, err := s.ListEfforts(ctx, project)
-		if err != nil {
-			_ = r.recordWhy(ctx, actor, "run.stop", project, 0, model.RunStopped, reason)
-			return err
-		}
-		var cleared []int64
-		for _, ef := range efforts {
-			if ef.Status != model.EffortReady || !ef.AutoStart {
-				continue
-			}
-			off := false
-			if _, err := s.UpdateEffort(ctx, actor, ef.ID, store.EffortPatch{AutoStart: &off}); err != nil {
-				_ = r.recordWhy(ctx, actor, "run.stop", project, 0, model.RunStopped, reason)
-				return err
-			}
-			cleared = append(cleared, ef.ID)
-		}
-		if len(cleared) > 0 {
-			r.mu.Lock()
-			en := r.entry(project)
-			en.autoStartCleared = append(en.autoStartCleared, cleared...)
-			if en.effort == 0 {
-				en.effort = cleared[0]
-			}
-			r.mu.Unlock()
-		}
+		r.kick()
+		return errors.Join(errs...)
+	}
+	if err := r.clearBacklogStart(ctx, actor, project); err != nil {
+		_ = r.recordWhy(ctx, actor, "run.stop", project, 0, model.RunStopped, reason)
+		return err
 	}
 	r.kick()
-	return r.recordWhy(ctx, actor, "run.stop", project, eff, model.RunStopped, reason)
+	return r.recordWhy(ctx, actor, "run.stop", project, 0, model.RunStopped, reason)
 }
 
-// finish stops a project whose effort just completed: nothing is left to
-// dispatch, so the run state reads stopped (RC1) until a person starts the
-// next effort. No stage or attempt is open, so there is nothing to cancel.
+// stopEffort ends the work of one effort: it takes no new attempt from here on, and what runs is cancelled. The
+// project's other efforts are left alone.
+func (r *RunControl) stopEffort(ctx context.Context, actor, project string, ef model.Effort, reason string) error {
+	// The state comes first: from then on no attempt of this effort is admitted (admit).
+	err := r.recordWhy(ctx, actor, "run.stop", project, ef.ID, model.RunStopped, reason)
+	if ef.AutoStart {
+		off := false
+		if _, uerr := r.e.deps.Store.UpdateEffort(ctx, actor, ef.ID, store.EffortPatch{AutoStart: &off}); uerr != nil {
+			return errors.Join(err, uerr)
+		}
+		r.mu.Lock()
+		en := r.entry(project)
+		if !slices.Contains(en.autoStartCleared, ef.ID) {
+			en.autoStartCleared = append(en.autoStartCleared, ef.ID)
+		}
+		r.mu.Unlock()
+	}
+	return errors.Join(err, r.cancelInFlight(ctx, ef.ID))
+}
+
+// clearBacklogStart is for a stop while no effort is active: it clears auto_start only on the ready efforts that the
+// AutoStartBacklog tick would start, and remembers them so that an explicit Start can turn it on again.
+func (r *RunControl) clearBacklogStart(ctx context.Context, actor, project string) error {
+	efforts, err := r.e.deps.Store.ListEfforts(ctx, project)
+	if err != nil {
+		return err
+	}
+	for _, ef := range efforts {
+		if ef.Status != model.EffortReady || !ef.AutoStart {
+			continue
+		}
+		off := false
+		if _, err := r.e.deps.Store.UpdateEffort(ctx, actor, ef.ID, store.EffortPatch{AutoStart: &off}); err != nil {
+			return err
+		}
+		r.mu.Lock()
+		en := r.entry(project)
+		en.autoStartCleared = append(en.autoStartCleared, ef.ID)
+		r.mu.Unlock()
+	}
+	return nil
+}
+
+// finish ends the run of an effort that just completed. The project stops with its last one: nothing is left to
+// dispatch, so the run state reads stopped (RC1) until the next effort starts. No stage or attempt of the effort is
+// open, so there is nothing to cancel.
 func (r *RunControl) finish(ctx context.Context, project string, ef model.Effort) error {
+	defer r.e.Wake() // a build that waited for this one goes on now, not at the next round
+	others, err := r.startedEfforts(ctx, project)
+	if err != nil {
+		return err
+	}
+	for _, o := range others {
+		if o.ID != ef.ID {
+			return r.record(ctx, SystemActor, "run.complete", project, ef.ID, model.RunStopped)
+		}
+	}
 	r.mu.Lock()
 	en := r.entry(project)
 	was := en.state
@@ -566,16 +647,23 @@ func (r *RunControl) kick() {
 	}
 }
 
-// RetireTransferred releases only the project controller that admitted this
-// effort. A concurrent Start for a different effort keeps its controller.
+// RetireTransferred releases the project's controller when the effort that moved to another node was the last one
+// started here. Another effort keeps it.
 func (r *RunControl) RetireTransferred(ctx context.Context, project string, effort int64, delegation string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if en := r.runs[project]; en != nil && en.effort == effort {
-		row, err := r.e.deps.Store.GetDelegation(ctx, delegation)
-		if err != nil || row.Direction != "out" || row.Effort != effort || row.Project != project || (row.Status != "sending" && row.Status != "running") {
+	row, err := r.e.deps.Store.GetDelegation(ctx, delegation)
+	if err != nil || row.Direction != "out" || row.Effort != effort || row.Project != project || (row.Status != "sending" && row.Status != "running") {
+		return
+	}
+	started, err := r.startedEfforts(ctx, project)
+	if err != nil {
+		return
+	}
+	for _, ef := range started {
+		if ef.ID != effort {
 			return
 		}
-		delete(r.runs, project)
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.runs, project)
 }

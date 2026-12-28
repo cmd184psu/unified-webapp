@@ -38,7 +38,7 @@ func requireEffort(ctx context.Context, q querier, id int64) (model.Effort, erro
 func activeEffort(ctx context.Context, q querier, project string, except int64) (int64, error) {
 	var id int64
 	err := q.QueryRowContext(ctx, `SELECT id FROM efforts WHERE project = ? AND id <> ?
-		AND execution_peer='' AND status NOT IN ('complete', 'abandoned','ready')`, project, except).Scan(&id)
+		AND execution_peer='' AND status NOT IN ('complete', 'abandoned','ready') ORDER BY id LIMIT 1`, project, except).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -123,7 +123,7 @@ func (s *Store) GetEffortProject(ctx context.Context, id int64) (string, error) 
 	return p, err
 }
 
-// ActiveEffort returns the project's active effort or ErrNotFound.
+// ActiveEffort returns the project's oldest active effort or ErrNotFound.
 func (s *Store) ActiveEffort(ctx context.Context, project string) (model.Effort, error) {
 	id, err := activeEffort(ctx, s.db, project, 0)
 	if err != nil {
@@ -184,6 +184,13 @@ func (s *Store) ListEfforts(ctx context.Context, project string) ([]model.Effort
 func (s *Store) EffortsHere(ctx context.Context, project string) ([]model.Effort, error) {
 	return s.listEfforts(ctx, `WHERE project = ? AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.effort = efforts.id
 		AND d.direction = 'out' AND d.status IN ('draining', 'sending', 'running')) ORDER BY id DESC`, project)
+}
+
+// ActiveEfforts returns the project's efforts that are open and not waiting for their turn, oldest first: not
+// those that another node works on. One on its way there is still active, since its running work ends here.
+func (s *Store) ActiveEfforts(ctx context.Context, project string) ([]model.Effort, error) {
+	return s.listEfforts(ctx, `WHERE project = ? AND execution_peer = ''
+		AND status NOT IN ('complete', 'abandoned', 'ready') ORDER BY id`, project)
 }
 
 func (s *Store) listEfforts(ctx context.Context, where string, args ...any) ([]model.Effort, error) {

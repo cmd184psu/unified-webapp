@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -8,6 +9,76 @@ import (
 	"reflect"
 	"testing"
 )
+
+func rawEffort(t *testing.T, s *Store, project, status, peer string) int64 {
+	t.Helper()
+	res, err := s.db.ExecContext(context.Background(), `INSERT INTO efforts (project, title, status, execution_peer, created, updated)
+		VALUES (?, 'e', ?, ?, 0, 0)`, project, status, peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestActiveEffortsReturnsOpenNonWaitingEffortsInIDOrder(t *testing.T) {
+	s, _ := openTemp(t)
+	newProject(t, s, "p")
+	newProject(t, s, "other")
+
+	for _, status := range []string{"complete", "abandoned", "ready"} {
+		rawEffort(t, s, "p", status, "")
+	}
+	rawEffort(t, s, "other", "running", "")
+	first := rawEffort(t, s, "p", "running", "")
+	out := rawEffort(t, s, "p", "paused", "peer")
+	if _, err := s.db.ExecContext(context.Background(), `INSERT INTO delegations(id,peer,project,effort,source_effort,direction,status,request,created)
+		VALUES ('d-out','peer','p',? ,?,'out','running','r',1)`, out, out); err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []string{"draft", "planning", "queue_draft", "queue_approved"} {
+		rawEffort(t, s, "p", status, "")
+	}
+
+	got, err := s.ActiveEfforts(ctx, "p")
+	if err != nil {
+		t.Fatalf("ActiveEfforts: %v", err)
+	}
+	if len(got) != 5 {
+		t.Fatalf("got %d efforts, want 5: %+v", len(got), got)
+	}
+	if got[0].ID != first {
+		t.Fatalf("first effort = %d, want %d", got[0].ID, first)
+	}
+	for i := 1; i < len(got); i++ {
+		if got[i].ID <= got[i-1].ID {
+			t.Fatalf("efforts not in id order: %d then %d", got[i-1].ID, got[i].ID)
+		}
+	}
+	for _, e := range got {
+		if e.Project != "p" {
+			t.Fatalf("effort %d belongs to project %q, want p", e.ID, e.Project)
+		}
+		if e.ID == out {
+			t.Fatalf("delegated-out effort %d returned", out)
+		}
+	}
+}
+
+func TestActiveEffortsEmptyProjectReturnsNone(t *testing.T) {
+	s, _ := openTemp(t)
+	newProject(t, s, "p")
+	got, err := s.ActiveEfforts(ctx, "p")
+	if err != nil {
+		t.Fatalf("ActiveEfforts: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("got %d efforts, want 0", len(got))
+	}
+}
 
 func ptr(s string) *string { return &s }
 

@@ -185,9 +185,6 @@ func (t PlanTask) validate(f string) error {
 	if err := nonEmpty(f+"prompt", t.Prompt); err != nil {
 		return err
 	}
-	if err := nonEmptyList(f+"files_touched", t.FilesTouched); err != nil {
-		return err
-	}
 	if err := validateToolchains(f+"toolchains", t.Toolchains); err != nil {
 		return err
 	}

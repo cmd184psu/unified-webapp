@@ -465,6 +465,12 @@ func (s *Service) ChangedFiles(ctx context.Context, repo, fromRef, toRef string)
 	return splitPaths(out), err
 }
 
+// ChangedOnBranch returns the paths a branch changed since it left base, without what base got in the meantime.
+func (s *Service) ChangedOnBranch(ctx context.Context, repo, base, branch string) ([]string, error) {
+	out, err := s.run(ctx, repo, "diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", base+"..."+branch)
+	return splitPaths(out), err
+}
+
 // FilesAt returns the paths of all files a commit holds.
 func (s *Service) FilesAt(ctx context.Context, repo, ref string) ([]string, error) {
 	out, err := s.run(ctx, repo, "ls-tree", "-r", "-z", "--name-only", "--full-tree", ref)

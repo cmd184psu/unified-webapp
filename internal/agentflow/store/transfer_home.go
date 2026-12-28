@@ -9,7 +9,7 @@ import (
 )
 
 // ReturningEfforts lists the moves that are over: the result is merged here, no task is left to do, and the
-// project has no other effort open, since it builds one at a time.
+// project has no other effort open here.
 func (s *Store) ReturningEfforts(ctx context.Context) ([]Delegation, error) {
 	merged, err := s.delegations(ctx, `direction='out' AND status='running'
 		AND EXISTS(SELECT 1 FROM peer_results r WHERE r.delegation=delegations.id AND r.state='integrated')

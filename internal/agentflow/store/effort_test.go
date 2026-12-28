@@ -61,10 +61,6 @@ func TestOneActiveEffortPerProject(t *testing.T) { // PJ4
 		t.Fatalf("second active effort: %v, want ErrConflict", err)
 	}
 	newEffort(t, s, "two") // another project is unaffected
-	// The partial unique index backs the check up even when the tx check is bypassed.
-	if _, err := s.db.Exec(`INSERT INTO efforts (project, title, status, created, updated) VALUES ('one', 'x', 'running', 0, 0)`); err == nil {
-		t.Fatal("index allowed a second active effort")
-	}
 	done := model.EffortComplete
 	if _, err := s.UpdateEffort(ctx, "tester", e.ID, EffortPatch{Status: &done}); err != nil {
 		t.Fatal(err)
@@ -83,6 +79,38 @@ func TestOneActiveEffortPerProject(t *testing.T) { // PJ4
 	}
 	if _, err := s.CreateEffort(ctx, "tester", "ghost", "x", false); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown project: %v", err)
+	}
+}
+
+// A project holds a second open effort in the ready backlog (migration 103 drops
+// the unique index that allowed only one), so planning it is not blocked.
+func TestAProjectMayHoldASecondOpenEffort(t *testing.T) {
+	s, _ := openTemp(t)
+	newProject(t, s, "p")
+	first := newEffort(t, s, "p")
+	parked, err := s.CreateEffortInTurn(ctx, "tester", "p", "waits its turn", false)
+	if err != nil {
+		t.Fatalf("parked effort beside active effort %d: %v", first.ID, err)
+	}
+	if parked.Status != model.EffortReady {
+		t.Fatalf("parked effort status = %s, want %s", parked.Status, model.EffortReady)
+	}
+	planning := model.EffortPlanning
+	if _, err := s.UpdateEffort(ctx, "tester", parked.ID, EffortPatch{Status: &planning}); err != nil {
+		t.Fatalf("planning the parked effort while %d is active: %v", first.ID, err)
+	}
+}
+
+func TestMigration103ReplacesTheOneActiveEffortIndex(t *testing.T) {
+	s, _ := openTemp(t)
+	for name, want := range map[string]int{"idx_efforts_one_active": 0, "idx_efforts_project": 1} {
+		var n int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`, name).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != want {
+			t.Errorf("index %s count = %d, want %d", name, n, want)
+		}
 	}
 }
 

@@ -85,16 +85,16 @@ type Project struct {
 	// copy gets a link to them, and no task can change them.
 	LocalFiles []string
 	// MaxRunningEfforts caps how many efforts of this project may run at once
-	// (AF-15); at least 1.
+	// (AF-15); unset (0 or less) uses the default of 2.
 	MaxRunningEfforts int
 	Created           time.Time
 	Updated           time.Time
 }
 
-// maxRunning is the stored cap, treating the zero value as the default of 1.
+// maxRunning is the stored cap, treating an unset value (0 or less) as the default of 2.
 func maxRunning(n int) int {
 	if n < 1 {
-		return 1
+		return 2
 	}
 	return n
 }

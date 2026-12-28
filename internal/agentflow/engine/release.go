@@ -196,6 +196,9 @@ func (e *Engine) completeRelease(ctx context.Context, p store.Project, ef model.
 	if ok, err := e.releaseAllowed(ctx, p.Slug); err != nil || !ok {
 		return false, err
 	}
+	if held, err := e.holdMerge(ctx, p, ef); err != nil || held {
+		return false, err
+	}
 	var overridden []string
 	for key, st := range statuses {
 		if st == model.StatusOverridden {

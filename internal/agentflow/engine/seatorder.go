@@ -3,7 +3,6 @@ package engine
 import (
 	"cmp"
 	"context"
-	"errors"
 	"slices"
 
 	"cmd184psu/unified-webapp/internal/agentflow/model"
@@ -52,23 +51,26 @@ func (e *Engine) claimOf(ctx context.Context, ef model.Effort) (seatClaim, error
 func (e *Engine) projectsInSeatOrder(ctx context.Context, running []store.Project) ([]store.Project, error) {
 	var claims []seatClaim
 	for _, p := range running {
-		ef, err := e.deps.Store.ActiveEffort(ctx, p.Slug)
-		if errors.Is(err, store.ErrNotFound) {
-			continue
-		}
+		efforts, err := e.deps.Store.ActiveEfforts(ctx, p.Slug)
 		if err != nil {
 			return nil, err
 		}
-		claim, err := e.claimOf(ctx, ef)
-		if err != nil {
-			return nil, err
+		for _, ef := range efforts {
+			claim, err := e.claimOf(ctx, ef)
+			if err != nil {
+				return nil, err
+			}
+			claim.project = p
+			claims = append(claims, claim)
 		}
-		claim.project = p
-		claims = append(claims, claim)
 	}
 	var out []store.Project
-	for _, c := range inSeatOrder(claims) {
-		out = append(out, c.project)
+	placed := map[string]bool{}
+	for _, c := range inSeatOrder(claims) { // a project stands where its first build stands
+		if !placed[c.project.Slug] {
+			placed[c.project.Slug] = true
+			out = append(out, c.project)
+		}
 	}
 	return out, nil
 }

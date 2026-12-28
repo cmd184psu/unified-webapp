@@ -29,14 +29,42 @@ type Argv []string
 func (a Argv) String() string { return strings.Join(a, " ") }
 
 // ParseArgv turns a stored project feedback command into an Argv by splitting
-// on whitespace. There is no quoting and no expansion: what is stored is what
-// runs, so an operator needing a quoted argument wraps it in a script.
+// on whitespace. One pair of matching single or double quotes around an
+// argument is removed; there is no other quoting and no expansion: what is
+// stored is what runs, so an operator needing a quoted argument with spaces
+// wraps it in a script.
 func ParseArgv(s string) (Argv, error) {
 	f := strings.Fields(s)
 	if len(f) == 0 {
 		return nil, errors.New("verify: empty feedback command")
 	}
+	for i, arg := range f {
+		f[i] = feedbackUnquote(arg)
+	}
 	return Argv(f), nil
+}
+
+// feedbackUnquote removes one pair of matching single or double quotes around
+// an argument, or around its value after '=', so a stored -run='^(...)$'
+// reaches go test as -run=^(...)$.
+func feedbackUnquote(arg string) string {
+	if u, ok := feedbackTrimQuotePair(arg); ok {
+		return u
+	}
+	if key, value, ok := strings.Cut(arg, "="); ok {
+		if u, ok := feedbackTrimQuotePair(value); ok {
+			return key + "=" + u
+		}
+	}
+	return arg
+}
+
+// feedbackTrimQuotePair removes matching surrounding quotes from s.
+func feedbackTrimQuotePair(s string) (string, bool) {
+	if len(s) >= 2 && (s[0] == '\'' || s[0] == '"') && s[len(s)-1] == s[0] {
+		return s[1 : len(s)-1], true
+	}
+	return s, false
 }
 
 // FeedbackConfig describes where and how feedback commands run. Spec carries

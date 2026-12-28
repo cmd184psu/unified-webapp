@@ -55,7 +55,7 @@ func isOverrideDelivery(e *Engine, attID int64) bool {
 	return ok
 }
 
-// locateTask finds a task in its project's active effort.
+// locateTask finds a task in the active efforts of its project.
 func (e *Engine) locateTask(ctx context.Context, id int64) (store.Project, model.Effort, model.Task, error) {
 	s := e.deps.Store
 	projects, err := s.ListProjects(ctx)
@@ -63,23 +63,22 @@ func (e *Engine) locateTask(ctx context.Context, id int64) (store.Project, model
 		return store.Project{}, model.Effort{}, model.Task{}, err
 	}
 	for _, p := range projects {
-		ef, err := s.ActiveEffort(ctx, p.Slug)
-		if errors.Is(err, store.ErrNotFound) {
-			continue
-		}
+		efforts, err := s.ActiveEfforts(ctx, p.Slug)
 		if err != nil {
 			return store.Project{}, model.Effort{}, model.Task{}, err
 		}
-		tasks, err := s.ListTasks(ctx, ef.ID)
-		if errors.Is(err, store.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return store.Project{}, model.Effort{}, model.Task{}, err
-		}
-		for _, t := range tasks {
-			if t.ID == id {
-				return p, ef, t, nil
+		for _, ef := range efforts {
+			tasks, err := s.ListTasks(ctx, ef.ID)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return store.Project{}, model.Effort{}, model.Task{}, err
+			}
+			for _, t := range tasks {
+				if t.ID == id {
+					return p, ef, t, nil
+				}
 			}
 		}
 	}
@@ -586,14 +585,23 @@ func (e *Engine) markAbandoned(ctx context.Context, actor string, effort int64) 
 	if err != nil {
 		return err
 	}
+	e.Wake()
 	return e.runs.cancelInFlight(ctx, effort)
 }
 
-// stopWork ends what runs for an effort that is given up. Requirements that wait their turn are only read,
-// so the build in front of them goes on.
+// stopWork ends what runs for an effort that is given up. The project's other builds go on; it stops with its last one.
 func (e *Engine) stopWork(ctx context.Context, actor string, ef model.Effort) error {
 	if ef.Status == model.EffortReady {
 		return e.runs.cancelInFlight(ctx, ef.ID)
+	}
+	started, err := e.runs.startedEfforts(ctx, ef.Project)
+	if err != nil {
+		return err
+	}
+	for _, o := range started {
+		if o.ID != ef.ID {
+			return e.runs.stopEffort(ctx, actor, ef.Project, ef, "")
+		}
 	}
 	return e.runs.Stop(ctx, actor, ef.Project)
 }

@@ -550,9 +550,9 @@ func (a *API) resumeTransfer(ctx context.Context, id int64, project string) {
 	if a.deps.Engine == nil {
 		return
 	}
-	ef, err := a.deps.Store.ActiveEffort(ctx, project)
-	if err == nil && ef.ID == id && ef.RunState == model.RunRunning && a.deps.Engine.Runs().State(project) == model.RunStopped {
-		_ = a.deps.Engine.Runs().Start(ctx, "peer-handoff", project)
+	ef, err := a.deps.Store.GetEffort(ctx, id)
+	if err == nil && ef.Project == project && ef.RunState == model.RunRunning && a.deps.Engine.Runs().State(project) == model.RunStopped {
+		_ = a.deps.Engine.Runs().StartEffort(ctx, "peer-handoff", project, id)
 	}
 }
 func (a *API) recoverMoves(ctx context.Context) {
