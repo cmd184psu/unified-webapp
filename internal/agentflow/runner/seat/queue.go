@@ -738,7 +738,7 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 			}
 			// A refused screen (freebuff declined the message) cancels this queue task, re-picks the
 			// stage without counting against it, records the strike count, and rests the seat.
-			if ReadScreenState(prof, screen) == ScreenStateRefused {
+			if ProgramState(prof, screen) == ScreenStateRefused {
 				strike := RefusedStrike(screen)
 				if strike <= 0 {
 					strike = 1
