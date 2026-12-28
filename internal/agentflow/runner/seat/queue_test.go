@@ -1704,3 +1704,75 @@ func turnedAway(err error) bool {
 	var re *runner.Error
 	return errors.As(err, &re) && re.Class == runner.ErrSeatBusy
 }
+
+// failedCaptureMux is a transport whose screen cannot be read.
+type failedCaptureMux struct {
+	mux.Multiplexer
+}
+
+func (failedCaptureMux) Capture(context.Context, string, int) (string, error) {
+	return "", errors.New("capture failed")
+}
+
+// A job (stage id from jobStageBase up) on a blank screen or a screen that cannot be read is a fault
+// of the seat: it is given up on at once and never waits for the idle limit.
+func TestJobBlankScreenIsNotIdle(t *testing.T) {
+	const jobStage = int64(1) << 50
+	prof := func(queue string) Profile {
+		return Profile{TmuxSession: ownerSession, QueueFile: queue, NudgeWait: Duration(time.Minute), Idle: Duration(30 * time.Second),
+			HaltTexts: []string{"in use elsewhere"}}
+	}
+	check := func(t *testing.T, a *Adapter, req runner.Request) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		start := time.Now()
+		o := get(t, runAsync(a, ctx, req))
+		elapsed := time.Since(start)
+		if !errors.Is(o.err, ErrGaveUp) {
+			t.Fatalf("job on an unreadable screen: err = %v, want ErrGaveUp", o.err)
+		}
+		var re *runner.Error
+		if !errors.As(o.err, &re) || re.Class != runner.ErrCrash || !o.res.Incomplete {
+			t.Fatalf("result = %+v, err = %v, want an incomplete seat fault", o.res, o.err)
+		}
+		if elapsed > time.Second {
+			t.Fatalf("job on an unreadable screen returned after %s, want it given up at once", elapsed)
+		}
+	}
+	t.Run("blank screen", func(t *testing.T) {
+		fm := &mux.Fake{}
+		t.Cleanup(fm.KillAll)
+		queue := filepath.Join(t.TempDir(), "seat.md")
+		if err := os.WriteFile(queue, []byte("# The owner's brief\n\nKeep this.\n"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		script := filepath.Join(t.TempDir(), "blank.sh")
+		if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf '\\f'\nsleep 60\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := fm.Create(context.Background(), mux.Spec{Name: ownerSession, Argv: []string{"/bin/sh", script},
+			Env: []string{"QUEUE_FILE=" + queue, "PATH=/usr/bin:/bin"}}); err != nil {
+			t.Fatal(err)
+		}
+		a := &Adapter{
+			Mux:      func(context.Context) (mux.Multiplexer, error) { return fm, nil },
+			Profiles: func(context.Context) map[string]Profile { return map[string]Profile{"q": prof(queue)} },
+			Instance: "test-instance",
+			Board:    &runner.SeatBoard{},
+			Poll:     5 * time.Millisecond,
+			NudgeGap: time.Millisecond,
+		}
+		req := queueReq(t, "worker")
+		req.Job.Stage = jobStage
+		check(t, a, req)
+	})
+	t.Run("failed capture", func(t *testing.T) {
+		a, fm, queue := queueSeat(t, "deaf")
+		a.Mux = func(context.Context) (mux.Multiplexer, error) { return failedCaptureMux{fm}, nil }
+		a.Profiles = func(context.Context) map[string]Profile { return map[string]Profile{"q": prof(queue)} }
+		req := queueReq(t, "worker")
+		req.Job.Stage = jobStage
+		check(t, a, req)
+	})
+}

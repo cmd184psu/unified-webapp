@@ -125,6 +125,9 @@ func isQueue(stageDir string) bool {
 	return ok
 }
 
+// isJob says whether req is an engine job call.
+func isJob(req runner.Request) bool { return false }
+
 // expandPath resolves "~/x" against the server user's home; other paths must be absolute.
 func expandPath(p string) (string, error) {
 	if strings.HasPrefix(p, "~/") {
