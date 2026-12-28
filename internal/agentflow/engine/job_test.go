@@ -2,13 +2,18 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"cmd184psu/unified-webapp/internal/agentflow/runner"
+	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
 const jobReply = `{"summary":"did it","files_changed":["a.txt"],"learnings":[]}`
@@ -436,6 +441,158 @@ func TestQueuedJobStartsWithTheRemainingTimeout(t *testing.T) {
 	if el := time.Since(start); el > 4*time.Second {
 		t.Fatalf("a queued job with 2.4s of its 5s timeout left ran for %s", el)
 	}
+}
+
+// A job that holds a seat lowers the free slots and modelFree of that seat in ownView/newView,
+// so the dispatcher gives no build step to the seat while the job holds it.
+func TestJobReservesItsSeat(t *testing.T) {
+	ctx := context.Background()
+	c := newChainRun(t, nil, chainDefs()[:1])
+	if err := c.eng.AddBackend(ctx, "t", store.Backend{Name: "solo", Host: "http://127.0.0.1:11434", APIType: "ollama", Slots: 1,
+		Models: []store.BackendModel{{Model: "m1", MaxConcurrent: 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	c.candidates("global", "", "worker", "solo/m1")
+	c.fake.Script("worker", runner.Step{Block: true})
+	st, err := c.eng.StartJob(ctx, JobSpec{Project: c.slug, Prompt: "x", Base: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = c.eng.CancelJob(ctx, st.ID)
+		waitJob(t, c, st.ID)
+	}()
+	waitFor(t, "the job to hold solo/m1", func() bool {
+		return c.eng.jobLeaseSeat(st.ID) == modelKey("solo", "m1")
+	})
+	views := []struct {
+		name string
+		get  func(context.Context) (*view, error)
+	}{
+		{"ownView", c.eng.ownView},
+		{"newView", c.eng.newView},
+	}
+	p, err := c.st.GetProject(ctx, c.slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range views {
+		v, err := tc.get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := v.free["solo"]; got != 0 {
+			t.Fatalf("%s free slots on solo = %d, want 0 while the job holds its seat", tc.name, got)
+		}
+		if got := v.modelFree[modelKey("solo", "m1")]; got != 0 {
+			t.Fatalf("%s modelFree solo/m1 = %d, want 0 while the job holds its seat", tc.name, got)
+		}
+		pk, why := pickWorker(v, p, []store.Candidate{{Role: "worker", Backend: "solo", Model: "m1"}}, nil, 0, workerRequirements{})
+		if pk.Backend != "" || !strings.Contains(why, noOneFree) {
+			t.Fatalf("%s: pickWorker on the seat the job holds = %+v %q, want the seat busy", tc.name, pk, why)
+		}
+	}
+}
+
+// A job given up on one seat with a cancelled queue-seat.json in its job dir starts fresh on the next
+// candidate: the file is removed before the next call and the job succeeds there.
+func TestJobGivenUpOnOneSeatRunsOnNext(t *testing.T) {
+	c := newChainRun(t, nil, chainDefs()[:1])
+	c.candidates("global", "", "worker", "gpu/m1", "gpu/m2")
+	var stale atomic.Bool
+	c.fake.Script("worker",
+		runner.Step{ErrClass: runner.ErrCrash, Edit: func(req runner.Request) error {
+			return os.WriteFile(filepath.Join(req.StageDir, "queue-seat.json"), []byte(`{"cancelled":true}`), 0o600)
+		}},
+		runner.Step{Reply: jobReply, Edit: func(req runner.Request) error {
+			if _, err := os.Stat(filepath.Join(req.StageDir, "queue-seat.json")); err == nil {
+				stale.Store(true)
+			}
+			return nil
+		}},
+	)
+	st, err := c.eng.StartJob(context.Background(), JobSpec{Project: c.slug, Prompt: "x", Base: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := waitJob(t, c, st.ID)
+	if got.State != "done" || got.Backend != "gpu" || got.Model != "m2" {
+		t.Fatalf("job = %+v, want done on gpu/m2", got)
+	}
+	if stale.Load() {
+		t.Fatal("the cancelled queue-seat.json was still in the job dir when the next candidate was called")
+	}
+	if _, err := os.Stat(filepath.Join(c.eng.jobDir(st.ID), "queue-seat.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("queue-seat.json after the job = %v, want it removed", err)
+	}
+	calls := c.fake.CallsFor("worker")
+	if len(calls) != 2 || calls[0].Request.Model != "m1" || calls[1].Request.Model != "m2" {
+		t.Fatalf("calls = %+v, want gpu/m1 then gpu/m2", calls)
+	}
+}
+
+// An infrastructure fault retries the job on the next candidate and is reported once when every
+// candidate fails; a blocked reply is the job's own reason and is not retried.
+func TestJobInfraFaultRetriedElsewhereReportedOnce(t *testing.T) {
+	t.Run("infra fault on the first candidate succeeds on the second", func(t *testing.T) {
+		c := newChainRun(t, nil, chainDefs()[:1])
+		c.candidates("global", "", "worker", "gpu/m1", "gpu/m2")
+		c.fake.Script("worker", runner.Step{ErrClass: runner.ErrCrash, Err: errors.New("seat fault")}, runner.Step{Reply: jobReply})
+		st, err := c.eng.StartJob(context.Background(), JobSpec{Project: c.slug, Prompt: "x", Base: "main"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := waitJob(t, c, st.ID)
+		if got.State != "done" || got.Backend != "gpu" || got.Model != "m2" {
+			t.Fatalf("job = %+v, want done on gpu/m2", got)
+		}
+		calls := c.fake.CallsFor("worker")
+		if len(calls) != 2 || calls[0].Request.Model != "m1" || calls[1].Request.Model != "m2" {
+			t.Fatalf("calls = %+v, want gpu/m1 then gpu/m2", calls)
+		}
+	})
+	t.Run("every candidate fails with an infra fault: reported once", func(t *testing.T) {
+		c := newChainRun(t, nil, chainDefs()[:1])
+		c.candidates("global", "", "worker", "gpu/m1", "gpu/m2")
+		c.fake.Script("worker",
+			runner.Step{ErrClass: runner.ErrCrash, Err: errors.New("seat fault")},
+			runner.Step{ErrClass: runner.ErrCrash, Err: errors.New("seat fault")},
+		)
+		st, err := c.eng.StartJob(context.Background(), JobSpec{Project: c.slug, Prompt: "x", Base: "main"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := waitJob(t, c, st.ID)
+		if got.State != "failed" {
+			t.Fatalf("job = %+v, want failed", got)
+		}
+		if n := strings.Count(got.Error, "seat fault"); n != 1 {
+			t.Fatalf("job error = %q, want the fault reported once, got it %d time(s)", got.Error, n)
+		}
+		if n := len(c.fake.CallsFor("worker")); n != 2 {
+			t.Fatalf("worker calls = %d, want both candidates tried", n)
+		}
+	})
+	t.Run("blocked reply from the first candidate is reported without trying the second", func(t *testing.T) {
+		c := newChainRun(t, nil, chainDefs()[:1])
+		c.candidates("global", "", "worker", "gpu/m1", "gpu/m2")
+		c.fake.Script("worker",
+			runner.Step{Reply: `{"summary":"stopped","files_changed":[],"blocked":"needs a decision"}`},
+			runner.Step{Reply: jobReply},
+		)
+		st, err := c.eng.StartJob(context.Background(), JobSpec{Project: c.slug, Prompt: "x", Base: "main"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := waitJob(t, c, st.ID)
+		if got.State != "failed" || !strings.Contains(got.Error, "blocked") || !strings.Contains(got.Error, "needs a decision") {
+			t.Fatalf("job = %+v, want failed with the blocked reply reported", got)
+		}
+		calls := c.fake.CallsFor("worker")
+		if len(calls) != 1 || calls[0].Request.Model != "m1" {
+			t.Fatalf("calls = %+v, want only gpu/m1", calls)
+		}
+	})
 }
 
 func TestQueuedJobWithoutWaitKeepsItsTimeout(t *testing.T) {

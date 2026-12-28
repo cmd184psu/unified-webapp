@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -327,6 +328,18 @@ func (e *Engine) ownView(ctx context.Context) (*view, error) {
 		}
 		if _, ok := v.modelFree[modelKey(st.Backend, st.Model)]; ok {
 			v.modelFree[modelKey(st.Backend, st.Model)]--
+		}
+	}
+	for _, lease := range e.jobLeases() {
+		if lease.seat == "" {
+			continue
+		}
+		backend, _, _ := strings.Cut(lease.seat, "\x00")
+		if _, ok := v.free[backend]; ok {
+			v.free[backend]--
+		}
+		if _, ok := v.modelFree[lease.seat]; ok {
+			v.modelFree[lease.seat]--
 		}
 	}
 	if err := e.loadHomeLimits(ctx, v, open, now); err != nil {
