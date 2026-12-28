@@ -418,6 +418,15 @@ func resolveSeatPick(v *view, c store.Candidate, needSlot bool) (Pick, string) {
 	return Pick{Backend: c.Backend, Model: mdl, SeatModel: mdl}, ""
 }
 
+// pickOf is what a stage asks of a candidate. A Freebuff seat is listed under its own name, and that is not a model: it
+// is asked for the one it has. why says that its home has no hours left for it.
+func (v *view) pickOf(c store.Candidate) (pk Pick, why string) {
+	if v.seatHome[c.Backend] == "" {
+		return Pick{Backend: c.Backend, Model: c.Model}, ""
+	}
+	return resolveSeatPick(v, c, true)
+}
+
 // seatModelTier is the tier of a seat model.
 func seatModelTier(snap store.Snapshot, backend, mdl string) int {
 	for _, b := range snap.Backends {

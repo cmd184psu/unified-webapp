@@ -538,16 +538,17 @@ func (e *Engine) pickReleaseReviewer(ctx context.Context, p store.Project, effor
 	bestFamilyTasks, bestAuthor := 0, false
 	availableLater := false
 	for _, c := range v.candidates("reviewer", p.Slug) {
-		if skipReason(v, p, c, false) != "" || avoided(avoid, avoidKey(c.Backend, c.Model)) {
+		pk, noHours := v.pickOf(c)
+		if skipReason(v, p, c, false) != "" || avoided(avoid, avoidKey(c.Backend, pk.Model)) {
 			continue
 		}
-		if r := skipReason(v, p, c, true); r != "" {
+		if r := skipReason(v, p, c, true); r != "" || noHours != "" {
 			availableLater = true
 			continue
 		}
-		n, isAuthor := familyTasks[fams.Of(c.Backend, c.Model)], authors[c.Model]
+		n, isAuthor := familyTasks[fams.Of(c.Backend, pk.Model)], authors[pk.Model]
 		if best.Model == "" || n < bestFamilyTasks || (n == bestFamilyTasks && bestAuthor && !isAuthor) {
-			best, bestFamilyTasks, bestAuthor = Pick{Backend: c.Backend, Model: c.Model}, n, isAuthor
+			best, bestFamilyTasks, bestAuthor = pk, n, isAuthor
 		}
 	}
 	if best.Model != "" && bestFamilyTasks > 0 {

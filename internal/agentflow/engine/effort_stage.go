@@ -60,7 +60,12 @@ func (e *Engine) pickEffortStage(ctx context.Context, p store.Project, role stri
 	var reasons []string
 	var fallback *Pick
 	for _, c := range v.candidates(role, p.Slug) {
-		if avoided(avoid, avoidKey(c.Backend, c.Model)) {
+		pk, noHours := v.pickOf(c)
+		if noHours != "" {
+			reasons = append(reasons, noHours)
+			continue
+		}
+		if avoided(avoid, avoidKey(c.Backend, pk.Model)) {
 			reasons = append(reasons, "model "+c.Model+" on "+c.Backend+" just failed")
 			continue
 		}
@@ -78,12 +83,12 @@ func (e *Engine) pickEffortStage(ctx context.Context, p store.Project, role stri
 		}
 		if clash := v.sameFamilyAs(c, others); clash != "" {
 			if fallback == nil {
-				fallback = &Pick{Backend: c.Backend, Model: c.Model}
+				fallback = &pk
 				warn = fmt.Sprintf("%s and %s are the same kind of model (%s): no other is available for %s", role, clash, c.Model, role)
 			}
 			continue
 		}
-		return e.freePlace(v, p, role, avoid, Pick{Backend: c.Backend, Model: c.Model}, others), "", "", nil
+		return e.freePlace(v, p, role, avoid, pk, others), "", "", nil
 	}
 	if fallback != nil {
 		return e.freePlace(v, p, role, avoid, *fallback, others), warn, "", nil
@@ -110,14 +115,15 @@ func (e *Engine) freePlace(v *view, p store.Project, role, avoid string, chosen 
 	}
 	next := chosen
 	for _, c := range v.candidates(role, p.Slug) {
-		if avoided(avoid, avoidKey(c.Backend, c.Model)) || skipReason(v, p, c, true) != "" {
+		pk, noHours := v.pickOf(c)
+		if noHours != "" || avoided(avoid, avoidKey(c.Backend, pk.Model)) || skipReason(v, p, c, true) != "" {
 			continue
 		}
 		if e.sameModel(v, c, chosen) {
-			return Pick{Backend: c.Backend, Model: c.Model}
+			return pk
 		}
 		if role == rolePlanner && samePick(next, chosen) && v.sameFamilyAs(c, others) == "" {
-			next = Pick{Backend: c.Backend, Model: c.Model}
+			next = pk
 		}
 	}
 	return next
@@ -128,11 +134,14 @@ func samePick(a, b Pick) bool {
 	return a.Backend == b.Backend && a.Model == b.Model
 }
 
-// sameModel says whether a candidate runs the chosen model. A seat is listed under its own name; AF puts
-// every seat of the pool on the role's model before it hands over a job.
+// sameModel says whether a candidate runs the chosen model. A seat of a home has one model for good. One without a home
+// is put on the role's model before it gets a job.
 func (e *Engine) sameModel(v *view, c store.Candidate, chosen Pick) bool {
-	if c.Model == chosen.Model {
+	if pk, _ := v.pickOf(c); pk.Model == chosen.Model {
 		return true
+	}
+	if v.seatHome[c.Backend] != "" || v.seatHome[chosen.Backend] != "" {
+		return false
 	}
 	a, b := v.candidateBackend(c.Backend), v.candidateBackend(chosen.Backend)
 	return a != nil && b != nil && e.isSeatAPI(a.APIType) && e.isSeatAPI(b.APIType)
