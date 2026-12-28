@@ -73,6 +73,50 @@ func (a *API) ClearGrokHomeRest(ctx context.Context, home string) error {
 	return nil
 }
 
+// grokHomeRestUntil is the recorded until (milliseconds) for home's copied Grok rest, read from this computer's
+// store. Zero means the home is not rested, or its rests do not agree, or they could not be read.
+func (a *API) grokHomeRestUntil(ctx context.Context, home string) int64 {
+	backends, err := a.grokHomeBackends(ctx, home)
+	if err != nil {
+		return 0
+	}
+	want := map[string]bool{}
+	for _, b := range backends {
+		want[b] = true
+	}
+	modelUntil := map[string]int64{}
+	rests, err := a.deps.Store.ModelRests(ctx)
+	if err != nil {
+		return 0
+	}
+	for _, r := range rests {
+		if want[r.Backend] && r.Reason == store.RestUsedUp {
+			modelUntil[r.Backend] = max(modelUntil[r.Backend], r.Until)
+		}
+	}
+	seatUntil := map[string]int64{}
+	seatRests, err := a.deps.Store.SeatRests(ctx)
+	if err != nil {
+		return 0
+	}
+	for _, r := range seatRests {
+		if want[r.Backend] && r.Reason == store.RestUsedUp {
+			seatUntil[r.Backend] = max(seatUntil[r.Backend], r.Until)
+		}
+	}
+	var until int64
+	for _, b := range backends {
+		if modelUntil[b] == 0 || modelUntil[b] != seatUntil[b] {
+			return 0
+		}
+		until = modelUntil[b]
+	}
+	if len(backends) == 0 {
+		return 0
+	}
+	return until
+}
+
 // grokHomeBackends are the backends of the seats of a Grok home on this computer.
 func (a *API) grokHomeBackends(ctx context.Context, home string) ([]string, error) {
 	view, err := a.homes(ctx)
@@ -296,8 +340,8 @@ func (a *API) addHomesElsewhere(ctx context.Context, view *HomesView) error {
 }
 
 // syncGrokRestsWithPeers copies the rests of the Grok homes that the enabled peers report, and clears copied rests
-// that are gone. view holds this computer's homes, with Node set on those of other nodes. asked holds the views the
-// page already fetched, by peer name; nil asks every enabled peer.
+// that a peer that answered no longer reports. view holds this computer's homes, with Node set on those of other
+// nodes. asked holds the views the page already fetched, by peer name; nil asks every enabled peer.
 func (a *API) syncGrokRestsWithPeers(ctx context.Context, view HomesView, asked map[string]HomesView) error {
 	if err := a.ensureGrokCopiedRests(ctx); err != nil {
 		return err
@@ -323,6 +367,7 @@ func (a *API) syncGrokRestsWithPeers(ctx context.Context, view HomesView, asked 
 	}
 	now := time.Now().UnixMilli()
 	reports := map[string]map[string]int64{}
+	answered := map[string]bool{}
 	for _, p := range peers {
 		if !p.Enabled {
 			continue
@@ -334,9 +379,10 @@ func (a *API) syncGrokRestsWithPeers(ctx context.Context, view HomesView, asked 
 				continue
 			}
 		}
+		answered[p.Name] = true
 		collectGrokReports(there, p.Name, localGrok, originResting, now, reports)
 	}
-	return a.syncGrokRestsFromPeers(ctx, reports)
+	return a.syncGrokRestsFromPeers(ctx, reports, answered)
 }
 
 // RunGrokRestSync copies the Grok rests of the enabled peers until ctx ends, so a limit found on one computer
@@ -381,8 +427,9 @@ func collectGrokReports(there HomesView, peer string, localGrok, originResting m
 	}
 }
 
-// syncGrokRestsFromPeers clears copied rests that their peer no longer reports and copies the rests it does.
-func (a *API) syncGrokRestsFromPeers(ctx context.Context, reports map[string]map[string]int64) error {
+// syncGrokRestsFromPeers clears copied rests that their peer answered without reporting, or whose recorded until
+// has passed, keeps the rest otherwise, and copies the rests the peers report.
+func (a *API) syncGrokRestsFromPeers(ctx context.Context, reports map[string]map[string]int64, answered map[string]bool) error {
 	records, err := a.grokCopiedRestRecords(ctx)
 	if err != nil {
 		return err
@@ -396,6 +443,13 @@ func (a *API) syncGrokRestsFromPeers(ctx context.Context, reports map[string]map
 		for _, home := range records[peer] {
 			if _, ok := reports[peer][home]; ok {
 				continue
+			}
+			// Keep the copied rest while the peer did not answer and its recorded until has not passed.
+			if !answered[peer] {
+				until := a.grokHomeRestUntil(ctx, home)
+				if until == 0 || until > time.Now().UnixMilli() {
+					continue
+				}
 			}
 			if err := a.ClearGrokHomeRest(ctx, home); err != nil {
 				return err
