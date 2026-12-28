@@ -60,6 +60,23 @@ func TestASecondFRDIsClearedUpAtOnceAndPlannedInItsTurn(t *testing.T) {
 	f := newPlanFix(t, false)
 	f.standardPool()
 	first := f.second(t)
+	ef, err := f.st.GetEffort(ctx, f.effort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.eng.buildsInFront(ctx, ef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, o := range got {
+		if o.ID == first {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("buildsInFront(%d) does not name effort %d", f.effort, first)
+	}
 	f.fake.Script(rolePlanner, runner.Step{Reply: loanQuestion}, runner.Step{Reply: loanPlan}, runner.Step{Reply: loanPlan})
 	f.fake.Script(rolePlanReviewer, runner.Step{Reply: approveReply}, runner.Step{Reply: approveReply})
 	f.plan()
