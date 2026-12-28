@@ -34,6 +34,7 @@ Then the plan, one requirement at a time:
 4. Do two tasks that share a name, an address or a data shape spell it the same way?
 5. Can each worker do its task from its own `prompt` and its requirement lines, with nothing left to ask?
 6. All files are written at the same time by workers who cannot see each other's work. Does each task name what its file provides and what it may use from another file, with parameters, results, fields, ids and the file it is in, spelled the same in both? A name that is missing or differs is a fault. A task that waits (`depends_on`) needs a real reason in `wait_reason`: using another file's names is none. A change in what the program does also changes the tests and recorded results that this breaks: are those files in the plan?
+7. Does a task text ask for a change in a file that another task writes, or do two tasks have to write the same function or step? Both are faults: a worker can change only its own file. Code that moves is written in the one task and deleted in the other, and each text says only its own half.
 {{GROUPS}}{{RESEARCH}}
 Report a fault in `issues`. Each one names the requirement, copies the words of the requirements that the plan misses, says what is wrong and says how to fix it. The words may also come from the text around the numbered lines, where the rules for the whole work stand. Code checks that the words you copy are really there, and drops an issue whose words are not.
 
