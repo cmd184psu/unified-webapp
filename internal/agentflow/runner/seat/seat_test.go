@@ -351,6 +351,10 @@ func adoptAfterRestart(t *testing.T, recorded bool, seatDelayMS string, slow, po
 	if o := get(t, ch); !errors.As(o.err, &re) || re.Class != runner.ErrDetached {
 		t.Fatalf("err = %v, want detached", o.err)
 	}
+	// The first process may have typed the line more than once while the slow transport and
+	// busy seat kept the echo off the screen. Only entries made after this point are the
+	// adopted process's.
+	typedBefore := len(fm.TypedInto(name))
 	b := fakeSeat(t, fm, "wait", env) // the next process
 	if poll > 0 {
 		b.Poll = poll
@@ -366,7 +370,7 @@ func adoptAfterRestart(t *testing.T, recorded bool, seatDelayMS string, slow, po
 	if o.err != nil || !strings.Contains(o.res.Final, "after the restart") {
 		t.Fatalf("adopted: %s %v", o.res.Final, o.err)
 	}
-	if typed := fm.TypedInto(name); len(typed) != 2 {
+	if typed := fm.TypedInto(name); len(typed) != typedBefore {
 		t.Fatalf("typed %q: the adopted session must not be started or typed into again", typed)
 	}
 }
