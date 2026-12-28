@@ -25,17 +25,41 @@ var errBusyComputer = errors.New("load gate closed")
 // gateMemoryLasts is how long a refused start is shown. AF tries again far more often than that.
 const gateMemoryLasts = time.Minute
 
+// busyBeforeAway is how long the computer has to stay busy before its work goes to other nodes. A few checks fill the
+// processors for seconds, and a job that has gone is away for many minutes.
+const busyBeforeAway = time.Minute
+
 // gateMemory remembers when the gate last kept something from starting, and why.
 type gateMemory struct {
 	mu   sync.Mutex
 	shut time.Time
 	why  string
+
+	busySince, busySeen time.Time // the busy looks that followed each other without a free one
 }
 
 func (g *gateMemory) note(at time.Time, why string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.shut, g.why = at, why
+}
+
+// staysBusy notes a look that found the computer busy, and says whether it was busy at every look for busyBeforeAway.
+func (g *gateMemory) staysBusy(now time.Time) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.busySince.IsZero() || now.Sub(g.busySeen) >= busyBeforeAway {
+		g.busySince = now
+	}
+	g.busySeen = now
+	return now.Sub(g.busySince) >= busyBeforeAway
+}
+
+// hasRoom notes a look that found room.
+func (g *gateMemory) hasRoom() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.busySince = time.Time{}
 }
 
 // shutLately is why something was kept from starting a short while ago, "" when nothing was.

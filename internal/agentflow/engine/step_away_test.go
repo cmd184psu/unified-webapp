@@ -267,11 +267,13 @@ func TestAStepOnAnotherNodeOutlivesARestart(t *testing.T) {
 	}
 }
 
-// While this computer is busy, its own seats start nothing, but a seat of another node costs it nothing.
+// While this computer stays busy, its own seats start nothing, but a seat of another node costs it nothing.
 func TestABusyComputerStillGivesWorkToOtherNodes(t *testing.T) {
 	run, far := withFarSeat(t)
 	ctx := t.Context()
 	run.eng.deps.LoadGate = func(context.Context) bool { return false }
+	now := run.eng.deps.Clock()
+	run.eng.gate.busySince, run.eng.gate.busySeen = now.Add(-busyBeforeAway), now
 	v, err := run.eng.newView(ctx)
 	if err != nil {
 		t.Fatal(err)

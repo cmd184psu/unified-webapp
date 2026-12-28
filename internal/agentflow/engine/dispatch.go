@@ -347,12 +347,16 @@ func (d *dispatcher) pass(ctx context.Context) error {
 	if busy := d.e.Busy(ctx); busy != "" {
 		// AF-25 replaces the fixed cap with a load-aware gate: over the load
 		// cap or under a memory/disk floor, no new stage starts. Running
-		// stages finish and the next tick tries again. A seat of another node takes nothing from this one.
-		d.e.gate.note(d.e.deps.Clock(), busy)
-		if len(v.elsewhere) == 0 {
+		// stages finish and the next tick tries again. A seat of another node takes nothing from this one, so work
+		// goes there when the computer stays busy.
+		now := d.e.deps.Clock()
+		d.e.gate.note(now, busy)
+		if !d.e.gate.staysBusy(now) || len(v.elsewhere) == 0 {
 			return nil
 		}
 		v.shutHere()
+	} else {
+		d.e.gate.hasRoom()
 	}
 	var running []store.Project
 	var errs []error

@@ -218,3 +218,22 @@ func TestABuildThatWaitsForTheComputerIsNotStalled(t *testing.T) {
 		t.Errorf("%d builds are called stalled although the computer has room, want 1", n)
 	}
 }
+
+// Two checks fill a small computer for some seconds. That sends no job of many minutes to another node.
+func TestOnlyAComputerThatStaysBusySendsItsWorkAway(t *testing.T) {
+	var g gateMemory
+	now := time.Now()
+	if g.staysBusy(now) || g.staysBusy(now.Add(busyBeforeAway/2)) {
+		t.Error("a short peak sends work away")
+	}
+	if !g.staysBusy(now.Add(busyBeforeAway)) {
+		t.Error("a computer that stays busy keeps its work")
+	}
+	g.hasRoom()
+	if g.staysBusy(now.Add(busyBeforeAway + time.Second)) {
+		t.Error("the peak before the room still counts")
+	}
+	if later := now.Add(5 * busyBeforeAway); g.staysBusy(later) {
+		t.Error("a peak of some minutes ago counts, with no look in between")
+	}
+}
