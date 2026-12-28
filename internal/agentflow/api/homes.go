@@ -228,6 +228,9 @@ func (a *API) homes(ctx context.Context) (HomesView, error) {
 		byName[name].Seats = append(byName[name].Seats, seat)
 	}
 	for _, h := range byName {
+		if err := a.homeGrokSignedIn(ctx, sm, h); err != nil {
+			return view, err
+		}
 		if err := a.homeState(ctx, h); err != nil {
 			return view, err
 		}
@@ -235,6 +238,19 @@ func (a *API) homes(ctx context.Context) (HomesView, error) {
 	}
 	slices.SortFunc(view.Homes, byHomeName)
 	return view, nil
+}
+
+// homeGrokSignedIn sets who a Grok home is signed in as from its own login file.
+func (a *API) homeGrokSignedIn(ctx context.Context, sm *SeatManager, h *Home) error {
+	if h.Provider != "grok" {
+		return nil
+	}
+	login, err := sm.ProviderLoginState(ctx, "grok", h.Name)
+	if err != nil {
+		return err
+	}
+	h.SignedIn = login.Email
+	return nil
 }
 
 // usedUpUntil is when each used-up provider is tried again, by its name.
