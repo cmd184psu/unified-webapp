@@ -452,10 +452,10 @@ func (a *API) refreshLocalGrokHomes(ctx context.Context, view *HomesView) error 
 	if err != nil {
 		return err
 	}
-	byName := map[string]Home{}
+	byKey := map[homeKey]Home{}
 	for _, h := range fresh.Homes {
 		if h.Provider == "grok" {
-			byName[h.Name] = h
+			byKey[homeKey{name: h.Name, provider: h.Provider}] = h
 		}
 	}
 	for i := range view.Homes {
@@ -463,7 +463,7 @@ func (a *API) refreshLocalGrokHomes(ctx context.Context, view *HomesView) error 
 		if h.Provider != "grok" || h.Node != "" {
 			continue
 		}
-		if f, ok := byName[h.Name]; ok {
+		if f, ok := byKey[homeKey{name: h.Name, provider: h.Provider}]; ok {
 			view.Homes[i] = f
 		}
 	}
@@ -486,7 +486,7 @@ func withHomeElsewhere(homes []Home, h Home, node, peer string) []Home {
 		h.Node = node
 		h.Seats = seatsAt(h.Seats, peer)
 		for i := range homes {
-			if homes[i].Name != h.Name {
+			if homes[i].Name != h.Name || homes[i].Provider != h.Provider {
 				continue
 			}
 			if homes[i].Node == "" {
@@ -502,7 +502,7 @@ func withHomeElsewhere(homes []Home, h Home, node, peer string) []Home {
 	h.There, h.State, h.Node = h.State, HomeAway, node
 	h.Seats = seatsAt(h.Seats, peer)
 	for i := range homes {
-		if homes[i].Name != h.Name {
+		if homes[i].Name != h.Name || homes[i].Provider != h.Provider {
 			continue
 		}
 		if isAway(homes[i]) {

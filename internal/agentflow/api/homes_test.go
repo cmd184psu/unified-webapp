@@ -11,6 +11,7 @@ import (
 
 	"cmd184psu/unified-webapp/internal/agentflow/engine"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
+	"cmd184psu/unified-webapp/internal/agentflow/runner/seat"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
 
@@ -238,6 +239,67 @@ func TestGrokHomesProvisioned(t *testing.T) {
 	}
 	if len(view.Terminals) != 0 {
 		t.Errorf("terminals = %+v, want none: Grok seats belong to homes", view.Terminals)
+	}
+}
+
+func TestFreebuffAndGrokHomesOfTheSameNameStayApart(t *testing.T) {
+	f, root := grokHomesFlow(t)
+	ctx := context.Background()
+	sm := f.api.deps.SeatManager
+	writeProviderFile(t, filepath.Join(root, "homes", "home-1", ".config", "manicode", "credentials.json"), `{"default":{"email":"fb@example.com"}}`)
+	if err := sm.seatHomeSaveProfile(ctx, "fb-home-1-profile", seat.Profile{Home: "home-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.CreateBackend(ctx, "t", store.Backend{Name: "b-fb-home-1-a", APIType: "freebuff_seat", Slots: 1, Models: []store.BackendModel{{Model: "m"}}}); err != nil {
+		t.Fatal(err)
+	}
+	fbSeat := store.Seat{Callsign: "home-1-a", Provider: "freebuff", Command: []string{"/bin/sleep", "30"}, Workdir: t.TempDir(),
+		Backend: "b-fb-home-1-a", Profile: "fb-home-1-profile", Session: "s-fb-1a", DesiredState: "running"}
+	if _, err := sm.Create(ctx, "local", fbSeat); err != nil {
+		t.Fatal(err)
+	}
+	homesByKey := func(view HomesView) map[homeKey]Home {
+		out := map[homeKey]Home{}
+		for _, h := range view.Homes {
+			out[homeKey{name: h.Name, provider: h.Provider}] = h
+		}
+		return out
+	}
+	view := decode[HomesView](t, f.ok("GET", "/api/homes", nil, http.StatusOK))
+	got := homesByKey(view)
+	fb, hasFB := got[homeKey{name: "home-1", provider: "freebuff"}]
+	gr, hasGrok := got[homeKey{name: "home-1", provider: "grok"}]
+	if !hasFB || !hasGrok {
+		t.Fatalf("homes = %+v, want a Freebuff home-1 and a Grok home-1 apart", view.Homes)
+	}
+	if len(fb.Seats) != 1 || fb.Seats[0].Callsign != "home-1-a" || fb.SignedIn != "fb@example.com" || fb.State != HomeReady {
+		t.Errorf("Freebuff home-1 = %+v, want only its seat signed in as fb@example.com and ready", fb)
+	}
+	if len(gr.Seats) != 2 || gr.Seats[0].Callsign != "grok-home-1-a" || gr.Seats[1].Callsign != "grok-home-1-b" || gr.SignedIn != grokHomeEmail("home-1") || gr.State != HomeReady {
+		t.Errorf("Grok home-1 = %+v, want only its two seats signed in as %q and ready", gr, grokHomeEmail("home-1"))
+	}
+
+	view = decode[HomesView](t, f.ok("PUT", "/api/homes/home-1?provider=grok", map[string]any{"on": false}, http.StatusOK))
+	got = homesByKey(view)
+	if h := got[homeKey{name: "home-1", provider: "grok"}]; h.State != HomeOff {
+		t.Errorf("Grok home-1 after a switch off = %+v, want off", h)
+	}
+	if h := got[homeKey{name: "home-1", provider: "freebuff"}]; h.State != HomeReady {
+		t.Errorf("Freebuff home-1 after switching off the Grok home = %+v, want ready", h)
+	}
+	fbBackend, err := f.st.GetBackend(ctx, "b-fb-home-1-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fbBackend.Retired {
+		t.Error("the Freebuff backend was retired with the Grok home")
+	}
+	grokBackend, err := f.st.GetBackend(ctx, "b-grok-home-1-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !grokBackend.Retired {
+		t.Error("the Grok backend was not retired with its home")
 	}
 }
 

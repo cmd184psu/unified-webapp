@@ -178,8 +178,8 @@ export class SeatsPage extends Page {
     else if (home && action === 'signin') this.signIn(home);
     else if (home && action === 'account') return this.changeAccount(home);
     else if (home && action === 'pace') return this.setPace(home, el.getAttribute('data-fast') === 'true');
-    else if (home && action === 'accept') return this.show(workApi.setAccount(home.name, home.signed_in));
-    else if (home && action === 'clear-used-up') return this.show(workApi.clearUsedUp(home.name, el.getAttribute('data-model') ?? ''));
+    else if (home && action === 'accept') return this.show(workApi.setAccount(home.name, home.signed_in, home.provider));
+    else if (home && action === 'clear-used-up') return this.show(workApi.clearUsedUp(home.name, el.getAttribute('data-model') ?? '', home.provider));
   }
 
   /** selectTab opens a sub-tab and puts its name in the address, so a reload opens it again. */
@@ -192,7 +192,7 @@ export class SeatsPage extends Page {
   }
 
   private homeNamed(name: string): Home | undefined {
-    for (const home of this.view.homes) if (home.name === name) return home;
+    for (const home of homesOfTab(this.view.homes, this.tab)) if (home.name === name) return home;
     return undefined;
   }
 
@@ -223,7 +223,7 @@ export class SeatsPage extends Page {
   /** setPace sets all seats of a home to the fast form of their model or to the one that costs less. */
   private async setPace(home: Home, fast: boolean): Promise<void> {
     if (fast === (home.fast === true)) return;
-    await this.show(workApi.setFast(home.name, fast));
+    await this.show(workApi.setFast(home.name, fast, home.provider));
     showToast(`${home.title} works on ${paceWord(fast)} from its next job.`);
   }
 
@@ -233,7 +233,7 @@ export class SeatsPage extends Page {
       this.redraw();
       return;
     }
-    await this.show(workApi.switchHome(home.name, on));
+    await this.show(workApi.switchHome(home.name, on, home.provider));
     showToast(`${home.title} is ${on ? 'on again' : 'switched off'}.`);
   }
 
@@ -243,7 +243,7 @@ export class SeatsPage extends Page {
 
   private async changeAccount(home: Home): Promise<void> {
     const account = await promptDialog('', { title: `Account for ${home.title}`, defaultValue: home.account, confirmLabel: 'Save' });
-    if (account !== null) await this.show(workApi.setAccount(home.name, account));
+    if (account !== null) await this.show(workApi.setAccount(home.name, account, home.provider));
   }
 
   /** show draws what a change came back with. After a change that failed, the switches show again how it is. */

@@ -540,4 +540,43 @@ async function clearUsedUp(): Promise<void> {
 
 test('TestLimitClearButton', clearUsedUp);
 
+test('two providers with the same home name show only their own seats and sign-in', async () => {
+  const free = home({ name: 'home-1', provider: 'freebuff', account: 'fb@example.com', signed_in: 'fb@example.com', seats: [seat('home-1-a')] });
+  const grok = seatHome({ name: 'home-1', provider: 'grok', account: 'grok@example.com', signed_in: 'grok@example.com', seats: [seat('grok-home-1-a'), seat('grok-home-1-b')] });
+  const view = { homes: [free, grok], terminals: [], checks: [] };
+  const fb = await openSeats(view, '?tab=freebuff');
+  try {
+    const card = byAttr(fb.host, 'data-home-card', 'home-1')[0];
+    ok(card !== undefined, 'the Freebuff home-1 card is shown');
+    eq(byAttr(card, 'data-seat', 'home-1-a').length, 1, 'the Freebuff card shows the Freebuff seat');
+    eq(byAttr(card, 'data-seat', 'grok-home-1-a').length, 0, 'the Freebuff card shows no Grok seat');
+    ok(card.textContent.includes('fb@example.com'), 'the Freebuff card shows its sign-in');
+  } finally { fb.close(); }
+  const gk = await openSeats(view, '?tab=grok');
+  try {
+    const card = byAttr(gk.host, 'data-home-card', 'home-1')[0];
+    ok(card !== undefined, 'the Grok home-1 card is shown');
+    eq(byAttr(card, 'data-seat', 'home-1-a').length, 0, 'the Grok card shows no Freebuff seat');
+    ok(byAttr(card, 'data-seat', 'grok-home-1-a').length === 1 && byAttr(card, 'data-seat', 'grok-home-1-b').length === 1, 'the Grok card shows its own seats');
+    ok(card.textContent.includes('grok@example.com'), 'the Grok card shows its sign-in');
+  } finally { gk.close(); }
+});
+
+test('a pace change on a provider home names its provider', async () => {
+  const free = home({ name: 'home-1', provider: 'freebuff', fast: false });
+  const view = { homes: [free], terminals: [], checks: [] };
+  const { sent, restore } = stubFetch(() => view);
+  try {
+    const { page, host } = await mountSeats();
+    try {
+      const fast = byAttr(host, 'data-do', 'pace').find((b) => b.getAttribute('data-fast') === 'true');
+      ok(fast !== undefined, 'the Freebuff home has a Fast button');
+      if (fast === undefined) return;
+      page.handleEvent({ type: 'click', target: asEl(fast) } as unknown as Event);
+      await settle();
+      eq(sent.filter((s) => s.method === 'PUT'), [{ method: 'PUT', path: '/api/homes/home-1?provider=freebuff', body: { fast: true } }], 'the pace request names the provider');
+    } finally { page.dispose(); }
+  } finally { restore(); }
+});
+
 void run('homespage');

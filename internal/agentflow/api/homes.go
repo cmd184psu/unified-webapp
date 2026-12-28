@@ -128,7 +128,7 @@ func (a *API) putHome(w http.ResponseWriter, r *http.Request) {
 		a.putHomeFast(w, r, *body.Fast)
 		return
 	}
-	home, err := a.homeNamed(r.Context(), r.PathValue("name"))
+	home, err := a.homeNamed(r.Context(), r.PathValue("name"), homeProviderQuery(r))
 	if err == nil && body.On != nil && home.Node != "" {
 		err = store.Invalid("on", home.Title+" belongs on "+home.Node+" now; move it back first")
 	}
@@ -146,17 +146,27 @@ func (a *API) putHome(w http.ResponseWriter, r *http.Request) {
 	a.getHomes(w, r)
 }
 
-func (a *API) homeNamed(ctx context.Context, name string) (Home, error) {
+func (a *API) homeNamed(ctx context.Context, name, provider string) (Home, error) {
 	view, err := a.homes(ctx)
 	if err != nil {
 		return Home{}, err
 	}
 	for _, h := range view.Homes {
-		if h.Name == name {
+		if homeMatches(h, name, provider) {
 			return h, nil
 		}
 	}
 	return Home{}, fmt.Errorf("home %s: %w", name, store.ErrNotFound)
+}
+
+// homeMatches says whether h is the home of the name and provider; an empty provider matches any.
+func homeMatches(h Home, name, provider string) bool {
+	return h.Name == name && (provider == "" || h.Provider == provider)
+}
+
+// homeProviderQuery is the provider that names one of two homes with the same name, empty when none does.
+func homeProviderQuery(r *http.Request) string {
+	return strings.TrimSpace(r.URL.Query().Get("provider"))
 }
 
 func (a *API) setHomeAccount(ctx context.Context, actor, home, account string) error {
@@ -189,7 +199,7 @@ func (a *API) switchHome(ctx context.Context, actor string, home Home, on bool) 
 	return nil
 }
 
-// homes reads the seats and puts each with its home, in the order of their names.
+// homes reads the seats and puts each with its home of the same provider, in the order of their names.
 func (a *API) homes(ctx context.Context) (HomesView, error) {
 	view := HomesView{Homes: []Home{}, Terminals: []HomeSeat{}, Checks: []NodeCheck{}}
 	for _, c := range a.deps.Engine.RunningChecks() {
@@ -219,7 +229,7 @@ func (a *API) homes(ctx context.Context) (HomesView, error) {
 	if err != nil {
 		return view, err
 	}
-	byName := map[string]*Home{}
+	byKey := map[homeKey]*Home{}
 	for _, s := range seats {
 		seat := HomeSeat{Callsign: s.Callsign, Open: s.State == "running", Until: usedUp[s.Backend], backend: s.Backend, away: away[s.Backend]}
 		if job, ok := jobs[s.Backend]; ok {
@@ -230,12 +240,13 @@ func (a *API) homes(ctx context.Context) (HomesView, error) {
 			continue
 		}
 		name := sm.homeFor(ctx, s.Callsign)
-		if byName[name] == nil {
-			byName[name] = &Home{Name: name, Title: homeTitle(name), Provider: s.Provider, Account: cmp.Or(set.HomeAccounts[name], s.AccountEmail), SignedIn: s.AccountEmail}
+		key := homeKey{name: name, provider: s.Provider}
+		if byKey[key] == nil {
+			byKey[key] = &Home{Name: name, Title: homeTitle(name), Provider: s.Provider, Account: cmp.Or(set.HomeAccounts[name], s.AccountEmail), SignedIn: s.AccountEmail}
 		}
-		byName[name].Seats = append(byName[name].Seats, seat)
+		byKey[key].Seats = append(byKey[key].Seats, seat)
 	}
-	for _, h := range byName {
+	for _, h := range byKey {
 		if err := a.homeGrokSignedIn(ctx, sm, h); err != nil {
 			return view, err
 		}
@@ -277,7 +288,15 @@ func (a *API) usedUpUntil(ctx context.Context) (map[string]int64, error) {
 	return until, nil
 }
 
-func byHomeName(x, y Home) int { return cmp.Compare(x.Name, y.Name) }
+// homeKey names one home: its name and its provider, since two providers may use the same home names.
+type homeKey struct{ name, provider string }
+
+func byHomeName(x, y Home) int {
+	if c := cmp.Compare(x.Name, y.Name); c != 0 {
+		return c
+	}
+	return cmp.Compare(x.Provider, y.Provider)
+}
 
 // homeTitle is a home's name as a person reads it: "home-2" is Home 2.
 func homeTitle(name string) string {
@@ -408,6 +427,7 @@ func (a *API) clearHomeUsedUp(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	name := r.PathValue("name")
+	provider := homeProviderQuery(r)
 	view, err := a.homes(ctx)
 	if err == nil {
 		err = a.addHomesElsewhere(ctx, &view)
@@ -416,7 +436,7 @@ func (a *API) clearHomeUsedUp(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if !slices.ContainsFunc(view.Homes, homeCalled(name).is) {
+	if !slices.ContainsFunc(view.Homes, func(h Home) bool { return homeMatches(h, name, provider) }) {
 		writeErr(w, fmt.Errorf("home %s: %w", name, store.ErrNotFound))
 		return
 	}
