@@ -282,6 +282,19 @@ func (e *Engine) buildQueue(ctx context.Context, p store.Project, ef model.Effor
 		}
 	}
 	tellOpenIssues(defs, plan.Tests, open)
+	ok, blocker, reason, err := e.canBuildNow(ctx, ef, &plan)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		ready := model.EffortReady
+		if _, err := e.deps.Store.UpdateEffort(ctx, SystemActor, ef.ID, store.EffortPatch{Status: &ready}); err != nil {
+			return err
+		}
+		e.setPlanWaiting(ef.ID, fmt.Sprintf("The plan is ready. It waits for “%s”: %s", blocker.Title, reason))
+		e.changed()
+		return nil
+	}
 	q, err := e.deps.Store.SaveQueue(ctx, SystemActor, ef.ID, defs)
 	if err != nil {
 		return err
