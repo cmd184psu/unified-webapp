@@ -285,6 +285,9 @@ func (a *API) homes(ctx context.Context) (HomesView, error) {
 		view.Homes = append(view.Homes, *h)
 	}
 	slices.SortFunc(view.Homes, byHomeName)
+	for i := range view.Homes {
+		slices.SortFunc(view.Homes[i].Seats, bySeatName)
+	}
 	return view, nil
 }
 
@@ -323,6 +326,11 @@ func (a *API) usedUpUntil(ctx context.Context) (map[string]int64, error) {
 
 // homeKey names one home: its name and its provider, since two providers may use the same home names.
 type homeKey struct{ name, provider string }
+
+// bySeatName puts the seats a to d of a home before those with a longer name: beam, then solar.
+func bySeatName(a, b HomeSeat) int {
+	return cmp.Or(cmp.Compare(len(a.Callsign), len(b.Callsign)), cmp.Compare(a.Callsign, b.Callsign))
+}
 
 func byHomeName(x, y Home) int {
 	if c := cmp.Compare(x.Name, y.Name); c != 0 {

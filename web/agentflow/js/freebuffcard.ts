@@ -41,7 +41,7 @@ export function freebuffCard(home: Home, computers: Computer[], acts: FreebuffAc
 function worksOn(home: Home, computers: Computer[], acts: FreebuffActs): HTMLElement | null {
   const place = home.place;
   if (!place || computers.length < 2) return null;
-  const select = h('select', { attrs: { 'data-works-on': home.name, title: 'Automatic: an idle home goes to the computer that needs a seat. A computer: the home moves there and stays.' } },
+  const select = h('select', { class: 'ui-input', attrs: { 'data-works-on': home.name, title: 'Automatic: an idle home goes to the computer that needs a seat. A computer: the home moves there and stays.' } },
     option('', place.pinned ? 'Automatic' : `Automatic: now on ${place.at || place.to}`, !place.pinned, false)) as HTMLSelectElement;
   for (const c of computers) select.appendChild(option(c.name, c.off ? `${c.name} (off)` : c.name, place.pinned && place.to === c.name, c.off));
   select.addEventListener('change', chosen.bind(null, home, acts));
