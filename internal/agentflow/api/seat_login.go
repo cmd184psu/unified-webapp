@@ -32,6 +32,17 @@ func isFreebuffSeat(s store.Seat) bool {
 	return len(s.Command) > 0 && filepath.Base(s.Command[0]) == "freebuff"
 }
 
+// isGrokSeat says the seat runs the Grok program.
+func isGrokSeat(s store.Seat) bool {
+	if strings.EqualFold(strings.TrimSpace(s.Provider), "grok") {
+		return true
+	}
+	return len(s.Command) > 0 && filepath.Base(s.Command[0]) == "grok"
+}
+
+// isTerminalSeat says the seat runs a program whose seats share a home.
+func isTerminalSeat(s store.Seat) bool { return isFreebuffSeat(s) || isGrokSeat(s) }
+
 // Login signs a Freebuff seat in. It runs the program's own login command in the seat's home
 // (its profile's home, shared with other seats of the same account, or its callsign) in a
 // terminal session of its own, and
@@ -47,8 +58,8 @@ func (m *SeatManager) Login(ctx context.Context, callsign string, poll bool) (Se
 	if err != nil {
 		return SeatLogin{}, err
 	}
-	if !isFreebuffSeat(s) {
-		return SeatLogin{}, store.Invalid("provider", fmt.Sprintf("a login is for Freebuff seats; seat %s runs %q", s.Callsign, s.Provider))
+	if !isFreebuffSeat(s) && !isGrokSeat(s) {
+		return SeatLogin{}, store.Invalid("provider", fmt.Sprintf("a login is for Freebuff or Grok seats; seat %s runs %q", s.Callsign, s.Provider))
 	}
 	mx, err := m.mux(ctx)
 	if err != nil {

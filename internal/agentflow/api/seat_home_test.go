@@ -2,12 +2,16 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
+	"cmd184psu/unified-webapp/internal/agentflow/runner"
 	"cmd184psu/unified-webapp/internal/agentflow/runner/mux"
+	"cmd184psu/unified-webapp/internal/agentflow/runner/seat"
 	"cmd184psu/unified-webapp/internal/agentflow/sandbox"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
@@ -95,6 +99,75 @@ func TestSeatAccountSharedHomeReportsSameEmail(t *testing.T) {
 		if got.AccountEmail != "shared@example.com" {
 			t.Fatalf("seat %s email = %q, want shared@example.com", cs, got.AccountEmail)
 		}
+	}
+}
+
+// A stage on a Grok backend is queued into the seat's own callsign session, the session the
+// Seats page watches; agentflow starts no session of its own for it.
+func TestAGrokSeatStageIsQueuedIntoItsCallsignSession(t *testing.T) {
+	sm, fake := seatHomeTestManager(t, "")
+	sm.QueueDir = t.TempDir()
+	ctx := context.Background()
+	if err := sm.seatHomeCreateGrokSeat(ctx, "local", "home-1", "grok-home-1-a"); err != nil {
+		t.Fatal(err)
+	}
+	prof := sm.profileFor(ctx, "grok-home-1-a")
+	if prof.TmuxSession != "grok-home-1-a" || prof.Home != "home-1" {
+		t.Fatalf("profile tmux_session = %q home = %q, want the callsign grok-home-1-a and home-1", prof.TmuxSession, prof.Home)
+	}
+	if want := filepath.Join(sm.QueueDir, "grok-home-1-a.md"); prof.QueueFile != want {
+		t.Fatalf("profile queue_file = %q, want %q", prof.QueueFile, want)
+	}
+	if err := fake.Create(ctx, mux.Spec{Name: "grok-home-1-a", Argv: []string{"/bin/cat"}}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	prompt := filepath.Join(dir, "prompt.md")
+	if err := os.WriteFile(prompt, []byte("Add a feature."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	req := runner.Request{Role: "worker", Model: "grok-home-1-a", Backend: runner.Backend{Name: "b-grok-home-1-a", APIType: seat.APIType},
+		Workdir: t.TempDir(), StageDir: dir, PromptPath: prompt,
+		Job: runner.Job{Project: "demo.app", Effort: 3, Task: "T001", Stage: 42}}
+	a := &seat.Adapter{
+		Mux:      func(context.Context) (mux.Multiplexer, error) { return fake, nil },
+		Profiles: func(context.Context) map[string]seat.Profile { return map[string]seat.Profile{"grok-home-1-a": prof} },
+		Instance: "test-instance",
+		Board:    &runner.SeatBoard{},
+		Poll:     5 * time.Millisecond,
+		NudgeGap: time.Millisecond,
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = a.Run(runCtx, req)
+	}()
+	queuedSession := func() string {
+		b, err := os.ReadFile(filepath.Join(dir, "queue-seat.json"))
+		if err != nil {
+			return ""
+		}
+		var st struct {
+			Session string `json:"session"`
+		}
+		if json.Unmarshal(b, &st) != nil {
+			return ""
+		}
+		return st.Session
+	}
+	waitFor(t, "the stage queued", func() bool { return queuedSession() != "" })
+	if got := queuedSession(); got != "grok-home-1-a" {
+		t.Fatalf("the stage was queued into %q, want the callsign session grok-home-1-a", got)
+	}
+	if names, _ := fake.List(ctx, ""); !slices.Equal(names, []string{"grok-home-1-a"}) {
+		t.Fatalf("sessions = %v, want only the seat's own session", names)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not return after the cancel")
 	}
 }
 

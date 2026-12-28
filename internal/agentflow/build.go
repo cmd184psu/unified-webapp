@@ -256,6 +256,18 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		PeerKeyDelete:               peerKeyDelete(hooks),
 		SeatManager:                 seatMgr,
 	})
+	if ss != nil {
+		if err := a.ProvisionGrokHomes(context.Background(), "local"); err != nil {
+			eng.Close()
+			if trackerDB != nil {
+				trackerDB.Close()
+			}
+			st.Close()
+			return nil, fmt.Errorf("agentflow: %w", err)
+		}
+		ss.term.RestHome = a.RestGrokHome
+		ss.term.ClearHomeRest = a.ClearGrokHomeRest
+	}
 	a.Register(mux)
 	later.Store(a)
 	a.ResumeAfterRestart(context.Background())
@@ -299,6 +311,12 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		defer close(clusterDone)
 		a.RunCluster(capCtx)
 	}()
+	// A Grok home rested on one computer rests on its peers too, without a page load.
+	grokRestDone := make(chan struct{})
+	go func() {
+		defer close(grokRestDone)
+		a.RunGrokRestSync(capCtx)
+	}()
 	// Managed seats: keep desired-running sessions alive (restart killed ones).
 	reconcileDone := make(chan struct{})
 	go func() {
@@ -325,6 +343,7 @@ func buildWithHooks(cfg config.AgentflowConfig, host golane.Host, rn runner.Runn
 		<-commandWatchDone
 		<-peerDone
 		<-clusterDone
+		<-grokRestDone
 		<-reconcileDone
 		if dispatcher != nil {
 			dispatcher.Close()

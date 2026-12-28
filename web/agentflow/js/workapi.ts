@@ -228,6 +228,8 @@ export interface HomeUsedUp {
 export interface Home {
   name: string;
   title: string;
+  /** Which provider the home belongs to, for example freebuff, grok or codex. */
+  provider?: string;
   account: string;
   signed_in: string;
   state: HomeState;
@@ -304,6 +306,8 @@ export interface Provider {
   seats: number;
   /** When a used-up one is asked again. */
   until?: number;
+  /** The other node whose jobs this provider collects, when that is not this one. */
+  node?: string;
   jobs: SeatJob[];
 }
 
@@ -429,6 +433,12 @@ export interface ProviderLogin {
   reason?: string;
 }
 
+/** homePath names one home; provider is given when two providers use the same home name. */
+function homePath(name: string, provider?: string): string {
+  const path = `/api/homes/${encodeURIComponent(name)}`;
+  return provider ? `${path}?provider=${encodeURIComponent(provider)}` : path;
+}
+
 export const workApi = {
   computer(): Promise<ComputerView> {
     return apiFetch('/api/computer', { quiet: true });
@@ -483,18 +493,18 @@ export const workApi = {
   homes(): Promise<HomesView> {
     return apiFetch('/api/homes', { quiet: true });
   },
-  switchHome(name: string, on: boolean): Promise<HomesView> {
-    return apiFetch(`/api/homes/${encodeURIComponent(name)}`, { method: 'PUT', body: { on } });
+  switchHome(name: string, on: boolean, provider?: string): Promise<HomesView> {
+    return apiFetch(homePath(name, provider), { method: 'PUT', body: { on } });
   },
-  setAccount(name: string, account: string): Promise<HomesView> {
-    return apiFetch(`/api/homes/${encodeURIComponent(name)}`, { method: 'PUT', body: { account } });
+  setAccount(name: string, account: string, provider?: string): Promise<HomesView> {
+    return apiFetch(homePath(name, provider), { method: 'PUT', body: { account } });
   },
-  setFast(name: string, fast: boolean): Promise<HomesView> {
-    return apiFetch(`/api/homes/${encodeURIComponent(name)}`, { method: 'PUT', body: { fast } });
+  setFast(name: string, fast: boolean, provider?: string): Promise<HomesView> {
+    return apiFetch(homePath(name, provider), { method: 'PUT', body: { fast } });
   },
   /** clearUsedUp puts a used-up model of a home back to work at once (R8). */
-  clearUsedUp(name: string, model: string): Promise<HomesView> {
-    return apiFetch(`/api/homes/${encodeURIComponent(name)}/used-up/clear`, { method: 'POST', body: { model } });
+  clearUsedUp(name: string, model: string, provider?: string): Promise<HomesView> {
+    return apiFetch(`${homePath(name, provider)}/used-up/clear`, { method: 'POST', body: { model } });
   },
   /** signIn starts a sign-in on a seat of the home, or with poll asks how the one that is going stands. */
   signIn(seat: string, poll: boolean): Promise<SignIn> {

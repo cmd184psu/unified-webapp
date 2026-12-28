@@ -3,12 +3,64 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"cmd184psu/unified-webapp/internal/agentflow/runner/seat"
 	"cmd184psu/unified-webapp/internal/agentflow/store"
 )
+
+// ProvisionGrokHomes gives a node its four Grok homes, each with two seats.
+// Calling it again changes nothing.
+func (a *API) ProvisionGrokHomes(ctx context.Context, node string) error {
+	sm := a.managedSeatManager()
+	if sm == nil || sm.Store == nil {
+		return fmt.Errorf("provision Grok homes: no seat manager configured")
+	}
+	for _, home := range providerHomes {
+		for _, side := range []string{"a", "b"} {
+			callsign := "grok-" + home + "-" + side
+			if _, err := sm.Store.GetSeat(ctx, callsign); err == nil {
+				continue
+			} else if !errors.Is(err, store.ErrNotFound) {
+				return fmt.Errorf("provision Grok home %s: %w", home, err)
+			}
+			if err := sm.seatHomeCreateGrokSeat(ctx, node, home, callsign); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// seatHomeCreateGrokSeat creates one Grok seat, its profile and its backend. The seat runs as a
+// queue seat in the callsign session of its home, like the Freebuff homes.
+func (m *SeatManager) seatHomeCreateGrokSeat(ctx context.Context, node, home, callsign string) error {
+	p := seat.Grok()
+	p.Home = home
+	p.TmuxSession = callsign
+	p.QueueFile = filepath.Join(m.QueueDir, callsign+".md")
+	if err := m.seatHomeSaveProfile(ctx, callsign, p); err != nil {
+		return fmt.Errorf("provision Grok home %s: save profile %s: %w", home, callsign, err)
+	}
+	s := store.Seat{
+		Callsign:     callsign,
+		Node:         node,
+		Provider:     "grok",
+		Command:      []string{"grok"},
+		Workdir:      m.QueueDir,
+		Backend:      "b-" + callsign,
+		Profile:      callsign,
+		DesiredState: "running",
+	}
+	if _, err := m.Create(ctx, node, s); err != nil {
+		return fmt.Errorf("provision Grok home %s: create seat %s: %w", home, callsign, err)
+	}
+	return nil
+}
 
 // createHome makes the seats of a home that has come to this node. The owner signs in there once (M4).
 func (m *SeatManager) createHome(ctx context.Context, home string, callsigns []string) error {
@@ -29,6 +81,13 @@ func (m *SeatManager) createHome(ctx context.Context, home string, callsigns []s
 
 // saveHomeProfile gives a seat the usual profile, in its home.
 func (m *SeatManager) saveHomeProfile(ctx context.Context, home, callsign string) error {
+	p := defaultQueueProfile(callsign, filepath.Join(m.QueueDir, callsign+".md"))
+	p.Home = home
+	return m.seatHomeSaveProfile(ctx, callsign, p)
+}
+
+// seatHomeSaveProfile writes a seat's profile under its callsign.
+func (m *SeatManager) seatHomeSaveProfile(ctx context.Context, callsign string, p seat.Profile) error {
 	set, err := m.Store.GetSettings(ctx)
 	if err != nil {
 		return err
@@ -39,16 +98,16 @@ func (m *SeatManager) saveHomeProfile(ctx context.Context, home, callsign string
 			return err
 		}
 	}
-	p := defaultQueueProfile(callsign, filepath.Join(m.QueueDir, callsign+".md"))
-	p.Home = home
-	if profiles[callsign], err = json.Marshal(p); err != nil {
-		return err
-	}
-	raw, err := json.Marshal(profiles)
+	raw, err := json.Marshal(p)
 	if err != nil {
 		return err
 	}
-	return m.Store.UpdateSettings(ctx, m.actor(), map[string]string{"seat_profiles": string(raw)})
+	profiles[callsign] = raw
+	all, err := json.Marshal(profiles)
+	if err != nil {
+		return err
+	}
+	return m.Store.UpdateSettings(ctx, m.actor(), map[string]string{"seat_profiles": string(all)})
 }
 
 // closeTerminal ends a seat's terminal, if it has one.
