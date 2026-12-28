@@ -97,7 +97,7 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 	}
 	rep, err := verify.Structural(ctx, verify.Input{
 		Worktree: c.att.Worktree, GitDir: admin, BaseCommit: strings.TrimSpace(string(base)), FilesTouched: c.task.FilesTouched,
-		OwnedByOthers: others, NoChangesReason: c.noChangesReason(), LintMode: set.LintMode,
+		OwnedByOthers: others, NoChangesReason: c.noChangesReason(), Elsewhere: e.onBuildBranch(ctx, c), LintMode: set.LintMode,
 	})
 	if err != nil {
 		return StageResult{}, err
@@ -119,16 +119,18 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 		rep.Finalize()
 		return e.reportResult(ctx, p, rep, false, sandbox.UnconfinedResult{})
 	}
-	unchanged := rep.Pass && len(rep.Checks) == 1 && rep.Checks[0].Name == verify.CheckNoChanges
+	if mends(c.task) && allowNoChange(&rep, nothingToCorrect) {
+		return e.reportResult(ctx, p, rep, false, sandbox.UnconfinedResult{})
+	}
+	// A finished group whose work is on the build branch already is checked and reviewed there like any other.
+	landed := c.task.ClosesCluster() && allowNoChange(&rep, "the work of this group is on the build branch already")
+	unchanged := !landed && rep.Pass && len(rep.Checks) == 1 && rep.Checks[0].Name == verify.CheckNoChanges
 	if rep.Pass && !unchanged && release == "" {
 		if err := e.addKeptTestsCheck(ctx, c, &rep, strings.TrimSpace(string(base))); err != nil {
 			return StageResult{}, err
 		}
 	}
 	if c.task.WritesOnBranch() {
-		if c.task.Part == model.PartMend {
-			allowNoChange(&rep)
-		}
 		if rep.Pass {
 			if err := e.addPlannedTestsCheck(ctx, c, &rep); err != nil {
 				return StageResult{}, err
@@ -172,11 +174,11 @@ func (x verifyExecutor) Execute(ctx context.Context, rc golane.RunContext, st mo
 		}
 	}
 	if rep.Pass && needsRegression(c.task) {
-		check := e.regressionCheck(ctx, c, st.ID, strings.TrimSpace(string(base)), unchanged, set, toolchains)
+		check := e.regressionCheck(ctx, c, st.ID, strings.TrimSpace(string(base)), unchanged || landed, set, toolchains)
 		rep.Checks = append(rep.Checks, check)
 		rep.Finalize()
 	}
-	if rep.Pass && !unchanged {
+	if rep.Pass && !unchanged && !landed {
 		rep.Warnings = append(rep.Warnings, e.oldCodeWarnings(ctx, c, st.ID, strings.TrimSpace(string(base)), set, toolchains)...)
 	}
 	rep.Finalize()

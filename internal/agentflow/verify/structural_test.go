@@ -528,3 +528,13 @@ func TestLintAllowsApprovedAddedExceptionEntry(t *testing.T) {
 		t.Fatalf("an approved added entry must pass, got %+v", details(rep, CheckLint))
 	}
 }
+
+// UNIFIED-282: the file can be on the build branch already while the writer's copy is older.
+func TestNoChangesDeclaredCountsFilesThatAreElsewhere(t *testing.T) {
+	dir, base := newRepo(t)
+	rep, err := Structural(context.Background(), Input{Worktree: dir, GitDir: filepath.Join(dir, ".git"), BaseCommit: base,
+		FilesTouched: []string{"a.go", "tests/math_test.go"}, Elsewhere: []string{"tests/math_test.go"}, NoChangesReason: "all done"})
+	if err != nil || !rep.Pass {
+		t.Fatalf("got %+v (%v)", rep, err)
+	}
+}

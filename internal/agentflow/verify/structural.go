@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -60,6 +61,8 @@ type Input struct {
 	// NoChangesReason is the worker's declaration that the files already
 	// satisfy the task; it lets an unchanged tree pass no_changes.
 	NoChangesReason string
+	// Elsewhere are files that are there already where the work goes to. The copy can be older than that.
+	Elsewhere []string
 	// LintMode is off, warn or enforce. Empty defaults to warn.
 	LintMode string
 }
@@ -100,6 +103,9 @@ func Structural(ctx context.Context, in Input) (VerifyReport, error) {
 		// the task names exist; a model that never wrote them says it too (H14).
 		var missing []string
 		for _, f := range in.FilesTouched {
+			if slices.Contains(in.Elsewhere, f) {
+				continue
+			}
 			if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(f))); err != nil || strings.HasPrefix(filepath.Clean(f), "..") {
 				missing = append(missing, f)
 			}

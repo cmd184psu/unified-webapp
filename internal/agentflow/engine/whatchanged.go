@@ -58,6 +58,9 @@ func (e *Engine) changesForReview(ctx context.Context, p *taskPrompt) string {
 	if err != nil {
 		return ""
 	}
+	if strings.TrimSpace(diff) == "" && p.task.ClosesCluster() { // its work was on the build branch before
+		return e.groupChange(ctx, proj, p)
+	}
 	if strings.TrimSpace(diff) != "" {
 		return changeSection(diff, e.startOf(ctx, proj, p.att), p.task.FilesTouched)
 	}

@@ -437,6 +437,9 @@ func (e *Engine) submitReview(ctx context.Context, c *chain, last model.Stage) (
 	if !verifyPassed(last) {
 		return true, e.fail(ctx, c, Failure{Kind: FailVerify, Stage: last})
 	}
+	if correctedNothing(c.task, last) && c.task.JoinsCluster() {
+		return true, e.completeNoChanges(ctx, c, nothingToCorrect)
+	}
 	// AF-13: an acceptance gap task whose worker changed nothing, with a reason, and whose
 	// verify passed on the unchanged head (the feedback commands ran on it) is done: the
 	// acceptance check runs again over the same tree, so a reviewer adds nothing, and no

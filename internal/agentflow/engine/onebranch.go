@@ -68,24 +68,22 @@ func (e *Engine) putOnBranch(ctx context.Context, c *chain) (StageResult, error)
 	return onBranch("on the branch as "+commit, commit)
 }
 
-// filesToPut are the files that a task names. One that names none, because the final check could not say which file is
-// wrong, works alone, and all it changed goes onto the branch.
+// filesToPut are the files that a task names and changed. One it left alone stays as it is on the branch: the copy can
+// be older. A task that names none, because the final check could not say which file is wrong, works alone, and all it
+// changed goes onto the branch.
 func (e *Engine) filesToPut(ctx context.Context, c *chain, work string) ([]string, error) {
-	if files := model.WritableFiles(c.task.TaskDef); len(files) > 0 {
-		return files, nil
+	changed, err := e.deps.Git.ChangedFiles(ctx, c.proj.RepoPath, e.notedBase(c.task.ID), work)
+	named := model.WritableFiles(c.task.TaskDef)
+	if err != nil || len(named) == 0 {
+		return changed, err
 	}
-	return e.deps.Git.ChangedFiles(ctx, c.proj.RepoPath, e.notedBase(c.task.ID), work)
-}
-
-// allowNoChange lets a correction end that found nothing to correct. The group is checked again after it, and when that
-// fails the same way the planner decides. Failing it would push the writer into making something up.
-func allowNoChange(rep *verify.VerifyReport) {
-	if rep.Pass || len(rep.Checks) != 1 || rep.Checks[0].Name != verify.CheckNoChanges {
-		return
+	var out []string
+	for _, f := range changed {
+		if model.Covers(named, f) {
+			out = append(out, f)
+		}
 	}
-	rep.Checks[0] = verify.Check{Name: verify.CheckNoChanges, Pass: true}
-	rep.Warnings = append(rep.Warnings, "nothing had to be corrected in this file")
-	rep.Finalize()
+	return out, nil
 }
 
 // noteGoodCommit records the commit of the branch that a group was checked and reviewed on.
