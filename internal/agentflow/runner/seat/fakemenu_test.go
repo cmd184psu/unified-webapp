@@ -486,7 +486,9 @@ func (f *fakeMenu) render() string {
 			lines = append(lines, fmt.Sprintf(" │ %s %s   │", marker, e))
 		}
 		if f.showFewer {
-			lines = append(lines, " ↑  Show fewer")
+			// Drawn as freebuff does: the title is above the program region and stands nowhere below.
+			lines = append(lines, strings.Repeat("\n", programMessageLines), " ↑  Show fewer")
+			return strings.Join(lines, "\n") + "\n"
 		}
 		lines = append(lines, " ↑↓ choose model · Enter select · Esc cancel")
 		return strings.Join(lines, "\n") + "\n"

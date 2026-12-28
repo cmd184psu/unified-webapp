@@ -68,7 +68,7 @@ func EnsureModel(ctx context.Context, m mux.Multiplexer, session string, prof Pr
 	// A switch that fails leaves no menu open. Nothing is typed at a halt text.
 	defer func() {
 		if err != nil && !errors.Is(err, ErrHalted) && !errors.Is(err, ErrModelNotInMenu) {
-			closeModelMenu(context.WithoutCancel(ctx), m, session, prof)
+			closeShownMenu(context.WithoutCancel(ctx), m, session, prof)
 		}
 	}()
 	lastScreen := screen
@@ -230,6 +230,24 @@ func modelMenuOpen(prof Profile, screen string) bool {
 	return false
 }
 
+// modelMenuShown reports whether a menu that was open is still on the screen. Freebuff marks no row while its
+// "Show fewer" row is chosen, so then only the title tells. Text of a chat can hold the title too: use this only
+// for a menu that AF has opened itself.
+func modelMenuShown(prof Profile, screen string) bool {
+	if modelMenuOpen(prof, screen) {
+		return true
+	}
+	if atPrompt(prof, screen) {
+		return false
+	}
+	for _, title := range modelMenuTexts(prof) {
+		if title != "" && strings.Contains(screen, title) {
+			return true
+		}
+	}
+	return false
+}
+
 // modelHighlight is the entry on the line marked with the profile's model cursor, or "".
 func modelHighlight(prof Profile, screen string) string {
 	cursor := modelCursor(prof)
@@ -290,7 +308,7 @@ func nextModelHighlight(ctx context.Context, m mux.Multiplexer, session string, 
 		if halted(prof, screen) != "" {
 			return screen, "", nil
 		}
-		if !modelMenuOpen(prof, screen) {
+		if !modelMenuShown(prof, screen) {
 			return screen, "", ErrSeatUnresponsive
 		}
 		hi := modelHighlight(prof, screen)
@@ -317,6 +335,14 @@ func closeModelMenu(ctx context.Context, m mux.Multiplexer, session string, prof
 		return false
 	}
 	return m.SendKeys(ctx, session, "Escape") == nil
+}
+
+// closeShownMenu closes the menu that a failed switch left, also when no row is marked.
+func closeShownMenu(ctx context.Context, m mux.Multiplexer, session string, prof Profile) {
+	screen, err := m.Capture(ctx, session, 0)
+	if err == nil && halted(prof, screen) == "" && modelMenuShown(prof, screen) {
+		_ = m.SendKeys(ctx, session, "Escape")
+	}
 }
 
 // waitForModelClosed waits until the model menu is closed and its screen settles, up to
