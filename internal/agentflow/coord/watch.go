@@ -152,7 +152,7 @@ func (w *Watcher) Pass(ctx context.Context, dry bool) []Decision {
 			st.hash, st.Since, st.LastNote, st.LastAction = h, now, time.Time{}, ""
 		}
 		st.Halt = seat.Halted(prof, lastLines(screen, 12))
-		st.Dead = dead.MatchString(lastLines(body, 15))
+		st.Dead = seat.ProgramMatches(prof, screen, dead)
 		st.Ready = len(s.Ready) == 0 || containsAny(screen, s.Ready)
 		reason := ""
 		switch {

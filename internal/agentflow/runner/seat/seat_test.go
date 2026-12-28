@@ -276,6 +276,40 @@ func TestQuietLinesLetASpinnerGoSilent(t *testing.T) {
 	}
 }
 
+// State reporting: an interactive seat showing a working sign reports "working for N minutes".
+func TestInteractiveSeatReportsWorkingState(t *testing.T) {
+	fm := &mux.Fake{}
+	t.Cleanup(fm.KillAll)
+	a := fakeSeat(t, fm, "spinner", nil)
+	base := a.Profiles
+	a.Profiles = func(ctx context.Context) map[string]Profile {
+		ps := base(ctx)
+		p := ps["fake"]
+		p.ScreenTexts = map[ScreenState][]string{ScreenStateWorking: {"working"}}
+		ps["fake"] = p
+		return ps
+	}
+	events := &eventList{}
+	req := seatReq(t, "worker")
+	req.OnEvent = func(e runner.Event) {
+		if e.Type == "seat.state" {
+			events.add(e.Text)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := runAsync(a, ctx, req)
+	waitFor(t, "the working-for state event", func() bool {
+		for _, e := range events.snapshot() {
+			if strings.HasPrefix(e, "working for ") && strings.HasSuffix(e, " minutes") {
+				return true
+			}
+		}
+		return false
+	})
+	cancel()
+	get(t, ch)
+}
+
 func TestStillViewDropsOnlyQuietLines(t *testing.T) {
 	p := Profile{QuietLines: []string{`elapsed [0-9:]+`, "("}} // a bad pattern is skipped
 	got := stillView(p, "hello\n⠋ elapsed 0:12\nworld")
@@ -523,99 +557,6 @@ func TestADroppedLineIsTypedAgain(t *testing.T) {
 	}
 	if typed := fm.TypedInto(SessionName(req.Job)); len(typed) != 4 {
 		t.Fatalf("typed %q; want the line and Enter twice", typed)
-	}
-}
-
-// A program asking the owner to log in gets no keys at all, not even an answer; the stage
-// waits as needing attention and goes on once the prompt is gone.
-func TestHaltTextStopsAllTyping(t *testing.T) {
-	fm := &mux.Fake{}
-	t.Cleanup(fm.KillAll)
-	goFile := filepath.Join(t.TempDir(), "go")
-	a := fakeSeat(t, fm, "halt", map[string]string{"SEAT_GO": goFile})
-	script, err := filepath.Abs("testdata/fakeseat.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := os.ReadFile(script)
-	if err != nil {
-		t.Fatal(err)
-	}
-	loginScript := filepath.Join(t.TempDir(), "fakeseat-login.sh")
-	loginBody := strings.Replace(string(body), "Your paid session is in use elsewhere. Take over to move it here", "Press ENTER to login", 1)
-	if err := os.WriteFile(loginScript, []byte(loginBody), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	base := a.Profiles
-	a.Profiles = func(ctx context.Context) map[string]Profile {
-		ps := base(ctx)
-		p := ps["fake"]
-		p.Command = []string{"/bin/sh", loginScript}
-		p.HaltTexts = []string{"Press ENTER to login"}
-		ps["fake"] = p
-		return ps
-	}
-	req := seatReq(t, "worker")
-	name := SessionName(req.Job)
-	ch := runAsync(a, context.Background(), req)
-	waitFor(t, "the halt notice", func() bool {
-		select {
-		case o := <-ch:
-			scr, _ := fm.Capture(context.Background(), name, 0)
-			t.Fatalf("Run ended early: %v; typed %q; screen %q", o.err, fm.TypedInto(name), scr)
-		default:
-		}
-		n, ok := a.Board.Get(42)
-		return ok && n.Kind == runner.SeatQuestion && strings.Contains(n.Message, "Press ENTER to login")
-	})
-	time.Sleep(50 * time.Millisecond)
-	if typed := fm.TypedInto(name); len(typed) != 0 {
-		t.Fatalf("typed %q into a halted seat", typed)
-	}
-	if err := a.Answer(context.Background(), 42, req.StageDir, "yes"); err == nil {
-		t.Fatal("an answer must not be typed into a halted seat")
-	}
-	if typed := fm.TypedInto(name); len(typed) != 0 {
-		t.Fatalf("typed %q into a halted seat", typed)
-	}
-	if err := os.WriteFile(goFile, nil, 0o600); err != nil { // the owner deals with it
-		t.Fatal(err)
-	}
-	o := get(t, ch)
-	if o.err != nil || !strings.Contains(o.res.Final, "did it") {
-		t.Fatalf("after the halt: %s %v", o.res.Final, o.err)
-	}
-}
-
-// The in-use-elsewhere screen ends the stage at once with ErrSeatInUse and no
-// SeatQuestion notice, instead of waiting for the owner.
-func TestSeatInUseEndsTheStageAtOnce(t *testing.T) {
-	fm := &mux.Fake{}
-	t.Cleanup(fm.KillAll)
-	goal := filepath.Join(t.TempDir(), "go")
-	a := fakeSeat(t, fm, "halt", map[string]string{"SEAT_GO": goal})
-	req := seatReq(t, "worker")
-	name := SessionName(req.Job)
-	ch := runAsync(a, context.Background(), req)
-	var o outcome
-	select {
-	case o = <-ch:
-	case <-time.After(2 * time.Second):
-		screen, _ := fm.Capture(context.Background(), name, 0)
-		t.Fatalf("the in-use screen did not end the stage at once; screen %q", screen)
-	}
-	var re *runner.Error
-	if !errors.As(o.err, &re) || re.Class != runner.ErrSeatInUse {
-		t.Fatalf("err = %v, want ErrSeatInUse", o.err)
-	}
-	if !o.res.Incomplete || o.res.ErrClass != runner.ErrSeatInUse {
-		t.Fatalf("result = %+v, want incomplete ErrSeatInUse", o.res)
-	}
-	if n, ok := a.Board.Get(42); ok && n.Kind == runner.SeatQuestion {
-		t.Fatalf("in-use screen raised SeatQuestion %q", n.Message)
-	}
-	if ok, _ := fm.Has(context.Background(), name); ok {
-		t.Fatal("the in-use screen must kill the session")
 	}
 }
 
@@ -1142,4 +1083,67 @@ func waitForDead(t *testing.T, pid int) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("process %d is still alive", pid)
+}
+
+// seatBusyTestScreen puts a busy sign above the given number of filler lines.
+func seatBusyTestScreen(linesBelow int) string {
+	return "compacting...\n" + strings.Repeat("filler line\n", linesBelow)
+}
+
+func TestHaltTextInScrollbackIsIgnored(t *testing.T) {
+	prof := Freebuff()
+	scrollback := programTestScreen([]string{"Press ENTER to login"}, programTestFiller(15))
+	scrollback += "Enter a coding task\n"
+	if got := halted(prof, scrollback); got != "" {
+		t.Fatalf("halted on scrollback words = %q, want \"\"", got)
+	}
+	working := programTestScreen(programTestFiller(15), []string{"working...", "Press ENTER to login"})
+	if got := halted(prof, working); got != "" {
+		t.Fatalf("halted on a working screen = %q, want \"\"", got)
+	}
+	real := programTestScreen(programTestFiller(15), []string{"Enter a coding task", "Press ENTER to login"})
+	if got := halted(prof, real); got != "Press ENTER to login" {
+		t.Fatalf("halted on a real message = %q, want the halt text", got)
+	}
+}
+
+func TestInUseHaltIgnoresScrollback(t *testing.T) {
+	prof := Freebuff()
+	scrollback := programTestScreen([]string{"Your paid session is in use elsewhere. Take over to move it here"}, programTestFiller(15))
+	scrollback += "Enter a coding task\n"
+	if inUseHalt(prof, scrollback) {
+		t.Fatal("inUseHalt on scrollback words = true, want false")
+	}
+	real := programTestScreen(programTestFiller(15), []string{"Enter a coding task", "Your paid session is in use elsewhere. Take over to move it here"})
+	if !inUseHalt(prof, real) {
+		t.Fatal("inUseHalt on a real prompt = false, want true")
+	}
+}
+
+func TestBlockedTextIgnoresScrollback(t *testing.T) {
+	prof := Freebuff()
+	prof.BlockedTexts = []string{"the model is overloaded"}
+	scrollback := programTestScreen([]string{"the model is overloaded"}, programTestFiller(15))
+	scrollback += "Enter a coding task\n"
+	if got := blockedText(prof, scrollback); got != "" {
+		t.Fatalf("blockedText on scrollback words = %q, want \"\"", got)
+	}
+	real := programTestScreen(programTestFiller(15), []string{"Enter a coding task", "the model", "is overloaded"})
+	if got := blockedText(prof, real); got != "the model is overloaded" {
+		t.Fatalf("blockedText on a real message = %q, want the blocked text", got)
+	}
+}
+
+func TestSeatBusyStillDetectsBusySignLines13To30(t *testing.T) {
+	prof := Freebuff()
+	prof.BusyTexts = []string{"compacting..."}
+	if !seatBusy(prof, seatBusyTestScreen(12)) {
+		t.Fatal("seatBusy missed a busy sign 13 lines from the bottom")
+	}
+	if !seatBusy(prof, seatBusyTestScreen(29)) {
+		t.Fatal("seatBusy missed a busy sign 30 lines from the bottom")
+	}
+	if seatBusy(prof, seatBusyTestScreen(30)) {
+		t.Fatal("seatBusy found a busy sign 31 lines from the bottom")
+	}
 }

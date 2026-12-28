@@ -52,6 +52,18 @@ func ReadScreenState(profile Profile, screen string) ScreenState {
 	return ScreenStateUnknown
 }
 
+// ProgramState classifies screen for prof from the program region only: the bottom lines where the
+// program itself shows its own prompt, status or message box. It is ScreenStateUnknown when the
+// program region is empty, which is always so on a working screen. Words in scrollback or agent
+// output are never part of the region, so this is the one rule for screen-text state checks.
+func ProgramState(prof Profile, screen string) ScreenState {
+	region := ProgramRegion(prof, screen, programMessageLines)
+	if region == "" {
+		return ScreenStateUnknown
+	}
+	return ReadScreenState(prof, region)
+}
+
 // normalizedLines is the screen's lines, each normalized (normalizeScreen), without the empty ones.
 func normalizedLines(screen string) []string {
 	var out []string
