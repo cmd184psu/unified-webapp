@@ -10,11 +10,12 @@ import (
 func writeCopyFixture(t *testing.T, src string) {
 	t.Helper()
 	for rel, body := range map[string]string{
-		"Main.cs":                     "class A {}\n",
-		"sub/Deep.cs":                 "class B {}\n",
-		".git":                        "gitdir: elsewhere\n",
-		"bin/Debug/app.dll":           "x",
-		"src/obj/project.assets.json": "{}",
+		"Main.cs":                          "class A {}\n",
+		"sub/Deep.cs":                      "class B {}\n",
+		".git":                             "gitdir: elsewhere\n",
+		"bin/Debug/app.dll":                "x",
+		"src/obj/project.assets.json":      "{}",
+		"node_modules/esbuild/bin/esbuild": "x",
 	} {
 		p := filepath.Join(src, rel)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -26,21 +27,21 @@ func writeCopyFixture(t *testing.T, src string) {
 	}
 }
 
-// TestCopyWorktreeSkipsGitAndBuildOutput: a verify copy holds the sources and
-// leaves out the gitfile, bin and obj at any depth (AF-6).
-func TestCopyWorktreeSkipsGitAndBuildOutput(t *testing.T) {
+// TestCopyWorktreeSkipsBuildOutput: a verify copy holds the sources and
+// leaves out bin and obj at any depth, but not in installed web packages (AF-6).
+func TestCopyWorktreeSkipsBuildOutput(t *testing.T) {
 	src := t.TempDir()
 	writeCopyFixture(t, src)
 	dst := filepath.Join(t.TempDir(), "copy")
 	if err := CopyWorktree(dst, src); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Main.cs", "sub/Deep.cs"} {
+	for _, want := range []string{"Main.cs", "sub/Deep.cs", ".git", "node_modules/esbuild/bin/esbuild"} {
 		if _, err := os.Stat(filepath.Join(dst, want)); err != nil {
 			t.Errorf("%s was not copied: %v", want, err)
 		}
 	}
-	for _, gone := range []string{".git", "bin", "src/obj"} {
+	for _, gone := range []string{"bin", "src/obj"} {
 		if _, err := os.Stat(filepath.Join(dst, gone)); !os.IsNotExist(err) {
 			t.Errorf("%s must not be copied (err = %v)", gone, err)
 		}

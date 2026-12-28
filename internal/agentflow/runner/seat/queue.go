@@ -75,6 +75,8 @@ type queueState struct {
 	Marker string `json:"marker,omitempty"`
 	// MarkerAsked is when the seat was sent back for a missing check word.
 	MarkerAsked time.Time `json:"marker_asked"`
+	// ChangeAsked says the seat reported done while nothing had changed in its folder, and was asked about it.
+	ChangeAsked bool `json:"change_asked,omitempty"`
 }
 
 // promptRound is a short digest of the prompt a queue stage is run for.
@@ -182,7 +184,7 @@ func queueTask(req runner.Request, result string, sent ...int) (string, error) {
 	b.WriteString("If your task itself requires removing a file, use `safedelete <absolute path>`, then again with `--apply --yes`.")
 	b.WriteString(seatkit.Instructions(req.AnswerForm(), result))
 	b.WriteString("\n---\n\n")
-	fmt.Fprintf(&b, "Work only in the directory `%s` (a git worktree agentflow made for this task).", req.Workdir)
+	fmt.Fprintf(&b, "Work only in the directory `%s` (a git worktree agentflow made for this task). Your terminal starts in another folder: give every file by its full path, or it ends up outside the task.", req.Workdir)
 	if req.Role != "worker" && req.Role != "cleanup" {
 		b.WriteString(" Do not change any file there: this is a review.")
 	}
@@ -667,6 +669,12 @@ func (a *Adapter) runQueue(ctx context.Context, m mux.Multiplexer, req runner.Re
 						case errors.Is(ferr, errNoCheckWord) && a.awaitCheckWord(ctx, m, req, &st, prof):
 						case a.refuseResult(ctx, m, req, &st, "rejected", ferr):
 							return a.loseTask(ctx, m, req, &st, prof, "agentflow rejected the seat's RESULT.json twice: "+oneLine(ferr.Error()))
+						}
+						break
+					}
+					if a.nothingChanged(ctx, req, st, rep) {
+						if !a.stillWriting(ctx, m, &turn, st, prof) {
+							a.askForChange(ctx, m, req, &st)
 						}
 						break
 					}

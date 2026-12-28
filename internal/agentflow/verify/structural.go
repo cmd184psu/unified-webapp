@@ -217,6 +217,12 @@ func git(ctx context.Context, gitDir, root string, args ...string) ([]byte, erro
 	return out, nil
 }
 
+// Unchanged says whether a worktree holds no change since base.
+func Unchanged(ctx context.Context, gitDir, worktree, base string) (bool, error) {
+	files, nested, err := changedFiles(ctx, gitDir, worktree, base)
+	return err == nil && len(files) == 0 && len(nested) == 0, err
+}
+
 // changedFiles lists slash-separated paths changed since base (added,
 // modified, deleted, type-changed) plus untracked files, sorted and unique.
 // nested lists changes that are or sit inside another repository (gitlinks,

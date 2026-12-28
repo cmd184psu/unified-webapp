@@ -6,12 +6,22 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // skippedInCopy are the build directories a verify copy leaves out: the
-// command regenerates them, and they are stale the moment they are copied. The
-// gitfile is left out separately, because a worktree's .git is a file.
+// command regenerates them, and they are stale the moment they are copied. A
+// worktree's .git file is copied: it points at git data that a check sees read-only.
 var skippedInCopy = map[string]bool{"bin": true, "obj": true}
+
+// leftOutOfCopy says whether a verify copy goes without a folder. The programs of installed web packages are in
+// folders named bin too, and no command builds those again.
+func leftOutOfCopy(rel, name string) bool {
+	if name == ".git" {
+		return true
+	}
+	return skippedInCopy[name] && !strings.Contains("/"+filepath.ToSlash(rel), "/node_modules/")
+}
 
 // CopyWorktree copies src into dst for a verify run that has to write inside
 // the tree (verify_in_copy, AF-6): a feedback command verifies a worktree
@@ -33,13 +43,7 @@ func CopyWorktree(dst, src string) error {
 		if rel == "." {
 			return os.MkdirAll(dst, 0o755)
 		}
-		if d.Name() == ".git" {
-			if d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if d.IsDir() && skippedInCopy[d.Name()] {
+		if d.IsDir() && leftOutOfCopy(rel, d.Name()) {
 			return fs.SkipDir
 		}
 		target := filepath.Join(dst, rel)

@@ -40,15 +40,13 @@ func (e *Engine) runChecks(ctx context.Context, c *chain, cfg verify.FeedbackCon
 	if e.mayCheckAway(c, cfg) {
 		e.checkAway(ctx, c, tree, AwayCheck{Project: c.proj.Slug, Name: checkName(c.task), Commands: cmds, Toolchains: toolchains}, base, results)
 	}
-	var left []verify.Argv
-	var places []int
-	for i, r := range results {
-		if r.Argv == nil {
-			left, places = append(left, cmds[i]), append(places, i)
-		}
-	}
-	if len(left) == 0 {
+	places := leftToCheck(results, cfg.WritableWorktree)
+	if len(places) == 0 {
 		return results, nil
+	}
+	left := make([]verify.Argv, len(places))
+	for i, place := range places {
+		left[i] = cmds[place]
 	}
 	here, err := verify.RunFeedback(ctx, cfg, left)
 	if err != nil {
@@ -58,6 +56,21 @@ func (e *Engine) runChecks(ctx context.Context, c *chain, cfg verify.FeedbackCon
 		results[places[i]] = r
 	}
 	return results, nil
+}
+
+// leftToCheck are the places of the results that are still missing. In a copy that the commands write to, the first
+// command makes what the others need, so it runs again before them.
+func leftToCheck(results []verify.CommandResult, inCopy bool) []int {
+	var places []int
+	for i, r := range results {
+		if r.Argv == nil {
+			places = append(places, i)
+		}
+	}
+	if inCopy && len(places) > 0 && places[0] != 0 {
+		places = append([]int{0}, places...)
+	}
+	return places
 }
 
 // mayCheckAway leaves at home what another node cannot judge: tests that have to fail first, and checks that need

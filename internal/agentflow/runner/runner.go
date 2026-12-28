@@ -80,6 +80,9 @@ type Request struct {
 	// Damaged, set for a stage that may only read, lists the files changed or deleted since it
 	// started. A runner that cannot confine its agent polls it and stops the agent.
 	Damaged func(context.Context) []string
+	// Unchanged, set for a worker, says whether Workdir is still as the task found it. A seat that reports done while
+	// nothing changed is asked once about it.
+	Unchanged func(context.Context) bool
 	// StageDir is the per-stage directory holding prompt.md, the frozen runner
 	// config and the agent's private home.
 	StageDir string

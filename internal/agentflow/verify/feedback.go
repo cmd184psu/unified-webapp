@@ -151,35 +151,19 @@ func runFeedback(ctx context.Context, cfg FeedbackConfig, cmds []Argv) ([]Comman
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	module := modulePath(cfg.Spec.Worktree)
-	results := make([]CommandResult, len(cmds))
-	errs := make([]error, len(cmds))
-	var wg sync.WaitGroup
-	for i, argv := range cmds {
-		wg.Add(1)
-		spec := cfg.Spec
-		if spec.Docker != nil {
-			// The commands run at once, each in its own container: one name each (AF-12).
-			d := *spec.Docker
-			d.Name = fmt.Sprintf("%s-c%d", d.Name, i)
-			spec.Docker = &d
-		}
-		go func() {
-			defer wg.Done()
-			results[i], errs[i] = runOne(ctx, spec, argv, timeout, cfg.WritableWorktree, cfg.Track)
-			if errs[i] == nil {
-				results[i].Failures = fingerprint(results[i], module)
-			}
-		}()
+	jobs := commandJobs(cfg, cmds, timeout)
+	if err := runJobs(ctx, cfg, jobs); err != nil {
+		return nil, err
 	}
-	wg.Wait()
+	results := make([]CommandResult, len(jobs))
 	if ctx.Err() != nil {
 		return nil, context.Cause(ctx)
 	}
-	for i, err := range errs {
-		if err != nil {
-			return nil, fmt.Errorf("verify: feedback command %q: %w", cmds[i], err)
+	for i, j := range jobs {
+		if j.err != nil {
+			return nil, fmt.Errorf("verify: feedback command %q: %w", cmds[i], j.err)
 		}
+		results[i] = j.result
 	}
 	// A host sandbox can start its launcher yet fail before the payload runs.
 	// Establish that this same sandbox can execute a known-successful command

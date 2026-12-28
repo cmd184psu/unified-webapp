@@ -481,6 +481,7 @@ func (e *Engine) modelCall(ctx context.Context, rc golane.RunContext, st model.S
 	// which the sandbox already allows, and the variable points at the copy;
 	// other values pass through unchanged.
 	if st.Role == "worker" {
+		req.Unchanged = (&startCheck{engine: e, proj: proj, att: model.Attempt{Task: p.Task, Worktree: workdir}}).unchanged
 		// Default Go parallelism caps, applied unless the project's worker_env
 		// names the same variable (a project value wins).
 		env := map[string]string{

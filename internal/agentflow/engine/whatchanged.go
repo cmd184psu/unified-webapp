@@ -140,3 +140,24 @@ func splitChange(diff string) (changed string, added []string) {
 	}
 	return changed, added
 }
+
+// startCheck tells a running worker whether its copy is still as the task found it.
+type startCheck struct {
+	engine *Engine
+	proj   store.Project
+	att    model.Attempt
+}
+
+// unchanged is false when AF cannot tell.
+func (s *startCheck) unchanged(ctx context.Context) bool {
+	base := s.engine.startOf(ctx, s.proj, s.att)
+	if base == "" {
+		return false
+	}
+	admin, err := s.engine.deps.Git.AdminGitDir(ctx, s.proj.RepoPath, s.att.Worktree)
+	if err != nil {
+		return false
+	}
+	same, err := verify.Unchanged(ctx, admin, s.att.Worktree, base)
+	return err == nil && same
+}

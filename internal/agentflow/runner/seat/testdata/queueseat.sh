@@ -114,6 +114,12 @@ while read -r line; do
     esac
     continue ;;
   esac
+  # astray: it reports done with its file in another folder, and puts it right when it is asked.
+  case "$QSEAT_MODE,$line" in "astray,agentflow sees no changed file"*)
+    printf x > "$QUEUE_FILE.moved"
+    printf '{"status":"done","summary":"put in the right folder","files_changed":["a.go"],"end_marker":"%s"}' "$word" > "$result"
+    continue ;;
+  esac
   case "$line" in
   "do this task:"*|"can you do this task?"*|"please take a look at"*|"could you work through"*|"have a go at"*|"check your queue"*)
     echo "reading the queue"
