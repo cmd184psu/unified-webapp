@@ -248,7 +248,8 @@ func (e *Engine) clearUp(ctx context.Context, p store.Project, ef model.Effort) 
 }
 
 // takeTurn makes a waiting effort the project's active one. What the owner has agreed to is planned now,
-// from the code as it is; the rest becomes an ordinary draft.
+// from the code as it is; an effort with a saved plan is planned again, against the code as it is now.
+// The rest becomes an ordinary draft.
 func (e *Engine) takeTurn(ctx context.Context, p store.Project, ef model.Effort) error {
 	sess, err := e.loadPlanSession(ctx, ef.ID)
 	if err != nil || sess.running() {
@@ -275,7 +276,7 @@ func (e *Engine) takeTurn(ctx context.Context, p store.Project, ef model.Effort)
 	if next == model.EffortDraft {
 		return nil
 	}
-	if _, clear := sess.latestPlan(0); clear {
+	if len(sess.plans) > 0 {
 		if err := e.openPlanSession(ctx, SystemActor, ef.ID); err != nil {
 			return err
 		}
