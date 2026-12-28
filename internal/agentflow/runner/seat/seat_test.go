@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1057,12 +1058,17 @@ func TestSeatCommandTrackedWithinTwoSeconds(t *testing.T) {
 	t.Cleanup(fm.KillAll)
 	a := fakeSeat(t, fm, "silent", nil)
 	a.Engine = &engine.Engine{}
+	// Slower than the 2s bound, so a screen poll in the wait loop cannot pass this test.
+	a.Poll = 5 * time.Second
+	events := &eventList{}
 	req := seatReq(t, "worker")
+	req.OnEvent = func(e runner.Event) { events.add(e.Type) }
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ch := runAsync(a, ctx, req)
-	name := SessionName(req.Job)
-	waitFor(t, "the typed prompt", func() bool { return len(fm.TypedInto(name)) > 0 })
+	// A seat screen event means the wait loop finished a pass, so any command poll it makes
+	// per pass has already run; the next one is a whole a.Poll away.
+	waitFor(t, "the first seat screen", func() bool { return slices.Contains(events.snapshot(), "seat.screen") })
 	cmdsDir := filepath.Join(HomeDir(req.StageDir), seatCommandsDir)
 	pid := 812345
 	start := time.Now()
