@@ -105,6 +105,10 @@ check_open_stages
 if [ "$(git -C "$SRC" status --porcelain --untracked-files=no | wc -l | tr -d ' ')" != 0 ]; then
   die "the source tree has uncommitted changes; commit first so the build is what dev holds"
 fi
+
+# The owner's code rules hold for every change since they became binding, whoever wrote it (design S2, S9).
+RULES_SINCE=${RULES_SINCE:-cfad6b20}
+(cd "$SRC" && go run ./cmd/agentflow-lint "$RULES_SINCE" HEAD) || die "this code breaks the rules, so it is not installed"
 head=$(git -C "$SRC" rev-parse --short HEAD)
 if [ -d "$LIVE/.git" ]; then
   live_head=$(git -C "$LIVE" rev-parse --short dev 2>/dev/null || echo none)
