@@ -9,7 +9,7 @@ import (
 )
 
 // The nodes of a cluster share what the owner set up: a setting changed on one node counts on all of them (M2,
-// M10). What describes the computer itself is not shared.
+// M10). Only what a computer is stays its own: see ownSettings.
 
 // RemovedNodesKey is the setting that keeps the names of the nodes taken out of the cluster.
 const RemovedNodesKey = "removed_nodes"
@@ -37,16 +37,16 @@ var sharedSettings = []string{
 	TuneFollowUps, TuneJudgments, TuneUsageCheck, TuneGroupFiles, TuneLinesAround, TuneLinesShown, TuneOtherClaims, TuneNoteCorrections,
 	TuneCheckAgain, TuneReaderRun, TuneSeatTask, TuneGrokSeats,
 	"coordinator_check_minutes", "coordinator_runs_per_day", "coordinator_timeout", "coordinator_actions_per_run",
-}
-
-// ownSettings are about one computer: its name, its paths, how much it can do and what it cleans up.
-var ownSettings = []string{
-	"node_name", "node_rank", "peers_enabled", "opencode_path", "verify_slots", "min_running_efforts", TuneProcessors, TuneMemoryFree, TuneDiskBusy, TuneStepBack, TuneTakeChecks,
+	"peers_enabled", "opencode_path", "verify_slots", "min_running_efforts", TuneProcessors, TuneMemoryFree, TuneDiskBusy, TuneStepBack, TuneTakeChecks,
 	copiesFolderKey, "min_free_space_gb", "stage_home_keep_days", logKeepDaysKey, stageHomePressureKey, debugModeKey, debugKeepDaysKey,
 	"browse_roots", "api_read_timeout_ms", "api_slow_log_ms", jobNodeLimitKey, jobBuildLimitKey, "notify_macos",
-	"notify_command", "botchat_key_file", "coordinator_runbook", "seat_mux", "seat_profiles", "seat_feed_native",
+	"notify_command", "botchat_key_file", "coordinator_runbook", "seat_feed_native",
 	"account_group", "cleaner_mode", "coord_compare", "coord_live", "coord_rollback", "review_callsign",
 }
+
+// ownSettings are what a computer is: its name, its rank, its seats and the place where its terminals are. Everything else is
+// shared (owner, 28 December 2026: "sync covers ALL settings").
+var ownSettings = []string{"node_name", "node_rank", "seat_mux", "seat_profiles"}
 
 // OwnSetting says whether a setting is about this computer only.
 func OwnSetting(key string) bool { return slices.Contains(ownSettings, key) }

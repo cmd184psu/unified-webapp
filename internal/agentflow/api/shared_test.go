@@ -56,7 +56,7 @@ func TestWhatIsSetOnOneNodeCountsOnAll(t *testing.T) {
 	moveMust(t, b.api.joins(t.Context()))
 	step(a, b)
 	wantText(t, "tries on b", b.setting("max_attempts"), "7")
-	wantText(t, "checks at once on b", b.setting("verify_slots"), "2")
+	wantText(t, "checks at once on b", b.setting("verify_slots"), "9")
 	wantText(t, "the name of b", b.setting("node_name"), "b")
 	wantText(t, "cloud on b", b.providerState("cloud"), "on key-1")
 	wantText(t, "a's own provider on b", b.providerState("own"), "none")
@@ -149,4 +149,11 @@ func TestLimitHomeUsedUpSurvivesNodeMove(t *testing.T) {
 	_, err := box.st.ClearHomeUsedUp(ctx, "home-2", "DeepSeek")
 	moveMust(t, err)
 	mac.untilHomeUsedUp(0, mac, box)
+}
+
+func TestChangedSettings(t *testing.T) {
+	got := changedSettings(map[string]string{"a": "1", "b": "2"}, map[string]string{"a": "1", "b": "3", "c": "4"})
+	if len(got) != 2 || got["b"] != "3" || got["c"] != "4" {
+		t.Errorf("got %v, want b and c", got)
+	}
 }

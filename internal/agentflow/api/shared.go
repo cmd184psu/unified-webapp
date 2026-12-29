@@ -219,7 +219,19 @@ func (a *API) useShared(ctx context.Context, mine, theirs sharedSet) error {
 	}
 	a.emit("settings.update", nil)
 	a.emit("backend.update", nil)
+	a.emit("candidates.update", nil)
 	return errors.Join(failed...)
+}
+
+// changedSettings are the settings that are not what they were.
+func changedSettings(before, now map[string]string) map[string]string {
+	out := map[string]string{}
+	for key, value := range now {
+		if before[key] != value {
+			out[key] = value
+		}
+	}
+	return out
 }
 
 func (a *API) useSharedSettings(ctx context.Context, actor string, theirs map[string]string) error {
@@ -227,16 +239,18 @@ func (a *API) useSharedSettings(ctx context.Context, actor string, theirs map[st
 	if err != nil {
 		return err
 	}
-	if _, err := a.deps.Store.SetSharedSettings(ctx, actor, theirs); err != nil {
-		return err
-	}
-	after, err := a.deps.Store.GetSettings(ctx)
+	stored, err := a.deps.Store.RawSettings(ctx)
 	if err != nil {
 		return err
 	}
-	if before.Tuned(store.TuneGrokSeats) != after.Tuned(store.TuneGrokSeats) {
-		a.applySettings(ctx, map[string]string{store.TuneGrokSeats: ""})
+	if _, err := a.deps.Store.SetSharedSettings(ctx, actor, theirs); err != nil {
+		return err
 	}
+	now, err := a.deps.Store.RawSettings(ctx)
+	if err != nil {
+		return err
+	}
+	a.applySettings(ctx, changedSettings(stored, now))
 	return a.wakeSlowedHomes(ctx, before.FastHomes)
 }
 
