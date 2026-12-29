@@ -17,10 +17,10 @@ func whatIsWrong(raw json.RawMessage) string {
 	}
 	points := pointsOf(rep)
 	if len(points) == 0 {
-		return "\n### The checks\n\nThe checks passed.\n" + notesOf(rep)
+		return "\n### The checks\n\nThe checks passed.\n" + reportNotes(rep)
 	}
 	return fmt.Sprintf("\n### What the checks found wrong: %d points\n\nCorrect every one of them. One that is left sends the work back again.\n\n- %s\n",
-		len(points), strings.Join(points, "\n- ")) + notesOf(rep)
+		len(points), strings.Join(points, "\n- ")) + reportNotes(rep)
 }
 
 // pointsOf are the details of the checks that failed, each once.
@@ -43,7 +43,7 @@ func pointsOf(rep verify.VerifyReport) []string {
 	return out
 }
 
-func notesOf(rep verify.VerifyReport) string {
+func reportNotes(rep verify.VerifyReport) string {
 	if len(rep.Warnings) == 0 {
 		return ""
 	}

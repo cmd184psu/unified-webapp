@@ -47,12 +47,12 @@ func TestPointsOf(t *testing.T) {
 	}
 }
 
-func TestNotesOfAreApartFromWhatIsWrong(t *testing.T) {
+func TestReportNotesAreApartFromWhatIsWrong(t *testing.T) {
 	got := wrongIn(t, verify.VerifyReport{Checks: []verify.Check{{Name: "a", Details: []string{"x"}}}, Warnings: []string{"scratch.txt is not kept"}})
 	if !strings.Contains(got, "1 points") || !strings.HasSuffix(got, "Notes, which send nothing back:\n\n- scratch.txt is not kept\n") {
 		t.Errorf("got %q", got)
 	}
-	if notesOf(verify.VerifyReport{}) != "" {
+	if reportNotes(verify.VerifyReport{}) != "" {
 		t.Error("without a note there is nothing to say")
 	}
 }
