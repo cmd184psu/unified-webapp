@@ -81,3 +81,44 @@ func TestUseProjectRolesRefusesWhatItCannotRead(t *testing.T) {
 		t.Error("a list that cannot be read was taken over")
 	}
 }
+
+func TestShareProjectRoles(t *testing.T) {
+	s := rolePools(t)
+	withProject(t, s, "old")
+	withProject(t, s, "plain")
+	must(t, s.SetRoleCandidates(t.Context(), "t", "project", "old", "worker", []CandidateRef{{"key1", "beam"}}))
+	snap, err := s.Snapshot(t.Context())
+	must(t, err)
+	settings := map[string]string{}
+	must(t, s.shareProjectRoles(snap, settings))
+	if got := settings[projectRolesKey]; got != `{"old":{"worker":["beam"]}}` {
+		t.Errorf("shared %s, want the old list and nothing of a project that never chose", got)
+	}
+}
+
+// A project that goes back to the general choice has chosen too: rememberOwnChoice keeps that, so that it is sent.
+func TestRememberOwnChoice(t *testing.T) {
+	s := rolePools(t)
+	withProject(t, s, "web")
+	must(t, s.ClearProjectRoleCandidates(t.Context(), "t", "web", "worker"))
+	all, err := s.RawSettings(t.Context())
+	must(t, err)
+	if got := all[projectSourcesPrefix+"web"]; got != "{}" {
+		t.Errorf("stored %q, want an empty choice", got)
+	}
+}
+
+func TestPutSetting(t *testing.T) {
+	s := rolePools(t)
+	for _, value := range []string{"3", "4"} {
+		tx, err := s.db.BeginTx(t.Context(), nil)
+		must(t, err)
+		must(t, putSetting(t.Context(), tx, "max_attempts", value))
+		must(t, tx.Commit())
+		all, err := s.RawSettings(t.Context())
+		must(t, err)
+		if all["max_attempts"] != value {
+			t.Errorf("stored %q, want %s", all["max_attempts"], value)
+		}
+	}
+}
