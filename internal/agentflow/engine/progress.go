@@ -112,7 +112,7 @@ func (e *Engine) WorkerContext(ctx context.Context, project string, attemptID in
 		st := stages[i]
 		switch {
 		case st.Role == "verify" && len(st.Parsed) > 0:
-			b.WriteString("\n### Verify report\n\n```json\n" + string(st.Parsed) + "\n```\n")
+			b.WriteString(whatIsWrong(st.Parsed))
 			writeVerifyEvidence(&b, st.Parsed)
 		case st.Role == "merge" && len(st.Parsed) > 0 && st.Outcome != OutcomePass:
 			b.WriteString("\n### Merge result (the integration branch was left unchanged)\n\n```json\n" + string(st.Parsed) + "\n```\n")
