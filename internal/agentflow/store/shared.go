@@ -84,6 +84,9 @@ func (s *Store) shareRoles(ctx context.Context, settings map[string]string) erro
 	if err != nil {
 		return err
 	}
+	if err := s.shareProjectRoles(snap, settings); err != nil {
+		return err
+	}
 	given := snap.GivenSources("")
 	if len(given) == 0 {
 		return nil
@@ -108,6 +111,12 @@ func (s *Store) SetSharedSettings(ctx context.Context, actor string, theirs map[
 	}
 	if len(change) == 0 {
 		return false, nil
+	}
+	if roles, sent := change[projectRolesKey]; sent {
+		delete(change, projectRolesKey)
+		if err := s.useProjectRoles(ctx, actor, roles); err != nil || len(change) == 0 {
+			return true, err
+		}
 	}
 	return true, s.UpdateSettings(ctx, actor, change)
 }

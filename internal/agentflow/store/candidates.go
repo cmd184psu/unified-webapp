@@ -139,6 +139,9 @@ func (s *Store) ClearProjectRoleCandidates(ctx context.Context, actor, projectID
 			projectID, role); err != nil {
 			return err
 		}
+		if err := rememberOwnChoice(ctx, tx, projectID); err != nil {
+			return err
+		}
 		if err := dropRoleSources(ctx, tx, "project", projectID, role); err != nil {
 			return err
 		}

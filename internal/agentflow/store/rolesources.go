@@ -97,6 +97,9 @@ func (s *Store) SetProjectRoleSources(ctx context.Context, actor, slug, role str
 		if _, err := tx.ExecContext(ctx, `DELETE FROM role_candidates WHERE scope = 'project' AND project_id = ? AND role = ?`, slug, role); err != nil {
 			return err
 		}
+		if err := rememberOwnChoice(ctx, tx, slug); err != nil {
+			return err
+		}
 		if err := writeSources(ctx, tx, projectSourcesPrefix+slug, role, sources); err != nil {
 			return err
 		}
@@ -135,8 +138,7 @@ func writeSources(ctx context.Context, tx *sql.Tx, key, role string, sources []s
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, string(raw))
-	return err
+	return putSetting(ctx, tx, key, string(raw))
 }
 
 // loadOwnSources reads what each project chose for itself, by project and role.
