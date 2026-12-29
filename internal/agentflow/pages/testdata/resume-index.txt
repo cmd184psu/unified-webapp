@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Resume</title>
+  <script>(function(){var t=localStorage.getItem('ui-theme:resume');if(t)document.documentElement.dataset.theme=t})()</script>
+  <link rel="stylesheet" href="/shared/dist/shared.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="app-header">
+    <b>Resume</b>
+    <button data-t="jobs" class="on">Job search</button>
+    <button data-t="job">Application</button>
+    <button data-t="facts">Career facts</button>
+    <span class="grow"></span>
+    <span class="mu">Draft mockup. All names and numbers are made up.</span>
+    <button id="burger" aria-label="Menu" title="Menu">☰</button>
+  </header>
+  <main>
+    <section id="jobs" class="show">
+      <div class="row" style="margin-bottom:10px">
+        <input type="search" id="job-search" placeholder="🔍 Search company, role, description, resume text…" style="flex-basis:100%;font-size:16px;padding:10px 14px">
+        <select id="status-filter" style="width:auto"><option>Any status</option><option>draft</option><option>submitted</option><option>interviewing</option></select>
+        <select id="role-filter" style="width:auto"><option>Any generic role</option><option>Platform engineer</option></select>
+        <span class="grow"></span>
+        <button class="i p" id="new-job" title="New job" aria-label="New job">＋</button>
+      </div>
+      <div class="card">
+        <table id="jobs-table">
+          <tr><th>Company</th><th>Role (generic)</th><th>Employer's title</th><th>Status</th><th>Submitted</th><th>Interview</th></tr>
+          <tr class="job-row" data-job="1"><td>Acme Robotics</td><td>Platform engineer</td><td>Staff Infrastructure Wizard</td><td><span class="tag" style="color:var(--wa)">interviewing</span></td><td>2026-12-02</td><td>yes</td></tr>
+          <tr class="job-row" data-job="2"><td>Globex</td><td>SRE</td><td>Reliability Lead</td><td><span class="tag">submitted</span></td><td>2026-12-18</td><td>no</td></tr>
+          <tr class="job-row" data-job="3"><td>Initech</td><td>Platform engineer</td><td>Senior Systems Engineer</td><td><span class="tag">draft</span></td><td></td><td></td></tr>
+        </table>
+      </div>
+      <p class="mu">3 jobs found. Click one to open it.</p>
+    </section>
+
+    <section id="job">
+      <div class="row" style="margin-bottom:10px"><b>Acme Robotics · Staff Infrastructure Wizard</b><span class="tag">draft</span></div>
+      <div class="two">
+        <div class="card">
+          <div class="row">
+            <button class="on" data-doc="resume">Resume</button>
+            <button data-doc="letter">Cover letter</button>
+            <span class="grow"></span>
+            <button class="i" id="unlock-btn" title="Unlock (locked once a Submitted date is set)" aria-label="Unlock">🔒</button>
+            <button class="i" id="edit-btn" title="Edit" aria-label="Edit">✎</button>
+            <button class="i on" id="preview-btn" title="Preview" aria-label="Preview">📖</button>
+          </div>
+          <div class="row" style="margin:10px 0">
+            <button class="p" id="generate-btn" title="Generate resume">✨ Generate</button>
+            <button class="i" id="download-btn" title="Download PDF" aria-label="Download PDF">⤓</button>
+            <span class="mu" id="progress">Writing… 0:42</span>
+            <button class="i" id="stop-btn" title="Stop writing" aria-label="Stop writing">■</button>
+          </div>
+          <div class="paper" id="resume"></div>
+          <div class="paper" id="letter" hidden></div>
+          <p class="mu">PDF file name: <span id="kind">resume</span>-Acme-Robotics-2026-12-27.pdf</p>
+        </div>
+        <div>
+          <div class="card">
+            <h3>Job description</h3>
+            <textarea id="job-description" rows="7">## Staff Infrastructure Wizard
+We need someone to own our build and release platform…</textarea>
+            <label><input type="checkbox" id="steering-toggle" style="width:auto"> Add my own instructions for this application</label>
+            <textarea id="steering-prompt" rows="2">Play up the platform migration.</textarea>
+          </div>
+          <div class="card">
+            <h3>Application</h3>
+            <label>Job posting address</label><input id="posting-url" type="url" placeholder="https://…">
+            <div class="two">
+              <div><label>Company</label><select id="company"><option>Acme Robotics</option><option>+ Add company…</option></select></div>
+              <div><label>Generic role</label><select id="generic-role"><option>Platform engineer</option><option>+ Add role…</option></select></div>
+              <div><label>Employer's title</label><input id="employer-title" value="Staff Infrastructure Wizard"></div>
+              <div><label>Status</label><select id="status"><option>draft</option><option>submitted</option><option>interviewing</option></select></div>
+              <div><label>Submitted</label><input id="submitted" type="date"></div>
+              <div><label>Called back</label><input id="callback" type="date"></div>
+              <div><label>Salary requested (optional)</label><input id="salary-requested" placeholder="not in the resume or letter"></div>
+              <div><label>Salary offered (optional)</label><input id="salary-offered" placeholder="not in the resume or letter"></div>
+            </div>
+            <label><input type="checkbox" id="interview-landed" style="width:auto"> Interview landed</label>
+            <label>Contacts at the employer</label>
+            <div class="row"><span class="tag">Pat Recruiter · pat@example.com</span><button class="i" id="add-contact" title="Add contact" aria-label="Add contact">＋</button></div>
+            <label>References used</label>
+            <div class="row"><span class="tag">☑ Sam Manager</span><span class="tag">☐ Robin Peer</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="facts">
+      <p class="mu">What the writer is allowed to draw on. Company, title, dates and degree are never changed by it.</p>
+      <div class="two">
+        <div>
+          <div class="card"><h3>Contact and introduction</h3>
+            <div class="two">
+              <div><label>Name</label><input id="fact-name" value="Alex Example"></div>
+              <div><label>Email</label><input id="fact-email" value="alex@example.com"></div>
+              <div><label>Phone</label><input id="fact-phone" value="555-0100"></div>
+              <div><label>Location</label><input id="fact-location" value="Springfield"></div>
+            </div>
+            <label>Resume introduction</label><textarea id="fact-intro" rows="3">Engineer who keeps large systems quiet and predictable.</textarea>
+          </div>
+          <div class="card"><h3>Education</h3>
+            <div class="row"><input id="education" value="B.S. Computer Science, State University" class="grow" style="width:auto"><input id="education-year" placeholder="Year (optional)" style="width:130px"><label style="margin:0"><input type="checkbox" id="show-year" style="width:auto"> show year</label></div>
+            <p><button class="i" id="add-education" title="Add education" aria-label="Add education">＋</button></p>
+          </div>
+          <div class="card"><h3>References</h3>
+            <table id="references"><tr><td>Sam Manager</td><td class="mu">former manager, Hooli</td></tr><tr><td>Robin Peer</td><td class="mu">colleague, Umbrella Data</td></tr></table>
+            <p><button class="i" id="add-reference" title="Add reference" aria-label="Add reference">＋</button></p>
+          </div>
+        </div>
+        <div class="card"><h3>Work history</h3>
+          <div class="card"><div class="row"><b class="grow">Senior Engineer · Umbrella Data · 2019 – present</b><label style="margin:0"><input type="checkbox" id="include-job" checked style="width:auto"> include</label></div>
+            <textarea rows="4">- Ran the move of 40 services to a new platform.
+- Cut on-call pages by half.</textarea></div>
+          <div class="card"><div class="row"><b class="grow">Engineer · Hooli · 2012 – 2019</b><label style="margin:0"><input type="checkbox" checked style="width:auto"> include</label></div></div>
+          <div class="card"><div class="row"><b class="grow mu">Technician · Vandelay · 2008 – 2012</b><label style="margin:0"><input type="checkbox" style="width:auto"> include</label></div></div>
+          <button class="i" id="add-job" title="Add job" aria-label="Add job">＋</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="over" id="pick"><div class="dlg">
+    <h3>Choose server file</h3>
+    <p class="mu">Open folders with the arrow; double-click a file (or select it and press the button) to use it.</p>
+    <div class="file">▾ 📁 /home/alex/.config</div>
+    <div class="file">　▾ 📁 resume</div>
+    <div class="file sel">　　📄 agentflow.key</div>
+    <div class="file">　▸ 📁 other-app</div>
+    <div class="row end"><button data-close>Cancel</button><button class="p" data-close>Use this file</button></div>
+  </div></div>
+  <div class="over" id="companies"><div class="dlg"><h3>Manage companies</h3><p class="mu">Drag to reorder. One that a job uses can't be removed.</p><ul><li><span class="mu">⠿</span><span class="grow">Acme Robotics</span><button title="Rename">✎</button><button title="Remove">✕</button></li><li><span class="mu">⠿</span><span class="grow">Globex</span><button title="Rename">✎</button><button title="Remove">✕</button></li><li><span class="mu">⠿</span><span class="grow">Initech</span><button title="Rename">✎</button><button title="Remove">✕</button></li></ul><div class="row"><input class="grow" style="width:auto" placeholder="New company…"><button class="i p" title="Add" aria-label="Add">＋</button></div><div class="row end"><button data-close>Done</button></div></div></div>
+  <div class="over" id="roles"><div class="dlg"><h3>Manage generic roles</h3><p class="mu">Drag to reorder. One that a job uses can't be removed.</p><ul><li><span class="mu">⠿</span><span class="grow">Platform engineer</span><button title="Rename">✎</button><button title="Remove">✕</button></li><li><span class="mu">⠿</span><span class="grow">SRE</span><button title="Rename">✎</button><button title="Remove">✕</button></li></ul><div class="row"><input class="grow" style="width:auto" placeholder="New role…"><button class="i p" title="Add" aria-label="Add">＋</button></div><div class="row end"><button data-close>Done</button></div></div></div>
+  <div class="over" id="statuses"><div class="dlg"><h3>Manage statuses</h3><p class="mu">Drag to reorder. One that a job uses can't be removed.</p><ul><li><span class="mu">⠿</span><span class="grow">draft</span><button title="Rename">✎</button><button title="Remove">✕</button></li><li><span class="mu">⠿</span><span class="grow">submitted</span><button title="Rename">✎</button><button title="Remove">✕</button></li><li><span class="mu">⠿</span><span class="grow">callback</span><button title="Rename">✎</button><button title="Remove">✕</button></li><li><span class="mu">⠿</span><span class="grow">interviewing</span><button title="Rename">✎</button><button title="Remove">✕</button></li><li><span class="mu">⠿</span><span class="grow">offer</span><button title="Rename">✎</button><button title="Remove">✕</button></li><li><span class="mu">⠿</span><span class="grow">rejected</span><button title="Rename">✎</button><button title="Remove">✕</button></li><li><span class="mu">⠿</span><span class="grow">withdrawn</span><button title="Rename">✎</button><button title="Remove">✕</button></li></ul><div class="row"><input class="grow" style="width:auto" placeholder="New status…"><button class="i p" title="Add" aria-label="Add">＋</button></div><div class="row end"><button data-close>Done</button></div></div></div>
+
+  <div class="over" id="remove-confirm"><div class="dlg">
+    <h3>Remove?</h3>
+    <div class="row end"><button data-close>Cancel</button><button class="p" data-close>Remove</button></div>
+  </div></div>
+
+  <script type="module" src="js/bundle.js"></script>
+</body>
+</html>
