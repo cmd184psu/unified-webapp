@@ -8,7 +8,7 @@ import (
 
 // FileLengths counts the lines of the files at a commit that have one of the endings, such as ".go".
 func (s *Service) FileLengths(ctx context.Context, repo, commit string, endings []string) (map[string]int, error) {
-	args := []string{"grep", "-I", "-c", "-z", "-e", "", commit, "--"}
+	args := []string{"grep", "-I", "--count", "-z", "-e", "", commit, "--"}
 	for _, ending := range endings {
 		args = append(args, "*"+ending)
 	}

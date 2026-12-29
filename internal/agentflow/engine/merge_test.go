@@ -25,6 +25,7 @@ func TestMergeVerifyIgnoresListedException(t *testing.T) {
 		FilesTouched: []string{"a.go", "exceptions.txt"},
 	}}
 	c := newChainRun(t, nil, defs)
+	c.commitFile("a_test.go", "package a\n\nvar called = f\n")
 	if err := c.st.UpdateSettings(context.Background(), "t", map[string]string{"lint_mode": "enforce"}); err != nil {
 		t.Fatal(err)
 	}

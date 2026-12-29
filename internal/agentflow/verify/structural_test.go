@@ -71,7 +71,7 @@ func TestNoChangesFails(t *testing.T) {
 
 func TestChangeInCommitAndUntrackedCount(t *testing.T) {
 	dir, base := newRepo(t)
-	write(t, dir, "a.go", "package a\n\nfunc F() {}\n")
+	write(t, dir, "a.go", "package a\n\nvar changed = true\n")
 	run(t, dir, "commit", "-qam", "w")
 	write(t, dir, "new.go", "package a\n")
 	rep := check(t, dir, base, "a.go", "new.go")
