@@ -1,0 +1,71 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+declare const require: (id: string) => any;
+const { readFileSync } = require("fs");
+
+const html = readFileSync("web/resume/index.html", "utf8");
+const css = readFileSync("web/resume/style.css", "utf8");
+const mainSrc = readFileSync("web/resume/js/main.ts", "utf8");
+
+test("TestLoadsShared", () => {
+  assert.match(html, /\/shared\/dist\/shared\.css/);
+  assert.match(mainSrc, /@shared/);
+});
+
+test("TestNoNativeDialogs", () => {
+  assert.doesNotMatch(mainSrc, /window\.alert|window\.confirm|window\.prompt/);
+  assert.doesNotMatch(html, /window\.alert|window\.confirm|window\.prompt/);
+});
+
+test("TestThreeScreens", () => {
+  assert.match(html, /id="jobs"/);
+  assert.match(html, /id="job"/);
+  assert.match(html, /id="facts"/);
+});
+
+test("TestJobSearchFilters", () => {
+  const searchIdx = html.indexOf('type="search"');
+  const statusIdx = html.indexOf("status-filter");
+  const roleIdx = html.indexOf("role-filter");
+  assert.ok(searchIdx >= 0 && statusIdx > searchIdx && roleIdx > searchIdx, "search box first with filters");
+});
+
+test("TestIconButtons", () => {
+  assert.match(html, /title="[^"]+"[^>]*aria-label="[^"]+"/);
+});
+
+test("TestOpenApplication", () => {
+  assert.match(html, /class="job-row"/);
+});
+
+test("TestApplicationPanels", () => {
+  assert.match(html, /class="two"/);
+});
+
+test("TestAutosave", () => {
+  assert.match(mainSrc, /autosave/i);
+});
+
+test("TestGenerationProgress", () => {
+  assert.match(html, /Writing…/);
+});
+
+test("TestUnlockConfirm", () => {
+  assert.match(html, /id="unlock-btn"/);
+});
+
+test("TestCareerFactsLayout", () => {
+  assert.match(html, /id="facts"/);
+  assert.match(html, /Work history/);
+});
+
+test("TestRemoveConfirm", () => {
+  assert.match(html, /id="remove-confirm"/);
+});
+
+test("TestSharedHamburgerMenu", () => {
+  assert.match(mainSrc, /new\s+HamburgerMenu\s*\(/);
+  assert.match(mainSrc, /mountTrigger:\s*burger/);
+  assert.match(html, /id="burger"/);
+});

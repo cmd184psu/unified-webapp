@@ -89,6 +89,7 @@ func brokenRules(ctx context.Context, root, gitDir, base string, files []string,
 		for _, v := range added {
 			out = append(out, violationText(v))
 		}
+		out = append(out, pageFaultTexts(f, before, after)...)
 		if text := agentflowlint.TooLong(f, before, after); text != "" {
 			out = append(out, text+". Make it shorter. When that cannot be done, ask in `needs_files` for a new file and say which part of this one it takes over.")
 		}

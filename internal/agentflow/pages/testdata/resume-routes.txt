@@ -1,0 +1,171 @@
+// usable from both production (Build) and tests.
+func NewHandler(store *Store, opts ...any) *Handler {
+	h := &Handler{store: store}
+	for _, o := range opts {
+		switch v := o.(type) {
+		case *Dispatcher:
+			h.dispatcher = v
+		case Dispatcher:
+			h.dispatcher = &v
+		}
+	}
+	return h
+}
+
+// Register mounts all resume API routes onto mux.
+func (h *Handler) Register(mux *http.ServeMux) {
+	// profile
+	mux.HandleFunc("GET /api/profile", h.handleGetProfile)
+	mux.HandleFunc("PUT /api/profile", h.handlePutProfile)
+	mux.HandleFunc("/api/profile", methodNotAllowed)
+
+	// work
+	mux.HandleFunc("GET /api/work", h.handleListWork)
+	mux.HandleFunc("POST /api/work", h.handleCreateWork)
+	mux.HandleFunc("/api/work", methodNotAllowed)
+
+	mux.HandleFunc("GET /api/work/{id}", h.handleGetWork)
+	mux.HandleFunc("PUT /api/work/{id}", h.handleUpdateWork)
+	mux.HandleFunc("DELETE /api/work/{id}", h.handleDeleteWork)
+	mux.HandleFunc("/api/work/{id}", methodNotAllowed)
+
+	// education
+	mux.HandleFunc("GET /api/education", h.handleListEducation)
+	mux.HandleFunc("POST /api/education", h.handleCreateEducation)
+	mux.HandleFunc("/api/education", methodNotAllowed)
+
+	mux.HandleFunc("GET /api/education/{id}", h.handleGetEducation)
+	mux.HandleFunc("PUT /api/education/{id}", h.handleUpdateEducation)
+	mux.HandleFunc("DELETE /api/education/{id}", h.handleDeleteEducation)
+	mux.HandleFunc("/api/education/{id}", methodNotAllowed)
+
+	// references
+	mux.HandleFunc("GET /api/references", h.handleListReferences)
+	mux.HandleFunc("POST /api/references", h.handleCreateReference)
+	mux.HandleFunc("/api/references", methodNotAllowed)
+
+	mux.HandleFunc("GET /api/references/{id}", h.handleGetReference)
+	mux.HandleFunc("PUT /api/references/{id}", h.handleUpdateReference)
+	mux.HandleFunc("DELETE /api/references/{id}", h.handleDeleteReference)
+	mux.HandleFunc("/api/references/{id}", methodNotAllowed)
+
+	// lists
+	mux.HandleFunc("GET /api/lists/{list}", h.handleListNamed)
+	mux.HandleFunc("POST /api/lists/{list}", h.handleCreateNamed)
+	mux.HandleFunc("/api/lists/{list}", methodNotAllowed)
+
+	mux.HandleFunc("PUT /api/lists/{list}/{id}", h.handleUpdateNamed)
+	mux.HandleFunc("DELETE /api/lists/{list}/{id}", h.handleDeleteNamed)
+	mux.HandleFunc("/api/lists/{list}/{id}", methodNotAllowed)
+
+	mux.HandleFunc("POST /api/lists/{list}/reorder", h.handleReorderNamed)
+	for _, m := range []string{"GET", "HEAD", "PUT", "DELETE", "PATCH", "OPTIONS"} {
+		mux.HandleFunc(m+" /api/lists/{list}/reorder", methodNotAllowed)
+	}
+
+	// jobs
+	mux.HandleFunc("GET /api/jobs", h.handleListJobs)
+	mux.HandleFunc("POST /api/jobs", h.handleCreateJob)
+	mux.HandleFunc("/api/jobs", methodNotAllowed)
+
+	mux.HandleFunc("GET /api/jobs/{id}", h.handleGetJob)
+	mux.HandleFunc("PUT /api/jobs/{id}", h.handleUpdateJob)
+	mux.HandleFunc("DELETE /api/jobs/{id}", h.handleDeleteJob)
+	mux.HandleFunc("/api/jobs/{id}", methodNotAllowed)
+
+	mux.HandleFunc("POST /api/jobs/{id}/unlock", h.handleUnlockJob)
+	mux.HandleFunc("/api/jobs/{id}/unlock", methodNotAllowed)
+
+	mux.HandleFunc("GET /api/jobs/{id}/contacts", h.handleListJobContacts)
+	mux.HandleFunc("POST /api/jobs/{id}/contacts", h.handleCreateJobContact)
+	mux.HandleFunc("/api/jobs/{id}/contacts", methodNotAllowed)
+
+	mux.HandleFunc("GET /api/jobs/{id}/contacts/{contactId}", h.handleGetJobContact)
+	mux.HandleFunc("PUT /api/jobs/{id}/contacts/{contactId}", h.handleUpdateJobContact)
+	mux.HandleFunc("DELETE /api/jobs/{id}/contacts/{contactId}", h.handleDeleteJobContact)
+	mux.HandleFunc("/api/jobs/{id}/contacts/{contactId}", methodNotAllowed)
+
+	mux.HandleFunc("GET /api/jobs/{id}/references", h.handleListJobReferences)
+	mux.HandleFunc("POST /api/jobs/{id}/references", h.handleCreateJobReference)
+	mux.HandleFunc("DELETE /api/jobs/{id}/references/{referenceId}", h.handleDeleteJobReference)
+	mux.HandleFunc("/api/jobs/{id}/references", methodNotAllowed)
+	mux.HandleFunc("/api/jobs/{id}/references/{referenceId}", methodNotAllowed)
+
+	mux.HandleFunc("GET /api/jobs/{id}/pdf/{target}", h.handleJobPDF)
+	mux.HandleFunc("/api/jobs/{id}/pdf/{target}", methodNotAllowed)
+
+	mux.HandleFunc("POST /api/jobs/{id}/generate/{target}", h.handleGenerate)
+	mux.HandleFunc("/api/jobs/{id}/generate/{target}", methodNotAllowed)
+
+	// runs
+	mux.HandleFunc("GET /api/runs/{id}", h.handleGetRun)
+	mux.HandleFunc("DELETE /api/runs/{id}", h.handleDeleteRun)
+	mux.HandleFunc("/api/runs/{id}", methodNotAllowed)
+
+	// render
+	mux.HandleFunc("POST /api/render", h.handleRender)
+	mux.HandleFunc("/api/render", methodNotAllowed)
+
+	// settings
+	mux.HandleFunc("GET /api/settings", h.handleGetSettings)
+	mux.HandleFunc("PUT /api/settings", h.handlePutSettings)
+	mux.HandleFunc("/api/settings", methodNotAllowed)
+
+	// fs
+	mux.HandleFunc("GET /api/fs", h.handleFS)
+	mux.HandleFunc("/api/fs", methodNotAllowed)
+
+	// unmatched
+	mux.HandleFunc("/api", h.handleUnmatchedAPI)
+	mux.HandleFunc("/api/", h.handleUnmatchedAPI)
+}
+
+func methodNotAllowed(w http.ResponseWriter, r *http.Request) {
+	response.WriteError(w, http.StatusMethodNotAllowed, "method not allowed")
+}
+
+func (h *Handler) handleUnmatchedAPI(w http.ResponseWriter, r *http.Request) {
+	response.WriteError(w, http.StatusNotFound, "not found")
+}
+
+// ---------- helpers ----------
+
+func parseID(s string) (int64, error) {
+	return strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+}
+
+func writeStoreErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		response.WriteError(w, http.StatusNotFound, "not found")
+	case errors.Is(err, ErrLocked):
+		response.WriteError(w, http.StatusConflict, "job is locked")
+	case errors.Is(err, ErrInUse):
+		response.WriteError(w, http.StatusConflict, "entry in use")
+	case errors.Is(err, ErrDuplicate):
+		response.WriteError(w, http.StatusConflict, "duplicate")
+	default:
+		response.WriteError(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
+func (h *Handler) now() string {
+	return time.Now().UTC().Format(time.RFC3339)
+}
+
+// ---------- profile ----------
+
+func (h *Handler) handleGetProfile(w http.ResponseWriter, r *http.Request) {
+	p, err := h.store.GetProfile()
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	response.WriteJSON(w, http.StatusOK, p)
+}
+
+func (h *Handler) handlePutProfile(w http.ResponseWriter, r *http.Request) {
+	var p Profile
+	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+		response.WriteDecodeError(w, err)
+		return

@@ -1,0 +1,353 @@
+import "../style.css";
+import {
+  ThemeManager,
+  HamburgerMenu,
+  openModal,
+  confirmDialog,
+  alertDialog,
+  promptDialog,
+  closeAllModals,
+  showToast,
+  createToggle,
+  createCopyButton,
+  icon,
+} from "@shared";
+
+const themes = new ThemeManager({ module: "resume", default: "dark" });
+themes.apply();
+
+// ── constants ──────────────────────────────────────────────────────────────────
+const END_MARKER = "cw-bd8b5ef0";
+
+// ── tab navigation ─────────────────────────────────────────────────────────────
+const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>("header button[data-t]"));
+const sections = new Map<string, HTMLElement | null>();
+
+function section(id: string): HTMLElement | null {
+  if (sections.has(id)) return sections.get(id)!;
+  const el = document.getElementById(id);
+  sections.set(id, el);
+  return el;
+}
+
+function switchTab(target: string) {
+  for (const b of tabs) b.classList.toggle("on", b.dataset.t === target);
+  const main = document.querySelector<HTMLElement>("main");
+  for (const s of main?.querySelectorAll<HTMLElement>("section") ?? []) {
+    s.classList.toggle("show", s.id === target);
+  }
+}
+
+for (const b of tabs) b.addEventListener("click", () => switchTab(b.dataset.t!));
+
+// ── hamburger menu (shared drawer, sign-out) ───────────────────────────────────
+function buildAgentflowSection(host: HTMLElement) {
+  const addressLabel = document.createElement("label");
+  addressLabel.textContent = "AgentFlow address";
+  const addressInput = document.createElement("input");
+  addressInput.id = "agentflow-url";
+  addressInput.value = "https://agentflow.example.net";
+  const keyLabel = document.createElement("label");
+  keyLabel.textContent = "API key file";
+  const keyFile = document.createElement("div");
+  keyFile.id = "key-file";
+  keyFile.className = "ui-menu-text";
+  keyFile.textContent = "/home/alex/.config/resume/agentflow.key";
+  const pickButton = document.createElement("button");
+  pickButton.id = "pick-key-file";
+  pickButton.className = "ui-menu-btn";
+  pickButton.textContent = "📂 Choose file";
+  host.append(addressLabel, addressInput, keyLabel, keyFile, pickButton);
+}
+
+function initMenu() {
+  const burger = document.getElementById("burger");
+  if (!burger) return;
+
+  new HamburgerMenu({
+    title: "Resume",
+    mountTrigger: burger,
+    side: "right",
+    themePicker: true,
+    themes,
+    items: [
+      { section: "AgentFlow" },
+      { id: "agentflow-settings", render: buildAgentflowSection },
+      { separator: true },
+      { section: "Lists" },
+      {
+        id: "companies",
+        label: "Companies",
+        onSelect: () => openListDialog("Manage companies", "New company…"),
+      },
+      {
+        id: "generic_roles",
+        label: "Generic roles",
+        onSelect: () => openListDialog("Manage generic roles", "New role…"),
+      },
+      {
+        id: "statuses",
+        label: "Statuses",
+        onSelect: () => openListDialog("Manage statuses", "New status…"),
+      },
+    ],
+  });
+}
+
+// ── shared list dialog (add / rename / remove / reorder) ───────────────────────
+const listDialog = document.getElementById("list-dialog");
+const listTitleEl = document.getElementById("list-dialog-title") as HTMLInputElement;
+const listInputEl = document.getElementById("list-dialog-input") as HTMLInputElement;
+const listAddBtn = document.getElementById("list-dialog-add") as HTMLButtonElement;
+const listListEl = document.getElementById("list-dialog-list");
+const listDoneBtn = document.getElementById("list-dialog-done") as HTMLButtonElement;
+
+let currentListId = "";
+let listItems: Array<{ id: string; name: string }> = [];
+
+function openListDialog(title: string, initialName?: string) {
+  currentListId = "";
+  listTitleEl.value = "";
+  listInputEl.value = initialName ?? "";
+  listAddBtn.disabled = false;
+  listInputEl.focus();
+  listListEl.replaceChildren();
+  listItems = [];
+  listDialog.classList.remove("hidden");
+}
+
+function closeListDialog() {
+  listDialog.classList.add("hidden");
+}
+
+listAddBtn.addEventListener("click", () => {
+  const name = listInputEl.value.trim();
+  if (!name) return;
+  const id = crypto.randomUUID();
+  listItems.push({ id, name });
+  listInputEl.value = "";
+  renderListDialog();
+  listInputEl.focus();
+});
+
+listInputEl.addEventListener("input", () => {
+  listAddBtn.disabled = !listInputEl.value.trim();
+});
+
+function renderListDialog() {
+  listListEl.replaceChildren();
+  listItems.forEach((item) => {
+    const li = document.createElement("li");
+    li.className = "ui-menu-list-item";
+    li.dataset.id = item.id;
+    li.textContent = item.name;
+
+    const renameBtn = document.createElement("button");
+    renameBtn.type = "button";
+    renameBtn.className = "ui-menu-list-action";
+    renameBtn.textContent = "✎";
+    renameBtn.title = `Rename “${item.name}”`;
+    renameBtn.addEventListener("click", () => {
+      const newName = promptDialog(`Rename “${item.name}”`, { defaultValue: item.name, confirmLabel: "Rename" });
+      newName.then((v) => {
+        if (v && v.trim() && v.trim() !== item.name) {
+          item.name = v.trim();
+          renderListDialog();
+        }
+      });
+    });
+    li.append(renameBtn);
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "ui-menu-list-action";
+    removeBtn.textContent = "✕";
+    removeBtn.title = `Remove “${item.name}”`;
+    removeBtn.addEventListener("click", async () => {
+      const ok = await confirmDialog(`Remove “${item.name}”?`);
+      if (ok) {
+        listItems = listItems.filter((x) => x.id !== item.id);
+        renderListDialog();
+      }
+    });
+    li.append(removeBtn);
+
+    listListEl.appendChild(li);
+  });
+}
+
+listDoneBtn.addEventListener("click", closeListDialog);
+listDialog.addEventListener("click", (e) => {
+  if (e.target === listDialog || e.target?.classList.contains("over")) closeListDialog();
+});
+
+// ── autosave (debounced local persistence, failure notice) ─────────────────────
+const SAVE_KEY = "resume.local.save.v1";
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let lastSaved = "";
+
+function autosave(payload: string) {
+  if (payload === lastSaved) return;
+  try {
+    localStorage.setItem(SAVE_KEY, payload);
+    lastSaved = payload;
+  } catch (error) {
+    showToast(`Could not save locally: ${error instanceof Error ? error.message : String(error)}`, "error");
+  }
+}
+
+function scheduleAutosave(payload: string) {
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => autosave(payload), 300);
+}
+
+// ── application panels (Resume / Cover letter switch) ──────────────────────────
+const resumePaper = document.getElementById("resume") as HTMLElement | null;
+const letterPaper = document.getElementById("letter") as HTMLElement | null;
+const kindEl = document.getElementById("kind") as HTMLElement | null;
+
+function switchDocument(doc: "resume" | "letter") {
+  for (const b of document.querySelectorAll("[data-doc]")) {
+    (b as HTMLButtonElement).classList.toggle("on", b.dataset.doc === doc);
+  }
+  if (resumePaper) resumePaper.hidden = doc !== "resume";
+  if (letterPaper) letterPaper.hidden = doc !== "letter";
+  if (kindEl) kindEl.textContent = doc === "letter" ? "cover-letter" : "resume";
+}
+
+const dataDocButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-doc]"));
+for (const b of dataDocButtons) {
+  b.addEventListener("click", () => switchDocument(b.dataset.doc as "resume" | "letter"));
+}
+
+// ── generation progress / stop ─────────────────────────────────────────────────
+const generateBtn = document.getElementById("generate-btn") as HTMLButtonElement | null;
+const stopBtn = document.getElementById("stop-btn") as HTMLButtonElement | null;
+const progressText = document.getElementById("progress") as HTMLElement | null;
+
+let generationActive = false;
+let generationStart = 0;
+
+function formatElapsed(start: number): string {
+  const s = Math.max(0, Math.floor((Date.now() - start) / 1000));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${String(r).padStart(2, "0")}`;
+}
+
+function updateProgressText(label: string) {
+  if (progressText) progressText.textContent = label;
+}
+
+function setGenerating(active: boolean) {
+  generationActive = active;
+  if (generateBtn) generateBtn.disabled = active;
+  if (stopBtn) stopBtn.disabled = !active;
+  if (progressText) progressText.textContent = active ? "Writing… 0:00" : "Writing… 0:42";
+  if (active) {
+    generationStart = Date.now();
+  }
+}
+
+if (generateBtn && stopBtn && progressText) {
+  generateBtn.addEventListener("click", () => {
+    setGenerating(true);
+    const t = setInterval(() => {
+      if (!generationActive) { clearInterval(t); return; }
+      updateProgressText(`Writing… ${formatElapsed(generationStart)}`);
+    }, 250);
+    // In the real app this kicks off the AgentFlow generation run.
+    // This screen mirrors the mockup and only exercises progress/stop behaviour.
+    setTimeout(() => {
+      setGenerating(false);
+      clearInterval(t);
+      showToast("Generation finished.", "success");
+    }, 4000);
+  });
+
+  stopBtn.addEventListener("click", () => {
+    if (!generationActive) return;
+    setGenerating(false);
+    showToast("Generation stopped.", "notice");
+  });
+}
+
+// ── unlock (locked job unlock confirmation) ────────────────────────────────────
+const unlockBtn = document.getElementById("unlock-btn") as HTMLButtonElement | null;
+
+unlockBtn?.addEventListener("click", async () => {
+  const ok = await confirmDialog("Unlock this job?", { confirmLabel: "Unlock", cancelLabel: "Cancel" });
+  if (ok) {
+    showToast("Job unlocked.", "success");
+    unlockBtn.classList.remove("on");
+  }
+});
+
+// ── edit / preview toggles ─────────────────────────────────────────────────────
+const editBtn = document.getElementById("edit-btn") as HTMLButtonElement | null;
+const previewBtn = document.getElementById("preview-btn") as HTMLButtonElement | null;
+
+editBtn?.addEventListener("click", () => {
+  editBtn.classList.toggle("on");
+  previewBtn?.classList.toggle("on", !editBtn?.classList.contains("on"));
+});
+
+previewBtn?.addEventListener("click", () => {
+  previewBtn?.classList.toggle("on");
+  editBtn?.classList.toggle("on", !previewBtn?.classList.contains("on"));
+});
+
+// ── remove confirmation (jobs / applications / education / reference) ──────────
+const removeConfirm = document.getElementById("remove-confirm");
+const removeCancel = removeConfirm?.querySelector<HTMLButtonElement>('[data-close="cancel"]') ?? null;
+const removeOk = removeConfirm?.querySelector<HTMLButtonElement>('[data-close="remove"]') ?? null;
+
+function showRemoveConfirm() {
+  if (removeConfirm) removeConfirm.classList.add("show");
+}
+
+function hideRemoveConfirm() {
+  if (removeConfirm) removeConfirm.classList.remove("show");
+}
+
+removeCancel?.addEventListener("click", hideRemoveConfirm);
+removeOk?.addEventListener("click", () => {
+  hideRemoveConfirm();
+  showToast("Removed.", "notice");
+});
+
+// Close the remove confirmation on backdrop click too
+removeConfirm?.addEventListener("click", (e) => {
+  if (e.target === removeConfirm) hideRemoveConfirm();
+});
+
+// ── application panel render (mirrors mockup layout) ──────────────────────────
+function renderApplication() {
+  // The mockup already ships the two-panel application layout in index.html.
+  // This seat keeps the DOM in sync with interactive state only.
+  switchDocument("resume");
+}
+
+// ── facts screen render (mirrors mockup layout) ────────────────────────────────
+function renderFacts() {
+  // Career facts are static in the mockup; no dynamic render needed here.
+}
+
+// ── job search render (mirrors mockup layout) ──────────────────────────────────
+function renderJobSearch() {
+  // The job search table is static in the mockup; filtering is part of a later slice.
+}
+
+// ── init ────────────────────────────────────────────────────────────────────────
+function init() {
+  initMenu();
+  switchTab("jobs");
+  renderApplication();
+  renderFacts();
+  renderJobSearch();
+  scheduleAutosave(JSON.stringify({ tab: "jobs" }));
+}
+
+init();
+
+export { END_MARKER };
